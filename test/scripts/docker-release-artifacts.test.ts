@@ -15,6 +15,7 @@ import {
   verifyDockerReleaseLayout,
   verifyDockerReleaseProducer,
 } from "../../scripts/docker-release-artifacts.mjs";
+import { acquirePublicationManifest } from "../../scripts/release-ci-summary.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 
@@ -1008,6 +1009,19 @@ describe("prepared Docker publication", () => {
       steps.findIndex((step) => step.uses?.startsWith("actions/upload-artifact@")),
     ).toBeGreaterThan(smoke);
     expect(prepare.jobs.seal.needs).toContain("build");
+  });
+
+  it("acquires the exact successful qualification attempt before Docker verification", async () => {
+    const fixture = candidatePublicationFixture();
+    const acquire = (attempt: number) =>
+      acquirePublicationManifest(
+        { repository, runId: fixture.runId, expectedRunAttempts: { [fixture.runId]: attempt } },
+        fixture.client,
+      );
+    await expect(acquire(1)).resolves.toEqual(fixture.manifest);
+    await expect(acquire(2)).rejects.toThrow("parent run attempt changed");
+    Object.assign(fixture.parent, { conclusion: "failure" });
+    await expect(acquire(1)).rejects.toThrow();
   });
 
   it("keeps preparation unable to publish and serializes the single approved writer", () => {
