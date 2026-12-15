@@ -4,10 +4,7 @@ import {
   AuditRunInspectResultSchema,
   type ExecutionIdentityContextV1,
 } from "../../packages/gateway-protocol/src/index.js";
-import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -923,109 +920,5 @@ describe("execution decision facts", () => {
     expect(result.decisionDisplays).toEqual([
       expect.objectContaining({ selectorId: "decision-fact:1" }),
     ]);
-  });
-
-  it("caches retention bounds per connection to skip redundant counts and deletes on inserts", () => {
-    const database = databaseOptions();
-    seedExecutionContext(database);
-    const opened = openOpenClawStateDatabase(database);
-    if (isPostgresSqlConnection(opened.db)) {
-      throw new Error("expected SQLite state database");
-    }
-    const work = trackSqliteStatementExecutions(
-      opened.db,
-      ["count", "delete", "freshness"],
-      (sql) => {
-        if (/\bdata_version\b/iu.test(sql)) {
-          return "freshness";
-        }
-        if (sql.includes('from "execution_decision_facts"') && sql.includes("count(*)")) {
-          return "count";
-        }
-        if (sql.startsWith('delete from "execution_decision_facts"')) {
-          return "delete";
-        }
-        return null;
-      },
-    );
-    try {
-      for (let i = 0; i < 5; i++) {
-        recordExecutionDecisionFactInDatabase(receipt(`cached-${i}`, 100 + i), {
-          ...database,
-          database: opened,
-          now: 200 + i,
-        });
-      }
-      // First insert warms the retention cache; subsequent non-expired inserts skip count/delete.
-      expect(work.counts.count).toBe(1);
-      expect(work.counts.delete).toBe(0);
-
-      // Advancing past retention triggers expiry pruning and refreshes cached bounds without recounting.
-      recordExecutionDecisionFactInDatabase(receipt("after-expiry", RETENTION_MS + 1000), {
-        ...database,
-        database: opened,
-        now: RETENTION_MS + 1000,
-      });
-      expect(work.counts.count).toBe(1);
-      expect(work.counts.delete).toBe(1);
-      expect(
-        opened.db.prepare("SELECT COUNT(*) AS count FROM execution_decision_facts").get(),
-      ).toEqual({ count: 1 });
-
-      // Steady-state overflow pruning carries forward rowCount and never re-runs COUNT(*).
-      for (let i = 0; i < 5; i++) {
-        recordExecutionDecisionFactInDatabase(receipt(`overflow-${i}`, RETENTION_MS + 2000 + i), {
-          ...database,
-          database: opened,
-          now: RETENTION_MS + 2000 + i,
-          limits: { maxRows: 3, pruneBatchRows: 2 },
-        });
-      }
-      expect(work.counts.count).toBe(1);
-      expect(work.counts.delete).toBe(4);
-      expect(work.counts.freshness).toBe(0);
-      expect(
-        opened.db.prepare("SELECT COUNT(*) AS count FROM execution_decision_facts").get(),
-      ).toEqual({ count: 3 });
-
-      // An interleaved commit on a sibling connection invalidates A's cached bounds once,
-      // then subsequent inserts on A reuse the refreshed cache without recounting.
-      const sibling = { ...opened, db: openNodeSqliteDatabase(opened.path) };
-      try {
-        recordExecutionDecisionFactInDatabase(receipt("sibling-0", RETENTION_MS + 3000), {
-          ...database,
-          database: sibling,
-          now: RETENTION_MS + 3000,
-          limits: { maxRows: 4, pruneBatchRows: 2 },
-        });
-        recordExecutionDecisionFactInDatabase(receipt("after-sibling-0", RETENTION_MS + 3001), {
-          ...database,
-          database: opened,
-          now: RETENTION_MS + 3001,
-          limits: { maxRows: 3, pruneBatchRows: 2 },
-        });
-        recordExecutionDecisionFactInDatabase(receipt("after-sibling-1", RETENTION_MS + 3002), {
-          ...database,
-          database: opened,
-          now: RETENTION_MS + 3002,
-          limits: { maxRows: 3, pruneBatchRows: 2 },
-        });
-        expect(work.counts.count).toBe(2);
-        expect(work.counts.freshness).toBe(0);
-        expect(
-          opened.db
-            .prepare("SELECT receipt_id FROM execution_decision_facts ORDER BY occurred_at ASC")
-            .all(),
-        ).toEqual([
-          { receipt_id: "sibling-0" },
-          { receipt_id: "after-sibling-0" },
-          { receipt_id: "after-sibling-1" },
-        ]);
-      } finally {
-        sibling.db.close();
-      }
-    } finally {
-      work.restore();
-    }
   });
 });

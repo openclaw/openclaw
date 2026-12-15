@@ -14,7 +14,12 @@ import {
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
 import { recordAuditEventInDatabase } from "./audit-event-store.js";
 import { input as runInput } from "./audit-event-writer.test-support.js";
-import { createUnattributedExecutionContext } from "./execution-decision-facts.test-support.js";
+import { recordExecutionDecisionFactInDatabase } from "./execution-decision-facts.js";
+import {
+  createUnattributedExecutionContext,
+  receipt,
+  seedExecutionContext,
+} from "./execution-decision-facts.test-support.js";
 import { presentExecutionDecisionReceiptsInDatabase } from "./execution-decision-receipts.js";
 import {
   createExecutionIdentityAdmissionToken,
@@ -414,6 +419,130 @@ describe("execution identity context storage", () => {
           (row) => row.context_id,
         ),
       ).toEqual(["ctx-overflow-2", "ctx-overflow-3", "ctx-overflow-4"]);
+
+      // An interleaved commit on a sibling connection invalidates A's cached bounds once,
+      // then subsequent inserts on A reuse the refreshed cache without recounting.
+      const sibling = { ...opened, db: openNodeSqliteDatabase(opened.path) };
+      try {
+        prepareContext(facts("run-sibling-0"), {
+          database: sibling,
+          now: RETENTION_MS + 3000,
+          contextId: "ctx-sibling-0",
+          runtimeInstanceId: "runtime-1",
+          limits: { maxRows: 4, pruneBatchRows: 2 },
+        });
+        store.prepare("run-after-sibling-0", {
+          now: RETENTION_MS + 3001,
+          contextId: "ctx-after-sibling-0",
+          limits: { maxRows: 3, pruneBatchRows: 2 },
+        });
+        store.prepare("run-after-sibling-1", {
+          now: RETENTION_MS + 3002,
+          contextId: "ctx-after-sibling-1",
+          limits: { maxRows: 3, pruneBatchRows: 2 },
+        });
+        expect(work.counts.count).toBe(2);
+        expect(work.counts.freshness).toBe(0);
+        expect(
+          rows(
+            opened.db,
+            "SELECT context_id FROM execution_identity_contexts ORDER BY created_at ASC",
+          ).map((row) => row.context_id),
+        ).toEqual(["ctx-sibling-0", "ctx-after-sibling-0", "ctx-after-sibling-1"]);
+      } finally {
+        sibling.db.close();
+      }
+    } finally {
+      work.restore();
+    }
+  });
+
+  it("caches execution decision fact retention bounds and invalidates on sibling commits", () => {
+    seedExecutionContext(store.options);
+    const opened = store.open();
+    if (isPostgresSqlConnection(opened.db)) {
+      throw new Error("expected SQLite state database");
+    }
+    const work = trackSqliteStatementExecutions(
+      opened.db,
+      ["count", "delete", "freshness"],
+      (sql) => {
+        if (/\bdata_version\b/iu.test(sql)) {
+          return "freshness";
+        }
+        if (sql.includes('from "execution_decision_facts"') && sql.includes("count(*)")) {
+          return "count";
+        }
+        if (sql.startsWith('delete from "execution_decision_facts"')) {
+          return "delete";
+        }
+        return null;
+      },
+    );
+    try {
+      for (let i = 0; i < 5; i++) {
+        recordExecutionDecisionFactInDatabase(receipt(`cached-${i}`, 100 + i), {
+          ...store.options,
+          database: opened,
+          now: 200 + i,
+        });
+      }
+      expect(work.counts.count).toBe(1);
+      expect(work.counts.delete).toBe(0);
+
+      recordExecutionDecisionFactInDatabase(receipt("after-expiry", RETENTION_MS + 1000), {
+        ...store.options,
+        database: opened,
+        now: RETENTION_MS + 1000,
+      });
+      expect(work.counts.count).toBe(1);
+      expect(work.counts.delete).toBe(1);
+      expect(count(opened.db, "execution_decision_facts")).toEqual({ count: 1 });
+
+      for (let i = 0; i < 5; i++) {
+        recordExecutionDecisionFactInDatabase(receipt(`overflow-${i}`, RETENTION_MS + 2000 + i), {
+          ...store.options,
+          database: opened,
+          now: RETENTION_MS + 2000 + i,
+          limits: { maxRows: 3, pruneBatchRows: 2 },
+        });
+      }
+      expect(work.counts.count).toBe(1);
+      expect(work.counts.delete).toBe(4);
+      expect(work.counts.freshness).toBe(0);
+      expect(count(opened.db, "execution_decision_facts")).toEqual({ count: 3 });
+
+      const sibling = { ...opened, db: openNodeSqliteDatabase(opened.path) };
+      try {
+        recordExecutionDecisionFactInDatabase(receipt("sibling-0", RETENTION_MS + 3000), {
+          ...store.options,
+          database: sibling,
+          now: RETENTION_MS + 3000,
+          limits: { maxRows: 4, pruneBatchRows: 2 },
+        });
+        recordExecutionDecisionFactInDatabase(receipt("after-sibling-0", RETENTION_MS + 3001), {
+          ...store.options,
+          database: opened,
+          now: RETENTION_MS + 3001,
+          limits: { maxRows: 3, pruneBatchRows: 2 },
+        });
+        recordExecutionDecisionFactInDatabase(receipt("after-sibling-1", RETENTION_MS + 3002), {
+          ...store.options,
+          database: opened,
+          now: RETENTION_MS + 3002,
+          limits: { maxRows: 3, pruneBatchRows: 2 },
+        });
+        expect(work.counts.count).toBe(2);
+        expect(work.counts.freshness).toBe(0);
+        expect(
+          rows(
+            opened.db,
+            "SELECT receipt_id FROM execution_decision_facts ORDER BY occurred_at ASC",
+          ).map((row) => row.receipt_id),
+        ).toEqual(["sibling-0", "after-sibling-0", "after-sibling-1"]);
+      } finally {
+        sibling.db.close();
+      }
     } finally {
       work.restore();
     }
