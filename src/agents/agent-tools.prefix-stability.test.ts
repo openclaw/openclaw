@@ -897,12 +897,21 @@ it("keeps one owner list across a participant turn in a shared session", async (
 it("lists the owner's file mutation tools to a guest but refuses those outside its invitation", async () => {
   const { sessionKey, operator } = await webchatSession();
   const workspaceDir = sessionDirs.make();
+  const seed = path.join(workspaceDir, "seed.txt");
+  await fs.writeFile(seed, "seed");
   const owner = createOpenClawCodingTools({ ...operator, workspaceDir });
   const participant = prepareParticipationTestRun({
     kind: "send",
     profileId: "guest-profile",
     sessionKey,
     tools: ["exec", "read", "sessions_spawn", "sessions_yield"],
+    source: {
+      agentId: "main",
+      sessionId: "webchat-session",
+      lifecycleRevision: null,
+      creatorProfileId: "creator",
+      root: workspaceDir,
+    },
   });
   const guestTurn = createOpenClawCodingToolsInternal({
     ...operator,
@@ -915,7 +924,7 @@ it("lists the owner's file mutation tools to a guest but refuses those outside i
   expect(surface(guestTurn)).toEqual(surface(owner));
   const calls = {
     write: { path: "guest.txt", content: "guest" },
-    edit: { path: "guest.txt", edits: [{ oldText: "guest", newText: "edited" }] },
+    edit: { path: "seed.txt", edits: [{ oldText: "seed", newText: "edited" }] },
     apply_patch: { input: "*** Begin Patch\n*** Add File: guest.txt\n+guest\n*** End Patch" },
   };
   for (const [name, args] of Object.entries(calls)) {
@@ -928,4 +937,5 @@ it("lists the owner's file mutation tools to a guest but refuses those outside i
     });
   }
   await expect(fs.access(path.join(workspaceDir, "guest.txt"))).rejects.toThrow();
+  await expect(fs.readFile(seed, "utf8")).resolves.toBe("seed");
 });
