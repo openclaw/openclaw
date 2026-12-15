@@ -1,7 +1,10 @@
 import fs from "node:fs";
-import path from "node:path";
+import { resolveStateDir } from "../config/state-dir.js";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
-import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
+import {
+  resolveClientCredentialStorePath,
+  resolveLegacyClientCredentialSources,
+} from "./client-credential-paths.js";
 import { readClientCredentialReceipt } from "./client-credential-readiness.js";
 import type { ClientCredentialReceipt } from "./client-credential-receipt.js";
 import {
@@ -25,15 +28,6 @@ import type {
 } from "./state-migrations.device-identity.types.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
 
-const DOCTOR_CLAIM_SUFFIX = ".doctor-importing";
-const NATIVE_CLAIM_SUFFIX = ".native-importing";
-
-const IDENTITY_SOURCES = [
-  ["primary", "device.json"],
-  ["node", "node-device.json"],
-  ["shareExtension", "share-device.json"],
-] as const;
-
 type CanonicalIdentity = "readable" | "invalid" | "unreadable";
 type IdentityKey = LegacyDeviceIdentitySource["identityKey"];
 export type ClientCredentialFacts = {
@@ -51,13 +45,16 @@ function classifyCanonicalRead(read: () => unknown): CanonicalIdentity {
 }
 
 export function readClientCredentialFacts(env: NodeJS.ProcessEnv): ClientCredentialFacts {
+  const identities = resolveLegacyClientCredentialSources(resolveStateDir(env)).filter(
+    (source) => source.kind === "identity",
+  );
   const facts: ClientCredentialFacts = {
     legacyImports: {},
     canonical: { primary: "unreadable", node: "unreadable", shareExtension: "unreadable" },
   };
   withArtifactPreservingStateReads(() => {
     if (fs.existsSync(`${resolveClientCredentialStorePath(env)}-journal`)) {
-      for (const [identityKey] of IDENTITY_SOURCES) {
+      for (const { profile: identityKey } of identities) {
         facts.canonical[identityKey] = classifyCanonicalRead(() =>
           readStoredDeviceIdentityReadOnly({ env, identityKey }),
         );
@@ -72,7 +69,7 @@ export function readClientCredentialFacts(env: NodeJS.ProcessEnv): ClientCredent
       facts.legacyImports =
         owner.transaction(() => readClientCredentialReceipt(owner.database))?.receipt
           .legacyImports ?? {};
-      for (const [identityKey] of IDENTITY_SOURCES) {
+      for (const { profile: identityKey } of identities) {
         facts.canonical[identityKey] = classifyCanonicalRead(() =>
           identityFromCredentialResult(
             owner.run({ kind: "identity.read", identity_key: identityKey }),
@@ -95,15 +92,14 @@ export function detectLegacyDeviceIdentity(params: {
 }): LegacyDeviceIdentityDetection {
   const env = { ...(params.env ?? process.env), OPENCLAW_STATE_DIR: params.stateDir };
   const doctorAuthorized = params.doctorOnlyStateMigrations === true;
-  const located = IDENTITY_SOURCES.map(([identityKey, filename]) => {
-    const sourcePath = path.join(params.stateDir, "identity", filename);
-    return {
+  const located = resolveLegacyClientCredentialSources(params.stateDir)
+    .filter((source) => source.kind === "identity")
+    .map(({ profile: identityKey, sourcePath, claimPath, nativeClaimPath }) => ({
       identityKey,
       sourcePath,
-      claimPath: `${sourcePath}${DOCTOR_CLAIM_SUFFIX}`,
-      nativeClaimPath: `${sourcePath}${NATIVE_CLAIM_SUFFIX}`,
-    };
-  });
+      claimPath,
+      nativeClaimPath,
+    }));
   const retained = located.map(
     (source) =>
       pathMayExistSync(source.sourcePath) &&

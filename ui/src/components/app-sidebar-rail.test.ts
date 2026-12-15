@@ -112,6 +112,10 @@ async function openAgentMenu(sidebar: Sidebar) {
   await vi.dynamicImportSettled();
   await sidebar.updateComplete;
 }
+function openPinMenu(sidebar: Sidebar, pin: Element) {
+  pin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  return sidebar.updateComplete;
+}
 async function removePin(sidebar: Sidebar) {
   expect(sidebar.querySelector(".sidebar-rail-pin-menu")).not.toBeNull();
   await click(sidebar, '.sidebar-rail-pin-menu [data-value="remove"]');
@@ -377,8 +381,7 @@ describe("personal navigation rail", () => {
     expect(rail(sidebar, "person:offline")).toBe(person);
     expect(pin.querySelector("a")).toBe(pinLink);
     await sidebar.sidebarMenus.preloadMenuRenderer();
-    pin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    await sidebar.updateComplete;
+    await openPinMenu(sidebar, pin);
     await removePin(sidebar);
     expect(sidebar.sidebarEntries).toEqual(retained);
   });
@@ -428,10 +431,7 @@ describe("personal navigation rail", () => {
         "true",
       );
       await sidebar.sidebarMenus.preloadMenuRenderer();
-      rail(sidebar, "portal:notes")!.dispatchEvent(
-        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-      );
-      await sidebar.updateComplete;
+      await openPinMenu(sidebar, rail(sidebar, "portal:notes")!);
       await removePin(sidebar);
       expect(sidebar.sidebarEntries).toEqual(["route:cron"]);
       expect(rail(sidebar, "portal:notes")).toBeNull();
@@ -454,10 +454,7 @@ describe("personal navigation rail", () => {
     ]);
     await sidebar.sidebarMenus.preloadMenuRenderer();
     for (let step = 0; step < 2; step += 1) {
-      rail(sidebar, "portal:notes")!.dispatchEvent(
-        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-      );
-      await sidebar.updateComplete;
+      await openPinMenu(sidebar, rail(sidebar, "portal:notes")!);
       await click(sidebar, '.sidebar-rail-pin-menu [data-value="before"]');
     }
     expect(sidebar.sidebarEntries).toEqual([
@@ -494,10 +491,7 @@ describe("personal navigation rail", () => {
       "route:usage",
       "more",
     ]);
-    rail(sidebar, "portal:notes")!.dispatchEvent(
-      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-    );
-    await sidebar.updateComplete;
+    await openPinMenu(sidebar, rail(sidebar, "portal:notes")!);
     await removePin(sidebar);
     await click(sidebar, "[data-rail-more]");
     await vi.dynamicImportSettled();

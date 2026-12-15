@@ -77,6 +77,7 @@ describe("one-shot Gateway inference", () => {
       agentId: "main",
       isControlUiVisible: false,
       lifecycleGeneration: "test-generation",
+      replyOwnedByPeerSession: false,
     });
   });
 

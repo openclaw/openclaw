@@ -1,6 +1,7 @@
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  isQueueStatusNotice,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
 import { isToolResultPrompt } from "../../auto-reply/reply/dispatch-from-config.payloads.js";
@@ -99,7 +100,8 @@ export function createChatSendLateFollowupDisposition(params: {
           }
           progressPayloads.push(
             ...payloads.filter(
-              (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== "queued",
+              (payload) =>
+                !isQueueStatusNotice(getReplyPayloadMetadata(payload)?.queueAdmissionNotice),
             ),
           );
           await params.deliver({

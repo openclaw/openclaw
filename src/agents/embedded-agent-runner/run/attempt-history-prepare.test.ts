@@ -490,10 +490,12 @@ it.each([
       });
       Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
     }
+    const onAgentEvent = vi.fn();
     Object.assign(fixture.input.attempt, {
       replayCurrentTranscript: true,
       userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
       contextTokenBudget: 64_000,
+      onAgentEvent,
     });
     Object.assign(fixture.input.prepared.sessionRuntime, {
       sessionManager: SessionManager.inMemory("/tmp/s11-hierarchy"),
@@ -514,6 +516,8 @@ it.each([
       // The request is history the cap bounds, not part of the admitted turn.
       expect(texts[0]).toContain("[OpenClaw context handoff]");
       expect(texts.some((text) => text.includes(request.content))).toBe(false);
+      // The model reads omitted turns through the pointer; the user is not told to resend them.
+      expect(onAgentEvent).not.toHaveBeenCalled();
     } else {
       expect(texts.some((text) => text.includes("[OpenClaw context handoff]"))).toBe(false);
       expect(sent.flatMap((message) => (message.role === "user" ? [message.content] : []))).toEqual(

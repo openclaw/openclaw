@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import {
@@ -59,6 +60,7 @@ import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targe
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
+  enqueueAutomationSystemEvent,
   peekDeliverableSystemEventEntries,
   peekSystemEventEntries,
   resetSystemEventsForTest,
@@ -161,6 +163,71 @@ it("records operation-only Stop for a staged event before execution", async ({ s
     },
   );
 });
+
+it.for(["stop", "custody-changed"] as const)(
+  "settles a scheduled notice when dispatch is reported after %s",
+  (reason, { signal, onTestFinished }) =>
+    runEventFixture("scheduled-dispatch-stop", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+      const scope = { agentId: "main", sessionKey: "agent:main:scheduled-dispatch-stop" };
+      await replaceSessionEntry(scope, { sessionId: "scheduled-dispatch-stop", updatedAt: 1 });
+      const job = makeCronJob({
+        agentId: scope.agentId,
+        sessionTarget: `session:${scope.sessionKey}`,
+      });
+      let stopped = false;
+      let current = true;
+      const assertCurrent = () => {
+        if (!current) {
+          throw new Error("notice custody changed");
+        }
+      };
+      const onSettled = vi.fn();
+      enqueueAutomationSystemEvent(
+        "pending notice",
+        { sessionKey: resolveSystemEventQueueKey(scope.sessionKey, scope.agentId) },
+        {
+          jobId: job.id,
+          assertCurrent,
+          onSettled,
+        },
+      );
+      using execution = vi
+        .spyOn(agentExecution, "executeAgentTurn")
+        .mockImplementationOnce(async (params) => {
+          const event = expectDefined(
+            params.followupRun.run.internalEventExecution,
+            "scheduled event",
+          );
+          await event.beforeScheduledStart?.("launched");
+          expect(onSettled).not.toHaveBeenCalled();
+          if (reason === "stop") {
+            stopped = expectDefined(params.replyOperation, "event operation").abortByUser();
+          } else {
+            current = false;
+          }
+          expect.soft(() => event.onStarted("cli")).toThrow();
+          expect.soft(onSettled).not.toHaveBeenCalled();
+          event.onCliLaunch?.();
+          event.onStarted("launched");
+          throw new Error("operation stopped after dispatch");
+        });
+      const result = await runCronSessionTurn({
+        ...TEST_SCHEDULED_TURN,
+        assertCurrent,
+        ...scope,
+        cfg,
+        job,
+        text: request,
+        abortSignal: signal,
+        deliveryAttemptFence: null,
+      });
+      expect(execution).toHaveBeenCalledOnce();
+      expect(stopped).toBe(reason === "stop");
+      expect(onSettled).toHaveBeenCalledExactlyOnceWith(true);
+      expect(result).toMatchObject({ status: "error", executionStarted: true });
+    }),
+);
 
 it("keeps a stopped event input in preparation through committed staging", ({
   signal,
@@ -540,8 +607,10 @@ it.for([
           job.state = { runningAtMs: started, nextRunAtMs: due };
         }
         let automationRunId: string | undefined;
+        let modelAt = 0;
         model.mockReset().mockImplementation(async (params) => {
           await admitModelTurn(params);
+          modelAt = Date.now();
           automationRunId = expectDefined(params.runId, "automation run id");
           await params.onBlockReply?.({
             text: "Unsettled reasoning must stay private.",
@@ -635,6 +704,13 @@ it.for([
           expect(facts.map((fact) => fact?.content)).toEqual(
             progress && !nativeOnly ? [[{ type: "text", text: summary }]] : [],
           );
+          if (notificationDisabled) {
+            const automation = asOptionalRecord(facts[0]?.openclawAutomation);
+            const turn = asOptionalRecord(automation?.turn);
+            expect(automation?.jobId).toBe(job.id);
+            expect(turn?.startedAtMs).toBeLessThanOrEqual(modelAt);
+            expect(turn?.endedAtMs).toBeGreaterThanOrEqual(modelAt);
+          }
           if (progress) {
             expect(outcome).toMatchObject({
               summary,

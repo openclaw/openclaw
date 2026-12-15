@@ -4,7 +4,9 @@ import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
   deferBoundaryMaintenanceOnce,
@@ -39,6 +41,7 @@ import type { runCompactionHooks, runPostCompactionSideEffects } from "../compac
 import { log } from "../logger.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
+import { runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
 import {
   estimateProjectedRequestTokenPressure,
   estimateToolSchemaTokenPressure,
@@ -112,6 +115,7 @@ export function createRequestBoundaryCompaction(params: {
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   onCompacted: () => void;
+  beforeBoundaryCompaction?: () => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
     | "sessionId"
@@ -254,7 +258,8 @@ export function createRequestBoundaryCompaction(params: {
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
       idle?: PromptCacheIdleCompaction,
-    ): Promise<void> => {
+    ): Promise<Error | undefined> => {
+      let compactionError: Error | undefined;
       if (params.hookContext) {
         const { runCompactionHooks } = await import("../compaction-hooks.js");
         await runCompactionHooks({
@@ -272,13 +277,17 @@ export function createRequestBoundaryCompaction(params: {
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
+        onError: (error) => {
+          compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
+        },
         ...(idle ? { precomputed: idle } : {}),
       });
       assertActive();
       if (!compacted) {
-        return;
+        return compactionError;
       }
       await finishCompaction(compacted, idle);
+      return undefined;
     };
     const manager = params.session.sessionManager;
     const idle = idleKey
@@ -413,8 +422,11 @@ export function createRequestBoundaryCompaction(params: {
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
-    const continueWithoutCompaction = () => {
+    const continueWithoutCompaction = (compactionError?: Error) => {
       if (overWindow) {
+        if (compactionError !== undefined) {
+          throw compactionError;
+        }
         throw new Error(`Auto-compaction failed. ${CONTEXT_OVERFLOW_ERROR_MESSAGE}`);
       }
       return undefined;
@@ -425,10 +437,21 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && params.isToolBoundarySafe?.() !== true) {
       return undefined;
     }
+    // The warm request may differ only outside the cached prefix. Where the protocol keeps
+    // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
+    const memoryCheckpoint = params.beforeBoundaryCompaction;
+    await runCompactionMemoryCheckpoint({
+      ...(memoryCheckpoint
+        ? {
+            checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => memoryCheckpoint()),
+          }
+        : {}),
+      assertActive,
+    });
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
-    await compact(
+    const compactionError = await compact(
       overWindow || params.projectedHistory
         ? undefined
         : async (instructions, signal, onProgress) => {
@@ -472,6 +495,6 @@ export function createRequestBoundaryCompaction(params: {
     );
     failed = true;
     log.warn("Request-boundary compaction committed nothing; continuing without it");
-    return continueWithoutCompaction();
+    return continueWithoutCompaction(compactionError);
   };
 }

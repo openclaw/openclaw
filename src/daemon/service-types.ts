@@ -158,7 +158,11 @@ export type SystemdServiceReadBinding = {
 
 export type GatewayServiceCommandInspection =
   | { kind: "absent" }
-  | { kind: "present"; command?: GatewayServiceCommandConfig }
+  | {
+      kind: "present";
+      command?: GatewayServiceCommandConfig;
+      systemdReadTarget?: SystemdServiceReadTarget;
+    }
   | { kind: "unavailable"; error: unknown };
 
 export type SystemdServiceReadTarget = Pick<
@@ -178,6 +182,7 @@ export type SystemdGatewayInstallation =
 
 export type GatewayServiceReadOptions = {
   inspectStateIdentity?: boolean;
+  checkDeadline?: () => number;
   systemdReadTarget?: SystemdServiceReadTarget;
   systemdReadBinding?: SystemdServiceReadBinding;
   timeoutMs?: number;

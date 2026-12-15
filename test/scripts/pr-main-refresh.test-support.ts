@@ -50,8 +50,6 @@ function createFixtureGit(root: string) {
     TMPDIR: root,
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
-    // The source template is copied immediately after commits; a detached
-    // repack must not remove loose objects while that copy is reading them.
     GIT_CONFIG_PARAMETERS: "'maintenance.auto=false' 'gc.auto=0'",
     GIT_ALLOW_PROTOCOL: "file",
     GIT_TERMINAL_PROMPT: "0",
@@ -61,8 +59,6 @@ function createFixtureGit(root: string) {
   const backendDirectory = join(root, "git-backend");
   mkdirSync(backendDirectory);
   const realGit = join(backendDirectory, "native-git");
-  // A configured Git wrapper may resolve its backend through PATH again.
-  // Retain the private handoff's Node shim but exclude later Git instrumentation.
   writeFileSync(
     realGit,
     `#!/bin/sh\nexport PATH=${shellQuote(handoff.env.PATH)}\nexec ${shellQuote(configuredGit)} "$@"\n`,
@@ -132,14 +128,10 @@ function createMainRefreshTemplate(directory: string, perWorktreeConfig: boolean
   git(canonical, "push", "origin", `${gateMain}:refs/heads/gate-movement`);
   git(canonical, "push", "origin", `${movedMain}:refs/heads/movement`);
   git(canonical, "checkout", "--detach", main);
-  // Pack private checkout copies, retaining unreferenced objects such as sameTreeHead.
-  // Leave origin loose so filtered-fetch fixtures keep their original transport behavior.
   git(canonical, "repack", "-ad", "--keep-unreachable");
   return { canonical, origin, main, head, sameTreeHead, movedMain, gateMain };
 }
 
-// Keep the complete wrapper/lock/entry/gate owners. Command resolution, Git
-// transport faults, and GitHub responses are synthetic.
 export function createMainRefreshFixture(
   directory: string,
   options: {
@@ -148,8 +140,6 @@ export function createMainRefreshFixture(
     precreateWorktree?: boolean;
   } = {},
 ) {
-  // Existing regression fixtures retain worktreeConfig; acceleration starts with
-  // a distinct pristine fixture, never a shared-config reset after sparse use.
   const perWorktreeConfig = options.perWorktreeConfig !== false;
   let template = fixtureTemplates.get(perWorktreeConfig);
   if (!template) {
@@ -181,9 +171,6 @@ export function createMainRefreshFixture(
     );
     configureRepository(canonical, perWorktreeConfig);
   } else {
-    // Copy complete object stores (including sameTreeHead), never shared refs or
-    // hardlinks. Create worktrees afterward so their absolute back-links stay local.
-    // The wrapper's process-group runner executes canonical scripts/pr directly.
     copyTreeCloseOnExec(template.canonical, canonical);
   }
   const repository = {
@@ -400,8 +387,6 @@ if (mainFetch && result.status === 0) {
 process.exit(result.status ?? 1);
 `,
   );
-  // Only stateful faults need Node. Record observation-only decisions in the
-  // shell so repeated diff/ref guards do not boot another runtime for real Git.
   writeFileSync(
     join(bin, "git"),
     `#!/bin/sh
@@ -742,8 +727,6 @@ exec grep "$@"
   env.OPENCLAW_GH_BIN = join(bin, "gh");
   env.GH_REPO = "fixture/repo";
   env.OPENCLAW_TESTBOX = "1";
-  // Advance only the real watcher's polling clock, so a stuck CI fixture
-  // reaches its normal deadline without an hour-long regression test.
   const clock = join(root, "watch-clock.mjs");
   writeFileSync(
     clock,
@@ -776,8 +759,6 @@ if (process.argv[1]?.endsWith('/watch-pr-ci.mts')) {
     assertPrivateHandoffVerified: () => handoff.assertProvisionersInjected(),
     metadata,
     enableReviewTests() {
-      // Keep the native bootstrap, guard and evidence writer; only the package
-      // command is synthetic, so these cases never install or run another suite.
       writeFileSync(
         join(bin, "pnpm"),
         prelude +
@@ -795,8 +776,6 @@ console.log(args.slice(2).join('\\n'));
       );
     },
     seedPreparedMerge() {
-      // Merge-only cases need prepared inputs, not another prepare/gates/push run.
-      // Preparation lifecycle cases still create these artifacts through the wrapper.
       git(worktree, "checkout", "-B", "pr-42-prep", head);
       git(worktree, "update-ref", "refs/heads/pr-42", head);
       writeFiles(local, {
@@ -875,7 +854,6 @@ console.log(args.slice(2).join('\\n'));
       return result;
     },
     shell(command: string, shellOptions: { supervised?: boolean } = {}) {
-      // Sourced helpers bypass the entrypoint's Darwin heredoc protection.
       const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
       const args = [
         "-c",

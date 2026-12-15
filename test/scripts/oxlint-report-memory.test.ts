@@ -31,13 +31,10 @@ it.for([
   "bounds advisory capture, preserves warnings, and respects stdout backpressure: %j",
   async ({ evidence, status, ci }) => {
     const root = createTempDir("oxlint-report-memory-");
-    // Keep advisory-report locks local even under an ancestor checkout.
     fs.mkdirSync(path.join(root, ".git"));
     const config = path.join(root, "config.json");
     fs.writeFileSync(config, JSON.stringify({ rules: { "max-statements": "error" } }));
     const summary = path.join(root, "summary.md");
-    // Multibyte output crosses the byte budget below the old character limit.
-    // A warning-only success must remain visible; malformed failures still stream.
     const chunks =
       status === 0
         ? [

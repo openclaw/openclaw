@@ -281,6 +281,9 @@ export async function executePreparedCliRun(
       }
     : backend;
   const inputImages = promptContext?.forkInputImages ?? imagePayload.images ?? [];
+  if (params.beforePrompt && !nodePlacement && !manualCompaction && backendResolved.encodeInput) {
+    await params.beforePrompt();
+  }
   const encodedInput =
     !nodePlacement && !manualCompaction
       ? backendResolved.encodeInput?.({ prompt, images: inputImages })

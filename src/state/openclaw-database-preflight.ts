@@ -12,6 +12,7 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
+import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import {
   AgentDatabaseAdmissionError,
   canIsolateAgentDatabase,
@@ -616,10 +617,16 @@ export async function preflightOpenClawDatabaseSchemas(
           }
         }
         recordPreparedSchemaHeader?.(schemaInspection);
-        if (schemaInspection.readReady) {
+        const journalPreparationPending =
+          options.requireStartupMigrationReadiness &&
+          !getDatabaseEngineInput("agent") &&
+          resolvePathJournalPolicy(realAgentPath) === "rollback";
+        if (schemaInspection.readReady && !journalPreparationPending) {
           (inspection.readReadyAgentPaths ??= []).push(realAgentPath);
         }
-        return schemaInspection.preparationPending ? "defer" : undefined;
+        return schemaInspection.preparationPending || journalPreparationPending
+          ? "defer"
+          : undefined;
       } catch (error) {
         if (options.signal?.aborted) {
           throw error;

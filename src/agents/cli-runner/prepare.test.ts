@@ -47,6 +47,8 @@ import type {
 } from "../../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { createHookRunner } from "../../plugins/hooks.js";
+import { createHookRunnerWithRegistry } from "../../plugins/hooks.test-fixtures.js";
+import * as hostHookState from "../../plugins/host-hook-state.js";
 import {
   clearMemoryPluginState,
   registerTestMemoryPromptBuilder,
@@ -1475,6 +1477,20 @@ describe("prepareCliRunContext", () => {
       expect(context.openClawHistoryPrompt).toContain("Room context:\nAlice: lunch?");
       expect(context.openClawHistoryPrompt).toContain("Current event:\nBob: yes");
     });
+  });
+
+  it("keeps the prompt unread when queued context fails before plugin dispatch", async () => {
+    const beforePrompt = vi.fn(async () => {});
+    const handler = vi.fn();
+    const { runner } = createHookRunnerWithRegistry([{ hookName: "before_prompt_build", handler }]);
+    mockGetGlobalHookRunner.mockReturnValue(runner);
+    using drain = vi
+      .spyOn(hostHookState, "drainPluginNextTurnInjectionContext")
+      .mockRejectedValueOnce(new Error("session unavailable"));
+    await fixture.prepare({ runId: "cli-drain-failure", beforePrompt });
+    expect(drain).toHaveBeenCalledOnce();
+    expect(handler).not.toHaveBeenCalled();
+    expect(beforePrompt).not.toHaveBeenCalled();
   });
 
   it("marks inter-session prompts after CLI prompt-build hook context is applied", async () => {

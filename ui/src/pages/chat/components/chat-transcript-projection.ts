@@ -1,4 +1,5 @@
 import { merge } from "solid-js";
+import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
 import { i18n } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
@@ -338,12 +339,21 @@ export function projectChatTranscript(
       toggleExpansionState(expandedUserMessages, messageId);
     },
   };
+  const saved = readModelFallbackNotice(transcriptChain.fallback?.source);
+  const fallbackModel = props.runWorking && props.runId ? props.fallbackModel : undefined;
+  const recorded = fallbackModel && transcriptChain.recordedBackups?.has(fallbackModel);
+  const attempting =
+    fallbackModel && !recorded && props.startupLabel
+      ? `${props.startupLabel}: ${fallbackModel}`
+      : undefined;
+  const startupLabel =
+    recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
     bubbleActivityActive: bubbleActivityGroupKey !== undefined,
     assistant: assistantIdentity,
-    startupLabel: props.startupLabel,
+    startupLabel,
     retryAt: props.retryAt,
     waitingApproval: props.waitingApproval,
     waitingSubagents: subagents.wait
@@ -464,7 +474,7 @@ export function projectChatTranscript(
     activityGroupKey,
     Boolean(props.runWorking),
     Boolean(props.runFinalizing),
-    props.startupLabel,
+    startupLabel,
     props.retryAt,
     Boolean(props.waitingApproval),
     props.questionPrompts,
@@ -557,18 +567,6 @@ export function projectChatTranscript(
     });
   }
   const transcriptRows = projectTranscriptRows(rows, contentRows, !searchFiltering);
-  const contextDependencies = {
-    onRetryRun: props.onRetryRun,
-    retryTimer: props.retryTimer,
-    onStartNewSession: props.onStartNewSession,
-    failureActionsRunId: props.failureActionsRunId,
-    modelCatalog: props.modelCatalog,
-    displayFacts: props.displayFacts,
-    replyMessageAccess: props.replyMessageAccess,
-    sessionKey: props.sessionKey,
-    currentAgentId: props.currentAgentId,
-    fullMessageAgentId: props.fullMessageAgentId,
-  };
   const renderDependencies = createTranscriptRenderDependencies(
     state.transcriptRenderDependencies,
     (item) => {
@@ -583,7 +581,7 @@ export function projectChatTranscript(
       return [
         liveStatusSignature(item),
         item.kind === "stream" || item.key === liveItem?.key ? resolveLiveStream : undefined,
-        ...transcriptContextDependencies(item, loadedReplySources, contextDependencies, presented),
+        ...transcriptContextDependencies(item, loadedReplySources, props, presented),
         ...(pendingSteerForMessage
           ? groups.flatMap((group) =>
               group.messages.map(({ message }) => pendingSteerForMessage(message)),
@@ -738,8 +736,17 @@ export function projectChatTranscript(
       return transcript.render(
         transcriptRows,
         renderRow,
-        latestTranscriptAnnouncement(collapsedItems, liveItem),
-        props.announceTranscript !== false && !search.open && !props.loading,
+        {
+          reply: latestTranscriptAnnouncement(collapsedItems, liveItem),
+          fallback: transcriptChain.fallback,
+          attempt:
+            attempting && fallbackModel && props.runId
+              ? { runId: props.runId, model: fallbackModel, text: attempting }
+              : undefined,
+          saved,
+          messages: props.messages,
+        },
+        props.announceTranscript !== false && !search.open && !props.loading && !props.restoring,
         header,
         props.transcriptVisible ?? true,
         props.applicationContext,

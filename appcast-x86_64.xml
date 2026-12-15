@@ -3,6 +3,258 @@
     <channel>
         <title>OpenClaw</title>
         <item>
+            <title>2026.12.11</title>
+            <pubDate>Mon, 14 Dec 2026 12:15:37 +0000</pubDate>
+            <link>https://raw.githubusercontent.com/openclaw/openclaw/main/appcast-x86_64.xml</link>
+            <sparkle:version>2612001190</sparkle:version>
+            <sparkle:shortVersionString>2026.12.11</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.2</sparkle:minimumSystemVersion>
+            <description><![CDATA[<h2>OpenClaw 2026.12.11</h2>
+<h3>Highlights</h3>
+<ul>
+<li>Group tool and media permissions now follow the requester for the current turn, including voice-note delivery in WhatsApp and Discord (#218339, #218492, #204121, #204120). Thanks @obviyus and @Yigtwxx.</li>
+<li>Gateway restarts and interrupted deliveries now preserve working chats and recover acknowledged follow-ups and partially confirmed replies (#217796, #209840, #218084, #218720, #216540). Thanks @steipete, @daniel-lxs, @obviyus, @MertBasar0, and @mcaxtr.</li>
+<li>ACP editor chats now show questions and answers, recover queued replies after reconnect, and honor agent capabilities when continuing a conversation (#218013, #218274, #218201, #218134, #218122, #218015, #217199, #217522, #216805). Thanks @obviyus, @daniel-lxs, and @mushuiyu886.</li>
+<li>Updates now honor the requested Git release tag and recover more reliably on Linux and Windows (#218028, #218027, #201893, #217791, #218370, #218296, #216488, #215746). Thanks @daniel-lxs, @sukhdeepjohar, @obviyus, and @printbyme.</li>
+<li>Model selection now accepts refs from the selected native or ACP runtime, preserves chat permissions, and keeps Doctor from rewriting valid runtime models (#218665, #195073, #217458, #217456, #217259, #217257). Thanks @joshavant, @saariuslystoned, @etzelm, @obviyus, @RomneyDa, and @stealthybear.</li>
+<li>Native ACP sessions now honor Codex app and plugin settings and stop silent or idle agent processes when appropriate (#218137, #218079, #218054). Thanks @obviyus, @klaasisbaas, and @daniel-lxs.</li>
+</ul>
+<h3>Changes</h3>
+<ul>
+<li>Google AI Ultra: see your remaining monthly allowance and reset date in Models, Usage, and <code>/status</code>, and how much you’ve used in the chat context panel (#218836). Thanks @obviyus.</li>
+<li>Plugin SDK: expose vendor model metadata for hosted models, and use it for Microsoft Foundry and Vercel AI Gateway capabilities (#217967, #217977, #217982). Thanks @obviyus.</li>
+</ul>
+<h3>Fixes</h3>
+<ul>
+<li>Access: keep fallback downgrade-only, let already-admitted recaps and cron updates finish, and verify automation access following upgrades (#218551, #218365, #217557). Thanks @VACInc, @obviyus, and @joshavant.</li>
+<li>Sandboxing: require consent before new Podman sandboxes get host access, preserve operator-defined OpenShell policies (new OpenShell sandboxes now require OpenShell 0.1.5 or newer) create their trusted working directory on fresh installs, and stop remote sandbox workspace uploads from failing after a successful transfer, and flag inline SSH sandbox credentials (#217319, #215736, #217388, #217359). Thanks @anmol0b, @daniel-lxs, and @joshavant.</li>
+<li>MCP: honor per-client tool grants, cancel proxy requests promptly, and restore GitHub access for CLI-runtime agents using the MCP bridge (#218313, #210521, #201228, #201195). Thanks @daniel-lxs, @VIOLETee0, @vincentkoc, @wangmiao0668000666, @obviyus, and @ceo633.</li>
+<li>Tool safety: strengthen model-review boundaries, keep Doctor-repaired safe bins stdin-only, and align security audits with actual tool and plugin access (#217383, #216942, #216918, #217298, #217276, #217866). Thanks @jesse-merhi, @anmol0b, @etzelm, and @obviyus.</li>
+<li>Secrets: preserve credentials and newly saved auth profiles during migrations or apply preflight, and stop onboarding when ref-mode keys disagree (#218501, #218078, #217744, #218252, #218224, #201457, #201401). Thanks @daniel-lxs, @JSMandrik, @LiuwqGit, @obviyus, and @anmol0b.</li>
+<li>Pairing and node permissions: require explicit command ownership, revoke bootstrap access when devices are removed, and honor authorization when resuming Codex on a node (#214849, #214838, #215717, #215716, #215756, #215654). Thanks @anmol0b, @SunnyShu0925, and @joshavant.</li>
+<li>Setup and diagnostics: redact Gmail webhook tokens, keep ClawHub sign-in on the configured registry, and warn about public Funnel access (#214867, #214859, #215580, #217075, #217066). Thanks @anmol0b and @joshavant.</li>
+<li>Chat lifecycle: bind completion to the current steered input, wake parent sessions for queued follow-ups, and keep subagents and queued events tied to the right Gateway lifecycle (#218523, #218477, #214547, #214545, #218333, #218348). Thanks @zhangguiping-xydt, @hannesrudolph, @stealthybear, @obviyus, @VACInc, and @daniel-lxs.</li>
+<li>Chat history: keep internal notices out of previews and titles, show native harness failure reasons, allow interrupted chats to start new goals, and keep files an agent modified visible after repeated compaction (#218525, #217974, #217751). Thanks @obviyus and @etzelm.</li>
+<li>Control UI: keep delivered messages out of the queue, send “wait” as a message instead of stopping the active chat, and keep the command palette keyboard selection while results scroll (#218183, #218676). Thanks @obviyus and @hannesrudolph.</li>
+<li>Session storage: fork oversized conversations without large tool results, keep writes and agent lists responsive during cleanup and recovery, and let Doctor finish repairs before reopening the database (#218141, #217687, #202937, #200765, #200739, #211786, #205430). Thanks @obviyus, @brandon-julio-t, @steipete, @ericcaiwx-star, @jorden2895, @noelillinger, and @blankjw.</li>
+<li>Cron: retry exit admission when SQLite is busy, recover recurring runs after result-save failures, and settle alerts from provider acknowledgments (#217505, #217386, #218264, #218226, #213064, #203140). Thanks @MertBasar0, @obviyus, @masatohoshino, @daniel-lxs, @Alix-007, and @giangthb.</li>
+<li>Computer use: avoid lingering watchers on unused sessions, unblock chat after a stalled close, and keep clicks on target after screenshot resizing (#217919, #217916, #218089, #211475, #211474). Thanks @etzelm, @jalehman, @fuller-stack-dev, @vincentkoc, @RomneyDa, @joshavant, @ooiuuii, and @obviyus.</li>
+<li>Memory and knowledge: continue learning after empty conversations, bound stalled indexing transfers, preserve authorized recall and pre-compaction flushes, and keep trajectory retention running during chat activity (#217731, #217582, #208950, #217249, #217171, #212810, #212774, #218283). Thanks @Ade-hale, @samueltardieu, @iamsiddhesh-dev, @LiuwqGit, @obviyus, @oajm79, @srb11e, @jalehman, @fuller-stack-dev, @vincentkoc, @RomneyDa, and @joshavant.</li>
+<li>Channels: return Slack answers to the initiating DM after acknowledgment, retain Discord Codex detach state and WhatsApp sender IDs, support sign-in cancellation, and preserve progress handoff and official installation routing (#218300, #202813, #178330, #218102, #215236, #175344, #215190, #215189, #213160). Thanks @daniel-lxs, @Satoshi-Kusumoto, @HeZ2z, @obviyus, @MertBasar0, @masatohoshino, @n1hility, and @joshavant.</li>
+<li>Voice: use the configured ElevenLabs key on macOS and the MiniMax Talk portal, recover WebRTC Talk after plugin reloads, and clean up Tailscale routes for ended calls (#218716, #218699, #204125, #204124, #212790, #212545, #204119, #204118). Thanks @daniel-lxs, @Yigtwxx, @obviyus, @LiuwqGit, and @ianstrom-davinci.</li>
+<li>Model reasoning: refresh session model details, preserve reasoning settings after lookup, and honor provider-declared thinking for Hugging Face, DeepSeek, Ollama, and Bedrock models (#218106, #218423, #218422, #217856, #217869, #217862, #217881, #217949, #217898). Thanks @obviyus and @daniel-lxs.</li>
+<li>Codex: keep titles and summaries working for unlisted OpenAI models, preserve tool-call replay and thread rotation, resume and fork conversations whose tools are unchanged, check deferred question tools, and keep the Gateway responsive during long reasoning streams (#218969, #218970, #218297, #204687, #130965, #218046, #197703, #112698). Thanks @daniel-lxs, @obviyus, @Satoshi-Kusumoto, @615Works, @xydt-juyaohui, @etzelm, and @hvhoon.</li>
+<li>Providers: correct long-context cost estimates and regional catalog routing, preserve refreshed accounts and Azure image credentials, show supported MiniMax video options, and bound Google error reads (#218700, #214854, #214853, #217958, #217737, #218319, #218301, #212271, #215735, #215733). Thanks @daniel-lxs, @MertBasar0, @obviyus, @alexph-dev, @zhangguiping-xydt, and @SunnyShu0925.</li>
+<li>Plugin SDK: preserve skill descriptions when existing plugins compact a skill catalog without passing a description option (#218188). Thanks @RomneyDa.</li>
+<li>Plugins and CLI runtimes: keep replies working across provider reloads, cancel scheduled plugin work on reload, honor Claude and Cursor skill allowlists, and use the selected Gemini settings file (#218004, #218042, #218273, #218234, #217849). Thanks @VACInc, @hannesrudolph, @daniel-lxs, and @obviyus.</li>
+<li>Updates and status: recognize new skills on paired nodes, retain update recovery guidance, recognize healthy Windows Gateways even when process attribution is unavailable, and record or roll back PostgreSQL updates (#218291, #218254, #208616, #208606, #214927, #214922, #214924, #214921, #163948, #163939). Thanks @daniel-lxs, @crabanagent, @obviyus, @etzelm, @ooiuuii, and @steipete.</li>
+<li>Windows Gateway: finish a scheduled-task restart when Windows still lists the old supervisor but native process evidence confirms it exited. Thanks @RomneyDa.</li>
+<li>Desktop and local services: identify Windows Gateway login items correctly, keep local model services and health checks working under process restrictions, prevent a Linux desktop crash on NVIDIA systems, and stop macOS Gateway discovery reliably when leaving Remote mode (#202096, #202094, #215193, #215192, #216837). Thanks @MertBasar0, @obviyus, @n1hility, @sallyom, @barbarhan, and @etzelm.</li>
+<li>Workspace and maintenance: retry worktree cleanup, prevent templates from using reserved agent IDs, retain persona instructions after avatar saves, and bound telemetry shutdown when a collector is unavailable (#218014, #196714, #196713, #173124, #127507, #217853, #192086). Thanks @jalehman, @fuller-stack-dev, @vincentkoc, @RomneyDa, @joshavant, @Yigtwxx, @obviyus, @zhangguiping-xydt, @steipete, @Alix-007, and @saftall.</li>
+<li>Bun: prevent the spawn broker from hanging at shutdown when worker stderr splits a UTF-8 character (#221787). Thanks @daniel-lxs.</li>
+</ul>
+<h3>Complete contribution record</h3>
+This audited record covers the complete v2026.12.10..81d0de1c2c968f334ac66288189f8caf9b0137d4 history: 133 in-range PRs + 0 retained seed-only PRs = 133 unique PRs. The total includes the audited #218836 backport and four additional PRs through the FRV #12 recovery head 44dd34b58b937fd74aead115c5ce15fd01fd1f69, plus two backports through 4519ef315be1e495c7e44c782b3a7c3a71bf9a02. The grouped notes above prioritize user impact; the audit decisions below account for direct commits and release-only changes.
+Shipped baseline exclusions: v2026.12.10 (2 PRs: #175379, #217688).
+Canonical main history: 503484b3da3e9677cf4151054681b23000e8752d.
+<h4>Pull requests</h4>
+<ul>
+<li><strong>PR #217751</strong> Thanks @etzelm.</li>
+<li><strong>PR #213064</strong> Related #203140. Thanks @Alix-007, @obviyus, and @giangthb.</li>
+<li><strong>PR #209840</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #217796</strong> Authored by @steipete.</li>
+<li><strong>PR #197703</strong> Related #112698. Thanks @Satoshi-Kusumoto, @xydt-juyaohui, @etzelm, and @hvhoon.</li>
+<li><strong>PR #215654</strong> Thanks @joshavant.</li>
+<li><strong>PR #217791</strong> Thanks @obviyus and @printbyme.</li>
+<li><strong>PR #173124</strong> Related #127507. Authored by @steipete. Thanks @zhangguiping-xydt and @obviyus.</li>
+<li><strong>PR #217849</strong> Thanks @obviyus.</li>
+<li><strong>PR #215736</strong> Thanks @joshavant.</li>
+<li><strong>PR #217853</strong> Related #192086. Thanks @obviyus, @Alix-007, and @saftall.</li>
+<li><strong>PR #217862</strong> Thanks @obviyus.</li>
+<li><strong>PR #217869</strong> Thanks @obviyus.</li>
+<li><strong>PR #217866</strong> Thanks @obviyus.</li>
+<li><strong>PR #213160</strong> Thanks @joshavant.</li>
+<li><strong>PR #217458</strong> Related #217456. Thanks @stealthybear and @obviyus.</li>
+<li><strong>PR #212271</strong> Thanks @zhangguiping-xydt.</li>
+<li><strong>PR #216837</strong> Thanks @barbarhan and @etzelm.</li>
+<li><strong>PR #217881</strong> Thanks @obviyus.</li>
+<li><strong>PR #217259</strong> Related #217257. Thanks @stealthybear and @obviyus.</li>
+<li><strong>PR #215717</strong> Related #215716. Thanks @SunnyShu0925.</li>
+<li><strong>PR #215735</strong> Related #215733. Thanks @SunnyShu0925 and @obviyus.</li>
+<li><strong>PR #217898</strong> Thanks @obviyus.</li>
+<li><strong>PR #216942</strong> Related #216918. Thanks @anmol0b and @etzelm.</li>
+<li><strong>PR #216488</strong> Related #215746. Thanks @daniel-lxs.</li>
+<li><strong>PR #215756</strong> Thanks @joshavant.</li>
+<li><strong>PR #217949</strong> Thanks @obviyus.</li>
+<li><strong>PR #217974</strong> Thanks @obviyus.</li>
+<li><strong>PR #212810</strong> Related #212774. Thanks @LiuwqGit and @srb11e.</li>
+<li><strong>PR #201457</strong> Related #201401. Thanks @LiuwqGit, @obviyus, and @anmol0b.</li>
+<li><strong>PR #217388</strong> Related #217359. Thanks @anmol0b.</li>
+<li><strong>PR #217298</strong> Related #217276. Thanks @anmol0b.</li>
+<li><strong>PR #217075</strong> Related #217066. Thanks @anmol0b.</li>
+<li><strong>PR #212790</strong> Related #212545. Thanks @LiuwqGit, @obviyus, and @ianstrom-davinci.</li>
+<li><strong>PR #211475</strong> Related #211474. Thanks @ooiuuii and @obviyus.</li>
+<li><strong>PR #201228</strong> Related #201195. Thanks @wangmiao0668000666, @obviyus, and @ceo633.</li>
+<li><strong>PR #217249</strong> Related #217171. Thanks @LiuwqGit, @obviyus, and @oajm79.</li>
+<li><strong>PR #218014</strong> Thanks @jalehman, @fuller-stack-dev, @vincentkoc, @RomneyDa, and @joshavant.</li>
+<li><strong>PR #215580</strong> Thanks @joshavant.</li>
+<li><strong>PR #214867</strong> Related #214859. Thanks @anmol0b.</li>
+<li><strong>PR #218046</strong> Thanks @obviyus.</li>
+<li><strong>PR #214849</strong> Related #214838. Thanks @anmol0b.</li>
+<li><strong>PR #204119</strong> Related #204118. Thanks @Yigtwxx and @obviyus.</li>
+<li><strong>PR #204125</strong> Related #204124. Thanks @Yigtwxx and @obviyus.</li>
+<li><strong>PR #196714</strong> Related #196713. Thanks @Yigtwxx and @obviyus.</li>
+<li><strong>PR #218079</strong> Thanks @obviyus and @klaasisbaas.</li>
+<li><strong>PR #204121</strong> Related #204120. Thanks @Yigtwxx and @obviyus.</li>
+<li><strong>PR #217557</strong> Thanks @joshavant.</li>
+<li><strong>PR #217831</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #217977</strong> Thanks @obviyus.</li>
+<li><strong>PR #217982</strong> Thanks @obviyus.</li>
+<li><strong>PR #215236</strong> Related #175344. Thanks @MertBasar0, @daniel-lxs, @obviyus, and @masatohoshino.</li>
+<li><strong>PR #218084</strong> Thanks @obviyus and @MertBasar0.</li>
+<li><strong>PR #218054</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #218042</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #218106</strong> Thanks @obviyus.</li>
+<li><strong>PR #218102</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #195073</strong> Thanks @saariuslystoned, @etzelm, and @obviyus.</li>
+<li><strong>PR #217919</strong> Related #217916. Thanks @etzelm.</li>
+<li><strong>PR #218134</strong> Related #218122. Thanks @daniel-lxs.</li>
+<li><strong>PR #217505</strong> Related #217386. Thanks @MertBasar0, @obviyus, and @masatohoshino.</li>
+<li><strong>PR #218135</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #214924</strong> Related #214921. Thanks @etzelm.</li>
+<li><strong>PR #214927</strong> Related #214922. Thanks @etzelm.</li>
+<li><strong>PR #200765</strong> Related #200739. Thanks @ericcaiwx-star, @obviyus, and @jorden2895.</li>
+<li><strong>PR #218183</strong> Thanks @obviyus.</li>
+<li><strong>PR #218153</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #208950</strong> Thanks @iamsiddhesh-dev.</li>
+<li><strong>PR #202096</strong> Related #202094. Thanks @MertBasar0 and @obviyus.</li>
+<li><strong>PR #214854</strong> Related #214853. Thanks @MertBasar0 and @obviyus.</li>
+<li><strong>PR #218212</strong> Related #216181. Thanks @daniel-lxs.</li>
+<li><strong>PR #204687</strong> Related #130965. Thanks @Satoshi-Kusumoto, @obviyus, and @615Works.</li>
+<li><strong>PR #218252</strong> Related #218224. Thanks @daniel-lxs.</li>
+<li><strong>PR #202813</strong> Related #178330. Thanks @Satoshi-Kusumoto, @HeZ2z, and @obviyus.</li>
+<li><strong>PR #218089</strong> Thanks @jalehman, @fuller-stack-dev, @vincentkoc, @RomneyDa, and @joshavant.</li>
+<li><strong>PR #218274</strong> Related #218201. Thanks @daniel-lxs.</li>
+<li><strong>PR #218283</strong> Thanks @jalehman, @fuller-stack-dev, @vincentkoc, @RomneyDa, and @joshavant.</li>
+<li><strong>PR #218297</strong> Thanks @obviyus.</li>
+<li><strong>PR #210521</strong> Thanks @VIOLETee0 and @vincentkoc.</li>
+<li><strong>PR #218291</strong> Related #218254. Thanks @daniel-lxs.</li>
+<li><strong>PR #218300</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #218004</strong> Thanks @VACInc.</li>
+<li><strong>PR #218313</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #218333</strong> Thanks @VACInc.</li>
+<li><strong>PR #218365</strong> Thanks @obviyus.</li>
+<li><strong>PR #218273</strong> Related #218234. Thanks @daniel-lxs.</li>
+<li><strong>PR #216805</strong> Thanks @mushuiyu886 and @obviyus.</li>
+<li><strong>PR #208616</strong> Related #208606. Thanks @crabanagent and @obviyus.</li>
+<li><strong>PR #215190</strong> Related #215189. Thanks @n1hility.</li>
+<li><strong>PR #211786</strong> Related #205430. Thanks @noelillinger, @obviyus, and @blankjw.</li>
+<li><strong>PR #218492</strong> Thanks @obviyus.</li>
+<li><strong>PR #218078</strong> Related #217744. Thanks @daniel-lxs and @JSMandrik.</li>
+<li><strong>PR #218370</strong> Related #218296. Thanks @obviyus.</li>
+<li><strong>PR #218348</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #218525</strong> Thanks @obviyus.</li>
+<li><strong>PR #201893</strong> Thanks @sukhdeepjohar and @obviyus.</li>
+<li><strong>PR #215193</strong> Related #215192. Thanks @n1hility and @sallyom.</li>
+<li><strong>PR #163948</strong> Related #163939. Authored by @steipete. Thanks @ooiuuii.</li>
+<li><strong>PR #218501</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #218665</strong> Thanks @joshavant.</li>
+<li><strong>PR #218676</strong> Thanks @hannesrudolph.</li>
+<li><strong>PR #202937</strong> Authored by @steipete.</li>
+<li><strong>PR #216540</strong> Thanks @mcaxtr.</li>
+<li><strong>PR #218720</strong> Thanks @mcaxtr.</li>
+<li><strong>PR #218700</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #218716</strong> Related #218699. Thanks @daniel-lxs.</li>
+<li><strong>PR #218808</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #218776</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #217856</strong> Thanks @obviyus.</li>
+<li><strong>PR #217967</strong> Thanks @obviyus.</li>
+<li><strong>PR #218423</strong> Related #218422. Thanks @daniel-lxs.</li>
+<li><strong>PR #218015</strong> Related #217199, #217522. Thanks @obviyus.</li>
+<li><strong>PR #218013</strong> Thanks @obviyus.</li>
+<li><strong>PR #218137</strong> Thanks @obviyus.</li>
+<li><strong>PR #218339</strong> Thanks @obviyus.</li>
+<li><strong>PR #217383</strong> Thanks @jesse-merhi.</li>
+<li><strong>PR #217319</strong> Thanks @anmol0b and @daniel-lxs.</li>
+<li><strong>PR #217731</strong> Related #217582. Thanks @Ade-hale and @samueltardieu.</li>
+<li><strong>PR #217958</strong> Related #217737. Thanks @daniel-lxs and @alexph-dev.</li>
+<li><strong>PR #218141</strong> Related #217687. Thanks @obviyus and @brandon-julio-t.</li>
+<li><strong>PR #218264</strong> Related #218226. Thanks @daniel-lxs.</li>
+<li><strong>PR #218319</strong> Related #218301. Thanks @daniel-lxs.</li>
+<li><strong>PR #218028</strong> Related #218027. Thanks @daniel-lxs.</li>
+<li><strong>PR #214547</strong> Related #214545. Thanks @stealthybear and @obviyus.</li>
+<li><strong>PR #218551</strong> Thanks @VACInc.</li>
+<li><strong>PR #218523</strong> Related #218477. Thanks @zhangguiping-xydt and @hannesrudolph.</li>
+<li><strong>PR #218836</strong> Related #218823. Thanks @obviyus.</li>
+<li><strong>PR #218188</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #217714</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216507</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #216233</strong> Thanks @RomneyDa.</li>
+<li><strong>PR #221787</strong> Related #213356. Thanks @daniel-lxs.</li>
+<li><strong>PR #222060</strong> Thanks @RomneyDa and @vincentkoc.</li>
+</ul>
+<h4>Changes not separately noted</h4>
+Not noted for v2026.12.11 7455cc5fefccd45e9c79d8d4f7b72f5373f1c0cd: Candidate qualification waiver for the Kova and Google lanes; no runtime behavior change.
+Not noted for v2026.12.11 a2ea6181c18bbdad4405b7c29c43badfe6dd1bb0: Extended-stable qualification preflight waiver handling; no user-facing change in this regular stable release.
+Not noted for v2026.12.11 de5d9c1521d12449053dd75117f2d92339942d59: Release-controller evidence and notes-baseline checks only.
+Not noted for v2026.12.11 09abbf55a075ba7b3b3e8b1fcd4762d85c87d8dd: Release security-review inventory update for an existing OpenShell helper; no new runtime behavior.
+Not noted for v2026.12.11 0735740e1e600f9143499d39d7bd34ca07a08269: Frozen-launcher IPC test infrastructure and fixture timing only.
+Not noted for v2026.12.11 3faec0288ff53f5aa085a1a73eb596e0d5540fc9: Maintainer-only release gate and backport documentation.
+Not noted for v2026.12.11 444595ba37621ada742a7d3f6cd7b10e140551d2: Declaration-size budget maintenance without configuration behavior changes.
+Not noted for v2026.12.11 5a1a54b4e5f75aa3d4b61b488fab5f80d7ef457d: Import alignment for the ACP editor side-question fix already described in Highlights.
+Not noted for v2026.12.11 81d0de1c2c968f334ac66288189f8caf9b0137d4: Import alignment for the native model-selection consent fix already described in Highlights.
+Not noted for v2026.12.11 88709b2cf30e0d093bbe5c6a4f051dd6428067a5: Release version alignment plus generated Control UI locale, channel catalog and Matrix changelog artifacts; no user-facing change.
+Not noted for v2026.12.11 04cf8bca5d46df7acb237261b01688c0697f749b: Unused-export cleanup for chat projection helpers; no behavior change.
+Not noted for v2026.12.11 502fd84c03aba2c93ad5aff98695a324e78a94f1: Lint-only boolean comparison cleanup in the Knowledge scribe; no behavior change.
+Not noted for v2026.12.11 230eab23442126f4ffcb002aa1eec64b76758f86: Release-validation tooling: drop the diagnostic FRV purpose; maintainer-only.
+Not noted for v2026.12.11 205e28701691175e1dc872afcf64f1379ba0e7b3: Release tooling: print the next action for pending publication gates; maintainer-only.
+Not noted for v2026.12.11 01825fcf2d4d9e57531280dc3eb7599047605071: Maintainer release-notes audit documentation only.
+Not noted for v2026.12.11 e8aa8e88b3a71434260aecca6bd9bc1ceb5c2ea7: Release workflow Discord announcements for maintainers; no product change.
+Not noted for v2026.12.11 9b61d75c26dbc50524b9d59ec9b628b78cd1c907: Restores lazy loading of the screenshot media runtime for the computer-use fix already noted (#211475); no new behavior.
+Not noted for v2026.12.11 bfdae2e088ca3d0c1c1429b41e31487491ea7594: Described in the Codex fixes entry (resume and fork conversations whose tools are unchanged, #218969).
+Not noted for v2026.12.11 a17296e20c39521890840f6b0cb0648dc2948396: Described in the Codex fixes entry (check deferred question tools, #218970).
+Not noted for v2026.12.11 00126ec798dec0f0eb8b53d738e3025e0f44a75c: Described in the Desktop and local services fixes entry (stop macOS Gateway discovery reliably when leaving Remote mode).
+Not noted for v2026.12.11 09d300484f1a115764d76ae2256226a2e144e8f0: Described in the Sandboxing fixes entry (create the OpenShell trusted working directory on fresh installs).
+Not noted for v2026.12.11 1b4b957dc7d1f7425a6bd1c81708bc5e3db921db: Described in the Sandboxing fixes entry (OpenShell 0.1.5 or newer for new sandboxes).
+Not noted for v2026.12.11 f6eabceaa797aa50f48ed64927574c8998df4cda: Android release-qualification test confirmation step only.
+Not noted for v2026.12.11 708016af339a7dec4a19255ed4711e0567825343: Swift test synchronization only.
+Not noted for v2026.12.11 27925f4d00babde5306429583ff36cdf6eb21451: CI OpenShell CLI pin and fixture path only.
+Not noted for v2026.12.11 e70a673e9a39e4155270b85982bbf95b48b344a5: Release qualification harness only.
+Not noted for v2026.12.11 59e75e6ca79cbd6e40dbf23532faba435f48b0af: Release qualification harness only.
+Not noted for v2026.12.11 725743790eac3b4da51e2b97b60078acc774dd8f: Release workflow runner routing for credentialed finalizers; maintainer-only.
+Not noted for v2026.12.11 d962589e8f712f83b00725e24ad1e69fef67945c: Release security-scan review inventory for the OpenShell worker bundle; no runtime behavior change.
+Not noted for v2026.12.11 a7f1960d19f4e4a5e6375ce00b8884574b0026ad: Described in the Sandboxing fixes entry (remote sandbox uploads no longer fail after a successful transfer).
+Not noted for v2026.12.11 920c9ae350cf822b61752a66271da4679edaed6e: Described in the Control UI fixes entry (command palette keyboard selection, #217308).
+Not noted for v2026.12.11 cb7f21be6800ce65252dab9d8db55734c80c4008: Described in the Chat history fixes entry (modified files stay visible after repeated compaction).
+Not noted for v2026.12.11 f79ee3923c90cdbec1b7c8412404913a4c8d5d4c: Android qualification-only teardown diagnostics. Cleanup deadlines and acceptance gates are unchanged.
+Not noted for v2026.12.11 a775ab5bb63f7fbffdd18c3b85c9a7a2b4daffff: Described in the Google AI Ultra Changes entry (monthly allowance, #218836).
+Not noted for v2026.12.11 e114702ab6de03767c3e84161c92d9f5242ea628: Gateway startup diagnostics distinguish native SQLite cold admission from the webhook completion read. SQLite lease behavior and wait budgets are unchanged.
+Not noted for v2026.12.11 ba616f714c1e3c20e81073517bdf832514c434aa: Codex qualification fixture only: use the frozen workspace CLI for the native-hook pressure test.
+Not noted for v2026.12.11 fd9e92ee0fffbedd40095117021464af5702cc3a: Described in the Plugin SDK fixes entry (retain skill descriptions for existing plugin callers, #218188).
+Not noted for v2026.12.11 5f4bff0715abd1f49ac7bacd8da06b2d2f67d2c6: Code Mode qualification diagnostics only; the smoke assertions are unchanged.
+Not noted for v2026.12.11 d3b2ba00484c5eea95882d9cd58023a9ccdf93b4: Node CI only: wait for both cleanup announcements in the admission test (#217714).
+Not noted for v2026.12.11 2d5e76eedd8975b2fd47a9e1cd81d7d9af805435: Node CI only: isolate the socket-retry fixture from unrelated plugin startup while retaining its recovery assertions.
+Not noted for v2026.12.11 030df9bfc93f52c4da288eada08745e29634568e: Described in the Windows Gateway fixes entry (recognize an exited scheduled-task supervisor from native evidence).
+Not noted for v2026.12.11 d6da55a6a66ac0f2be09bacb5be80c99dd4fd23f: Maintainer-only FRV tooling: avoid rechecking already accepted child receipts (#216507).
+Not noted for v2026.12.11 44dd34b58b937fd74aead115c5ce15fd01fd1f69: Maintainer-only release tooling: verify retained Docker upload proof without transferring its ZIP during receipt recovery (#216233).
+Not noted for v2026.12.11 b3372dbb21e06936ddd6560e89d8bd77e590b6d5: CI only: remove a stale Windows session identity allowance without changing the ratchet or runtime.
+Not noted for v2026.12.11 d97145ceb7b1d27f368c86a96092616268e96fa6: Control UI tests only: wait for lazy tool rendering and commit the unsaved editor draft before checking navigation.
+Not noted for v2026.12.11 d87514fc88d8e4e95fa44441bcb9399100e3d95e: Discord voice tests only: keep mocked playback isolated from installed plugin discovery.
+Not noted for v2026.12.11 bb6960f789b7a0f3e496d456dfcd8b87be4c3d53: Control UI tests only: wait for the target chat and refreshed unread state before asserting the current sidebar link.
+Not noted for v2026.12.11 6b28816c93619287c91424cd1d32c16cccd3650d: Exec tests only: keep the positive-control process present during the process-list snapshot.
+Not noted for v2026.12.11 a8efc9fd18687b05a46d62efab3c2b23938be4c9: Discord voice tests only: keep provider discovery disabled by default when a mock supplies other configuration.
+Not noted for v2026.12.11 45613c25c65866da3d4e1bd95d789f51041cc90e: Discord voice fixtures only: preserve explicit provider configuration and isolate mocked cases from installed provider discovery.
+Not noted for v2026.12.11 b4a25be680b8e07070cfa59ed3090b0d695a4242: Managed Codex live test harness only (#217621): wait for the parent transcript's spawn evidence before resolving the child label.
+Not noted for v2026.12.11 de0da6b16bdba839819db3edd022aefc3a726288: Mantis runtime process fixture only: control the post-abort clock so the interrupt budget assertion does not depend on runner stalls.
+Not noted for v2026.12.11 0b25e98953aa329eeef62ff6a900ef432169553f: Discord voice tests only: disable installed media provider discovery for mocked pending control reset and close cases without changing the admission or revocation assertions.
+Not noted for v2026.12.11 f0890039f48adcedc63ad56b5bf33dea537f1c6f: Covered by the Bun spawn broker shutdown fix above (#221787); the broker still waits for stderr to close and preserves its bounded, redacted diagnostics.
+Not noted for v2026.12.11 c74a7bc24570eb86a4758d286dea9763ea0c9fe5: Discord voice tests only: isolate mocked startup and channel moves from installed provider discovery and wait for snapshot reconciliation.
+Not noted for v2026.12.11 4519ef315be1e495c7e44c782b3a7c3a71bf9a02: Copilot core-tool tests only (#222060): skip unrelated plugin and web-search discovery without changing real tool behavior or assertions.
+<p><a href="https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md">View full changelog</a></p>
+]]></description>
+            <enclosure url="https://github.com/openclaw/openclaw/releases/download/v2026.12.11/OpenClaw-2026.12.11-x86_64.zip" length="407663742" type="application/octet-stream" sparkle:edSignature="I5+Nm1YnHb6QTSGz8543aSPrFxgUqGXtPmoH5PuUVNECCI8Fj0YEfWfNojpjWtkq8U/WeFyXCJUC2AcWiEr/Bg=="/>
+        </item>
+        <item>
             <title>2026.12.10</title>
             <pubDate>Sat, 12 Dec 2026 09:18:04 +0000</pubDate>
             <link>https://raw.githubusercontent.com/openclaw/openclaw/main/appcast-x86_64.xml</link>
@@ -231,265 +483,6 @@ Not noted for v2026.12.8 set-f81406cd7e34129c394e9d34b67497553dac878fe3e67bcf821
 <p><a href="https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md">View full changelog</a></p>
 ]]></description>
             <enclosure url="https://github.com/openclaw/openclaw/releases/download/v2026.12.8/OpenClaw-2026.12.8-x86_64.zip" length="367434451" type="application/octet-stream" sparkle:edSignature="SqEYKLcAP9XlS/ccaANWMEZJORZxuHCQStzEho6/8ZGoBM+lCC0hVhZm0S3am9faJJ4XtbO/SAuHUFroOfxACA=="/>
-        </item>
-        <item>
-            <title>2026.12.7</title>
-            <pubDate>Thu, 10 Dec 2026 02:21:49 +0000</pubDate>
-            <link>https://raw.githubusercontent.com/openclaw/openclaw/main/appcast-x86_64.xml</link>
-            <sparkle:version>2612000790</sparkle:version>
-            <sparkle:shortVersionString>2026.12.7</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>26.2</sparkle:minimumSystemVersion>
-            <description><![CDATA[<h2>OpenClaw 2026.12.7</h2>
-<h3>Highlights</h3>
-<ul>
-<li><strong>Start the Gateway on SQLite 3.55.</strong> Restore FTS5 database startup on hosts using the newer SQLite runtime (#216358; related #216202) Thanks @wr-web, @daniel-lxs, and @KelTech-Services.</li>
-<li><strong>Recover from a failed system-service update.</strong> Restore the previous package if the updated service fails to start, and check the installed Gateway’s configured port after a restart (#215144, #212809; related #212802) Thanks @obviyus and @daniel-lxs.</li>
-<li><strong>Keep saved Codex work in backups.</strong> Backups now preserve committed Codex data (#216213; related #216173) Thanks @daniel-lxs.</li>
-<li><strong>Keep chat turns running during plugin reloads.</strong> Reloading plugins no longer interrupts turns the Gateway already accepted (#213470) Thanks @hannesrudolph.</li>
-<li><strong>Keep scheduled work moving after interruptions.</strong> Automations resume when a database lock clears, one-shot retries survive a restart, and recurring watchers keep undelivered alerts queued (#215949, #215480, #215614, #215642; related #215846, #215450, #215621) Authored by @steipete. Thanks @daniel-lxs and @jaimeehenry.</li>
-<li><strong>Keep Slack Agent View conversations separate.</strong> Batches stay within their originating conversation (#215793; related #215771) Thanks @daniel-lxs.</li>
-<li><strong>Honor WhatsApp group sender rules on approvals.</strong> Approvals now follow the same sender restrictions as other group actions (#215131; related #215000) Thanks @daniel-lxs and @anmol0b.</li>
-<li><strong>Sign in to Google AI Ultra on your phone.</strong> The iOS and Android apps can now finish sign-in without pasting a callback URL, even when the Gateway runs on another computer (#210556) Thanks @daniel-lxs and @obviyus.</li>
-</ul>
-<h3>Changes</h3>
-<ul>
-<li><strong>Codex:</strong> Update the bundled app-server to 0.175.0 (#216570) Thanks @RomneyDa.</li>
-</ul>
-<h3>Fixes</h3>
-<ul>
-<li><strong>Workspace and tool permissions:</strong> Honor file-read policy when loading media, keep sandboxed boot checks in the workspace, keep private Gateway files out of worker results, apply role restrictions to agent workspace and memory lookups, stop a denied write rule from implicitly allowing patch edits, and require the installed Gateway’s own CLI for agent commands that reach it (#214182, #214178, #214172, #214395, #215656, #214637) Thanks @joshavant, @obviyus, @Alix-007, and @daniel-lxs.</li>
-<li><strong>Chat and plugin boundaries:</strong> Keep private fallback notices and protected X posts out of guest chats, restrict collaborative steering to human callers, honor the plugin allowlist for helper inference, strengthen Code Mode isolation, and update OpenClaw’s HTTP client (#214369, #213896, #214275, #214342, #214349, #214115; related #92473) Thanks @obviyus, @guscamara, @joshavant, and @daniel-lxs.</li>
-<li><strong>Session transcripts:</strong> Keep rewritten history readable, bound scans of compressed transcripts, resume browser chats with cold history, and keep legacy chats usable after a reset (#213441, #215479, #212717, #214662; related #211961, #214565) Authored by @steipete. Thanks @sukhdeepjohar, @NOVA-Openclaw, @obviyus, @vincentkoc, @daniel-lxs, and @dabase.</li>
-<li><strong>Active sessions:</strong> Keep queued input when aborting by session key, end blocking waits when steering arrives, retain accepted peer reports after a yield, and prevent repeated wakes after tool completion (#214446, #215022, #215111, #214710; related #214995) Thanks @obviyus and @daniel-lxs.</li>
-<li><strong>Subagent replies:</strong> A finished child can still deliver its answer when the Gateway pauses new work, and the parent waits for pending children before reporting a missing answer (#209831, #214660) Thanks @freeqaz-openai, @freeqaz, and @obviyus.</li>
-<li><strong>Gateway and Workboard recovery:</strong> Restart a macOS Gateway stalled during native shutdown, keep recovery alive after a failed reload, recover deferred agents after a database failure, and clean up Workboard workspaces after their workers finish (#213744, #214657, #214684, #214056, #214703; related #214659, #214691) Thanks @daniel-lxs, @ceckert, and @etzelm.</li>
-<li><strong>Recurring work:</strong> Keep idle automations alive while waiting for work, and let cron finish maintenance safely when agent databases are closing or being deleted (#204513, #211123; related #204291) Thanks @SunnyShu0925, @etzelm, @seriouslysean, and @ceckert.</li>
-<li><strong>Matrix and Telegram:</strong> Keep permitted Matrix room messages moving after an unreadable event, prevent an inherited reply target from blocking cron-triggered Telegram sends, and preserve photos in batched Telegram replies (#213771, #213619, #215108, #215338; related #213592, #215103, #215334) Thanks @joshavant, @SunnyShu0925, @etzelm, @obviyus, @alexph-dev, and @daniel-lxs.</li>
-<li><strong>Slack:</strong> Start configured ACP sessions only for permitted messages, deliver unrelated messages past a blocked message, and keep forwarded images and complete rich-text messages in replies (#214096, #213832, #214827, #214408; related #214753, #214355) Thanks @joshavant and @daniel-lxs.</li>
-<li><strong>Discord:</strong> Keep slash replies visible when they are long, contain many attachments, or include a file over the upload limit (#214635, #215075, #215225, #215287, #215643; related #214634, #215068, #215212, #215286, #215627) Thanks @xinxuxin and @daniel-lxs.</li>
-<li><strong>Chat routing:</strong> Route Feishu direct chats to the sender’s session and Google Chat DMs to the agent bound to the contact (#205795, #214426; related #205708) Thanks @SunnyShu0925, @etzelm, @q1941962279, and @obviyus.</li>
-<li><strong>Talk and Voice Call:</strong> Keep Twilio calls answering after reload, preserve saved ElevenLabs choices, keep Talk ready when an inactive provider has an unresolved secret, and send final Gemini Live transcripts to the agent (#215449, #215163, #215019, #213216; related #215352, #215145, #214992) Thanks @daniel-lxs, @ccboteful, @griswomw2, and @mcdax.</li>
-<li><strong>Google AI Ultra:</strong> Keep plan models visible in the picker after access expires, and show paste instructions only when needed (#213412, #212141) Thanks @hannesrudolph and @obviyus.</li>
-<li><strong>Google AI Ultra monthly allowance:</strong> Stop retrying once the shared Gemini plan allowance is exhausted, show the reset time when Google provides it, and suggest using a Gemini API key in the meantime (#217063) Thanks @obviyus.</li>
-<li><strong>Model connection checks:</strong> Test the account you named, choose a compatible model for Google accounts, and clean up temporary files if the check cannot start (#215070, #214795, #215554; related #214998, #214442, #215538) Thanks @daniel-lxs, @alexph-dev, @Alix-007, and @yjhannis.</li>
-<li><strong>Gemini Decision:</strong> Report an invalid API key as an authentication failure rather than unsupported input (#213946; related #213929) Thanks @daniel-lxs.</li>
-<li><strong>Gemini tool history:</strong> Keep previous tool calls working when switching to Gemini 2.5 Flash, and retain encrypted tool reasoning on follow-up turns with Gemini through OpenRouter (#212919, #211799; related #211798) Thanks @daniel-lxs, @ReidTait, and @jalehman.</li>
-<li><strong>Provider requests:</strong> Keep tool results linked to their original calls when replaying Responses history, preserve reasoning across tool calls on quantized DeepSeek V4.1 Flash, and restore Anthropic prompt-cache validation (#213146, #213683, #214535; related #213113) Thanks @daniel-lxs, @hkfires, and @etzelm.</li>
-<li><strong>Provider routing:</strong> Send Ollama chats to each model’s configured server, let keyless local models use their default API, and make Kimi work after Moonshot China setup in both packaged and source installs (#214699, #212003, #214455, #214544; related #214680, #211898, #214330, #214504) Thanks @daniel-lxs, @anmol0b, and @Lian-Hu-Agent.</li>
-<li><strong>Model switching and fallback:</strong> Try a backup account for same-model fallback, retry the backup after an idle model selection, keep other ClawRouter models usable after a policy denial, and avoid a false error after a live model switch (#214855, #215248, #215142, #213041; related #215220, #184733) Thanks @daniel-lxs, @hannesrudolph, @Alix-007, and @jjkaye.</li>
-<li><strong>Fallback accounts and partial replies:</strong> Use the named account for a fallback model and try the next configured model when a failed attempt produced only an undelivered draft and is safe to replay (#214049, #213382; related #214038) Thanks @daniel-lxs and @obviyus.</li>
-<li><strong>Provider retry waits:</strong> When no fallback can safely take over, honor the provider’s stated overload wait within <code>retry.provider.maxRetryDelayMs</code> without using up the retry window for errors that give no wait time. Runs sharing an API key also stop resending during a known rate-limit wait (#214911, #200944; related #199251) Thanks @VACInc, @etzelm, and @jupiterkatz1989-coder.</li>
-<li><strong>Agent turn recovery:</strong> Recover if the prepared model runtime changes mid-turn, retry blank tool-call output once per model step, and retry misplaced tagged JSON tool calls instead of showing them as plain text (#213770, #216732, #215391) Thanks @VACInc and @obviyus.</li>
-<li><strong>Codex and command execution:</strong> Stop detached Codex commands even if a Linux launcher is slow to suspend, keep a Codex turn running while another session is deleted, support long provider tool-call IDs, and keep turns working on Red Hat-family systems (#213224, #205978, #216168, #215284; related #213214, #209299, #216152, #215272) Thanks @daniel-lxs, @brandon-julio-t, @obviyus, @jacobtomlinson, @EmilienM, and @sallyom.</li>
-<li><strong>Container workers and networking:</strong> Let container workers use the automatically selected Linux CA bundle and keep proxied HTTPS downloads from stalling (#213425, #214816; related #206820, #214610) Authored by @steipete. Thanks @barnaby-coder, @daniel-lxs, and @5wdcsv75py-sys.</li>
-<li><strong>Updates:</strong> Honor registry version targets and config paths set in <code>.env</code>, show the complete change before approval, retain successful automatic update receipts, and keep unchanged ClawHub bundles without prompting again (#213091, #214675, #214484, #215375, #215015; related #214649, #215374) Thanks @joshavant, @daniel-lxs, and @obviyus.</li>
-<li><strong>Install and services:</strong> Let Windows Git installers set up missing Node, stop Windows Gateway services promptly, preserve the scheduled task when an upgrade is denied, and handle custom Linux config directories and differences between shell and service home paths (#214608, #215137, #214875, #214862, #214193; related #214519, #215096, #214808, #214147) Thanks @daniel-lxs, @obviyus, @MertBasar0, and @PaypayLiu.</li>
-<li><strong>Gateway and Git resource use:</strong> Serve HTTP without waiting for the session list, account for inherited memory limits without killing healthy Linux commands, and keep managed Git pack maintenance running after resource errors (#215082, #215311, #214556, #214965, #216436; related #215271) Authored by @steipete. Thanks @daniel-lxs and @obviyus.</li>
-<li><strong>Doctor and plugins:</strong> Avoid unnecessary database copies, preserve repair archives, keep bundled plugins working after a release moves, avoid an SDK loading race, and apply plugin database changes on reload without blocking unrelated reads (#215084, #212356, #214103, #214594, #215370, #214685, #214542; related #211466, #214053, #213543, #215360, #214656) Thanks @obviyus, @mushuiyu886, @daniel-lxs, @abacha, @zhangguiping-xydt, @woodsender, @SunnyShu0925, and @ace50740-sketch.</li>
-<li><strong>Pairing:</strong> Keep Macs and separate desktop installs paired across restarts, avoid silently pruning browser pairings, and show requested node permissions on approval screens (#215149, #215324, #205500, #214438; related #214869, #215290) Thanks @daniel-lxs, @brian-h7, @moguangyu5-design, @SunnyShu0925, and @obviyus.</li>
-<li><strong>Browser and Control UI:</strong> Release the mouse after a failed drag, exit one-shot runs while the browser relay listens, recover the update dialog after a stale asset returns 404, and avoid sending a macOS Quick Chat prompt twice after reconnection (#215112, #215331, #214983, #214748; related #215080, #214582) Thanks @daniel-lxs and @obviyus.</li>
-<li><strong>CLI and desktop:</strong> Make npm-installed skill tools available, preserve piped config patches, honor model command limits on connected nodes, reduce memory use on the idle Welcome screen, and export meeting notes even if the summary is unreadable (#215121, #214183, #214630, #215229, #215134; related #215099, #213357, #215037) Thanks @daniel-lxs, @BObereder, @joshavant, and @Yolo521-bot.</li>
-<li><strong>Usage:</strong> Read latency data without fetching entire transcripts (#215390) Thanks @obviyus.</li>
-</ul>
-<h3>Complete contribution record</h3>
-This audited record covers the complete v2026.12.6..b351e0c86fe971404ca515603d6870de4d95c177 history: 179 in-range PRs + 0 retained seed-only PRs = 179 unique PRs. The generation manifest also supplies direct commits as editorial input; the grouped notes above prioritize user impact.
-Shipped baseline exclusions: v2026.12.6 (1 PRs: #212541).
-Canonical main history: 16c1b734209df0e526d284dedabf638821af5560.
-<h4>Pull requests</h4>
-<ul>
-<li><strong>PR #213441</strong> Related #211961. Authored by @steipete. Thanks @sukhdeepjohar and @NOVA-Openclaw.</li>
-<li><strong>PR #214193</strong> Related #214147. Thanks @MertBasar0, @daniel-lxs, and @PaypayLiu.</li>
-<li><strong>PR #214096</strong> Thanks @joshavant.</li>
-<li><strong>PR #214323</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #214349</strong> Thanks @obviyus.</li>
-<li><strong>PR #213896</strong> Thanks @joshavant.</li>
-<li><strong>PR #214178</strong> Thanks @joshavant.</li>
-<li><strong>PR #214182</strong> Thanks @joshavant.</li>
-<li><strong>PR #214369</strong> Related #92473. Thanks @obviyus and @guscamara.</li>
-<li><strong>PR #214395</strong> Thanks @obviyus.</li>
-<li><strong>PR #214275</strong> Thanks @obviyus.</li>
-<li><strong>PR #214342</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #214426</strong> Thanks @obviyus.</li>
-<li><strong>PR #214221</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #214115</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #213832</strong> Thanks @joshavant.</li>
-<li><strong>PR #214172</strong> Thanks @joshavant.</li>
-<li><strong>PR #214436</strong> Thanks @joshavant.</li>
-<li><strong>PR #214438</strong> Thanks @obviyus.</li>
-<li><strong>PR #211123</strong> Thanks @ceckert and @etzelm.</li>
-<li><strong>PR #214446</strong> Thanks @obviyus.</li>
-<li><strong>PR #214408</strong> Related #214355. Thanks @daniel-lxs.</li>
-<li><strong>PR #214056</strong> Thanks @ceckert and @etzelm.</li>
-<li><strong>PR #214455</strong> Related #214330. Thanks @daniel-lxs and @Lian-Hu-Agent.</li>
-<li><strong>PR #205978</strong> Related #209299. Thanks @brandon-julio-t and @obviyus.</li>
-<li><strong>PR #214183</strong> Thanks @BObereder and @daniel-lxs.</li>
-<li><strong>PR #213091</strong> Thanks @joshavant.</li>
-<li><strong>PR #213216</strong> Thanks @mcdax and @daniel-lxs.</li>
-<li><strong>PR #214542</strong> Thanks @obviyus.</li>
-<li><strong>PR #214535</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #214544</strong> Related #214504. Thanks @daniel-lxs.</li>
-<li><strong>PR #214556</strong> Thanks @obviyus.</li>
-<li><strong>PR #214594</strong> Related #213543. Thanks @obviyus.</li>
-<li><strong>PR #214637</strong> Thanks @obviyus.</li>
-<li><strong>PR #214660</strong> Thanks @obviyus.</li>
-<li><strong>PR #202423</strong> Authored by @steipete.</li>
-<li><strong>PR #214662</strong> Related #214565. Thanks @daniel-lxs and @dabase.</li>
-<li><strong>PR #214608</strong> Related #214519. Thanks @daniel-lxs.</li>
-<li><strong>PR #214657</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #214684</strong> Related #214659. Thanks @daniel-lxs.</li>
-<li><strong>PR #214685</strong> Related #214656. Thanks @daniel-lxs.</li>
-<li><strong>PR #214710</strong> Thanks @obviyus.</li>
-<li><strong>PR #214748</strong> Related #214582. Thanks @daniel-lxs.</li>
-<li><strong>PR #214827</strong> Related #214753. Thanks @daniel-lxs.</li>
-<li><strong>PR #205795</strong> Related #205708. Thanks @SunnyShu0925, @etzelm, and @q1941962279.</li>
-<li><strong>PR #204513</strong> Related #204291. Thanks @SunnyShu0925, @etzelm, and @seriouslysean.</li>
-<li><strong>PR #212717</strong> Thanks @vincentkoc.</li>
-<li><strong>PR #214699</strong> Related #214680. Thanks @daniel-lxs.</li>
-<li><strong>PR #214816</strong> Related #214610. Thanks @daniel-lxs and @5wdcsv75py-sys.</li>
-<li><strong>PR #212003</strong> Related #211898. Thanks @daniel-lxs and @anmol0b.</li>
-<li><strong>PR #214862</strong> Related #214808. Thanks @daniel-lxs.</li>
-<li><strong>PR #214635</strong> Related #214634. Thanks @xinxuxin and @daniel-lxs.</li>
-<li><strong>PR #214875</strong> Thanks @obviyus.</li>
-<li><strong>PR #214855</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #214965</strong> Authored by @steipete.</li>
-<li><strong>PR #214983</strong> Thanks @obviyus.</li>
-<li><strong>PR #215022</strong> Thanks @obviyus.</li>
-<li><strong>PR #214675</strong> Related #214649. Thanks @daniel-lxs.</li>
-<li><strong>PR #214484</strong> Thanks @joshavant.</li>
-<li><strong>PR #215082</strong> Authored by @steipete.</li>
-<li><strong>PR #214630</strong> Thanks @joshavant.</li>
-<li><strong>PR #215084</strong> Thanks @obviyus.</li>
-<li><strong>PR #214103</strong> Related #214053. Thanks @zhangguiping-xydt, @daniel-lxs, and @woodsender.</li>
-<li><strong>PR #215075</strong> Related #215068. Thanks @daniel-lxs.</li>
-<li><strong>PR #215019</strong> Related #214992. Thanks @griswomw2 and @daniel-lxs.</li>
-<li><strong>PR #215144</strong> Thanks @obviyus.</li>
-<li><strong>PR #215015</strong> Thanks @obviyus.</li>
-<li><strong>PR #215108</strong> Related #215103. Thanks @daniel-lxs.</li>
-<li><strong>PR #215121</strong> Related #215099. Thanks @daniel-lxs.</li>
-<li><strong>PR #215112</strong> Related #215080. Thanks @daniel-lxs.</li>
-<li><strong>PR #215111</strong> Related #214995. Thanks @daniel-lxs.</li>
-<li><strong>PR #205500</strong> Thanks @SunnyShu0925 and @daniel-lxs.</li>
-<li><strong>PR #215142</strong> Thanks @hannesrudolph.</li>
-<li><strong>PR #215044</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #215149</strong> Related #214869. Thanks @daniel-lxs and @brian-h7.</li>
-<li><strong>PR #215134</strong> Related #215037. Thanks @daniel-lxs and @Yolo521-bot.</li>
-<li><strong>PR #213041</strong> Related #184733. Thanks @Alix-007, @daniel-lxs, and @jjkaye.</li>
-<li><strong>PR #215137</strong> Related #215096. Thanks @daniel-lxs.</li>
-<li><strong>PR #215225</strong> Related #215212. Thanks @daniel-lxs.</li>
-<li><strong>PR #215265</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #215331</strong> Thanks @obviyus.</li>
-<li><strong>PR #212356</strong> Related #211466. Thanks @mushuiyu886, @daniel-lxs, and @abacha.</li>
-<li><strong>PR #215390</strong> Thanks @obviyus.</li>
-<li><strong>PR #215324</strong> Related #215290. Thanks @daniel-lxs and @moguangyu5-design.</li>
-<li><strong>PR #215338</strong> Related #215334. Thanks @daniel-lxs.</li>
-<li><strong>PR #215163</strong> Related #215145. Thanks @daniel-lxs.</li>
-<li><strong>PR #215311</strong> Related #215271. Thanks @daniel-lxs.</li>
-<li><strong>PR #215375</strong> Related #215374. Thanks @daniel-lxs.</li>
-<li><strong>PR #215349</strong> Thanks @joshavant.</li>
-<li><strong>PR #215248</strong> Related #215220. Thanks @daniel-lxs.</li>
-<li><strong>PR #215449</strong> Related #215352. Thanks @daniel-lxs and @ccboteful.</li>
-<li><strong>PR #215287</strong> Related #215286. Thanks @daniel-lxs.</li>
-<li><strong>PR #215229</strong> Related #213357. Thanks @daniel-lxs.</li>
-<li><strong>PR #215480</strong> Related #215450. Thanks @daniel-lxs.</li>
-<li><strong>PR #215498</strong> Thanks @joshavant.</li>
-<li><strong>PR #215553</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #215370</strong> Related #215360. Thanks @SunnyShu0925, @daniel-lxs, and @ace50740-sketch.</li>
-<li><strong>PR #215584</strong> Related #215508. Thanks @daniel-lxs.</li>
-<li><strong>PR #215615</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #215614</strong> Authored by @steipete.</li>
-<li><strong>PR #215608</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #215643</strong> Related #215627. Thanks @daniel-lxs.</li>
-<li><strong>PR #215677</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #215479</strong> Thanks @obviyus.</li>
-<li><strong>PR #215699</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #215754</strong> Related #215670. Thanks @daniel-lxs.</li>
-<li><strong>PR #215949</strong> Related #215846. Thanks @daniel-lxs and @jaimeehenry.</li>
-<li><strong>PR #214324</strong> Related #214322. Thanks @etzelm and @daniel-lxs.</li>
-<li><strong>PR #215656</strong> Thanks @Alix-007 and @daniel-lxs.</li>
-<li><strong>PR #215284</strong> Related #215272. Thanks @EmilienM and @sallyom.</li>
-<li><strong>PR #216132</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #216141</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #216188</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #216168</strong> Related #216152. Thanks @jacobtomlinson.</li>
-<li><strong>PR #216182</strong> Related #216158. Thanks @daniel-lxs.</li>
-<li><strong>PR #216204</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #216106</strong> Related #215957. Thanks @daniel-lxs.</li>
-<li><strong>PR #216213</strong> Related #216173. Thanks @daniel-lxs.</li>
-<li><strong>PR #215638</strong> Related #204235. Thanks @daniel-lxs and @obviyus.</li>
-<li><strong>PR #216351</strong> Related #216349. Thanks @daniel-lxs.</li>
-<li><strong>PR #216313</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #216436</strong> Authored by @steipete.</li>
-<li><strong>PR #216457</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #216358</strong> Related #216202. Thanks @wr-web, @daniel-lxs, and @KelTech-Services.</li>
-<li><strong>PR #216495</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #216508</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #216514</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #216510</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #216570</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #215131</strong> Related #215000. Thanks @daniel-lxs and @anmol0b.</li>
-<li><strong>PR #215642</strong> Related #215621. Thanks @daniel-lxs.</li>
-<li><strong>PR #215793</strong> Related #215771. Thanks @daniel-lxs.</li>
-<li><strong>PR #214703</strong> Related #214691. Thanks @daniel-lxs.</li>
-<li><strong>PR #212809</strong> Related #212802. Thanks @daniel-lxs.</li>
-<li><strong>PR #213425</strong> Related #206820. Authored by @steipete. Thanks @barnaby-coder.</li>
-<li><strong>PR #213224</strong> Related #213214. Thanks @daniel-lxs.</li>
-<li><strong>PR #213470</strong> Thanks @hannesrudolph.</li>
-<li><strong>PR #213146</strong> Related #213113. Thanks @daniel-lxs and @hkfires.</li>
-<li><strong>PR #213683</strong> Thanks @etzelm.</li>
-<li><strong>PR #213744</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #213771</strong> Thanks @joshavant.</li>
-<li><strong>PR #213619</strong> Related #213592. Thanks @SunnyShu0925, @etzelm, @obviyus, and @alexph-dev.</li>
-<li><strong>PR #209831</strong> Thanks @freeqaz-openai and @freeqaz.</li>
-<li><strong>PR #216596</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #214916</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #214873</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #215255</strong></li>
-<li><strong>PR #212174</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #211823</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #216693</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #213150</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #216831</strong> Thanks @RomneyDa.</li>
-<li><strong>PR #215540</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #215241</strong> Related #215240. Thanks @vyctorbrzezowski.</li>
-<li><strong>PR #215408</strong> Thanks @huwei-xydt.</li>
-<li><strong>PR #212250</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #212862</strong> Related #212815. Thanks @daniel-lxs.</li>
-<li><strong>PR #216594</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #215940</strong> Related #215645. Thanks @daniel-lxs.</li>
-<li><strong>PR #213412</strong> Thanks @hannesrudolph.</li>
-<li><strong>PR #210556</strong> Thanks @daniel-lxs and @obviyus.</li>
-<li><strong>PR #212377</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #212141</strong> Thanks @obviyus.</li>
-<li><strong>PR #214795</strong> Related #214442. Thanks @daniel-lxs and @alexph-dev.</li>
-<li><strong>PR #215070</strong> Related #214998. Thanks @daniel-lxs.</li>
-<li><strong>PR #215554</strong> Related #215538. Thanks @Alix-007 and @yjhannis.</li>
-<li><strong>PR #213946</strong> Related #213929. Thanks @daniel-lxs.</li>
-<li><strong>PR #211598</strong> Thanks @vincentkoc.</li>
-<li><strong>PR #212919</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #211799</strong> Related #211798. Thanks @ReidTait and @jalehman.</li>
-<li><strong>PR #213523</strong> Thanks @obviyus.</li>
-<li><strong>PR #213382</strong> Thanks @obviyus.</li>
-<li><strong>PR #213770</strong> Thanks @VACInc.</li>
-<li><strong>PR #214049</strong> Related #214038. Thanks @daniel-lxs.</li>
-<li><strong>PR #215391</strong> Thanks @obviyus.</li>
-<li><strong>PR #216732</strong> Thanks @obviyus.</li>
-<li><strong>PR #214911</strong> Thanks @VACInc.</li>
-<li><strong>PR #200944</strong> Related #199251. Thanks @etzelm and @jupiterkatz1989-coder.</li>
-<li><strong>PR #217063</strong> Thanks @obviyus.</li>
-</ul>
-Not noted for v2026.12.7 50023fa5a77274192b515228f8930ac705c0937f: formatting-only cleanup of backported files; no behavior change.
-Not noted for v2026.12.7 ad2bb0367d4e5111840661bf104ccfceba9c92a2: repairs a diagnostic regression introduced earlier in this unreleased candidate by a backport; restores the 2026.12.6 updater message, so users see no change.
-Not noted for v2026.12.7 333a61aabe40e32f955dcd338e13cc6e5edefb58: startup tool calls were already refused; this only avoids loading the tool engine to refuse them, with no user-visible behavior change.
-Not noted for v2026.12.7 4cf1a09ff632c02fa553b83c80a423a52d6a4b90: release qualification harness change; not shipped in packages.
-Not noted for v2026.12.7 e8e45f967d2f8c4d40585b02b4e19ac53006a12c: CI test-shard split for release qualification; not shipped in packages.
-Not noted for v2026.12.7 913d27310fc19d42cc6c769913a2a09afd13cf8c: narrow edge-case fix (deleting the last Codex-using agent while its harness owner changes) added during release qualification; tracked in the hotfix ledger.
-Not noted for v2026.12.7 39a2016e9b79dc38d5ab0a6559af1eeaa0fb206f: narrow edge-case fix (a subagent that yields after its requester finished keeps its failure reason) added during release qualification; tracked in the hotfix ledger.
-Not noted for v2026.12.7 57b463790378e7bab5a684882919ad42bdbb8633: repairs test and compatibility gaps introduced earlier in this unreleased candidate by the #213523 backport; the user-facing fix is already noted under #213523.
-Not noted for v2026.12.7 2456ba11549915a06163ba29294fec3e0a1c519d: adds the missing translations for the phone sign-in strings introduced by the #210556 backport, which is already noted; no separate user-facing change.
-Not noted for v2026.12.7 094509dcd02b97935b4fcf824fe3a6d27f295db5: CI dead-code check configuration only; not shipped in packages.
-<p><a href="https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md">View full changelog</a></p>
-]]></description>
-            <enclosure url="https://github.com/openclaw/openclaw/releases/download/v2026.12.7/OpenClaw-2026.12.7-x86_64.zip" length="367349497" type="application/octet-stream" sparkle:edSignature="w16iIL8bxMl9iOWKFZkEB+jXfAmLe+fSmDLgdBdfijFIvb8gPupRyDnW7AVhAaNjQgeDIzVylPO/2gY6XHibCg=="/>
         </item>
         <item>
             <title>2026.10.9</title>

@@ -66,7 +66,6 @@ function copyGeneratedPublisherFixture(root: string, workspaceName: string) {
     const initialMain = runGit(worktree, ["rev-parse", "HEAD"]);
     generatedPublisherTemplate = { root: templateRoot, initialMain };
   }
-  // Immutable seed and relative origin isolate each copy's initial commit, refs, hooks and config.
   for (const name of ["origin.git", "worktree"]) {
     cpSync(
       path.join(generatedPublisherTemplate.root, name),

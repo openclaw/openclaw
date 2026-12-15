@@ -58,7 +58,6 @@ describePosix("native hosted merge handoff", () => {
     observe(f, () => f.run("prepare-run"));
     preparedGates = readLocal(f, "gates.env");
     delete f.env.OPENCLAW_TESTBOX;
-    // Neither unrelated checkout changes nor a PR-controlled verifier may replace prepared proof.
     f.git(f.worktree, "checkout", "--detach", f.main);
     writeFileSync(join(f.worktree, "CHANGELOG.md"), "Unrelated changelog-only checkout.\n");
     f.git(f.worktree, "add", "CHANGELOG.md");
@@ -70,7 +69,6 @@ describePosix("native hosted merge handoff", () => {
   });
 
   beforeEach(() => {
-    // Only the final case may consume the shared preparation by merging.
     f.configure({ hostedCi: "release", requiredChecks: "pass" });
     writeGates(f, preparedGates);
     rmSync(join(f.local, "merge-checks-watch.log"), { force: true });
@@ -134,7 +132,6 @@ describePosix("native hosted merge handoff", () => {
       route: "immediate",
       phase: "commented",
     });
-    // The deliberately modified PR helper is unfinished local work, not disposable proof.
     expect(existsSync(f.worktree)).toBe(true);
     expect(readFileSync(join(f.worktree, "scripts/verify-pr-hosted-gates.mts"), "utf8")).toBe(
       "throw new Error('PR helper executed');\n",

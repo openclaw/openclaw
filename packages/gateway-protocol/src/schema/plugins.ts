@@ -695,6 +695,7 @@ export const PluginsReloadResultSchema = closedObject({
 
 export const PluginsUninstallParamsSchema = closedObject({
   pluginId: NonEmptyString,
+  exactOnly: Type.Optional(Type.Boolean()),
   keepFiles: Type.Optional(Type.Boolean()),
 });
 
