@@ -41,6 +41,32 @@ it("sends the parent's request, then only the fork's own items, in the parent's 
   });
 });
 
+it("replays the parent's request when it lacks only optional fork tools", () => {
+  const parent = {
+    model: "m",
+    instructions: "Stable instructions",
+    tools: [{ type: "function", name: "read" }],
+    input: [user("Parent question")],
+  };
+  const fork = (optionalTools?: string[]) => {
+    const payload: Record<string, unknown> = {
+      model: "m",
+      instructions: "Rebuilt instructions",
+      tools: [{ type: "function", name: "read" }],
+      input: [user("Parent question"), user("Side question")],
+    };
+    applySessionForkRequest(
+      payload,
+      { preparedRequest: parent, ownOutputLimit: false, ...(optionalTools && { optionalTools }) },
+      { api: "openai-responses", allowedTools: ["read", "web_fetch"] },
+    );
+    return payload.instructions;
+  };
+
+  expect(fork(["web_fetch"])).toBe("Stable instructions");
+  expect(fork()).toBe("Rebuilt instructions");
+});
+
 it("keeps the fork's own transport handles and rebuilt continuation requests", () => {
   const signal = new AbortController().signal;
   const contents = [{ role: "model", parts: [{ functionCall: { args: { value: null } } }] }];
