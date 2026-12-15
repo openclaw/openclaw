@@ -166,41 +166,50 @@ describe("update command admission with fresh state", () => {
     expectJson({ status: "skipped", mode: "unknown" });
   });
 
-  it("previews a reinstalled global CLI against the release serving its Gateway", async () => {
-    const { frontend, selected, slot } = createNpmRelease("2026.9.4");
-    fixture.root = frontend;
-    fixture.servicePlan = { rootRedirect: { previousRoot: frontend, root: slot } };
+  it.each(["redirect", "rebind"])(
+    "previews a reinstalled CLI against the serving release (%s)",
+    async (plan) => {
+      const { frontend, selected, slot } = createNpmRelease("2026.9.4");
+      fixture.root = frontend;
+      fixture.servicePlan =
+        plan === "redirect"
+          ? { rootRedirect: { previousRoot: frontend, root: slot } }
+          : { rootRedirect: null, serviceRoot: selected };
 
-    await updateCommand({ dryRun: true, json: true });
-    expectJson({
-      dryRun: true,
-      mode: "npm",
-      currentVersion: "2026.9.3",
-      targetVersion: "2026.9.4",
-      tag: `file:${frontend}`,
-      actions: expect.arrayContaining([expect.stringContaining("beside the serving release")]),
-    });
-    expect(fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
-    await updateCommand({ channel: "stable", dryRun: true, json: true });
-    expectJson({
-      requestedChannel: "stable",
-      currentVersion: "2026.9.3",
-      targetVersion: "2026.9.2",
-    });
-    await updateCommand({ tag: "2026.9.2", dryRun: true, json: true });
-    expectJson({
-      mode: "npm",
-      requestedChannel: null,
-      currentVersion: "2026.9.3",
-      targetVersion: "2026.9.2",
-      downgradeRisk: true,
-    });
-    expectFreshStatePreserved(fixture);
-    expect(fs.readlinkSync(slot)).toBe(selected);
-    await expect(checkUpdateStatus({ root: slot, includeRegistry: false })).resolves.toMatchObject({
-      packageManager: "unknown",
-    });
-  });
+      await updateCommand({ dryRun: true, json: true });
+      expectJson({
+        dryRun: true,
+        mode: "npm",
+        root: plan === "redirect" ? slot : selected,
+        currentVersion: "2026.9.3",
+        targetVersion: "2026.9.4",
+        tag: `file:${frontend}`,
+        actions: expect.arrayContaining([expect.stringContaining("beside the serving release")]),
+      });
+      expect(fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
+      await updateCommand({ channel: "stable", dryRun: true, json: true });
+      expectJson({
+        requestedChannel: "stable",
+        currentVersion: "2026.9.3",
+        targetVersion: "2026.9.2",
+      });
+      await updateCommand({ tag: "2026.9.2", dryRun: true, json: true });
+      expectJson({
+        mode: "npm",
+        requestedChannel: null,
+        currentVersion: "2026.9.3",
+        targetVersion: "2026.9.2",
+        downgradeRisk: true,
+      });
+      expectFreshStatePreserved(fixture);
+      expect(fs.readlinkSync(slot)).toBe(selected);
+      await expect(
+        checkUpdateStatus({ root: slot, includeRegistry: false }),
+      ).resolves.toMatchObject({
+        packageManager: "unknown",
+      });
+    },
+  );
 
   it("does not borrow a leftover release or lend npm ownership to a different service", async () => {
     const { frontend, selected } = createNpmRelease("2026.9.4");
@@ -226,6 +235,13 @@ describe("update command admission with fresh state", () => {
     fixture.servicePlan = { rootRedirect: { previousRoot: frontend, root: unrelated } };
     await expect(updateCommand({ dryRun: true, json: true })).rejects.toMatchObject({ code: 0 });
     expectJson({ status: "skipped", mode: "unknown" });
+    fixture.servicePlan = { rootRedirect: null, serviceRoot: unrelated };
+    await updateCommand({ tag: "2026.9.2", dryRun: true, json: true });
+    expectJson({
+      root: frontend,
+      currentVersion: "2026.9.4",
+      actions: expect.arrayContaining([expect.stringContaining("Rebind the managed Gateway")]),
+    });
     expectFreshStatePreserved(fixture);
   });
 

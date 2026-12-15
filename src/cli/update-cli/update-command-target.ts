@@ -318,7 +318,9 @@ export async function resolveUpdateCommandTarget(
       let downgradeRisk = false;
       let fallbackToLatest = false;
       let packageInstallSpec: string | null = null;
+      const previewPackage = opts.dryRun && !malformedConfig && installKind === "package";
       let previewFrontend: string | undefined;
+      let installedUpdate: Awaited<ReturnType<typeof resolveInstalledPackageUpdate>>;
       let packageInstallEnv: NodeJS.ProcessEnv | undefined;
       let packageInstallTarget: ResolvedGlobalInstallTarget | undefined;
       let installedPackageName: string;
@@ -336,6 +338,23 @@ export async function resolveUpdateCommandTarget(
           pkgOwnership,
           rebind: prepared.shouldRestart,
         });
+        const serviceRoot = managedServicePlan.rootRedirect?.root ?? managedServicePlan.serviceRoot;
+        if (serviceRoot && previewPackage) {
+          installedUpdate = await resolveInstalledPackageUpdate({
+            runningRoot: discoveredRoot,
+            serviceRoot,
+            tag: resolveReleasePackageTag(explicitTag),
+            channel: requestedChannel ?? undefined,
+            sha: opts.sha,
+          });
+          if (installedUpdate && managedServicePlan.serviceRoot) {
+            managedServicePlan = {
+              ...managedServicePlan,
+              rootRedirect: { previousRoot: discoveredRoot, root: serviceRoot },
+              serviceRoot: undefined,
+            };
+          }
+        }
         await pkgOwnership.assertUnowned(managedServicePlan.rootRedirect?.root ?? root);
         managedServiceRootRedirect = managedServicePlan.rootRedirect;
         managedServiceRoot = managedServicePlan.serviceRoot;
@@ -362,19 +381,9 @@ export async function resolveUpdateCommandTarget(
         recoveryState.triageTarget.root = root;
         recoveryState.triageTarget.nodeRunner = packageUpdateNodeRunner;
         installedPackageName = (await readPackageName(root)) ?? DEFAULT_PACKAGE_NAME;
-        let installed: Awaited<ReturnType<typeof resolveInstalledPackageUpdate>>;
-        if (opts.dryRun && !malformedConfig && installKind === "package") {
-          if (managedServiceRootRedirect) {
-            installed = await resolveInstalledPackageUpdate({
-              runningRoot: discoveredRoot,
-              redirectedRoot: root,
-              tag: resolveReleasePackageTag(explicitTag),
-              channel: requestedChannel ?? undefined,
-              sha: opts.sha,
-            });
-          }
+        if (previewPackage) {
           previewFrontend =
-            installed?.root ??
+            installedUpdate?.root ??
             (await resolveServingNpmFrontend(root, updateStepTimeoutMs, runCommandWithTimeout));
         }
         const ownerRoot = previewFrontend ?? root;
@@ -486,11 +495,11 @@ export async function resolveUpdateCommandTarget(
               env: packageInstallEnv,
             });
           let targetMetadata: Awaited<ReturnType<typeof fetchNpmPackageTargetStatus>> | undefined;
-          if (installed?.installedTarget) {
-            tag = installed.installedTarget;
+          if (installedUpdate?.installedTarget) {
+            tag = installedUpdate.installedTarget;
             packageInstallSpec = tag;
-            targetVersion = installed.version;
-            targetMetadata = installed;
+            targetVersion = installedUpdate.version;
+            targetMetadata = installedUpdate;
           } else if (channel === "extended-stable" && !explicitTag) {
             const extendedStable = await resolveExtendedStablePackage({
               installKind: updateInstallKind,

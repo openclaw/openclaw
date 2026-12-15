@@ -412,12 +412,10 @@ export async function resolveInstalledPackageFrontend(root: string) {
     : undefined;
 }
 
-// A global reinstall replaces the forwarding marker. Preview and delegation
-// must still agree on when to apply the installed build.
 export async function resolveInstalledPackageUpdate(
   opts: {
     runningRoot: string;
-    redirectedRoot?: string;
+    serviceRoot?: string;
     tag?: string;
     channel?: string;
     sha?: string;
@@ -428,10 +426,9 @@ export async function resolveInstalledPackageUpdate(
   if (!frontend) {
     return undefined;
   }
-  // A redirect can borrow the global CLI's owner only for its selected release.
   if (
-    opts.redirectedRoot &&
-    (frontend.selected !== (await realpathOrResolve(opts.redirectedRoot)) ||
+    opts.serviceRoot &&
+    (frontend.selected !== (await realpathOrResolve(opts.serviceRoot)) ||
       !resolvePackageReleaseSlotForRootSync(frontend.selected))
   ) {
     return undefined;
