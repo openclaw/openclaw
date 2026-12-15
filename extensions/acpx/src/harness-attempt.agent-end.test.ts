@@ -2338,8 +2338,12 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
   it("keeps input sent during startup ahead of input sent after the turn starts", async () => {
     const { injection, runtime, capabilities, result, send } = await startSteeringDuringStartup();
     expect(injection?.isAvailable()).toBe(true);
-    const early = send("early");
+    let prompt = "early";
+    const early = send(prompt, {
+      currentInboundContext: { text: "", refreshQueuedMessage: async () => ({ prompt }) },
+    });
     await Promise.resolve();
+    prompt = "edited early";
     expect(runtime.steerTurn).not.toHaveBeenCalled();
     let late: ReturnType<typeof send> | undefined;
     streamMock.consume.mockImplementation(async (params: { onPromptStarted: () => void }) => {
@@ -2352,7 +2356,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     capabilities.resolve({ controls: [], steer: true });
     expect((await result).terminal).toEqual({ kind: "ok" });
     expect(runtime.steerTurn.mock.calls.map(([request]) => request.text)).toEqual([
-      "early",
+      "edited early",
       "late",
     ]);
     for (const sent of [early, late!]) {
