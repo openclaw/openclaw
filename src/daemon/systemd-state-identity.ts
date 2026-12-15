@@ -41,12 +41,10 @@ export const SYSTEMD_FILESYSTEM_MAPPINGS = {
 };
 
 export function usesHostFilesystem(values: unknown[]) {
-  const signatures = Object.values(SYSTEMD_FILESYSTEM_MAPPINGS);
+  const types = Object.values(SYSTEMD_FILESYSTEM_MAPPINGS);
   return (
-    values.length === signatures.length &&
-    values.every((value, i) =>
-      signatures[i] === "s" ? value === "" : Array.isArray(value) && value.length === 0,
-    )
+    values.length === types.length &&
+    values.every((v, i) => (types[i] === "s" ? v === "" : Array.isArray(v) && v.length === 0))
   );
 }
 

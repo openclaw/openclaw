@@ -56,15 +56,13 @@ export async function matchesLegacyLaunchAgent({ label, plistPath }: LegacyLaunc
   }
 }
 
-type LinuxCleanup = {
-  target: SystemdServiceReadTarget;
-  marker: ExtraGatewayService["marker"];
-  action: "service" | string[];
-};
+export type DoctorGatewayService = ExtraGatewayService & { verifiedAction?: "service" };
+type UnitAction = "service" | string[];
+type LinuxCleanup = { target: SystemdServiceReadTarget; action: UnitAction; requireHost: boolean };
 
 async function legacyUnitAction(
   target: SystemdServiceReadTarget,
-  marker: LinuxCleanup["marker"],
+  requireHost: boolean,
 ): Promise<LinuxCleanup["action"] | undefined> {
   try {
     const available = await isSystemctlAvailable(process.env);
@@ -72,7 +70,7 @@ async function legacyUnitAction(
     const command = await readSystemdServiceExecStart(process.env, {
       systemdReadTarget: target,
       requireEffective: available,
-      requireHostLauncher: marker === "openclaw",
+      requireHostLauncher: requireHost,
       onCommandInspection: (result) => {
         inspection = result;
       },
@@ -89,7 +87,7 @@ async function legacyUnitAction(
     }
     if (
       !command ||
-      (marker === "openclaw" && !available) ||
+      (requireHost && !available) ||
       command.sourcePath !== target.unitPath ||
       ((available || command.definitionPaths?.length) && hasGatewayServiceLauncherOverride(command))
     ) {
@@ -149,7 +147,7 @@ function unverifiedUnit(unitName: string) {
   return `Doctor couldn't verify ${unitName} and left it unchanged. Check the service file listed above. If systemctl is available, run systemctl --user status -- ${unitName}`;
 }
 
-export async function classifyLegacyServices(services: ExtraGatewayService[]) {
+export async function classifyLegacyServices(services: DoctorGatewayService[]) {
   const darwinUserServices: LegacyLaunchAgent[] = [];
   const linuxUserServices: LinuxCleanup[] = [];
   const backups: string[] = [];
@@ -180,9 +178,11 @@ export async function classifyLegacyServices(services: ExtraGatewayService[]) {
       backups.push(svc.sourcePath);
     } else {
       const target = { scope: svc.scope, unitName: svc.label, unitPath: svc.sourcePath ?? "" };
-      const action = target.unitPath && (await legacyUnitAction(target, svc.marker));
+      const requireHost = svc.marker === "openclaw";
+      const action =
+        svc.verifiedAction ?? (target.unitPath && (await legacyUnitAction(target, requireHost)));
       if (action) {
-        linuxUserServices.push({ target, marker: svc.marker, action });
+        linuxUserServices.push({ target, requireHost, action });
       } else {
         failed.push(unverifiedUnit(svc.label));
       }
@@ -208,8 +208,8 @@ export async function cleanupLegacyLinuxUserServices(
   const removed: string[] = [];
   const failed: string[] = [];
 
-  for (const { target, marker, action } of services) {
-    if (!isDeepStrictEqual(await legacyUnitAction(target, marker), action)) {
+  for (const { target, requireHost, action } of services) {
+    if (!isDeepStrictEqual(await legacyUnitAction(target, requireHost), action)) {
       failed.push(unverifiedUnit(target.unitName));
       continue;
     }

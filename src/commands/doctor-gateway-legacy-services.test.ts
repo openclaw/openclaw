@@ -283,7 +283,6 @@ it.each([false, true])(
 
 const linuxCleanupCases = [
   "recognized",
-  "mixed-prefix",
   "mapping-changed",
   "help",
   "unsupported",
@@ -311,7 +310,7 @@ it.each(linuxCleanupCases)(
     mockProcessPlatform("linux");
     const label =
       kind === "unsupported" ? "clawdbot-gateway-custom.service" : "clawdbot-gateway.service";
-    const mixed = kind === "mixed-prefix" || kind === "mapping-changed";
+    const mixed = kind === "recognized" || kind === "mapping-changed";
     const service = fileService("linux", label, "user", !mixed);
     inventory([{ ...service, marker: mixed ? "openclaw" : "clawdbot" }]);
     const available = vi
@@ -418,6 +417,7 @@ it.each(linuxCleanupCases)(
     const prompts = makeDoctorPrompts();
     if (kind === "mapping-changed") {
       prompts.confirmRuntimeRepair.mockImplementationOnce(async () => {
+        expect(read).toHaveBeenCalledTimes(1);
         read.mockImplementation(async (_, opts) => (opts?.requireHostLauncher ? null : command));
         return true;
       });
@@ -441,7 +441,7 @@ it.each(linuxCleanupCases)(
       expect(unlink.mock.calls.map(([file]) => file)).toEqual(
         kind === "offline" ? [service.sourcePath, `${service.sourcePath}.bak`] : [],
       );
-    } else if (["recognized", "mixed-prefix", "parent", "direct"].includes(kind)) {
+    } else if (kind === "recognized" || kind === "parent" || kind === "direct") {
       expect(mocks.uninstallUserSystemdGatewayUnit).toHaveBeenCalledExactlyOnceWith({
         target: { scope: "user", unitName: label, unitPath: service.sourcePath },
         env: expect.objectContaining({ OPENCLAW_SYSTEMD_UNIT: label }),

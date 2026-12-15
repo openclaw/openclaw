@@ -74,6 +74,7 @@ import {
   classifyLegacyServices,
   cleanupLegacyLinuxUserServices,
   matchesLegacyLaunchAgent,
+  type DoctorGatewayService,
 } from "./doctor-gateway-legacy-services.js";
 import { buildExpectedGatewayServicePlan } from "./doctor-gateway-runtime-plan.js";
 import type { DoctorOptions, DoctorPrompter } from "./doctor-prompter.js";
@@ -131,9 +132,10 @@ async function filterInactiveExtraGatewayServices(
       continue;
     }
     if (svc.marker === "openclaw") {
-      const candidate = { ...svc, legacy: true };
-      const { names } = await classifyLegacyServices([candidate]);
-      if (names.length) {
+      const candidate: DoctorGatewayService = { ...svc, legacy: true };
+      const { linuxUserServices } = await classifyLegacyServices([candidate]);
+      if (linuxUserServices[0]?.action === "service") {
+        candidate.verifiedAction = linuxUserServices[0].action;
         activeOrLegacy.push(candidate);
         continue;
       }
