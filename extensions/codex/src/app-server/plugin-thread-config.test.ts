@@ -33,6 +33,7 @@ import {
   buildCodexPluginThreadConfig,
   buildCodexPluginThreadConfigInputFingerprint,
   buildCodexPluginThreadConfigTimeoutFallback,
+  intersectCodexPluginAppPolicyContext,
   isCodexPluginThreadBindingStale,
   mergeCodexThreadConfigs,
   refreshCodexPluginAppApprovalPolicy,
@@ -2773,5 +2774,62 @@ describe("Codex native app approval settings", () => {
     }
     expect(config.diagnostics).toEqual([]);
     expect(replay.diagnostics).toEqual([]);
+  });
+});
+
+describe("intersectCodexPluginAppPolicyContext", () => {
+  const app = (configKey: string, allowDestructiveActions: boolean) => ({
+    configKey,
+    marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
+    pluginName: configKey,
+    allowDestructiveActions,
+    mcpServerNames: [],
+  });
+
+  it("keeps current limits for apps the saved grant also had", () => {
+    const current = {
+      fingerprint: "current",
+      apps: { shared: app("work", false), added: app("work", false) },
+      pluginAppIds: { work: ["shared", "added"] },
+    };
+    const saved = {
+      fingerprint: "saved",
+      apps: { shared: app("old", true), removed: app("old", true) },
+      pluginAppIds: { old: ["shared", "removed"] },
+    };
+    expect(intersectCodexPluginAppPolicyContext(current, saved)).toEqual({
+      fingerprint: "current",
+      apps: {
+        shared: { ...app("work", false), allowOpenWorld: true, destructiveApprovalMode: "deny" },
+      },
+      pluginAppIds: { work: ["shared"] },
+    });
+  });
+
+  it("never loosens a saved limit", () => {
+    const readOnlyTools = { read: { enabled: true } };
+    const current = {
+      fingerprint: "current",
+      apps: { shared: { ...app("work", true), destructiveApprovalMode: "allow" as const } },
+      pluginAppIds: { work: ["shared"] },
+    };
+    const saved = {
+      fingerprint: "saved",
+      apps: {
+        shared: {
+          ...app("work", false),
+          allowOpenWorld: false,
+          destructiveApprovalMode: "ask" as const,
+          readOnlyTools,
+        },
+      },
+      pluginAppIds: { work: ["shared"] },
+    };
+    expect(intersectCodexPluginAppPolicyContext(current, saved).apps.shared).toMatchObject({
+      allowDestructiveActions: false,
+      allowOpenWorld: false,
+      destructiveApprovalMode: "ask",
+      readOnlyTools,
+    });
   });
 });
