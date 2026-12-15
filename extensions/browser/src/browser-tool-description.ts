@@ -82,7 +82,7 @@ export function createBrowserToolDefinition(
     `navigate returns the loaded page's compact snapshot inline (efficient interactive tier; use action=snapshot for a full snapshot); do not call snapshot after navigate.${capabilities.actKinds.includes("batch") ? " Batch act results that report a cross-document navigation also include fresh page state;" : ""} After a single act that triggers navigation, snapshot before using refs.`,
     "Use snapshot+act for UI automation. Avoid act:wait by default; use only in exceptional cases when no reliable UI state exists.",
     actions.has("text")
-      ? "For page prose, use action=text with optional selector and maxChars; it reads the first selector match, else article, main, or body. Use efficient snapshots for controls; they omit most prose."
+      ? "For page prose, use action=text with optional selector and maxChars; it reads the first selector match, else article, main, or body. It uses a fixed 20-second extraction budget; timeoutMs does not apply. Use efficient snapshots for controls; they omit most prose."
       : `For page text, use snapshot${evaluateEnabled ? " or a bounded act:evaluate" : ""}; efficient snapshots omit most prose.`,
     actions.has("judge")
       ? "Use action=judge for explicit advisory page-blocker classification with this agent's selected Decision model. Sends up to 6,000 characters of body text to that provider (hosted inference may charge); returns answers, not page text. No automatic fallback or actions. Missing, uncertain or all-low answers do not prove usable content. Requires a text-capable profile; not native Lightpanda judge()."

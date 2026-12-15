@@ -25,7 +25,7 @@ function installTextPage(
     locator: (selector: string) => ({
       first: () => ({
         count: async () => (selector in contents ? 1 : 0),
-        innerText: async (opts?: { timeout?: number; signal?: AbortSignal }) =>
+        innerText: async () =>
           contents[selector] ?? Promise.reject(new Error("Selector did not match an element")),
         ...overrides,
       }),
@@ -99,6 +99,26 @@ it("reports an unmatched text selector as a structured operation failure", async
     BrowserActionError,
   );
 });
+
+it.each(["article", "main"] as const)(
+  "names the implicitly selected %s locator in extraction failures",
+  async (selected) => {
+    installTextPage(
+      { [selected]: "Selected" },
+      {
+        innerText: async () => {
+          throw new Error(
+            `locator.innerText: Timeout 20000ms exceeded.\nCall log:\n  - waiting for locator('${selected}')`,
+          );
+        },
+      },
+    );
+
+    await expect(readText(target)).rejects.toThrow(
+      `Element "${selected}" not found or not visible.`,
+    );
+  },
+);
 
 it("maps a deadline-aborted selector read to a structured operation failure", async () => {
   vi.useFakeTimers();
