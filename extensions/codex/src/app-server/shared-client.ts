@@ -1023,5 +1023,7 @@ export async function clearSharedCodexAppServerClientAndWait(
 resolveGlobalSingleton(
   codexBuildSymbol("openclaw.codexAppServerClientDisposer"),
   () => clearSharedCodexAppServerClientAndWait,
-  (dispose) => dispose(),
+  async (dispose) => {
+    await dispose();
+  },
 );

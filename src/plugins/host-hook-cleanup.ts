@@ -24,7 +24,7 @@ import {
   clearPluginRunContext,
   makePluginSessionSchedulerJobKey,
 } from "./host-hook-runtime.js";
-import type { PluginHostCleanupReason } from "./host-hooks.js";
+import type { PluginHostCleanupReason, PluginHostLifecycleCleanupContext } from "./host-hooks.js";
 import { getPluginInstance, runPluginCleanup } from "./plugin-instance-scope.js";
 import type { PluginInstanceDisposalResult } from "./plugin-instance.types.js";
 import { getPluginRecordRegistry } from "./registry-lifecycle.js";
@@ -147,11 +147,16 @@ export async function runPluginHostLifecycleCleanup(params: {
   pluginId?: string;
   reason: PluginHostCleanupReason;
   sessionKey?: string;
+  successorVersion?: string;
   shouldCleanup?: () => boolean;
 }): Promise<PluginHostCleanupResult> {
   const failures: PluginHostCleanupFailure[] = [];
   let cleanupCount = 0;
-  const context = { reason: params.reason, sessionKey: params.sessionKey };
+  const context: PluginHostLifecycleCleanupContext = {
+    reason: params.reason,
+    sessionKey: params.sessionKey,
+    ...(params.successorVersion !== undefined ? { successorVersion: params.successorVersion } : {}),
+  };
   const cleanups = [
     ...params.registry.sessionExtensions.map(({ pluginId, extension }) => ({
       pluginId,
@@ -191,6 +196,7 @@ export async function runPluginHostCleanup(params: {
   pluginId?: string;
   reason: PluginHostCleanupReason;
   sessionKey?: string;
+  successorVersion?: string;
   preserveSchedulerJobIds?: ReadonlySet<string>;
   shouldCleanup?: () => boolean;
   restartPromotedSessionEntrySlotKeys?: ReadonlySet<string>;
@@ -397,6 +403,11 @@ export function createPluginHostRegistryRetirement(params: {
             registry: previousRegistry,
             pluginId,
             reason: restarted ? "restart" : "disable",
+            successorVersion: restarted
+              ? params.nextRegistry?.plugins.find(
+                  (entry) => entry.id === pluginId && entry.status === "loaded",
+                )?.version
+              : undefined,
             preserveSchedulerJobIds: restarted
               ? collectSchedulerJobIds(params.nextRegistry, pluginId)
               : undefined,

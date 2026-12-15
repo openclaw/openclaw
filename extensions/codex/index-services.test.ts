@@ -4,6 +4,7 @@ import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
+import codexPluginPackage from "./package.json" with { type: "json" };
 import { CodexAppServerClient } from "./src/app-server/client.js";
 import { getSharedCodexAppServerClientState } from "./src/app-server/shared-client-lifecycle.js";
 import { useCodexWorkerProvisioningFixture } from "./src/node-app-server-command.test-support.js";
@@ -13,7 +14,8 @@ const provisionWorker = useCodexWorkerProvisioningFixture();
 function registerServices(pluginConfig: Record<string, unknown>) {
   const registerService = vi.fn();
   const registerAgentHarness = vi.fn<OpenClawPluginApi["registerAgentHarness"]>();
-  const registerRuntimeLifecycle = vi.fn<OpenClawPluginApi["registerRuntimeLifecycle"]>();
+  const registerRuntimeLifecycle =
+    vi.fn<NonNullable<OpenClawPluginApi["lifecycle"]["registerRuntimeLifecycle"]>>();
   const config: OpenClawConfig = {
     agents: { entries: { main: {} } },
     plugins: { entries: { codex: { enabled: true, config: pluginConfig } } },
@@ -66,14 +68,41 @@ describe("Codex plugin services", () => {
     const client = Object.create(CodexAppServerClient.prototype) as CodexAppServerClient;
     getSharedCodexAppServerClientState().liveClients.add(client);
     const { lifecycles } = registerServices({});
-    const lifecycle = lifecycles.find((entry) => entry.id === "codex-app-server-clients");
-    expect(lifecycle).toBeDefined();
+    const cleanup = lifecycles.find((entry) => entry.id === "codex-app-server-clients")?.cleanup;
+    if (!cleanup) {
+      throw new Error("codex-app-server-clients lifecycle cleanup was not registered");
+    }
 
-    await lifecycle?.cleanup({ reason: "reset", sessionKey: "agent:main:main" });
-    await lifecycle?.cleanup({ reason: "delete", sessionKey: "agent:main:main" });
+    await cleanup({ reason: "reset", sessionKey: "agent:main:main" });
+    await cleanup({ reason: "delete", sessionKey: "agent:main:main" });
+    await cleanup({
+      reason: "restart",
+      successorVersion: codexPluginPackage.version,
+    });
     expect(closeAndWait).not.toHaveBeenCalled();
+    expect(getSharedCodexAppServerClientState().liveClients.size).toBe(1);
 
-    await lifecycle?.cleanup({ reason: "restart" });
+    await cleanup({ reason: "restart", successorVersion: "2026.12.10-r2" });
+    expect(closeAndWait).toHaveBeenCalledOnce();
+    expect(getSharedCodexAppServerClientState().liveClients.size).toBe(0);
+  });
+
+  it("disposes shared clients when the plugin is disabled without a successor", async () => {
+    const closeAndWait = vi
+      .spyOn(CodexAppServerClient.prototype, "closeAndWait")
+      .mockImplementation(async function (this: CodexAppServerClient) {
+        getSharedCodexAppServerClientState().liveClients.delete(this);
+        return { exited: true, cleanup: "closed" };
+      });
+    const client = Object.create(CodexAppServerClient.prototype) as CodexAppServerClient;
+    getSharedCodexAppServerClientState().liveClients.add(client);
+    const { lifecycles } = registerServices({});
+    const cleanup = lifecycles.find((entry) => entry.id === "codex-app-server-clients")?.cleanup;
+    if (!cleanup) {
+      throw new Error("codex-app-server-clients lifecycle cleanup was not registered");
+    }
+
+    await cleanup({ reason: "disable" });
     expect(closeAndWait).toHaveBeenCalledOnce();
     expect(getSharedCodexAppServerClientState().liveClients.size).toBe(0);
   });
@@ -86,10 +115,12 @@ describe("Codex plugin services", () => {
     const client = Object.create(CodexAppServerClient.prototype) as CodexAppServerClient;
     getSharedCodexAppServerClientState().liveClients.add(client);
     const { lifecycles } = registerServices({});
-    const lifecycle = lifecycles.find((entry) => entry.id === "codex-app-server-clients");
-    expect(lifecycle).toBeDefined();
+    const cleanup = lifecycles.find((entry) => entry.id === "codex-app-server-clients")?.cleanup;
+    if (!cleanup) {
+      throw new Error("codex-app-server-clients lifecycle cleanup was not registered");
+    }
 
-    await expect(lifecycle?.cleanup({ reason: "restart" })).rejects.toThrow(
+    await expect(cleanup({ reason: "restart", successorVersion: "2026.12.10-r2" })).rejects.toThrow(
       /reload could not finish.*restart the Gateway before retrying/i,
     );
   });

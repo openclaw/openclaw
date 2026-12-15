@@ -1522,6 +1522,42 @@ describe("host-hook fixture plugin contract", () => {
     expect(listPluginSessionSchedulerJobs("cleanup-fixture")).toStrictEqual([]);
   });
 
+  it.each([
+    { nextVersion: "1.0.0", nextStatus: "loaded", reason: "restart", successorVersion: "1.0.0" },
+    { nextVersion: "2.0.0", nextStatus: "loaded", reason: "restart", successorVersion: "2.0.0" },
+    {
+      nextVersion: "2.0.0",
+      nextStatus: "disabled",
+      reason: "restart",
+      successorVersion: undefined,
+    },
+  ] as const)(
+    "passes the loaded successor plugin version ($nextVersion/$nextStatus) to retiring runtime lifecycles",
+    async ({ nextVersion, nextStatus, reason, successorVersion }) => {
+      const cleanup = vi.fn();
+      const { registry } = registerFixture({ id: "versioned-fixture", version: "1.0.0" }, (api) => {
+        api.lifecycle.registerRuntimeLifecycle({ id: "pool", cleanup });
+      });
+      const nextRegistry = createEmptyPluginRegistry();
+      nextRegistry.plugins.push(
+        createPluginRecord({ id: "versioned-fixture", version: nextVersion, status: nextStatus }),
+      );
+
+      await createPluginHostRegistryRetirement({
+        previousRegistry: registry.registry,
+        nextRegistry,
+        skipPersistentSessionState: true,
+      })();
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(cleanup).toHaveBeenCalledWith(expect.objectContaining({ reason }));
+      const context = cleanup.mock.calls[0]?.[0];
+      expect(context?.successorVersion).toBe(successorVersion);
+      if (successorVersion === undefined) {
+        expect(context && "successorVersion" in context).toBe(false);
+      }
+    },
+  );
+
   it("keeps scheduler job records when cleanup fails so cleanup can retry", async () => {
     const cleanup = vi.fn<() => void>().mockImplementationOnce(() => {
       throw new Error("cleanup failed");

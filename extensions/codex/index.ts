@@ -15,6 +15,7 @@ import {
   createCodexAppServerNativeCompaction,
 } from "./harness.js";
 import { buildCodexMediaUnderstandingProvider } from "./media-understanding-provider.js";
+import codexPluginPackage from "./package.json" with { type: "json" };
 import codexProviderDiscovery from "./provider-discovery.js";
 import { createCodexAuthProfileSelection } from "./src/app-server/auth-profile-selection.js";
 import { createCodexAppServerConfig } from "./src/app-server/config-options.js";
@@ -219,11 +220,15 @@ export default definePluginEntry({
       start: () => (sessionCatalogEnabled ? sessionCatalogControlFactory.start() : undefined),
       stop: () => sessionCatalogControlFactory.stop(),
     });
-    api.registerRuntimeLifecycle({
+    api.lifecycle.registerRuntimeLifecycle({
       id: "codex-app-server-clients",
       description: "Closes this Codex build's shared app-server clients when the plugin retires.",
-      cleanup: async ({ reason }) => {
-        if (reason === "reset" || reason === "delete") {
+      cleanup: async ({ reason, successorVersion }) => {
+        if (
+          reason === "reset" ||
+          reason === "delete" ||
+          (reason === "restart" && successorVersion === codexPluginPackage.version)
+        ) {
           return;
         }
         const { disposeSharedCodexAppServerClients } =

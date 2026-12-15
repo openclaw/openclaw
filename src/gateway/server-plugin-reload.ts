@@ -342,7 +342,9 @@ export async function reloadGatewayPlugins(
           await stopOwner(resourceHandoffIds.size > 0, "Plugin stop hook failed", () =>
             runLifecycleHooks(previousRegistry, false, previousConfig, recovery.previousHookIds),
           );
-          await attempt(stopErrors, () => disposeInstances(previousRegistry, resourceHandoffIds));
+          await attempt(stopErrors, () =>
+            disposeInstances(previousRegistry, resourceHandoffIds, nextRegistry),
+          );
           if (stopErrors.length) {
             previousCleanupFailed = true;
             throw new AggregateError(
@@ -548,7 +550,7 @@ export async function reloadGatewayPlugins(
                     recovery.previousHookIds,
                   );
                 }
-                await disposeInstances(previousRegistry, changedPluginIds);
+                await disposeInstances(previousRegistry, changedPluginIds, previousRegistry);
                 recovered = await recovery.prepare(
                   {
                     ...sharedLoadParams,

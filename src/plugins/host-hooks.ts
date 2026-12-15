@@ -27,6 +27,13 @@ export type {
 
 export type PluginHostCleanupReason = "disable" | "reset" | "delete" | "restart";
 
+export type PluginHostLifecycleCleanupContext = {
+  reason: PluginHostCleanupReason;
+  sessionKey?: string;
+  runId?: string;
+  successorVersion?: string;
+};
+
 type PluginSessionExtensionProjectionContext = {
   sessionKey: string;
   sessionId?: string;
@@ -139,11 +146,7 @@ export type PluginRuntimeLifecycleRegistration = {
   id: string;
   description?: string;
   dispose?: () => void | Promise<void>;
-  cleanup?: (ctx: {
-    reason: PluginHostCleanupReason;
-    sessionKey?: string;
-    runId?: string;
-  }) => void | Promise<void>;
+  cleanup?: (ctx: PluginHostLifecycleCleanupContext) => void | Promise<void>;
 };
 
 export type PluginAgentEventSubscriptionRegistration = {

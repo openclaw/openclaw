@@ -54,6 +54,30 @@ const cleanups: Array<() => Promise<void>> = [];
 const tempDirs: string[] = [];
 const logs = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 
+vi.mock("../plugins/host-hook-cleanup.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../plugins/host-hook-cleanup.js")>();
+  return {
+    ...actual,
+    runPluginHostLifecycleCleanup: async (
+      params: Parameters<typeof actual.runPluginHostLifecycleCleanup>[0],
+    ) => {
+      const record = params.registry.plugins.find((entry) => entry.id === params.pluginId);
+      if (record?.id === "installed-probe") {
+        observedSerialHandoffs.push({
+          reason: params.reason,
+          successorVersion: params.successorVersion,
+        });
+      }
+      return actual.runPluginHostLifecycleCleanup(params);
+    },
+  };
+});
+
+const observedSerialHandoffs: Array<{
+  reason: string;
+  successorVersion?: string;
+}> = [];
+
 beforeEach(() => {
   vi.clearAllMocks();
   resetPluginRuntimeStateForTest();
@@ -777,6 +801,10 @@ async function verifyInstalledPackageRetention(
 
     const secondReceipt = await reload();
     const second = await probe("installed-probe");
+    expect(observedSerialHandoffs).toContainEqual({
+      reason: "restart",
+      successorVersion: "1.0.0",
+    });
     expect(second.helper).toBe("B");
     expect(second.instance).not.toBe(updated.instance);
     expect(secondReceipt.runtime.pluginIds).toEqual(["installed-probe"]);
@@ -808,6 +836,9 @@ async function verifyInstalledPackageRetention(
     const syntaxRecovery = await probe("installed-probe");
     expect(syntaxRecovery).toEqual({ ...current, instance: expect.any(String) });
     expect(syntaxRecovery.instance).not.toBe(current.instance);
+    expect(
+      observedSerialHandoffs.filter((entry) => entry.successorVersion === "1.0.0").length,
+    ).toBeGreaterThanOrEqual(3);
     expect(runtime.pluginRuntime.registry.plugins.find((record) => record.id === "sibling")).toBe(
       siblingRecord,
     );

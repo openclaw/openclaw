@@ -182,12 +182,19 @@ export function createPluginReloadCleanup({
       throw error;
     }
   };
-  const disposeInstances = async (registry: PluginRegistry, pluginIds: ReadonlySet<string>) => {
+  const disposeInstances = async (
+    registry: PluginRegistry,
+    pluginIds: ReadonlySet<string>,
+    successorRegistry?: PluginRegistry,
+  ) => {
     const failures: unknown[] = [];
     for (const record of registry.plugins) {
       if (!pluginIds.has(record.id)) {
         continue;
       }
+      const successorVersion = successorRegistry?.plugins.find(
+        (entry) => entry.id === record.id && entry.status === "loaded",
+      )?.version;
       await attempt(failures, async () => {
         const errors = await withPluginHostCleanupTimeout(
           `plugin ${record.id} resources`,
@@ -203,6 +210,7 @@ export function createPluginReloadCleanup({
                       registry,
                       pluginId: record.id,
                       reason: "restart",
+                      successorVersion,
                     });
                     recordCleanup(host);
                     if (host.failures.length) {
