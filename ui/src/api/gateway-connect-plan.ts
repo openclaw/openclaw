@@ -32,7 +32,11 @@ import type {
   NativeGatewayAuthorization,
   NativeGatewayConnectAuth,
 } from "../app/native-gateway-auth-contract.ts";
-import { isNativeMobileHost } from "../app/native-web-chrome.ts";
+import {
+  isNativeEmbedHost,
+  isNativeMobileHost,
+  isNativeWebChromeHost,
+} from "../app/native-web-chrome.ts";
 import { i18n } from "../i18n/index.ts";
 import {
   loadDeviceAuthToken,
@@ -252,6 +256,10 @@ export async function buildBrowserGatewayConnectPlan({
       nonce,
     };
   }
+  const mobileHost = isNativeMobileHost();
+  const webClient = !nativeAuth && !mobileHost && client.id === GATEWAY_CLIENT_NAMES.CONTROL_UI;
+  const inlineVideo =
+    webClient && typeof window !== "undefined" && !isNativeEmbedHost() && !isNativeWebChromeHost();
   return {
     generation,
     params: {
@@ -276,9 +284,7 @@ export async function buildBrowserGatewayConnectPlan({
           "terminal-session-metadata",
           "terminal-upload-path-style",
           "tool-events",
-          ...(!nativeAuth && !isNativeMobileHost() && client.id === GATEWAY_CLIENT_NAMES.CONTROL_UI
-            ? ["compact-tool-events"]
-            : []),
+          ...(webClient ? ["compact-tool-events"] : []),
           "chat-only-assistant-text",
           "chat-queue-status",
           "hello-health-on-demand",
@@ -287,7 +293,7 @@ export async function buildBrowserGatewayConnectPlan({
           "secret-store-owner",
           "session-scoped-events",
           "session-editor-attachment-warnings",
-          "session-editor-inline-video",
+          ...(inlineVideo ? ["session-editor-inline-video"] : []),
           "personal-session-pins",
           "presence-deltas",
           "session-search-match-lines",
@@ -300,7 +306,7 @@ export async function buildBrowserGatewayConnectPlan({
           "model-wait-status",
           "question-form-message",
           "question-requester-session",
-          ...(!isNativeMobileHost() ? ["ui-agent-github-settings", "ui-commands"] : []),
+          ...(!mobileHost ? ["ui-agent-github-settings", "ui-commands"] : []),
           "ultrafast",
           "usage-refreshing",
         ],
