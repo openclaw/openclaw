@@ -763,8 +763,21 @@ it("preserves committed statistics and Worker reuse after a retired predicate", 
       database.db
         .prepare("SELECT stat FROM sqlite_stat1 WHERE idx = ?")
         .get("idx_agent_session_nodes_updated_at");
+    const readWindowStatistics = () =>
+      database.db
+        .prepare("SELECT stat FROM sqlite_stat1 WHERE idx = ?")
+        .get("idx_agent_session_windows_updated_at");
+    const readTranscriptStatistics = () =>
+      database.db.prepare("SELECT stat FROM sqlite_stat1 WHERE tbl = ?").get("transcript_events");
     expect(readStatistics()).toEqual({ stat: expect.stringMatching(/^1\b/u) });
+    expect(readWindowStatistics()).toEqual({ stat: expect.stringMatching(/^1\b/u) });
+    expect(readTranscriptStatistics()).toBeUndefined();
     seed("agent:main:statistics-second", "second");
+    database.db
+      .prepare(
+        "INSERT INTO transcript_events (session_id, seq, event_type, event_json, created_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run("second", 0, "session", '{"type":"session","id":"second"}', Date.now());
     let current = true;
     const fault = new Error("synthetic post-commit retired predicate");
     const reload = vi.spyOn(database.db, "exec");
@@ -784,6 +797,8 @@ it("preserves committed statistics and Worker reuse after a retired predicate", 
     expect(result).toEqual({ kind: "maintenance-statistics", value: true });
     expect(first.workerThreadId).toEqual(expect.any(Number));
     expect(readStatistics()).toEqual({ stat: expect.stringMatching(/^2\b/u) });
+    expect(readWindowStatistics()).toEqual({ stat: expect.stringMatching(/^2\b/u) });
+    expect(readTranscriptStatistics()).toBeUndefined();
     expect(reload.mock.calls).toEqual([]);
     expect(database.db.prepare("PRAGMA analysis_limit").get()).toEqual({ analysis_limit: 37 });
     reload.mockRestore();
