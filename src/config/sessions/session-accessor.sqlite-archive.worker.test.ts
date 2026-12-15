@@ -41,6 +41,7 @@ import {
   waitForSessionTranscriptIndexReconcilesInStateDir,
   waitForSessionTranscriptProjection,
 } from "./session-transcript-reconcile.js";
+import { normalizeStoreSessionKey } from "./store-entry.js";
 import { prepareTranscriptPayload } from "./transcript-payload.js";
 
 type TestEvent = { id: string; [key: string]: unknown };
@@ -73,7 +74,7 @@ describe("SQLite transcript archive worker", () => {
 
   const scope = (sessionId: string) => ({
     sessionId,
-    sessionKey: `agent:main:${sessionId}`,
+    sessionKey: normalizeStoreSessionKey(`agent:main:${sessionId}`),
     storePath,
   });
   const entry = async (target: ReturnType<typeof scope>, updatedAt = Date.now()) =>
