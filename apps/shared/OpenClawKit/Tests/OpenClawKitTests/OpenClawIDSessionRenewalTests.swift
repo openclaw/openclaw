@@ -63,7 +63,7 @@ struct OpenClawIDSessionRenewalTests {
         await http.failDiscovery(true)
         #expect(await renewal.session() == saved)
         #expect(storage.load() == saved.with(refreshToken: "rt_2"))
-        #expect(await renewal.session() == saved)
+        #expect(await renewal.session() == saved.with(refreshToken: "rt_2"))
         await http.failDiscovery(false)
         let renewed = try #require(await renewal.session())
         #expect(renewed.token == "ds_renewed")
@@ -74,7 +74,7 @@ struct OpenClawIDSessionRenewalTests {
         #expect(sessions.map(\.bearer) == Array(repeating: Self.idToken(), count: 3))
     }
 
-    @Test func `a held ID token near expiry is replaced by a new refresh`() async throws {
+    @Test func `a held ID token near expiry is replaced by a new refresh`() async {
         let saved = Self.session(expiresIn: 1800)
         let (renewal, _, http) = Self.fixture(saved: saved)
         await http.reply(token: Self.tokens(rotated: "rt_2", idTokenLife: 120))
