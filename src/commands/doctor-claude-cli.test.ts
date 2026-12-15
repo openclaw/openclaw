@@ -171,6 +171,25 @@ it.each([
   expect(body).not.toContain("claude auth login");
 });
 
+it.skipIf(process.platform === "win32")(
+  "uses the private launcher for Claude recovery without PATH",
+  () => {
+    const launcher = path.join(homeDir, ".openclaw/tools/claude-code/bin/claude");
+    fs.mkdirSync(path.dirname(launcher), { recursive: true });
+    fs.copyFileSync(commandPath, launcher);
+    fs.unlinkSync(commandPath);
+    resolveCliBackendConfigMock.mockReturnValue({
+      id: "claude-cli",
+      pluginId: "anthropic",
+      config: { command: launcher },
+    });
+    const spawn = mockClaudeAuthentication(false);
+    expect(checkHealth()).toContain("~/.openclaw/tools/claude-code/bin/claude auth login");
+    spawn.mockReturnValue({ ...authResult(false), stdout: "{}" });
+    expect(checkHealth()).toContain("~/.openclaw/tools/claude-code/bin/claude auth status --json");
+  },
+);
+
 it("warns when the Claude binary is missing", () => {
   fs.rmSync(commandPath);
   const body = checkHealth();

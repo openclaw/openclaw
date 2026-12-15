@@ -272,7 +272,7 @@ describe("handleModelsCommand", () => {
     expectText(
       result?.reply?.text,
       "Sign-in needed",
-      "If Claude Code is signed out, run claude auth login on the Gateway host, or choose another model.",
+      "If Claude Code is signed out, reconnect Claude in Settings → Models, or choose another model.",
     );
     expect(result?.reply?.text).not.toContain("/login anthropic");
   });

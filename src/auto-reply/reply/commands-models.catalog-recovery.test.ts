@@ -175,7 +175,7 @@ it("lists bound models as unavailable when the native-auth plugin is disabled de
   const reply = await browse("/models anthropic", cfg);
 
   expect(reply?.text).toContain("- anthropic/claude-sonnet-4-6 (Sign-in needed");
-  expect(reply?.text).toContain("run claude auth login on the Gateway host");
+  expect(reply?.text).toContain("reconnect Claude in Settings → Models");
   expect(reply?.text).toContain("- anthropic/claude-haiku-4-5");
   expect(reply?.text).toContain("- anthropic/claude-opus-4-5");
 });
