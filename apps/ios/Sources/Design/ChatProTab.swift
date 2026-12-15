@@ -40,6 +40,43 @@ struct ChatProTab: View {
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
+    @State private var sideChat: ChatSideChatVisit?
+    @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
+
+    private var sideChatGeneration: UInt64? {
+        self.areSessionActionsDisabled ? nil : self.appModel.operatorAuthorityGeneration
+    }
+
+    private var sideChatOwner: ChatSideChatOwner? {
+        guard let gatewayID = self.appModel.chatTranscriptCacheGatewayID,
+              let info = self.appModel.connection.operator.connectedInfo else { return nil }
+        return ChatSideChatOwner(gatewayID: gatewayID, profileID: info.profileID)
+    }
+
+    private var openSideChat: (() -> Void)? {
+        guard let supported = self.sideChatRoute, supported.generation == self.sideChatGeneration,
+              let owner = self.sideChatOwner, let model = self.viewModel else { return nil }
+        return {
+            guard supported.generation == self.sideChatGeneration, self.viewModel === model,
+                  self.sideChatOwner == owner else { return }
+            self.appModel.sideChatVisits = self.appModel.sideChatVisits
+                .filter { _, visit in visit.owner == owner && visit.isUnfinished }
+            let client = ChatSideChatClient(
+                gateway: self.appModel.operatorSession, route: supported.route, target: model.currentSessionTarget)
+            if let unfinished = self.appModel.sideChatVisits[model.currentSessionTarget] {
+                let visit = unfinished.client.route == supported.route ? unfinished :
+                    ChatSideChatVisit(owner: owner, client: client, transcript: unfinished.transcript)
+                visit.transcript.refreshFailedQuestion()
+                self.appModel.sideChatVisits[client.target] = visit
+                self.sideChat = visit
+                return
+            }
+            let visit = ChatSideChatVisit(owner: owner, client: client, transcript: ChatSideChatTranscript())
+            self.appModel.sideChatVisits[client.target] = visit
+            self.sideChat = visit
+        }
+    }
+
     @State private var linkedAutomation: AutomationLinkTarget?
     @State private var linkedSession: OpenClawChatSessionLink?
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
@@ -222,6 +259,23 @@ struct ChatProTab: View {
             .sheet(isPresented: self.$showsShare) {
                 if let viewModel { ChatShareSheet(viewModel: viewModel) }
             }
+            .sheet(item: self.$sideChat) { visit in
+                ChatSideChatSheet(client: visit.client, transcript: visit.transcript)
+            }
+            .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
+                self.sideChat = nil
+                guard let owner = self.sideChatOwner else { return }
+                self.appModel.sideChatVisits = self.appModel.sideChatVisits.filter { _, visit in visit.owner == owner }
+            }
+            .task(id: self.sideChatGeneration) {
+                self.sideChatRoute = nil
+                guard let generation = self.sideChatGeneration,
+                      let gatewayID = self.appModel.chatTranscriptCacheGatewayID,
+                      let route = await ChatSideChatClient.supportedRoute(
+                          on: self.appModel.operatorSession, gatewayID: gatewayID),
+                      !Task.isCancelled, generation == self.sideChatGeneration else { return }
+                self.sideChatRoute = (generation, route)
+            }
             .task(id: self.viewModel?.gatewayHasMultiplePeople) {
                 // Screenshots open Share without a tap: `--openclaw-open-share-sheet`.
                 guard ProcessInfo.processInfo.arguments.contains("--openclaw-open-share-sheet"),
@@ -232,6 +286,7 @@ struct ChatProTab: View {
                 self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
+                self.sideChat = nil
             }
     }
 
@@ -777,7 +832,8 @@ struct ChatProTab: View {
                 self.appModel.requestNewChat()
             },
             // Sharing needs someone to share with: a Gateway several people sign in to.
-            share: self.viewModel?.gatewayHasMultiplePeople == true ? { self.showsShare = true } : nil)
+            share: self.viewModel?.gatewayHasMultiplePeople == true ? { self.showsShare = true } : nil,
+            sideChat: self.openSideChat)
     }
 
     /// Chat follows the operator session; buildChat reports connected only when it can serve chat.

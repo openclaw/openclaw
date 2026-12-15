@@ -162,6 +162,22 @@ describe("mcp-grant-store", () => {
     });
   });
 
+  it.each([true, undefined] as const)(
+    "keeps the host-owned wake steering eligibility (%s) on the resolved grant",
+    async (sessionEventSteerEligible) => {
+      const grant = mintClient({
+        admittedRunContext: await admitted(`run-steer-${String(sessionEventSteerEligible)}`),
+        ...(sessionEventSteerEligible ? { sessionEventSteerEligible } : {}),
+      });
+      expect(activateCapture(grantParams(grant.token, "capture-steer"))).toBeTruthy();
+
+      const resolved = resolveClient(grantParams(grant.token, "capture-steer"));
+      expect(resolved).toBeDefined();
+      expect(resolved?.sessionEventSteerEligible).toBe(sessionEventSteerEligible);
+      expect(grant.context).not.toHaveProperty("sessionEventSteerEligible");
+    },
+  );
+
   it("admits only the active capture on the grant's Gateway runtime", async () => {
     const grant = mintClient({ admittedRunContext: await admitted("run-active-capture") });
     const resolve = (runtimeOwnerToken: string, captureKey: string) =>
