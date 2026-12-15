@@ -116,6 +116,7 @@ export const SNAPSHOT_FIELD_EXPRESSION = `(element) => (${describeSnapshotFields
 export class SensitiveSnapshotValues {
   private readonly values = new Set<string>();
   private missingValue = false;
+  private linkPieces?: SensitiveSnapshotValues;
   private readonly budget: { remaining: number };
 
   constructor(capture?: SensitiveSnapshotValues) {
@@ -229,6 +230,18 @@ export class SensitiveSnapshotValues {
       }
     }
     return matched;
+  }
+
+  rememberLinkPiece(piece: string) {
+    (this.linkPieces ??= new SensitiveSnapshotValues(this)).add(piece);
+  }
+
+  redactLinkText(text: string): string {
+    // DOM link text can omit the image alternative that completed the accessible name.
+    if (this.linkPieces?.redactLabel(text, 120) === REDACTED_FIELD_VALUE) {
+      return REDACTED_FIELD_VALUE;
+    }
+    return this.redactLabel(text, 120);
   }
 
   redactLabel(text: string, limit: number): string {
@@ -497,7 +510,12 @@ type LabelFragment = {
   children?: LabelFragment[];
   start?: number;
 };
-type LabelScope = { depth: number; fragments: LabelFragment[]; children?: LabelFragment[] };
+type LabelScope = {
+  depth: number;
+  role?: string;
+  fragments: LabelFragment[];
+  children?: LabelFragment[];
+};
 
 export class SnapshotLabelFragments {
   private readonly scopes: LabelScope[] = [{ depth: -1, fragments: [] }];
@@ -516,7 +534,7 @@ export class SnapshotLabelFragments {
       CONTENT_ROLES.has(role) ||
       role === "paragraph";
     if (independent) {
-      this.scopes.push({ depth, fragments: [] });
+      this.scopes.push({ depth, role, fragments: [] });
     }
     return independent;
   }
@@ -578,6 +596,9 @@ export class SnapshotLabelFragments {
           (part, piece) => {
             matched.add(parts[part]!.first);
             pieces.add(piece);
+            if (scope.role === "link" && piece) {
+              this.sensitive.rememberLinkPiece(piece);
+            }
           },
           breaks,
         );
@@ -600,8 +621,16 @@ export class SnapshotLabelFragments {
       if (!matched.size) {
         continue;
       }
+      // A matched caption can itself be split across several formatted children.
+      pieces.matchText(
+        leaves.map(({ text }) => text),
+        (index) => matched.add(leaves[index]!.first),
+      );
       for (const fragment of fragments) {
-        if (matched.has(fragment.first) || pieces.redact(fragment.text) !== fragment.text) {
+        if (
+          matched.has(fragment.first) ||
+          (fragment.children && pieces.redact(fragment.text) !== fragment.text)
+        ) {
           fragment.mask();
         }
       }

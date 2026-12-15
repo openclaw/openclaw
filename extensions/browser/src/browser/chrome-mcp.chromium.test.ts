@@ -218,6 +218,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
       await fixture.withMcpBrowser(async ({ page, profile, profileName }) => {
         await page.setContent(`<!doctype html>
         <a href="https://example.test/" aria-label="${"a".repeat(112)}SECRET-PIN"></a>
+        <input type="password" value="FrostCedar">
+        <a href="https://example.test/first"><img alt="Frost">Cedar</a>
+        <a href="https://example.test/second">Frost<img alt="Cedar"></a>
+        <a href="https://example.test/clean">Proceed</a>
         <input aria-label="PIN" type="password" value="SECRET-PIN">
         <select aria-label="Action">
           <option>Normal</option>
@@ -257,7 +261,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         );
         expect(response.statusCode, JSON.stringify(response.body)).toBe(200);
         expect(JSON.stringify(response.body)).toContain("1. [redacted] -> https://example.test/");
-        expect(JSON.stringify(response.body)).not.toMatch(/SECRET-|Alpha|Beta|Gamma|123 456/);
+        expect(JSON.stringify(response.body)).toContain("Proceed -> https://example.test/clean");
+        expect(JSON.stringify(response.body)).not.toMatch(
+          /SECRET-|Alpha|Beta|Gamma|123 456|Frost|Cedar/,
+        );
         await page.getByLabel("Password").evaluate((input) => input.setAttribute("type", "text"));
         await page
           .getByLabel("PIN", { exact: true })

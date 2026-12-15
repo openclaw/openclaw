@@ -369,6 +369,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
       await withSnapshotPage(
         `<form>
           <a href="https://example.test/" aria-label="${"a".repeat(112)}SECRET-PIN"></a>
+          <input type="password" value="FrostCedar">
+          <a href="https://example.test/first"><img alt="Frost">Cedar</a>
+          <a href="https://example.test/second">Frost<img alt="Cedar"></a>
+          <a href="https://example.test/clean">Proceed</a>
           <p id="hint">Code SECRET-OTP-123</p>
           <input aria-label="PIN" type="password" value="SECRET-PIN">
           <button><span>SECRET-</span><span>PIN</span></button>
@@ -395,6 +399,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <section aria-label="Account 123456"><p>Region content</p></section>
           <h2>Unrelated heading</h2>
           <input type="password" value="RiverSpruce">
+          <h2 aria-label="Store"><span role="group" aria-label="River"><strong>Riv</strong><em>er details</em></span><span role="group" aria-label="Spruce"><strong>Spr</strong><em>uce details</em></span></h2>
           <h2 aria-label="Store"><span role="group" aria-label="River"><strong>River details</strong></span><span role="group" aria-label="Spruce"><em>Spruce details</em></span></h2>
           <h2 aria-label="Store"><span role="group" aria-label="River"><strong>Details</strong></span><img alt="Spruce"></h2>
           <h2><span role="group" aria-label="River"><strong>Details</strong></span><img alt="Spruce"></h2>
@@ -483,7 +488,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             expect(result.snapshot).toContain('button "321"');
             expect(result.snapshot).toContain('button "Code 321"');
             expect(result.snapshot).toContain('group "Details"');
-            expect(JSON.stringify(result)).not.toMatch(/River|Spruce/);
+            expect(JSON.stringify(result)).not.toMatch(/Riv|Spr|uce details/);
           }
           expect(masked.aiFull.snapshot).toContain("Step 2");
           expect(masked.aiFull.snapshot).toContain("Maple");
@@ -497,6 +502,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           expect(masked.aiFull.snapshot).toContain("/placeholder: Your password");
           for (const result of [masked.aiFull, masked.playwrightRole]) {
             expect(result.snapshot).toContain("1. [redacted] -> https://example.test/");
+            expect(result.snapshot).toContain("Proceed -> https://example.test/clean");
+            expect(result.snapshot).not.toMatch(/Frost|Cedar/);
           }
           await page.locator("#pw").evaluate((input) => input.setAttribute("type", "text"));
           await page

@@ -15,7 +15,7 @@ export function appendSnapshotUrls(
   }
   const lines = urls.map(
     (entry, index) =>
-      `${index + 1}. ${sensitive.redactLabel(entry.text, 120) || entry.url} -> ${entry.url}`,
+      `${index + 1}. ${sensitive.redactLinkText(entry.text) || entry.url} -> ${entry.url}`,
   );
   return `${snapshot}\n\nLinks:\n${lines.join("\n")}`;
 }
