@@ -94,7 +94,6 @@ describe("channel ingress drain lanes", () => {
             return;
           }
           await lifecycle.onAdopted();
-          return undefined;
         },
       });
       try {
