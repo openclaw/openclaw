@@ -76,6 +76,32 @@ describe("config field help", () => {
     expect(container.querySelector(".config-field-help")).toBeNull();
   });
 
+  it("clamps the summary only when the row can reveal the rest on demand", () => {
+    render({ mode: { type: "string", title: "Mode", description: LONG_HELP } });
+    expect(container.querySelector(".config-field__summary--clamped")).not.toBeNull();
+
+    container.remove();
+    container = document.createElement("div");
+    document.body.append(container);
+    renderAnalyzedFormFixture(
+      container,
+      analyzeConfigSchema({
+        type: "object",
+        properties: {
+          lab: {
+            type: "object",
+            properties: {
+              mode: { type: "string", title: "Mode", description: "Queue mode for runs." },
+            },
+          },
+        },
+      }),
+      { value: { lab: {} }, onPatch: vi.fn() },
+    );
+    expect(container.querySelector(".config-field-help")).toBeNull();
+    expect(container.querySelector(".config-field__summary--clamped")).toBeNull();
+  });
+
   it("keeps the default on demand instead of in the row", async () => {
     render({
       retries: {

@@ -21,9 +21,9 @@ function firstSentenceEnd(text: string): number {
     const char = text[index];
     if (char === '"') {
       quoted = !quoted;
-    } else if (char === "(") {
+    } else if (char === "(" || char === "（") {
       depth += 1;
-    } else if (char === ")") {
+    } else if (char === ")" || char === "）") {
       depth = Math.max(0, depth - 1);
     }
     if (depth > 0 || quoted) {

@@ -116,4 +116,31 @@ describe("summarizeConfigHelp", () => {
       clipped: false,
     });
   });
+
+  it("keeps a full-width colon inside full-width parentheses inside the sentence", () => {
+    expect(summarizeConfigHelp("记录嵌入式智能体运行的缓存跟踪快照（默认值：false）。")).toEqual({
+      summary: "记录嵌入式智能体运行的缓存跟踪快照（默认值：false）。",
+      clipped: false,
+    });
+  });
+
+  it("keeps a full-width semicolon inside full-width parentheses inside the sentence", () => {
+    expect(
+      summarizeConfigHelp("记录嵌入式智能体运行的缓存跟踪快照（默认值：false；仅调试）。"),
+    ).toEqual({
+      summary: "记录嵌入式智能体运行的缓存跟踪快照（默认值：false；仅调试）。",
+      clipped: false,
+    });
+  });
+
+  it("still stops a Chinese clause outside full-width parentheses", () => {
+    expect(
+      summarizeConfigHelp(
+        "缓存跟踪日志设置，用于观察嵌入式运行中的缓存决策和载荷上下文（默认值：false）。请仅在调试时临时启用，并在调试结束后禁用。",
+      ),
+    ).toEqual({
+      summary: "缓存跟踪日志设置，用于观察嵌入式运行中的缓存决策和载荷上下文（默认值：false）。",
+      clipped: true,
+    });
+  });
 });
