@@ -381,6 +381,18 @@ function failedPublicationJobs(observed: RunObservation, jobs: unknown[]): JobOb
 // Run metadata omits workflow_dispatch inputs. Only the successful resolution step
 // in this attempt identifies an initial fast-track gate, never a receipt replay.
 function initialApprovalExpiry(jobs: unknown[]): string | undefined {
+  // Later release activation uses the same environment in this very attempt.
+  if (
+    !jobs.some(
+      (job) =>
+        isRecord(job) &&
+        job.name === "Publish plugins, then OpenClaw" &&
+        job.status === "waiting" &&
+        job.conclusion === null,
+    )
+  ) {
+    return undefined;
+  }
   for (const job of jobs) {
     if (
       !isRecord(job) ||

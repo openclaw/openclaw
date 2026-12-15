@@ -121,9 +121,11 @@ describe("release:watch", () => {
     [20, "human release manager"],
     [5, "expires soon"],
     [0, "do not approve"],
+    [-1, "approve pending gates now"],
   ] as const)("reports initial fast-track expiry with %i minutes left", async (minutes, advice) => {
     const print = vi.spyOn(console, "log").mockImplementation(() => {});
     print.mockClear();
+    const activation = minutes < 0;
     const expiry = new Date(Date.now() + minutes * 60_000).toISOString();
     const runner = vi.fn(async (_bin: string, args: string[]) => {
       const endpoint = args[1] ?? "";
@@ -136,8 +138,21 @@ describe("release:watch", () => {
         data = [{ environment: { id: 1, name: "npm-release" }, current_user_can_approve: true }];
       } else if (endpoint.includes("/attempts/1/jobs?")) {
         data = {
-          total_count: 1,
+          total_count: activation ? 3 : 2,
           jobs: [
+            {
+              ...job(9, "Publish plugins, then OpenClaw", "success"),
+              ...(activation ? {} : { status: "waiting", conclusion: null }),
+            },
+            ...(activation
+              ? [
+                  {
+                    ...job(10, "Approve verified GitHub release activation", "success"),
+                    status: "waiting",
+                    conclusion: null,
+                  },
+                ]
+              : []),
             {
               ...job(8, "Resolve release target", "success"),
               steps: [
@@ -156,6 +171,11 @@ describe("release:watch", () => {
       ),
     ).resolves.toBe(1);
     const output = print.mock.calls.flat().join("\n");
+    if (activation) {
+      expect(output).toContain(advice);
+      expect(output).not.toContain(expiry);
+      return;
+    }
     expect(output).toContain(expiry);
     expect(output).toContain(advice);
     expect(output).not.toContain("approve pending gates now");
