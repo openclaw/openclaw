@@ -13,9 +13,6 @@ struct GatewayConnectFailureBackoff {
         handshakeSeconds: Double,
         pendingDeviceTokenRetry: Bool = false) -> Bool
     {
-        // A readiness wake could abandon a borrowing handshake, so the one stored-device-token
-        // retry never borrows; record() already gives that retry its own short delay.
-        // Even a late nonce followed by a full handshake must fit the previous retry slot.
         !pendingDeviceTokenRetry && self.recoveringFromKeepalive && handshakeSeconds > challengeSeconds &&
             self.milliseconds / 1000 >= handshakeSeconds
     }
@@ -41,8 +38,6 @@ struct GatewayConnectFailureBackoff {
     }
 
     mutating func receivedChallenge(now: ContinuousClock.Instant = .now) {
-        // An on-time nonce never used the cooldown. For a late nonce, keep the old retry
-        // time if transport then fails (including the unchanged overall handshake timeout).
         if let normalChallengeDeadline, now <= normalChallengeDeadline { self.silentChallengeRetryAt = nil }
     }
 
@@ -69,8 +64,6 @@ struct GatewayConnectFailureBackoff {
         if let rejection = error as? GatewayConnectAuthError,
            rejection.isProtocolMismatch(supportedProtocols: supportedProtocols)
         {
-            // A subsequent setup probe must receive the rejection, not time out
-            // behind a transport backoff left by an incompatible handshake.
             self.reset()
             return
         }
@@ -88,7 +81,6 @@ struct GatewayConnectFailureBackoff {
         self = Self()
     }
 
-    /// A readiness wake restarts the delay. It does not end recovery from the same keepalive loss.
     mutating func resetDelay() {
         let recoveringFromKeepalive = self.recoveringFromKeepalive
         self = Self()
@@ -97,7 +89,6 @@ struct GatewayConnectFailureBackoff {
 
     private static func isTransportLoss(_ error: NSError) -> Bool {
         if error.domain == NSPOSIXErrorDomain {
-            // URLSessionWebSocketTask reports a socket closed under a send or receive as ENOTCONN.
             return error.code == Int(POSIXErrorCode.ECONNRESET.rawValue) ||
                 error.code == Int(POSIXErrorCode.ENOTCONN.rawValue)
         }
@@ -119,7 +110,6 @@ struct GatewayConnectFailureBackoff {
 
 extension GatewayChannelActor {
     nonisolated static func minimumProtocolVersion(role: String, clientMode: String) -> Int {
-        // Node RPC frames stayed compatible across v3/v4. Operator chat surfaces require v4.
         if role == "node", clientMode == "node" {
             return GATEWAY_MIN_NODE_PROTOCOL_VERSION
         }
@@ -128,8 +118,6 @@ extension GatewayChannelActor {
 
     func waitForConnectFailureBackoff() async throws {
         guard let deadline = self.connectFailureBackoff.deadline else { return }
-        // Delay inside the shared connect attempt so callers coalesce before a
-        // socket is created instead of starting independent retry bursts.
         let wait = Task {
             #if DEBUG
             if let testConnectFailureBackoffWaitHandler = self.testConnectFailureBackoffWaitHandler {
@@ -151,7 +139,6 @@ extension GatewayChannelActor {
         do {
             try await withTaskCancellationHandler { try await wait.value } onCancel: { wait.cancel() }
         } catch is CancellationError {
-            // A satisfied path cancels the delay, not the shared connection attempt.
             try Task.checkCancellation()
         }
         self.connectFailureBackoff.clear(deadline: deadline)
