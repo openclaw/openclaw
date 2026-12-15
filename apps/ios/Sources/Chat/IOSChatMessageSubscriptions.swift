@@ -44,7 +44,9 @@ actor IOSChatMessageSubscriptions {
                 if approvals { params["includeApprovals"] = AnyCodable(true) }
                 var bundled = requestingOpeningPage && scope == target && !self.rejectsOpeningPage
                 if bundled {
-                    let initialHistory: [String: AnyCodable] = [:]
+                    let initialHistory: [String: AnyCodable] = [
+                        "maxBytes": AnyCodable(IOSGatewayChatTransport.historyPageMaxBytes),
+                    ]
                     params["initialHistory"] = AnyCodable(initialHistory)
                 }
                 let data: Data
