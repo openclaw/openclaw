@@ -8,6 +8,17 @@ const localOnly = resolveGlobalSingleton(
   () => new AsyncLocalStorage<true>(),
 );
 
+export class LocalOnlyGitTransportError extends Error {
+  readonly code = "OPENCLAW_GIT_TRANSPORT_REQUIRED";
+
+  constructor() {
+    super(
+      "This source-only worktree needs repository objects that are not available locally. Fetch or repair the clone through an authorized Git action, then retry.",
+    );
+    this.name = "LocalOnlyGitTransportError";
+  }
+}
+
 export function isLocalOnlyGit(): boolean {
   return localOnly.getStore() === true;
 }
@@ -21,9 +32,7 @@ export function localOnlyGitEnvironment(
   env: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
   if (["fetch", "pull", "push", "clone", "ls-remote"].includes(gitCommandName(args) ?? "")) {
-    throw new Error(
-      "This source-only worktree needs repository objects that are not available locally. Fetch or repair the clone through an authorized Git action, then retry.",
-    );
+    throw new LocalOnlyGitTransportError();
   }
   return appendGitConfig({ ...env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" }, [
     ["fetch.bundleURI", ""],

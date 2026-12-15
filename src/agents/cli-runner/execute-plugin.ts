@@ -450,8 +450,6 @@ export async function executePluginOwnedProcess(params: {
       params.mcpCapture?.beginCapture(params.mcpCapture.captureKey, assertCaptureCurrent);
     }
     const { prepareCredentialUse } = params.context.preparedBackend;
-    // Warm transports retain their first turn's async context. Bind every host
-    // callback here so reused transports enter the current turn's source scope.
     worktreeOwner = prepareCliWorktreeCapability({
       context: params.context,
       signal,

@@ -308,6 +308,11 @@ repository and name to `worktrees.create`, use its returned path, and pass that
 path to `worktrees.remove`. Before each inherited OpenClaw MCP tool call, pass the
 native runtime's working directory and tool input to `worktrees.bindMcpToolCall`
 and forward the returned input unchanged. Refuse the tool call if binding fails.
+Expected worktree refusals use `CliBackendWorktreeRefusalError` from
+`openclaw/plugin-sdk/cli-backend`. Its `reason` is a closed code and its `message`
+is safe to return to the native caller. Preserve that message in the backend's
+existing error response. Use a generic fallback for unexpected errors; do not
+forward raw Git output or repository-controlled diagnostics.
 The host selects only workspaces admitted by this run and releases their bindings
 when the child hands back the checkout or its filesystem identity changes. The host binds the grant to the task, repository,
 owner-selected destination, and execution environment. Repository settings and

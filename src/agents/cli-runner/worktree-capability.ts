@@ -3,6 +3,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+  collectNestedErrorCandidates,
+  extractErrorCode,
+} from "@openclaw/normalization-core/error-coercion";
+import {
   MCP_WORKSPACE_BINDING_ARGUMENT,
   type McpWorkspaceBindingOwner,
 } from "../../gateway/mcp-grant-store.js";
@@ -10,6 +14,7 @@ import { resolveAuthorizedWorktreeRepository } from "../../gateway/worktree-auth
 import { withLocalOnlyGit } from "../../infra/git-transport-policy.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { CliBackendWorktreeRefusalError } from "../../plugins/cli-backend-errors.js";
 import type { CliBackendWorktreeCapability } from "../../plugins/cli-backend.types.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -17,6 +22,7 @@ import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
+import { WorktreeRepositoryError } from "../worktrees/errors.js";
 import { slugifyWorktreeTitle } from "../worktrees/name.js";
 import {
   captureNativeWorktreeCheckoutIdentity,
@@ -27,6 +33,31 @@ import type { ManagedWorktreeRecord } from "../worktrees/types.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-worktrees");
+
+function nativeWorktreeRefusal(error: unknown): unknown {
+  if (error instanceof WorktreeRepositoryError) {
+    return new CliBackendWorktreeRefusalError(
+      error.reason === "unborn"
+        ? "repository-empty"
+        : extractErrorCode(error) === "OPENCLAW_GIT_NOT_CHECKOUT"
+          ? "repository-required"
+          : "repository-denied",
+      { cause: error },
+    );
+  }
+  if (
+    collectNestedErrorCandidates(error).some((candidate) =>
+      [
+        "OPENCLAW_GIT_TRANSPORT_REQUIRED",
+        "OPENCLAW_GIT_OBJECTS_MISSING",
+        "OPENCLAW_GIT_METADATA_UNAVAILABLE",
+      ].includes(String(extractErrorCode(candidate))),
+    )
+  ) {
+    return new CliBackendWorktreeRefusalError("repository-unavailable", { cause: error });
+  }
+  return error;
+}
 
 export function prepareCliWorktreeCapability(params: {
   context: PreparedCliRunContext;
@@ -44,9 +75,13 @@ export function prepareCliWorktreeCapability(params: {
   const assertCurrent = () => {
     params.signal.throwIfAborted();
     if (!admitted || settling) {
-      throw new Error("Native worktree creation needs an active OpenClaw run. Start a new turn.");
+      throw new CliBackendWorktreeRefusalError("inactive-run");
     }
-    admitted.assertScopeCurrent();
+    try {
+      admitted.assertScopeCurrent();
+    } catch (cause) {
+      throw new CliBackendWorktreeRefusalError("inactive-run", { cause });
+    }
   };
   let repository: Promise<ResolvedRepository> | undefined;
   const owned = new Map<
@@ -76,20 +111,14 @@ export function prepareCliWorktreeCapability(params: {
             !authority ||
             !params.context.hasNativeWorktreeCreationAuthority?.()
           ) {
-            throw new Error(
-              "This task does not have permission to create worktrees. Start a task with file-write access and worktree permission.",
-            );
+            throw new CliBackendWorktreeRefusalError("permission-denied");
           }
           if (executionHost === "node") {
-            throw new Error(
-              "This worktree request is for the computer running OpenClaw. Use the selected worker’s worktree action.",
-            );
+            throw new CliBackendWorktreeRefusalError("worker-required");
           }
           const admitWorkspace = params.context.prepareNativeWorktreeWorkspaceBinding?.();
           if (!admitWorkspace) {
-            throw new Error(
-              "This CLI backend cannot bind tools to an isolated workspace. Use OpenClaw’s managed worktree action.",
-            );
+            throw new CliBackendWorktreeRefusalError("workspace-unavailable");
           }
           const { resolveRepository } = await import("../worktrees/repository-paths.js");
           const source = await (repository ??= (async () => {
@@ -101,21 +130,17 @@ export function prepareCliWorktreeCapability(params: {
                 authority.scopes,
               ))
             ) {
-              throw new Error(
-                "This repository needs additional worktree permission. Use OpenClaw’s managed worktree action or start a task in an authorized repository.",
-              );
+              throw new CliBackendWorktreeRefusalError("repository-denied");
             }
             return resolved;
           })());
           const requested = await resolveRepository(path.resolve(cwd, request.repository));
           if (requested.repoRoot !== source.repoRoot || requested.commonDir !== source.commonDir) {
-            throw new Error(
-              "Native worktree repository is outside this task. Start a task in that repository to request host admission.",
-            );
+            throw new CliBackendWorktreeRefusalError("repository-denied");
           }
           const slug = slugifyWorktreeTitle(request.name);
           if (!slug) {
-            throw new Error("Native worktree needs a nonempty name.");
+            throw new CliBackendWorktreeRefusalError("invalid-request");
           }
           const taskKey = createHash("sha256")
             .update(`${instanceId}\0${request.name}`)
@@ -172,9 +197,7 @@ export function prepareCliWorktreeCapability(params: {
               commitGuard: assertCurrent,
               admitCreation: async (target) => {
                 if (target.repoRoot !== source.repoRoot || target.ownerId !== ownerId) {
-                  throw new Error(
-                    "Native worktree target is outside this task’s admitted repository. Start a task in that repository.",
-                  );
+                  throw new CliBackendWorktreeRefusalError("repository-denied");
                 }
               },
             });
@@ -193,23 +216,25 @@ export function prepareCliWorktreeCapability(params: {
                   binding.revoke();
                 }
                 bindings.clear();
-                throw new Error("The worktree’s repository changed. Start a new child task.");
+                throw new CliBackendWorktreeRefusalError("checkout-changed");
               }
             };
             const bind = (toolCwd: string) => {
               if (handedBack) {
-                throw new Error(
-                  "Native worktree was handed back to OpenClaw. Start a new child task.",
-                );
+                throw new CliBackendWorktreeRefusalError("checkout-retired");
               }
               assertCheckoutCurrent();
               let binding = bindings.get(toolCwd);
               if (!binding) {
-                binding = admitWorkspace({
-                  workspaceDir: record.path,
-                  cwd: toolCwd,
-                  isCurrent: checkoutIsCurrent,
-                });
+                try {
+                  binding = admitWorkspace({
+                    workspaceDir: record.path,
+                    cwd: toolCwd,
+                    isCurrent: checkoutIsCurrent,
+                  });
+                } catch (cause) {
+                  throw new CliBackendWorktreeRefusalError("workspace-unavailable", { cause });
+                }
                 bindings.set(toolCwd, binding);
               }
               return binding.binding;
@@ -237,14 +262,11 @@ export function prepareCliWorktreeCapability(params: {
                   target.ownerKind !== record.ownerKind ||
                   target.ownerId !== ownerId
                 ) {
-                  throw new Error(
-                    "Native worktree cleanup is outside this task’s admitted repository. Use the owning worktree’s cleanup action.",
-                  );
+                  throw new CliBackendWorktreeRefusalError("cleanup-denied");
                 }
               },
             });
             retiredPaths.delete(record.path);
-            bind(record.path);
             return record.path;
           })();
           tasks.set(ownerId, task);
@@ -255,6 +277,8 @@ export function prepareCliWorktreeCapability(params: {
             }
           });
           return { path: await task };
+        }).catch((error: unknown) => {
+          throw nativeWorktreeRefusal(error);
         }),
     ),
     remove: AsyncLocalStorage.bind(
@@ -263,9 +287,7 @@ export function prepareCliWorktreeCapability(params: {
           assertCurrent();
           const record = owned.get(request.path);
           if (!record) {
-            throw new Error(
-              "Native worktree removal is outside this task. Use the owning worktree's cleanup action.",
-            );
+            throw new CliBackendWorktreeRefusalError("cleanup-denied");
           }
           const signal = request.signal
             ? AbortSignal.any([params.signal, request.signal])
@@ -284,6 +306,8 @@ export function prepareCliWorktreeCapability(params: {
             retiredPaths.add(request.path);
           }
           return { removed };
+        }).catch((error: unknown) => {
+          throw nativeWorktreeRefusal(error);
         }),
     ),
     bindMcpToolCall: AsyncLocalStorage.bind(async (request) => {
@@ -296,15 +320,13 @@ export function prepareCliWorktreeCapability(params: {
           record.assertCheckoutCurrent();
           const requested = await fs.realpath(requestedPath);
           if (!isPathInside(root, requested)) {
-            throw new Error(
-              "This child’s working directory is outside its worktree. Start a task in that workspace.",
-            );
+            throw new CliBackendWorktreeRefusalError("workspace-denied");
           }
           return { ...input, [MCP_WORKSPACE_BINDING_ARGUMENT]: record.bind(requested) };
         }
       }
       if ([...retiredPaths].some((root) => isPathInside(root, requestedPath))) {
-        throw new Error("Native worktree was handed back to OpenClaw. Start a new child task.");
+        throw new CliBackendWorktreeRefusalError("checkout-retired");
       }
       const requested = await fs.realpath(requestedPath);
       for (const [root, record] of owned) {
@@ -313,13 +335,11 @@ export function prepareCliWorktreeCapability(params: {
         }
       }
       if ([...retiredPaths].some((root) => isPathInside(root, requested))) {
-        throw new Error("Native worktree was handed back to OpenClaw. Start a new child task.");
+        throw new CliBackendWorktreeRefusalError("checkout-retired");
       }
       const parent = await fs.realpath(cwd);
       if (!isPathInside(parent, requested)) {
-        throw new Error(
-          "This MCP tool call is outside the task’s allowed workspaces. Start a task in that workspace.",
-        );
+        throw new CliBackendWorktreeRefusalError("workspace-denied");
       }
       return input;
     }),

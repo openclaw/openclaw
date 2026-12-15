@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
+import { CliBackendWorktreeRefusalError } from "openclaw/plugin-sdk/cli-backend";
 import type {
   CliBackendExecuteContextV2,
   CliBackendInputImage,
@@ -170,7 +171,9 @@ async function handleRequest(
       typeof input.name !== "string" ||
       typeof input.cwd !== "string"
     ) {
-      throw new Error("Native worktree creation needs an active OpenClaw task and repository.");
+      throw new CliBackendWorktreeRefusalError(
+        !turn || signal.aborted ? "inactive-run" : "invalid-request",
+      );
     }
     const created = await turn.context.worktrees.create({
       name: input.name,
@@ -181,7 +184,9 @@ async function handleRequest(
   }
   if (request.callback_id === "WorktreeRemove" && input.hook_event_name === "WorktreeRemove") {
     if (!turn || signal.aborted || typeof input.worktree_path !== "string") {
-      throw new Error("Native worktree cleanup needs its active OpenClaw task.");
+      throw new CliBackendWorktreeRefusalError(
+        !turn || signal.aborted ? "inactive-run" : "invalid-request",
+      );
     }
     await turn.context.worktrees.remove({
       path: input.worktree_path,
@@ -236,10 +241,10 @@ async function handleRequest(
           hookSpecificOutput: {
             hookEventName: "PreToolUse",
             permissionDecision: "deny",
-            permissionDecisionReason: toErrorObject(
-              error,
-              "OpenClaw couldn’t bind this tool call to the task’s workspace. Start a new turn.",
-            ).message,
+            permissionDecisionReason:
+              error instanceof CliBackendWorktreeRefusalError
+                ? error.message
+                : "OpenClaw couldn’t bind this tool call to the task’s workspace. Start a new turn.",
           },
         };
       }
@@ -660,7 +665,7 @@ function sessionTransportHandlers(
         }
         const message = "The OpenClaw run is no longer active.";
         if (request.callback_id === "WorktreeCreate" || request.callback_id === "WorktreeRemove") {
-          throw new Error(message);
+          throw new CliBackendWorktreeRefusalError("inactive-run");
         }
         if (request.subtype === "can_use_tool") {
           return { behavior: "deny", message, toolUseID: request.tool_use_id };

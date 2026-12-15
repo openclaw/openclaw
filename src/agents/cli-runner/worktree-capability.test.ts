@@ -86,11 +86,50 @@ it("uses an unattended task's admitted authority and preserves dirty or foreign 
   ).rejects.toThrow("handed back");
   admission.close();
   await expect(capability.create({ repository: repo, name: "late" })).rejects.toThrow(
-    "no longer active",
+    "active OpenClaw task",
   );
-  await expect(capability.remove({ path: created.path })).rejects.toThrow("no longer active");
+  await expect(capability.remove({ path: created.path })).rejects.toThrow("active OpenClaw task");
   await owner.settle();
   expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("retained work\n");
+});
+
+it("returns an admitted checkout before minting its first MCP binding", async () => {
+  const { repo, context, makeCapability } = await fixture();
+  const bind = vi.fn(() => {
+    throw new Error("Workspace binding is unavailable.");
+  });
+  context.prepareNativeWorktreeWorkspaceBinding = () => bind;
+  const owner = makeCapability();
+  try {
+    const created = await owner.capability.create({ repository: repo, name: "lazy-binding" });
+    expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
+    expect(bind).not.toHaveBeenCalled();
+    await expect(
+      owner.capability.bindMcpToolCall({ cwd: created.path, input: { path: "README.md" } }),
+    ).rejects.toMatchObject({
+      name: "CliBackendWorktreeRefusalError",
+      reason: "workspace-unavailable",
+    });
+    expect(bind).toHaveBeenCalledTimes(1);
+  } finally {
+    await owner.settle();
+  }
+});
+
+it.each(["unborn", "not-git"])("returns actionable guidance for a %s workspace", async (kind) => {
+  const { root, context, makeCapability } = await fixture();
+  const workspace = path.join(root, kind);
+  await fs.mkdir(workspace);
+  if (kind === "unborn") {
+    await git(workspace, "init", "-q");
+  }
+  context.cwd = context.workspaceDir = workspace;
+  await expect(
+    makeCapability().capability.create({ repository: workspace, name: "refused" }),
+  ).rejects.toMatchObject({
+    name: "CliBackendWorktreeRefusalError",
+    reason: kind === "unborn" ? "repository-empty" : "repository-required",
+  });
 });
 
 it.each(["tool surface", "operator scope", "repository scope"])(
@@ -107,7 +146,10 @@ it.each(["tool surface", "operator scope", "repository scope"])(
     }
     await expect(
       makeCapability().capability.create({ repository: repo, name: "refused" }),
-    ).rejects.toThrow(/permission/);
+    ).rejects.toMatchObject({
+      name: "CliBackendWorktreeRefusalError",
+      reason: restriction === "repository scope" ? "repository-denied" : "permission-denied",
+    });
     expect(await git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/openclaw/")).toBe("");
   },
 );
@@ -211,7 +253,10 @@ it.skipIf(process.platform === "win32").each(["commit", "blob"])(
       const owner = makeCapability();
       await expect(
         owner.capability.create({ repository: repo, name: "missing" }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({
+        name: "CliBackendWorktreeRefusalError",
+        reason: "repository-unavailable",
+      });
       await owner.settle();
       expect(
         await fs.stat(marker).then(
