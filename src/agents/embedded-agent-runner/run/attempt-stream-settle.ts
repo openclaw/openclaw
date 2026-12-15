@@ -691,6 +691,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
       resolvedTransport,
       {
         preparedExtraParams: effectiveExtraParams,
+        cachePreference: attempt.runtimePlan?.transport?.resolveCachePreference?.({
+          provider: attempt.provider,
+          modelId: attempt.modelId,
+          model: policyModel,
+        }),
         transportConfig: attempt.transportConfig,
         modelCallUrgency: resolveModelCallUrgency(attempt),
         fallbackActive: attempt.fallbackActive,

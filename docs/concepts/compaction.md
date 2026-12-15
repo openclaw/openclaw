@@ -7,9 +7,23 @@ read_when:
 title: "Compaction"
 ---
 
-As a conversation nears the model's context window, OpenClaw **compacts** it: older history is replaced by one checkpoint, the most recent messages stay as they are, and the chat continues.
+When a chat gets too long for the model to read at once, OpenClaw replaces older messages with a summary called a **checkpoint**. This is called **compaction**. Your agent still sees recent messages in full.
 
 The full conversation stays saved in the session. Compaction only changes what the model sees on later requests.
+
+## Automatic summaries
+
+Keep using the same chat when you return. You don’t need to ask for a summary or open a separate recap. In eligible chats, OpenClaw can prepare a summary for your agent while you’re away.
+
+For example, after a long planning session, ask “What did we decide about the launch date?” Your agent can use the summary and recent messages. If an exact date matters, check the original message. A summary can leave details out.
+
+**Check the setting.** Search Settings for **Idle compaction**. It’s on by default. Turn it off to stop idle summaries. You can still [compact a chat manually](#auto-compaction).
+
+**When it runs.** The last request must have included at least 150,000 tokens. That’s the amount the model saw at once, not everything you’ve ever sent. The chat also needs built-in compaction and [keep-warm support](/reference/prompt-caching#idle-keep-warm). For example, local models don’t use this keep-warm feature.
+
+**When you return.** If the model can still reuse the conversation, OpenClaw discards the prepared summary. Otherwise it can use the summary in place of older messages. Your saved chat stays intact. OpenClaw can also ask the agent to [save lasting notes](#memory-flush). This background work can incur model charges even if you never return.
+
+See [Idle summary](/reference/prompt-caching#idle-summary) for the full eligibility rules and configuration.
 
 <a id="auto-compaction" />
 
@@ -20,7 +34,7 @@ Compaction runs in four situations:
 - **Before a model request.** Before each request, OpenClaw estimates how much of the context window the request will fill. When it reaches the smaller of 85% of the window and the window minus the output reserve, OpenClaw compacts first. For a 1,000,000-token window that is 850,000 tokens. The remaining headroom holds new tool results and the summary request itself. This check runs at request boundaries, including between completed tool rounds, and it waits for running tools to finish. At most one compaction runs per turn.
 - **On `/compact`.** You can compact at any time. Text after the command guides the checkpoint, for example `/compact Focus on the API design decisions`. The focus text is limited to 800 characters.
 - **When the provider rejects a request as too large.** OpenClaw compacts once and retries the request once. If the provider rejects the retry too, you get an error instead of another attempt.
-- **On the first request after an idle cache expires.** A session of at least 150,000 tokens that sat idle gets its checkpoint written while its prompt cache is still warm, followed by its [memory flush](#memory-flush). If you come back after the cache expired, OpenClaw applies that checkpoint before the request, so the request does not pay to rewrite the whole history. If you come back while the cache is warm, nothing is compacted. See [Idle summary](/reference/prompt-caching#idle-summary). To turn it off, set `agents.defaults.compaction.idle: false` (Control UI: **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**).
+- **On the first request after an idle cache expires.** A session of at least 150,000 tokens that sat idle gets its checkpoint written while its prompt cache is still warm, followed by its [memory flush](#memory-flush). If you come back after the cache expired, OpenClaw applies that checkpoint before the request, so the request does not pay to rewrite the whole history. The checkpoint is stored on the session, so a Gateway restart or update keeps it. If no checkpoint is ready when you come back cold, the request gets a bounded [context handoff view](/concepts/model-failover#history-after-a-switch) of recent history instead of the whole transcript, without compacting anything. If you come back while the cache is warm, nothing is compacted. See [Idle summary](/reference/prompt-caching#idle-summary). To turn it off, set `agents.defaults.compaction.idle: false` (Control UI: **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**).
 
   ```json5
   { agents: { defaults: { compaction: { idle: false } } } }

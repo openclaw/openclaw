@@ -1024,12 +1024,20 @@ if (runCheckPlan && proposedCheckScope?.types) {
       fromTarget("./scripts/lib/changed-path-facts.mjs")
     );
     const sourceOnlyFallback = compilerPaths.every((file) => file.startsWith("src/"));
+    const testPlannerInputs = new Set([
+      "scripts/lib/ci-node-test-capacity.mts",
+      "scripts/lib/ci-node-test-groups-codec.mts",
+      "scripts/lib/ci-node-test-inventory.mts",
+      "scripts/lib/ci-node-test-plan.mts",
+    ]);
     preserveFullChecks = !changedPaths.every((file) => {
       const facts = getChangedPathFacts(file);
       return (
         path.posix.normalize(file) === file &&
         !file.includes("\\") &&
         ((sourceOnlyFallback && facts.surface === "docs") ||
+          (extensionLintMode === "affected" &&
+            (testPlannerInputs.has(file) || (facts.isRootTestSource && isTestFileTarget(file)))) ||
           (["source", "package", "ui", "extension"].includes(facts.surface) &&
             (sourceOnlyFallback || (facts.isTestOnly && facts.isChangedLaneTest))))
       );
@@ -1697,6 +1705,7 @@ const nodeTestShards = targetNodeTestShards
         shard,
         [
           "test/e2e/qa-lab/runtime/agent-sandboxed-exec-behavior.e2e.test.ts",
+          "test/e2e/qa-lab/runtime/managed-workspace-conflict-recovery.e2e.test.ts",
           "test/e2e/qa-lab/runtime/openclaw-sandbox-workspace-isolation.e2e.test.ts",
         ],
         (plan) => plan.configs?.includes("test/vitest/vitest.e2e.config.ts") ?? false,

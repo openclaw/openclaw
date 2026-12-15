@@ -432,6 +432,16 @@ export class RealtimeCallHandler {
         const reason = this.serverClosingSockets.has(ws) ? "shutdown" : "disconnect";
         if (telephonyBinding) {
           void telephonyBinding.close(reason);
+        } else if (
+          reason === "disconnect" &&
+          !initialized &&
+          providerName === "telnyx" &&
+          !this.closing
+        ) {
+          this.trackShutdownWork(
+            this.reportMissingMedia(callerMeta.callId),
+            this.terminationAttempts,
+          );
         }
       });
 
@@ -554,6 +564,16 @@ export class RealtimeCallHandler {
     const host = this.publicOrigin || DEFAULT_HOST;
     const streamUrl = `wss://${host}${this.getStreamPathPattern()}/${token}`;
     return { token, streamUrl };
+  }
+
+  private async reportMissingMedia(callId: string): Promise<void> {
+    await this.manager.processEvent({
+      id: randomUUID(),
+      type: "call.media-failed",
+      callId,
+      timestamp: Date.now(),
+      error: "Realtime stream closed before media attached",
+    });
   }
 
   private consumeStreamToken(token: string): StreamSessionRequest | null {

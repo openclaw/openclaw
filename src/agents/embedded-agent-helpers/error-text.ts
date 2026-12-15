@@ -29,6 +29,7 @@ import {
 import bundledProviderNames from "../../shared/provider-names.generated.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
+  appendProviderErrorDetail,
   classifySpecificProviderAccessFailure,
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
@@ -427,9 +428,13 @@ export function formatUserFacingAssistantError(
         ? PROVIDER_SCHEMA_REJECTION_USER_TEXT
         : undefined
       : friendlyError);
-  const text = safeFriendlyError
+  const copy = safeFriendlyError
     ? safeFriendlyError.trim()
     : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT);
+  const text =
+    facts.storageFailure || (safeFriendlyError && !facts.reason)
+      ? copy
+      : appendProviderErrorDetail(copy, rawError, facts.reason, facts.code);
   return {
     text: msg.rejectedEarlierItem
       ? `${text}\n\nThe provider rejected an earlier message in this conversation, so every new message fails the same way. Use /reset to start fresh.`

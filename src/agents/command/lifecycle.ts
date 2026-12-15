@@ -9,6 +9,7 @@ import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.js";
 import { resolveCompactionRecoveryLifecycleError } from "../compaction-recovery-lifecycle-error.js";
 import type { EmbeddedAgentRunEntryTerminal } from "../embedded-agent-runner/run-entry.js";
 import { isFailoverError } from "../failover-error.js";
+import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
 import { isContextOverflowErrorFromTables } from "../failover/context-overflow-tables.js";
 import { getFailoverErrorCode } from "../failover/error.js";
 import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
@@ -45,7 +46,7 @@ export function resolveAgentRunFailureNotice(error: unknown, config?: OpenClawCo
     attempts: isFailoverError(error) ? error.attempts : undefined,
     config,
   });
-  return summary ? { errorNotice: summary.text } : {};
+  return summary ? { errorNotice: appendFailoverErrorDetail(summary.text, error) } : {};
 }
 
 function resolveTerminalLogLevel(
