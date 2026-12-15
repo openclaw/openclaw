@@ -135,13 +135,8 @@ export async function runCronSessionTurn(
     const admission = job.operatorSource ? await restoreOperator(params.abortSignal) : undefined;
     const requestedChat = delivery?.deliveryRequested && delivery.deliveryPlan.mode !== "webhook";
     const deliverySessionKey = resolveCronDeliverySessionKey(job);
-    const conversationDelivery = Boolean(
-      requestedChat &&
-      delivery &&
-      !delivery.resolvedDelivery.ok &&
-      !delivery.resolvedDelivery.sourceConversationUnavailable &&
-      !requiresExternalCronDelivery(delivery.deliveryPlan, delivery.resolvedDelivery) &&
-      deliverySessionKey &&
+    const resultInRunSession =
+      deliverySessionKey !== undefined &&
       resolveSystemEventQueueKey(
         resolveCronAgentSessionKey({
           sessionKey: deliverySessionKey,
@@ -150,8 +145,17 @@ export async function runCronSessionTurn(
           cfg: params.cfg,
         }),
         params.agentId,
-      ) === queueKey,
+      ) === queueKey;
+    const conversationDelivery = Boolean(
+      requestedChat &&
+      delivery &&
+      !delivery.resolvedDelivery.ok &&
+      !delivery.resolvedDelivery.sourceConversationUnavailable &&
+      !requiresExternalCronDelivery(delivery.deliveryPlan, delivery.resolvedDelivery) &&
+      (resultInRunSession || job.sourceConversation),
     );
+    const resultConversation =
+      conversationDelivery && !resultInRunSession ? job.sourceConversation : undefined;
     const deliverySuppressionReason =
       delivery && !delivery.resolvedDelivery.ok
         ? delivery.resolvedDelivery.deliverySuppressionReason
@@ -336,6 +340,7 @@ export async function runCronSessionTurn(
           noticesStarted = true;
         },
         sourceDelivery: delivery?.sourceDelivery,
+        ...(resultConversation && { resultConversation }),
         finalizePromptForResolvedTools: delivery
           ? (candidate) =>
               finalizeCronPromptForResolvedTools({
