@@ -34,7 +34,7 @@ export function createSteeredCliMessageInjection(params: {
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
   const queueMessage = async (
-    text: string,
+    originalText: string,
     options: Parameters<ReplyBackendMessageInjectionV2["queueMessage"]>[1],
     assertInjectionCurrent: () => void,
     prepareCurrent?: () => Promise<void>,
@@ -49,10 +49,11 @@ export function createSteeredCliMessageInjection(params: {
     let result: ReplyBackendQueueMessageResult | undefined;
     const recorder = options?.userTurnTranscriptRecorder;
     try {
-      if (recorder?.refreshQueuedMessage) {
-        text = (await recorder.refreshQueuedMessage(text))?.prompt ?? text;
-      }
-      const message = await recorder?.resolveMessage();
+      const edit = recorder?.refreshQueuedMessage
+        ? await recorder.refreshQueuedMessage(originalText)
+        : undefined;
+      const text = edit?.prompt ?? originalText;
+      const message = edit?.message ?? (await recorder?.resolveMessage());
       const images = hasPromptImageInput(options)
         ? await loadCliPromptImages({
             prompt: text,

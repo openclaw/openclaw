@@ -74,7 +74,7 @@ export function refreshSteeringMessage(message: Extract<RuntimeUserTurnMessage, 
   const context = message[RUNTIME_USER_TURN_TRANSCRIPT_CONTEXT];
   const first = Array.isArray(message.content) ? message.content[0] : undefined;
   if (!context?.recorder.refreshQueuedMessage || first?.type !== "text") {
-    return;
+    return undefined;
   }
   return context.recorder.refreshQueuedMessage(first.text).then((edit) => {
     if (edit) {
