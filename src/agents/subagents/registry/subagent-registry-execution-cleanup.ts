@@ -377,91 +377,70 @@ function belongsToTask(
   );
 }
 
-async function releaseBoundCommands(taskRunId: string, sessionKey: string) {
-  const scopes = new Set([sessionKey]);
-  for (const session of listRunningSessions()) {
-    if (belongsToTask(session, taskRunId, scopes)) {
-      await session.durable?.setTaskRunId?.(undefined);
-    }
-  }
-}
-
-function canInspectEndedTask(
-  entry: SubagentRunRecord,
-): entry is SubagentRunRecord & { execution: { endedAt: number } } {
-  return (
-    hasSubagentRunEnded(entry) &&
-    !holdsProcesses(entry) &&
-    !isDashboardSessionKey(entry.childSessionKey)
-  );
-}
-
-function endedSubagentTask(entry: SubagentRunRecord) {
-  if (!canInspectEndedTask(entry)) {
-    return undefined;
-  }
+function taskCommands(entry: SubagentRunRecord, replyEndedAt?: number) {
   const { childSessionKey, childAgentId } = entry;
   const taskRunId = entry.taskRunId ?? entry.runId;
-  if (taskIsLive(taskRunId, childSessionKey, childAgentId)) {
+  const endedAt = entry.execution.endedAt ?? replyEndedAt;
+  if (endedAt === undefined || isDashboardSessionKey(childSessionKey)) {
     return undefined;
   }
-  const endedAt = entry.execution.endedAt;
-  const runs = [...getSubagentRunsForChildSession(childSessionKey, childAgentId)];
-  const legacy =
-    runs.length > 0 &&
-    runs.every(
-      (run) =>
-        run.spawnMode !== "session" &&
-        isSameSubagentTask(run, entry) &&
-        !holdsProcesses(run) &&
-        (run.execution.endedAt ?? 0) <= endedAt,
-    );
+  const ended = hasSubagentRunEnded(entry);
+  if (ended && (holdsProcesses(entry) || taskIsLive(taskRunId, childSessionKey, childAgentId))) {
+    return undefined;
+  }
+
+  const bound =
+    entry.spawnMode === "session" ? boundAtCompletion.get(getSubagentRunRuntimeKey(entry)) : false;
   const scopes = new Set([childSessionKey]);
   if (entry.childSessionIdentity?.sessionId) {
     scopes.add(entry.childSessionIdentity.sessionId);
   }
+  const runs =
+    ended && bound === false
+      ? [...getSubagentRunsForChildSession(childSessionKey, childAgentId)]
+      : [];
+  const oneShot = runs.filter(
+    (run) => run.spawnMode !== "session" && isSameSubagentTask(run, entry),
+  );
+  const legacy =
+    oneShot.length > 0 &&
+    oneShot.length === runs.length &&
+    oneShot.every((run) => (run.execution.endedAt ?? 0) <= endedAt);
   const legacyScopes = new Set([childSessionKey]);
-  if (legacy) {
-    for (const run of runs) {
-      if (run.childSessionIdentity?.sessionId) {
-        legacyScopes.add(run.childSessionIdentity.sessionId);
-      }
+  for (const run of oneShot) {
+    if (run.childSessionIdentity?.sessionId) {
+      legacyScopes.add(run.childSessionIdentity.sessionId);
     }
   }
   const matches = (session: ProcessSession) => {
-    if (session.startedByTaskRunId !== undefined) {
-      return belongsToTask(session, taskRunId, scopes);
+    const task = session.startedByTaskRunId ?? session.pendingSubagentTask?.taskRunId;
+    if (task) {
+      return belongsToTask(session, taskRunId, scopes, task);
     }
-    if (session.taskOwnershipChecked) {
+    if (session.taskOwnershipChecked || session.startedAt > endedAt) {
       return false;
     }
     const launch = session.startedByRunId;
-    if (launch) {
-      const scope = session.sessionKey ?? session.scopeKey;
-      if (
-        session.startedAt <= endedAt &&
-        scope !== undefined &&
-        scopes.has(scope) &&
-        runs.some(
-          (run) =>
-            run.spawnMode !== "session" &&
-            isSameSubagentTask(run, entry) &&
-            (matchesPersistedClientRunId(launch, run.runId) ||
-              matchesPersistedClientRunId(launch, run.taskRunId ?? run.runId)),
-        )
-      ) {
-        return true;
-      }
+    if (
+      launch &&
+      scopes.has(session.sessionKey ?? session.scopeKey ?? "") &&
+      oneShot.some(
+        (run) =>
+          matchesPersistedClientRunId(launch, run.runId) ||
+          matchesPersistedClientRunId(launch, taskRunId),
+      )
+    ) {
+      return true;
     }
+    const scope = session.scopeKey;
     return (
       legacy &&
       (!launch || !isSameSubagentTask(entry, { runId: entry.runId })) &&
-      session.startedAt <= endedAt &&
-      session.scopeKey !== undefined &&
-      legacyScopes.has(session.scopeKey)
+      scope !== undefined &&
+      legacyScopes.has(scope)
     );
   };
-  return { taskRunId, endedAt, scopes, matches };
+  return { taskRunId, endedAt, bound, matches };
 }
 
 function stopTaskProcesses(
@@ -508,29 +487,20 @@ export function captureRestoredSubagentProcessTask(
 }
 
 async function finishEndedSubagentTask(run: SubagentRunRecord) {
-  const { childSessionKey, childAgentId } = run;
-  const taskRunId = run.taskRunId ?? run.runId;
-  const bound = boundAtCompletion.get(getSubagentRunRuntimeKey(run));
-  if (!canInspectEndedTask(run) || taskIsLive(taskRunId, childSessionKey, childAgentId)) {
-    return;
-  }
-  if (bound === true) {
-    await releaseBoundCommands(taskRunId, childSessionKey);
-    return;
-  }
-  if (run.spawnMode === "session" && bound !== false) {
-    return;
-  }
-  const ended = endedSubagentTask(run);
-  if (ended) {
-    await stopTaskProcesses(ended.taskRunId, childSessionKey, childAgentId, ended.matches);
+  const task = taskCommands(run);
+  if (task?.bound === false) {
+    await stopTaskProcesses(task.taskRunId, run.childSessionKey, run.childAgentId, task.matches);
+  } else if (task?.bound === true) {
+    for (const session of listRunningSessions().filter(task.matches)) {
+      await session.durable?.setTaskRunId?.(undefined);
+    }
   }
 }
 
 export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | undefined }) {
   for (const runId of event.runIds ?? []) {
     const run = subagentRuns.get(runId);
-    if (!run || !canInspectEndedTask(run)) {
+    if (!run || isDashboardSessionKey(run.childSessionKey) || holdsProcesses(run)) {
       continue;
     }
     const finish = () =>
@@ -579,32 +549,10 @@ export function describeReadyEndedSubagentCommands(
   entry: SubagentRunRecord | undefined,
   replyEndedAt?: number,
 ) {
-  if (!entry) {
-    return undefined;
-  }
-  const bound =
-    entry.spawnMode === "session" ? boundAtCompletion.get(getSubagentRunRuntimeKey(entry)) : false;
-  if (bound === true) {
-    return undefined;
-  }
-  const ended = endedSubagentTask(entry);
-  const readyAt =
-    ended?.endedAt ?? (entry.execution.endedAt === undefined ? replyEndedAt : undefined);
-  if (readyAt === undefined || isDashboardSessionKey(entry.childSessionKey)) {
-    return undefined;
-  }
-  const taskRunId = entry.taskRunId ?? entry.runId;
-  const scopes = new Set([entry.childSessionKey]);
-  if (entry.childSessionIdentity?.sessionId) {
-    scopes.add(entry.childSessionIdentity.sessionId);
-  }
-  return describeEndedTaskCommands((session) => {
-    const pendingTaskId = session.pendingSubagentTask?.taskRunId;
-    if (session.startedByTaskRunId !== undefined || pendingTaskId !== undefined) {
-      return belongsToTask(session, taskRunId, scopes, session.startedByTaskRunId ?? pendingTaskId);
-    }
-    return bound === false && ended?.matches(session) === true;
-  }, readyAt);
+  const task = entry && taskCommands(entry, replyEndedAt);
+  return task && task.bound !== true
+    ? describeEndedTaskCommands(task.matches, task.endedAt)
+    : undefined;
 }
 
 export function captureSubagentRetainedWork() {

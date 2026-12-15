@@ -381,47 +381,21 @@ the stats line says `tokens unknown`; completion delivery does not wait for it.
 
 ### Commands left behind
 
-When a hidden sub-agent's task ends, OpenClaw stops every command it still has
-running (see [Background exec](/gateway/background-process)). This includes a
-hidden child's `sessions_send` follow-up, even when you keep the chat. Commands
-from a different task in the same chat keep running. The requester gets a short
-section with the inline reply, single announcement, or batch of child results
-after `sessions_yield`. It comes from OpenClaw's process records, not the child's reply:
+When a hidden sub-agent finishes a task, including a `sessions_send` follow-up,
+OpenClaw stops its [background commands](/gateway/background-process). Other
+tasks in the same chat keep running. A persistent conversation binding at
+launch or completion protects its commands. Visible sessions keep theirs too.
 
-- Command status, including commands left running during descendant review: the
-  label `process list` shows, how long each ran, and whether it is `still running`
-  without a stop request, `stopping`, `stopped`, or `stop not confirmed`.
-  If the command exited naturally before the notice was built, it shows the exit
-  result instead of claiming a stop.
-- Commands that exited without the child receiving their result (never polled or
-  logged, and their exit notice never reached a turn): the label and exit code.
-  This includes commands that exit during descendant review.
+The inline reply, single announcement or batch after `sessions_yield` reports
+what OpenClaw knows at delivery time. It shows each command's label, duration
+and status, including natural exits. It lists unread results separately.
+After a restart, a saved exit code does not tell OpenClaw whether the child
+received it, so the notice shows the result without calling it unread.
 
-Each list shows at most five commands and says how many more were left out. The
-section is left out when there is nothing to report. It is read when the
-completion is built from the current process records without waiting for cleanup.
-It does not mark a stop as confirmed until the process record shows it. While
-the binding check is pending or unavailable, the reply can still report commands
-already linked to the task without claiming that a stop has started. An active
-binding known at delivery suppresses the notice. Visible spawned sessions keep
-their commands. A command started in a persistently bound conversation stays
-with it, even if it is later unbound.
-An active persistent binding at follow-up completion also keeps the command
-running. A thread created for a one-shot run ends its binding with that run;
-it does not extend the command's lifetime.
-
-If the launch binding check is still pending, the command can start without a
-saved task link. While that lookup is pending, the notice can still report the
-command's observed status without claiming there is a stop request. OpenClaw
-records the task link once the original check confirms there was no active
-binding. If the Gateway restarts before that link is saved, automatic
-task cleanup can miss the command. After a restart, OpenClaw also leaves
-commands running when it cannot tell whether a conversation took ownership
-before shutdown. This can miss cleanup for a hidden follow-up that ended
-just before the restart. A restored finished command keeps its recorded task
-link. OpenClaw shows the exit code without guessing whether the worker received
-the result before the restart. Normal process controls still apply. A single
-announce that delivers only frozen terminal facts leaves the command section out.
+Each list shows at most five commands and counts the rest. Replies do not wait
+for cleanup. If ownership is uncertain, including after a restart before the
+task link was saved, the command may keep running. Check it with `process list`.
+An announcement built only from saved terminal facts omits the section.
 
 Command labels come from the child's own command text, so the section is marked
 as child-derived data (`Commands left behind`), the same way as the child's

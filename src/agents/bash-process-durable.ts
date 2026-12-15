@@ -161,7 +161,6 @@ const ordinaryExitWakeRecorder = {
       cwd: session.cwd,
       startedAt: session.startedAt,
       startedByRunId: session.startedByRunId,
-      startedByTaskRunId: session.startedByTaskRunId,
       cleanupMs: session.cleanupMs,
       maxOutputChars: session.maxOutputChars,
       notifyOnExit: true,
@@ -312,7 +311,10 @@ export async function initializeDurableProcesses(
     }
     const task = record.startedByTaskRunId;
     const finishedOnRestore = record.result !== undefined;
-    const restoredResult = finishedOnRestore ? createDeferredCore() : undefined;
+    const restoredResult =
+      finishedOnRestore && (task || isSubagentSessionKey(record.sessionKey))
+        ? createDeferredCore()
+        : undefined;
     const restoreTask =
       task && !finishedOnRestore
         ? taskCleanup?.captureRestoredSubagentProcessTask(task, record)

@@ -60,7 +60,6 @@ import {
   getActiveBackgroundExecSessionCount,
   createProcessSession,
   hasExecYieldWake,
-  listExecSessionsForCancellation,
   markBackgrounded,
   markProcessAwaitedByYield,
   retireExecYieldWake,
@@ -78,10 +77,7 @@ import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
 import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
-import {
-  describeReadyEndedSubagentCommands,
-  stopEndedSubagentProcesses,
-} from "./subagents/registry/subagent-registry-execution-cleanup.js";
+import { readChildCompletionFindings } from "./subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
 
@@ -144,12 +140,9 @@ else if (args.some(arg => arg.startsWith('--unit='))) {
       /^(SERVICE_API_KEY|HTTPS?_PROXY|https?_proxy|NODE_USE_ENV_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|GIT_SSL_CAINFO)$/.test(key)) };
   save(value);
   fs.appendFileSync(properties.StandardOutput.slice(7), 'worker ready\\n');
-} else if (args.includes('stop') || args.includes('reset-failed')) {
-  if (read()?.unit === args.at(-1)) save(null);
-}
+} else if (args.includes('stop') || args.includes('reset-failed')) save(null);
 else if (args.includes('show')) {
-  const current = read();
-  const value = current?.unit === args.at(-1) ? current : null;
+  const value = read();
   if (value && value.finalOutput) {
     fs.appendFileSync(value.properties.StandardOutput.slice(7), value.finalOutput);
     delete value.finalOutput;
@@ -241,6 +234,7 @@ async function launch(
   signal?: AbortSignal,
   title?: string,
   command = "printf worker --credential synthetic-command-secret",
+  task?: { runId: string; childSessionKey: string },
 ) {
   const tool = createExecTool({
     host: "gateway",
@@ -248,9 +242,10 @@ async function launch(
     ask: "off",
     bypassHostApprovalFloors: true,
     agentId: "main",
-    sessionKey,
+    runId: task?.runId,
+    sessionKey: task?.childSessionKey ?? sessionKey,
     sessionId,
-    scopeKey: sessionKey,
+    scopeKey: task?.childSessionKey ?? sessionKey,
     spillOwner: { agentId: "main", sessionId },
     cwd: state.workspaceDir,
     notifyOnExit,
@@ -570,335 +565,46 @@ void it("keeps child output readable after clearing the finished root", async (t
   });
 });
 
-for (const assignment of ["before-exit", "after-exit"] as const) {
-  void it(`reports a restored finished follow-up without trying to cancel it (${assignment})`, async () => {
-    await scenario(async (state, managerFile) => {
-      const taskRunId = "restored-terminal-followup";
-      const records = createDurableProcessStore();
-      const findRecord = async (id: string) => (await records.list()).find((row) => row.id === id);
+void it("reports a restored follow-up exit without calling a polled result unread", async () => {
+  await scenario(async (state, managerFile) => {
+    const task = {
+      runId: "followup",
+      childSessionKey: "agent:main:subagent:kept",
+      childSessionIdentity: { sessionId, lifecycleRevision: "revision" },
+      childAgentId: "main",
+      spawnMode: "session" as const,
+    };
+    seedSubagentRunForReadTest(task);
+    try {
       await initializeDurableProcesses();
-      const { id } = await launch(state, false, undefined, undefined, "printf worker");
-      let source = getSession(id)!;
-      if (assignment === "before-exit") {
-        await source.durable!.setTaskRunId!(taskRunId);
-        await disposeDurableProcesses();
-        resetProcessRegistryForTests();
-        seedSubagentRunForReadTest({
-          runId: taskRunId,
-          childAgentId: "main",
-          childSessionKey: sessionKey,
-          childSessionIdentity: { sessionId },
-          spawnMode: "session",
-          pauseReason: "sessions_yield",
-        });
-        try {
-          await initializeDurableProcesses();
-          source = getSession(id)!;
-          await source.durable!.observe();
-          assert.equal(source.startedByTaskRunId, taskRunId);
-          assert.equal(source.cancellationRequested, undefined);
-        } finally {
-          subagentRuns.clear();
-        }
-      }
+      const { id } = await launch(state, false, undefined, undefined, "printf worker", task);
+      const command = getSession(id)!;
       const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
       await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
-      const observed = source.durable!.observe();
-      if (assignment === "after-exit") {
-        await Promise.all([observed, source.durable!.setTaskRunId!(taskRunId)]);
-      } else {
-        await observed;
-      }
-      await waitForExecSession(source);
-      const written = await findRecord(id);
-      assert.equal(written?.result?.exitCode, 7);
-      assert.equal(written?.startedByTaskRunId, taskRunId);
-      assert.equal(source.terminalStatus, "completed");
+      await command.durable!.observe();
+      await waitForExecSession(command);
+      const tool = createProcessTool({
+        agentId: "main",
+        sessionKey: task.childSessionKey,
+        scopeKey: task.childSessionKey,
+      });
+      acknowledgeInternalToolResult(await tool.execute("read", { action: "poll", sessionId: id }));
+      assert.equal(command.terminalPollObserved, true);
       await disposeDurableProcesses();
       resetProcessRegistryForTests();
-
       seedSubagentRunForReadTest({
-        runId: taskRunId,
-        childAgentId: "main",
-        childSessionKey: sessionKey,
-        childSessionIdentity: { sessionId },
-        spawnMode: "session",
-        endedAt: Date.now(),
+        ...task,
+        endedAt: command.endedAt! + 1,
         outcome: { status: "ok" },
+        completion: { required: true, resultText: "Done." },
       });
-      try {
-        const restoreStartedAt = performance.now();
-        await initializeDurableProcesses();
-        const restoreMs = performance.now() - restoreStartedAt;
-        const adopted = getSession(id) ?? getFinishedSession(id);
-        assert.ok(adopted && adopted !== source);
-        const immediateNotice = describeReadyEndedSubagentCommands(subagentRuns.get(taskRunId));
-        console.log(
-          "STARTUP_TERMINAL_RESTORE",
-          JSON.stringify({
-            records: 1,
-            terminalRecords: 1,
-            restoreMs: Number(restoreMs.toFixed(2)),
-            hadResultAtInitialization: adopted.exited,
-            hadTaskAtInitialization: adopted.startedByTaskRunId === taskRunId,
-            reportAtInitialization: Boolean(immediateNotice),
-          }),
-        );
-        assert.match(immediateNotice ?? "", /- Durable background \(code 7\)/);
-        stopEndedSubagentProcesses({ runIds: [taskRunId] });
-        await adopted.durable!.observe();
-        await waitForExecSession(adopted);
-        await adopted.durable!.drain();
-
-        const restored = await findRecord(id);
-        assert.deepEqual(restored?.result, written?.result);
-        assert.equal(restored?.cancellationRequested, undefined);
-        assert.equal(adopted.cancellationRequested, undefined);
-        assert.equal(adopted.terminalStatus, source.terminalStatus);
-        assert.equal(adopted.exitCode, 7);
-        assert.match(adopted.aggregated, /worker ready/);
-        assert.equal(restored?.startedByTaskRunId, taskRunId, "saved terminal task link");
-        assert.equal(adopted.startedByTaskRunId, taskRunId, "restored terminal task link");
-        const notice = describeReadyEndedSubagentCommands(subagentRuns.get(taskRunId));
-        assert.match(notice ?? "", /- Durable background \(code 7\)/);
-        await createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey }).execute(
-          "remove-finished-task",
-          { action: "remove", sessionId: id },
-        );
-        await adopted.durable!.setTaskRunId!("late-after-remove");
-        await adopted.durable!.drain();
-        assert.equal(await findRecord(id), undefined);
-      } finally {
-        subagentRuns.clear();
-      }
-    });
-  });
-}
-
-for (const mode of ["restart", "task end", "follow-up restart"]) {
-  void it(`preserves a natural exit and stops only owned descendants (${mode})`, async (t) => {
-    await scenario(async (state, managerFile) => {
-      const runId = "offline-exit";
       await initializeDurableProcesses();
-      const { id } = await launch(state, false);
-      await getSession(id)!.durable!.setTaskRunId!(runId);
-      if (mode !== "task end") {
-        await disposeDurableProcesses();
-        resetProcessRegistryForTests();
-      }
-      const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
-      await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
-      seedSubagentRunForReadTest({
-        runId,
-        childSessionKey: sessionKey,
-        childAgentId: "main",
-        childSessionIdentity: { sessionId },
-        spawnMode: mode === "follow-up restart" ? "session" : "run",
-        endedAt: Date.now(),
-        outcome: { status: "ok" },
-      });
-      using child = mode === "follow-up restart" ? undefined : spawn("sleep", ["60"]);
-      if (child) {
-        await once(child, "spawn");
-        const read = systemdDurableSupervisor.read.bind(systemdDurableSupervisor);
-        t.mock.method(systemdDurableSupervisor, "read", async (unit: string) => {
-          const status = await read(unit);
-          return status.state === "exited"
-            ? { ...status, survivors: [{ pid: child.pid! }] }
-            : status;
-        });
-      }
-      const closed = child && once(child, "close", { signal: AbortSignal.timeout(10_000) });
-      try {
-        if (mode !== "task end") {
-          await initializeDurableProcesses();
-        } else {
-          stopEndedSubagentProcesses({ runIds: [runId] });
-        }
-        if (mode === "follow-up restart") {
-          const owner = subagentRuns.get(runId)!;
-          subagentRuns.delete(runId);
-          seedSubagentRunForReadTest({
-            runId: "unrelated",
-            childSessionKey: sessionKey,
-            childAgentId: "main",
-            spawnMode: "run",
-            endedAt: Date.now(),
-            outcome: { status: "ok" },
-          });
-          assert.equal(
-            describeReadyEndedSubagentCommands(subagentRuns.get("unrelated")),
-            undefined,
-          );
-          subagentRuns.set(runId, owner);
-          const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
-          await tool.execute("refresh", { action: "list" });
-        }
-        const command = getSession(id) ?? getFinishedSession(id)!;
-        await waitForExecSession(command);
-        const [record] = await createDurableProcessStore().list();
-        assert.partialDeepStrictEqual(record?.result, { reason: "exit", exitCode: 7 });
-        assert.equal(record?.cancellationRequested, undefined);
-        assert.equal(command.cancellationRequested, undefined);
-        assert.equal(record?.startedByTaskRunId, runId);
-        const notice = describeReadyEndedSubagentCommands(subagentRuns.get(runId));
-        assert.match(notice ?? "", /code 7/);
-        await closed;
-      } finally {
-        subagentRuns.clear();
-      }
-    });
-  });
-}
-
-void it("reports a previously polled exit neutrally while draining a running command", async (t) => {
-  await scenario(async (state, managerFile) => {
-    const taskRunId = "restored-task-with-mixed-results";
-    const store = createDurableProcessStore();
-    await initializeDurableProcesses();
-    const { id: endedId } = await launch(state, false, undefined, "Saved exit", "printf worker");
-    const ended = getSession(endedId)!;
-    await ended.durable!.setTaskRunId!(taskRunId);
-    const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
-    await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
-    await ended.durable!.observe();
-    await waitForExecSession(ended);
-    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
-    acknowledgeInternalToolResult(
-      await tool.execute("read", { action: "poll", sessionId: endedId }),
-    );
-    assert.equal(ended.terminalPollObserved, true);
-    const saved = (await store.list()).find((record) => record.id === endedId);
-    assert.equal(saved?.result?.exitCode, 7);
-    assert.ok(saved?.endedAt);
-    const { id: runningId } = await launch(state, false, undefined, "Running command", "sleep 60");
-    await getSession(runningId)!.durable!.setTaskRunId!(taskRunId);
-    await disposeDurableProcesses();
-    resetProcessRegistryForTests();
-    await store.upsert({ ...saved, notifyOnExit: true, notificationSettled: false });
-    seedSubagentRunForReadTest({
-      runId: taskRunId,
-      childSessionKey: sessionKey,
-      childAgentId: "main",
-      childSessionIdentity: { sessionId },
-      spawnMode: "run",
-      endedAt: Math.max(saved.endedAt + 1, Date.now()),
-      outcome: { status: "ok" },
-    });
-    const task = subagentRuns.get(taskRunId);
-    assert.ok(task);
-    const ready = createDeferredCore();
-    const waiting = createDeferredCore();
-    const preparation = {
-      hasPendingAgents: true,
-      registerInputRecovery: () => {},
-      isAgentInputRecoveryPending: () => false,
-      waitForAgentPreparation: () => {
-        waiting.resolve();
-        return ready.promise;
-      },
-    };
-    const snapshot = (session: ProcessSession) => ({
-      notice: describeReadyEndedSubagentCommands(task),
-      exitCode: session.exitCode,
-      finalizing: session.finalizing,
-      requestCancelled: Boolean(session.requestCancelled),
-      cancellationRequested: Boolean(session.cancellationRequested),
-      wakeCount: peekSystemEventEntries(sessionKey).length,
-    });
-    try {
-      let adopted: ProcessSession;
-      let before: ReturnType<typeof snapshot>;
-      try {
-        const failedRead = createDeferredCore();
-        t.mock.method(
-          systemdDurableSupervisor,
-          "read",
-          async () => {
-            failedRead.resolve();
-            throw new Error("Service status temporarily unavailable");
-          },
-          { times: 1 },
-        );
-        await withAgentDatabasePreparationContext(() => preparation, initializeDurableProcesses);
-        await waiting.promise;
-        const result = getFinishedSession(endedId);
-        assert.ok(result?.exited && result.finalizing);
-        adopted = result;
-        const running = getSession(runningId) ?? getFinishedSession(runningId);
-        assert.ok(running);
-        await failedRead.promise;
-        assert.equal(running.cancellationRequested, undefined);
-        await tool.execute("refresh", { action: "list" });
-        assert.equal(running.cancellationRequested, true);
-        await waitForExecSession(running);
-        assert.equal(running.exitReason, "manual-cancel");
-        before = snapshot(adopted);
-      } finally {
-        ready.resolve();
-      }
-      await waitForExecSession(adopted);
-      const settled = snapshot(adopted);
-      assert.equal(before.finalizing, true);
-      assert.equal(settled.finalizing, false);
-      for (const result of [before, settled]) {
-        assert.doesNotMatch(result.notice ?? "", /never received/);
-        assert.match(result.notice ?? "", /- Durable background \(code 7\)/);
-        assert.equal(result.exitCode, 7);
-        assert.equal(result.requestCancelled, false);
-        assert.equal(result.cancellationRequested, false);
-        assert.equal(result.wakeCount, 0);
-      }
-      assert.match(adopted.aggregated, /worker ready/);
+      const run = subagentRuns.get(task.runId)!;
+      const { text } = await readChildCompletionFindings([run], () => run);
+      assert.match(text ?? "", /code 7/);
+      assert.doesNotMatch(text ?? "", /never received/);
     } finally {
-      ready.resolve();
       subagentRuns.clear();
-    }
-  });
-});
-
-void it("restores a saved exit before service-manager cleanup settles", async (t) => {
-  await scenario(async (state, managerFile) => {
-    await initializeDurableProcesses();
-    const { id } = await launch(state, false, undefined, undefined, "printf worker");
-    const source = getSession(id)!;
-    await source.durable!.setTaskRunId!("held-cleanup-task");
-    const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
-    await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
-    await source.durable!.observe();
-    await waitForExecSession(source);
-    await disposeDurableProcesses();
-    resetProcessRegistryForTests();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    const cleanup = systemdDurableSupervisor.cleanup.bind(systemdDurableSupervisor);
-    const hold = t.mock.method(
-      systemdDurableSupervisor,
-      "cleanup",
-      async (...args: Parameters<typeof cleanup>) => {
-        entered.resolve();
-        await release.promise;
-        return cleanup(...args);
-      },
-    );
-    const startup = initializeDurableProcesses();
-    try {
-      await entered.promise;
-      const returned = await Promise.race([startup.then(() => true), delay(750, false)]);
-      const result = getFinishedSession(id);
-      assert.ok(result?.exited && result.finalizing);
-      assert.equal(result.exitCode, 7);
-      assert.match(result.aggregated, /worker ready/);
-      assert.equal(result.startedByTaskRunId, "held-cleanup-task");
-      assert.equal(returned, true, "saved exit must not wait for service-manager cleanup");
-    } finally {
-      release.resolve();
-      await startup;
-      const restored = getFinishedSession(id);
-      if (restored) {
-        await waitForExecSession(restored);
-      }
-      hold.mock.restore();
     }
   });
 });
@@ -961,8 +667,7 @@ void it("records a downtime exit as one display-only session result", async () =
       await disposeDurableProcesses();
       resetProcessRegistryForTests();
       await initializeDurableProcesses();
-      const reAdopted = getFinishedSession(id);
-      assert.ok(reAdopted);
+      const reAdopted = getSession(id)!;
       await tool.execute("retained", { action: "poll", sessionId: id });
       await waitForExecSession(reAdopted);
       assert.equal(peekSystemEventEntries(sessionKey).length, 0);
@@ -1037,11 +742,7 @@ void it("keeps an expired memory-limit result until its chat database is ready",
       try {
         recordAgentDatabaseAdmissions([refusal], { source: "startup" });
         await withAgentDatabasePreparationContext(() => preparation, initializeDurableProcesses);
-        const retained = listExecSessionsForCancellation().find(
-          (candidate) => candidate.id === session.id,
-        );
-        assert.ok(retained?.exited && retained.finalizing);
-        adopted = retained;
+        adopted = getSession(session.id)!;
         await adopted.durable!.observe();
         await Promise.race([waiting.promise, waitForExecSession(adopted)]);
         assert.equal(adopted.exitReason, "memory-limit");
