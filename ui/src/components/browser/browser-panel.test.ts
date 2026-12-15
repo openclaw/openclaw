@@ -276,6 +276,12 @@ describe("Browser panel", () => {
     await waitForSolid(() => expect(button("Hand back to agent")).toBeTruthy());
     expect(held).toBe(true);
     expect(button("Hand back to agent").hasAttribute("disabled")).toBe(true);
+    if (mode === "dock") {
+      button("New tab").click();
+      await waitForSolid(() =>
+        expect(mounted.getByRole("textbox", { name: "Page address" })).toBe(document.activeElement),
+      );
+    }
     button("Release control").click();
     await waitForSolid(() => expect(held).toBe(false));
     await waitForSolid(() =>

@@ -438,6 +438,7 @@ export function BrowserPanelChrome(
     !props.controller.login.waitingForRelease &&
     (props.controller.activeTargetId === props.controller.loginTab?.id ||
       props.controller.activeTargetId === props.controller.login.tab.targetId);
+  const showToolbar = () => !loginHere() || props.controller.pendingNewTab;
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
@@ -558,7 +559,7 @@ export function BrowserPanelChrome(
               </span>
             </div>
           )}
-          {loginHere() && props.controller.controlling ? (
+          {!showToolbar() && props.controller.controlling ? (
             <button class="btn" onClick={() => props.controller.toggleControl()}>
               {t("browser.releaseControl")}
             </button>
@@ -585,13 +586,13 @@ export function BrowserPanelChrome(
           )}
         </div>
       ) : null}
-      {loginHere() ? null : (
+      {showToolbar() ? (
         <BrowserToolbar
           controller={props.controller}
           mobilePresentation={props.mobilePresentation}
           fetchFavicon={props.fetchFavicon}
         />
-      )}
+      ) : null}
       {props.controller.mode === "annotate" ? <AnnotateBar controller={props.controller} /> : null}
       {props.controller.errorText ? (
         emptyError() ? null : (
