@@ -1,10 +1,16 @@
 import fs from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
+import { json } from "node:stream/consumers";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { McpServer } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { cliRecoveryEntrypoints } from "./cli-entrypoint.test-support.js";
 import { formatCliProcessFailure, runCliProcessChild } from "./cli-process-child.test-helpers.js";
+import { cliChildEnv } from "./cli-process-fixture.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -19,20 +25,13 @@ async function writeConfig(home: string, servers: Record<string, unknown>): Prom
 }
 
 function runProbe(home: string, args: string[]) {
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    HOME: home,
-    USERPROFILE: home,
-    OPENCLAW_CONFIG_PATH: path.join(home, "openclaw.json"),
-    OPENCLAW_STATE_DIR: path.join(home, "state"),
+  const env = cliChildEnv(home, {
     OPENCLAW_TEST_FAST: "1",
-  };
-  delete env.VITEST;
-  delete env.VITEST_POOL_ID;
-  delete env.VITEST_WORKER_ID;
+  });
   return runCliProcessChild({
+    nodeExecutable: "node",
     nodeArgs: [
-      ...resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli)),
+      ...resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli), "node"),
       ...args,
     ],
     env,
@@ -61,4 +60,119 @@ describe("mcp probe process exit", () => {
     expect(output.diagnostics).toEqual([expect.objectContaining({ serverName: "broken" })]);
     expect(result.stderr).toContain(`MCP check failed for "broken" in ${configPath}:`);
   });
+
+  it.each(["recover", "deadline", "refused"] as const)(
+    "reports initialize rate-limit %s through the Node CLI",
+    async (scenario, context) => {
+      const home = await createTempHome();
+      const server = new McpServer({ name: "rate-limit-proof", version: "1" });
+      const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+      server.registerTool("echo", { description: "Return fixture text" }, async () => ({
+        content: [{ type: "text", text: "connected" }],
+      }));
+      context.onTestFinished(() => server.close());
+      await server.connect(transport);
+      const requests: Array<{ method: string; status: number; elapsedMs: number }> = [];
+      const errors: unknown[] = [];
+      let initializes = 0;
+      const started = performance.now();
+      const listener = await reserveTestPortListener({
+        offsets: [0],
+        createListener: () =>
+          http.createServer((request, response) => {
+            void (async () => {
+              const message =
+                request.method === "POST"
+                  ? ((await json(request)) as { method?: string })
+                  : undefined;
+              const entry = {
+                method: message?.method ?? request.method ?? "unknown",
+                status: 0,
+                elapsedMs: Math.round(performance.now() - started),
+              };
+              requests.push(entry);
+              response.once("finish", () => {
+                entry.status = response.statusCode;
+              });
+              if (message?.method === "server/discover") {
+                response.writeHead(400).end("legacy MCP fixture");
+                return;
+              }
+              if (message?.method === "initialize") {
+                initializes += 1;
+                if (initializes === 1) {
+                  response
+                    .writeHead(429, { "Retry-After": scenario === "deadline" ? "60" : "1" })
+                    .end("rate limited");
+                  return;
+                }
+                if (scenario === "refused") {
+                  response.writeHead(403).end("fixture refused initialization");
+                  return;
+                }
+              }
+              await transport.handleRequest(request, response, message);
+            })().catch((error: unknown) => {
+              errors.push(error);
+              response.writeHead(500).end();
+            });
+          }),
+      });
+      context.onTestFinished(async () => {
+        listener.listener.closeAllConnections();
+        try {
+          await listener.releaseListener();
+        } finally {
+          await listener.claim.release();
+        }
+      });
+      const url = `http://127.0.0.1:${listener.claim.port}/mcp`;
+      await writeConfig(home, {
+        limited: { url, connectionTimeoutMs: scenario === "deadline" ? 3_000 : 10_000 },
+      });
+
+      const result = await runProbe(home, ["mcp", "probe", "limited", "--json"]);
+      const sanitize = (text: string) => text.replaceAll(home, "<state>").replaceAll(url, "<mcp>");
+      console.info(
+        JSON.stringify({
+          scenario,
+          runtime: "Node",
+          code: result.code,
+          stdout: sanitize(result.stdout),
+          stderr: sanitize(result.stderr),
+          requests,
+        }),
+      );
+      const failure = formatCliProcessFailure({
+        reason: `MCP ${scenario} proof failed`,
+        ...result,
+      });
+      expect(errors, failure).toEqual([]);
+      expect(result.signal, failure).toBeNull();
+      const output = JSON.parse(result.stdout) as {
+        diagnostics: Array<{ message: string; serverName: string }>;
+        servers: Record<string, { tools: number }>;
+        tools: string[];
+      };
+      if (scenario === "recover") {
+        expect(result.code, failure).toBe(0);
+        expect(initializes, failure).toBe(2);
+        expect(output.diagnostics).toEqual([]);
+        expect(output.servers.limited).toMatchObject({ tools: 1 });
+        expect(output.tools).toHaveLength(1);
+        expect(requests.map(({ method }) => method)).toContain("tools/list");
+      } else {
+        expect(result.code, failure).toBe(1);
+        expect(initializes, failure).toBe(scenario === "deadline" ? 1 : 2);
+        expect(output.servers).toEqual({});
+        expect(output.tools).toEqual([]);
+        expect(output.diagnostics).toEqual([expect.objectContaining({ serverName: "limited" })]);
+        expect(result.stderr).toContain('MCP check failed for "limited"');
+        expect(output.diagnostics[0]?.message).toMatch(
+          scenario === "deadline" ? /timed out|timeout|deadline/i : /403|refused/i,
+        );
+        expect(requests.map(({ method }) => method)).not.toContain("tools/list");
+      }
+    },
+  );
 });
