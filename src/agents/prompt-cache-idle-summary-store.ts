@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { snapshotTranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import type { SessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
@@ -58,15 +59,12 @@ export function releaseIdleSummary(idle: PromptCacheIdleCompaction): Promise<voi
 
 // A row written before the key was reserved may hold another value under it; that one stays put.
 function isStoredIdleSummary(value: unknown): value is SessionIdleSummary {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  const { source, route, result } = value as Partial<Record<keyof SessionIdleSummary, unknown>>;
   return (
-    typeof source === "object" &&
-    source !== null &&
-    typeof (route as { provider?: unknown } | null)?.provider === "string" &&
-    typeof (result as { summary?: unknown } | null)?.summary === "string"
+    isRecord(value) &&
+    isRecord(value.source) &&
+    isRecord(value.route) &&
+    isRecord(value.result) &&
+    typeof value.result.summary === "string"
   );
 }
 

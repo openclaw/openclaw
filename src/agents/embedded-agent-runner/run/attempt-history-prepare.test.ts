@@ -315,6 +315,7 @@ it("declares the history rewrite only on the turn a cold return opens an idle vi
       sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
       transport: { effectiveExtraParams: {} },
     });
+    Object.assign(fixture.input.attempt, { model });
     Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
       capabilityToolNames: new Set(),
       replayAllowedToolNames: new Set(),
