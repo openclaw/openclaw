@@ -536,9 +536,14 @@ async function collectSessionIngestionBatches(params: {
       break;
     }
     const fileCap = Math.max(1, Math.min(perFileCap, remaining));
+    const savedState = params.state.files[source.stateKey];
+    const previous =
+      savedState && (savedState.backfillContentLine ?? 0) > savedState.lastContentLine
+        ? { ...savedState, lastContentLine: savedState.backfillContentLine! }
+        : savedState;
     const scan = await scanSessionIngestionSource({
       source,
-      previous: params.state.files[source.stateKey],
+      previous,
       seenMessages: nextSeenMessages,
       timezone: params.timezone,
       maxCandidates: fileCap,
@@ -549,7 +554,7 @@ async function collectSessionIngestionBatches(params: {
       delete nextFiles[source.stateKey];
       continue;
     }
-    if (scan.fileState) {
+    if (scan.fileState && scan.status !== "unchanged") {
       nextFiles[source.stateKey] = scan.fileState;
     }
     if (scan.status !== "scanned") {

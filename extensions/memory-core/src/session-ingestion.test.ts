@@ -208,25 +208,43 @@ describe("session ingestion", () => {
     },
   );
 
-  it("preserves backfillContentLine on appended snapshots and clears it after rewrite", async () => {
+  it("tracks firstSkippedIndex in backfillContentLine, preserves trailing cursors across appends, and recomputes after rewrite", async () => {
     const { archiveFile, scan } = await createArchive();
+    const skipped = messageRecord("message-0", "Older durable note.", "2026-04-01T18:00:00.000Z");
     const first = messageRecord("message-1", "Alpha durable note.", "2026-04-05T18:00:00.000Z");
     const second = messageRecord("message-2", "Bravo durable note.", "2026-04-06T18:00:00.000Z");
-    await fs.writeFile(archiveFile, JSON.stringify(first) + "\n");
-    const initial = { ...checkpoint(await scan()), backfillContentLine: 1 };
+    const classifyDay = (day: string) => (day === "2026-04-01" ? "skip" : "include");
 
-    await fs.writeFile(archiveFile, `${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
-    const appended = await scan({ previous: initial });
-    expect(appended.snapshotMatched).toBe(true);
-    expect(appended.fileState?.backfillContentLine).toBe(1);
-    expect(appended.fileState?.lastContentLine).toBe(2);
+    await fs.writeFile(archiveFile, `${JSON.stringify(skipped)}\n${JSON.stringify(first)}\n`);
+    const initial = checkpoint(await scan({ classifyDay }));
+    expect(initial.lastContentLine).toBe(2);
+    expect(initial.backfillContentLine).toBe(0);
 
     await fs.writeFile(
       archiveFile,
-      JSON.stringify(messageRecord("message-1", "Rewritten durable note.")) + "\n",
+      `${JSON.stringify(skipped)}\n${JSON.stringify(first)}\n${JSON.stringify(second)}\n`,
     );
-    const rewritten = await scan({ previous: appended.fileState });
+    const appended = await scan({ previous: initial, classifyDay });
+    expect(appended.snapshotMatched).toBe(true);
+    expect(appended.fileState?.backfillContentLine).toBe(0);
+    expect(appended.fileState?.lastContentLine).toBe(3);
+
+    const legacyPreUpgrade = await scan({
+      previous: { ...initial, backfillContentLine: undefined },
+      classifyDay,
+    });
+    expect(legacyPreUpgrade.snapshotMatched).toBe(true);
+    expect(legacyPreUpgrade.fileState?.backfillContentLine).toBeUndefined();
+
+    await fs.writeFile(
+      archiveFile,
+      JSON.stringify(
+        messageRecord("message-1", "Rewritten durable note.", "2026-04-05T18:00:00.000Z"),
+      ) + "\n",
+    );
+    const rewritten = await scan({ previous: appended.fileState, classifyDay });
     expect(rewritten.snapshotMatched).toBeUndefined();
-    expect(rewritten.fileState?.backfillContentLine).toBeUndefined();
+    expect(rewritten.fileState?.lastContentLine).toBe(1);
+    expect(rewritten.fileState?.backfillContentLine).toBe(1);
   });
 });

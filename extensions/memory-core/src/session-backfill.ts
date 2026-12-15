@@ -166,7 +166,8 @@ async function collectSessionBackfillCandidates(params: {
       !source.contentRevision ||
       pending.revision !== revision ||
       pending.fileState.contentHash !== checkpoint?.contentHash ||
-      pending.fileState.lastContentLine !== backfillCursor
+      (pending.fileState.backfillContentLine ?? pending.fileState.lastContentLine) !==
+        backfillCursor
     ) {
       const scan = await scanSessionIngestionSource({
         source,
@@ -189,8 +190,32 @@ async function collectSessionBackfillCandidates(params: {
       const pendingCandidates: SessionBackfillCandidate[] = [];
       let legacyMatch = scan.legacyMatch;
       let endIndex = scan.fileState.lastContentLine;
+      const consumedBeforeLine = scan.snapshotMatched
+        ? (checkpoint?.lastContentLine ?? 0)
+        : undefined;
+      const entryIdsVerified = Boolean(scan.snapshotMatched && checkpoint?.entryIdsHash);
+      const renderedCounts = new Map<string, number>();
+      if (consumedBeforeLine !== undefined) {
+        for (const candidate of scan.candidates) {
+          if (candidate.contentIndex < consumedBeforeLine) {
+            renderedCounts.set(
+              candidate.rendered,
+              (renderedCounts.get(candidate.rendered) ?? 0) + 1,
+            );
+          }
+        }
+      }
       for (const candidate of scan.candidates) {
-        const prior = await params.journal.inspect(candidate);
+        const prior = await params.journal.inspect(
+          candidate,
+          consumedBeforeLine !== undefined
+            ? {
+                consumedBeforeLine,
+                entryIdsVerified,
+                sameRenderedCount: renderedCounts.get(candidate.rendered),
+              }
+            : undefined,
+        );
         if (prior === "copy") {
           if (!copies.has(candidate.stateKey)) {
             copies.set(candidate.stateKey, candidate);
@@ -508,16 +533,17 @@ async function executeSessionBackfillBatchCore(
     }
     hasMore ||= scan.byTime.size > 0;
     const nextBackfillLine = Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity);
-    const previousLine = scan.snapshotMatched
+    const previousDreamingLine = scan.snapshotMatched
       ? (state.files[scan.stateKey]?.lastContentLine ?? 0)
       : 0;
     scan.fileState = {
       ...scan.fileState,
       lastContentLine: nextBackfillLine,
+      backfillContentLine: nextBackfillLine,
     };
     nextFiles[scan.stateKey] = {
       ...scan.fileState,
-      lastContentLine: Math.min(scan.fileState.lineCount, Math.max(previousLine, nextBackfillLine)),
+      lastContentLine: Math.min(scan.fileState.lineCount, previousDreamingLine),
       backfillContentLine: nextBackfillLine,
     };
   }
