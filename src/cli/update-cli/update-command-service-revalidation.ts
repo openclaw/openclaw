@@ -134,6 +134,127 @@ export async function inspectGatewayArtifactConsumer(params: {
   return `Git update is continuing in ${packageRoot ?? params.roots.join(", ")} while a Gateway${owner ? ` (PID ${owner.pid})` : " owner"} is live or its persisted ownership cannot be verified. The Gateway keeps running the previous runtime and may fail to load lazily loaded chunks until restarted. After the update, restart it through its actual service manager, or press Ctrl+C in its original terminal and rerun the original Gateway command.`;
 }
 
+export function createSelectedManagedGatewayConsumer(params: {
+  before?: PreManagedServiceStop;
+  selectedState?: GatewayServiceState;
+  timeoutMs: number;
+  allowMatchingPid: boolean;
+  assertCurrent?: () => void;
+}) {
+  const before = params.before;
+  const retained = before?.serviceUpdateVerdict;
+  let selectedState = params.selectedState;
+  return async (
+    binding: ManagedGatewayBinding,
+    state: Awaited<ReturnType<typeof readManagedGatewayBindingState>>,
+  ): Promise<boolean> => {
+    if (!before?.serviceEnv || retained?.kind !== "owned") {
+      return false;
+    }
+    if (
+      before.servicePid !== undefined &&
+      state.runtime?.pid !== undefined &&
+      before.servicePid !== state.runtime.pid
+    ) {
+      return false;
+    }
+    const selectedScope =
+      params.selectedState?.runtime?.systemd?.scope ?? before.serviceSystemdIdentity?.scope;
+    if (selectedScope && selectedScope !== state.runtime?.systemd?.scope) {
+      return false;
+    }
+    let observed = state;
+    if (process.platform === "linux") {
+      observed = {
+        ...state,
+        env: mergeGatewayServiceEnv(
+          { ...state.env, OPENCLAW_PROFILE: before.serviceEnv.OPENCLAW_PROFILE },
+          state.command,
+        ),
+      };
+    }
+    if (process.platform === "darwin") {
+      if (
+        !state.launchAgent ||
+        (before.servicePid !== undefined && before.servicePid !== state.runtime?.pid)
+      ) {
+        return false;
+      }
+      const { readCorrespondingLaunchAgentCommand } =
+        await import("../../daemon/launchd-runtime.js");
+      const command = await readCorrespondingLaunchAgentCommand(
+        before.serviceEnv,
+        state.launchAgent,
+        params.timeoutMs,
+      );
+      params.assertCurrent?.();
+      if (!command) {
+        return false;
+      }
+      observed = { ...state, command, env: mergeGatewayServiceEnv(before.serviceEnv, command) };
+    }
+    const startupEntry = binding.windowsStartupEntry;
+    if (startupEntry !== undefined) {
+      if (
+        params.allowMatchingPid &&
+        before.servicePid !== undefined &&
+        state.runtime?.pid === before.servicePid &&
+        resolveGatewayProfileSuffix(state.env.OPENCLAW_PROFILE) ===
+          resolveGatewayProfileSuffix(before.serviceEnv.OPENCLAW_PROFILE)
+      ) {
+        return true;
+      }
+      selectedState ??= await readManagedGatewayBindingState(
+        { env: before.serviceEnv },
+        { timeoutMs: params.timeoutMs },
+      ).catch((error: unknown) => {
+        if (hasCommandProcessCleanupError(error)) {
+          throw error;
+        }
+        return undefined;
+      });
+      params.assertCurrent?.();
+      const normalize = (value: string) => path.win32.normalize(value).toLowerCase();
+      if (
+        !selectedState?.command?.startupEntryPaths?.some(
+          (entry) => normalize(entry) === normalize(startupEntry),
+        ) ||
+        !state.command?.sourcePath ||
+        !selectedState.command.sourcePath ||
+        normalize(state.command.sourcePath) !== normalize(selectedState.command.sourcePath)
+      ) {
+        return false;
+      }
+      const effectiveCommand = (command: NonNullable<GatewayServiceState["command"]>) => {
+        const {
+          sourcePath: _sourcePath,
+          definitionPaths: _definitionPaths,
+          startupEntryPaths: _startupEntryPaths,
+          ...effective
+        } = command;
+        return effective;
+      };
+      if (
+        !isDeepStrictEqual(effectiveCommand(state.command), effectiveCommand(selectedState.command))
+      ) {
+        return false;
+      }
+      observed = selectedState;
+    }
+    const inspection = await inspectManagedGatewayServiceBeforeUpdate({
+      state: observed,
+      root: retained.root,
+      retainedCommand: true,
+    });
+    params.assertCurrent?.();
+    return matchesStoppedService(
+      { ...before, serviceUpdateVerdict: { ...retained, refreshDefinition: false } },
+      observed,
+      inspection,
+    );
+  };
+}
+
 export async function assertManagedGatewayArtifactPublication(params: {
   roots: readonly string[];
   env: NodeJS.ProcessEnv;
@@ -186,99 +307,12 @@ export async function assertManagedGatewayArtifactPublication(params: {
     params.phase === "before-stop" || (params.updateInstallKind !== "git" && !params.shouldRestart)
       ? serving
       : undefined;
-  const retained = before?.serviceUpdateVerdict;
-  let selectedState: GatewayServiceState | undefined;
-  const selectedConsumer = async (
-    binding: ManagedGatewayBinding,
-    state: Awaited<ReturnType<typeof readManagedGatewayBindingState>>,
-  ): Promise<boolean> => {
-    if (!before?.serviceEnv || retained?.kind !== "owned") {
-      return false;
-    }
-    let observed = state;
-    if (process.platform === "linux") {
-      observed = {
-        ...state,
-        env: mergeGatewayServiceEnv(
-          { ...state.env, OPENCLAW_PROFILE: before.serviceEnv.OPENCLAW_PROFILE },
-          state.command,
-        ),
-      };
-    }
-    if (process.platform === "darwin") {
-      if (
-        !state.launchAgent ||
-        (before.servicePid !== undefined && before.servicePid !== state.runtime?.pid)
-      ) {
-        return false;
-      }
-      const { readCorrespondingLaunchAgentCommand } =
-        await import("../../daemon/launchd-runtime.js");
-      const command = await readCorrespondingLaunchAgentCommand(
-        before.serviceEnv,
-        state.launchAgent,
-        params.timeoutMs,
-      );
-      params.assertCurrent();
-      if (!command) {
-        return false;
-      }
-      observed = { ...state, command, env: mergeGatewayServiceEnv(before.serviceEnv, command) };
-    }
-    const startupEntry = binding.windowsStartupEntry;
-    if (startupEntry !== undefined) {
-      if (
-        params.phase === "before-stop" &&
-        params.shouldRestart &&
-        before.servicePid !== undefined &&
-        state.runtime?.pid === before.servicePid &&
-        resolveGatewayProfileSuffix(state.env.OPENCLAW_PROFILE) ===
-          resolveGatewayProfileSuffix(before.serviceEnv.OPENCLAW_PROFILE)
-      ) {
-        return true;
-      }
-      selectedState ??= await readBinding({
-        env: before.serviceEnv,
-      });
-      const normalize = (value: string) => path.win32.normalize(value).toLowerCase();
-      if (
-        !selectedState?.command?.startupEntryPaths?.some(
-          (entry) => normalize(entry) === normalize(startupEntry),
-        ) ||
-        !state.command?.sourcePath ||
-        !selectedState.command.sourcePath ||
-        normalize(state.command.sourcePath) !== normalize(selectedState.command.sourcePath)
-      ) {
-        return false;
-      }
-      const effectiveCommand = (command: NonNullable<GatewayServiceState["command"]>) => {
-        const {
-          sourcePath: _sourcePath,
-          definitionPaths: _definitionPaths,
-          startupEntryPaths: _startupEntryPaths,
-          ...effective
-        } = command;
-        return effective;
-      };
-      if (
-        !isDeepStrictEqual(effectiveCommand(state.command), effectiveCommand(selectedState.command))
-      ) {
-        return false;
-      }
-      observed = selectedState;
-    }
-    const inspection = await inspectManagedGatewayServiceBeforeUpdate({
-      state: observed,
-      root: retained.root,
-      retainedCommand: true,
-    });
-    params.assertCurrent();
-    return matchesStoppedService(
-      { ...before, serviceUpdateVerdict: { ...retained, refreshDefinition: false } },
-      observed,
-      inspection,
-    );
-  };
+  const selectedConsumer = createSelectedManagedGatewayConsumer({
+    before,
+    timeoutMs: params.timeoutMs,
+    allowMatchingPid: params.phase === "before-stop" && params.shouldRestart,
+    assertCurrent: params.assertCurrent,
+  });
   for (const binding of bindings) {
     const state = await readBinding(binding);
     if (!state || !isGatewayServiceStateLive(state)) {

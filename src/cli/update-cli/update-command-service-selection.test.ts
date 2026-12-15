@@ -5,6 +5,7 @@ import { MACOS_APP_INSTALL_OWNER_MARKER } from "../../commands/test-runtime-conf
 import { resolveConfigPath, resolveStateDir } from "../../config/paths.js";
 import * as managedGatewayBindings from "../../daemon/managed-gateway-bindings.js";
 import * as runtimePaths from "../../daemon/runtime-paths.js";
+import { resolveStartupEntryPaths } from "../../daemon/schtasks-layout.js";
 import * as service from "../../daemon/service.js";
 import {
   createMockGatewayService,
@@ -229,6 +230,18 @@ it.each([
   { label: "live sibling via slot junction", target: "slot", running: true, blocked: true },
   { label: "live sibling via resolved release", target: "resolved", running: true, blocked: true },
   { label: "stopped sibling via slot junction", target: "slot", running: false, blocked: false },
+  {
+    label: "distinct Startup consumer for selected profile",
+    target: "startup-other",
+    running: true,
+    blocked: true,
+  },
+  {
+    label: "Startup entry observing selected task",
+    target: "startup-selected",
+    running: true,
+    blocked: false,
+  },
 ] as const)(
   "dry-run preview reports Windows live sibling sharing prepared-release slot ($label)",
   ({ target, running, blocked }) =>
@@ -247,11 +260,14 @@ it.each([
         scope: "system" as const,
         env: { USERPROFILE: home, OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway" },
       };
+      const startup = resolveStartupEntryPaths(process.env)[0]!;
+      const startupCase = target === "startup-other" || target === "startup-selected";
       const siblingBinding = {
+        ...(startupCase ? { windowsStartupEntry: startup } : {}),
         scope: "system" as const,
         env: {
           USERPROFILE: home,
-          OPENCLAW_PROFILE: "sibling",
+          OPENCLAW_PROFILE: startupCase ? undefined : "sibling",
           OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway (sibling)",
         },
       };
@@ -265,10 +281,13 @@ it.each([
           : path.join(slot, "dist", "index.js");
       vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState").mockImplementation(
         async (binding) => {
-          const isSibling = binding.env.OPENCLAW_PROFILE === "sibling";
+          const isSibling =
+            Boolean(binding.windowsStartupEntry) || binding.env.OPENCLAW_PROFILE === "sibling";
+          const env = isSibling && !startupCase ? siblingBinding.env : selectedBinding.env;
           return {
-            env: binding.env,
-            loaded: true,
+            env,
+            installed: true,
+            loadState: { status: "loaded" },
             running: isSibling ? running : true,
             command: {
               programArguments: [
@@ -276,12 +295,15 @@ it.each([
                 isSibling ? siblingEntrypoint : path.join(slot, "dist", "index.js"),
                 "gateway",
                 "--port",
-                isSibling ? "18790" : "18789",
+                isSibling && !startupCase ? "18790" : "18789",
               ],
-              environment: binding.env,
+              environment: env,
+              sourcePath: path.join(home, "gateway.cmd"),
+              startupEntryPaths: [startup],
             },
             runtime: {
               status: isSibling ? (running ? "running" : "stopped") : "running",
+              pid: isSibling && target !== "startup-selected" ? 102 : 101,
             },
           };
         },
@@ -311,8 +333,8 @@ it.each([
         prepared: {
           shouldRestart: true,
           installKind: "package",
-          requestedChannel: undefined,
-          controlPlaneUpdateSentinelMeta: undefined,
+          requestedChannel: null,
+          controlPlaneUpdateSentinelMeta: null,
           packageActivationNotes: [],
           nodeSecurityWarning: undefined,
         },
@@ -331,26 +353,25 @@ it.each([
         failures?: Array<{ reason: string; message: string; failureFacts?: unknown[] }>;
         notes: string[];
       };
+      const description = startupCase
+        ? `Startup entry ${JSON.stringify(startup)}`
+        : 'Scheduled Task "OpenClaw Gateway (sibling)"';
       if (blocked) {
         expect(preview.failures).toEqual([
           expect.objectContaining({
             reason: "runtime-artifact-publication",
-            message: expect.stringContaining('Scheduled Task "OpenClaw Gateway (sibling)"'),
+            message: expect.stringContaining(description),
             failureFacts: expect.arrayContaining([
               expect.objectContaining({
                 check: "shared-install-gateway",
                 code: "runtime-artifact-publication",
-                message: expect.stringContaining('Scheduled Task "OpenClaw Gateway (sibling)"'),
+                message: expect.stringContaining(description),
               }),
             ]),
           }),
         ]);
         expect(preview.notes).toEqual(
-          expect.arrayContaining([
-            expect.stringContaining(
-              'Would refuse update: Scheduled Task "OpenClaw Gateway (sibling)"',
-            ),
-          ]),
+          expect.arrayContaining([expect.stringContaining(`Would refuse update: ${description}`)]),
         );
       } else {
         expect(preview.failures).toBeUndefined();

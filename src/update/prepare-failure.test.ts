@@ -1,10 +1,12 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import * as managedGatewayBindings from "../daemon/managed-gateway-bindings.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import * as gatewayService from "../daemon/service.js";
@@ -37,6 +39,7 @@ import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { VERSION } from "../version.js";
 import * as serviceConversion from "./convert-service.js";
 import { checkUpdateInstallationSlot } from "./installation-identity.js";
+import { writeLauncher } from "./launcher.js";
 import * as preparePackageModule from "./prepare-package.js";
 import { bin, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
@@ -694,33 +697,58 @@ it.each([
 );
 
 it.each([
-  { label: "live sibling via slot junction", target: "slot", running: true, blocked: true },
-  { label: "live sibling via resolved release", target: "resolved", running: true, blocked: true },
-  { label: "stopped sibling via slot junction", target: "slot", running: false, blocked: false },
-  { label: "live sibling on separate install", target: "separate", running: true, blocked: false },
-  { label: "selected service itself live", target: "selected-only", running: true, blocked: false },
-] as const)(
-  "gates prepared-release admission on Windows managed gateway bindings ($label)",
-  async ({ target, running, blocked }) => {
+  ...(
+    [
+      "live",
+      "late",
+      "registry-current",
+      "artifact-current",
+      "rebuilt",
+      "separate",
+      "selected",
+    ] as const
+  ).map((scenario) => ({ scenario, platform: "win32" as const })),
+  { scenario: "live" as const, platform: "linux" as const },
+  { scenario: "selected" as const, platform: "linux" as const },
+])(
+  "preserves the serving release with a $platform sibling ($scenario)",
+  async ({ scenario, platform }) => {
     vi.stubEnv("HOME", root);
     vi.stubEnv("USERPROFILE", root);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
     const prefix = resolvePrefix();
     const servingRoot = path.join(prefix, "releases", "serving", "openclaw");
-    const separateRoot = path.join(root, "separate-openclaw");
-    for (const dir of [servingRoot, separateRoot]) {
-      await fs.mkdir(path.join(dir, "dist"), { recursive: true });
-      await fs.writeFile(
-        path.join(dir, "package.json"),
-        JSON.stringify({ name: "openclaw", version: "2026.11.20" }),
-      );
-      await fs.writeFile(path.join(dir, "dist", "index.js"), "");
-    }
+    const separateRoot = path.join(root, "separate");
+    await fs.mkdir(path.join(separateRoot, "dist"), { recursive: true });
+    await fs.writeFile(
+      path.join(separateRoot, "package.json"),
+      JSON.stringify({ name: "openclaw", version: "2026.11.20" }),
+    );
+    await fs.writeFile(path.join(separateRoot, "dist", "index.js"), "");
+    const current = scenario === "registry-current" || scenario === "artifact-current";
+    const version = current || scenario === "rebuilt" ? "2026.11.20" : "2026.11.21";
+    await fs.mkdir(path.join(servingRoot, "dist"), { recursive: true });
+    await fs.writeFile(
+      path.join(servingRoot, "package.json"),
+      JSON.stringify({ name: "openclaw", version: "2026.11.20" }),
+    );
+    await fs.writeFile(path.join(servingRoot, "dist", "index.js"), "");
+    await fs.writeFile(
+      path.join(servingRoot, "dist", "build-info.json"),
+      JSON.stringify({ buildId: "serving-build" }),
+    );
     const slot = path.join(prefix, "openclaw");
     await switchLink(path.relative(prefix, servingRoot), prefix);
-    const resolvedServing = await fs.realpath(servingRoot);
-
+    const selectedTarget = await fs.readlink(slot);
+    const launcher = await writeLauncher(prefix);
+    const olderLauncher = (await fs.readFile(launcher, "utf8")).replace(
+      /^\/\/ OpenClaw launcher format: \d+$/m,
+      "// OpenClaw launcher format: 0",
+    );
+    if (scenario !== "selected") {
+      await fs.writeFile(launcher, olderLauncher);
+    }
     const namespace = gatewayLockPayload.readGatewayLockProcessNamespace();
     vi.spyOn(gatewayLockPayload, "readGatewayLockProcessNamespace").mockReturnValue(namespace);
     vi.spyOn(nodeSqlite, "resolveExistingSqliteFileUri").mockImplementation((file) =>
@@ -732,234 +760,254 @@ it.each([
     vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(createMockGatewayService());
     vi.spyOn(targets, "resolveTarget").mockResolvedValue({
       kind: "package",
-      version: "2026.11.21",
-      spec: path.join(root, "target.tgz"),
+      version,
+      spec:
+        scenario === "registry-current" || scenario === "live"
+          ? `openclaw@${version}`
+          : path.join(root, "target.tgz"),
       engines: {},
     });
-    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (args) =>
-      createCommandResult({ code: args[0] === npmBesideNode(node) ? 0 : 1 }),
-    );
+    const originalRunCommand = processExec.runCommandWithTimeout;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (args, options) => {
+      if (args[0] === npmBesideNode(node)) {
+        return createCommandResult({ code: 0, stdout: "10.0.0\n" });
+      }
+      if (args[0] === node && args[1] === "--version") {
+        return createCommandResult({ code: 0, stdout: "v24.22.1\n" });
+      }
+      if (args[0] === node && (args.includes("check-release") || args.includes("plugins"))) {
+        return createCommandResult({
+          code: 0,
+          stdout: JSON.stringify(
+            args.includes("check-release")
+              ? { ok: true, surfaces: [] }
+              : {
+                  status: "ok",
+                  changed: false,
+                  warnings: [],
+                  sync: {
+                    changed: false,
+                    switchedToBundled: [],
+                    switchedToNpm: [],
+                    warnings: [],
+                    errors: [],
+                  },
+                  npm: { outcomes: [] },
+                },
+          ),
+        });
+      }
+      return originalRunCommand(args, options);
+    });
+    const prepare = vi
+      .spyOn(preparePackageModule, "preparePackage")
+      .mockImplementation(async ({ staging }) => {
+        const releaseRoot = path.join(staging, "openclaw");
+        await fs.mkdir(path.join(releaseRoot, "dist"), { recursive: true });
+        await fs.writeFile(
+          path.join(releaseRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", version }),
+        );
+        for (const name of ["check-release", "gateway-trial"]) {
+          await fs.writeFile(path.join(releaseRoot, "dist", `${name}-fixture.mjs`), "");
+        }
+        await fs.writeFile(
+          path.join(releaseRoot, "dist", "index.js"),
+          `process.on('message', message => {
+  if (message.type === 'openclaw.stop') process.exit(0);
+  if (message.type === 'openclaw.trial' && message.trial?.phase === 'committed') console.log('candidate-build ready');
+});
+process.on('disconnect', () => process.exit(0));
+process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
+        );
+        return {
+          ok: true,
+          releaseRoot,
+          version,
+          engines: {},
+          buildId: scenario === "artifact-current" ? "serving-build" : "candidate-build",
+        };
+      });
     const selectedBinding = {
-      scope: "system" as const,
-      env: { USERPROFILE: root, OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway" },
+      scope: "user" as const,
+      env: {
+        USERPROFILE: root,
+        OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway",
+        OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway",
+      },
     };
     const siblingBinding = {
       scope: "system" as const,
+      ...(platform === "linux"
+        ? {
+            systemdReadTarget: {
+              scope: "system" as const,
+              unitName: "openclaw-gateway.service",
+              unitPath: path.join(root, "gateway.cmd"),
+            },
+          }
+        : {}),
       env: {
         USERPROFILE: root,
         OPENCLAW_PROFILE: "sibling",
         OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway (sibling)",
       },
     };
-    const discoverSpy = vi
-      .spyOn(managedGatewayBindings, "discoverManagedGatewayBindings")
-      .mockResolvedValue(
-        target === "selected-only" ? [selectedBinding] : [selectedBinding, siblingBinding],
-      );
-    const siblingEntrypoint =
-      target === "resolved"
-        ? path.join(resolvedServing, "dist", "index.js")
-        : target === "separate"
-          ? path.join(separateRoot, "dist", "index.js")
-          : path.join(slot, "dist", "index.js");
-    const readSpy = vi
-      .spyOn(managedGatewayBindings, "readManagedGatewayBindingState")
-      .mockImplementation(async (binding) => {
-        const isSibling = binding.env.OPENCLAW_PROFILE === "sibling";
+    let siblingLive = scenario !== "late";
+    vi.spyOn(managedGatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue(
+      scenario === "selected" ? [selectedBinding] : [selectedBinding, siblingBinding],
+    );
+    vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState").mockImplementation(
+      async (binding) => {
+        const sibling = binding.scope === "system";
+        const env = sibling && platform === "win32" ? siblingBinding.env : selectedBinding.env;
         return {
-          env: binding.env,
-          loaded: true,
-          running: isSibling ? running : true,
+          env,
+          installed: true,
+          loadState: { status: "loaded" },
+          running: !sibling || siblingLive,
           command: {
             programArguments: [
               node,
-              isSibling ? siblingEntrypoint : path.join(slot, "dist", "index.js"),
+              !sibling && scenario === "selected"
+                ? launcher
+                : path.join(
+                    sibling && scenario === "separate" ? path.join(root, "separate") : slot,
+                    "dist",
+                    "index.js",
+                  ),
               "gateway",
-              "--port",
-              isSibling ? "18790" : "18789",
             ],
-            environment: binding.env,
+            environment: env,
+            sourcePath: path.join(
+              root,
+              sibling && platform === "win32" ? "sibling.cmd" : "gateway.cmd",
+            ),
           },
           runtime: {
-            status: isSibling ? (running ? "running" : "stopped") : "running",
+            status: sibling && !siblingLive ? "stopped" : "running",
+            ...(platform === "win32"
+              ? { pid: sibling ? 102 : 101 }
+              : {
+                  systemd: {
+                    scope: sibling ? ("system" as const) : ("user" as const),
+                    unit: "openclaw-gateway.service",
+                    managerUid: 0,
+                  },
+                }),
           },
         };
+      },
+    );
+    const publish = updateStore.publishStaging;
+    const publication = vi
+      .spyOn(updateStore, "publishStaging")
+      .mockImplementation(async (staging) => {
+        const published = await publish(staging);
+        if (scenario === "late") {
+          siblingLive = true;
+        }
+        return published;
       });
-    const reachedStaging = new Error("fixture: reached staging allocation");
-    const staging = vi.spyOn(updateStore, "allocateStaging").mockRejectedValue(reachedStaging);
     try {
       openOpenClawStateDatabase({ env: process.env });
-      const run = await createUpdateRunAsync({ trigger: "cli" });
-      const outcome = await withMockedPlatform("win32", () =>
-        prepareUpdate({
-          runId: run.runId,
-          runningRoot: slot,
-          runningVersion: "2026.11.20",
-          channel: "stable",
-          node,
-          timeoutMs: 10_000,
-        }),
+      const pendingRun = await createUpdateRunAsync({ trigger: "cli" });
+      await writeTrial({
+        v: 2,
+        runId: pendingRun.runId,
+        phase: "pending",
+        target: "releases/unstarted/openclaw",
+        previous: selectedTarget,
+        version: "2026.11.22",
+        createdAt: 0,
+        attempts: 0,
+      });
+      const pending = await readTrial();
+      const update = async () => {
+        const run = await createUpdateRunAsync({ trigger: "cli" });
+        return withMockedPlatform(platform, () =>
+          prepareUpdate({
+            runId: run.runId,
+            runningRoot: slot,
+            runningVersion: "2026.11.20",
+            channel: "stable",
+            node,
+          }),
+        );
+      };
+      const outcome = await update();
+      if (scenario === "selected" || scenario === "separate") {
+        expect(outcome).toMatchObject({ status: "pending" });
+        expect(await readTrial()).toMatchObject({ phase: "pending", buildId: "candidate-build" });
+        return;
+      }
+      expect(await fs.readlink(slot)).toBe(selectedTarget);
+      expect(await fs.realpath(slot)).toBe(await fs.realpath(servingRoot));
+      expect(await fs.readFile(launcher, "utf8")).toBe(olderLauncher);
+      expect((await fs.readdir(path.join(prefix, "releases"))).toSorted()).toEqual(
+        current ? ["serving"] : [".trial", "serving"],
       );
-      if (blocked) {
+      if (current) {
+        expect(outcome).toMatchObject({
+          status: "current",
+          version: "2026.11.20",
+          pluginsChanged: false,
+        });
+        expect(await readTrial()).toBeNull();
+        expect(await getUpdateRunAsync(pendingRun.runId)).toMatchObject({
+          status: "failed",
+          reason: "interrupted",
+        });
+        expect(publication).not.toHaveBeenCalled();
+      } else {
         expect(outcome).toMatchObject({
           status: "failed",
           reason: "runtime-artifact-publication",
-          message: expect.stringContaining('Scheduled Task "OpenClaw Gateway (sibling)"'),
+          message: expect.stringContaining(
+            platform === "win32"
+              ? 'Scheduled Task "OpenClaw Gateway (sibling)"'
+              : 'systemd system unit "openclaw-gateway.service"',
+          ),
         });
-        expect(discoverSpy).toHaveBeenCalledOnce();
-        expect(readSpy).toHaveBeenCalledOnce();
-        expect(staging).not.toHaveBeenCalled();
-        const record = await getUpdateRunAsync(run.runId);
-        expect(record).toMatchObject({
-          status: "failed",
-          reason: "runtime-artifact-publication",
-        });
-        expect(record?.steps.find((step) => step.step === "outcome")?.failureFacts).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              check: "shared-install-gateway",
-              code: "runtime-artifact-publication",
-              message: expect.stringContaining('Scheduled Task "OpenClaw Gateway (sibling)"'),
-            }),
-          ]),
-        );
-      } else {
-        expect(staging).toHaveBeenCalledOnce();
-        expect(outcome).toMatchObject({ status: "failed", reason: "update-failed" });
+        expect(await readTrial()).toEqual(pending);
+        if (scenario === "live") {
+          expect(prepare).not.toHaveBeenCalled();
+        }
+        publication.mockImplementation(publish);
+        siblingLive = false;
+        expect(await update()).toMatchObject({ status: "pending" });
+        expect(await readTrial()).toMatchObject({ phase: "pending", buildId: "candidate-build" });
+        if (scenario === "late") {
+          const gateway = spawn(requireNodeTool("node"), [launcher, "gateway", "run"], {
+            env: Object.fromEntries(
+              Object.entries(process.env).filter(([key]) => !key.startsWith("OPENCLAW_")),
+            ),
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          try {
+            const [output] = await once(gateway.stdout, "data", {
+              signal: AbortSignal.timeout(10_000),
+            });
+            expect(String(output)).toContain("candidate-build ready");
+            const activated = await readTrial();
+            expect(activated).toMatchObject({
+              phase: "committed",
+              outcome: { status: "succeeded", buildId: "candidate-build" },
+            });
+            expect(await fs.realpath(slot)).toBe(
+              await fs.realpath(path.resolve(prefix, activated!.target)),
+            );
+          } finally {
+            await stopChildProcess(gateway, 5_000);
+          }
+        }
       }
-      expect(await readTrial()).toBeNull();
     } finally {
       await closeOpenClawStateDatabaseAsync();
       closeOpenClawStateDatabaseForTest();
     }
   },
 );
-
-it("refuses before arming the trial and cleans up staged release if a Windows sibling starts mid-update", async () => {
-  vi.stubEnv("HOME", root);
-  vi.stubEnv("USERPROFILE", root);
-  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
-  const prefix = resolvePrefix();
-  const servingRoot = path.join(prefix, "releases", "serving", "openclaw");
-  await fs.mkdir(path.join(servingRoot, "dist"), { recursive: true });
-  await fs.writeFile(
-    path.join(servingRoot, "package.json"),
-    JSON.stringify({ name: "openclaw", version: "2026.11.20" }),
-  );
-  await fs.writeFile(path.join(servingRoot, "dist", "index.js"), "");
-  const slot = path.join(prefix, "openclaw");
-  await switchLink(path.relative(prefix, servingRoot), prefix);
-
-  const namespace = gatewayLockPayload.readGatewayLockProcessNamespace();
-  vi.spyOn(gatewayLockPayload, "readGatewayLockProcessNamespace").mockReturnValue(namespace);
-  vi.spyOn(nodeSqlite, "resolveExistingSqliteFileUri").mockImplementation((file) =>
-    existingHostUri(file, sqliteHostPlatform),
-  );
-  vi.spyOn(nodeSqlite, "resolveImmutableSqliteFileUri").mockImplementation((file) =>
-    immutableHostUri(file, sqliteHostPlatform),
-  );
-  vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(createMockGatewayService());
-  vi.spyOn(targets, "resolveTarget").mockResolvedValue({
-    kind: "package",
-    version: "2026.11.21",
-    spec: path.join(root, "target.tgz"),
-    engines: {},
-  });
-  const originalRunCommand = processExec.runCommandWithTimeout;
-  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (args, options) => {
-    if (args[0] === npmBesideNode(node)) {
-      return createCommandResult({ code: 0, stdout: "10.0.0\n" });
-    }
-    if (args[0] === node && args[1] === "--version") {
-      return createCommandResult({ code: 0, stdout: "v22.0.0\n" });
-    }
-    if (args[0] === node && args.includes("check-release")) {
-      return createCommandResult({ code: 0, stdout: JSON.stringify({ ok: true, surfaces: [] }) });
-    }
-    return originalRunCommand(args, options);
-  });
-  vi.spyOn(preparePackageModule, "preparePackage").mockImplementation(async ({ staging }) => {
-    const releaseRoot = path.join(staging, "openclaw");
-    await fs.mkdir(path.join(releaseRoot, "dist"), { recursive: true });
-    await fs.writeFile(
-      path.join(releaseRoot, "package.json"),
-      JSON.stringify({ name: "openclaw", version: "2026.11.21" }),
-    );
-    await fs.writeFile(
-      path.join(releaseRoot, "openclaw.mjs"),
-      "console.log(JSON.stringify({ ok: true, surfaces: [] }));\n",
-    );
-    for (const name of ["check-release", "gateway-trial"]) {
-      await fs.writeFile(path.join(releaseRoot, "dist", `${name}-fixture.mjs`), "");
-    }
-    return {
-      ok: true,
-      releaseRoot,
-      version: "2026.11.21",
-      engines: {},
-      buildId: "fixture-build",
-    };
-  });
-  vi.spyOn(serviceConversion, "stageReleaseService").mockResolvedValue({
-    step: { step: "service", status: "skipped", detail: "fixture" },
-  });
-  const siblingBinding = {
-    scope: "system" as const,
-    env: {
-      USERPROFILE: root,
-      OPENCLAW_PROFILE: "sibling",
-      OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway (sibling)",
-    },
-  };
-  let siblingLive = false;
-  vi.spyOn(managedGatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([
-    siblingBinding,
-  ]);
-  vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState").mockImplementation(
-    async (binding) => ({
-      env: binding.env,
-      loaded: true,
-      running: siblingLive,
-      command: {
-        programArguments: [node, path.join(slot, "dist", "index.js"), "gateway", "--port", "18790"],
-        environment: binding.env,
-      },
-      runtime: { status: siblingLive ? "running" : "stopped" },
-    }),
-  );
-  const originalPublish = updateStore.publishStaging;
-  vi.spyOn(updateStore, "publishStaging").mockImplementation(async (staging) => {
-    const published = await originalPublish(staging);
-    siblingLive = true;
-    return published;
-  });
-  const createTrialSpy = vi.spyOn(updateStore, "createTrialPending");
-  try {
-    openOpenClawStateDatabase({ env: process.env });
-    const run = await createUpdateRunAsync({ trigger: "cli" });
-    const outcome = await withMockedPlatform("win32", () =>
-      prepareUpdate({
-        runId: run.runId,
-        runningRoot: slot,
-        runningVersion: "2026.11.20",
-        channel: "stable",
-        node,
-      }),
-    );
-    expect(outcome).toMatchObject({
-      status: "failed",
-      reason: "runtime-artifact-publication",
-      message: expect.stringContaining('Scheduled Task "OpenClaw Gateway (sibling)"'),
-    });
-    expect(createTrialSpy).not.toHaveBeenCalled();
-    expect(await readTrial()).toBeNull();
-    expect(await fs.readdir(path.join(prefix, "releases"))).toEqual(["serving"]);
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
-  }
-});
 
 it("matches Windows extended-length slot paths and ignores lookalike sibling prefixes", async () => {
   const prefix = "C:\\Users\\Dev\\.openclaw\\git-install";
@@ -979,8 +1027,16 @@ it("matches Windows extended-length slot paths and ignores lookalike sibling pre
   const readSpy = vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState");
   await withMockedPlatform("win32", async () => {
     readSpy.mockResolvedValueOnce({
+      env: {},
+      installed: false,
+      loadState: { status: "not-loaded" },
+      running: false,
+      command: null,
+    });
+    readSpy.mockResolvedValueOnce({
       env: siblingBinding.env,
-      loaded: true,
+      installed: true,
+      loadState: { status: "loaded" },
       running: true,
       command: {
         programArguments: [

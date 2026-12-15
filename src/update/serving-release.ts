@@ -1,21 +1,22 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { normalizeWindowsTaskIdentity } from "../daemon/constants.js";
-import { resolveLaunchAgentLabel } from "../daemon/launchd-label.js";
+import {
+  inspectManagedGatewayServiceBeforeUpdate,
+  observedSystemdManagerUid,
+} from "../cli/update-cli/update-command-service-plan.js";
+import { createSelectedManagedGatewayConsumer } from "../cli/update-cli/update-command-service-revalidation.js";
 import {
   describeManagedGatewayBinding,
   discoverManagedGatewayBindings,
   readManagedGatewayBindingState,
   type ManagedGatewayBinding,
 } from "../daemon/managed-gateway-bindings.js";
-import { resolveStartupEntryPaths, resolveTaskName } from "../daemon/schtasks-layout.js";
 import {
   gatewayServiceCommandOverlapsPhysicalInstallation,
   summarizeGatewayServiceLayout,
 } from "../daemon/service-layout.js";
 import { isGatewayServiceStateLive } from "../daemon/service-runtime.js";
-import { resolveSystemdServiceName } from "../daemon/systemd-service-files.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -181,36 +182,6 @@ function pathMatchesRoot(root: string, candidate: string): boolean {
   return isPathInside(path.resolve(root), path.resolve(candidate));
 }
 
-function isSelectedManagedGatewayBinding(
-  binding: ManagedGatewayBinding,
-  env: NodeJS.ProcessEnv,
-): boolean {
-  if (process.platform === "win32") {
-    if (binding.windowsStartupEntry) {
-      let selectedEntries: string[];
-      try {
-        selectedEntries = resolveStartupEntryPaths(env);
-      } catch {
-        return false;
-      }
-      const actual = path.win32.normalize(binding.windowsStartupEntry).toLowerCase();
-      return selectedEntries.some((entry) => path.win32.normalize(entry).toLowerCase() === actual);
-    }
-    return (
-      normalizeWindowsTaskIdentity(resolveTaskName(binding.env)) ===
-      normalizeWindowsTaskIdentity(resolveTaskName(env))
-    );
-  }
-  if (process.platform === "darwin") {
-    const actual =
-      binding.env.OPENCLAW_LAUNCHD_LABEL?.trim() || resolveLaunchAgentLabel(binding.env);
-    return actual === resolveLaunchAgentLabel(env);
-  }
-  const actual =
-    binding.systemdReadTarget?.unitName ?? `${resolveSystemdServiceName(binding.env)}.service`;
-  return actual === `${resolveSystemdServiceName(env)}.service`;
-}
-
 async function managedGatewayOverlapsSlot(params: {
   slot: string;
   resolvedRoot?: string;
@@ -258,18 +229,41 @@ export async function findLiveSiblingManagedGatewayForSlot(params: {
   }
   const launcher = path.join(params.prefix, "openclaw-launcher.mjs");
   const launcherReal = await fs.realpath(launcher).catch(() => undefined);
+  const readBinding = (binding: ManagedGatewayBinding) =>
+    readManagedGatewayBindingState(binding, { timeoutMs: params.timeoutMs }).catch(
+      (error: unknown) => {
+        if (hasCommandProcessCleanupError(error)) {
+          throw error;
+        }
+        return undefined;
+      },
+    );
+  const selected = await readBinding({ env: params.env });
+  const selectedConsumer = createSelectedManagedGatewayConsumer({
+    ...(selected && isGatewayServiceStateLive(selected)
+      ? {
+          before: {
+            serviceEnv: selected.env,
+            servicePid: selected.runtime?.pid,
+            serviceManagerUid: observedSystemdManagerUid(selected),
+            serviceUpdateVerdict: await inspectManagedGatewayServiceBeforeUpdate({
+              state: selected,
+              root: params.resolvedRoot ?? params.slot,
+              retainedCommand: true,
+            }),
+            running: true,
+            stopped: false,
+            inspected: true,
+            runtimeInspected: true,
+          },
+          selectedState: selected,
+        }
+      : {}),
+    timeoutMs: params.timeoutMs ?? 10_000,
+    allowMatchingPid: true,
+  });
   for (const binding of bindings) {
-    if (isSelectedManagedGatewayBinding(binding, params.env)) {
-      continue;
-    }
-    const state = await readManagedGatewayBindingState(binding, {
-      timeoutMs: params.timeoutMs,
-    }).catch((error: unknown) => {
-      if (hasCommandProcessCleanupError(error)) {
-        throw error;
-      }
-      return undefined;
-    });
+    const state = await readBinding(binding);
     if (!state || !isGatewayServiceStateLive(state)) {
       continue;
     }
@@ -280,7 +274,7 @@ export async function findLiveSiblingManagedGatewayForSlot(params: {
       launcherReal,
       command: state.command,
     });
-    if (!overlaps) {
+    if (!overlaps || (await selectedConsumer(binding, state))) {
       continue;
     }
     const description = describeManagedGatewayBinding(binding, state);

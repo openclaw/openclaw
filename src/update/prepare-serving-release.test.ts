@@ -9,6 +9,7 @@ import * as shared from "../cli/update-cli/shared.js";
 import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
 import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
 import * as configMutation from "../config/mutate.js";
+import * as managedGatewayBindings from "../daemon/managed-gateway-bindings.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
@@ -1026,8 +1027,26 @@ describe("preparing the selected Git release", () => {
     expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.updater);
   });
 
-  it("clears a superseded pending trial when the requested target is already serving", async () => {
+  it("clears a superseded pending trial for an already-serving target despite a live sibling", async () => {
     const fixture = await selectedRelease();
+    const siblingEnv = {
+      OPENCLAW_PROFILE: "sibling",
+      OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway-sibling",
+    };
+    vi.spyOn(managedGatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([
+      { env: siblingEnv },
+    ]);
+    vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState").mockResolvedValue({
+      env: siblingEnv,
+      installed: true,
+      loadState: { status: "loaded" },
+      running: true,
+      command: {
+        programArguments: [node, path.join(fixture.serving, "dist", "index.js"), "gateway"],
+        environment: siblingEnv,
+      },
+      runtime: { status: "running", pid: 102 },
+    });
     const pendingRun = await createUpdateRunAsync({
       trigger: "cli",
       before: { version: servingVersion },
@@ -1042,27 +1061,43 @@ describe("preparing the selected Git release", () => {
       createdAt: 0,
       attempts: 0,
     });
-    const run = await createUpdateRunAsync({
+    const preparationRun = await createUpdateRunAsync({
       trigger: "cli",
       before: { version: servingVersion },
     });
-
-    const result = await prepareUpdate({
-      runId: run.runId,
-      runningRoot: fixture.serving,
-      runningVersion: servingVersion,
-      channel: "dev",
-      sha: fixture.servingSha,
-      node,
-    });
-
-    expect(result).toMatchObject({ status: "current", version: servingVersion });
+    expect(
+      await prepareUpdate({
+        runId: preparationRun.runId,
+        runningRoot: fixture.serving,
+        runningVersion: servingVersion,
+        channel: "dev",
+        sha: fixture.servingSha,
+        node,
+      }),
+    ).toMatchObject({ status: "current", version: servingVersion });
+    expect(await readTrial(fixture.prefix)).toBeNull();
+    const previousExit = process.exitCode;
+    process.exitCode = 0;
+    try {
+      await runReleaseUpdateCli({
+        runningRoot: fixture.serving,
+        storedChannel: "dev",
+        sha: fixture.servingSha,
+        restart: false,
+        json: true,
+        yes: true,
+      });
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally {
+      process.exitCode = previousExit;
+    }
+    const [run] = await listUpdateRunsAsync();
     expect(await readTrial(fixture.prefix)).toBeNull();
     expect(await getUpdateRunAsync(pendingRun.runId)).toMatchObject({
       status: "failed",
       reason: "interrupted",
     });
-    expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+    expect(run).toMatchObject({
       status: "skipped",
       reason: "already-current",
     });

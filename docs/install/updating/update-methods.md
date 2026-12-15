@@ -104,7 +104,11 @@ package-manager executables do not displace those scoped launchers.
 Before activating a package or Git update, the updater also checks discoverable
 managed Gateways that share the physical installation. An observed live sibling
 blocks the update before the selected Gateway is stopped; the updater checks again
-at publication. Stop the sibling through its own service manager or exact Startup entry,
+at publication. For a prepared release, the final check runs before attaching the
+resident launcher or recording a new trial. An already-current registry version,
+Git revision, or identical package build does not require stopping a sibling;
+explicit package artifacts may need private preparation to establish their build identity.
+Stop the named sibling through its own service manager or exact Startup entry,
 then retry. The updater does not stop or restart sibling services. Package
 `--no-restart` still permits the selected service to keep running, but that
 exception does not cover another service or Startup entry using the same files.

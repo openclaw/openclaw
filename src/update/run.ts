@@ -27,7 +27,10 @@ import {
 } from "../infra/update-dev-target.js";
 import type { UpdateFailureFact } from "../infra/update-failure-facts.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
-import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
+import {
+  canResolveRegistryVersionForPackageTarget,
+  isPackageTargetAlreadyCurrent,
+} from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
@@ -390,10 +393,6 @@ export async function prepareUpdate(params: {
           conflict.failureFacts,
         );
       };
-      const siblingConflictBeforeStage = await checkSharedSlotSibling();
-      if (siblingConflictBeforeStage) {
-        return siblingConflictBeforeStage;
-      }
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
         : undefined;
@@ -469,6 +468,12 @@ export async function prepareUpdate(params: {
         (await gitTargetIsCurrent(target, servingSha, remainingMs()))
       ) {
         return await current(target.version);
+      }
+      if (target.kind === "git" || canResolveRegistryVersionForPackageTarget(target.spec)) {
+        const siblingConflict = await checkSharedSlotSibling();
+        if (siblingConflict) {
+          return siblingConflict;
+        }
       }
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(
@@ -637,6 +642,10 @@ export async function prepareUpdate(params: {
           );
         }
       }
+      const siblingConflictBeforeAttach = await checkSharedSlotSibling();
+      if (siblingConflictBeforeAttach) {
+        return siblingConflictBeforeAttach;
+      }
       const warnings: string[] = [];
       const { launcher, previous } = await attachLauncher({
         prefix,
@@ -697,10 +706,6 @@ export async function prepareUpdate(params: {
         },
       });
       await verifyServingRelease(serving);
-      const siblingConflictBeforeTrial = await checkSharedSlotSibling();
-      if (siblingConflictBeforeTrial) {
-        return siblingConflictBeforeTrial;
-      }
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(
