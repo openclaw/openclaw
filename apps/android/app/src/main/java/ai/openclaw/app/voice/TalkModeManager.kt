@@ -246,6 +246,7 @@ class TalkModeManager internal constructor(
   val isSpeaking: StateFlow<Boolean> = _isSpeaking
 
   private val playbackLock = Any()
+  private var currentVoiceId: String? = null
 
   private val status = MutableStateFlow(TalkStatus(text = nativeText("Off"), state = TalkStatusState.Off))
   private val currentStatus: TalkStatus get() = status.value
@@ -607,6 +608,7 @@ class TalkModeManager internal constructor(
     }
     realtimeAgentCoordinator.resetTransport()
     configCache.set(TalkConfigCache())
+    synchronized(playbackLock) { currentVoiceId = null }
     gatewayWorkJob.cancel()
     gatewayWorkJob = SupervisorJob()
     gatewayWorkScope = CoroutineScope(scope.coroutineContext + gatewayWorkJob)
@@ -3026,14 +3028,19 @@ class TalkModeManager internal constructor(
       ensurePlaybackActive(playbackToken)
       val parsed = TalkDirectiveParser.parse(text)
       if (parsed.unknownKeys.isNotEmpty()) Log.w(tag, "Unknown talk directive keys: count=${parsed.unknownKeys.size}")
-      val directive = parsed.directive
+      val requestedDirective = parsed.directive
       val cleaned = parsed.stripped.trim()
       if (cleaned.isEmpty()) return null
-      synchronized(playbackLock) {
-        ensurePlaybackActive(playbackToken)
-        lastSpokenText = cleaned
-        setStatus(nativeText("Generating voice…"), awaitingAgent = true)
-      }
+      val directive =
+        synchronized(playbackLock) {
+          ensurePlaybackActive(playbackToken)
+          if (requestedDirective?.voiceId != null && requestedDirective.once != true) {
+            currentVoiceId = requestedDirective.voiceId
+          }
+          lastSpokenText = cleaned
+          setStatus(nativeText("Generating voice…"), awaitingAgent = true)
+          (requestedDirective ?: TalkDirective()).copy(voiceId = requestedDirective?.voiceId ?: currentVoiceId)
+        }
       try {
         when (val result = talkSpeakClient.synthesize(text = cleaned, directive = directive)) {
           is TalkSpeakResult.Success -> {
@@ -3047,8 +3054,8 @@ class TalkModeManager internal constructor(
             ensurePlaybackActive(playbackToken)
             systemSpeech.speak(
               text = cleaned,
-              locale = TalkModeRuntime.validatedLanguage(directive?.language)?.let(Locale::forLanguageTag) ?: Locale.getDefault(),
-              speechRate = (TalkModeRuntime.resolveSpeed(directive?.speed, directive?.rateWpm) ?: 1.0).toFloat(),
+              locale = TalkModeRuntime.validatedLanguage(directive.language)?.let(Locale::forLanguageTag) ?: Locale.getDefault(),
+              speechRate = (TalkModeRuntime.resolveSpeed(directive.speed, directive.rateWpm) ?: 1.0).toFloat(),
               beforeSpeak = { markAudioPlaybackStarting(playbackToken) },
             )
             ensurePlaybackActive(playbackToken)

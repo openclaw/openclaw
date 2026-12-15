@@ -13,6 +13,7 @@ import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewaySessionRouting
+import ai.openclaw.app.gateway.RpcResult
 import ai.openclaw.app.gateway.testDeviceIdentityStore
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.NativeText
@@ -2351,6 +2352,43 @@ class TalkModeManagerTest {
         assertArrayEquals(byteArrayOf(1, 2, 3, 4), proof.writes.single().second)
         manager.stopTts()
       }
+    }
+
+  @Test
+  fun retainsVoiceAcrossRepliesExceptOnceAndClearsItForAnotherGateway() =
+    runTest {
+      val requests = mutableListOf<JsonObject>()
+      val synthesizer =
+        TalkSpeakClient { _, params, _ ->
+          requests += Json.parseToJsonElement(params).jsonObject
+          RpcResult(
+            ok = true,
+            payloadJson = """{"provider":"elevenlabs","outputFormat":"mp3_44100_128","audioBase64":"AQIDBA=="}""",
+            error = null,
+          )
+        }
+      val player = FakeTalkAudioPlayer().apply { finished.complete(Unit) }
+      val manager = createManager(talkSpeakClient = synthesizer, talkAudioPlayer = player, scope = this)
+      val replies =
+        listOf(
+          "{\"voice\":\"temporary\",\"once\":true}\nOne reply only.",
+          "Use the configured voice.",
+          "{\"voice\":\"retained\"}\nKeep this voice.",
+          "Keep using the selected voice.",
+          "{\"voice\":\"temporary\",\"once\":true}\nOne reply only again.",
+          "Return to the selected voice.",
+        )
+      withMain(cleanup = { manager.stopAllCapture() }) {
+        for (reply in replies) {
+          manager.speakAssistantReply(reply)
+        }
+        manager.onGatewayScopeChanging()
+        manager.speakAssistantReply("Use the new Gateway configured voice.")
+      }
+      assertEquals(
+        listOf("temporary", null, "retained", "retained", "temporary", "retained", null),
+        requests.map { it["voiceId"]?.jsonPrimitive?.content },
+      )
     }
 
   @Test
