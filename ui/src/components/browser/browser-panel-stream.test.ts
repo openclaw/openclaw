@@ -359,7 +359,9 @@ describe("Browser panel streaming", () => {
       expect(reads).toBe(outcome === "suspended" ? 2 : 4);
       expect(calls("/tabs/tab-b")).toHaveLength(1);
       expect(calls("/start")).toHaveLength(0);
-      expect(controller.errorText).toBe(outcome === "disconnected" ? "Disconnected" : null);
+      expect(controller.errorText).toBe(
+        outcome === "disconnected" ? "Couldn’t check which tabs are open." : null,
+      );
       if (recovers) {
         expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
         expect(controller.view?.targetId).toBe("tab-a");
@@ -420,7 +422,7 @@ describe("Browser panel streaming", () => {
     expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
   });
 
-  it("clears disconnected when a newer list arrives after the final check fails", async () => {
+  it("clears the tab check warning when a newer list arrives after the last failure", async () => {
     const last = createDeferred<unknown>();
     const newer = createDeferred<unknown>();
     const { controller } = setupUnconfirmedClose(
@@ -436,10 +438,11 @@ describe("Browser panel streaming", () => {
     const passive = controller.refreshAll();
     last.reject(new Error("Connection lost"));
     await closing;
-    expect(controller.errorText).toBe("Disconnected");
+    expect(controller.errorText).toBe("Couldn’t check which tabs are open.");
     newer.resolve(remaining);
     await passive;
     expect(controller.errorText).toBeNull();
+    expect(controller.errorRetry).toBeNull();
     expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
   });
 

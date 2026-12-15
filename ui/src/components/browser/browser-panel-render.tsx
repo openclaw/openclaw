@@ -538,6 +538,15 @@ export function BrowserPanelChrome(
         emptyError() ? null : (
           <div class="bp-note bp-note--error" role="alert">
             <div>{props.controller.errorText.split("\n")[0]}</div>
+            {props.controller.tabCheckFailed && (
+              <button
+                class="bp-btn"
+                type="button"
+                onClick={() => void props.controller.refreshAll()}
+              >
+                {t("common.retry")}
+              </button>
+            )}
             <ErrorDetails error={props.controller.errorText.split("\n").slice(1).join("\n")} />
           </div>
         )

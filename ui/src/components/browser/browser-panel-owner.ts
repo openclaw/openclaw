@@ -83,10 +83,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     setState<Key extends keyof BrowserPanelState>(key: Key, value: BrowserPanelState[Key]): void {
-      if (key === "errorText" && value === null) {
-        panel.errorRetry = null;
+      if (key === "running" && value !== null && panel.tabCheckFailed) {
+        panel.setState("errorText", null);
       }
       if (key === "errorText") {
+        if (value === null || panel.tabCheckFailed) {
+          panel.errorRetry = null;
+        }
         errorFromAction = false;
       }
       if (Object.is(panel[key], value)) {
@@ -178,6 +181,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.setState("errorText", t("browser.errors.requestFailed", { error: detail }));
     },
 
+    get tabCheckFailed(): boolean {
+      return panel.errorRetry === panel.refreshAll;
+    },
+
     async retryEmptyError(): Promise<void> {
       if (!panel.errorText || !host.available || !host.isConnected || !host.browserPanelIsOpen()) {
         return;
@@ -192,7 +199,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    async refreshAll(afterClose?: BrowserRequestClient): Promise<void> {
+    refreshAll: async (afterClose?: BrowserRequestClient): Promise<void> => {
       native.presentation.update();
       const client = operations.captureClient();
       if (!client || (afterClose && afterClose !== client)) {
@@ -201,6 +208,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       let invocation = operations.beginSnapshot(client);
       const current = () => invocation.isCurrent() && !operations.isSupersededSnapshot(invocation);
       const duringClose = !afterClose && pendingCloses.size > 0;
+      const retryingTabs = panel.tabCheckFailed;
       if (!errorFromAction) {
         panel.setState("errorText", null);
       }
@@ -214,7 +222,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           try {
             snapshot = await snapshots.listTabs(client);
           } catch (error) {
-            if (!afterClose) {
+            if (!afterClose && !retryingTabs) {
               throw error;
             }
             failure = error;
@@ -232,7 +240,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (!snapshot) {
           if (current() && !errorFromAction) {
             panel.setState("running", null);
-            panel.setState("errorText", t("common.offline"));
+            panel.setState("errorText", t("browser.errors.tabListFailed"));
+            panel.setState("errorRetry", panel.refreshAll);
           }
           return;
         }
