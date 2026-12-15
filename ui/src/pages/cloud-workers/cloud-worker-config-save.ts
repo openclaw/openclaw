@@ -7,6 +7,7 @@ type SaveState = { busy: boolean; error: string | null; notice: string | null };
 
 export class CloudWorkerConfigSave {
   readonly state: SaveState = { busy: false, error: null, notice: null };
+  private readonly refusals = new Map<string, AbortController>();
 
   constructor(private readonly notify: () => void) {}
 
@@ -32,34 +33,52 @@ export class CloudWorkerConfigSave {
   ): Promise<boolean> {
     this.update({ busy: true, error: null, notice: null });
     let pending = true;
-    let reported = false;
+    let refusedBeforeStart = false;
     try {
       const patched = await runtimeConfig.patchFromSnapshot((base) => {
         const built = options.build(base);
-        return "error" in built
-          ? { error: t(`cloudWorkersPage.errors.${built.error}`) }
-          : {
-              options: {
-                raw: built.patch,
-                ...(built.replacePaths ? { replacePaths: built.replacePaths } : {}),
-                note: options.note,
-                canDispatch: options.canDispatch,
-                reportStartRefusal: () => {
-                  if (!pending || !isCurrent() || !options.canPresent()) {
-                    return false;
-                  }
-                  showToast({ severity: "error", message: options.notStarted() });
-                  reported = true;
-                  return true;
-                },
-              },
-            };
+        if ("error" in built) {
+          return { error: t(`cloudWorkersPage.errors.${built.error}`) };
+        }
+        if (pending && isCurrent() && options.canPresent()) {
+          this.refusals.get(options.note)?.abort();
+        }
+        return {
+          options: {
+            raw: built.patch,
+            ...(built.replacePaths ? { replacePaths: built.replacePaths } : {}),
+            note: options.note,
+            canDispatch: options.canDispatch,
+            reportStartRefusal: () => {
+              if (!pending) {
+                return false;
+              }
+              refusedBeforeStart = true;
+              if (isCurrent() && options.canPresent()) {
+                const controller = new AbortController();
+                this.refusals.set(options.note, controller);
+                showToast({
+                  severity: "error",
+                  message: options.notStarted(),
+                  dedupeKey: options.note,
+                  signal: controller.signal,
+                  onDismiss: () => {
+                    if (this.refusals.get(options.note) === controller) {
+                      this.refusals.delete(options.note);
+                    }
+                  },
+                });
+              }
+              return true;
+            },
+          },
+        };
       });
       if (!isCurrent()) {
         return false;
       }
       if (!patched) {
-        if (!reported) {
+        if (!refusedBeforeStart) {
           this.update({ error: runtimeConfig.state.lastError ?? options.failed() });
         }
         return false;

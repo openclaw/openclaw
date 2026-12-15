@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { CloudWorkerConfigSave } from "../../pages/cloud-workers/cloud-worker-config-save.ts";
 import { configRawForDisplay } from "./config-draft-model.ts";
 import {
   expectFeedback,
@@ -314,22 +315,86 @@ describe("config patch recovery", () => {
       }
     },
   );
-  it("keeps earlier recovery when a snapshot action handles its own start refusal", async () => {
+  it.each(["present", "retired"] as const)(
+    "keeps earlier recovery when the Cloud action is %s",
+    async (presentation) => {
+      const server = createPatchServer();
+      let id = 0;
+      const notes: string[] = [];
+      const cloudSent = deferred();
+      const completeCloud = deferred();
+      const transport = configServerTransport(
+        async (frame) => {
+          if (frame.method === "config.patch") {
+            const { note } = frame.params as { note: string };
+            notes.push(note);
+            if (notes.length === 2) {
+              cloudSent.resolve();
+              await completeCloud.promise;
+            }
+            if (notes.length <= 2) {
+              return {
+                ok: false,
+                error: {
+                  code: "UNAVAILABLE",
+                  retryable: true,
+                  message: notes.length === 1 ? "Earlier outcome unknown" : "Could not start",
+                  details: notes.length === 2 ? { reason: "request-start-timeout" } : undefined,
+                },
+              };
+            }
+          }
+          return { ok: true, payload: await server.request(frame.method, frame.params) };
+        },
+        () => String(++id),
+      );
+      transport.start();
+      const request: GatewayBrowserClient["request"] = (method, params) =>
+        transport.request(method, params);
+      const { state, runtimeConfig } = await createRecoveryCapability(request);
+      await expect(
+        runtimeConfig.patchFromSnapshot(() => ({ options: disableFeature })),
+      ).resolves.toBe(false);
+      expectFeedback(state, "error", "Earlier outcome unknown");
+      let presented = true;
+      const cloud = new CloudWorkerConfigSave(() => {});
+      const notStarted = vi.fn(() => "Cloud action didn’t start");
+      const saving = cloud.save(runtimeConfig, () => true, {
+        build: () => ({ patch: { count: 2 } }),
+        note: "Cloud action",
+        canDispatch: () => true,
+        canPresent: () => presented,
+        failed: () => "Cloud save failed",
+        notStarted,
+        success: () => "Cloud saved",
+      });
+      await cloudSent.promise;
+      presented = presentation === "present";
+      completeCloud.resolve();
+      await expect(saving).resolves.toBe(false);
+      expect(notStarted).toHaveBeenCalledTimes(presented ? 1 : 0);
+      expectFeedback(state, "error", "Earlier outcome unknown");
+      await expect(runtimeConfig.retry()).resolves.toBe(true);
+      expect(notes).toEqual(["Disable feature", "Cloud action", "Disable feature"]);
+      await expectStoredConfig(server, { count: 1, enabled: false });
+    },
+  );
+
+  it("keeps a later shared retry failure in shared recovery instead of the old Cloud toast", async () => {
     const server = createPatchServer();
-    let id = 0;
+    let sequence = 0;
     const notes: string[] = [];
     const transport = configServerTransport(
       async (frame) => {
         if (frame.method === "config.patch") {
-          const { note } = frame.params as { note: string };
-          notes.push(note);
+          notes.push((frame.params as { note: string }).note);
           if (notes.length <= 2) {
             return {
               ok: false,
               error: {
                 code: "UNAVAILABLE",
                 retryable: true,
-                message: notes.length === 1 ? "Earlier outcome unknown" : "Could not start",
+                message: notes.length === 1 ? "Cloud outcome unknown" : "Retry could not start",
                 details: notes.length === 2 ? { reason: "request-start-timeout" } : undefined,
               },
             };
@@ -337,27 +402,32 @@ describe("config patch recovery", () => {
         }
         return { ok: true, payload: await server.request(frame.method, frame.params) };
       },
-      () => String(++id),
+      () => String(++sequence),
     );
     transport.start();
-    const request: GatewayBrowserClient["request"] = (method, params) =>
-      transport.request(method, params);
-    const { state, runtimeConfig } = await createRecoveryCapability(request);
-    const reportStartRefusal = vi.fn(() => true);
+    const { state, runtimeConfig } = await createRecoveryCapability((method, params) =>
+      transport.request(method, params),
+    );
+    const cloud = new CloudWorkerConfigSave(() => {});
+    const notStarted = vi.fn(() => "Cloud action didn’t start");
     await expect(
-      runtimeConfig.patchFromSnapshot(() => ({ options: disableFeature })),
+      cloud.save(runtimeConfig, () => true, {
+        build: () => ({ patch: { count: 2 } }),
+        note: "Cloud action",
+        canDispatch: () => true,
+        canPresent: () => true,
+        failed: () => "Cloud save failed",
+        notStarted,
+        success: () => "Cloud saved",
+      }),
     ).resolves.toBe(false);
-    expectFeedback(state, "error", "Earlier outcome unknown");
-    await expect(
-      runtimeConfig.patchFromSnapshot(() => ({
-        options: { raw: { count: 2 }, note: "Cloud action", reportStartRefusal },
-      })),
-    ).resolves.toBe(false);
-    expect(reportStartRefusal).toHaveBeenCalledExactlyOnceWith();
-    expectFeedback(state, "error", "Earlier outcome unknown");
+    expectFeedback(state, "error", "Cloud outcome unknown");
+    await expect(runtimeConfig.retry()).resolves.toBe(false);
+    expectFeedback(state, "error", "Retry could not start");
+    expect(notStarted).not.toHaveBeenCalled();
     await expect(runtimeConfig.retry()).resolves.toBe(true);
-    expect(notes).toEqual(["Disable feature", "Cloud action", "Disable feature"]);
-    await expectStoredConfig(server, { count: 1, enabled: false });
+    expect(notes).toEqual(["Cloud action", "Cloud action", "Cloud action"]);
+    await expectStoredConfig(server, { count: 2 });
   });
 
   it("clears a scalar patch conflict after refresh and a successful Workshop retry", async () => {
