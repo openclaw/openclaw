@@ -445,8 +445,6 @@ export class DecisionProviderHost {
                 provider.id,
                 options,
                 (error) => {
-                  // V2 learns the route during preparation. Profile rejection
-                  // precedes provider dispatch, even when the SDK is already loaded.
                   facts.dispatched = false;
                   preparationError = { error, source: "profile" };
                 },
@@ -510,8 +508,6 @@ export class DecisionProviderHost {
           if (stopped) {
             return stopped;
           }
-          // Preserve cancellation and authority checks above. Only the optional
-          // assessment can yield to the primary turn without changing routes.
           if (
             preparationError?.source === "profile" &&
             preparation?.onProfileRejection === "unavailable" &&

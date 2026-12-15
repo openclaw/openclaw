@@ -434,7 +434,9 @@ tighter. Unsupported input is rejected instead of silently truncated.
 An `unavailable` outcome includes a reason such as `disabled`, `not-configured`,
 `unsupported-input`, `overloaded`, or `deadline`. The consumer decides whether to
 skip, defer, or use its existing fallback. Caller cancellation, closed consumer
-authority, contract errors and incompatible model profiles reject the SDK call.
+authority and contract errors reject the SDK call. Input and route checks can
+return `unavailable` before profile evaluation. A failed profile check rejects
+the SDK call.
 Never turn cancellation into fallback work. If the profile is incompatible, built-in
 group participation and tool filtering skip their optional assessment. The primary
 model keeps its ordinary reply instructions and tool access.

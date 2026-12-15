@@ -729,10 +729,12 @@ it.each([
         };
         const batch = { state: "placeholder", questions: { q: { type: "boolean" as const } } };
         await expect(
-          evaluateDecision(batch, harness.decisionOptions(), async (limits, signal) => {
-            expect(limits).toEqual({ maxStateAndQuestionTokens: 32000 });
-            signal.throwIfAborted();
-            return { evidence: "bounded after route preparation" };
+          evaluateDecision(batch, harness.decisionOptions(), {
+            prepareState: async (limits, signal) => {
+              expect(limits).toEqual({ maxStateAndQuestionTokens: 32000 });
+              signal.throwIfAborted();
+              return { evidence: "bounded after route preparation" };
+            },
           }),
         ).resolves.toMatchObject({ status: "ok" });
         expect(trace.batch?.state).toEqual({
@@ -741,7 +743,9 @@ it.each([
         });
         const calls = trace.calls;
         await expect(
-          evaluateDecision(batch, harness.decisionOptions(), async () => undefined),
+          evaluateDecision(batch, harness.decisionOptions(), {
+            prepareState: async () => undefined,
+          }),
         ).resolves.toEqual(harness.unavailable("unsupported-input"));
         expect(trace.calls).toBe(calls);
         delete trace.resultOverride;
@@ -1000,7 +1004,6 @@ it("preserves Levanto reasoning omission and ClawRouter's adapter-owned wire ID"
       { url: sage, body: { ...body, reasoning: "auto" } },
     ]);
 
-    // A mistaken wire match would select "on", which this route rejects.
     resolve.mockImplementation(
       decisionProfiles(
         { reasoning: "on" },

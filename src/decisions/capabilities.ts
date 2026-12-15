@@ -23,8 +23,6 @@ export function supportsDecisionRequirements(
   if (!route) {
     return true;
   }
-  // V1 does not prepare a route. Even V2 providers may omit a prepared
-  // credential, so its kind cannot establish what the provider will send.
   if (!facts || route.credentialKinds !== undefined) {
     return false;
   }

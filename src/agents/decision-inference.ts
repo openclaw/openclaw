@@ -316,8 +316,6 @@ export async function executePreparedDecision(params: {
       const reasoning = params.resolveReasoning({
         config: prepared.config,
         canonicalModelId: row.id,
-        // Runtime auth may replace the catalog endpoint. Classify the final
-        // route only for a profile that actually requires an endpoint class.
         route: decision && {
           protocol: decision.protocol,
           resolveEndpointClass: () =>
