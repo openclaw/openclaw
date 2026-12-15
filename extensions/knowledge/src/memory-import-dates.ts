@@ -63,8 +63,13 @@ const calendarDate =
 
 function calendarValue(text: string, token: string, index: number) {
   if (token.length === 4) {
-    const prefix = text.slice(0, index).trimEnd().toLowerCase();
-    const parts = prefix.match(/[\p{L}\d]+/gu) ?? [];
+    const prefix = text
+      .slice(0, index)
+      .trimEnd()
+      .toLowerCase()
+      .replace(/(\p{L})\.(?=\s|,|$)/gu, "$1")
+      .replace(/,$/u, "");
+    const parts = prefix.match(/[\p{L}\d]+|[^\s]/gu) ?? [];
     const last = parts.at(-1) ?? "";
     const previous = parts.at(-2) ?? "";
     const month = months.get(last) ?? (/^\d/u.test(last) ? months.get(previous) : undefined);

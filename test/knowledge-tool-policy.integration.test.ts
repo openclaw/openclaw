@@ -366,7 +366,7 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
   const events = [
     ["The gallery closed.", "2025-04-01", undefined],
     ["Alice and Bob opened the gallery on 2025-04-01.", "2025-04-01", "2025-04-01"],
-    ["Gallery2025 opened in Apr 2025.", "2025-04", "2025-04"],
+    ["Gallery2025 reopened in Building 2, Apr 2025.", "2025-04", "2025-04"],
     ["The café opened on\n2025-04-01.", "2025-04-01", "2025-04-01"],
     [year, "2025", "2025"],
     ["Opened on 2025-04-01T00:00:00Z.", "2025-04-01T00:00:00.000Z", "2025-04-01T00:00:00.000Z"],
