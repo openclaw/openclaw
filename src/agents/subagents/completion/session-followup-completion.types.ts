@@ -6,6 +6,7 @@ import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
 export type FollowupReply = AgentWaitResult & {
   replyText?: string;
+  workerReplyVisible?: true;
   preparedReply?: {
     chat: ChatRef;
     sessionId: string;

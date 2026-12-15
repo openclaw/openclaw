@@ -164,104 +164,110 @@ it("continues a delegated worker conversation after the owner turn finishes", as
   let attemptedNewRoot = false;
   let newRoot: unknown;
   const received: string[] = [];
+  const workerDelivery: { message: boolean; privateFinal: boolean }[] = [];
   const answers: string[] = [];
   const inspected = new Set<string>();
-  registerProofModelScript(marker, async ({ prompt, modelInput, tools, result, output }) => {
-    if (!tools.length) {
-      return { text: "Worker conversation" };
-    }
-    if (prompt.includes(`${marker}_FIRST`)) {
-      received.push(modelInput);
-      await release.promise;
-      return { text: `${marker}_DRAFT` };
-    }
-    if (prompt.includes(`${marker}_SECOND`)) {
-      received.push(modelInput);
-      return { text: `${marker}_FINAL` };
-    }
-    const notice = modelInput.includes(
-      "Read the conversation with sessions_history and check the assignment.",
-    );
-    if (notice && !inspected.has(modelInput)) {
-      inspected.add(modelInput);
-      expect(modelInput).not.toContain(`${marker}_DRAFT`);
-      expect(modelInput).not.toContain(`${marker}_FINAL`);
-      return { tool: { name: "sessions_history", args: { sessionKey: worker, limit: 4 } } };
-    }
-    if (
-      notice &&
-      (attemptedRedirect || JSON.stringify(result?.messages)?.includes(`${marker}_FINAL`))
-    ) {
-      if (!attemptedRedirect) {
-        attemptedRedirect = true;
+  registerProofModelScript(
+    marker,
+    async ({ prompt, modelInput, tools, result, output, privateFinal }) => {
+      if (!tools.length) {
+        return { text: "Worker conversation" };
+      }
+      if (prompt.includes(`${marker}_FIRST`)) {
+        received.push(modelInput);
+        workerDelivery.push({ message: tools.includes("message"), privateFinal });
+        await release.promise;
+        return { text: `${marker}_DRAFT` };
+      }
+      if (prompt.includes(`${marker}_SECOND`)) {
+        received.push(modelInput);
+        workerDelivery.push({ message: tools.includes("message"), privateFinal });
+        return { text: `${marker}_FINAL` };
+      }
+      const notice = modelInput.includes(
+        "Read the conversation with sessions_history and check the assignment.",
+      );
+      if (notice && !inspected.has(modelInput)) {
+        inspected.add(modelInput);
+        expect(modelInput).not.toContain(`${marker}_DRAFT`);
+        expect(modelInput).not.toContain(`${marker}_FINAL`);
+        return { tool: { name: "sessions_history", args: { sessionKey: worker, limit: 4 } } };
+      }
+      if (
+        notice &&
+        (attemptedRedirect || JSON.stringify(result?.messages)?.includes(`${marker}_FINAL`))
+      ) {
+        if (!attemptedRedirect) {
+          attemptedRedirect = true;
+          return {
+            tool: {
+              name: "sessions_send",
+              args: {
+                sessionKey: unrelated.key,
+                message: `${marker}_REDIRECT`,
+                mode: "followup",
+                timeoutSeconds: 0,
+              },
+            },
+          };
+        }
+        if (!attemptedNewRoot) {
+          redirect = result ?? { error: output };
+          attemptedNewRoot = true;
+          return { tool: { name: "sessions_create", args: { agentId: "main", asUser: true } } };
+        }
+        newRoot = result ?? { error: output };
+        answers.push("final");
+        return { text: "The revised draft passed review." };
+      }
+      if (notice && (followed || JSON.stringify(result?.messages)?.includes(`${marker}_DRAFT`))) {
+        if (followed) {
+          return { text: "Continuing" };
+        }
+        answers.push("draft");
+        followed = true;
         return {
           tool: {
             name: "sessions_send",
             args: {
-              sessionKey: unrelated.key,
-              message: `${marker}_REDIRECT`,
+              sessionKey: worker,
+              message: `${marker}_SECOND`,
               mode: "followup",
               timeoutSeconds: 0,
             },
           },
         };
       }
-      if (!attemptedNewRoot) {
-        redirect = result ?? { error: output };
-        attemptedNewRoot = true;
-        return { tool: { name: "sessions_create", args: { agentId: "main", asUser: true } } };
+      if (!worker && typeof result?.sessionKey === "string") {
+        worker = result.sessionKey;
       }
-      newRoot = result ?? { error: output };
-      answers.push("final");
-      return { text: "The revised draft passed review." };
-    }
-    if (notice && (followed || JSON.stringify(result?.messages)?.includes(`${marker}_DRAFT`))) {
-      if (followed) {
-        return { text: "Continuing" };
+      if (!worker) {
+        return { tool: { name: "sessions_create", args: { agentId: "main" } } };
       }
-      answers.push("draft");
-      followed = true;
-      return {
-        tool: {
-          name: "sessions_send",
-          args: {
-            sessionKey: worker,
-            message: `${marker}_SECOND`,
-            mode: "followup",
-            timeoutSeconds: 0,
+      if (!sent) {
+        sent = true;
+        return {
+          tool: {
+            name: "sessions_send",
+            args: {
+              sessionKey: worker,
+              message: `${marker}_FIRST`,
+              mode: "followup",
+              timeoutSeconds: 0,
+            },
           },
-        },
-      };
-    }
-    if (!worker && typeof result?.sessionKey === "string") {
-      worker = result.sessionKey;
-    }
-    if (!worker) {
-      return { tool: { name: "sessions_create", args: { agentId: "main" } } };
-    }
-    if (!sent) {
-      sent = true;
-      return {
-        tool: {
-          name: "sessions_send",
-          args: {
-            sessionKey: worker,
-            message: `${marker}_FIRST`,
-            mode: "followup",
-            timeoutSeconds: 0,
-          },
-        },
-      };
-    }
-    if (!delivery) {
-      delivery = result;
-      return {
-        tool: { name: "sessions_yield", args: { acknowledgment: "Waiting for the draft." } },
-      };
-    }
-    yieldRefusal = result;
-    return { text: "Waiting" };
-  });
+        };
+      }
+      if (!delivery) {
+        delivery = result;
+        return {
+          tool: { name: "sessions_yield", args: { acknowledgment: "Waiting for the draft." } },
+        };
+      }
+      yieldRefusal = result;
+      return { text: "Waiting" };
+    },
+  );
   const unrelated = await gateway.client.request<{ key: string }>("sessions.create", {
     agentId: "main",
   });
@@ -306,8 +312,13 @@ it("continues a delegated worker conversation after the owner turn finishes", as
   });
   expect(newRoot).not.toHaveProperty("sessionKey");
   expect(received).toHaveLength(2);
+  expect(workerDelivery).toEqual([
+    { message: true, privateFinal: false },
+    { message: true, privateFinal: false },
+  ]);
   for (const input of received) {
     expect(input).not.toContain("[Inter-session message]");
+    expect(input).not.toContain("This turn's final text is private");
   }
   assert(worker);
   const entry = loadSessionEntry({ agentId: "main", sessionKey: worker });
@@ -315,7 +326,8 @@ it("continues a delegated worker conversation after the owner turn finishes", as
   expect(entry?.permissionMode).toBe("read-only");
 }, 60000);
 
-testInlineWorkerReply("research", "loses history access before completion", true);
+testInlineWorkerReply("research", "loses history access before completion", "revoke");
+testInlineWorkerReply("research", "has locked model selection", "locked");
 
 it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async ({
   signal,

@@ -27,14 +27,6 @@ export function projectAgentHarnessTranscriptMessageForDisplay<T extends AgentMe
     params.message.role === "assistant" &&
     params.message.stopReason !== "error" &&
     params.message.stopReason !== "aborted";
-  if (
-    inputProvenance?.workerReview &&
-    params.message.role === "assistant" &&
-    !toolCall &&
-    params.message.stopReason === "stop"
-  ) {
-    return params.message;
-  }
   const executionOnly =
     (scheduled || isInternalPluginEvent(inputProvenance)) &&
     (params.message.role === "user" ||

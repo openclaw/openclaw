@@ -812,7 +812,7 @@ export function enqueueSessionEventForHost(
             if (options.source === "exec" && outcome === "completed") {
               execWake = deliveryEvidence?.meta?.yielded
                 ? { yieldedRunId: runId }
-                : { silent: deliveryEvidence?.meta?.terminalReply?.disposition === "silent" };
+                : { silent: deliveryEvidence?.meta?.terminalReply?.disposition !== "visible" };
             }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,

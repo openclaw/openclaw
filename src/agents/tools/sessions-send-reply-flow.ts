@@ -296,7 +296,7 @@ export function prepareSessionsSendReplyContext(params: {
 }
 
 export async function finishSessionsSendReply(params: {
-  historyUnavailable?: boolean;
+  workerWaitUnavailable?: "history" | "locked";
   start: SessionsSendStart;
   completion?: FollowupRequest["completion"];
   registryCompletion: boolean;
@@ -374,12 +374,14 @@ export async function finishSessionsSendReply(params: {
       sessionKey: replyContext.displayKey,
       targetDisposition: start.targetDisposition,
       delivery: delayedDelivery,
-      ...(params.historyUnavailable && start.targetDisposition === "queued"
+      ...(params.workerWaitUnavailable && start.targetDisposition === "queued"
         ? {
             replyWait: {
               status: "unavailable",
               reason:
-                "The worker received the message, but you cannot read its history. Do not resend. For future requests, set timeoutSeconds above zero to wait for a reply inline.",
+                params.workerWaitUnavailable === "locked"
+                  ? "The worker received the message. This session's locked model selection prevents a detached reply. Do not resend. Read sessions_history or set timeoutSeconds above zero on future requests to wait inline."
+                  : "The worker received the message, but you cannot read its history. Do not resend. For future requests, set timeoutSeconds above zero to wait for a reply inline.",
             },
           }
         : {}),

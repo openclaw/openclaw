@@ -59,7 +59,7 @@ export function buildSessionsSendAgentParams(params: {
   agentId: string;
   sessionKey: string;
   idempotencyKey: string;
-  nativeChild: boolean;
+  automaticReply: boolean;
   inputProvenance: InputProvenance;
 }) {
   return {
@@ -68,7 +68,7 @@ export function buildSessionsSendAgentParams(params: {
     sessionKey: params.sessionKey,
     idempotencyKey: params.idempotencyKey,
     deliver: false,
-    sourceReplyDeliveryMode: params.nativeChild
+    sourceReplyDeliveryMode: params.automaticReply
       ? ("automatic" as const)
       : ("message_tool_only" as const),
     channel: INTERNAL_MESSAGE_CHANNEL,

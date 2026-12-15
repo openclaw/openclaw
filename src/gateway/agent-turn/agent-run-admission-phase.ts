@@ -671,9 +671,10 @@ export async function prepareAgentRunDispatch(
       if (sandboxed || !access.allowed) {
         throw new Error("The coordinator no longer has access to the worker conversation.");
       }
-      params.inputProvenance.workerReview = true;
       activeRunAbort.entry.adapter.workerContinuation = {
         worker,
+        coordinatorSessionId: current.entry.sessionId,
+        coordinatorLifecycleRevision: current.entry.lifecycleRevision,
         profileId: owner.profileId,
         assertCurrent: caller.assertCurrent,
       };

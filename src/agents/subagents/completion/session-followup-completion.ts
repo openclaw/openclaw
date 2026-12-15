@@ -315,6 +315,9 @@ export class SessionFollowupCompletion<
                 completed
                   ? {
                       status: "ok",
+                      ...(worker && completed === true
+                        ? { workerReplyVisible: true as const }
+                        : {}),
                       terminalReply: {
                         disposition: worker && completed !== "silent" ? "empty" : "silent",
                       },

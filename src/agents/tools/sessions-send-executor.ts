@@ -569,7 +569,7 @@ export async function executeSessionsSend(
           agentId: targetAgentId,
           sessionKey: resolvedKey,
           idempotencyKey: runId,
-          nativeChild: targetIsSubagent && !targetAcpMeta,
+          automaticReply: communication.ownerRequest || (targetIsSubagent && !targetAcpMeta),
           inputProvenance,
         });
         if (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey) {
@@ -657,19 +657,19 @@ export async function executeSessionsSend(
         };
         const pluginOwner = getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner;
         const assertToolAllowed = getGatewayToolCallerIdentity()?.assertToolAllowed;
-        const historyUnavailable =
-          communication.ownerRequest &&
-          timeoutSeconds === 0 &&
-          ((requesterAgentId !== targetAgentId && sessionVisibility !== "all") ||
-            !assertToolAllowed ||
-            !assertionSucceeds(() => assertToolAllowed("sessions_history")));
+        const detachedWorker = communication.ownerRequest && timeoutSeconds === 0;
+        const unavailable = !detachedWorker
+          ? undefined
+          : requesterSessionEntry?.modelSelectionLocked
+            ? "locked"
+            : (requesterAgentId !== targetAgentId && sessionVisibility !== "all") ||
+                !assertToolAllowed ||
+                !assertionSucceeds(() => assertToolAllowed("sessions_history"))
+              ? "history"
+              : undefined;
         const replyContext = prepareSessionsSendReplyContext({
           orchestratorWorker:
-            communication.ownerRequest &&
-            !historyUnavailable &&
-            timeoutSeconds === 0 &&
-            targetSessionEntry &&
-            !targetAcpMeta
+            detachedWorker && !unavailable && targetSessionEntry && !targetAcpMeta
               ? {
                   agentId: targetAgentId,
                   sessionKey: resolvedKey,
@@ -729,7 +729,7 @@ export async function executeSessionsSend(
         }
         onAdmissionComplete();
         return await finishSessionsSendReply({
-          historyUnavailable,
+          workerWaitUnavailable: unavailable,
           start,
           completion,
           registryCompletion,

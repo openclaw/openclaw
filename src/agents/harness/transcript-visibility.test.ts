@@ -52,6 +52,21 @@ it("hides scheduled and internal plugin artifacts without a run registry, but pr
   expect(project(reply)).toBe(reply);
 });
 
+it("keeps private review work hidden even when commentary has a successful stop", () => {
+  const inputProvenance = {
+    kind: "inter_session",
+    sourceTool: "subagent_announce",
+    workerReview: true,
+  } as const;
+  const message = makeAgentAssistantMessage({
+    content: [{ type: "text", text: "Checking private notes" }],
+    stopReason: "stop",
+  });
+  expect(
+    projectAgentHarnessTranscriptMessageForDisplay({ hidden: true, inputProvenance, message }),
+  ).toMatchObject({ display: false });
+});
+
 const refresh = { kind: "internal_system", sourceTool: "progress_card_refresh" } as const;
 it("hides status-only user, assistant and tool messages", () => {
   for (const role of ["user", "assistant", "toolResult"] as const) {

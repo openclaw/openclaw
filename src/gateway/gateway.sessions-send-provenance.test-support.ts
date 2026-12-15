@@ -81,6 +81,7 @@ type ModelRequest = { tools: string[]; output: unknown };
 export type ProofModelRequest = ModelRequest & {
   sessionCreateParameters?: unknown;
   modelInput: string;
+  privateFinal: boolean;
   prompt: string;
   result?: Record<string, unknown>;
 };
@@ -296,6 +297,7 @@ async function startProviderAndSink() {
           ...modelRequest,
           sessionCreateParameters,
           modelInput: lastUserText(body, true),
+          privateFinal: JSON.stringify(body).includes("This turn's final text is private"),
           prompt,
           result: toolResult(body),
         });

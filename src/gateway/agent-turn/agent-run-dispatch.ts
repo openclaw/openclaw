@@ -433,17 +433,48 @@ export function dispatchAgentRunFromGateway(params: {
         ];
       const terminalReply = normalizeAgentRunTerminalReplySnapshot(result?.meta?.terminalReply);
       const receipt = normalizeAgentRunTerminalReceipt(result?.meta?.agentMeta?.terminalReceipt);
+      const review = registeredRunEntry?.adapter.workerContinuation;
+      const replyText =
+        terminalReply?.disposition === "visible"
+          ? (result?.meta?.finalAssistantVisibleText ?? terminalReply.text)
+          : undefined;
+      const sourceDelivered = receipt?.runId === params.runId && receipt.sourceReplyDelivered;
+      if (
+        registeredRunEntry &&
+        review &&
+        responseStatus === "ok" &&
+        !result?.meta?.yielded &&
+        replyText &&
+        !sourceDelivered
+      ) {
+        const { appendAssistantMessageToSessionTranscript } =
+          await import("../../config/sessions/transcript.js");
+        const { agentId, sessionKey, storePath } = getRpcSourceIdentity(registeredRunEntry);
+        const appended = await appendAssistantMessageToSessionTranscript({
+          agentId,
+          sessionKey,
+          storePath,
+          expectedSessionId: review.coordinatorSessionId,
+          expectedLifecycleRevision: review.coordinatorLifecycleRevision ?? null,
+          text: replyText,
+          runId: params.runId,
+          idempotencyKey: `worker-review:${params.runId}`,
+          assertCurrent: () => {
+            assertCurrent();
+            review.assertCurrent();
+          },
+        });
+        if (!appended.ok) {
+          throw new Error(`Could not save the reviewed answer: ${appended.reason}`);
+        }
+      }
       await settleFollowup({
         ...terminalOutcome,
         endedAt: terminalOutcome.endedAt ?? Date.now(),
         yielded: result?.meta?.yielded === true,
         terminalReply,
-        ...(terminalReply?.disposition === "visible"
-          ? { replyText: result?.meta?.finalAssistantVisibleText ?? terminalReply.text }
-          : {}),
-        ...(receipt?.runId === params.runId && receipt.sourceReplyDelivered
-          ? { sourceReplyDelivered: true as const }
-          : {}),
+        ...(replyText !== undefined ? { replyText } : {}),
+        ...(sourceDelivered ? { sourceReplyDelivered: true as const } : {}),
       });
       const inputProcessingCompleted =
         recordedInputCompletion?.reason === "completed" && responseStatus === "ok";

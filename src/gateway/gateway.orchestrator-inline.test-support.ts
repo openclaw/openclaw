@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
+import { updateSessionEntry } from "../config/sessions/session-accessor.js";
 import {
   expectProofIdle,
   gateway,
@@ -9,10 +10,18 @@ import {
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
 
-export function testInlineWorkerReply(agent: string, reason: string, revoke = false) {
+export function testInlineWorkerReply(agent: string, reason: string, mode?: "revoke" | "locked") {
   it(`does not retain a detached reply when the trusted coordinator ${reason}`, async () => {
-    const marker = "PROVENANCE_SOURCE_sendonly";
-    const sessionKey = `agent:${agent}:dashboard:sendonly`;
+    const revoke = mode === "revoke";
+    const marker = `PROVENANCE_SOURCE_${mode ?? "sendonly"}`;
+    const sessionKey = `agent:${agent}:dashboard:${mode ?? "sendonly"}`;
+    if (mode === "locked") {
+      await gateway.client.request("sessions.create", { key: sessionKey, agentId: agent });
+      const entry = await updateSessionEntry({ agentId: agent, sessionKey }, () => ({
+        modelSelectionLocked: true,
+      }));
+      expect(entry?.modelSelectionLocked).toBe(true);
+    }
     const coordinatorInputs = new Set<string>();
     const release = Promise.withResolvers<void>();
     let worker: string | undefined;

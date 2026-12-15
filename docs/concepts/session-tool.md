@@ -172,12 +172,18 @@ reply, `delivery.status: "pending"` means the coordinator can use `sessions_yiel
 The worker answers in its own chat. OpenClaw privately notifies the coordinator
 without copying the answer, even if the original owner turn has ended. The
 coordinator reads the conversation with `sessions_history` and can continue it
-without another owner message. Send-only access gets no notice. A notice cannot
-start a new trusted chat or redirect the follow-up to another conversation.
-Access and the worker session are checked again. A silent worker returns a
-status notice, not a successful answer. Steering an active turn does not add
-a second completion. Other agents and unrelated background turns still send
-ordinary inter-session messages.
+without another owner message. A notice cannot start a new trusted chat or
+redirect the follow-up to another conversation. OpenClaw checks access and the
+worker session again. A silent or empty result produces a notice that the worker
+finished without a visible answer. Steering an active turn does not add a second
+completion. Other agents and unrelated background turns still send ordinary
+inter-session messages.
+
+If the coordinator has send-only access, cannot use `sessions_history`, or has
+locked model selection, a queued nonblocking request returns
+`delivery.status: "skipped"` and `replyWait.status: "unavailable"`. The worker already received the
+request. Do not resend it or yield for a notice. Read the worker chat if permitted.
+For future requests, set `timeoutSeconds` above zero to wait inline.
 
 For both top-level chats and child chats, stopping the coordinator cancels
 an opening message the worker hasn't accepted yet. A saved chat stays

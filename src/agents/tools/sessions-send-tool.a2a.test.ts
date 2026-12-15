@@ -270,6 +270,16 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       { status: "ok", terminalReply: { disposition: "silent" }, replyText: "stale visible result" },
       "without a visible answer",
     ],
+    [
+      "empty",
+      { status: "ok", terminalReply: { disposition: "empty" } },
+      "without a visible answer",
+    ],
+    [
+      "visible command",
+      { status: "ok", terminalReply: { disposition: "empty" }, workerReplyVisible: true },
+      "Worker turn finished.",
+    ],
     ["visible", visibleReply("unrelated later answer"), "Worker turn finished"],
     ["failure", { status: "error", error: "private failure details" }, "stopped before completion"],
   ] as const)("returns only a status for a %s worker turn", async (_kind, reply, status) => {
