@@ -10515,7 +10515,7 @@ describe("ci workflow guards", () => {
     expect(releaseCandidateStep.if).toBe("inputs.release_candidate_ref != ''");
     expect(releaseCandidateStep.run).toContain('[[ "$branch_sha" != "$EXPECTED_SHA" ]]');
     expect(workflow.jobs["qa-smoke-ci-profile"].if).toBe(
-      "needs.preflight.outputs.run_qa_smoke_ci == 'true'",
+      "${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_qa_smoke_ci == 'true' }}",
     );
     expect(workflow.jobs["checks-fast-channel-contracts-shard"].if).toBe(
       "needs.preflight.outputs.run_channel_contracts_shards == 'true'",
@@ -13700,6 +13700,7 @@ describe("ci workflow guards", () => {
     const workflow = readCiWorkflow();
     const gate = workflow.jobs["ci-gate"];
     const requiredJobs = ["preflight", "security-fast"];
+    const transitiveJobs = new Set(["qa-smoke-runtime"]);
     const selectedJobs = [
       "check-plan",
       "build-artifacts",
@@ -13747,7 +13748,10 @@ describe("ci workflow guards", () => {
     expect(gate.needs).toEqual([...requiredJobs, ...selectedJobs]);
     expect(gate.needs.toSorted()).toEqual(
       Object.keys(workflow.jobs)
-        .filter((job) => job !== "ci-gate" && job !== "seal_release_child_evidence")
+        .filter(
+          (job) =>
+            job !== "ci-gate" && job !== "seal_release_child_evidence" && !transitiveJobs.has(job),
+        )
         .toSorted(),
     );
     expect(gate.permissions).toEqual({ contents: "read" });
@@ -13770,7 +13774,7 @@ describe("ci workflow guards", () => {
           : `${job}=\${{ needs.${job}.result }}|`,
       );
     }
-    expect(resultRows).toHaveLength(gate.needs.length);
+    expect(resultRows).toHaveLength(requiredJobs.length + selectedJobs.length);
   });
 
   it("requires the dist verifier only for full FRV with the native lane", () => {
@@ -13847,6 +13851,7 @@ describe("ci workflow guards", () => {
         )
         .replace(/^\((.*)\)$/u, "$1")
         .replace(/!cancelled\(\) && needs\.preflight\.result == 'success' && /u, "")
+        .replace(/needs\.preflight\.result == 'success'\s*&&\s*/gu, "")
         .replace(
           /always\(\)\s*&&\s*|!github.event.pull_request.draft\s*&&\s*|needs.preflight.result == 'success'\s*&&\s*/gu,
           "",
@@ -14361,7 +14366,7 @@ describe("ci workflow guards", () => {
     expect(smokeRunStep.run).not.toContain("OPENCLAW_CURRENT_PACKAGE_TGZ");
     expect(workflow.jobs["qa-smoke-ci-artifacts"]).toBeUndefined();
     expect(workflow.jobs["qa-smoke-ci"]).toBeUndefined();
-    expect(smokeProfileJob.needs).toEqual(["preflight"]);
+    expect(smokeProfileJob.needs).toEqual(["preflight", "qa-smoke-runtime"]);
     expect(smokeProfileJob.strategy.matrix).toBe(
       "${{ fromJson(needs.preflight.outputs.qa_smoke_ci_matrix) }}",
     );

@@ -5,6 +5,8 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { supportsOpenAIReasoningEffort } from "../providers/openai-reasoning-effort.js";
+import { readSerializedModelRequestProperty } from "./model-request-body.js";
+import { isNativeOpenAIEndpoint } from "./openai-completions-compat.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 
@@ -143,14 +145,17 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
       OPENAI_RESPONSES_PROVIDERS.has(provider) &&
       usesKnownNativeOpenAIEndpoint,
     explicitContinuationOptIn,
+    isResponsesApi,
     shouldStripResponsesPromptCache,
     supportsResponsesStoreField,
     usesKnownNativeOpenAIRoute,
+    usesVerifiedNativeOpenAIRoute,
     usesVerifiedInstructionsEndpoint,
   };
 }
 
 export type OpenAIServiceTier = "auto" | "default" | "flex" | "priority" | "ultrafast";
+export type OpenAIWireServiceTier = OpenAIServiceTier | "fast";
 
 export function normalizeOpenAIServiceTier(value: unknown): OpenAIServiceTier | undefined {
   const normalized = normalizeOptionalLowercaseString(value);
@@ -161,6 +166,38 @@ export function normalizeOpenAIServiceTier(value: unknown): OpenAIServiceTier | 
     normalized === "ultrafast"
     ? normalized
     : undefined;
+}
+
+export function normalizeOpenAIWireServiceTier(value: unknown): OpenAIWireServiceTier | undefined {
+  return value === "fast" ? value : normalizeOpenAIServiceTier(value);
+}
+
+export function readOpenAIRequestServiceTier(body: string | Uint8Array): string | undefined {
+  const json = typeof body === "string" ? body : new TextDecoder().decode(body);
+  const tier = readSerializedModelRequestProperty(json, "service_tier");
+  return typeof tier === "string" ? tier : undefined;
+}
+
+export function resolveOpenAIRequestTierForPricing(
+  value: unknown,
+  model: { provider: string; api: string; baseUrl?: string },
+  baseUrl = model.baseUrl,
+): OpenAIWireServiceTier | undefined {
+  const tier = normalizeOpenAIWireServiceTier(value);
+  if (tier !== "fast") {
+    return tier;
+  }
+  return resolveOpenAIResponsesNativePricing(model, baseUrl) ? tier : undefined;
+}
+
+export function resolveOpenAIResponsesNativePricing(
+  model: { provider: string; api: string; baseUrl?: string },
+  baseUrl = model.baseUrl,
+): boolean {
+  const capabilities = resolveOpenAIResponsesPayloadCapabilities({ ...model, baseUrl });
+  return (
+    isNativeOpenAIEndpoint({ ...model, baseUrl }) || capabilities.usesVerifiedNativeOpenAIRoute
+  );
 }
 
 function resolveOpenAIRequestedServiceTier(
@@ -256,7 +293,7 @@ export function resolveOpenAIResponsesPayloadPolicy(
         : capabilities.allowsResponsesStore || capabilities.explicitContinuationOptIn
           ? true
           : undefined;
-  const isResponsesApi = isOpenAIResponsesApi(normalizeOptionalLowercaseString(model.api));
+  const { isResponsesApi } = capabilities;
   const shouldStripDisabledReasoningPayload =
     isResponsesApi &&
     !supportsOpenAIReasoningEffort(

@@ -104,6 +104,11 @@ import graph.
 This page is an index. CI is documented on nine pages, one per reader
 job. Open the page that matches your task.
 
+In `openclaw/openclaw`, current-target QA smoke parts on PRs, pushes, and schedules reuse one private
+runtime built within their own workflow attempt. Each part keeps its own dependencies and test state, and falls
+back to its local build if the shared runtime is missing or fails input and
+output admission. Manual runs, frozen and compatibility targets keep their local builds.
+
 Storage-engine PRs, scheduled main runs, and manual CI validations include six PostgreSQL 17
 [conformance shards](/help/testing/suites#postgresql-conformance), required by the CI gate when selected.
 They run in parallel with separate databases and unchanged three-worker test limits,

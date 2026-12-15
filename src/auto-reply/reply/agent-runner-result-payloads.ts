@@ -31,6 +31,7 @@ import {
 } from "../../infra/diagnostic-trace-context.js";
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
+import { formatUltrafastFallbackNotice } from "../../shared/fast-mode.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
@@ -417,6 +418,11 @@ export async function prepareReplyAgentPayloads(state: {
       ? providerPolicyRetry
       : undefined;
   const providerPolicyRetrySucceeded = successfulProviderPolicyRetry !== undefined;
+  const chatType = normalizeChatType(sessionCtx.ChatType);
+  const privateAudience =
+    chatType !== "group" &&
+    chatType !== "channel" &&
+    followupRun.providerFailureAudience !== "member";
   const fallbackNoticeChanged =
     !fallbackExhausted &&
     !preserveUserFacingSessionState &&
@@ -453,32 +459,41 @@ export async function prepareReplyAgentPayloads(state: {
           }
         : { phase: "fallback_cleared", ...models, previousActiveModel },
     });
-    const chatType = normalizeChatType(sessionCtx.ChatType);
-    if (
-      !providerPolicyRetrySucceeded &&
-      chatType !== "group" &&
-      chatType !== "channel" &&
-      followupRun.providerFailureAudience !== "member"
-    ) {
+    if (!providerPolicyRetrySucceeded && privateAudience) {
       fallbackNoticeText = fallbackTransitioned
         ? buildFallbackNotice({ ...models, attempts: fallbackAttempts, cfg })
         : buildFallbackClearedNotice({ selectedProvider, selectedModel, previousActiveModel });
     }
   }
-  const fallbackNoticePayloads: ReplyPayload[] = fallbackNoticeText
-    ? [
-        setReplyPayloadMetadata(
-          markReplyPayloadForSourceSuppressionDelivery({
+  const ultrafastFallback =
+    privateAudience && runResult.meta.ultrafastFallbackNotice
+      ? runResult.meta.agentMeta?.ultrafastFallback
+      : undefined;
+  const fallbackNoticePayloads: ReplyPayload[] = [
+    ...(fallbackNoticeText
+      ? [
+          {
             text: fallbackNoticeText,
-            isFallbackNotice: true,
-          }),
-          !providerPolicyRetrySucceeded &&
-            runResult.meta.modelFallbackTranscriptToModel === fallbackTransition.activeModelRef
-            ? { modelFallbackNotice: true }
-            : {},
-        ),
-      ]
-    : [];
+            transcriptNotice:
+              !providerPolicyRetrySucceeded &&
+              runResult.meta.modelFallbackTranscriptToModel === fallbackTransition.activeModelRef,
+          },
+        ]
+      : []),
+    ...(ultrafastFallback
+      ? [
+          {
+            text: `↪️ ${formatUltrafastFallbackNotice(ultrafastFallback, fallbackTransition.activeModelRef)}`,
+            transcriptNotice: runResult.meta.ultrafastFallbackNotice === "transcript",
+          },
+        ]
+      : []),
+  ].map(({ text, transcriptNotice }) =>
+    setReplyPayloadMetadata(
+      markReplyPayloadForSourceSuppressionDelivery({ text, isFallbackNotice: true }),
+      transcriptNotice ? { modelFallbackNotice: true } : {},
+    ),
+  );
 
   const diagnosticUsage = runResult.meta?.agentMeta?.diagnosticUsage ?? usage;
   if (isDiagnosticsEnabled(cfg) && hasBillableUsage(diagnosticUsage)) {

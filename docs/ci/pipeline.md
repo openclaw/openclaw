@@ -100,7 +100,7 @@ the job's uploaded artifacts.
 | `control-ui-i18n`                | Verify generated Control UI locale bundles, metadata, and translation memory; advisory on automatic runs, blocking on manual release CI                                                                                                                                                                  | Control UI i18n-relevant changes and manual CI       |
 | `checks-baseline-ratchets`       | Baseline ratchets, including environment-variable counts, assertion safety, config docs, and plugin inventory; run alongside Node test shards and remain required by `ci-gate`                                                                                                                           | Node-relevant, non-frozen targets                    |
 | `checks-fast-core`               | Parallel fast Linux correctness lanes: startup corpus, coercion helpers, bundled + protocol, Bun launcher, and the CI-routing fast task                                                                                                                                                                  | Node-relevant changes                                |
-| `qa-smoke-ci-profile`            | Self-contained balanced parts of the automatic QA Smoke coverage set; one private-overlay build per part (the smoke set has no docker-lane or Control UI scenarios; the run step rejects any such scenario)                                                                                              | QA-owned main changes and ordinary manual CI         |
+| `qa-smoke-ci-profile`            | Self-contained balanced parts of the automatic QA Smoke coverage set; one admitted shared private runtime, with a local-build fallback per part (the smoke set has no docker-lane or Control UI scenarios; the run step rejects any such scenario)                                                       | QA-owned main changes and ordinary manual CI         |
 | `checks-fast-contracts-plugins`  | One setup shared by two sequential weighted plugin contract processes; frozen targets keep separate rows                                                                                                                                                                                                 | Node-relevant changes                                |
 | `checks-fast-contracts-channels` | One setup shared by two sequential weighted channel contract envelopes; frozen targets keep separate rows                                                                                                                                                                                                | Node-relevant changes                                |
 | `checks-node-*`                  | Changed-target Node tests on pull requests; compact integration shards on `main`; metadata-complete compact fallback on broad PRs; full named shards on manual and release runs                                                                                                                          | Node-relevant changes                                |
@@ -1180,6 +1180,16 @@ not show fresh test execution or a speedup in the current run. A failure before
 Gradle writes XML can leave no artifact; the upload warns without replacing the
 original failure. The artifact contains only phone and Wear unit-test XML, not
 dependency caches or application build outputs.
+
+In `openclaw/openclaw`, current-target QA smoke parts on PRs, pushes, and schedules share one
+`qa-smoke-runtime` producer within the same workflow attempt. The private archive carries runtime outputs, generated
+assets, and original build stamps, without installed dependencies. Consumers
+verify the checkout, private build mode, Node/platform, and native input
+signatures before accepting it. They keep separate dependencies and test state.
+An unavailable producer, failed transfer, or rejected runtime retains each
+part's local `pnpm build qaRuntime`; it never skips smoke scenarios. Manual runs, frozen and
+compatibility targets retain their existing local build path. This archive is
+separate from public build artifacts and is never used for packaging.
 
 Node test shards that need a built CLI run `pnpm build qaRuntime` before starting
 Vitest. This profile builds runtime JavaScript, plugin assets, and freshness and
