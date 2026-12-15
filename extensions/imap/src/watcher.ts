@@ -165,7 +165,6 @@ export class ImapAccountWatcher {
       );
     }
     this.authFailures = 0;
-    this.failures = 0;
     this.options.context.serviceHealth?.clearFailure();
     this.options.context.logger.info(
       `imap: account=${this.options.accountId} mode=${push ? "push" : "poll"} mailbox=${account.mailbox}`,
@@ -251,6 +250,11 @@ export class ImapAccountWatcher {
       mode: "earliest",
       run: () => {
         this.activeSweep = this.sweep(client)
+          .then(() => {
+            if (!this.scheduler.signal.aborted && this.client === client) {
+              this.failures = 0;
+            }
+          })
           .catch((error: unknown) => {
             if (!this.scheduler.signal.aborted) {
               this.options.context.logger.warn(
@@ -281,45 +285,66 @@ export class ImapAccountWatcher {
       return;
     }
 
-    const uids: number[] = [];
+    const pending = new Map<number, FetchMessageObject>();
     for await (const message of client.fetch(
       `${cursor.lastSeenUid + 1}:*`,
-      { uid: true },
+      { uid: true, size: true },
       { uid: true },
     )) {
-      if (message.uid > cursor.lastSeenUid) {
-        uids.push(message.uid);
+      if (isImapUid(message.uid) && message.uid > cursor.lastSeenUid) {
+        if (!pending.has(message.uid) || message.size !== undefined) {
+          pending.set(message.uid, message);
+        }
       }
     }
-    uids.sort((left, right) => left - right);
+    const queued = [...pending.values()].toSorted((left, right) => left.uid - right.uid);
 
-    for (let offset = 0; offset < uids.length; offset += FETCH_BATCH_SIZE) {
+    for (let offset = 0; offset < queued.length; offset += FETCH_BATCH_SIZE) {
       if (this.scheduler.signal.aborted || this.client !== client) {
         break;
       }
-      const batchUids = uids.slice(offset, offset + FETCH_BATCH_SIZE);
-      const messages = await client.fetchAll(
-        batchUids,
-        {
-          uid: true,
-          internalDate: true,
-          size: true,
-          source: { maxLength: MAX_SOURCE_BYTES },
-        },
-        { uid: true },
-      );
+      const batch = queued.slice(offset, offset + FETCH_BATCH_SIZE);
+      const oversized: FetchMessageObject[] = [];
+      const batchUids: number[] = [];
+      for (const message of batch) {
+        const size = message.size;
+        if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
+          client.close();
+          throw new Error(`imap: could not establish message size for uid=${message.uid}`);
+        }
+        if (size > MAX_SOURCE_BYTES) {
+          oversized.push(message);
+        } else {
+          batchUids.push(message.uid);
+        }
+      }
+      const fetched = batchUids.length
+        ? await client.fetchAll(
+            batchUids,
+            {
+              uid: true,
+              internalDate: true,
+              size: true,
+              source: { maxLength: MAX_SOURCE_BYTES },
+            },
+            { uid: true },
+          )
+        : [];
+      const messages = [
+        ...fetched.filter((message) => batchUids.includes(message.uid)),
+        ...oversized,
+      ];
       messages.sort((left, right) => left.uid - right.uid);
       for (const message of messages) {
-        if (!batchUids.includes(message.uid)) {
-          continue;
+        if (this.scheduler.signal.aborted || this.client !== client) {
+          return;
         }
-        if (
-          this.scheduler.signal.aborted ||
-          this.client !== client ||
-          !(await this.processMessage(message, cursor.uidValidity))
-        ) {
-          offset = uids.length;
-          break;
+        if (oversized.includes(message)) {
+          this.options.context.logger.warn(
+            `imap: account=${this.options.accountId} uid=${message.uid} gate=message-too-large skipped email: ${message.size} bytes exceeds the ${MAX_SOURCE_BYTES}-byte source limit; original remains in mailbox`,
+          );
+        } else if (!(await this.processMessage(message, cursor.uidValidity))) {
+          return;
         }
         await this.options.state.cursors.register(this.options.accountId, {
           uidValidity: cursor.uidValidity,

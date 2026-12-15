@@ -31,6 +31,7 @@ export class ScriptedImapServer {
   connectionCount = 0;
   rejectAuthentication = false;
   omitUidNext = false;
+  omitMessageSize = false;
   beforeSequenceFetch: (() => void) | undefined;
   sequenceFetchGate: Promise<void> | undefined;
   sequenceUidOverride: number | undefined;
@@ -159,10 +160,14 @@ export class ScriptedImapServer {
                 .replace(/ /u, "-")
                 .replace(/ /u, "-")
                 .replace(" GMT", " +0000");
+              const size =
+                line.includes("RFC822.SIZE") && !this.omitMessageSize
+                  ? ` RFC822.SIZE ${mail.reportedSize ?? Buffer.byteLength(mail.raw)}`
+                  : "";
               socket.write(
                 wantsBody
                   ? `* ${mail.sequence} FETCH (UID ${mail.uid} INTERNALDATE "${date}" RFC822.SIZE ${mail.reportedSize ?? Buffer.byteLength(mail.raw)} BODY[]<0> {${Buffer.byteLength(mail.raw)}}\r\n${mail.raw})\r\n`
-                  : `* ${mail.sequence} FETCH (UID ${!usesUid && this.sequenceUidOverride !== undefined ? this.sequenceUidOverride : mail.uid})\r\n`,
+                  : `* ${mail.sequence} FETCH (UID ${!usesUid && this.sequenceUidOverride !== undefined ? this.sequenceUidOverride : mail.uid}${size})\r\n`,
               );
             }
             socket.write(`${tag} OK FETCH completed\r\n`);

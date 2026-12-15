@@ -521,22 +521,14 @@ describe("IMAP watcher protocol boundary", () => {
       maxBytes: 403,
       truncated: true,
     },
-    {
-      boundary: "partial source",
-      body: "hello world",
-      maxBytes: 20_000,
-      truncated: true,
-      reportedSize: 1_048_577,
-    },
   ])(
     "preserves Unicode through fetched mail at the $boundary limit",
-    async ({ body, maxBytes, truncated, ...source }) => {
+    async ({ body, maxBytes, truncated }) => {
       const { server, dispatch, waitForCursor } = await startWatcher({
         account: { includeBody: true, maxBytes },
       });
       server.messages.push({
         uid: 2,
-        ...source,
         raw: `From: trusted@example.com\r\nSubject: Unicode limits\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`,
       });
       server.announce();
@@ -554,9 +546,76 @@ describe("IMAP watcher protocol boundary", () => {
         expect(message.split("\n").find((line) => line.startsWith("Snippet: "))).toBe(
           `Snippet: ${"x".repeat(239)}`,
         );
-      } else if ("reportedSize" in source) {
-        expect(message).toContain(body);
-        expect(Buffer.byteLength(message)).toBeLessThan(maxBytes);
+      }
+    },
+  );
+
+  it("reports oversized mail without fetching it and delivers later mail within the source limit", async () => {
+    const { server, context, dispatch, waitForCursor } = await startWatcher();
+    server.append(mailText("Oversized").padEnd(4_819_758, "x"));
+    server.append(mailText("Later"));
+    server.append(mailText("Just over").padEnd(1_048_577, "x"));
+    server.append(mailText("At limit").padEnd(1_048_576, "x"));
+    await waitForCursor(5, 5_000);
+    expect(dispatch.mock.calls.map(([call]) => call.sessionKey)).toEqual([
+      "hook:imap:inbox:17:3",
+      "hook:imap:inbox:17:5",
+    ]);
+    for (const [uid, size] of [
+      [2, 4_819_758],
+      [4, 1_048_577],
+    ]) {
+      expect(context.logger.warn).toHaveBeenCalledWith(
+        `imap: account=inbox uid=${uid} gate=message-too-large skipped email: ${size} bytes exceeds the 1048576-byte source limit; original remains in mailbox`,
+      );
+    }
+    expect(server.fetchedBodies).toBe(2);
+    expect(server.connectionCount).toBe(1);
+    expect(server.messages).toHaveLength(5);
+    expect(
+      server.commands.every((command) => !/\b(?:SELECT|STORE|EXPUNGE)\b/iu.test(command)),
+    ).toBe(true);
+  });
+
+  it.each(["understated", "missing"] as const)(
+    "backs off without skipping mail after %s message size",
+    async (sizeMode) => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const clock = createGatewaySchedulerClock();
+      const { server, state, context, dispatch } = await startWatcher({
+        clock,
+        configureServer: (fixture) => {
+          fixture.omitMessageSize = sizeMode === "missing";
+        },
+      });
+      let failedSweeps = 0;
+      vi.mocked(context.logger.warn).mockImplementation((message) => {
+        if (message.includes("sweep failed=")) {
+          failedSweeps++;
+        }
+      });
+      server.messages.push({
+        uid: 2,
+        raw: mailText("Misreported size").padEnd(4_819_758, "x"),
+        reportedSize: 1,
+      });
+      server.append(mailText("Later"));
+      for (const [index, delayMs] of [5, 10, 20].entries()) {
+        if (index > 0) {
+          await clock.wake();
+        }
+        await vi.waitFor(() => expect(clock.armedAtMs).toBe(0));
+        await clock.wake();
+        await vi.waitFor(() => expect(failedSweeps).toBe(index + 1));
+        await vi.waitFor(() => expect(clock.wakes.at(-1)?.delayMs).toBe(delayMs));
+      }
+      expect(await state.cursors.lookup("inbox")).toMatchObject({ lastSeenUid: 1 });
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(context.logger.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining("skipped email"),
+      );
+      if (sizeMode === "missing") {
+        expect(server.fetchedBodies).toBe(0);
       }
     },
   );
