@@ -80,10 +80,11 @@ export async function runTtsConvert(params: {
       params.provider ??
       resolveModelRefOverride(params.modelId).provider ??
       (await getTtsProviderAsync(ttsConfig, prefsPath));
+    const configured = ttsConfig.providerConfigs[ttsProvider];
     const effectiveCfg = await injectTtsAuthProfileApiKey({
       cfg,
       provider: ttsProvider,
-      modelId: params.modelId,
+      modelId: params.modelId ?? normalizeOptionalString(configured?.model ?? configured?.modelId),
       channelId: params.channel,
     });
     if (effectiveCfg !== cfg) {
@@ -156,8 +157,7 @@ async function injectTtsAuthProfileApiKey(params: {
     return cfg;
   }
   const effectiveTtsConfig = resolveTtsConfig(cfg, { channelId: params.channelId });
-  const configured = effectiveTtsConfig.providerConfigs[providerId];
-  if (ttsProviderConfigHasApiKey(configured)) {
+  if (ttsProviderConfigHasApiKey(effectiveTtsConfig.providerConfigs[providerId])) {
     return cfg;
   }
 
@@ -179,7 +179,7 @@ async function injectTtsAuthProfileApiKey(params: {
     return cfg;
   }
   const auth = await resolveApiKeyForProviderCore({
-    modelId: params.modelId ?? normalizeOptionalString(configured?.model ?? configured?.modelId),
+    modelId: params.modelId,
     provider: providerId,
     cfg,
   }).catch(() => undefined);

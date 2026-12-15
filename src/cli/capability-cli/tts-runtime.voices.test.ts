@@ -18,10 +18,22 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
       await state.writeAuthProfiles({
         version: 1,
         profiles: {
+          "elevenlabs:limited": {
+            type: "api_key",
+            provider: "elevenlabs",
+            key: "synthetic-limited-key",
+          },
           "elevenlabs:manual": {
             type: "api_key",
             provider: "elevenlabs",
             key: "synthetic-profile-key",
+          },
+        },
+        usageStats: {
+          "elevenlabs:limited": {
+            cooldownUntil: Date.now() + 60_000,
+            cooldownReason: "rate_limit",
+            cooldownModel: "eleven_flash_v2",
           },
         },
       });
@@ -39,7 +51,11 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
         },
         async (baseUrl) => {
           const cfg: OpenClawConfig = {
-            tts: { provider: "elevenlabs", providers: { elevenlabs: { baseUrl } } },
+            auth: { order: { elevenlabs: ["elevenlabs:limited", "elevenlabs:manual"] } },
+            tts: {
+              provider: "elevenlabs",
+              providers: { elevenlabs: { baseUrl, modelId: "eleven_multilingual_v2" } },
+            },
           };
           await state.writeConfig(cfg);
           setRuntimeConfigSnapshot(cfg, cfg);
