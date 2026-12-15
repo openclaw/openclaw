@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { createMetricsHarness, expectMetrics, scrapeMetrics } from "./service.test-helpers.js";
 
-vi.mock("openclaw/plugin-sdk/gateway-request-authority", () => ({
+vi.mock("openclaw/plugin-sdk/gateway-request-authority", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/gateway-request-authority")>()),
   getGatewayRequestAuthorityV1: () => ({ scopes: ["operator.read"] }),
 }));
 

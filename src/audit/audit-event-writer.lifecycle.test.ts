@@ -196,7 +196,7 @@ describe("audit writer async settlement", () => {
       expect(after.rows.acknowledged - before.rows.acknowledged).toBe(3);
       expect(after.rows.rejected_full - before.rows.rejected_full).toBe(1);
       expect(
-        health.events.some((event) => event.pendingRequests === 1 && event.pendingRows === 2),
+        health.events.some((sample) => sample.pendingRequests === 1 && sample.pendingRows === 2),
       ).toBe(true);
     } finally {
       health.stop();
@@ -338,7 +338,7 @@ describe("audit writer async settlement", () => {
       ]);
 
       const during = await health.waitFor(
-        (event) => event.rows.shutdown - before.rows.shutdown === 1 && event.inFlightRows === 1,
+        (sample) => sample.rows.shutdown - before.rows.shutdown === 1 && sample.inFlightRows === 1,
       );
       expect(during.rows.shutdown - before.rows.shutdown).toBe(1);
       expect(during.rows.acknowledged - before.rows.acknowledged).toBe(0);
@@ -517,7 +517,7 @@ describe("audit writer async settlement", () => {
         expect(writer.record(event("waiting"))).toBe(true);
         const stopping = writer.stop();
         await vi.advanceTimersByTimeAsync(10_000);
-        await health.waitFor((event) => event.rows.shutdown - before.rows.shutdown === 1);
+        await health.waitFor((sample) => sample.rows.shutdown - before.rows.shutdown === 1);
         const submittedCalls = execute.mock.calls.length;
         finish.resolve([{ status: "settled" }, { status: "retry" }]);
         await stopping;
