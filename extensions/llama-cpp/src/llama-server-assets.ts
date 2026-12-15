@@ -334,6 +334,7 @@ export function applyBundledLlamaServerOriginDefault(
 ): string[] {
   if (
     env?.LLAMA_ARG_CORS_ORIGINS !== undefined ||
+    process.env.LLAMA_ARG_CORS_ORIGINS !== undefined ||
     args.some((arg) => arg === "--cors-origins" || arg.startsWith("--cors-origins="))
   ) {
     return args;

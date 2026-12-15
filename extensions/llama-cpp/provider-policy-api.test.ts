@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { inspectEmbeddingProviderSetup, normalizeConfig } from "./provider-policy-api.js";
 import { buildLlamaCppProviderConfig } from "./src/defaults.js";
 import { resolveManagedLlamaServerPaths } from "./src/llama-server-assets.js";
@@ -70,6 +70,16 @@ describe("saved managed server launch policy", () => {
     });
     expect(providerConfig.localService.args).not.toContain("--cors-origins");
     expect(normalizeConfig({ provider: "llama-cpp", providerConfig: result })).toBe(result);
+  });
+
+  it("preserves a saved service with an origin policy inherited from the Gateway", () => {
+    vi.stubEnv("LLAMA_ARG_CORS_ORIGINS", "http://localhost:4000");
+    try {
+      const { providerConfig, result } = normalize(managed());
+      expect(result).toBe(providerConfig);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("preserves external executables, retired runtimes, authored policy and non-default bindings", () => {
