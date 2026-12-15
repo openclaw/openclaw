@@ -195,6 +195,10 @@ describe("durable pre-reply run failure", () => {
         setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { history } } });
         await seed();
         const original = "Choose another model.";
+        const storedError =
+          history === false
+            ? "The AI service is having trouble. Please try again in a moment."
+            : error;
         const observation = reason && { provider: "openai", failoverReason: reason };
         await persistGatewaySessionLifecycleEvent({
           ...target,
@@ -212,7 +216,7 @@ describe("durable pre-reply run failure", () => {
         assert(isRecord(before));
         expect(before).toMatchObject({
           content: original,
-          details: { runId, error },
+          details: { runId, error: storedError },
         });
         if (!observation) {
           expect(before.details).not.toHaveProperty("presentation");
@@ -231,7 +235,13 @@ describe("durable pre-reply run failure", () => {
           expect.objectContaining({
             id: before.id,
             content: notice,
-            details: { runId, error, ...originalCause, summaryAsTitle: true, presentation },
+            details: {
+              runId,
+              error: storedError,
+              ...originalCause,
+              summaryAsTitle: true,
+              presentation,
+            },
           }),
         ]);
         const visible = projectChatDisplayMessages(

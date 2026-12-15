@@ -22,6 +22,7 @@ import {
 } from "./provider-run-failure-shape.js";
 import {
   formatRunFailurePresentationText,
+  RUN_FAILURE_FALLBACK_SUMMARY,
   type RunFailurePresentation,
   type RunFailureRecovery,
 } from "./run-failure-notice.js";
@@ -51,6 +52,21 @@ export function isProviderErrorDetailsEnabled(
 
 export function stripProviderErrorDetails(text: string): string {
   return text.replace(/\n\nError details: [^\r\n]*/gu, "");
+}
+
+export function renderProviderErrorWithoutDetails(text: string, observation?: unknown): string {
+  const summary = stripProviderErrorDetails(text);
+  if (summary !== text) {
+    return summary;
+  }
+  const facts = asOptionalRecord(observation);
+  return (
+    renderClassifiedAssistantRequestFailureCopy({
+      reason: facts?.failoverReason,
+      status: typeof facts?.httpStatus === "number" ? facts.httpStatus : undefined,
+      code: facts?.providerErrorCode,
+    }) ?? RUN_FAILURE_FALLBACK_SUMMARY
+  );
 }
 
 export { API_KEY_EXPIRED_ERROR_CODE } from "./provider-run-failure-shape.js";

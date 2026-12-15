@@ -24,6 +24,7 @@ import {
 } from "../shared/assistant-error-format.js";
 import {
   isProviderErrorDetailsEnabled,
+  renderProviderErrorWithoutDetails,
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
 import {
@@ -66,17 +67,19 @@ export async function recordGatewaySessionRunFailure(
     getRuntimeConfigSnapshot() ?? undefined,
     "history",
   );
+  const cause = readRunFailureCause(params.errorObservation);
   const sanitized =
     sanitizeSessionRunError(
       keepProviderDetails
         ? params.error
-        : stripProviderErrorDetails(formatErrorMessage(params.error)),
+        : cause
+          ? renderProviderErrorWithoutDetails(formatErrorMessage(params.error), observation)
+          : stripProviderErrorDetails(formatErrorMessage(params.error)),
     ) || "unknown error";
   const cyberPolicyNotice =
     formatProviderCyberPolicyText(observation?.providerErrorCode) ??
     (sanitized === PROVIDER_CYBER_POLICY_NOTICE ? sanitized : undefined);
   const error = truncateSessionRunError(sanitized, 512);
-  const cause = readRunFailureCause(params.errorObservation);
   const authKind =
     temporaryAuthorizationFailureKind(observation?.providerErrorCode) ??
     observation?.providerRuntimeFailureKind;

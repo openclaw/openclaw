@@ -12,10 +12,9 @@ import { readAutomationDisplayState } from "../infra/agent-run-registry.automati
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 import {
-  renderClassifiedAssistantRequestFailureCopy,
+  renderProviderErrorWithoutDetails,
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
-import { RUN_FAILURE_FALLBACK_SUMMARY } from "../shared/run-failure-notice.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -235,15 +234,9 @@ export function prepareAgentWirePayload(
     }
     if (!includeProviderDetails) {
       const data = { ...payload.data };
-      const summary =
-        renderClassifiedAssistantRequestFailureCopy({
-          reason: observation?.failoverReason,
-          status: typeof observation?.httpStatus === "number" ? observation.httpStatus : undefined,
-          code: observation?.providerErrorCode,
-        }) ?? RUN_FAILURE_FALLBACK_SUMMARY;
       for (const field of ["error", "errorNotice"] as const) {
         if (typeof data[field] === "string") {
-          data[field] = summary;
+          data[field] = renderProviderErrorWithoutDetails(data[field], observation);
         }
       }
       if (observation) {

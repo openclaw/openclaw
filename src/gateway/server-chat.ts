@@ -26,10 +26,9 @@ import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-eve
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 import {
   isProviderErrorDetailsEnabled,
-  renderClassifiedAssistantRequestFailureCopy,
+  renderProviderErrorWithoutDetails,
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
-import { RUN_FAILURE_FALLBACK_SUMMARY } from "../shared/run-failure-notice.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -559,11 +558,7 @@ export function createAgentEventHandler({
                     ? errorMessage
                     : publicNotice
                       ? stripProviderErrorDetails(errorMessage)
-                      : (renderClassifiedAssistantRequestFailureCopy({
-                          reason: errorDetail?.failoverReason,
-                          status: errorDetail?.httpStatus,
-                          code: errorDetail?.providerErrorCode,
-                        }) ?? RUN_FAILURE_FALLBACK_SUMMARY)))
+                      : renderProviderErrorWithoutDetails(errorMessage, errorDetail)))
                 : undefined,
               ...(terminalErrorKind && { errorKind: terminalErrorKind }),
               ...(terminalSuppressErrorNotice ? { suppressErrorNotice: true } : {}),

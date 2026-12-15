@@ -7,7 +7,11 @@ import {
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry-state.js";
 import { resolveSessionRunError } from "../sessions/session-run-error-format.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
-import { stripProviderErrorDetails } from "../shared/provider-run-failure-presentation.js";
+import {
+  renderProviderErrorWithoutDetails,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
+import { readRunFailureCause } from "../shared/run-failure-notice.js";
 
 export function resolveLifecycleFailureSummary(
   event: LifecycleEventLike,
@@ -28,7 +32,11 @@ export function resolveLifecycleFailureSummary(
         {
           ...terminal,
           ...(terminal.error && !includeProviderDetails
-            ? { error: stripProviderErrorDetails(terminal.error) }
+            ? {
+                error: readRunFailureCause(event.data?.errorObservation)
+                  ? renderProviderErrorWithoutDetails(terminal.error, event.data?.errorObservation)
+                  : stripProviderErrorDetails(terminal.error),
+              }
             : {}),
           errorKind: event.data?.errorKind,
         },

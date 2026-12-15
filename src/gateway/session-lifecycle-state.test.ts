@@ -118,15 +118,29 @@ describe("session lifecycle state", () => {
   beforeEach(() => setRuntimeConfigSnapshot({}));
   afterEach(clearRuntimeConfigSnapshot);
 
-  it.each([true, false])(
-    "applies history=%s before normalizing a raw lifecycle error",
-    async (history) => {
+  it.each(
+    [true, false].flatMap((history) => [true, false].map((labelled) => ({ history, labelled }))),
+  )(
+    "applies history=$history before normalizing a lifecycle error (labelled=$labelled)",
+    async ({ history, labelled }) => {
       setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct: true, history } } });
       const generic = "The AI service is having trouble.";
-      const error = `${generic}\n\nError details: Upstream refused this request`;
-      const event = lifecycleEvent({ phase: "error", error });
+      const error = labelled
+        ? `${generic}\n\nError details: Upstream refused this request`
+        : "Upstream refused this request";
+      const event = lifecycleEvent({
+        phase: "error",
+        error,
+        errorObservation: { provider: "fixture" },
+      });
       const saved = await persistLifecycle(runningEntry, event);
-      expect(saved.lastRunError).toBe(history ? error.replace(/\s+/gu, " ") : generic);
+      expect(saved.lastRunError).toBe(
+        history
+          ? error.replace(/\s+/gu, " ")
+          : labelled
+            ? generic
+            : "Your request couldn't be completed.",
+      );
       expect(event.data?.error).toBe(error);
     },
   );
