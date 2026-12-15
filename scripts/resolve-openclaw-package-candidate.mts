@@ -723,6 +723,32 @@ async function installPackageSourceDeps(sourceDir: string) {
   );
 }
 
+// Called only after the workflow authenticates the artifact and checks the full package tuple.
+export async function prepareTrustedPluginRegistry(params: {
+  sourceSha: string;
+  candidateVersion: string;
+  outputDir: string;
+  requiredPackages: string[];
+}) {
+  if (!/^[a-f0-9]{40}$/u.test(params.sourceSha) || !params.candidateVersion) {
+    throw new Error("Registry preparation requires an exact source SHA and version");
+  }
+  const { selectedSha, sourceDir } = await preparePackageSourceWorktree(params.sourceSha);
+  let resolveError: unknown;
+  try {
+    if (selectedSha !== params.sourceSha) {
+      throw new Error("Registry checkout differs from the selected qualification source");
+    }
+    await installPackageSourceDeps(sourceDir);
+    return createPrepublishPluginRegistryArtifact({ ...params, repoRoot: sourceDir });
+  } catch (error) {
+    resolveError = error;
+    throw error;
+  } finally {
+    await cleanupPackageSourceWorktree(sourceDir, { resolveError });
+  }
+}
+
 async function moveNewestPackedTarball(outputDir: string, packOutput: string, outputName: string) {
   let filename = "";
   let parsed;

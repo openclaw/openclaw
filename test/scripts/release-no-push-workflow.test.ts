@@ -20,6 +20,7 @@ import { parse } from "yaml";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   evaluateWorkflowCondition,
+  evaluateWorkflowExpression,
   runWorkflowCommand,
   runWorkflowShellScript,
 } from "./ci-workflow.test-support.js";
@@ -1332,6 +1333,21 @@ describe("release validation no-push transport", () => {
     const live = job(release, "live_repo_e2e_release_checks");
     const docker = job(release, "docker_e2e_release_checks");
     const acceptance = job(release, "package_acceptance_release_checks");
+    const revision = "a".repeat(40);
+    for (const phase of ["candidate", "all"]) {
+      const binding = (expected_sha: string, package_mode = "artifact") =>
+        evaluateWorkflowExpression(preparePackage.outputs?.qualification_source_sha, {
+          repository: "openclaw/openclaw",
+          eventName: "workflow_dispatch",
+          runAttempt: 1,
+          inputs: { expected_sha },
+          resolveTargetOutputs: { revision, phase, package_mode },
+        });
+      expect(binding(revision)).toBe(revision);
+      expect(binding("")).toBe("");
+      expect(binding("b".repeat(40))).toBe("");
+      expect(binding(revision, "ref")).toBe("");
+    }
     expectReadOnlyPackagePermission(preparePackage);
     expectReadOnlyPackagePermission(live);
     expectReadOnlyPackagePermission(docker);

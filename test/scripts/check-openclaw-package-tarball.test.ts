@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -231,6 +232,24 @@ describe("check-openclaw-package-tarball", () => {
     );
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("snapshot digest/size mismatch");
+  });
+
+  it("removes private snapshots on qualification failure without deleting caller files", () => {
+    const root = tempDirs.make("openclaw-qualification-");
+    const tarball = join(root, "input.tgz");
+    writeCraftedTarball(tarball, [{ path: "package/package.json", type: "File", body: "{}" }]);
+    const digest = createHash("sha256").update(readFileSync(tarball)).digest("hex");
+    const result = spawnSync(
+      process.execPath,
+      [PUBLIC_CHECK_SCRIPT, tarball, `--qualification-artifact=${"0".repeat(40)}:${digest}`],
+      { encoding: "utf8", env: { ...process.env, TMPDIR: root, TMP: root, TEMP: root } },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("rev-parse");
+    expect(
+      readdirSync(root).filter((name) => name.startsWith("openclaw-package-tarball-")),
+    ).toEqual([]);
+    expect(existsSync(tarball)).toBe(true);
   });
 
   it("rejects owner-only tar entry modes", () => {

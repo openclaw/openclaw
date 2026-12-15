@@ -492,6 +492,11 @@ async function scanTarball(archivePath: string): Promise<{
 const archiveRoot =
   cliArgs.extraction?.workspace ??
   fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-package-tarball-"));
+// The extract-only workspace belongs to the caller. All other CLI exits, including
+// thrown source qualification errors and fail(), must release our private copy.
+if (!cliArgs.extraction) {
+  process.once("exit", () => fs.rmSync(archiveRoot, { recursive: true, force: true }));
+}
 const archiveSnapshot = path.join(archiveRoot, "candidate.tgz");
 const extractDir = path.join(archiveRoot, "extract");
 let normalized: string[];
@@ -549,9 +554,6 @@ try {
     }),
   );
 } catch (error) {
-  if (!cliArgs.extraction) {
-    fs.rmSync(archiveRoot, { recursive: true, force: true });
-  }
   fail(`OpenClaw package tarball preflight failed:\n${coerceErrorMessage(error)}`);
 }
 if (cliArgs.extraction) {
@@ -860,12 +862,10 @@ errors.push(
 );
 
 if (errors.length > 0) {
-  fs.rmSync(archiveRoot, { recursive: true, force: true });
   fail(`OpenClaw package tarball integrity failed:\n${errors.join("\n")}`);
 }
 
 for (const warning of warnings) {
   console.warn(`OpenClaw package tarball integrity warning: ${warning}`);
 }
-fs.rmSync(archiveRoot, { recursive: true, force: true });
 console.log("OpenClaw package tarball integrity passed.");

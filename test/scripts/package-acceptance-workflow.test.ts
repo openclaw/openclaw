@@ -3814,6 +3814,9 @@ function packageAcceptanceRegistryTuple(overrides: Record<string, string> = {}) 
 }
 
 function runPackageAcceptanceResolveScript(params: {
+  qualificationSha?: string;
+  wrongVersion?: boolean;
+  failResolver?: boolean;
   candidateArtifactJson?: string;
   prepublishPluginRegistryJson?: string;
   source: "artifact" | "npm" | "ref" | "trusted-url" | "url";
@@ -3833,12 +3836,27 @@ function runPackageAcceptanceResolveScript(params: {
   mkdirSync(artifactDir, { recursive: true });
   const nodePath = resolve(binDir, "node");
   const artifactPath = resolve(artifactDir, "openclaw-current.tgz");
+  writeExecutable(resolve(binDir, "git"), "#!/bin/sh\nexit 0\n");
+  const registryPath = resolve(workdir, "registry-input.json");
+  mkdirSync(resolve(workdir, "scripts"));
+  writeFileSync(
+    resolve(workdir, "scripts/resolve-openclaw-package-candidate.mts"),
+    `
+    import { writeFileSync } from "node:fs";
+    export function prepareTrustedPluginRegistry(input) {
+      writeFileSync("registry-input.json", JSON.stringify(input));
+      return { manifestSha256: "c".repeat(64) };
+    }
+  `,
+  );
   const artifactBody = "package acceptance artifact";
   writeFileSync(artifactPath, artifactBody);
   writeFileSync(
     nodePath,
     `#!/bin/sh
-printf "%s\\n" "$@" > "$CAPTURE_PATH"
+printf "%s\\n" "$@" >> "$CAPTURE_PATH"
+if [ "$FAIL_RESOLVER" = true ]; then exit 42; fi
+if [ "$WRONG_VERSION" = true ]; then PACKAGE_VERSION=wrong; fi
 if [ "$SOURCE" = "artifact" ]; then
   mkdir -p .artifacts/docker-e2e-package
   printf '{"name":"openclaw","sha256":"%s","packageSourceSha":"%s","version":"%s"}\\n' \
@@ -3852,6 +3870,9 @@ fi
     cwd: workdir,
     env: {
       CAPTURE_PATH: capturePath,
+      QUALIFICATION_SOURCE_SHA: params.qualificationSha ?? "",
+      FAIL_RESOLVER: String(params.failResolver ?? false),
+      WRONG_VERSION: String(params.wrongVersion ?? false),
       GITHUB_OUTPUT: outputPath,
       OPENCLAW_TRUSTED_PACKAGE_TOKEN: "",
       PACKAGE_FILE_NAME: "openclaw-current.tgz",
@@ -3871,8 +3892,12 @@ fi
       TRUSTED_SOURCE_ID: "",
     },
   });
-  const args = result.status === 0 ? readFileSync(capturePath, "utf8") : "";
-  return { args, result };
+  return {
+    args: readOptionalText(capturePath),
+    registry: readOptionalText(registryPath),
+    output: readOptionalText(outputPath),
+    result,
+  };
 }
 
 function runPackageAcceptanceBaselineStep(params: {
@@ -8916,6 +8941,44 @@ test "$package_manager" = "pnpm@12.1.0"
     });
     expect(ambiguous.result.status).toBe(1);
     expect(ambiguous.result.stderr).toContain("Prerelease plugin registry inputs disagree.");
+  });
+
+  it("prepares the trusted Telegram registry only after exact artifact verification", () => {
+    const input = {
+      source: "artifact",
+      telegramMode: "mock-openai",
+      qualificationSha: "a".repeat(40),
+    } as const;
+    const generated = runPackageAcceptanceResolveScript(input);
+    expect(generated.result.status, generated.result.stderr).toBe(0);
+    expect(generated.args).not.toContain("--plugin-registry-output-dir");
+    expect(generated.args).toContain(`--qualification-source-sha\n${input.qualificationSha}\n`);
+    expect(JSON.parse(generated.registry)).toEqual({
+      sourceSha: input.qualificationSha,
+      candidateVersion: "2026.8.26",
+      outputDir: ".artifacts/package-acceptance-telegram-plugin-registry",
+      requiredPackages: ["@openclaw/codex"],
+    });
+    expect(generated.output).toContain(`qualified_registry_sha256=${"c".repeat(64)}\n`);
+    for (const override of [
+      { wrongVersion: true },
+      { failResolver: true },
+      { qualificationSha: "b".repeat(40) },
+    ]) {
+      const rejected = runPackageAcceptanceResolveScript({ ...input, ...override });
+      expect(rejected.result.status).not.toBe(0);
+      expect(rejected.registry).toBe("");
+    }
+    for (const override of [
+      { telegramMode: "none" } as const,
+      { candidateArtifactJson: '{"packagePublished":true}' },
+      { prepublishPluginRegistryJson: JSON.stringify(packageAcceptanceRegistryTuple()) },
+    ]) {
+      const skipped = runPackageAcceptanceResolveScript({ ...input, ...override });
+      expect(skipped.result.status, skipped.result.stderr).toBe(0);
+      expect(skipped.registry).toBe("");
+      expect(skipped.args).not.toContain("--plugin-registry-output-dir");
+    }
   });
 
   it("generates a Telegram-only registry only for direct ref or artifact candidates", () => {

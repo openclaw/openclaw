@@ -23,6 +23,7 @@ import {
   main,
   moveNewestPackedTarballForTest,
   parseArgs,
+  prepareTrustedPluginRegistry,
   readArtifactPackageCandidateMetadata,
   resolveNpmPackageCandidatePackRunner,
   runCommandForTest,
@@ -1273,6 +1274,15 @@ esac
     process.env.FAKE_SOURCE_SHA = sourceSha;
     try {
       await withArtifactFixtureCommands(fixture, async () => {
+        await expect(
+          prepareTrustedPluginRegistry({
+            sourceSha,
+            candidateVersion: "2026.8.26",
+            outputDir: fixture.registryDir,
+            requiredPackages: ["@openclaw/codex"],
+          }),
+        ).rejects.toThrow("not reachable from an OpenClaw branch or release tag");
+        expect(await readFile(fixture.gitLog, "utf8")).not.toContain("worktree add");
         await expect(
           main([
             ...fixture.args,

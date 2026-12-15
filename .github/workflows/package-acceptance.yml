@@ -852,17 +852,22 @@ jobs:
           fi
 
           set --
+          prepare_qualified_registry=false
           if [[ -z "$PREPUBLISH_PLUGIN_REGISTRY_JSON" &&
                 "${PUBLISHED_ARTIFACT:-false}" != "true" &&
                 "$TELEGRAM_MODE" != "none" &&
                 ("$SOURCE" == "ref" || "$SOURCE" == "artifact") ]]; then
-            set -- \
-              --plugin-registry-output-dir .artifacts/package-acceptance-telegram-plugin-registry \
-              --required-plugin-packages-json '["@openclaw/codex"]'
+            if [[ -n "${QUALIFICATION_SOURCE_SHA:-}" ]]; then
+              prepare_qualified_registry=true
+            else
+              set -- \
+                --plugin-registry-output-dir .artifacts/package-acceptance-telegram-plugin-registry \
+                --required-plugin-packages-json '["@openclaw/codex"]'
+            fi
           fi
 
           if [[ -n "${QUALIFICATION_SOURCE_SHA:-}" ]]; then
-            [[ "$QUALIFICATION_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$QUALIFICATION_SOURCE_SHA" == "$PACKAGE_SOURCE_SHA" ]] || exit 1
+            [[ "$SOURCE" == "artifact" && "$QUALIFICATION_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$QUALIFICATION_SOURCE_SHA" == "$PACKAGE_SOURCE_SHA" ]] || exit 1
             git -C . fetch --no-tags --no-recurse-submodules --depth=1 --refetch --no-filter origin "$QUALIFICATION_SOURCE_SHA"
             set -- "$@" --qualification-source-sha "$QUALIFICATION_SOURCE_SHA"
           fi
@@ -894,6 +899,19 @@ jobs:
               echo "Resolved package identity differs from the declared immutable tuple." >&2
               exit 1
             }
+          fi
+          if [[ "$prepare_qualified_registry" == true ]]; then
+            node --import tsx --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { prepareTrustedPluginRegistry } from './scripts/resolve-openclaw-package-candidate.mts';
+          const registry = await prepareTrustedPluginRegistry({
+            sourceSha: process.env.QUALIFICATION_SOURCE_SHA,
+            candidateVersion: process.env.PACKAGE_VERSION,
+            outputDir: '.artifacts/package-acceptance-telegram-plugin-registry',
+            requiredPackages: ["@openclaw/codex"],
+          });
+          appendFileSync(process.env.GITHUB_OUTPUT, `qualified_registry_sha256=${registry.manifestSha256}\n`);
+          NODE
           fi
 
       - name: Plan frozen source admission
@@ -1119,7 +1137,7 @@ jobs:
 
       - name: Upload Telegram prerelease plugin registry artifact
         id: upload_telegram_registry
-        if: steps.resolve.outputs.plugin_registry_manifest_sha256 != ''
+        if: steps.resolve.outputs.plugin_registry_manifest_sha256 != '' || steps.resolve.outputs.qualified_registry_sha256 != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           compression-level: 0
@@ -1133,7 +1151,7 @@ jobs:
         env:
           GENERATED_ARTIFACT_DIGEST: ${{ steps.upload_telegram_registry.outputs.artifact-digest }}
           GENERATED_ARTIFACT_ID: ${{ steps.upload_telegram_registry.outputs.artifact-id }}
-          GENERATED_MANIFEST_SHA256: ${{ steps.resolve.outputs.plugin_registry_manifest_sha256 }}
+          GENERATED_MANIFEST_SHA256: ${{ steps.resolve.outputs.plugin_registry_manifest_sha256 || steps.resolve.outputs.qualified_registry_sha256 }}
           SUPPLIED_REGISTRY_JSON: ${{ steps.registry_input.outputs.json }}
         shell: bash
         run: |
