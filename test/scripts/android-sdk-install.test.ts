@@ -57,6 +57,7 @@ function runInstall(failures: number, status = 1, message = zipError, teeFailure
       ...process.env,
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       ANDROID_SDK_ROOT: sdk,
+      GITHUB_ACTION_PATH: path.resolve(".github/actions/setup-android-toolchain"),
       RUNNER_TEMP: root,
       RUNNER_ARCH: "X64",
       INSTALL_SCREENSHOT_EMULATORS: "true",

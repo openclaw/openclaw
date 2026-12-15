@@ -6612,7 +6612,7 @@ jobs:
           test -c /dev/kvm
           /usr/bin/sudo /usr/bin/setfacl -m "u:$(id -un):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
-          sdkmanager --sdk_root="$ANDROID_SDK_ROOT" --install emulator "$SYSTEM_IMAGE"
+          bash .ci-harness/.github/actions/setup-android-toolchain/install-packages.sh emulator "$SYSTEM_IMAGE"
           acceleration="$(/usr/bin/timeout --signal=TERM --kill-after=2s 15s emulator -accel-check 2>&1)"
           printf '%s\n' "$acceleration"
           grep -Eiq '\bKVM\b.*\b(available|usable)\b' <<<"$acceleration"
