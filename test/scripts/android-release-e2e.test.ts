@@ -266,7 +266,7 @@ it.each([
         wearTestsAtBuild.push(readFileSync(path.join(options.cwd, wearTest), "utf8"));
         if (scenario.endsWith("build-failure")) {
           child.stderr.write(
-            "Could not GET 'https://dl.google.com/private/secret.pom?token=private'. Received status code 408 from server: Request Timeout",
+            "Could not GET 'https://dl.google.com/private/secret.pom?token=private'.\n   > Received status code 408 from server: Request Timeout",
           );
           return 1;
         }

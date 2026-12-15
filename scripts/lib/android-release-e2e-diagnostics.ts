@@ -1,17 +1,59 @@
 import path from "node:path";
 
-function gradleResolutionStage(failure: string) {
-  const targets = failure.matchAll(
-    /(?:could not (?:download|get(?: resource)?|head)|server returned HTTP response code: \d{3} for URL:)[ \t]+['"]?([^\s'"]+)|downloading from (https?:\/\/\S+) failed: timeout\b/giu,
-  );
+function gradleResolutionTarget(output: string, statusIndex: number | undefined) {
   let target: string | undefined;
-  for (const match of targets) {
-    const current = match[1] ?? match[2];
-    if (target && target !== current) {
+  let enclosingRequest: string | undefined;
+  let previousEnd = 0;
+  for (const line of output.matchAll(/[^\r\n]+/gu)) {
+    const text = line[0];
+    const requests = text.matchAll(
+      /(?:could not (?:download|get(?: resource)?|head)|server returned HTTP response code: \d{3} for URL:)[ \t]+['"]?([^\s'"]+)|downloading from (https?:\/\/\S+) failed: timeout\b/giu,
+    );
+    let request: string | undefined;
+    let ambiguous = false;
+    for (const match of requests) {
+      const current = match[1] ?? match[2];
+      ambiguous ||= Boolean(request && current !== request);
+      request = current;
+    }
+    if (statusIndex !== undefined) {
+      if (line.index + text.length > statusIndex) {
+        if (ambiguous || request) {
+          return ambiguous ? undefined : request;
+        }
+        const nested =
+          /^\s*(?:>\s*|Caused by:\s*)?(?:Received status code|Server returned HTTP response code)/iu.test(
+            text,
+          );
+        return nested && /^\r?\n$/u.test(output.slice(previousEnd, line.index))
+          ? enclosingRequest
+          : undefined;
+      }
+      enclosingRequest = ambiguous ? undefined : request;
+      previousEnd = line.index + text.length;
+      continue;
+    }
+    if (ambiguous) {
       return undefined;
     }
-    target = current;
+    if (!request || request === target) {
+      continue;
+    }
+    if (target) {
+      const label = target.includes("://") ? request : target;
+      const url = label === request ? target : request;
+      if (label.includes("/") || !url.split(/[?#]/u, 1)[0]?.endsWith(`/${label}`)) {
+        return undefined;
+      }
+      target = url;
+    } else {
+      target = request;
+    }
   }
+  return target;
+}
+
+function gradleResolutionStage(target: string | undefined) {
   if (!target) {
     return undefined;
   }
@@ -36,13 +78,7 @@ export function androidReleaseCommandFacts(
     /(?:status code|HTTP response code)[^\d\r\n]{0,8}(401|403|404|408|429|500|502|503|504)\b/iu.exec(
       output,
     );
-  const lineEnd = httpStatus ? output.indexOf("\n", httpStatus.index) : -1;
-  const resolutionFailure = httpStatus
-    ? output.slice(
-        output.lastIndexOf("\n", httpStatus.index) + 1,
-        lineEnd < 0 ? undefined : lineEnd,
-      )
-    : output;
+  const statusInStderr = httpStatus && httpStatus.index > stdout.length;
   const basename = path.basename(bin);
   const tool = ["adb", "avdmanager", "emulator", "aapt2", "apksigner", "node", "git"].includes(
     basename,
@@ -61,7 +97,12 @@ export function androidReleaseCommandFacts(
     tool,
     operation,
     buildResolutionStage: args.includes("scripts/run-android-gradle.mts")
-      ? gradleResolutionStage(resolutionFailure)
+      ? gradleResolutionStage(
+          gradleResolutionTarget(
+            httpStatus ? (statusInStderr ? stderr : stdout) : output,
+            statusInStderr ? httpStatus.index - stdout.length - 1 : httpStatus?.index,
+          ),
+        )
       : undefined,
     buildFailure:
       (

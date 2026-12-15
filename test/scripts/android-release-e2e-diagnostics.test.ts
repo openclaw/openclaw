@@ -137,6 +137,50 @@ it.each([
   expect(JSON.stringify(facts)).not.toMatch(/private|https/u);
 });
 
+it("uses the nested request URL rather than a Gradle artifact display name", () => {
+  const facts = commandFacts(
+    "node",
+    ["scripts/run-android-gradle.mts"],
+    "",
+    "Could not download private-1.2.jar (group:private:1.2)\n> Could not GET 'https://private-host/group/private/1.2/private-1.2.jar'.\n> Read timed out",
+  );
+  expect(facts.buildResolutionStage).toBe("artifact");
+  expect(facts.buildResolutionCause).toBe("timeout");
+  expect(JSON.stringify(facts)).not.toMatch(/private|https/u);
+});
+
+it.each([
+  [
+    "   > Could not GET 'https://private-host/private.pom'.\n      > Received status code 408 from server: Request Timeout",
+    "metadata",
+  ],
+  [
+    "Could not GET 'https://private-host/private.pom'.\nUnknownHostException: private-host\nReceived status code 408",
+    undefined,
+  ],
+  [
+    "Could not HEAD 'https://private-host/private.pom'.\n> UnknownHostException\nCould not GET 'https://private-host/other.jar'.\n> Received status code 408",
+    "artifact",
+  ],
+])("uses only the HTTP status's enclosing request: %s", (message, stage) => {
+  const facts = commandFacts("node", ["scripts/run-android-gradle.mts"], "", message);
+  expect(facts.buildHttpStatus).toBe("408");
+  expect(facts.buildResolutionStage).toBe(stage);
+  expect(JSON.stringify(facts)).not.toMatch(/private|https/u);
+});
+
+it.each([
+  ["Could not GET 'https://private/one.pom'.", "Received status code 408"],
+  ["", "Could not GET 'https://private/one.pom'.\n\nReceived status code 408"],
+  [
+    "",
+    "Could not download private.jar (group:private:1)\nCould not GET 'https://private/other.pom'.",
+  ],
+])("does not join independent Gradle failures: %s %s", (stdout, stderr) => {
+  const facts = commandFacts("node", ["scripts/run-android-gradle.mts"], stdout, stderr);
+  expect(facts.buildResolutionStage).toBeUndefined();
+});
+
 it("recognizes the wrapper's distribution HTTP failure, not a download progress line", () => {
   const url = "https://services.gradle.org/distributions/gradle-9.8.2-bin.zip";
   const args = ["scripts/run-android-gradle.mts", "--version"];
