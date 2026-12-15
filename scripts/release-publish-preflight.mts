@@ -193,9 +193,10 @@ export async function runReleasePublishPreflight(
       ? context.targetSha
       : await check(
           "release.tag",
-          "Release tag resolves to an exact commit.",
+          "GitHub verified the signed release tag and its exact commit.",
           `Verify refs/tags/${options.tag}; never move an already-published tag.`,
-          () => resolvePreflightTag(runGh, options.repo, options.tag),
+          () =>
+            resolvePreflightTag(runGh, options.repo, options.tag, { targetSha: context.targetSha }),
         );
   if (context.allowPlannedTag) {
     warn(
@@ -721,7 +722,10 @@ export async function runReleasePublishPreflight(
   );
   return {
     rows,
-    command: buildReleasePublishDispatchCommand(options, attempt, workflowRef, resume),
+    command:
+      context.allowPlannedTag || !releaseSha
+        ? "# Verify the remote signed release tag and repeat pinned preflight before dispatch."
+        : buildReleasePublishDispatchCommand(options, attempt, workflowRef, resume),
     failed: rows.some((row) => row.status === "FAIL"),
   };
 }

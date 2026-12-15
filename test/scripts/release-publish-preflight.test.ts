@@ -117,6 +117,25 @@ it("hands unverified bootstrap credentials to their owner in the rendered prefli
   }
 });
 
+it("withholds direct dispatch for a planned tag until pinned preflight runs again", async () => {
+  const report = await runReleasePublishPreflight(
+    {
+      repo: "openclaw/openclaw",
+      tag: `v${version}`,
+      workflowRef,
+      npmDistTag: "beta",
+      pluginPublishScope: "selected",
+      plugins: "@openclaw/fixture",
+      publishOpenclawNpm: false,
+      fullReleaseValidationRunId: "",
+    },
+    { targetSha, allowPlannedTag: true },
+  );
+  expect(report.failed).toBe(false);
+  expect(report.command).not.toContain("gh workflow run");
+  expect(report.command).toContain("signed release tag");
+});
+
 describe("release publish preflight core npm resume", () => {
   it.each([true, false])("reads the live registry when published=%s", async (published) => {
     vi.spyOn(console, "error").mockImplementation(() => {});

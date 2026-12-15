@@ -2466,6 +2466,7 @@ async function main() {
   });
   const evidence = {
     version: 1,
+    tagPublished,
     tag: options.tag,
     targetSha,
     workflowRef: options.workflowRef,
