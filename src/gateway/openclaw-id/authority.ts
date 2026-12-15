@@ -70,6 +70,7 @@ import {
 } from "./membership-views.js";
 import { createNodeInviteOperations } from "./node-invites.js";
 import { createRebindOperations } from "./rebind-operations.js";
+import { resetImpact } from "./remote-access-inventory.js";
 import { createTokenBindingOperations, type DeviceTokenRef } from "./token-binding-operations.js";
 import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 import { createUnlinkOperations } from "./unlink-operations.js";
@@ -551,6 +552,20 @@ export function createOpenClawIdAuthority(
     ...createTokenBindingOperations({ serialize, load, commit }),
 
     ...createRebindOperations({ serialize, load, commit }),
+    resetImpact() {
+      return serialize(async () => {
+        if (!loading) {
+          return {
+            ok: false,
+            code: "not_ready",
+            detail: "OpenClaw ID has not loaded yet",
+          } satisfies AuthorityRefusal;
+        }
+        await loading;
+        assertReadable();
+        return resetImpact(record, nowSeconds());
+      });
+    },
     ...createUnlinkOperations({ serialize, load, commit, emptyRecord }),
 
     redeem(
