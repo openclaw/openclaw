@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveFailoverReasonFromError } from "../../../agents/failover-error.js";
 import { projectInternalRealtimeVoicePublicConfig } from "../../../talk/provider-internal.js";
+import { stripReplicatedVoiceAliases } from "../../../talk/replicated-voice.js";
 import type { CreateTalkRealtimeRelaySessionParams } from "./state.js";
 
 export function resolveTalkRealtimeRelayPresentation(
@@ -23,7 +24,7 @@ export function resolveTalkRealtimeRelayPresentation(
   const publicConfig = projectInternalRealtimeVoicePublicConfig({
     provider: params.provider,
     providerConfig: params.providerConfig,
-    config: { model, voice },
+    config: stripReplicatedVoiceAliases({ model, voice }),
   });
   const publicModel = publicConfig.model;
   const publicVoice = normalizeOptionalString(publicConfig.voice);

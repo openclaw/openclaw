@@ -52,4 +52,28 @@ describe("resolveTalkRealtimeRelayPresentation", () => {
     expect(presentation.voice).toBeUndefined();
     expect(presentation.selection.voice).toBeUndefined();
   });
+
+  it("removes replicated voice IDs from a non-Google relay response", () => {
+    const provider = {
+      id: "openai",
+      label: "OpenAI Realtime",
+      defaultModel: "gpt-realtime",
+      models: ["gpt-realtime"],
+      voices: ["alloy"],
+      capabilities: {
+        transports: ["gateway-relay"],
+        inputAudioFormats: [],
+        outputAudioFormats: [],
+      },
+    } as unknown as RealtimeVoiceProviderPlugin;
+    const presentation = resolveTalkRealtimeRelayPresentation({
+      provider,
+      providerConfig: { model: "gpt-realtime", voice: "alloy" },
+      voice: "voicekey_AbCd+Ef/Gh==",
+      clientCapabilities: [],
+      voiceSelectionVoices: [],
+    });
+    expect(presentation.voice).toBeUndefined();
+    expect(presentation.selection.voice).toBeUndefined();
+  });
 });

@@ -37,6 +37,7 @@ import {
   canonicalizeRealtimeVoiceProviderId,
   getRealtimeVoiceProvider,
 } from "../../../talk/provider-registry.js";
+import { stripReplicatedVoiceAliases } from "../../../talk/replicated-voice.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "../../../tts/provider-registry.js";
 import { withSpeakerSelectionFallbackCompat } from "../../../tts/speaker.js";
 import { CODE_HEAVY_SPOKEN_FALLBACK, isCodeHeavySpeechText } from "../../../tts/speech-text.js";
@@ -63,22 +64,6 @@ import { talkVoiceHandlers } from "./voice.js";
 function canReadTalkSecrets(client: { connect?: { scopes?: string[] } } | null): boolean {
   const scopes = client?.connect?.scopes ?? [];
   return scopes.includes(ADMIN_SCOPE) || scopes.includes(TALK_SECRETS_SCOPE);
-}
-
-const REPLICATED_VOICE_ID_RE = /^(?:voice|voicekey)_[A-Za-z0-9_+/=-]+$/;
-const REALTIME_VOICE_ALIASES = ["voice", "speakerVoice", "speakerVoiceId"] as const;
-
-function stripReplicatedVoiceAliases(realtime: TalkRealtimeConfig): TalkRealtimeConfig {
-  const source = realtime as unknown as Record<string, unknown>;
-  let publicRealtime: Record<string, unknown> | undefined;
-  for (const field of REALTIME_VOICE_ALIASES) {
-    const value = source[field];
-    if (typeof value === "string" && REPLICATED_VOICE_ID_RE.test(value.trim())) {
-      publicRealtime ??= { ...source };
-      delete publicRealtime[field];
-    }
-  }
-  return (publicRealtime ?? source) as unknown as TalkRealtimeConfig;
 }
 
 function talkSpeakError(reason: TalkSpeakReason, message: string) {

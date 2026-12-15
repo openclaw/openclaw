@@ -18,7 +18,11 @@ import {
   resolveRealtimeVoiceProviderBrain,
   type InternalRealtimeVoiceProviderCapabilities,
 } from "../../talk/provider-internal.js";
-import { listRealtimeVoiceProviders } from "../../talk/provider-registry.js";
+import {
+  canonicalizeRealtimeVoiceProviderId,
+  listRealtimeVoiceProviders,
+} from "../../talk/provider-registry.js";
+import { isReplicatedVoiceId } from "../../talk/replicated-voice.js";
 import {
   getVoiceProviderConfig,
   providerMatchesId,
@@ -167,13 +171,20 @@ export async function buildTalkRealtimeConfig(
   });
   const provider = selectedProvider ?? voiceModelDefault?.provider;
   const model = normalizeOptionalString(talkRealtime?.model) ?? voiceModelDefault?.model;
+  const configuredVoice =
+    normalizeOptionalString(talkRealtime?.speakerVoice) ??
+    normalizeOptionalString(talkRealtime?.speakerVoiceId);
+  const canonicalProvider = canonicalizeRealtimeVoiceProviderId(provider, config);
+  const voice =
+    configuredVoice &&
+    (!isReplicatedVoiceId(configuredVoice) || !canonicalProvider || canonicalProvider === "google")
+      ? configuredVoice
+      : undefined;
   return {
     provider,
     providers: providerConfigs,
     model,
-    voice:
-      normalizeOptionalString(talkRealtime?.speakerVoice) ??
-      normalizeOptionalString(talkRealtime?.speakerVoiceId),
+    voice,
     instructions: normalizeOptionalString(talkRealtime?.instructions),
     mode: talkRealtime?.mode,
     transport: talkRealtime?.transport,

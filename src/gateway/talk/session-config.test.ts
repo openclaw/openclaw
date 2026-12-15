@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { RealtimeTranscriptionProviderPlugin } from "../../plugins/types.js";
 import {
+  buildTalkRealtimeConfig,
   buildTalkTranscriptionConfig,
   resolveConfiguredRealtimeTranscriptionProvider,
 } from "./session-config.js";
@@ -73,4 +74,40 @@ it("uses the Talk streaming provider before the Voice Call provider", async () =
     source: "streaming",
     provider: "keyed",
   });
+});
+
+it("keeps replicated voice IDs on the Google realtime route", async () => {
+  const statelessKey = "voicekey_AbCd+Ef/Gh==";
+  const openai = await buildTalkRealtimeConfig({
+    talk: {
+      realtime: {
+        provider: "openai",
+        model: "gpt-realtime",
+        speakerVoice: statelessKey,
+      },
+    },
+  });
+  expect(openai.voice).toBeUndefined();
+
+  const google = await buildTalkRealtimeConfig({
+    talk: {
+      realtime: {
+        provider: "google",
+        model: "gemini-4-live",
+        speakerVoice: statelessKey,
+      },
+    },
+  });
+  expect(google.voice).toBe(statelessKey);
+
+  const preset = await buildTalkRealtimeConfig({
+    talk: {
+      realtime: {
+        provider: "openai",
+        model: "gpt-realtime",
+        speakerVoice: "alloy",
+      },
+    },
+  });
+  expect(preset.voice).toBe("alloy");
 });
