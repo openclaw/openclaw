@@ -159,30 +159,32 @@ describe("configuration approval evidence", () => {
     ["acpx", "agents.custom"],
     ["codex", "appServer"],
     ["codex", "supervision.endpoints.review"],
-  ])("reviews bundled %s executable arguments at %s", (id, relativePath) => {
-    const path = `plugins.entries.${id}.config.${relativePath}`;
-    const executable = {
-      command: "/usr/bin/true",
-      args: ["--token", "synthetic-plugin-secret", "visible-argument"],
-    };
-    expect(configSet(path, executable)).toEqual({
-      description: `set config ${path} to ${JSON.stringify({
-        ...executable,
-        args: ["--token", "<redacted>", "visible-argument"],
-      })}`,
-    });
-    expect(configSet(`${path}.args[1]`, "synthetic-plugin-secret")).toEqual({
-      unavailable: true,
-      retry: "arguments",
-    });
-    expect(
-      describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}.args[0]` }),
-    ).toEqual({
-      unavailable: true,
-      retry: "arguments",
-    });
-    expect(isSystemAgentSensitiveConfigValueImpl(path, executable)).toBe(true);
-  });
+  ])("reviews bundled %s executable arguments at %s", (id, relativePath) =>
+    pluginMetadata!.run(() => {
+      const path = `plugins.entries.${id}.config.${relativePath}`;
+      const executable = {
+        command: "/usr/bin/true",
+        args: ["--token", "synthetic-plugin-secret", "visible-argument"],
+      };
+      expect(configSet(path, executable)).toEqual({
+        description: `set config ${path} to ${JSON.stringify({
+          ...executable,
+          args: ["--token", "<redacted>", "visible-argument"],
+        })}`,
+      });
+      expect(configSet(`${path}.args[1]`, "synthetic-plugin-secret")).toEqual({
+        unavailable: true,
+        retry: "arguments",
+      });
+      expect(
+        describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}.args[0]` }),
+      ).toEqual({
+        unavailable: true,
+        retry: "arguments",
+      });
+      expect(isSystemAgentSensitiveConfigValueImpl(path, executable)).toBe(true);
+    }),
+  );
 
   it("uses only the selected plugin owner's argv contract", () => {
     const executableSchema = {
@@ -239,16 +241,17 @@ describe("configuration approval evidence", () => {
     );
   });
 
-  it("requires a complete string array for the Codex argument-string form", () => {
-    const path = "plugins.entries.codex.config.appServer";
-    for (const args of ["--token synthetic-plugin-secret", ["--token", null]]) {
-      expect(configSet(`${path}.args`, args)).toEqual({ unavailable: true, retry: "arguments" });
-      expect(configSet(path, { command: "/usr/bin/true", args })).toEqual({
-        unavailable: true,
-        retry: "arguments",
-      });
-    }
-  });
+  it("requires a complete string array for the Codex argument-string form", () =>
+    pluginMetadata!.run(() => {
+      const path = "plugins.entries.codex.config.appServer";
+      for (const args of ["--token synthetic-plugin-secret", ["--token", null]]) {
+        expect(configSet(`${path}.args`, args)).toEqual({ unavailable: true, retry: "arguments" });
+        expect(configSet(path, { command: "/usr/bin/true", args })).toEqual({
+          unavailable: true,
+          retry: "arguments",
+        });
+      }
+    }));
 
   it.each(["workers.*.args", "workers.*.args.*"])(
     "retains owner sensitivity at %s when argv is declared",

@@ -148,13 +148,11 @@ function resolveMetadataConfigRedaction(
     argvPaths: [
       ...CORE_ARGV_PATHS,
       ...plugins.flatMap((plugin) =>
-        (plugin.configArgvPaths ?? []).map((path) => [
-          "plugins",
-          "entries",
-          normalizePluginPolicyId(plugin.id),
-          "config",
-          ...path.split("."),
-        ]),
+        (plugin.configArgvPaths ?? []).map((path) =>
+          ["plugins", "entries", normalizePluginPolicyId(plugin.id), "config"].concat(
+            path.split("."),
+          ),
+        ),
       ),
     ],
     pluginIds: new Set(
