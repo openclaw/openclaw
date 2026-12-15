@@ -394,6 +394,32 @@ describe("sessions.files RPC handlers", () => {
     expect(await errorType("get", `${prefix}.cache`)).toBe("session_file_not_found");
   });
 
+  it("keeps directories first and excludes symlinks from the browser entry cap", async () => {
+    for (let index = 0; index < 250; index += 1) {
+      const name = `a-${String(index).padStart(3, "0")}.txt`;
+      writeWorkspace(`exact/${name}`, "");
+      writeWorkspace(`mixed/${name}`, "");
+    }
+    writeWorkspace("mixed/zzz-dir/note.txt", "nested\n");
+    for (const dir of ["exact", "mixed"]) {
+      fs.symlinkSync(workspacePath("package.json"), workspacePath(dir, "00-link-file"));
+      fs.symlinkSync(workspacePath("src"), workspacePath(dir, "00-link-dir"), "dir");
+    }
+
+    const exact = await files.ok("list", { path: "exact" });
+    expect(exact.browser.entries).toHaveLength(250);
+    expect(exact.browser).not.toHaveProperty("truncated");
+    expect(exact.browser.entries.at(-1)).toMatchObject({ path: "exact/a-249.txt", kind: "file" });
+
+    const mixed = await files.ok("list", { path: "mixed" });
+    expect(mixed.browser).toMatchObject({ truncated: true });
+    expect(mixed.browser.entries).toHaveLength(250);
+    expect(mixed.browser.entries[0]).toMatchObject({ path: "mixed/zzz-dir", kind: "directory" });
+    expect(mixed.browser.entries).not.toContainEqual(
+      expect.objectContaining({ name: expect.stringMatching(/^00-link-/) }),
+    );
+  });
+
   it("truncates broad workspace searches by visited entries, not only by matches", async () => {
     for (let index = 0; index < 5_025; index += 1) {
       writeWorkspace(`bulk-${String(index).padStart(4, "0")}.txt`, "");
