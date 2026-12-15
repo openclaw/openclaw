@@ -424,9 +424,10 @@ a six-hour limit, so these watchers use regular VMs instead.
 
 Both release callers still pin the earlier Blacksmith watcher definition and run
 without Boat provisioning or cleanup jobs. Activation requires advancing both
-caller pins together and passing the two Boat secrets to the reusable workflow
-after qualification. Historical immutable watcher pins retain their original
-routing. The nightly watcher is unchanged: when `OPENCLAW_CI_RUNNER_BACKEND=boat`,
+caller pins together, passing the two Boat secrets, and setting `source_admitted`
+from successful target resolution after qualification. Historical immutable
+watcher pins retain their original routing. The nightly watcher is unchanged:
+when `OPENCLAW_CI_RUNNER_BACKEND=boat`,
 a short hosted job provisions its Boat VM and registers an ephemeral runner.
 
 This route requires the repository secrets `BOAT_API_KEY` and
@@ -436,11 +437,19 @@ GitHub App with organization self-hosted runner write access and a dedicated
 runner group. `OPENCLAW_RELEASE_RUNNER_GROUP` continues to select the existing
 hosted runners. App token creation must succeed before a VM is provisioned;
 a missing app ID or private key stops provisioning.
-The Boat runner group must admit the nightly workflow on `main` and, before
-activating the new watcher, Full Release Validation on its immutable `release-ci/`
-refs. The watcher checks out the caller's pinned tooling and admitted verifier.
-When changing the watcher definition, update both caller pins together. Install
-a Crabbox release supporting
+The Boat runner group must admit the nightly workflow on `main` and the exact
+`openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@<commit-sha>`
+revision used by both callers. Update that allowlist entry together with both
+caller pins. The watcher checks out the caller's pinned tooling and admitted
+verifier.
+
+After a watcher fails, cleanup removes its runner. A selective Watch retry fails
+promptly on a hosted runner instead of queuing against that deleted allocation.
+Re-run that watcher's **Provision Boat watcher** job to allocate a new runner
+and rerun Watch and cleanup as dependent jobs, preserving the execution plan.
+Retrying cleanup alone uses the attempt recorded by the original provision job.
+
+Install a Crabbox release supporting
 `actions register --receipt` and `actions unregister --receipt` before enabling
 the backend. The provisioning preflight rejects older clients before creating
 a VM.

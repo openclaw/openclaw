@@ -6,6 +6,9 @@ on:
       mode:
         type: string
         required: true
+      source_admitted:
+        type: boolean
+        required: true
       # Retained for callers pinned to the existing reusable-workflow interface.
       runner_label:
         type: string
@@ -75,7 +78,7 @@ jobs:
   provision:
     name: Provision Boat watcher
     if: >-
-      !cancelled() && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
+      !cancelled() && inputs.source_admitted && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
       (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
       startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
       (inputs.mode == 'decision' || inputs.mode == 'drain')
@@ -87,6 +90,7 @@ jobs:
       vm: ${{ steps.runner.outputs.vm }}
       runner: ${{ steps.runner.outputs.runner }}
       label: ${{ steps.runner.outputs.label }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - name: Checkout Boat runner tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -124,7 +128,8 @@ jobs:
       needs.provision.result == 'success'
     needs: [provision]
     runs-on: >-
-      ${{ fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.BOAT_RELEASE_RUNNER_GROUP),
+      ${{ needs.provision.outputs.attempt != format('{0}', github.run_attempt) && 'ubuntu-24.04' ||
+      fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.BOAT_RELEASE_RUNNER_GROUP),
       toJSON(needs.provision.outputs.label))) }}
     timeout-minutes: 720
     env:
@@ -140,6 +145,12 @@ jobs:
       npm_telegram_conclusion: ${{ steps.state.outputs.npmTelegram_conclusion }}
       performance_conclusion: ${{ steps.state.outputs.productPerformance_conclusion }}
     steps:
+      - name: Require a current-attempt Boat runner
+        if: needs.provision.outputs.attempt != format('{0}', github.run_attempt)
+        run: |
+          echo "::error::The previous attempt's Boat runner has been removed. Re-run this watcher's Provision Boat watcher job to allocate a new runner and rerun its dependent jobs."
+          exit 1
+
       - name: Checkout release state tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -268,10 +279,11 @@ jobs:
     name: Remove Boat watcher
     needs: [provision, watch]
     if: >-
-      always() && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
+      always() && inputs.source_admitted && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
       (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
       startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
-      (inputs.mode == 'decision' || inputs.mode == 'drain')
+      (inputs.mode == 'decision' || inputs.mode == 'drain') &&
+      (needs.provision.outputs.vm != '' || needs.provision.outputs.runner != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -304,3 +316,4 @@ jobs:
           app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
           vm: ${{ needs.provision.outputs.vm }}
           runner: ${{ needs.provision.outputs.runner }}
+          runner-attempt: ${{ needs.provision.outputs.attempt }}
