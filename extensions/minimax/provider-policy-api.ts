@@ -1,4 +1,3 @@
-// MiniMax policy module exposes static provider policy before runtime registration.
 import type { ProviderDefaultThinkingPolicyContext } from "openclaw/plugin-sdk/core";
 import { MINIMAX_M31_MODEL_ID, resolveMinimaxThinkingProfile } from "./thinking.js";
 

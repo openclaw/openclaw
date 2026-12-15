@@ -28,7 +28,6 @@ const idCopy =
 const idElements =
   '[class*="openclaw-id"], [id^="openclaw-id-"], [id^="openclaw-recovery-kit"], onepassword-save-button';
 
-// Assert DOM and accessible names, including hidden menu/dialog leftovers, not screenshots.
 async function expectNoIdUi(surface: Locator, omitLabsRow = false) {
   const content = await surface.evaluate((element, omitRow) => {
     const clone = element.cloneNode(true) as Element;
@@ -52,7 +51,6 @@ async function expectNoIdUi(surface: Locator, omitLabsRow = false) {
   expect.soft(await surface.locator(idElements).count()).toBe(0);
 }
 
-// A still-valid account left by an earlier enabled visit must not start owner notifications.
 async function seedStaleAccount(page: Page) {
   const account: OpenClawIdSignedIn = {
     sub: "synthetic-stale-owner",
@@ -77,7 +75,6 @@ suite.define(() => {
             JSON.stringify({ gatewayUrl, theme: "absolutely", themeMode: "system" }),
           );
         }, controlUiBundledGatewayUrl(suite.server.baseUrl));
-        // Mirror the HTTP-proven public attributes in the document before parsing starts.
         await page.route("**/openclaw-id/callback?*", async (route) => {
           const response = await page.request.get(suite.server.baseUrl);
           const body = (await response.text()).replace(
@@ -143,7 +140,6 @@ suite.define(() => {
               uiHints: {},
               version: "test",
             },
-            // The disabled Gateway advertises no Access plugin. Server-side filtering has its own proof.
             "plugins.controlUi.list": { revision: "id-off", plugins: [], diagnostics: [] },
             "sessions.search": { results: [], sessions: [] },
             "openclawId.status": {
@@ -157,7 +153,6 @@ suite.define(() => {
         };
         const gateway = await installMockGateway(page, scenario);
         await seedStaleAccount(page);
-        // Exercise the real HTTP bootstrap boundary without extending the shared mock contract.
         const bootstrap: ReturnType<typeof createControlUiMockBootstrapConfig> & {
           openclawIdEnabled?: boolean;
         } = createControlUiMockBootstrapConfig(scenario);
@@ -172,7 +167,6 @@ suite.define(() => {
             body: JSON.stringify(bootstrap),
           }),
         );
-        // Resolve hashed production chunks from sourcemaps so renaming an asset cannot hide a leak.
         const forbiddenModules = [
           "ui/src/components/openclaw-id/recovery-kit-form.tsx",
           "ui/src/lib/openclaw-id/onepassword-save.ts",
@@ -254,7 +248,6 @@ suite.define(() => {
             )
             .toBe(false);
 
-          // A new document also exercises the cold chat entry, not only a warm SPA transition.
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
           const composer = page.locator(".agent-chat__composer-combobox textarea:visible");
           await composer.fill("Keep this unsent draft");
@@ -280,7 +273,6 @@ suite.define(() => {
           await input.waitFor({ state: "hidden" });
           expect.soft(await composer.inputValue()).toBe("Keep this unsent draft");
 
-          // The retired plugin URL redirects to the Access page, which does not exist while off.
           await page.goto(`${suite.server.baseUrl}plugin?plugin=openclaw-id-access&id=access`);
           await page.getByText("Page not found", { exact: true }).waitFor();
           expect.soft(new URL(page.url()).pathname).toMatch(/\/access$/u);

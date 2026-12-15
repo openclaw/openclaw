@@ -8,7 +8,6 @@ import {
 import { upsertAcpSessionMeta } from "./session-meta-write.js";
 import { writeAcpSessionMetaForMigration } from "./session-meta.js";
 
-/** Independent canonical writers use the invocation's compiled storage runtime. */
 export async function writeAcpMetadataFromProcess(params: {
   mutation:
     | {

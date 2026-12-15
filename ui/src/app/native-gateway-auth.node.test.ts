@@ -191,7 +191,6 @@ describe("native authenticated Control UI", () => {
       location,
       localStorage: storage,
       OpenClawNativeGatewayAuth: bridge,
-      // Shipped legacy secrets must stay ignored even on bridge refusal/timeout.
       __OPENCLAW_NATIVE_CONTROL_AUTH__: {
         gatewayUrl,
         token: "legacy-bootstrap-token",
@@ -255,7 +254,6 @@ describe("native authenticated Control UI", () => {
       const deliver = (source: unknown, origin: string, target = gatewayUrl) =>
         deliverPort(channel.port2, source, origin, target);
       if (arrival === "before challenge") {
-        // Startup owns the listener, before the Gateway opens or sends a challenge.
         const startup = createGateway();
         expect(startup.nativeClient?.nativeConnectAuth).toBeTypeOf("function");
         deliver(null, "");
@@ -266,7 +264,6 @@ describe("native authenticated Control UI", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(socket.sent).toEqual([]);
         expect(localStorage.getItem(identityKey)).toBeNull();
-        // Page/iframe messages and a port for another route cannot select the transport.
         deliver(window, window.location.origin);
         deliver(null, "https://foreign.example");
         deliver(null, "", "wss://gateway.example/other/");
@@ -496,7 +493,6 @@ describe("native authenticated Control UI", () => {
       const first = connect();
       if (failure.startsWith("silent bridge")) {
         await vi.waitFor(() => expect(bridge.postMessage).toHaveBeenCalledOnce());
-        // Stop at the authorization deadline, before the local close's retry fires.
         await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS / 2);
       }
       await expectRejected(first);
@@ -542,10 +538,8 @@ describe("native authenticated Control UI", () => {
     }
     await expectRejected(socket);
     expect(wsInstances).toHaveLength(10);
-    // The refused document keeps its recovery path, once per five minutes.
     expect(gateway!.snapshot.phase).toBe("connecting");
     await vi.advanceTimersByTimeAsync(60_000);
-    // Page activation replaces the client: one immediate attempt, not a new fast budget.
     gateway!.connect();
     await expectRejected(currentSocket("activated", signedAt + 10));
     expect(wsInstances).toHaveLength(11);
@@ -559,7 +553,6 @@ describe("native authenticated Control UI", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(gateway!.snapshot.phase).toBe("connected");
 
-    // A grant restores fast recovery for the next refusal.
     bridge.postMessage.mockImplementation(refuse("Native grant unavailable"));
     recovered.emitClose(1006, "");
     await vi.advanceTimersByTimeAsync(800);
@@ -570,8 +563,6 @@ describe("native authenticated Control UI", () => {
 
   it("preserves the shipped iOS nonpersistent identity handoff", async () => {
     const deviceFamily = "iPhone";
-    // The existing iOS host seeds its nonpersistent WKWebView, rather than
-    // exposing a signing bridge. Exercise that shipped input with real signing.
     Object.assign(window, {
       __OPENCLAW_NATIVE_CONTROL_AUTH__: {
         gatewayUrl,

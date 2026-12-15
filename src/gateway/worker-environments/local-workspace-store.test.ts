@@ -73,22 +73,56 @@ beforeAll(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-it("settles unchanged manifest sweeps across reopen and resumes after a retirement", async () => {
-  const fixtureEnv = { ...process.env, OPENCLAW_STATE_DIR: dirs.make("workspace-sweep-demand-") };
-  const worktreeId = randomUUID();
+async function createConvertedWorkspace(worktreeId: string, fixtureEnv: NodeJS.ProcessEnv) {
   const rawManifest = serializeWorkerWorkspaceManifest({
     version: 1,
     baseCommit: "a".repeat(40),
     entries: [{ path: "keep.txt", type: "file", mode: 0o644, size: 1, sha256: "b".repeat(64) }],
   });
-  await withLocalWorkspaceStore({ worktreeId, env: fixtureEnv }, async (store) => {
+  return withLocalWorkspaceStore({ worktreeId, env: fixtureEnv }, async (store) => {
     const row = await store.create(localWorkspaceProjectionFixture(worktreeId, root));
-    await store.update(row, {}, undefined, {
+    return store.update(row, {}, undefined, {
       rawManifest,
       manifestRef: `sha256:${createHash("sha256").update(rawManifest).digest("hex")}`,
       buildCacheInputs: [],
     });
   });
+}
+
+it("prunes interrupted conversion leftovers once without rewriting a clean workspace", async () => {
+  const worktreeId = randomUUID();
+  const converted = await createConvertedWorkspace(worktreeId, env);
+  const { db } = openOpenClawStateDatabase({ env });
+  const manifest = readManifestRows(db, worktreeId);
+  const node = manifest.find((entry) => entry.path === "keep.txt");
+  assert.ok(node);
+  db.prepare(
+    "INSERT INTO local_workspace_manifest_nodes (worktree_id, path, node_json) VALUES (?, ?, ?)",
+  ).run(worktreeId, node.path, node.node_json);
+  let prunes = 0;
+  probe.command(stateWorker, (command, options, scope) => {
+    if (command.type === "localWorkspace.pruneLegacy") {
+      prunes++;
+    }
+    return scope.execute(command, options);
+  });
+  const reopen = () => withLocalWorkspaceStore({ worktreeId, env }, async (store) => store.get());
+  expect(await reopen()).toEqual(converted);
+  expect(prunes).toBe(1);
+  expect(
+    db
+      .prepare("SELECT path FROM local_workspace_manifest_nodes WHERE worktree_id = ?")
+      .all(worktreeId),
+  ).toEqual([]);
+  expect(await reopen()).toEqual(converted);
+  expect(readManifestRows(db, worktreeId)).toEqual(manifest);
+  expect(prunes).toBe(1);
+});
+
+it("settles unchanged manifest sweeps across reopen and resumes after a retirement", async () => {
+  const fixtureEnv = { ...process.env, OPENCLAW_STATE_DIR: dirs.make("workspace-sweep-demand-") };
+  const worktreeId = randomUUID();
+  await createConvertedWorkspace(worktreeId, fixtureEnv);
   const reads = vi.spyOn(stateRead, "startOpenClawStateReadOperation");
   const sweep = () =>
     sweepLocalWorkspaceManifests({

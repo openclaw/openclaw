@@ -140,7 +140,6 @@ describe("presence wire size", () => {
     const afterBytes = Buffer.byteLength(JSON.stringify(event(delta)));
     expect(afterBytes).toBeLessThan(500);
     expect(afterBytes).toBeLessThan(beforeBytes / 10);
-    console.info(`24-row presence event: full=${beforeBytes} B delta=${afterBytes} B`);
 
     const small = preparePresenceDelivery(client, source.slice(0, 1), [{ ts: 0, text: "" }], 3);
     expect(JSON.parse(`{${String(small.fragment).slice(1)}}`).payload).toMatchObject({

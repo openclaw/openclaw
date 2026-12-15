@@ -630,10 +630,15 @@ async function handlePreparedNodeEvent(
       }
       const { canonicalKey } = resolveSessionStoreIdentity({ cfg: getRuntimeConfig(), sessionKey });
       if (evt.event === "chat.subscribe") {
-        await ctx.nodeSubscribe(nodeId, canonicalKey, opts?.connId);
-      } else {
-        await ctx.nodeUnsubscribe(nodeId, canonicalKey, opts?.connId);
+        const subscribed = await ctx.nodeSubscribe(nodeId, canonicalKey, opts?.connId);
+        return {
+          ok: true,
+          event: evt.event,
+          handled: subscribed,
+          reason: subscribed ? "subscribed" : "operator_read_required",
+        };
       }
+      await ctx.nodeUnsubscribe(nodeId, canonicalKey, opts?.connId);
       return undefined;
     }
     case "exec.started":
@@ -643,10 +648,17 @@ async function handlePreparedNodeEvent(
     case "push.apns.register": {
       const obj = parseNodeEventPayload(evt.payloadJSON);
       if (!obj) {
-        return undefined;
+        return { ok: true, event: evt.event, handled: false, reason: "invalid_payload" };
       }
       const result = await registerNodeApnsEvent(ctx, nodeId, obj, opts);
-      return result === "pairing-changed" ? pairingChangedResult(evt.event) : undefined;
+      return result === "pairing-changed"
+        ? pairingChangedResult(evt.event)
+        : {
+            ok: true,
+            event: evt.event,
+            handled: result === "registered" || result === "revoked",
+            reason: result,
+          };
     }
     case NODE_HOST_STATS_EVENT: {
       const obj = parseNodeEventPayload(evt.payloadJSON);

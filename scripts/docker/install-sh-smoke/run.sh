@@ -42,7 +42,7 @@ UPDATE_BASELINE_TAG_URL="${OPENCLAW_INSTALL_UPDATE_BASELINE_TAG_URL:-}"
 UPDATE_EXPECT_VERSION="${OPENCLAW_INSTALL_UPDATE_EXPECT_VERSION:-}"
 UPDATE_TAG_URL="${OPENCLAW_INSTALL_UPDATE_TAG_URL:-}"
 FRESHNESS_VERSION="${OPENCLAW_INSTALL_FRESHNESS_VERSION:-latest}"
-# npm min-release-age is days; 10000 keeps the control failure independent of normal release cadence.
+
 FRESHNESS_MIN_RELEASE_AGE="${OPENCLAW_INSTALL_FRESHNESS_MIN_RELEASE_AGE:-10000}"
 FRESHNESS_NPM_VERSION="${OPENCLAW_INSTALL_FRESHNESS_NPM_VERSION:-11.19.0}"
 HEARTBEAT_INTERVAL="$(read_nonnegative_int_env OPENCLAW_INSTALL_SMOKE_HEARTBEAT_INTERVAL 60)"
@@ -121,7 +121,7 @@ run_with_heartbeat() {
   "$@" &
   command_pid=$!
   (
-    # Join the timer when the command finishes; killing only this shell orphans sleep.
+
     trap 'for timer_pid in $(jobs -pr); do kill "$timer_pid" >/dev/null 2>&1 || true; done; wait' EXIT
     trap 'exit 0' TERM INT
     while true; do
@@ -190,8 +190,8 @@ run_installer_pipeline() {
   local install_url="$1"
   shift
 
-  # Keep both pipeline processes under one timeout, and preserve download failures
-  # even when the installer shell consumes a partial response and exits cleanly.
+
+
   timeout --kill-after=30s "${INSTALL_COMMAND_TIMEOUT}s" \
     bash -o pipefail -c \
       'curl -fsSL --connect-timeout 30 --max-time 300 -- "$1" | bash -s -- "${@:2}"' \
@@ -214,8 +214,8 @@ run_install_smoke() {
 
     echo "==> Verify installed version"
     if [[ -n "${OPENCLAW_INSTALL_LATEST_OUT:-}" ]]; then
-      # Non-root installer smoke uses the public install script path, which
-      # resolves npm "latest" rather than this host-served candidate tarball.
+
+
       local latest_npm_version
       latest_npm_version="$(quiet_npm view "$PACKAGE_NAME" version 2>/dev/null || true)"
       if [[ -n "$latest_npm_version" ]]; then
@@ -350,8 +350,8 @@ run_update_smoke() {
   verify_installed_cli "$PACKAGE_NAME" "$UPDATE_BASELINE_VERSION"
 
   assert_update_smoke_offline
-  # The idle container owns no Gateway service; exercise the baseline updater
-  # before checking the candidate's already-current idle behavior independently.
+
+
   run_update_candidate "$UPDATE_BASELINE_VERSION" applied --no-restart
   echo "==> Verify candidate already-current no-op without a Gateway service"
   run_update_candidate "$UPDATE_EXPECT_VERSION" already-current
@@ -361,9 +361,9 @@ run_update_smoke() {
 }
 
 
-# Published 9.4 continues in its old process after a successful package swap.
-# Accept only the observed 9.4 -> 9.5 warning, after JSON and fresh CLI checks;
-# another executable on PATH or a fresh process warning is still real skew.
+
+
+
 verify_historical_self_update_warning() {
   local stderr="$1" outcome="$2" updater_status="$3"
   [[ "$PACKAGE_NAME" == "openclaw" && "$UPDATE_BASELINE_VERSION" == "2026.9.4" &&
@@ -380,8 +380,8 @@ verify_historical_self_update_warning() {
   local cmd_path npm_root fresh_output fresh_version
   cmd_path="$(bash --noprofile --norc -c 'hash -r; command -v "$1"' _ "$PACKAGE_NAME")" || return 1
   npm_root="$(quiet_npm root -g)" || return 1
-  # Bind the fresh PATH entry to the global package actually updated, not a
-  # different installation that happens to print the expected version.
+
+
   node - "$cmd_path" "$npm_root/$PACKAGE_NAME" "$UPDATE_EXPECT_VERSION" <<'NODE' || return 1
 const fs = require("node:fs");
 const path = require("node:path");
@@ -399,9 +399,9 @@ NODE
   [[ "$fresh_version" == "$UPDATE_EXPECT_VERSION" ]]
 }
 
-# Release-aware baselines (2026.12.1+) honor --no-restart by preparing the
-# candidate; the next Gateway start activates it. Require the same update run
-# to settle, then check an ordinary restart before returning the container to idle.
+
+
+
 activate_prepared_update() {
   local run_id="$1" expected_build="$2"
   local gateway_token

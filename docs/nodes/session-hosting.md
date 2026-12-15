@@ -164,6 +164,13 @@ mixed Gateway/node versions: update either side first, and older node hosts
 continue to use status polling. A newer node advertises `workerHost.statusWait: 1`
 only to a Gateway that announces the capability. Reconnects renegotiate support.
 
+Hosted turns report a cut-off reply, an unanswered tool failure, or a turn that ended
+without an answer with the same notice or warning as Gateway-local turns when the node
+supervisor and its installed worker bundle both support `worker-terminal-evidence-v1`.
+Such a bundle also receives the turn's reply expectation, so its settled-tool recovery
+allows an intentional `NO_REPLY` only where the turn allows silence. With an older node
+or bundle, the answer is still delivered without that notice or warning.
+
 Requester-scoped background-process Stop is optional and negotiated against both
 the connected node supervisor and its installed worker bundle. An older node
 can still run an admitted turn with the same permission mode, approval policy,
@@ -503,11 +510,24 @@ The session display retains the device and folder path. Deleting the session
 does not remove the existing folder.
 
 Device-folder sessions cannot move to another device or continue on the Gateway.
-Attachment staging is not supported for these sessions; use a managed workspace
-when you need to upload attachments. The Gateway Files panel and workspace reveal
-are unavailable for device-folder sessions; use the agent's file tools on the
-selected device instead. Gateway file operations reject these sessions rather
-than reading or writing a similarly named local workspace.
+In an open session you can paste, drop, or attach images: the model receives
+them directly, and OpenClaw never writes them into the folder. Images need a
+model with image input. The Gateway's attachment size limits apply, and the
+images in one message must fit the worker's 25 MiB input frame. If an image
+can't be decoded, the other images are still sent and the model is told to ask
+you to resend it. Other file attachments are refused because they would
+have to be copied into the folder; refer to files already in the folder by
+path, or use a managed workspace when you need to upload them. New Session
+doesn't accept attachments for an existing device folder: start the session
+without them, then send images in the chat.
+
+While the device is connected and runs the session, Session files, inline media
+previews, and relative links in replies read the folder through that device,
+including files from earlier messages. When the device is offline, these show
+the file as unavailable; the Gateway never reads a similarly named local path
+instead. Editing files from the Files panel and workspace reveal are unavailable
+for device-folder sessions; use the agent's file tools on the selected device
+instead.
 
 ### Restrict Linux worker filesystem access
 

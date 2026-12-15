@@ -293,6 +293,102 @@ describe("node exec events", () => {
     },
   );
 
+  it("revokes APNs completion consent on reconnect without enrolling a disabled phone", async () => {
+    const versions = new Map([
+      ["phone", { destinationHash: "initial", version: 7 }],
+      ["other", { destinationHash: "other", version: 3 }],
+    ]);
+    const { emit } = nodeFixture("phone", { agentFinishedPushVersions: versions });
+    const disable = (connected: boolean) =>
+      emit(
+        "push.apns.register",
+        { revokeOnly: true, agentFinished: false },
+        {
+          resolveApnsRegistrationGeneration: () => (connected ? "generation-phone" : null),
+        },
+      );
+    await expect(disable(false)).resolves.toEqual(
+      eventResult("push.apns.register", "pairing_changed"),
+    );
+    expect(versions.get("phone")?.version).toBe(7);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(disable(true)).resolves.toEqual(
+        eventResult("push.apns.register", "revoked", true),
+      );
+      expect(versions.has("phone")).toBe(false);
+      expect(versions.get("other")?.version).toBe(3);
+      expect(registerApns).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not allow an outstanding APNs opt-in to overtake revocation", async () => {
+    const versions = new NodeRegistry().agentFinishedPushVersions;
+    const { emit } = nodeFixture("phone", { agentFinishedPushVersions: versions });
+    const options = { resolveApnsRegistrationGeneration: () => "generation-phone" };
+    const write = createDeferred<{ updatedAtMs: number }>();
+    registerApns.mockReturnValueOnce(write.promise);
+    const enable = emit(
+      "push.apns.register",
+      { ...directRegistration, agentFinished: true },
+      options,
+    );
+    await waitForFast(() => expect(registerApns).toHaveBeenCalledOnce());
+    const revoke = emit("push.apns.register", { revokeOnly: true, agentFinished: false }, options);
+    write.resolve({ updatedAtMs: 12 });
+    await expect(enable).resolves.toEqual(eventResult("push.apns.register", "registered", true));
+    await expect(revoke).resolves.toEqual(eventResult("push.apns.register", "revoked", true));
+    expect(versions.has("phone")).toBe(false);
+    expect(registerApns).toHaveBeenCalledOnce();
+  });
+
+  it("acknowledges APNs opt-out only after the write succeeds on retry", async () => {
+    const versions = new Map([["phone", { destinationHash: "initial", version: 7 }]]);
+    const { emit } = nodeFixture("phone", { agentFinishedPushVersions: versions });
+    const options = { resolveApnsRegistrationGeneration: () => "generation-phone" };
+    const disable = () =>
+      emit("push.apns.register", { ...directRegistration, agentFinished: false }, options);
+    registerApns.mockRejectedValueOnce(new Error("write failed"));
+    await expect(disable()).resolves.toEqual(
+      eventResult("push.apns.register", "registration_failed"),
+    );
+    expect(versions.has("phone")).toBe(false);
+    const write = createDeferred<{ updatedAtMs: number }>();
+    registerApns.mockReturnValueOnce(write.promise);
+    const retry = disable();
+    await waitForFast(() => expect(registerApns).toHaveBeenCalledTimes(2));
+    write.resolve({ updatedAtMs: 8 });
+    await expect(retry).resolves.toEqual(eventResult("push.apns.register", "registered", true));
+    expect(versions.has("phone")).toBe(false);
+  });
+
+  it("keeps relay consent on grant renewal but not on a new relay destination", async () => {
+    const versions = new NodeRegistry().agentFinishedPushVersions;
+    const { emit } = nodeFixture("phone", { agentFinishedPushVersions: versions });
+    async function register(version: number, handle = relayRegistration.relayHandle) {
+      const payload = { ...relayRegistration, relayHandle: handle, sendGrant: `grant-${version}` };
+      registerApns.mockResolvedValueOnce({ ...payload, nodeId: "phone", updatedAtMs: version });
+      await expect(
+        emit(
+          "push.apns.register",
+          {
+            ...payload,
+            gatewayDeviceId: "gateway-device-1",
+            agentFinished: true,
+          },
+          { resolveApnsRegistrationGeneration: () => "generation-phone" },
+        ),
+      ).resolves.toEqual(eventResult("push.apns.register", "registered", true));
+    }
+    await register(7);
+    const original = versions.get("phone");
+    await register(8);
+    expect(versions.get("phone")).toBe(original);
+    expect(original?.version).toBe(8);
+    await register(9, "other-handle");
+    expect(versions.get("phone")).not.toBe(original);
+    expect(versions.get("phone")?.version).toBe(9);
+  });
+
   it.each(["gateway-device-1", "gateway-device-other"])(
     "accepts relay APNs registrations only for this gateway: %s",
     async (gatewayDeviceId) => {

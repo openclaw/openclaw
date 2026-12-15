@@ -1,4 +1,3 @@
-import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -46,6 +45,7 @@ import { invalidateNodeWakeState } from "../node-wake-state.js";
 import {
   forgetDeviceTokenBindings,
   hasOpenClawIdOperatorBinding,
+  isOpenClawIdBrowserDevice,
 } from "../openclaw-id/device-token-binding.js";
 import { broadcastRejectedDevicePairing } from "../pairing-events.js";
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
@@ -84,8 +84,7 @@ function isManagedByOpenClawId(
 ): boolean {
   return (
     device != null &&
-    device.clientId === GATEWAY_CLIENT_IDS.CONTROL_UI &&
-    !listApprovedPairedDeviceRoles(device).includes("node") &&
+    isOpenClawIdBrowserDevice(device) &&
     hasOpenClawIdOperatorBinding(device.deviceId.trim()) &&
     context.getRuntimeConfig().gateway?.openclawId?.enabled === true
   );

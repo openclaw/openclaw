@@ -93,8 +93,7 @@ export type SessionObserverState = SessionActivityNoteState & {
   digestCount: number;
   consecutiveFailures: number;
   lastDigestNoteSequence: number;
-  lastPreambleHeadline?: string;
-  lastPublishedPreambleHeadline?: string;
+  lastCompletedPreamble?: { itemId?: string; headline: string };
   previousDigest?: SessionObserverDigest;
   preparedPromise?: Promise<PreparedModel>;
   ownerAuthority?: Promise<AdmittedRunOperatorAuthority | undefined>;
@@ -118,7 +117,7 @@ export type DormantSessionObserverRun = Pick<
   | "revision"
   | "digestCount"
   | "consecutiveFailures"
-  | "lastPreambleHeadline"
+  | "lastCompletedPreamble"
   | "planProgress"
   | "previousDigest"
 >;
@@ -206,15 +205,14 @@ export function createDormantSessionObserverRun(
     revision: state.revision,
     digestCount: state.digestCount,
     consecutiveFailures: state.consecutiveFailures,
-    ...(state.lastPublishedPreambleHeadline
-      ? { lastPreambleHeadline: state.lastPublishedPreambleHeadline }
-      : {}),
+    lastCompletedPreamble: state.lastCompletedPreamble,
     planProgress: state.planProgress,
     previousDigest: state.previousDigest,
   };
 }
 
 export type SessionObserverDeps = {
+  onChanged?: (target: { key: string; agentId: string; storePath: string }) => void;
   getConfig: () => OpenClawConfig;
   subscribers: SessionMessageSubscriberRegistry;
   sessionEventSubscribers?: SessionEventSubscriberRegistry;

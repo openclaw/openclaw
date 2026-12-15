@@ -6,7 +6,6 @@ type AttachmentInputBindings = {
   camera?: { show(): void };
 };
 
-/** One mounted composer supplies its inputs and plus-menu anchor through refs. */
 export function createChatAttachmentInputHandle() {
   let bindings: AttachmentInputBindings | undefined;
   let anchor: HTMLElement | undefined;
@@ -15,7 +14,6 @@ export function createChatAttachmentInputHandle() {
     const input = bindings?.inputs[kind];
     if (input) {
       if (anchor) {
-        // iOS uses the input's rectangle. CSS anchors also account for layout containment.
         releaseInputAnchor();
         releaseInputAnchor = bindOverlayAnchor(input, anchor);
         input.style.display = "block";

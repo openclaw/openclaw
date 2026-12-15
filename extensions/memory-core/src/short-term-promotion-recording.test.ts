@@ -10,24 +10,8 @@ vi.mock("openclaw/plugin-sdk/memory-host-events", () => ({
   appendMemoryHostEvent: vi.fn(async () => {}),
 }));
 
-type RecallResult = Parameters<typeof recordShortTermRecalls>[0]["results"][number];
-
-function memoryRecallResult(
-  memoryPath: string,
-  startLine: number,
-  endLine: number,
-  score: number,
-  snippet: string,
-): RecallResult {
-  return { path: memoryPath, startLine, endLine, score, snippet, source: "memory" };
-}
-
-async function recordMemoryRecalls(
-  workspaceDir: string,
-  query: string,
-  results: RecallResult[],
-): Promise<void> {
-  await recordShortTermRecalls({ workspaceDir, query, results });
+function memoryRecallResult(memoryPath: string, score: number, snippet: string) {
+  return { path: memoryPath, startLine: 1, endLine: 1, score, snippet, source: "memory" as const };
 }
 
 async function readRecallStoreSnippets(workspaceDir: string): Promise<string[]> {
@@ -110,7 +94,7 @@ describe("short-term recall recording", () => {
         signalType: "daily",
         nowMs: Date.parse(nowIso),
         results: Array.from({ length: 32 }, () =>
-          memoryRecallResult("memory/2026-06-19.md", 1, 1, 0.9, snippet),
+          memoryRecallResult("memory/2026-06-19.md", 0.9, snippet),
         ),
       });
       const store = await testing.readRecallStore(workspaceDir, nowIso);
@@ -143,9 +127,11 @@ describe("short-term recall recording", () => {
   ])("records %s: %s", async (snippet, accepted) => {
     const workspaceDir = await createTempWorkspace("memory-promote-recording-");
     await fs.mkdir(path.join(workspaceDir, "memory", ".dreams"), { recursive: true });
-    await recordMemoryRecalls(workspaceDir, "session recap", [
-      memoryRecallResult("memory/2026-06-18.md", 1, 1, 0.92, snippet),
-    ]);
+    await recordShortTermRecalls({
+      workspaceDir,
+      query: "session recap",
+      results: [memoryRecallResult("memory/2026-06-18.md", 0.92, snippet)],
+    });
 
     expect(await readRecallStoreSnippets(workspaceDir)).toEqual(accepted ? [snippet] : []);
   });

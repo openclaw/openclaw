@@ -9,7 +9,6 @@ import { getSafeLocalStorage } from "../../../local-storage.ts";
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
-// Persisted preference key: renaming it would reset users' "Don't ask again" choice.
 const SKIP_REWIND_CONFIRM_PREFERENCE = "openclaw:skip-rewind-confirm";
 const CONFIRMED_ACTION_VIEWPORT_MARGIN_PX = 8;
 const CONFIRMED_ACTION_TRIGGER_GAP_PX = 6;
@@ -136,8 +135,6 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
   let cancel!: HTMLButtonElement;
   let yes!: HTMLButtonElement;
   let check!: HTMLInputElement;
-  // Virtual rows use transforms, so portal the dialog to keep its fixed
-  // coordinates relative to the viewport in web and native hosts.
   const disposePopover = render(
     () => (
       <Portal mount={owner.ownerDocument.body}>

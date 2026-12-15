@@ -206,7 +206,6 @@ describe("Control UI mount fallback", () => {
     rendered(win);
   });
   beforeEach(() => {
-    // JSDOM's iframe timers use the host timer functions.
     vi.useFakeTimers();
   });
 

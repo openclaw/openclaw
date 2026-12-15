@@ -45,7 +45,9 @@ import {
 } from "../knowledge-conversation-scribe.js";
 import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-program.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
+import { resolveEffectiveSessionReadOnly } from "../session-permission-exec-mode.js";
 import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
+import { promptToolsAllowRestrictsTools } from "../tool-policy-scope.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { isToolResultError } from "../tool-result-error.js";
 import type { AnyAgentTool } from "../tools/common.js";
@@ -97,11 +99,13 @@ import {
 import { openHarnessToolLoopback } from "./host-tool-loopback.js";
 import { bindHarnessTrajectory } from "./host-trajectory.js";
 import { createSessionNodeAuthorities } from "./node-execution-authority.js";
+import { runWithPromptToolNarrowingSettlement } from "./prompt-tool-narrowing.js";
 
 export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapabilityParams) {
   const attempt = params.attempt;
   const readToolPolicyConfig = captureHostToolPolicyConfigReader(attempt);
   let toolPolicyScope: "conversation" | "turn" | undefined;
+  const sessionEventSteerEligibility = { eligible: false, narrowed: false };
   const prepareContinuationRetryCount = attempt.prepareContinuationRetryCount;
   const requestCustody = captureExecRequestCustody(attempt);
   const runtimePluginToolGrant = attempt.runtimePluginToolGrant
@@ -454,6 +458,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           : {}),
         runtimePluginToolGrant,
         toolPolicyScope,
+        sessionEventSteerEligible: sessionEventSteerEligibility.eligible
+          ? () => sessionEventSteerEligibility.eligible
+          : undefined,
+        sessionEventSteerNarrowed: () => sessionEventSteerEligibility.narrowed,
         skillsSnapshot: options?.skillsSnapshot ?? skillsSnapshot,
         installedSkills: getInstalledSkills(
           effectiveOptions.sandbox,
@@ -498,6 +506,13 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const capabilities: AgentHarnessHostCapabilities = Object.freeze({
     kind: "agent-harness-host-capability" as const,
     version: 1 as const,
+    readOnly: resolveEffectiveSessionReadOnly({
+      sessionPermissionPolicy: attempt.permissionMode
+        ? { mode: attempt.permissionMode }
+        : undefined,
+      participationCeiling: readAdmittedRunOperatorAuthority(attempt.admittedRunContext)
+        ?.participationCeiling,
+    }),
     assertActive,
     ...bindHostContinuationRetryCount(prepareContinuationRetryCount, assertActive),
     captureRequestCustody: () => {
@@ -708,8 +723,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   return {
     capabilities,
     setInputAttachmentReadAllowed: media.setInputAttachmentReadAllowed,
-    setToolPolicyScope: (scope: "conversation" | "turn" | undefined) => {
+    setToolPolicyScope: (scope: "conversation" | "turn" | undefined, steerEligible?: boolean) => {
       toolPolicyScope = scope;
+      sessionEventSteerEligibility.eligible = scope === "conversation" && steerEligible === true;
+      sessionEventSteerEligibility.narrowed = false;
     },
     runWithScope: async <T>(run: () => Promise<T>) => {
       const preparedCaller = getGatewayToolCallerIdentity();
@@ -733,7 +750,13 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
             ...getPluginRuntimeGatewayRequestScope(),
             ...nodeAuthorities,
           },
-          run,
+          () =>
+            runWithPromptToolNarrowingSettlement((promptToolsAllow) => {
+              if (promptToolsAllowRestrictsTools(promptToolsAllow)) {
+                sessionEventSteerEligibility.eligible = false;
+                sessionEventSteerEligibility.narrowed = true;
+              }
+            }, run),
         );
       } finally {
         release?.();

@@ -52,7 +52,6 @@ def bounded_security(name, args):
         try:
             output, error = process.communicate(timeout=15)
         except subprocess.TimeoutExpired:
-            # Record only this task's command tree; do not sample unrelated processes.
             rows = subprocess.check_output(["ps", "-axo", "pid=,ppid=,uid=,comm="], env=env, text=True, timeout=10).splitlines()
             descendants = {process.pid}
             while True:
@@ -67,7 +66,6 @@ def bounded_security(name, args):
                 output, error = process.communicate(timeout=max(1, 180 - (time.monotonic() - started)))
             except subprocess.TimeoutExpired:
                 timed_out = True
-                # start_new_session gives this task an exclusive process group.
                 run(name + "-kill-owned-group", ["sudo", "-n", "/bin/kill", "-KILL", "--", "-" + str(process.pid)], check=False)
                 output, error = process.communicate(timeout=10)
     finally:
@@ -184,7 +182,6 @@ def admin_domain_fixture():
     except Exception as error:
         fixture["failure"] = {"type": type(error).__name__, "message": str(error)}
     finally:
-        # Setup/export failures must not prevent owned cleanup or the user-domain sibling.
         for name in attempted:
             if name in removal_attempted:
                 continue

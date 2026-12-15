@@ -478,8 +478,7 @@ async function gatherDaemonStatusImpl(
     try {
       if (opts.pluginVersionTarget === "restart") {
         const runningGatewayVersion = gatewayVersion ?? undefined;
-        if (!useNativeServiceTargetContext || (!targetServiceCommand && !loaded)) {
-        } else {
+        if (useNativeServiceTargetContext && (targetServiceCommand || loaded)) {
           const installRecords = await loadInstallRecords();
           if (hasOfficialPluginVersionCandidates({ installRecords, config: daemonCfg })) {
             if (!targetServiceCommand) {

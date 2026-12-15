@@ -1,12 +1,3 @@
-/**
- * Synthetic per-steer diagnostic lifecycle measurement; no Gateway, database or workspace I/O.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/diagnostic-state-measure.ts \
- *   --output <new-directory> [--baseline-dir <sparse-source-overlay> --expected-state idle]
- * Use four unchanged A/A runs, then five interleaved baseline/candidate pairs.
- * Repeat separately with --allocation or --cpu-profile; exclude profiled timings.
- * Acceptance: active exec stays processing, queued counts stay exact; report any CPU,
- * latency or allocation growth. This is a correctness repair, not a speedup claim.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -97,7 +88,7 @@ const finishTool = attempt.beginTool({
   toolCallId: "held-exec",
   deadlineAtMs: Date.now() + 600_000,
 });
-message.markProcessing(); // A pending input remains queued throughout the measured dispatches.
+message.markProcessing();
 const state = getDiagnosticSessionState(ref);
 const dispatch = () => {
   const steer = createMessage();

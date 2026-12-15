@@ -1,4 +1,3 @@
-// Publishes a Doctor pass's outcome to the updater that launched it.
 import type { beginDoctorMaintenance } from "../commands/doctor-maintenance.js";
 import { retainCurrentDeferredUpdateWarnings } from "../infra/deferred-update-warnings.js";
 import { resolveDoctorUpdateRun } from "../infra/update-deferred-model-retirement.js";

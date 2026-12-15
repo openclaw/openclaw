@@ -1,6 +1,3 @@
-// Protects the reset invariant: fresh-session preparation that cannot run
-// (missing backend or missing hook) records a visible outcome instead of
-// silently succeeding while the backend resumes the old conversation.
 import { describe, expect, it, vi } from "vitest";
 
 const logVerboseMock = vi.hoisted(() => vi.fn());

@@ -69,9 +69,6 @@ export function applyApprovalMigration(
     const paths = Array.isArray(node[field]) ? node[field] : [];
     node[field] = paths.filter((value) => value !== decision.item.path);
     if (decision.action === "exact") {
-      // Legacy rows do not contain a node-authoritative canonical path or the
-      // originating command. Keep only this path askable so its next use can
-      // record the complete exact tuple without changing the node-wide mode.
       pendingReapprovals.push(decision.item);
     }
   }

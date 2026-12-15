@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
+import type { CronJob } from "../cron/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -89,6 +90,7 @@ type AutomationNoticeOwner = {
   receiverKey?: string;
   notBeforeRunAtMs?: number;
   durableKey?: string;
+  restored?: boolean;
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
   prepare?: () => Promise<PreparedAutomationNotice>;
@@ -408,14 +410,19 @@ export function claimSystemEventTurn(
       ? []
       : events.filter((event) => turnOwners.get(event) === owner && current?.includes(event));
   };
+  const adopt = (selected: SystemEvent[]) => {
+    owner.started = true;
+    adoptSelectedSystemEventEntries(key, selected);
+  };
   return {
     start() {
-      if (currentEvents().length !== events.length) {
+      const current = currentEvents();
+      if (current.length !== events.length) {
         throw new Error("Session event occurrence was cancelled before admission");
       }
-      owner.started = true;
-      adoptSelectedSystemEventEntries(key, events);
+      adopt(current);
     },
+    settleStarted: () => adopt(currentEvents()),
     cancel: () => consumeSelectedSystemEventEntries(key, currentEvents()).length > 0,
     release() {
       const current = currentEvents();
@@ -436,6 +443,7 @@ export function enqueueAutomationSystemEvent(
   text: string,
   options: SystemEventOptions,
   automation: AutomationNoticeOwner,
+  pacedNoticeIds?: ReadonlySet<string>,
 ): "queued" | "coalesced" {
   automation.assertCurrent();
   if (
@@ -447,8 +455,7 @@ export function enqueueAutomationSystemEvent(
     return "coalesced";
   }
   const coalescing = automation.separateTurn ? undefined : automation.coalescing;
-  let coalesced = false;
-  if (coalescing) {
+  if (coalescing && !automation.restored) {
     coalescing.assertCurrent();
     for (const event of getSessionQueue(requireSessionKey(options.sessionKey))?.queue ?? []) {
       const owner = turnOwners.get(event);
@@ -468,29 +475,25 @@ export function enqueueAutomationSystemEvent(
         continue;
       }
       coalescing.assertCurrent();
-      coalesced = true;
-      break;
+      return "coalesced";
     }
   }
-  let pendingChars = coalesced ? 0 : estimateStringChars(text.trim());
-  let separatorChars = coalesced ? 0 : 1;
-  for (const pending of getSessionQueue(options.sessionKey)?.queue ?? []) {
-    const owner = turnOwners.get(pending)?.automation;
-    if (
-      !automation.separateTurn &&
-      !owner?.separateTurn &&
-      owner?.jobId === automation.jobId &&
-      owner.notBeforeRunAtMs === automation.notBeforeRunAtMs
-    ) {
-      pendingChars += separatorChars + estimateStringChars(pending.text);
-      separatorChars = 1;
+  let pendingChars = estimateStringChars(text.trim());
+  if (!automation.restored && !automation.separateTurn) {
+    for (const pending of getSessionQueue(options.sessionKey)?.queue ?? []) {
+      const owner = turnOwners.get(pending)?.automation;
+      if (
+        !owner?.separateTurn &&
+        owner?.jobId === automation.jobId &&
+        owner.notBeforeRunAtMs === automation.notBeforeRunAtMs &&
+        (!pacedNoticeIds || !owner.durableKey || pacedNoticeIds.has(owner.durableKey))
+      ) {
+        pendingChars += 1 + estimateStringChars(pending.text);
+      }
     }
   }
   if (pendingChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
     throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
-  }
-  if (coalesced) {
-    return "coalesced";
   }
   const event = enqueueOwnedSystemEventEntry(text, options, {
     allowDuplicate: true,
@@ -516,29 +519,48 @@ export function withdrawAutomationSystemEvents(field: "durableKey" | "receiverKe
   }
 }
 
+export function automationEndsAfterSuccess(job: Pick<CronJob, "schedule" | "trigger">) {
+  return job.schedule.kind === "at" || job.trigger?.once === true;
+}
+
 export async function prepareAutomationSystemEvents(
   sessionKey: string,
-  jobId: string,
+  job: Pick<CronJob, "id" | "schedule" | "trigger">,
   runAtMs?: number,
 ) {
   let selected: SystemEvent[] = [];
+  let overflowIds: Set<string> | undefined;
   let promptChars = 0;
+  const due: { event: SystemEvent; owner: AutomationNoticeOwner }[] = [];
   for (const event of getSessionQueue(sessionKey)?.queue ?? []) {
     const owner = turnOwners.get(event)?.automation;
     if (
-      owner?.jobId !== jobId ||
+      owner?.jobId !== job.id ||
       owner.separateTurn ||
       (owner.notBeforeRunAtMs !== undefined &&
         (runAtMs === undefined || runAtMs < owner.notBeforeRunAtMs))
     ) {
       continue;
     }
+    due.push({ event, owner });
+  }
+  if (due.length > 1 && due.every(({ owner }) => owner.durableKey !== undefined)) {
+    due.sort((a, b) => a.owner.durableKey!.localeCompare(b.owner.durableKey!));
+  }
+  const singleOccurrence =
+    automationEndsAfterSuccess(job) &&
+    due.every(({ owner }) => owner.notBeforeRunAtMs === due[0]!.owner.notBeforeRunAtMs);
+  for (const { event, owner } of due) {
     const nextChars = promptChars + (selected.length ? 1 : 0) + estimateStringChars(event.text);
-    if (nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
-      if (selected.length === 0) {
+    if (overflowIds || nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
+      if (selected.length === 0 || singleOccurrence) {
         throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
       }
-      break;
+      overflowIds ??= new Set();
+      if (owner.durableKey) {
+        overflowIds.add(owner.durableKey);
+      }
+      continue;
     }
     selected.push(event);
     promptChars = nextChars;
@@ -595,8 +617,19 @@ export async function prepareAutomationSystemEvents(
     release();
     throw error;
   }
+  const settleStarted = () => {
+    for (const event of selected) {
+      const owner = turnOwners.get(event);
+      if (owner) {
+        owner.started = true;
+      }
+    }
+    adoptSelectedSystemEventEntries(sessionKey, selected);
+    release();
+  };
   return {
     events: selected.map(cloneSystemEvent),
+    overflowIds,
     assertCurrent,
     release,
     bindCreation(operation: SessionEntryCreationOperation) {
@@ -611,12 +644,9 @@ export async function prepareAutomationSystemEvents(
     },
     start() {
       assertCurrent();
-      for (const event of selected) {
-        turnOwners.get(event)!.started = true;
-      }
-      adoptSelectedSystemEventEntries(sessionKey, selected);
-      release();
+      settleStarted();
     },
+    settleStarted,
   };
 }
 

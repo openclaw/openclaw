@@ -44,6 +44,7 @@ export class WorkerTunnelOwnerDisconnectedError extends Error {
 
 export class WorkerRunnerUnavailableError extends Error {
   readonly code = "runner-offline";
+  providerDispatchStarted?: false;
 
   constructor() {
     super(

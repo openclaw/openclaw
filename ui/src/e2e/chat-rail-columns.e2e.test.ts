@@ -168,8 +168,6 @@ function sidePanelBody(page: Page): Locator {
   return page.locator('.sidebar-region [data-region="side"]:not([hidden])');
 }
 
-// Scope tab queries to the side header so a panel promoted to main cannot add
-// its own strip to the side-panel assertions.
 const sidePanelTabLabelSelector = '[data-region-header="side"] .tabstrip-tab__label';
 
 function sideHeader(page: Page) {
@@ -325,7 +323,6 @@ async function captureRichPanel(page: Page, name: string, directory = proofDir) 
 }
 
 async function forEachPanelTheme(page: Page, run: (themeMode: "light" | "dark") => Promise<void>) {
-  // Finish in light mode so persistence runs once, independent of presentation.
   for (const themeMode of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: themeMode });
     await evaluateControlUiContext(page, (context, mode) => context.theme.setMode(mode), themeMode);
@@ -471,7 +468,6 @@ async function exerciseTabbedPanel(page: Page) {
   const divider = page.locator(".sidebar-column__divider");
   await dragDivider(page, divider, "x", -90);
   await expect.poll(() => panelSize(page, "width")).toBeGreaterThan(panelWidth + 70);
-  // The full gutter must grab without covering panel content.
   const widenedWidth = await panelSize(page, "width");
   const gutterWidth = (await divider.boundingBox())!.width;
   await dragDivider(page, divider, "x", 40, gutterWidth / 2 + 2);
@@ -495,7 +491,6 @@ async function exerciseTabbedPanel(page: Page) {
   const resizedHeight = await panelSize(page, "height");
   await page.mouse.move(80, 80);
   await page.mouse.click(300, 100);
-  // Blur the dragged divider before evidence capture.
   await divider.evaluate((element) => element.blur());
   await forEachPanelTheme(page, async (themeMode) => {
     await expect.poll(async () => (await dockLayout(page)).spansRegion).toBe(true);
@@ -576,7 +571,6 @@ async function exerciseTabbedPanel(page: Page) {
   await selectChatLayoutAction(page, /^(Side panel|Minimize side panel)$/);
   await rail.locator(".side-panel-launcher").waitFor();
   expect(await rail.locator(".tabstrip-tab").count()).toBe(0);
-  // Shrink: the Browser default can leave this saved column near its maximum.
   await dragDivider(page, divider, "x", 70);
   await expect.poll(() => panelSize(page, "width")).toBeLessThan(resizedWidth - 50);
   const emptyResizedWidth = await panelSize(page, "width");
@@ -631,10 +625,8 @@ async function exerciseTabbedPanel(page: Page) {
   });
   await openFromPlus(page, "Review");
   await rail.getByRole("button", { name: "Close tab: shell 1", exact: true }).click();
-  // Closing the last terminal tab removes the Terminal slot; Review stays.
   await expect.poll(() => tabLabels(page)).toEqual(["Review"]);
   await forEachPanelTheme(page, async (themeMode) => {
-    // A fitting strip must release its overflow classes and fade mask.
     await expect
       .poll(() =>
         rail.locator(sidePanelTabLabelSelector).evaluateAll((labels) =>

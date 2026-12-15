@@ -70,8 +70,6 @@ function fixture(ignore = "") {
       repoRoot: repository,
       syncRoot,
       base: "HEAD",
-      // Only the external selection response is a fixture. The producer and its
-      // registration, raw-tree sealing, lifecycle, and cleanup remain real.
       syncPlan: {
         command: process.execPath,
         args: [
@@ -175,7 +173,6 @@ it("requires known placement outside the effective Git workspace before recordin
   ] as const) {
     const result = spawnSync("git", ["rev-parse", "--show-toplevel"], {
       cwd,
-      // Native Crabbox resolves explicit relative routing against its child cwd.
       env: { ...relativeRouting, GIT_WORK_TREE: resolve(cwd, relativeRouting.GIT_WORK_TREE) },
       encoding: "utf8",
     });

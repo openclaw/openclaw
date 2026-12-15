@@ -43,6 +43,7 @@ import {
 import { localWorkspaceProjectionFixture } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceManifestAction } from "./local-workspace-store.types.js";
 import { withWorkspaceHashMemo } from "./workspace-hash-memo.js";
+import { MAX_RECONCILIATION_FILE_BYTES } from "./workspace-manifest.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -230,9 +231,13 @@ it.each(["inline", "CAS"] as const)(
   },
 );
 
-it.each(["canonical", "projection"] as const)(
-  "preserves opposite-side hash reuse after accepting changes toward %s",
-  async (target) => {
+it.each([
+  ["canonical", false],
+  ["projection", false],
+  ["canonical", true],
+] as const)(
+  "preserves hash reuse after accepting changes toward %s (oversized edit: %s)",
+  async (target, oversized) => {
     using database = new DatabaseSync(":memory:");
     const root = await fs.realpath(dirs.make("workspace-manifest-fingerprint-"));
     const canonicalRoot = path.join(root, "canonical");
@@ -319,7 +324,15 @@ it.each(["canonical", "projection"] as const)(
       await requireGit(canonicalRoot, ["add", "--all"]);
     };
     await changeFiles(target === "canonical" ? projectionRoot : canonicalRoot);
-    const action = { kind: "scan" as const, target, canonicalRoot };
+    if (oversized) {
+      await fs.truncate(path.join(projectionRoot, "kept.txt"), MAX_RECONCILIATION_FILE_BYTES + 1);
+    }
+    const action = {
+      kind: "scan",
+      target,
+      canonicalRoot,
+      omitOversizedFiles: oversized || undefined,
+    } as const;
     const checkpoint = await executeLocalWorkspaceManifestRead(
       readLocalWorkspaceManifestRows(database, { id: row.worktree_id, revision: 0, action }),
       action,
@@ -340,10 +353,10 @@ it.each(["canonical", "projection"] as const)(
       manifest: checkpoint,
     });
     const metrics = { contentHashCount: 0, memoHitCount: 0 };
-    const probe = {
-      kind: "probe" as const,
-      target: target === "canonical" ? ("projection" as const) : ("canonical" as const),
-      canonicalRoot,
+    const probe: LocalWorkspaceManifestAction = {
+      ...action,
+      kind: "probe",
+      target: oversized || target === "projection" ? "canonical" : "projection",
     };
     const observed = await withWorkspaceHashMemo(
       new Map(),
@@ -381,8 +394,8 @@ it.each(["canonical", "projection"] as const)(
         sha256: createHash("sha256").update(content).digest("hex"),
       });
     }
-    expect(metrics.contentHashCount).toBe(3);
-    expect(metrics.memoHitCount).toBe(1);
+    expect(metrics.contentHashCount).toBe(oversized ? 0 : 3);
+    expect(metrics.memoHitCount).toBe(oversized ? 3 : 1);
   },
 );
 

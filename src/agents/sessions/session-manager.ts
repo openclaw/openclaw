@@ -33,8 +33,10 @@ import {
   readSqliteDatabaseScopedWriteTokenForPath as readScopedWriteToken,
   sqliteSessionIdWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import { registerTurnObject } from "../../infra/turn-object-census.js";
 import type { Message } from "../../llm/types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
 import { SessionManagerBranching } from "./session-manager-branching.js";
 import { buildInitialContext, projectSessionModelContextEntries } from "./session-manager-codec.js";
@@ -420,6 +422,10 @@ export class SessionManager extends SessionManagerBranching {
         }
         for (const entry of entries) {
           entry.appendMode = "side";
+          const original = sources.get(entry.id);
+          if (entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE) {
+            Object.assign(entry, { supersedesEntryId: original?.id });
+          }
         }
         publication.buildIndex();
         for (const [id, parent] of this.opaqueParentsById) {
@@ -647,9 +653,15 @@ export class SessionManager extends SessionManagerBranching {
       limits?: SessionModelContextLimits;
     } = {},
   ): Promise<SessionManager> {
-    return readSessionManagerModelContextAsync(target, options, (context) =>
-      SessionManager.fromSelectedEntries(context.events, options.cwd, context.version),
-    );
+    return readSessionManagerModelContextAsync(target, options, (context) => {
+      const manager = SessionManager.fromSelectedEntries(
+        context.events,
+        options.cwd,
+        context.version,
+      );
+      registerTurnObject("session_manager", manager);
+      return manager;
+    });
   }
 
   private static fromSelectedEntries(

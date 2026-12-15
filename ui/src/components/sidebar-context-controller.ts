@@ -16,7 +16,6 @@ export const SidebarScrollContext = createContext<{
   subscribeScroll(listener: (delta: number) => void): () => void;
 } | null>(null);
 
-/** Preserve the shared sidebar's scroll position for each destination. */
 export function createSidebarScroll(
   host: Pick<
     AppSidebarBase,
@@ -94,7 +93,6 @@ export function createSidebarScroll(
       };
     },
     createRef() {
-      // The frame can disappear while its containing sidebar retains destination offsets.
       return elementRef((element: HTMLElement) => {
         scroller = element;
         const bound = observeScrollState(element, (next) =>

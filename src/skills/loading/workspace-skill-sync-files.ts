@@ -39,7 +39,6 @@ export type SkillsSyncFilesystemOperation =
   | { operation: "manifest"; target: SkillsSyncTarget; manifest: unknown };
 export type SkillsSyncFilesystemPrepared = { target: SkillsSyncTarget; manifest: unknown };
 
-/** Filesystem units keep fs-safe admission and effects on the existing skills worker. */
 export async function runSkillsSyncFilesystem(
   request: SkillsSyncFilesystemOperation,
   assertCurrent: () => void,
@@ -70,7 +69,6 @@ export async function runSkillsSyncFilesystem(
     return { target: { directory: request.directory, identity }, manifest };
   }
   const target = await root(request.target.directory, { assertBeforeMutation: assertCurrent });
-  // A later unit must keep the original target, even if another owner replaced its spelling.
   assertDirectoryIdentitySync(request.target.directory + path.sep + ".", request.target.identity);
   switch (request.operation) {
     case "remove-manifest":
@@ -157,7 +155,6 @@ async function removeSyncedSkillPath(
   assertCurrent?.();
 }
 
-// Recursive fs.cp does not expose custody checkpoints between its internal awaits and writes.
 async function copySkillTree(
   source: string,
   destination: string,
@@ -186,14 +183,12 @@ async function copySkillTree(
     stat.size === destinationStat.size &&
     stat.mode === destinationStat.mode
   ) {
-    // A same-size edit can share filesystem timestamps with the previous copy.
     const hashes = [
       sha256File(source, { maxBytes: stat.size }),
       sha256File(destination, { maxBytes: destinationStat.size }),
     ] as const;
     const [sourceContent, destinationContent] = await Promise.all(hashes).catch(
       async (error: unknown) => {
-        // A failed sibling must not release native custody before both descriptors close.
         await Promise.allSettled(hashes);
         throw error;
       },
@@ -244,7 +239,6 @@ async function copySkillTree(
       targetStat?.isDirectory() ? "dir" : "file",
     );
   } else {
-    // The pinned root revalidates custody after its awaits, at each mutation.
     await target.copyIn(`.${path.sep}${relativePath}`, source, {
       preserveSourceMode: true,
       sourceHardlinks: "allow",

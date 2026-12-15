@@ -1,10 +1,3 @@
-// Run from the checkout under test:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/bash-parser-memory.ts \
-//   --mode sequential --concurrency 64 --iterations 1 > sequential.jsonl
-// Repeat in a fresh process with --mode concurrent to compare retained high-water marks.
-// Node 26 reports cumulative V8 allocations without sampling or GC tracing.
-// This diagnostic calls production extraction/admission, never executes its synthetic commands,
-// and complements the >=10-minute built-Gateway workload rather than replacing it.
 import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { parseArgs } from "node:util";
@@ -121,7 +114,6 @@ function snapshot(label: string) {
       return {
         descriptor,
         linearBytes: memory.buffer.byteLength,
-        // RSS is attributed only when creation revealed one unambiguous anonymous mapping.
         mapping,
         candidateStarts,
       };

@@ -82,11 +82,9 @@ it("keeps an off-page personal pin current and releases its observations", async
     expect(sidebar.textContent).toContain("Updated research");
     expect(describe).toHaveBeenCalledTimes(3);
 
-    // A history response can admit a new generation without a session event.
     row = { ...row, sessionId: "successor-pin", label: "Recreated research", updatedAt: 30 };
     const reconcile = mounted.sessions.captureReconcile();
     expect(reconcile(row, undefined, { archivedFilter: "all" })).toBe(true);
-    // The next canonical page excludes the pin again after the supplemental read.
     await mounted.sessions.refresh({ agentId: "main", force: true });
     await vi.advanceTimersByTimeAsync(0);
     await settleLitElement(sidebar);

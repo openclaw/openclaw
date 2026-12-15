@@ -99,8 +99,6 @@ export function createFaceTimeConsultController(params: {
       }
       consult.cancelRequested = true;
       abortConsult(consult, "superseded");
-      // A terminal write may already have reached the provider. Never submit a
-      // second terminal result while its acknowledgement is pending.
       if (consult.terminalSubmitted) {
         continue;
       }
@@ -225,9 +223,6 @@ export function createFaceTimeConsultController(params: {
       await submitToolError(event, `Tool "${event.name}" not available`);
       return;
     }
-    // Caller speech can be a clarification or a request for progress. Keep the
-    // current task alive until the realtime model actually requests a new
-    // agent consult, which is the unambiguous replacement boundary.
     cancelPending();
     const turnId = params.ensureTurn();
     const consult: PendingAgentConsult = {

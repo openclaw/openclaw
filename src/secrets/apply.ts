@@ -54,7 +54,8 @@ import { resolveSecretRefValue } from "./resolve.js";
 import { prepareSecretsRuntimeSnapshot } from "./runtime.js";
 import { assertExpectedResolvedSecretValue } from "./secret-value.js";
 import { isNonEmptyString, isRecord } from "./shared.js";
-import { listSecretsDotEnvPaths, parseEnvAssignmentValue } from "./storage-scan.js";
+import { listSecretsDotEnvPaths } from "./storage-paths.js";
+import { parseEnvAssignmentValue } from "./storage-scan.js";
 
 type FileSnapshot = {
   existed: boolean;

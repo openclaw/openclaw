@@ -49,7 +49,6 @@ function readHistory(
 async function connectHistoryClient() {
   stubWindowGlobals();
   vi.stubGlobal("WebSocket", MockWebSocket);
-  // No RNG means no paired identity; this fixture exercises RPC ownership, not signing.
   vi.stubGlobal("crypto", { randomUUID: () => "history-read-fixture" });
   const timing = vi.fn();
   const client = new GatewayBrowserClient({ url: "ws://127.0.0.1:18789", onRequestTiming: timing });
@@ -60,7 +59,6 @@ async function connectHistoryClient() {
   vi.spyOn(socket, "send").mockImplementation((data) => {
     send(data);
     const frame = JSON.parse(data);
-    // A held history read still has a live server; answer its real liveness probe.
     if (frame.method === "health") {
       socket.emitMessage({ type: "res", id: frame.id, ok: true, payload: {} });
     }
@@ -116,7 +114,7 @@ describe("shared chat history transient recovery", () => {
     const isCurrent = () => state.sessionKey !== "agent:main:replacement";
     const reads =
       kind === "older"
-        ? [loadOlderChatHistoryPage(state, { cursor: "older-80" })]
+        ? [loadOlderChatHistoryPage(state, { cursor: "older-80" }).then((read) => read?.result)]
         : [
             readHistory(state.client!, "shared", isCurrent),
             readHistory(state.client!, "shared", isCurrent),
@@ -208,8 +206,6 @@ describe("shared chat history transient recovery", () => {
       const state = makeChatHost({
         requestHandlers: {
           "chat.history": () => {
-            // A suspended tab can observe an RPC timeout before its overdue reader timer runs.
-            // Close the elapsed window without firing the overdue abort timer.
             vi.setSystemTime(Date.now() + elapsedMs);
             if (elapsedMs !== 0) {
               const advanced = performance.now() + elapsedMs;
@@ -279,7 +275,6 @@ describe("shared chat history transient recovery", () => {
     await vi.advanceTimersByTimeAsync(0);
     const obsolete = reads()[1]!;
     retired.abort();
-    // Rejoin synchronously: cleanup of the retired producer may still be queued.
     const replacement = second ?? readHistory(client, "retirement-wire");
     void replacement.catch(() => undefined);
     await vi.advanceTimersByTimeAsync(0);
