@@ -8,17 +8,31 @@ import {
   setDeferredPluginMigrationConfigFacts,
 } from "../../config/deferred-plugin-migration-config.js";
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
+import { serializePluginInstallRecordMap } from "../../config/plugin-install-record-map.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import type { DeferredPluginMigration } from "../../infra/deferred-plugin-migrations.js";
 import { commitPluginInstallRecordsOnly } from "../../plugins/install-record-commit.js";
+import type { PluginInstallBatchTarget } from "../../plugins/install-runtime-batch.js";
+import { hashStableJson } from "../../plugins/installed-plugin-index-hash.js";
+import { artifactKey } from "../../plugins/installs.js";
 
-/**
- * Hooks for publishing changed plugin records. The combined writer commits the install index
- * before the config writer's `beforeCommit`, so `beforeRecordWrite` guards that index write and
- * `beforeCommit` the config write and the records-only index write; each first runs the caller's
- * `beforeRecordPublication` (an update copies its originals there, once).
- */
+export function collectPluginReloadTargets(
+  previous: Record<string, PluginInstallRecord>,
+  current: Record<string, PluginInstallRecord>,
+): PluginInstallBatchTarget[] {
+  const targets: PluginInstallBatchTarget[] = [];
+  for (const [pluginId, record] of Object.entries(current)) {
+    if (artifactKey(previous[pluginId]) !== artifactKey(record)) {
+      const publishedRecordsJson = serializePluginInstallRecordMap({ [pluginId]: record });
+      // SAFETY: The writer serialized this typed record map without changing its keys.
+      const published = JSON.parse(publishedRecordsJson) as Record<string, PluginInstallRecord>;
+      targets.push({ pluginId, installHash: hashStableJson(published[pluginId]) });
+    }
+  }
+  return targets;
+}
+
 export function createPluginRecordPublicationHooks(params: {
   beforeRecordPublication?: () => Promise<void>;
   configBeforeCommit?: () => void | Promise<void>;
@@ -41,18 +55,11 @@ export function createPluginRecordPublicationHooks(params: {
   };
 }
 
-/**
- * Publishes plugin records alone when convergence changes no config path: the config write would
- * only restamp the file, so a config path the update cannot write cannot fail converged plugin
- * work. Returns false when the config does not read as valid, leaving that case to the write.
- */
 export async function publishPluginRecordsWithoutConfigWrite(params: {
   previousInstallRecords: Record<string, PluginInstallRecord>;
   nextInstallRecords: Record<string, PluginInstallRecord>;
   nextConfig: OpenClawConfig;
-  /** The pending generation every other update read uses; without it such config reads invalid. */
   deferredPluginMigrations?: readonly DeferredPluginMigration[];
-  /** The planned config target; a re-pointed link must not receive these records. */
   assertConfigPathForWrite?: () => void;
   assertCurrent: () => void;
   beforeCommit: () => Promise<void>;
@@ -87,7 +94,6 @@ export async function publishPluginRecordsWithoutConfigWrite(params: {
     nextConfig: indexConfig,
     verifyConfigFresh: async () => {
       if (!(await readUnchanged())) {
-        // Classified as a config conflict: the index write is restored and the phase defers.
         throw new ConfigMutationConflictError(
           "Config changed while plugin install records were being published.",
         );

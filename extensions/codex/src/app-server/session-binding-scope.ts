@@ -2,7 +2,6 @@ import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-
 import type { CodexAppServerBindingIdentity } from "./session-binding-record.js";
 import type { CodexAppServerBindingStore } from "./session-binding.js";
 
-/** Carries one prepared run identity through callers that rederive it from public params. */
 export function scopeCodexRunBindingStore(params: {
   bindingStore: CodexAppServerBindingStore;
   logicalIdentity: Extract<CodexAppServerBindingIdentity, { kind: "session" }>;

@@ -1,4 +1,3 @@
-// Run with an isolated HOME/OPENCLAW_STATE_DIR and node --expose-gc --import ./scripts/tsx.mjs.
 import path from "node:path";
 
 const count = Number(process.argv[2] ?? 400);

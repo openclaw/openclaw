@@ -2,13 +2,13 @@ import type {
   ProjectRecord,
   ProjectRecent,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
 
 registerNewSessionSetupEnglish();
 
-/** Detects pasted clone URLs; the Gateway remains authoritative for host validation. */
 export function projectCloneInput(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed || trimmed.startsWith("-") || /\s/u.test(trimmed)) {
@@ -27,9 +27,8 @@ export type DraftRemoteProject = Readonly<{
 export function resolveProjectChip(params: {
   folder: string;
   workspace: string;
-  projectId: string;
+  selectedProject?: ProjectRecord;
   selectedRemoteProject: DraftRemoteProject | null;
-  projects: readonly ProjectRecord[];
   recents: readonly ProjectRecent[];
   projectQuery: string;
   freshWorkspace?: boolean;
@@ -39,9 +38,8 @@ export function resolveProjectChip(params: {
   showWorkspace: boolean;
 }> {
   const folder = params.folder.trim();
-  const selectedProject = params.projects.find((project) => project.id === params.projectId);
-  const normalizedQuery = params.projectQuery.trim().toLowerCase().normalize("NFC");
-  // Recent holds five rows; the workspace row takes one when present.
+  const selectedProject = params.selectedProject;
+  const normalizedQuery = foldSearchCase(params.projectQuery.trim()).normalize("NFC");
   const recentLimit = params.workspace ? 4 : 5;
   return {
     label: params.freshWorkspace
@@ -58,6 +56,6 @@ export function resolveProjectChip(params: {
       : params.recents.filter((recent) => recent.kind !== "project").slice(0, recentLimit),
     showWorkspace:
       !normalizedQuery ||
-      pathDisplayName(params.workspace).toLowerCase().normalize("NFC").includes(normalizedQuery),
+      foldSearchCase(pathDisplayName(params.workspace)).normalize("NFC").includes(normalizedQuery),
   };
 }

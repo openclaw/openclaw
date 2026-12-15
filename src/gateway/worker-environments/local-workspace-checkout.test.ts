@@ -7,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import * as checkoutConfig from "../../agents/worktrees/checkout-git-config.js";
 import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
 import * as worktreeGit from "../../agents/worktrees/git.js";
+import * as commandStdinFile from "../../process/command-stdin-file.js";
 import * as execution from "../../process/exec.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { prepareLocalWorkspaceCheckout } from "./local-workspace-checkout.js";
@@ -114,7 +115,6 @@ it.each([
     ]) {
       vi.stubEnv(key, "synthetic-host-only");
     }
-    // Observe process boundaries without executing Windows programs on a POSIX host.
     vi.spyOn(nativeWorktreeFilesystem, "remove").mockResolvedValue();
     const pack = path.join(root, "fixture.pack");
     await fs.writeFile(pack, "fixture");
@@ -249,7 +249,6 @@ it("filters URL and named-remote fetches without sharing host objects or credent
         ...args,
       );
     await fetch("fetch", "--no-tags", remote, ...heads.slice(1, 4));
-    // Inspect only present objects; asking cat-file for a missing blob would fetch it.
     expect(
       await git(destination, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"),
     ).not.toContain(obsoleteBlob);
@@ -313,13 +312,13 @@ it.for(["mkdir", "index-pack"] as const)(
       }
       return pack;
     });
-    const open = fs.open;
-    vi.spyOn(fs, "open").mockImplementation(async (filename, flags, mode) => {
-      const handle = await open(filename, flags, mode);
+    const open = commandStdinFile.openCommandStdinFile;
+    vi.spyOn(commandStdinFile, "openCommandStdinFile").mockImplementation(async (filename) => {
+      const input = await open(filename);
       if (phase === "index-pack" && filename === pack) {
         await retarget();
       }
-      return handle;
+      return input;
     });
     await expect(
       prepareLocalWorkspaceCheckout({

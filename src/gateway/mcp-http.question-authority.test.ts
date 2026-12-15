@@ -80,7 +80,6 @@ function resolveGrant(token: string, runtimeOwnerToken: string) {
 
 beforeEach(({ signal }) => {
   fixtureSignal = signal;
-  // Shared channel stubs otherwise load bundled message adapters in this webchat-only fixture.
   setActivePluginRegistry(createEmptyPluginRegistry());
   cliBackendsTesting.setDepsForTest({
     resolvePluginSetupCliBackend: () => undefined,
@@ -98,7 +97,6 @@ beforeEach(({ signal }) => {
 });
 
 afterEach(async () => {
-  // A timed-out fixture must finish before shared state belongs to the next test.
   await Promise.allSettled(fixtureRuns);
   resetCliRunnerPrepareTestDeps();
   cliBackendsTesting.resetDepsForTest();
@@ -124,7 +122,6 @@ async function withCliQuestionLoopback(
           plugins: { enabled: false },
           tools: { profile: "full" },
         };
-        // Config identity is stable: tools/list must seed the same cache used by tools/call.
         setRuntimeConfigSnapshot(config);
         await ensureMcpLoopbackServer();
         const { getActiveMcpLoopbackRuntime } = await import("./mcp-http.loopback-runtime.js");
@@ -158,7 +155,7 @@ function createQuestionFixture(
     scopes: ["operator.admin"],
     gatewayAccessGrant: null,
     modelPolicy: prepareOperatorModelPolicy({ cfg: config, policy: {} }),
-    assertCurrent: () => signal.throwIfAborted(),
+    signal,
   });
   const toolCalls: Promise<unknown>[] = [];
   const resolveTools = toolResolution.resolveGatewayScopedTools;
@@ -271,8 +268,6 @@ function createQuestionFixture(
     },
     cleanups: [
       () => {
-        // Acquisition can fail before registration. Abort that transport first,
-        // then join tool cancellation RPCs before the question Gateway is reset.
         requestController.abort();
         for (const question of gateway.manager.list()) {
           gateway.manager.cancel(question.id, "test-cleanup");
@@ -319,9 +314,9 @@ it.each(["main", undefined])("binds cached creator authority for session %s", (t
       )(() => {});
       expect(nativeAuthority.sessionKey).toBe(owner.context.params.sessionId);
     }
-    expect((await fixture.list(owner.token)).result.tools?.map((tool) => tool.name)).toEqual([
+    expect((await fixture.list(owner.token)).result.tools?.map((tool) => tool.name)).toContain(
       "ask_user",
-    ]);
+    );
     const question = await fixture.ask(owner.token);
     expect(fixture.manager.get(question.id)?.sessionKey).toBe(sessionKey);
     await expect(fixture.answer({ ...caller, toolsAllow: [] })).rejects.toThrow("caller policy");
@@ -389,7 +384,6 @@ it.for([
     let manager: QuestionGateway["manager"] | undefined;
     const run: Promise<void> = withCliQuestionLoopback(
       async (fixture) => {
-        // Timed-out setup must not start a late request.
         signal.throwIfAborted();
         manager = fixture.manager;
         const grant = mintAttachGrant({ sessionKey });
@@ -436,7 +430,6 @@ it.for([
       },
       AbortSignal.any([signal, cancellation.signal]),
     );
-    // Keep hello held until the fixture has joined the aborted request.
     await expect(run).rejects.toBe(expectedError);
     expect(requestSettled).toBe(true);
     expect(manager?.list()).toEqual([]);

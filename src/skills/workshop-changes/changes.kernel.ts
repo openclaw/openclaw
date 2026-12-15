@@ -8,7 +8,6 @@ import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import { getOpenClawStateFeatureSchemaSql } from "../../state/openclaw-state-feature-schema.js";
 
-// The table's CHECK constraints admit only these values.
 const WORKSHOP_CHANGE_ACTIONS = [
   "create",
   "patch",
@@ -36,26 +35,27 @@ export type WorkshopChange = {
   skillName: string;
   action: WorkshopChangeAction;
   actor: WorkshopActor;
-  /** One short human line, e.g. "patched step 3" or "created: <description>". */
   summary: string;
-  /** Snapshot taken before the change; absent when nothing existed to snapshot. */
   versionId?: string;
   sessionKey?: string;
   runId?: string;
   createdAtMs: number;
 };
 
-type ChangesDatabase = Pick<DB, "skill_workshop_changes">;
+type ChangesDatabase = Pick<DB, "skill_workshop_changes" | "skill_workshop_activity">;
 
 const MAX_CHANGES_PER_AGENT = 500;
 
 const ensureWorkshopChangesSchema = createSqliteSchemaEnsurer(
   () =>
-    getOpenClawStateFeatureSchemaSql("skill_workshop_changes", {
-      endMarker: "ON skill_workshop_changes(agent_id, created_at_ms);",
-    }),
+    [
+      getOpenClawStateFeatureSchemaSql("skill_workshop_changes", {
+        endMarker: "ON skill_workshop_changes(agent_id, created_at_ms);",
+      }),
+      getOpenClawStateFeatureSchemaSql("skill_workshop_activity"),
+    ].join("\n"),
   {
-    tables: ["skill_workshop_changes"],
+    tables: ["skill_workshop_changes", "skill_workshop_activity"],
     indexes: ["skill_workshop_changes_cursor_id_idx", "idx_skill_workshop_changes_agent_time"],
   },
 );
@@ -67,7 +67,6 @@ export type WorkshopChangesQuery = {
   runId?: string;
 };
 
-/** Appends one change and keeps the newest rows per agent. */
 export function recordWorkshopChangeInDatabase(
   database: OpenClawStateDatabase,
   change: WorkshopChange,
@@ -75,6 +74,7 @@ export function recordWorkshopChangeInDatabase(
   const { db } = database;
   if (isPostgresSqlConnection(db)) {
     ensureStatePostgresFragment(db, "skill_workshop_changes");
+    ensureStatePostgresFragment(db, "skill_workshop_activity");
   } else {
     ensureWorkshopChangesSchema(db);
   }
@@ -101,6 +101,32 @@ export function recordWorkshopChangeInDatabase(
       created_at_ms: change.createdAtMs,
     })),
   );
+  if (change.action === "archive") {
+    executeSqliteQuerySync(
+      db,
+      kysely
+        .deleteFrom("skill_workshop_activity")
+        .where("agent_id", "=", change.agentId)
+        .where("skill_name", "=", change.skillName),
+    );
+  } else {
+    executeSqliteQuerySync(
+      db,
+      kysely
+        .insertInto("skill_workshop_activity")
+        .values({
+          agent_id: change.agentId,
+          skill_name: change.skillName,
+          changed_at_ms: change.createdAtMs,
+        })
+        .onConflict((conflict) =>
+          conflict
+            .columns(["agent_id", "skill_name"])
+            .doUpdateSet({ changed_at_ms: change.createdAtMs })
+            .where("skill_workshop_activity.changed_at_ms", "<", change.createdAtMs),
+        ),
+    );
+  }
   executeSqliteQuerySync(
     db,
     kysely
@@ -120,7 +146,26 @@ export function recordWorkshopChangeInDatabase(
   );
 }
 
-/** Newest first; a database that never recorded a change has no table yet. */
+export function readWorkshopActivityInDatabase(
+  db: EngineConnection,
+  agentId: string,
+  skillName: string,
+): number | null {
+  if (!tableExists(db, "skill_workshop_activity")) {
+    return null;
+  }
+  const kysely = getNodeSqliteKysely<ChangesDatabase>(db);
+  const { rows } = executeSqliteQuerySync(
+    db,
+    kysely
+      .selectFrom("skill_workshop_activity")
+      .select("changed_at_ms")
+      .where("agent_id", "=", agentId)
+      .where("skill_name", "=", skillName),
+  );
+  return rows[0]?.changed_at_ms ?? null;
+}
+
 export function listWorkshopChangesInDatabase(
   db: EngineConnection,
   query: WorkshopChangesQuery,
@@ -144,7 +189,6 @@ export function listWorkshopChangesInDatabase(
     select.orderBy("created_at_ms", "desc").orderBy("cursor_id", "desc").limit(query.limit),
   ).rows;
   return rows.flatMap((row) => {
-    // The table CHECK constraints admit only these values; skip anything a future writer adds.
     if (!isWorkshopChangeAction(row.action) || !isWorkshopActor(row.actor)) {
       return [];
     }

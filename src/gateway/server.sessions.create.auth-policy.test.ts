@@ -114,7 +114,6 @@ it("retains committed initial turns and admitted inference through fencing and g
     pluginId: "initial-turn-source-fixture",
     hookName: "before_message_write",
     source: "test",
-    // Initial input approval runs through the real writer before dispatch.
     handler: () => {},
   };
   registry.typedHooks.push(hook);
@@ -128,8 +127,6 @@ it("retains committed initial turns and admitted inference through fencing and g
       assert(recorder);
       const input = readReplySourceInput(params.replyOptions);
       assert(input);
-      const authority = input.sourceAdapter?.authority;
-      assert(authority);
       expect(recorder.getPersistedMessage?.()).toBeDefined();
       scenario.dispatchStarted = true;
       scenario.dispatchEntered.resolve();
@@ -137,7 +134,6 @@ it("retains committed initial turns and admitted inference through fencing and g
       try {
         const persisted = await recorder.persistApproved();
         input.abortSignal.throwIfAborted();
-        authority.assertCurrent();
         if (persisted) {
           scenario.provider();
         }

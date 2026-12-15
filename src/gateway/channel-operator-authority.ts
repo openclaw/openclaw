@@ -1,5 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { roleScopesAllow } from "../shared/operator-scope-compat.js";
+import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
 import { parseUserChannelAuthorizationReference } from "../state/user-channel-authorization-reference.js";
 import {
@@ -21,6 +21,7 @@ import {
   resolvePreparedGatewayOperatorAccessAuthority,
 } from "./operator-access-policy.js";
 import { resolveIdentityOperatorScopes } from "./operator-identity-scopes.js";
+import type { OperatorRefusalCause } from "./operator-refusal.js";
 import {
   isNamedOperatorRoleEnforcementEnabled,
   isOperatorRoleEnforcedFor,
@@ -31,19 +32,18 @@ import {
   resolveOperatorRoleSelection,
 } from "./operator-role-policy.js";
 
-/** One-shot CLI owners retain the grant while checking their original installation's state. */
 export function resolveChannelOperatorAdminAuthority(
   cfg: OpenClawConfig,
   identity: UserChannelIdentity,
   stateOptions: OpenClawStateDatabaseOptions = {},
 ) {
   const prepared = resolveChannelOperatorIdentityFacts(cfg, identity, stateOptions);
-  return (
-    prepared && captureLinkedOperatorAdmin(cfg, prepared.linked, prepared.isCurrent)?.authority
-  );
+  const captured = prepared
+    ? captureLinkedOperatorAdmin(cfg, prepared.linked, prepared.isCurrent)
+    : undefined;
+  return typeof captured === "object" ? captured.authority : undefined;
 }
 
-/** The update owner must prove accepted native custody before using identity-only checks. */
 export function resolveUpdateChannelOperatorAdminIdentityAuthority(
   cfg: OpenClawConfig,
   identity: UserChannelIdentity,
@@ -96,25 +96,30 @@ function resolveChannelOperatorIdentityFacts(
   };
 }
 
-function resolveLinkedOperatorScopes(
+function resolveLinkedOperatorPolicy(
   cfg: OpenClawConfig,
   linked: UserChannelIdentityAuthorityFacts,
 ) {
-  return (
-    resolveOperatorRolePolicyForAssignment(
-      linked.profileId,
-      linked.role,
-      cfg,
-      linked.githubLogin ?? null,
-      operatorRoleSubject(linked),
-    )?.scopes ?? [
-      ...new Set(
-        linked.loginIdentities.flatMap((login) =>
-          resolveIdentityOperatorScopes(login, cfg.gateway?.auth?.identityScopes),
-        ),
-      ),
-    ]
+  const role = resolveOperatorRolePolicyForAssignment(
+    linked.profileId,
+    linked.role,
+    cfg,
+    linked.githubLogin ?? null,
+    operatorRoleSubject(linked),
   );
+  const identity = [
+    ...new Set(
+      linked.loginIdentities.flatMap((login) =>
+        resolveIdentityOperatorScopes(login, cfg.gateway?.auth?.identityScopes),
+      ),
+    ),
+  ];
+  return {
+    role,
+    scopes: identity.length
+      ? intersectOperatorScopes(identity, role?.scopes ?? identity)
+      : (role?.scopes ?? []),
+  };
 }
 
 function captureLinkedOperatorAdminIdentity(
@@ -123,17 +128,11 @@ function captureLinkedOperatorAdminIdentity(
   isIdentityCurrent: (cfg?: OpenClawConfig) => boolean,
   requireAdmin = true,
 ) {
-  const scopes = resolveLinkedOperatorScopes(cfg, linked);
+  const { role, scopes } = resolveLinkedOperatorPolicy(cfg, linked);
   if (!scopes.length || (requireAdmin && !scopes.includes("operator.admin"))) {
     return undefined;
   }
-  const requiredPlugin = resolveOperatorRolePolicyForAssignment(
-    linked.profileId,
-    linked.role,
-    cfg,
-    linked.githubLogin ?? null,
-    operatorRoleSubject(linked),
-  )?.accessPolicyPlugin;
+  const requiredPlugin = role?.accessPolicyPlugin;
   let current = true;
   const isCurrent = (currentCfg: OpenClawConfig) => {
     current &&=
@@ -141,7 +140,7 @@ function captureLinkedOperatorAdminIdentity(
       roleScopesAllow({
         role: "operator",
         requestedScopes: scopes,
-        allowedScopes: resolveLinkedOperatorScopes(currentCfg, linked),
+        allowedScopes: resolveLinkedOperatorPolicy(currentCfg, linked).scopes,
       }) &&
       resolveOperatorRolePolicyForAssignment(
         linked.profileId,
@@ -191,7 +190,9 @@ function captureLinkedOperatorAdmin(
       : undefined;
   } catch (error) {
     if (error instanceof GatewayOperatorAccessDeniedError) {
-      return undefined;
+      return error.accessCause === "policy-unavailable"
+        ? ("access-check-unavailable" as const)
+        : undefined;
     }
     throw error;
   }
@@ -201,6 +202,16 @@ export type ResolvedChannelOperatorIdentity = {
   identity: UserChannelIdentity;
   prepared: Awaited<ReturnType<typeof prepareUserChannelIdentityAuthority>>;
 };
+
+export type ChannelOperatorDenial = Readonly<{
+  state: "denied";
+  refusal: Extract<
+    OperatorRefusalCause,
+    "access-ended" | "access-check-unavailable" | "role-denies"
+  >;
+}>;
+
+const UNLINKED = Object.freeze({ state: "unlinked" as const });
 
 async function prepareChannelOperatorIdentity(
   cfg: OpenClawConfig,
@@ -213,16 +224,15 @@ async function prepareChannelOperatorIdentity(
     !(cfg.gateway?.openclawId?.enabled && cfg.gateway.roles) &&
     !cfg.gateway?.auth?.identityScopes
   ) {
-    return undefined;
+    return UNLINKED;
   }
   const identity = "identity" in input ? input.identity : input;
   const policy = resolveUserChannelAuthorizationPolicy(cfg.gateway);
   const reference =
     "version" in identity ? parseUserChannelAuthorizationReference(identity) : undefined;
   if ("version" in identity && !reference) {
-    return undefined;
+    return UNLINKED;
   }
-  // An admitted ingress carries even an absent result; never reread an unlinked sender.
   const prepared =
     "identity" in input
       ? input.prepared
@@ -231,16 +241,28 @@ async function prepareChannelOperatorIdentity(
           stateOptions,
         );
   if (!prepared) {
-    return undefined;
+    return UNLINKED;
   }
-  const captured = captureLinkedOperatorAdmin(
-    cfg,
-    prepared.linked,
-    prepared.isCurrent,
-    requireAdmin,
-  );
-  if (!captured) {
-    return undefined;
+  const linked = prepared.linked;
+  const { role, scopes } = resolveLinkedOperatorPolicy(cfg, linked);
+  const captured = captureLinkedOperatorAdmin(cfg, linked, prepared.isCurrent, requireAdmin);
+  if (requireAdmin) {
+    if (!captured || typeof captured === "string") {
+      return UNLINKED;
+    }
+  } else if (!captured || typeof captured === "string" || role?.modelPolicy?.allow?.length === 0) {
+    if (!role && !scopes.length) {
+      return UNLINKED;
+    }
+    return {
+      state: "denied",
+      refusal:
+        typeof captured === "string"
+          ? captured
+          : captured || !scopes.length
+            ? "role-denies"
+            : "access-ended",
+    } satisfies ChannelOperatorDenial;
   }
   const original = prepared.linked.authorization;
   const assertCurrent = () => {
@@ -264,6 +286,7 @@ async function prepareChannelOperatorIdentity(
       : undefined);
   assertCurrent();
   return {
+    state: "linked" as const,
     ...captured.authority,
     recoveryReference,
     operatorProfile: {
@@ -272,13 +295,12 @@ async function prepareChannelOperatorIdentity(
       assignedRole: prepared.linked.role,
       openclawIdAccountIds: prepared.linked.openclawIdAccountIds,
       githubLogin: prepared.linked.githubLogin ?? null,
-      scopes: resolveLinkedOperatorScopes(cfg, prepared.linked),
+      scopes,
       gatewayAccessGrant: captured.grant,
     },
   };
 }
 
-/** Personal operator scope is independent from command-owner/admin status. */
 export function prepareChannelOperatorAuthority(
   cfg: OpenClawConfig,
   input: UserChannelIdentity | UserChannelAuthorizationReference | ResolvedChannelOperatorIdentity,
@@ -287,10 +309,11 @@ export function prepareChannelOperatorAuthority(
   return prepareChannelOperatorIdentity(cfg, input, stateOptions, false);
 }
 
-export function prepareChannelOperatorAdmin(
+export async function prepareChannelOperatorAdmin(
   cfg: OpenClawConfig,
   input: UserChannelIdentity | UserChannelAuthorizationReference | ResolvedChannelOperatorIdentity,
   stateOptions: OpenClawStateDatabaseOptions = {},
 ) {
-  return prepareChannelOperatorIdentity(cfg, input, stateOptions, true);
+  const link = await prepareChannelOperatorIdentity(cfg, input, stateOptions, true);
+  return link.state === "linked" ? link : undefined;
 }

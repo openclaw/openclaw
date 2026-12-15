@@ -15,7 +15,6 @@ type LoadedBridge = {
   closeOptions?: RealtimeVoiceCloseOptions;
 };
 
-/** Owns a lazy bridge generation while provider-local queues own input admission and ordering. */
 export function createLazyRealtimeVoiceBridgeLifecycle(params: {
   label: string;
   request: RealtimeVoiceBridgeCreateRequest;
@@ -38,7 +37,6 @@ export function createLazyRealtimeVoiceBridgeLifecycle(params: {
     if (disposedBridges.has(bridge)) {
       return disposedBridges.get(bridge);
     }
-    // Claim before invoking provider code: close can synchronously reenter this owner.
     disposedBridges.set(bridge, undefined);
     const completion = state.closeOptions ? bridge.close(state.closeOptions) : bridge.close();
     disposedBridges.set(bridge, completion);
@@ -84,9 +82,7 @@ export function createLazyRealtimeVoiceBridgeLifecycle(params: {
         if (outcome === "error") {
           try {
             request.onError?.(toStringifiedError(primaryError));
-          } catch {
-            // Observer failures cannot skip final notification or replace the disposal outcome.
-          }
+          } catch {}
         }
       }
       if (connection ? lifecycle.close(connection, reason) : !lifecycle.currentConnection()) {
@@ -96,9 +92,7 @@ export function createLazyRealtimeVoiceBridgeLifecycle(params: {
     const fail = (error: unknown): never => {
       try {
         finish("error");
-      } catch {
-        // The provider's disposal failure takes precedence over an observer's failure.
-      }
+      } catch {}
       throw error;
     };
     let pending: void | Promise<void>;
@@ -200,7 +194,6 @@ export function createLazyRealtimeVoiceBridgeLifecycle(params: {
       lifecycle.connect(async (connection) => {
         closePromise = undefined;
         closing = undefined;
-        // Publish the load before factory callbacks can close or reconnect this wrapper.
         const state: LoadedBridge = {
           promise: Promise.resolve().then(() => params.load(guardRequest(connection))),
         };
@@ -225,9 +218,7 @@ export function createLazyRealtimeVoiceBridgeLifecycle(params: {
             } else {
               await dispose(state, bridge);
             }
-          } catch {
-            // Cleanup and observer failures cannot replace the original startup failure.
-          }
+          } catch {}
           throw error;
         }
         if (!isCurrent()) {
@@ -242,7 +233,6 @@ type SocketClose = { code: number; reason: string };
 type ConnectionParams = { url: string; headers: Record<string, string> };
 type RealtimeWireEvent = { type: string; error?: unknown };
 
-/** Shared socket/retry ownership; provider authentication and event policy remain local. */
 export class RealtimeVoiceWebSocketTransport<Event extends RealtimeWireEvent> {
   private ws: WebSocket | null = null;
   private connectionUrl = "";
@@ -444,11 +434,7 @@ export class RealtimeVoiceWebSocketTransport<Event extends RealtimeWireEvent> {
             return;
           }
           this.options.onEvent(event, connection);
-          if (
-            event.type === "session.updated" &&
-            this.lifecycle.isCurrent(connection) &&
-            this.lifecycle.isReady()
-          ) {
+          if (!attempt.ready && this.lifecycle.isCurrent(connection) && this.lifecycle.isReady()) {
             attempt.resolve(true);
           }
         } catch (error) {
@@ -509,7 +495,6 @@ export class RealtimeVoiceWebSocketTransport<Event extends RealtimeWireEvent> {
     };
     try {
       const params = this.options.resolveConnection();
-      // Already-resolved credentials preserve the provider's synchronous socket startup.
       if ("then" in params) {
         void params.then(open).catch((error: unknown) => {
           if (
@@ -620,7 +605,6 @@ export class RealtimeVoiceWebSocketTransport<Event extends RealtimeWireEvent> {
   }
 }
 
-// Private provider primitives; session runtimes and provider registries stay outside this leaf.
 export type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
 export type {
   InternalRealtimeVoiceBrowserSessionCreateRequest,

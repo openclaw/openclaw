@@ -15,6 +15,11 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
   runWithGatewayIndependentRootWorkContinuation,
 } from "../../process/gateway-work-admission.js";
+import {
+  AsyncWorkScope,
+  getAsyncWorkSignal,
+  trackAsyncWork,
+} from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
@@ -55,6 +60,25 @@ describe("channel ingress monitor", () => {
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       expect(activeAtDispatch).toBe(true);
       expect(activity.at(-1)).toBe(false);
+    });
+  });
+
+  it("keeps an acknowledged direct delivery running after its transport request closes", async () => {
+    await withQueue(async (queue) => {
+      const monitor = createMonitor(queue, vi.fn());
+      const request = new AsyncWorkScope();
+      const requestClosed = createDeferredCore();
+      const delivery = request.run(() =>
+        monitor.dispatchDirect(async () => {
+          await requestClosed.promise;
+          getAsyncWorkSignal()?.throwIfAborted();
+          await trackAsyncWork(async () => {});
+        }),
+      );
+      request.beginClose(new Error("client closed the webhook connection"));
+      requestClosed.resolve();
+      await expect(delivery).resolves.toBeUndefined();
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
     });
   });
 
@@ -299,10 +323,6 @@ describe("channel ingress monitor", () => {
     });
   });
 
-  // Telegram and Slack release the ingress lane while a turn is deferred, so a
-  // newer same-lane event can be claimed and fail while the older one is still
-  // held. Cancelling that deferred owner reopens its row without consuming retry
-  // budget, leaving an eligible lane head behind its own newer sibling's backoff.
   it("dispatches a reopened lane head while its newer sibling waits out backoff", async () => {
     await withQueue(async (queue) => {
       const delivered: string[] = [];
@@ -330,7 +350,6 @@ describe("channel ingress monitor", () => {
       await vi.waitFor(() => expect(delivered).toEqual(["event-head"]));
       await monitor.admit({ id: "event-tail", lane: "a", text: "tail" });
       await vi.waitFor(() => expect(delivered).toEqual(["event-head", "event-tail"]));
-      // The failed tail is pending inside its backoff; the head is still claimed.
       await vi.waitFor(async () =>
         expect(
           (await queue.listPending({ limit: "all", orderBy: "received" })).map((event) => event.id),
@@ -342,7 +361,6 @@ describe("channel ingress monitor", () => {
 
       await vi.waitFor(() => expect(delivered).toEqual(["event-head", "event-tail", "event-head"]));
       await monitor.waitForIdle();
-      // The tail still never starts early: it stays parked for its own backoff.
       expect(delivered).toEqual(["event-head", "event-tail", "event-head"]);
 
       await monitor.stop();
@@ -502,7 +520,6 @@ describe("channel ingress monitor", () => {
               await scanStarted.promise;
             }
           });
-          // The released case cannot claim until the admitting root has closed.
           scanGate.resolve();
           await entered.promise;
           expect(deliver).toHaveBeenCalledOnce();
@@ -550,7 +567,6 @@ describe("channel ingress monitor", () => {
             ? []
             : [expect.objectContaining({ id: "event-stop", lastError: expect.any(String) })],
         );
-        // A deferred handoff wins even over a conflicting completed return.
         expect(await queue.listClaims()).toHaveLength(handoff ? 1 : 0);
         await expect(monitor.waitForIdle()).resolves.toBeUndefined();
       });
@@ -690,8 +706,6 @@ describe("channel ingress monitor", () => {
 
     vi.useFakeTimers();
     try {
-      // The typed rethrow is the gateway's only way to tell dead inbound apart from
-      // an ordinary channel crash; the denial stays reachable as the cause.
       const startError = (() => {
         try {
           monitor.start();
@@ -708,7 +722,6 @@ describe("channel ingress monitor", () => {
       ).toBe(true);
       expect(isChannelIngressUnavailableError(denial)).toBe(false);
       expect(monitor.isRunning()).toBe(false);
-      // An armed poll timer would have retried the denied factory many times over this window.
       await vi.advanceTimersByTimeAsync(25);
       expect(queueFactory).toHaveBeenCalledOnce();
       expect(onError).not.toHaveBeenCalled();
@@ -717,7 +730,6 @@ describe("channel ingress monitor", () => {
         monitor.admit({ id: "event-denied", lane: "a", text: "hello" }),
       ).rejects.toBe(denial);
       const timerRun = vi.runAllTimersAsync();
-      // A failed assertion can settle first; join the clock driver before restoring timers.
       try {
         await Promise.all([admissionAssertion, timerRun]);
       } finally {
@@ -891,7 +903,6 @@ it.each([
         },
         {
           admissionMode: mode === "late-start" ? "while-running" : "durable-after-stop",
-          // Direct listeners must join even when the channel owns durable-delivery grace.
           waitForDeliveryIdleOnStop: mode !== "direct",
           abortSignal: abort.signal,
           inspectAsync: async (raw, context) => {
@@ -926,8 +937,6 @@ it.each([
       await monitor.waitForPumpIdle();
       owner.quiesce();
       if (mode === "direct") {
-        // Retained service authority can finish accepted work, but cannot admit
-        // a fresh interaction after this exact plugin instance quiesces.
         await expect(
           service.run(() =>
             monitor.dispatchDirect(async () => {

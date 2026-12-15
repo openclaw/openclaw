@@ -165,10 +165,10 @@ describe("tool media and operation receipts", () => {
         const chain = projectHistory(messages, { messages });
         const frame = framesOf(chain).at(-1)!;
         expect(frame.outcome.kind).toBe("completed");
-        expect(frame.parts.map((part) => part.kind)).toEqual(["work-group", "group"]);
+        expect(frame.parts.map((part) => part.kind)).toEqual(["work-group", "group", "group"]);
         expect(JSON.stringify(messagesIn([frame.parts[0]!]))).toContain("before-image");
         expect(JSON.stringify(messagesIn([frame.parts[0]!]))).toContain("after-image");
-        expect(JSON.stringify(messagesIn([frame.parts[1]!]))).toContain("delivered-image");
+        expect(JSON.stringify(messagesIn([frame.parts[2]!]))).toContain("delivered-image");
         const rows = projectTranscriptIndex(chain, new Map(), {
           assistantName: "Agent",
           currentAgentId: "main",
@@ -178,7 +178,7 @@ describe("tool media and operation receipts", () => {
             row.item.kind === "agent-run-frame" &&
             row.item.runId === "media-run",
         );
-        expect(rows).toHaveLength(earlierTurns ? 2 : 1);
+        expect(rows).toHaveLength(earlierTurns ? 3 : 1);
       }
     },
   );
@@ -304,7 +304,6 @@ describe("PR preparation handoff", () => {
         expect(JSON.stringify(frames[0])).not.toContain("prepare_pr");
         expect(JSON.stringify(frames[0])).not.toContain("https://github.com/example/app/pull/1");
       }
-      // Preparation is not a private child wait and must not change its consumers.
       expect(pendingSessionsYield(entries.slice(0, 3))).toBeNull();
     },
   );
@@ -437,7 +436,6 @@ describe("workspace publication handoff", () => {
         { type: "text", text: JSON.stringify({ status: "started", async: true, yielded: true }) },
       ],
     },
-    // The Gateway reports the result without a run; the next run resumes after it.
     {
       role: "assistant",
       timestamp: 3_000,

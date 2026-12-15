@@ -66,7 +66,6 @@ async function verifyCustody(page: Page) {
   const pendingRunId = (sent.params as { idempotencyKey: string }).idempotencyKey;
   await gateway.resolveDeferred("chat.send", { runId: pendingRunId, status: "started" });
   await expectCount(bubble, 1);
-  // Dispatch settlement exposes follow-up custody without another parent reply.
   await gateway.setMethodResponse("chat.history", {
     ...history,
     inputReceipts: [{ runId: pendingRunId, state: "pending", queued: true }],

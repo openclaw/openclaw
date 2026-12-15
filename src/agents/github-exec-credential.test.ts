@@ -15,8 +15,6 @@ vi.mock("../infra/fs-safe.js", () => ({ readSecureFile: permissions.read }));
 import { readGitHubExecToken } from "./github-exec-credential.js";
 import { writeManagedGitHubProfileFiles } from "./github-tool-profile-files.js";
 
-// Emulate Windows directory ACL inheritance at the fs-safe OS boundary. File
-// contents still use the filesystem, so the launcher reads the writer's token.
 vi.mock("@openclaw/fs-safe/root", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@openclaw/fs-safe/root")>();
   return {
@@ -65,7 +63,6 @@ const expectUnavailable = () =>
 
 beforeEach(async () => {
   profileDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "github-exec-acl-")));
-  // Windows admission must use ACLs, not Node's synthetic POSIX mode bits.
   await fs.chmod(profileDir, 0o755);
   const hosts = path.join(profileDir, "hosts.yml");
   await fs.writeFile(hosts, "github.com:\n  oauth_token: synthetic-windows-token\n", {
@@ -91,10 +88,8 @@ describe("GitHub exec Windows directory ownership", () => {
       login: "worker-fixture",
       token: "synthetic-worker-token",
     });
-    // A private Windows ACL, not synthetic POSIX mode bits, admits the profile.
     await fs.chmod(profileDir, 0o755);
     await expect(readGitHubExecToken(profileDir)).resolves.toBe("synthetic-worker-token");
-    // Credential renewal must keep the private directory and replace the token.
     await writeManagedGitHubProfileFiles(profileDir, {
       login: "worker-fixture",
       token: "synthetic-renewed-token",

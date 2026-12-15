@@ -27,6 +27,7 @@ const mocks = runLoopFixture;
 const managedUpdateSuccessorOwner = {
   kind: "managed-update-handoff",
   handoffId: "handoff-under-test",
+  updateRunId: "f26dc4be-a0cb-43f9-a051-c33cab975ac4",
   installRoot: "/openclaw/install",
 } as const;
 
@@ -156,7 +157,6 @@ describe("runGatewayLoop", () => {
             ok: true,
             value: { outcome: "scheduled" },
           });
-          // Audit/history/response work remains in the admitted handler after acceptance.
           await Promise.resolve();
           expect(gatewayWorkAdmissionActual.getActiveGatewayRootWorkCount()).toBe(1);
           expect(mocks.hostedStopExecute).not.toHaveBeenCalled();
@@ -434,6 +434,7 @@ describe("runGatewayLoop", () => {
         expect(secondAgentEventGeneration).not.toBe(firstAgentEventGeneration);
 
         testLoop.expectRestartCloseCall(closeFirst);
+        expect(closeFirst.mock.lastCall?.[0]).not.toHaveProperty("updateRunId");
         await startedThird.promise;
         expect(secondRestartDrainSignal?.aborted).toBe(true);
         const thirdAgentEventGeneration = agentEventsActual.getAgentEventLifecycleGeneration();
@@ -642,7 +643,6 @@ describe("runGatewayLoop", () => {
           captureSignal(stopSignal)();
           await flush();
           expect(signal.aborted).toBe(true);
-          // A duplicate signal cannot bypass the already admitted cleanup join.
           captureSignal(stopSignal)();
           if (scenario === "repaired-systemd") {
             await vi.advanceTimersByTimeAsync(2_999);
@@ -893,7 +893,6 @@ describe("runGatewayLoop", () => {
           captureSignal("SIGUSR2")();
           await waitForCalls(close, 1);
           captureSignal(stopSignal)();
-          // A repeated stop stays a no-op for the shutdown that is already exiting.
           captureSignal(stopSignal)();
           closing.resolve();
           await testLoop.waitForLoopCondition(
@@ -1040,36 +1039,27 @@ describe("runGatewayLoop", () => {
     },
   );
 
-  it("recovers a dead update child when readiness reports it stopped", async () => {
+  it("exits visibly when the detached launcher dies instead of reopening the migrated runtime", async () => {
     mocks.peekGatewayRestartReason.mockReturnValue("update.run");
-    const kill = vi.fn();
+    const child = Object.assign(testLoop.createUpdateRespawnChild(8888), { exitCode: 1 });
     mocks.respawnGatewayProcessForUpdate.mockReturnValueOnce({
       mode: "spawned",
       pid: 8888,
-      child: Object.assign(testLoop.createUpdateRespawnChild(8888), { kill, exitCode: 1 }),
+      child,
     });
-
-    mocks.waitForGatewayHealthyRestart.mockResolvedValueOnce(
-      mocks.respawnHealth({
-        healthy: false,
-        waitOutcome: "stopped-free",
-        runtime: { status: "stopped" },
-      }),
-    );
     await mocks.withRunningGateway(
       async ({ captureSignal, start, exited }) => {
         captureSignal("SIGUSR2")();
-        await waitForCalls(start, 2);
-
-        expect(mocks.waitForGatewayHealthyRestart).toHaveBeenCalledWith(
-          expect.objectContaining({ port: 18789, probeHosts: ["10.0.0.25"] }),
+        await expect(exited).resolves.toBe(1);
+        expect(start).toHaveBeenCalledOnce();
+        testLoop.expectUncalled(
+          child.kill,
+          mocks.markUpdateRestartSentinelFailure,
+          mocks.waitForGatewayHttpReadiness,
         );
-        expect(kill).toHaveBeenCalledTimes(1);
-        expect(mocks.markUpdateRestartSentinelFailure).toHaveBeenCalledWith("restart-unhealthy");
-        expect(start).toHaveBeenCalledTimes(2);
-
-        captureSignal("SIGTERM")();
-        await expect(exited).resolves.toBe(0);
+        expect(mocks.gatewayLog.error).toHaveBeenCalledWith(
+          "Gateway launcher exited before readiness. Restart it with: openclaw gateway",
+        );
       },
       false,
       { lockPort: 18789, healthHost: "10.0.0.25" },
@@ -1192,5 +1182,3 @@ describe("runGatewayLoop", () => {
     });
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

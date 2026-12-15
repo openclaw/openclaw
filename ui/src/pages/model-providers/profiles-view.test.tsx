@@ -67,6 +67,25 @@ function mount(providerCard: ModelProviderCard, viewProps: ProviderProfilesViewP
   return { container: view.container, update };
 }
 
+it("shows the refresh grant deadline in the account row, then sign-in recovery", () => {
+  vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 11, 5, 12).getTime());
+  const profile = {
+    ...makeProfile("test:plan"),
+    type: "oauth" as const,
+    refreshExpiresAt: new Date(2026, 11, 6, 12).getTime(),
+  };
+  const h = mount(card({ profiles: [profile] }));
+  expectContent(h.container, ["Sign in again by Sun, Dec 6"]);
+  h.update(
+    card({
+      profiles: [
+        { ...profile, refreshExpiresAt: Date.now() - 1, status: "expired", reasonCode: "expired" },
+      ],
+    }),
+  );
+  expectContent(h.container, ["Sign-in expired"], ["Sign in again by"]);
+});
+
 function reorderCard() {
   return orderedCard(
     {
@@ -473,29 +492,81 @@ it.each([undefined, "auth-rejected"] as const)(
       [...buttons].map(
         (button) => button.closest<HTMLElement>("[data-profile-id]")?.dataset.profileId,
       ),
-    ).toEqual([failed.profileId, missing.profileId]);
+    ).toEqual([expiring.profileId, expired.profileId, failed.profileId, missing.profileId]);
     const summary = mountSolid(() => <ProviderAccountSummary cards={[providerCard]} />).container;
     flush();
     for (const root of [container, summary]) {
-      expectContent(rowFor(root, expiring.profileId), [
-        "Access token expires in 1h",
-        "Access-token expiry alone does not mean you need to sign in again.",
-      ]);
-      expectContent(rowFor(root, expired.profileId), ["Access token expired"], ["Sign in again"]);
+      expectContent(rowFor(root, expiring.profileId), ["Account access expires in 1h"]);
+      expectContent(rowFor(root, expired.profileId), ["Sign-in expired"]);
       expectContent(rowFor(root, refreshing.profileId), ["Refreshing"], ["Sign in again"]);
       expectContent(rowFor(root, failed.profileId), ["Sign-in expired"]);
-      expectContent(rowFor(root, missing.profileId), ["Not signed in"]);
+      expectContent(rowFor(root, missing.profileId), ["A credential needs attention"]);
       expectContent(
         rowFor(root, external.profileId),
         [root === container ? "External CLI" : "Managed externally"],
         ["Signed in"],
       );
-      expectContent(
-        rowFor(root, staticToken.profileId),
-        ["Expired"],
-        ["Access-token expiry alone"],
-      );
+      expectContent(rowFor(root, staticToken.profileId), ["Expired"]);
+      expectContent(rowFor(root, healthy.profileId), [], ["expires", "expired"]);
     }
+  },
+);
+
+it.each([
+  { labels: ["Week"], credits: 0 },
+  { labels: ["5h"], credits: undefined },
+  { labels: [], credits: 12.75 },
+  { labels: [], credits: undefined },
+  { labels: ["5h", "Week", "30d"], credits: 4 },
+])(
+  "reconciles reserved slots against reported windows $labels and credits $credits",
+  async ({ labels, credits }) => {
+    const slow = Promise.withResolvers<void>();
+    const client = createTestGatewayClient(async (_method, params) => {
+      if ((params as { profileId: string }).profileId === pair.openai[1]) {
+        await slow.promise;
+      }
+      return {
+        updatedAt: 1,
+        providers: [
+          {
+            provider: "openai",
+            displayName: "OpenAI",
+            windows: labels.map((label) => ({ label, usedPercent: 25 })),
+            billing:
+              credits === undefined ? [] : [{ type: "balance", amount: credits, unit: "credits" }],
+          },
+        ],
+      };
+    });
+    const { container } = mount(orderedCard(pair), {
+      ...props(),
+      accountUsage: { client, agentId: "main", revision: 0 },
+    });
+    const waiting = ".model-providers__usage-segment[aria-hidden=true]";
+    await waitForSolid(() =>
+      expect(container.querySelectorAll(".model-providers__credit > :empty")).toHaveLength(1),
+    );
+    for (const slot of container.querySelectorAll(".model-providers__usage-track")) {
+      expect(slot.firstElementChild?.matches(waiting)).toBe(false);
+    }
+    expect(container.querySelectorAll(waiting)).toHaveLength(
+      new Set(["5h", "Week", ...labels]).size,
+    );
+    slow.resolve();
+    await waitForSolid(() =>
+      expect(
+        [...container.querySelectorAll(".model-providers__credit > span[aria-hidden=true]")].map(
+          (el) => el.textContent,
+        ),
+      ).toEqual(Array(2).fill(credits === undefined ? "—" : String(credits))),
+    );
+    expect(
+      [...container.querySelectorAll(".model-providers__usage-window[role=group]")].map(
+        (row) => row.ariaLabel,
+      ),
+    ).toEqual([...labels, "Credits"]);
+    expect(container.querySelector(".model-providers__usage-segment[aria-hidden=true]")).toBeNull();
   },
 );
 
@@ -580,14 +651,12 @@ it("disables account recovery while busy or read-only and hides unavailable sign
   expect(button()?.textContent).toBe("Sign in again");
   expect(button()?.getAttribute("aria-label")).toBe("Sign in again as failed@example.com");
 
-  // One sign-in at a time, and only with write access.
   update(providerCard, { ...viewProps, loginBusy: true });
   expect(button()?.disabled).toBe(true);
   update(providerCard, { ...viewProps, canMutate: false, mutationBlockedReason: "Read-only" });
   expect(button()?.disabled).toBe(true);
   expect(button()?.title).toBe("Read-only");
 
-  // A provider without a startable sign-in keeps the status but offers no dead button.
   update(providerCard, { ...viewProps, canSignInAgain: () => false });
   expect(button()).toBeNull();
   expect(text(rowFor(container, failed.profileId))).toContain("Sign-in expired");

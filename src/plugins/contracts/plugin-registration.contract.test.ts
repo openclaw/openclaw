@@ -3,7 +3,6 @@ import {
   installPluginRegistrationContract,
   type PluginRegistrationContractResolver,
 } from "../../plugin-sdk/test-helpers/plugin-registration-contract.js";
-// Plugin registration contract tests cover manifest registration cases exposed through the SDK.
 import { BUNDLED_PLUGIN_CONTRACT_SNAPSHOTS } from "./inventory/bundled-capability-metadata.js";
 
 const resolvePluginRegistrationContract: PluginRegistrationContractResolver = (pluginId) =>

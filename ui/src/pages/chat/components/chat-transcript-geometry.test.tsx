@@ -7,7 +7,7 @@ import {
   handleMarkdownCodeBlockClick,
   renderMarkdownCodeBlock,
 } from "../../../components/markdown-code-blocks.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { createTestTranscript, stubAnimationFrames } from "../chat-view.test-helpers.ts";
 import { saveChatSessionScrollPosition } from "../scroll.ts";
@@ -39,6 +39,7 @@ import {
 } from "./chat-transcript-geometry.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
+import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import {
   flushDeferredRowPrune,
   installTranscriptDomMocks,
@@ -143,7 +144,6 @@ it("reserves only the matching width and appearance, including text scale, width
   expect(reserve()).toBe(0);
   vi.stubGlobal("innerHeight", viewportHeight);
   expect(reserve()).toBe(300);
-  // A repeated expansion counter cannot admit a footprint from another recovered message.
   cachedKey = undefined;
   expect(reserve(2)).toBe(0);
 });
@@ -440,21 +440,37 @@ it.each([false, true])(
     const flushFrames = stubAnimationFrames();
     transcriptDomState.measuredRowHeight = 1200;
     const rows = contentRows(1, "reply", "Reply");
-    const { container, transcript, renderRows } = await mountTestTranscript("coalesced-end", rows);
+    const { container, transcript, renderRows, session } = await mountTestTranscript(
+      "coalesced-end",
+      rows,
+    );
     try {
+      if (!(session instanceof ChatSessionVirtualizerHost)) {
+        throw new Error("Expected the session virtualizer owner");
+      }
       setTranscriptViewport(container, 1200);
-      // Native scrolling clamps without invoking the JavaScript geometry getter under test.
       container.scrollTo = (options?: ScrollToOptions | number) => {
         if (typeof options === "object") {
           container.scrollTop = Math.max(0, Math.min(options.top ?? container.scrollTop, 600));
         }
       };
       container.scrollTop = 600;
-      // JSDOM does not emit the browser's scroll read-back that settles initial compensation.
       container.dispatchEvent(new Event("scroll"));
       flushFrames();
       renderRows(rows);
+      measureRows(container, 1200);
       flushFrames();
+      await waitForSolid(() => {
+        flushFrames();
+        expect(session.initialRange.pending).toBe(false);
+        expect(session.initialRange.preparingEnd).toBe(false);
+        expect(session.virtualizer.isScrolling).toBe(false);
+      });
+      const row = requireElement(container, ".chat-virtual-row");
+      expect(row.dataset.rowSize).toBe("1200");
+      expect(transcriptSize(container)).toBe(1200);
+      expect(requireElement(container, ".chat-thread-inner").style.visibility).toBe("");
+      expect(container.scrollTop).toBe(600);
       const readHeight = vi.fn(() => 1200);
       Object.defineProperty(container, "scrollHeight", {
         configurable: true,
@@ -466,7 +482,6 @@ it.each([false, true])(
       flushFrames();
       expect(readHeight).not.toHaveBeenCalled();
 
-      const row = requireElement(container, ".chat-virtual-row");
       for (let index = 0; index < 4; index++) {
         emitTranscriptResize(row, 800, 1240 + index);
         renderRows(rows);
@@ -615,7 +630,6 @@ it("remeasures panes from a plain owner geometry commit while preserving hidden 
       render: () => render(renderChatThread(props, transcript), panel),
     };
   };
-  // Detail precedes main in DOM order, but must not steal its observation or scrolling.
   const detailPane = makePane("detail");
   const mainPane = makePane("main", viewportChanged);
   const { transcript: detail, panel: detailPanel } = detailPane;

@@ -9,6 +9,7 @@ import {
   validateProjectsCheckoutOptionsParams,
   validateProjectsRegisterParams,
   validateProjectsRemoveParams,
+  validateProjectsRenameParams,
   validateProjectsSearchRemoteParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
@@ -38,6 +39,7 @@ import {
   ProjectCheckoutError,
   registerProjectRegistry,
   removeProjectRegistry,
+  renameProjectRegistry,
   resolveProjectRegistry,
 } from "../../projects/project-registry.js";
 import { isTrustedSecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
@@ -78,7 +80,6 @@ import {
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 
-// Config republications are rare; repeated races mean the caller should try again later.
 const PROJECTS_LIST_ATTEMPTS = 3;
 
 function projectCheckoutError(error: unknown) {
@@ -147,7 +148,6 @@ export const projectsHandlers: GatewayRequestHandlers = {
       return;
     }
     const diagnostics = startProjectsListDiagnostics(context);
-    // Each attempt binds one config publication; a race restarts the read instead of failing it.
     const list = async () => {
       const cfg = context.getRuntimeConfig();
       const defaultRepository = configuredDefaultRepository(cfg);
@@ -165,16 +165,14 @@ export const projectsHandlers: GatewayRequestHandlers = {
       const memoryStores = readMemoryProjectStores(assertCurrent);
       const assertMemoryCurrent = (keys: ReadonlySet<string>) =>
         assertMemoryProjectStoresCurrent(memoryStores, keys, assertCurrent);
-      // Restricted roles only discover projects they could open (public-only by default).
       const registryProjects = await filterProjectsForRequester(
         cfg,
         await listProjectRegistry(cfg),
-        projectRequesterForClient(client),
+        projectRequesterForClient(client, cfg),
       );
       diagnostics?.mark("sessions");
       const githubHost = resolveConfiguredGitHubHost(cfg);
       const projects = registryProjects.map((project) => {
-        // The registry already owns discovery. Project identity never grants repository access.
         const repository = project.originUrl
           ? parseProjectGitUrl(project.originUrl, githubHost)
           : null;
@@ -251,8 +249,6 @@ export const projectsHandlers: GatewayRequestHandlers = {
           ...(writable && observedProjects ? observedProjects.usedSessions : []),
         ]),
       );
-      // Read-safe identity describes only already discoverable projects. Host paths, origins,
-      // folders, and observed checkouts remain write-scoped placement details.
       respond(
         true,
         {
@@ -269,7 +265,6 @@ export const projectsHandlers: GatewayRequestHandlers = {
                 return record;
               }),
           ...(canCreate ? { githubHost: resolveConfiguredGitHubHost(cfg) } : {}),
-          // The default repository opens through projectGitUrl, an operator.write capability.
           ...(defaultRepository && writable ? { defaultRepository } : {}),
           ...(recents
             ? {
@@ -287,7 +282,6 @@ export const projectsHandlers: GatewayRequestHandlers = {
           await list();
           return;
         } catch (error) {
-          // Profile merges fence recents the same way listing guards fence sessions.
           const changed =
             error instanceof ProjectListingChangedError ||
             error instanceof UserProfileDisclosureChangedError;
@@ -343,7 +337,7 @@ export const projectsHandlers: GatewayRequestHandlers = {
         cfg,
         projectId: params.projectId,
         targetAgentId: selected.agentId,
-        requester: projectRequesterForClient(client),
+        requester: projectRequesterForClient(client, cfg),
         resolveSandboxRequired: () =>
           resolveCreatorSandbox(cfg, resolveOperatorSessionCreation(client)) === "required",
         assertCurrent,
@@ -404,6 +398,27 @@ export const projectsHandlers: GatewayRequestHandlers = {
         ),
         undefined,
       );
+    },
+    projectCheckoutError,
+  ),
+  "projects.rename": defineValidatedGatewayHandler(
+    "projects.rename",
+    validateProjectsRenameParams,
+    async ({ params, respond, context }) => {
+      const unknownProject = errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        `unknown project id: ${params.projectId}`,
+      );
+      const project = await resolveProjectRegistry(context.getRuntimeConfig(), params.projectId);
+      const renamed =
+        project && project.source !== "workspace"
+          ? await renameProjectRegistry(project, params.name.trim())
+          : undefined;
+      if (!renamed) {
+        respond(false, undefined, unknownProject);
+        return;
+      }
+      respond(true, sanitizeProjectRecord(renamed), undefined);
     },
     projectCheckoutError,
   ),

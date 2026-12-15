@@ -107,8 +107,6 @@ async function githubJson(path, { token, fetchImpl }) {
 
 async function listRunArtifacts(runId, context) {
   const artifacts = [];
-  // A full plugin release produces several artifacts per package. Bound the
-  // inventory without trusting an artifact's self-declared download location.
   for (let page = 1; page <= 20; page += 1) {
     const result = await githubJson(
       `actions/runs/${runId}/artifacts?per_page=100&page=${page}`,
@@ -308,8 +306,6 @@ async function resolveDispatchRecord(parent, expectedParent, artifacts, context)
       throw new Error("ClawHub dispatch producer workflow ref mismatch.");
     }
     const jobs = await listRunJobs(run, context);
-    // Failed-job reruns project retained jobs under new IDs/attempts. Match the
-    // authenticated execution, not the newest artifact or its creation clock.
     const sameExecution = jobs.jobs.some((job) => {
       const uploads = job.steps?.filter((step) => step.name === DISPATCH_UPLOAD_STEP);
       return (
@@ -359,10 +355,6 @@ function identityFromReceipt(receipt) {
   });
 }
 
-// `recover.revalidateAuthority(selectedManifest)` must freshly validate the
-// current parent admission against the original identity and selected versions.
-// It is awaited immediately before each recovery POST and before completion;
-// neither this callback nor the selected view replaces the original sealed roster.
 /**
  * @param {object} options
  * @param {{ workflow_run?: unknown, recovery_manifest?: unknown }} options.event
@@ -449,7 +441,6 @@ export async function verifyClawHubPostpublish({
     "normalClawHubRunId",
     "normalClawHubRunAttempt",
   ];
-  // The shared publication receipt also records npm bootstrap closeout work.
   if (Object.hasOwn(dispatch ?? {}, "npmRunId")) {
     dispatchFields.push("npmRunId");
   }
@@ -485,7 +476,6 @@ export async function verifyClawHubPostpublish({
   if (!/^[a-f0-9]{40}$/u.test(verifierSha)) {
     throw new Error("Invalid trusted verifier SHA.");
   }
-  // GitHub includes file patches only on page 1; status describes the full comparison.
   const ancestry = await githubJson(
     `compare/${parent.head_sha}...${verifierSha}?per_page=1&page=2`,
     context,
@@ -679,9 +669,6 @@ export async function verifyClawHubPostpublish({
       throw new Error("ClawHub recovery manifest changed the authorized transaction roster.");
     }
   }
-  // A local manifest is only a copy to compare, never authority to bypass the
-  // original artifact or its successful seal-producing job. Authenticate the
-  // full roster before deriving an operation; retain the original identity.
   if (recoveryManifest && !isDeepStrictEqual(recoveryManifest, validatedRecoveryManifest)) {
     throw new Error("Supplied ClawHub recovery manifest differs from the authenticated seal.");
   }
@@ -744,8 +731,6 @@ export async function verifyClawHubPostpublish({
     return evidence;
   }
   if (recover) {
-    // The caller owns the current parent admission; the original seal only
-    // identifies immutable transactions. Recheck that admission at each effect.
     await executeClawHubRecoveryManifest({
       ...recover,
       manifest: selectedManifest,
@@ -761,10 +746,7 @@ export async function verifyClawHubPostpublish({
       },
     });
   }
-  // One scan worker turn (25 minutes) plus its five-minute scheduled admission.
   const publicationDeadline = Date.now() + 30 * 60 * 1000;
-  // Registry reads carry no GitHub credentials. Each package is checked against
-  // the exact bytes and inventory authorized by the sealed parent.
   for (let index = 0; index < selectedPackages.length; index += 8) {
     const results = await Promise.allSettled(
       selectedPackages.slice(index, index + 8).map(async (entry) => {
@@ -801,8 +783,6 @@ export async function verifyClawHubPostpublish({
           if (error?.code !== "EEXIST") {
             throw error;
           }
-          // Retained output is reusable content, never publication authority.
-          // Refuse modified or symlinked files instead of overwriting evidence.
           const retained = readBoundedRegularFile(tarballPath, {
             label: "Retained ClawHub package",
             maxBytes: 120 * 1024 * 1024,
@@ -831,8 +811,6 @@ export async function verifyClawHubPostpublish({
           (item) => item.name === entry.name,
         );
         const observed = evidence.publicationAttempts.find((item) => item.name === entry.name);
-        // Historical successful publishers have no attempt roster. Their authenticated
-        // transaction bytes still verify, but cannot authorize waiting on an unknown attempt.
         if (original) {
           await waitForClawHubPublicVersion(original, {
             deadline: publicationDeadline,
@@ -868,14 +846,11 @@ export async function verifyClawHubPostpublish({
     }
   }
   await recover?.revalidateAuthority(selectedManifest);
-  // A completed batch is not evidence that excluded siblings are public.
   evidence.complete = selectedPackages.length === transactions.packages.length;
   await save();
   return evidence;
 }
 
-// The request is the ordinary workflow_dispatch transport, authenticated by its
-// exact parent artifact, not a second admission or a replacement roster.
 /**
  * @param {object} options
  * @param {{ inputs?: Record<string, string> }} options.event
@@ -929,8 +904,6 @@ async function authenticateClawHubParentRequest({
     originalPacked &&
     env.GITHUB_WORKFLOW_REF === `${REPOSITORY}/${CHILD_WORKFLOW}@${env.GITHUB_REF}`
   ) {
-    // A valid descriptor from another active parent is not this child's authority.
-    // Bind the immutable request to the actual dispatch before authenticating it.
     const dispatch = actualEvent ?? JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8"));
     if (
       dispatch?.inputs?.release_publish_run_id !== inputs.release_publish_run_id ||
@@ -947,7 +920,6 @@ async function authenticateClawHubParentRequest({
     fetchImpl,
     archiveDir: join(outputDir, "archives"),
     runJobs: new Map(),
-    ...(originalPacked ? { retryAttempts: 1 } : {}),
   };
   const current = await githubJson(`actions/runs/${inputs.release_publish_run_id}`, context);
   requireRun(
@@ -1028,8 +1000,6 @@ async function authenticateClawHubParentRequest({
       producerStepName: "Upload ClawHub recovery request",
     },
   });
-  // The parent job is waiting for this child. Authenticate its completed upload
-  // step without requiring the waiting job itself to have finished.
   const jobs = (await listRunJobs(current, context)).jobs.filter(
     (job) => job.name === "Publish plugins, then OpenClaw",
   );
@@ -1049,7 +1019,6 @@ async function authenticateClawHubParentRequest({
     throw new Error("ClawHub recovery request upload is not from the active approved parent job.");
   }
   const { archiveBytes } = await downloadExactActionsArtifactArchive({
-    ...(originalPacked ? { retryAttempts: 1 } : {}),
     token: env.GH_TOKEN,
     fetchImpl,
     maxArchiveBytes: MAX_RECEIPT_BYTES + 4096,
@@ -1117,7 +1086,6 @@ async function authenticateClawHubParentRequest({
     ),
   );
   validateClawHubWorkflowRun(child, seal.identity, { completedProducer: true });
-  // The original publication parent is not the FRV qualification parent.
   const originalParent = originalPacked
     ? undefined
     : await githubJson(
@@ -1221,9 +1189,6 @@ export async function recoverClawHubFromParent(options) {
   });
 }
 
-// Immutable original bytes are a source, not recovery authority. A partially
-// executed publisher requires an explicit selection with no sealed attempts;
-// the prepared-artifact owner additionally requires authoritative absence.
 /** @param {Omit<Parameters<typeof authenticateClawHubParentRequest>[0], "originalPacked">} options */
 export async function authenticateOriginalPackedClawHubSource(options) {
   const { context, child, seal, revalidateAuthority } = await authenticateClawHubParentRequest({
@@ -1267,7 +1232,6 @@ export async function authenticateOriginalPackedClawHubSource(options) {
   }
   const names = options.event.inputs.plugins.split(/[,\s]+/u).filter(Boolean);
   const attempted = publishers.some((job) => job.steps?.length > 0 || job.conclusion !== "skipped");
-  // Authenticate the full admission before deriving a selected view.
   await revalidateAuthority(seal);
   const { transactions } = await downloadClawHubTransactions({
     identity: seal.identity,

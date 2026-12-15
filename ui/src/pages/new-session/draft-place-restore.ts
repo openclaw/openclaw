@@ -51,7 +51,6 @@ export function resolveDraftPlacePreferenceSelection(
   workspace: string,
   folder: string,
 ): NewSessionPreference {
-  // Remember selection intent, not temporary hosted or required-placement projections.
   const where = state.preferredWhereRestore ?? resolveNewSessionWhere(state);
   return {
     workspace,
@@ -236,8 +235,6 @@ export function restoreDraftPlacePreferences(params: {
   }
 
   if (preferredRemoteProject && !browser.canOpenRemoteProjects) {
-    // Remote repositories open through operator.write projectGitUrl; never restore
-    // a selection this caller cannot create from.
     state.preferredRemoteProjectRestore = null;
     changed = true;
   } else if (preferredRemoteProject) {
@@ -272,7 +269,7 @@ export function restoreDraftPlacePreferences(params: {
   if (preferredProject && !preferredRemoteProject) {
     const project = browser.projects.find((candidate) => candidate.id === preferredProject);
     if (project) {
-      browser.selectProject({ kind: "local", id: project.id });
+      browser.selectProject({ kind: "local", project });
       state.folderSelectedByUser = false;
     }
     if (project || browser.projectsReady) {
@@ -281,7 +278,11 @@ export function restoreDraftPlacePreferences(params: {
     }
   }
 
-  if (preferredWhere && preferredWhere.kind !== "local" && gateway.cloudProfilesReady) {
+  if (
+    preferredWhere &&
+    preferredWhere.kind !== "local" &&
+    (preferredWhere.kind === "cloud" ? gateway.cloudProfilesReady : gateway.inventory.ready)
+  ) {
     if (preferredWhere.kind === "cloud") {
       const preferredProfile = gateway.cloudProfiles.find(
         (profile) => profile.id === preferredWhere.id,

@@ -1,4 +1,3 @@
-/** Synthetic scheduling barrier; production admission and all effects stay unchanged. */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";

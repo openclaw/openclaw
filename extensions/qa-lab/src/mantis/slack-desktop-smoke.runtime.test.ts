@@ -139,10 +139,15 @@ describe("mantis Slack desktop smoke runtime", () => {
     expect(
       commands.every((entry) => entry.env?.OPENCLAW_LIVE_OPENAI_KEY === "openai-runtime-key"),
     ).toBe(true);
-    const remoteScript = expectDefined(
-      remoteCommand(commands)?.args.at(-1),
-      "generated Slack remote script",
-    );
+    const runArgs = remoteCommand(commands)?.args ?? [];
+    expect(runArgs.filter((_, index) => runArgs[index - 1] === "--allow-env")).toEqual([
+      "OPENCLAW_LIVE_OPENAI_KEY",
+      "OPENCLAW_MANTIS_SLACK_BOT_TOKEN",
+      "OPENCLAW_MANTIS_SLACK_APP_TOKEN",
+      "OPENCLAW_QA_SLACK_SUT_BOT_TOKEN",
+      "OPENCLAW_QA_SLACK_SUT_APP_TOKEN",
+    ]);
+    const remoteScript = expectDefined(runArgs.at(-1), "generated Slack remote script");
     const authScript = expectDefined(
       remoteScript.split("<<'MANTIS_SLACK_AUTH'\n")[1]?.split("\nMANTIS_SLACK_AUTH")[0],
       "generated Slack auth script",
@@ -284,6 +289,36 @@ describe("mantis Slack desktop smoke runtime", () => {
   });
 
   it.each([
+    { name: "AWS source build", provider: "aws", expected: "16384" },
+    { name: "stricter AWS config", provider: "aws", configured: 32_768, expected: "32768" },
+    { name: "AWS non-Linux target", provider: "aws", target: "macos" },
+    { name: "AWS prehydrated", provider: "aws", hydrateMode: "prehydrated" as const },
+    { name: "AWS lease reuse", provider: "aws", leaseId: "cbx_abc123" },
+    { name: "Hetzner source build", provider: "hetzner" },
+  ])("sizes fresh source-build warmups: $name", async (testCase) => {
+    const { commands, runner } = createRunner();
+    await runSmoke({
+      provider: testCase.provider,
+      machineClass: "standard",
+      hydrateMode: testCase.hydrateMode,
+      leaseId: testCase.leaseId,
+      market: "on-demand",
+      commandRunner: async (command, args, options) => {
+        const result = await runner(command, args, options);
+        const capacity = testCase.configured ? { minMemoryMiB: testCase.configured } : {};
+        return args[0] === "config"
+          ? { ...result, stdout: JSON.stringify({ capacity, target: testCase.target ?? "linux" }) }
+          : result;
+      },
+    });
+    const warmupArgs = commands.find((entry) => entry.args[0] === "warmup")?.args ?? [];
+    const memoryIndex = warmupArgs.indexOf("--min-memory-mib");
+    const effectiveMinimum =
+      memoryIndex < 0 ? testCase.configured : Number(warmupArgs[memoryIndex + 1]);
+    expect(effectiveMinimum?.toString()).toBe(testCase.expected);
+  });
+
+  it.each([
     { expectedError: "Crabbox stop failed", failure: "Crabbox stop" },
     { expectedError: "Artifact destination is not a regular file", failure: "report write" },
   ])(
@@ -349,6 +384,8 @@ describe("mantis Slack desktop smoke runtime", () => {
       expect(events.indexOf("acquire")).toBeGreaterThan(events.indexOf("/tmp/crabbox:inspect"));
       expect(events.indexOf("acquire")).toBeLessThan(events.indexOf("/tmp/crabbox:run"));
       const runCommand = remoteCommand(commands);
+      expect(runCommand?.args).toContain("OPENCLAW_QA_CONVEX_SECRET_CI");
+      expect(runCommand?.args).not.toContain("OPENCLAW_QA_CONVEX_SECRET_MAINTAINER");
       expect(runCommand?.env).toMatchObject({
         OPENCLAW_MANTIS_SLACK_APP_TOKEN: "xapp-leased",
         OPENCLAW_MANTIS_SLACK_BOT_TOKEN: "xoxb-leased",

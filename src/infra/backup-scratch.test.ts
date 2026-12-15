@@ -77,7 +77,6 @@ it("reclaims scratch when the platform cannot rename onto an existing directory"
   const nativePlatform = process.platform;
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue(nativePlatform);
   const createRoot = fsSafe.root;
-  // Keep filesystem admission native; emulate Windows only at the retirement move.
   vi.spyOn(fsSafe, "root").mockImplementation(async (...args) => {
     const boundary = await createRoot(...args);
     if (args[0] === root) {
@@ -94,7 +93,6 @@ it("reclaims scratch when the platform cannot rename onto an existing directory"
     }
     return boundary;
   });
-  // A precreated target must reach EPERM even on hosts without Windows ACL helpers.
   vi.spyOn(privateDirs, "createPrivateSqliteTempDirectory").mockImplementation((parent, prefix) =>
     fs.mkdtemp(path.join(parent, prefix)),
   );
@@ -143,7 +141,6 @@ it("rejects replaced scratch after boundary observation without removing either 
     },
   });
   const creating = createScratch(root);
-  // The held creator can reject before the assertion joins its outcome.
   void creating.catch(() => {});
   try {
     const originalDirectory = await entered.promise;
@@ -299,7 +296,7 @@ it("preserves a symlink target when scratch is replaced after transaction retire
   await expectContents(protectedFile, "unrelated data");
 });
 
-it("preserves retired scratch for maintenance instead of admitting it", async () => {
+it("preserves retired scratch for maintenance and admits only fresh scratch", async () => {
   const root = dirs.make("backup-scratch-admission-");
   const acquire = tokens.acquireSqliteStagingToken;
   let retired: string | undefined;
@@ -310,9 +307,14 @@ it("preserves retired scratch for maintenance instead of admitting it", async ()
     }
     return acquire(directory, mode, options);
   });
-  await expect(createScratch(root)).rejects.toBeInstanceOf(tokens.SqliteStagingRetiredError);
-  const report = await inspect(root);
-  expect(report).toMatchObject({ reclaimed: [retired], active: [] });
+  const fresh = await createScratch(root);
+  try {
+    expect(fresh.directory).not.toBe(retired);
+    const report = await inspect(root);
+    expect(report).toMatchObject({ reclaimed: [retired], active: [fresh.directory] });
+  } finally {
+    await finishScratch(fresh);
+  }
 });
 
 it("preserves unknown contents, legacy scratch, rollback directories and symbolic links", async () => {
@@ -406,7 +408,6 @@ it.each(["admitted", "creating"] as const)(
       }
       if (args[0] === journal) {
         inspectedJournal = true;
-        // A live snapshot can commit between the maintainer's readdir and lstat.
         database?.exec("COMMIT");
       }
       return lstat(...args);

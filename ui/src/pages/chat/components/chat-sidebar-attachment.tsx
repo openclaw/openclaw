@@ -102,7 +102,6 @@ function prepareAttachment(input: SidebarAttachmentProps, onSourceChange: () => 
 }
 
 export function SidebarAttachment(props: SidebarAttachmentProps) {
-  // Download-only attachments never resolve preview sources.
   return (
     <>
       <Show when={!props.mobile && (props.attachment || props.content.file)}>
@@ -182,7 +181,6 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
   const sourceModel = createMemo(() => {
     sourceKey();
     const sourceChanged = () => void refresh(currentModel);
-    // Resource notifications refresh the model without retiring its subscription.
     onCleanup(() => releaseChatMediaResourceOwner(sourceChanged));
     const currentModel = createMemo(() => prepareAttachment(props, sourceChanged));
     return currentModel;
@@ -222,10 +220,7 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
           label={props.content.title}
           mimeType={props.content.mimeType ?? ""}
           sizeBytes={model().source?.sizeBytes ?? props.content.sizeBytes}
-          file={
-            // Existing attachment sources keep their bounded media read, not a full-file download.
-            props.content.src || props.content.resolveSource ? undefined : props.content.file
-          }
+          file={props.content.src || props.content.resolveSource ? undefined : props.content.file}
         />
       </Match>
       <Match

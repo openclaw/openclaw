@@ -2,14 +2,41 @@ import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
 import { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import { shouldWake } from "../sessions/owed.js";
 import { hasSessionControllerQueuedWork } from "../sessions/session-controller.context.js";
 import { isSessionControllerWorkActive } from "../sessions/session-controller.lifecycle-observation.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { hasRetainedSessionContinuation } from "./session-continuation-lifetime.js";
 import { recordUnreachableYieldFailure } from "./session-restart-resume-failure.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
+import type { SessionRowProjection } from "./session-row-projection.js";
 
-/** Reconcile session lifecycle facts, including turns that never belonged to subagent_runs. */
+type ParkedSelection = { keys?: ReadonlySet<string> };
+const parkedByProjection = new WeakMap<SessionRowProjection, ParkedSelection>();
+
+function parkedSelection(projection: SessionRowProjection): ParkedSelection {
+  const existing = parkedByProjection.get(projection);
+  if (existing) {
+    return existing;
+  }
+  const selection: ParkedSelection = {};
+  projection.onSelectionChange((change) => {
+    if (!selection.keys) {
+      return;
+    }
+    if (
+      change.kind === "reset" ||
+      selection.keys.has(change.key) !==
+        Boolean(change.row && isParkedSessionYield(change.row.entry))
+    ) {
+      selection.keys = undefined;
+    }
+  });
+  parkedByProjection.set(projection, selection);
+  return selection;
+}
+
 export async function sweepUnreachableSessionYields(
   resolveGatewayContext: GatewayContextResolver,
   signal: AbortSignal,
@@ -19,12 +46,21 @@ export async function sweepUnreachableSessionYields(
     return;
   }
   await projection.prepareSelection({ metadataOnly: true, includeCatalog: false });
-  const candidates = projection.selectEntries({ sortBy: null }, true);
+  signal.throwIfAborted();
+  const revision = projection.sharingRevision;
+  const selection = parkedSelection(projection);
+  const knownKeys = revision && selection.keys;
+  const candidates = projection.selectEntries(
+    { sortBy: null, candidateSessionIdsOrKeys: knownKeys },
+    true,
+  );
+  const discoveredKeys = revision && !knownKeys ? new Set<string>() : undefined;
   for (const { key: sessionKey, agentId, entry, storeTarget } of candidates) {
     signal.throwIfAborted();
     if (!isParkedSessionYield(entry)) {
       continue;
     }
+    discoveredKeys?.add(sessionKey);
     if (
       hasAgentRunContextExecutionOwner(entry.lifecycleRunId!) ||
       isSessionControllerWorkActive(
@@ -39,11 +75,15 @@ export async function sweepUnreachableSessionYields(
       ) ||
       hasRetainedSessionContinuation(sessionKey, agentId, resolveGatewayContext) ||
       hasExecYieldWake({ sessionKey, agentId }) ||
-      resolveSessionYieldWait(sessionKey, entry, agentId) !== "unreachable"
+      resolveSessionYieldWait(sessionKey, entry, agentId) !== "unreachable" ||
+      (await shouldWake(chatRef({ agentId, storePath: storeTarget.storePath, sessionKey })))
     ) {
       continue;
     }
     await recordUnreachableYieldFailure({ sessionKey, agentId, entry, signal });
+  }
+  if (revision && discoveredKeys && projection.sharingRevision === revision) {
+    selection.keys = discoveredKeys;
   }
 }
 

@@ -87,7 +87,6 @@ describe("managed provider response capture", () => {
             }
             return captured;
           },
-          // The partial-idle fixture exercises the production 10-second body deadline.
           mode === "partial-idle" ? { timeout: 15_000 } : undefined,
         );
       const controller = new AbortController();
@@ -141,8 +140,6 @@ describe("managed provider response capture", () => {
                 }
               }
               const output = createOpenAIResponsesAssistantOutput(localModel);
-              // The SDK owns its request controller; the runtime's outer run
-              // signal is separate from SDK terminal-iteration cleanup.
               const caller = new AbortController();
               const parsed = processResponsesStream(observed(), output, { push() {} }, localModel, {
                 signal: caller.signal,
@@ -200,8 +197,6 @@ describe("managed provider response capture", () => {
                 expect(outcome.value).toBeUndefined();
                 expect(events.some((event) => event.type === "response.completed")).toBe(false);
               }
-              // A parsed terminal closes the SDK iterator. Its managed cleanup
-              // can beat EOF even when the server has already ended the body.
               if (
                 mode === "error" ||
                 mode === "cancel" ||

@@ -1,8 +1,17 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import {
+  childStatusTarget,
+  restoreSavedChildStatuses,
+} from "../agents/subagents/completion/subagent-completion-admission.store.js";
+import {
+  getCurrentSubagentRunOwner,
   getSubagentRunsForRequesterSession,
   subagentRuns,
 } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
+import { hasRequesterWakeForRun } from "../agents/subagents/registry/subagent-registry-read.js";
 import { resumeSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import {
@@ -14,6 +23,7 @@ import {
   isSameSubagentRunOwner,
 } from "../agents/subagents/registry/subagent-run-generation.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
+import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { PendingInputScope } from "../config/sessions/session-pending-input-store.js";
 import { parseSessionPendingInputMessage } from "../config/sessions/session-pending-input-value.js";
@@ -23,6 +33,7 @@ import {
   acquireTranscriptLease,
   type TranscriptLease,
 } from "../config/sessions/transcript-lease.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import {
   bindGatewayContextResolver,
@@ -34,6 +45,9 @@ import {
 } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
+import { GatewayOperatorAccessDeniedError } from "./operator-access-policy.js";
+import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 import { WRITE_SCOPE } from "./operator-scopes.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -45,14 +59,33 @@ import type {
   PreparedRestartStore,
   RestartResumeParams,
 } from "./session-restart-resume-discovery.js";
-import { prepareSessionSystemTurnAuthority } from "./session-system-turn-authority.js";
 
-/** A consumed settle input transfers interrupted-turn recovery to the Gateway. */
+const RESTART_COMPLETION_REFUSED_NOTICE = operatorRefusalText(
+  "requester-access-ended",
+  "deliver a background task's result",
+);
+const REFUSED_NOTICE_SOURCE = "restart-completion-refused";
+const REFUSED_NOTICE_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+
+function isDefiniteRecoveryRefusal(error: unknown): boolean {
+  if (!(error instanceof OperatorRefusalError)) {
+    return false;
+  }
+  if (error.refusal === "requester-source-unavailable") {
+    return true;
+  }
+  const cause = error.cause;
+  return (
+    cause instanceof UserProfileNotFoundError ||
+    (cause instanceof GatewayOperatorAccessDeniedError &&
+      (cause.accessCause === "grant-revoked" || cause.accessCause === "access-record-inactive"))
+  );
+}
+
 export async function hasInterruptedCommittedRequesterSettleInput(
   scope: PendingInputScope,
   entry: Pick<InternalSessionEntry, "lifecycleRunId" | "lastRunId" | "status" | "endedAt">,
 ): Promise<boolean> {
-  // An ended execution without a terminal status retains its deliberately yielded wait.
   if (entry.status === undefined && Number.isFinite(entry.endedAt)) {
     return false;
   }
@@ -66,13 +99,12 @@ export async function hasInterruptedCommittedRequesterSettleInput(
   );
 }
 
-/** Admit retained obligations before classifying nested waits in this store. */
 export async function prepareRestartCompletionCustody(
   { context, signal, log }: RestartResumeParams,
   { target, entries }: Pick<PreparedRestartStore, "target" | "entries">,
 ): Promise<{
   assertCurrent: () => void;
-  ownsInput: (row: SessionPendingInputRow, agentId: string) => boolean;
+  ownsInput: (row: SessionPendingInputRow, agentId: string, yieldedRunId?: string) => boolean;
   resume: () => void;
 }> {
   const assertCurrent = () => {
@@ -83,31 +115,36 @@ export async function prepareRestartCompletionCustody(
   };
   assertCurrent();
   const recovered: SubagentRunRecord[] = [];
+  let settledWithoutNotice = 0;
   for (const { sessionKey, entry } of entries) {
-    // A completion wakes parent work; work from another restart resume scope never regains it.
     if (isRestartResumeEntryOutOfScope(entry)) {
       continue;
     }
     try {
-      recovered.push(
-        ...(await recoverRequesterCompletionCustody({
-          context,
-          ...target,
-          sessionKey,
-          entry,
-          agentId: parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId,
-          assertCurrent,
-          log,
-        })),
-      );
+      const outcome = await recoverRequesterCompletionCustody({
+        context,
+        ...target,
+        sessionKey,
+        entry,
+        agentId: parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId,
+        assertCurrent,
+        log,
+      });
+      recovered.push(...outcome.recovered);
+      settledWithoutNotice += outcome.settledWithoutNotice;
     } catch (error) {
       signal.throwIfAborted();
       log.warn(`Restart completion recovery failed for ${sessionKey}: ${String(error)}`);
     }
   }
+  if (settledWithoutNotice > 0) {
+    log.warn(
+      `Restart completion recovery settled ${settledWithoutNotice} refused results older than 7 days without a chat notice; their results remain in the subagent run records.`,
+    );
+  }
   return {
     assertCurrent,
-    ownsInput: (row, agentId) => {
+    ownsInput: (row, agentId, yieldedRunId) => {
       assertCurrent();
       const message = parseSessionPendingInputMessage(row.message_json);
       if (
@@ -119,10 +156,11 @@ export async function prepareRestartCompletionCustody(
       }
       const runs = [...getSubagentRunsForRequesterSession(row.session_key)];
       const runsById = new Map(runs.map((entry) => [entry.runId, entry]));
-      // The queue reader already excludes replaced transcripts. Only a freshly
-      // recovered cohort retains its input; orphaned or refused sources still fail.
       return runs.some(
         (entry) =>
+          (yieldedRunId === undefined ||
+            (entry.requesterSettleWake?.requesterYieldBatch === true &&
+              hasRequesterWakeForRun(entry, yieldedRunId))) &&
           recovered.some((owner) => isSameSubagentRunOwner(entry, owner)) &&
           !subagentRuns.isCompletionAuthorityRetired(entry) &&
           entry.requesterSettleWake?.batchRunIds?.some(
@@ -151,7 +189,6 @@ export async function prepareRestartCompletionCustody(
   };
 }
 
-/** Recover the obligation under a fresh exact requester admission, never its stored bearer. */
 async function recoverRequesterCompletionCustody(params: {
   context: GatewayRequestContext;
   agentId: string;
@@ -161,10 +198,10 @@ async function recoverRequesterCompletionCustody(params: {
   entry: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "archivedAt">;
   assertCurrent: () => void;
   log: RestartResumeParams["log"];
-}): Promise<SubagentRunRecord[]> {
+}): Promise<{ recovered: SubagentRunRecord[]; settledWithoutNotice: number }> {
   const { context, entry, agentId, sessionKey, storePath, assertCurrent, log } = params;
   if (entry.archivedAt !== undefined) {
-    return [];
+    return { recovered: [], settledWithoutNotice: 0 };
   }
   const pending = [...getSubagentRunsForRequesterSession(sessionKey)].filter(
     (child) =>
@@ -177,9 +214,11 @@ async function recoverRequesterCompletionCustody(params: {
         child.delivery?.status === "failed"),
   );
   if (!pending.length) {
-    return [];
+    return { recovered: [], settledWithoutNotice: 0 };
   }
   const recovered: SubagentRunRecord[] = [];
+  const refused: SubagentRunRecord[] = [];
+  const sourceUnavailable: SubagentRunRecord[] = [];
   let target: TranscriptLease | undefined;
   try {
     target = await acquireTranscriptLease(
@@ -188,23 +227,27 @@ async function recoverRequesterCompletionCustody(params: {
       { env: params.env },
     );
     const requester = target;
-    for (const child of pending) {
+    await restoreSavedChildStatuses(
+      childStatusTarget({ agentId, sessionKey, storePath, env: params.env }, entry),
+      pending,
+      () => {
+        assertCurrent();
+        requester.assertCurrent();
+      },
+    );
+    for (const observed of pending) {
+      const child = getCurrentSubagentRunOwner(subagentRuns, observed);
+      if (!child || (child.delivery?.status === "delivered" && !child.requesterSettleWake)) {
+        continue;
+      }
       let authority: { authority: AdmittedRunOperatorAuthority; release: () => void } | undefined;
       try {
-        // Re-admit the spawning requester's saved source; the woken turn checks session access
-        // when it starts. Older rows use the session principal, else the System write baseline.
-        const source = child.requesterOperatorSource;
-        authority = source
-          ? await restoreGatewayQueuedOperatorRecovery({ agentId, source, context, assertCurrent })
-          : await prepareSessionSystemTurnAuthority({
-              context,
-              agentId,
-              sessionKey,
-              storePath,
-              sessionId: entry.sessionId,
-              preserveRecordedSource: true,
-              assertCurrent,
-            });
+        authority = await restoreGatewayQueuedOperatorRecovery({
+          agentId,
+          source: child.requesterOperatorSource ?? { kind: "unavailable", reason: "no-source" },
+          context,
+          assertCurrent,
+        });
         await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
           withOperatorToolGatewayAuthority(
             {
@@ -235,12 +278,17 @@ async function recoverRequesterCompletionCustody(params: {
         );
         recovered.push(copySubagentRunRuntimeOwner(child, { ...child }));
       } catch (error) {
-        // Shutdown or a changed requester chat stops every child; one refused source stops one.
         assertCurrent();
         requester.assertCurrent();
         log.warn(
           `Restart completion recovery failed for ${child.runId} in ${sessionKey}: ${String(error)}`,
         );
+        if (isDefiniteRecoveryRefusal(error)) {
+          (error instanceof OperatorRefusalError && error.refusal === "requester-source-unavailable"
+            ? sourceUnavailable
+            : refused
+          ).push(child);
+        }
       } finally {
         authority?.release();
       }
@@ -248,5 +296,117 @@ async function recoverRequesterCompletionCustody(params: {
   } finally {
     target?.release();
   }
-  return recovered;
+  let settledWithoutNotice = 0;
+  for (const group of [
+    { rows: refused, notice: RESTART_COMPLETION_REFUSED_NOTICE },
+    {
+      rows: sourceUnavailable,
+      notice: operatorRefusalText(
+        "requester-source-unavailable",
+        "deliver a background task's result",
+      ),
+    },
+  ]) {
+    if (!group.rows.length) {
+      continue;
+    }
+    try {
+      settledWithoutNotice += await settleRefusedRestartCompletions({
+        chat: { agentId, sessionKey, storePath, sessionId: entry.sessionId },
+        refused: group.rows,
+        notice: group.notice,
+        assertCurrent,
+      });
+    } catch (error) {
+      assertCurrent();
+      log.warn(`Restart completion refusal settlement failed in ${sessionKey}: ${String(error)}`);
+    }
+  }
+  return { recovered, settledWithoutNotice };
+}
+
+function latestRecordedTime(child: SubagentRunRecord): number {
+  const times = [
+    child.completion?.capturedAt,
+    child.completion?.fallbackCapturedAt,
+    child.execution.endedAt,
+    child.delivery?.payload?.endedAt,
+    child.delivery?.createdAt,
+    child.delivery?.enqueuedAt,
+    child.delivery?.lastAttemptAt,
+    child.delivery?.suspendedAt,
+  ].filter((time): time is number => typeof time === "number" && Number.isFinite(time));
+  return times.length ? Math.max(...times) : child.createdAt;
+}
+
+async function settleRefusedRestartCompletions(params: {
+  chat: { agentId: string; sessionKey: string; storePath: string; sessionId: string };
+  refused: readonly SubagentRunRecord[];
+  notice: string;
+  assertCurrent: () => void;
+}): Promise<number> {
+  const { chat, refused, notice, assertCurrent } = params;
+  const now = Date.now();
+  const recent = refused.filter(
+    (child) => now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,
+  );
+  if (recent.length) {
+    const resultsKey = sha256Hex(
+      recent
+        .map((child) => child.runId)
+        .toSorted()
+        .join("\n"),
+    );
+    const result = await runWithoutOwnedSessionTranscriptWrites(() =>
+      appendSessionTranscriptReport(chat, {
+        kind: "custom",
+        customTypes: ["openclaw.system-note"],
+        selectReport: (latest) => {
+          return isRecord(latest?.details) &&
+            latest.details.source === REFUSED_NOTICE_SOURCE &&
+            latest.details.resultsKey === resultsKey
+            ? undefined
+            : {
+                customType: "openclaw.system-note",
+                content: notice,
+                display: true,
+                details: { source: REFUSED_NOTICE_SOURCE, resultsKey },
+              };
+        },
+      }),
+    );
+    if (!result.ok) {
+      throw new Error(
+        `Restart completion refusal notice could not be appended: ${result.error.code}`,
+      );
+    }
+  }
+  await mutateSubagentRuns(
+    refused.map((child) => child.runId),
+    (rows) => {
+      const postimages = new Map<string, SubagentRunRecord>();
+      for (const child of refused) {
+        const current = rows.get(child.runId);
+        if (!current || !isSameSubagentRunOwner(current, child)) {
+          continue;
+        }
+        postimages.set(current.runId, {
+          ...current,
+          suppressCompletionDelivery: true,
+          requesterSettleWake: undefined,
+          delivery: {
+            ...current.delivery,
+            status: "discarded",
+            discardedAt: now,
+            queueId: undefined,
+            nextAttemptAt: undefined,
+            lastError: notice,
+          },
+        });
+      }
+      return { value: undefined, postimages };
+    },
+    { assertCurrent },
+  );
+  return refused.length - recent.length;
 }

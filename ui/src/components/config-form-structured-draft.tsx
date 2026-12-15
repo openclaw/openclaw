@@ -23,7 +23,6 @@ export function ConfigStructuredDraft(
         Object.is(previous.sourceIdentity, next.sourceIdentity),
     },
   );
-  // Edits own this value until the identity changes, regardless of refreshed defaults.
   const [draft, setDraft] = createSignal(() => ({ value: scope().initialValue, error: "" }));
   const patchDraft = (path: Array<string | number>, value: unknown): boolean => {
     const current = draft().value;
@@ -57,7 +56,6 @@ export function ConfigStructuredDraft(
     setDraft((state) => ({ ...state, error: t("configForm.draftRejected") }));
     return false;
   };
-  // A secret saved from inside an unwritten object carries the rest of that object with it.
   const secretFields = (): ConfigSecretFields | undefined => {
     const parent = props.params.secretFields;
     return (
@@ -92,7 +90,10 @@ export function ConfigStructuredDraft(
         onRemove: (path) => patchDraft(path, undefined),
       }))}
       <Show when={draft().error}>
-        <div class="settings-row settings-row--stacked cfg-structured-draft__error">
+        <div
+          class="settings-row settings-row--stacked cfg-structured-draft__error"
+          data-settings-info
+        >
           <div class="settings-row__control">
             <span
               id={configFieldId(props.params.path, "structured-draft-error")}

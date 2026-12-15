@@ -26,6 +26,7 @@ import { registerOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-ident
 import * as provenance from "./openclaw-agent-db-lease-provenance.js";
 import {
   claimOpenClawAgentDatabaseLease,
+  readOpenClawAgentDatabaseWorkerLeaseReceiptFromClaim,
   releaseOpenClawAgentDatabaseLease,
   type OpenClawAgentDatabaseWorkerLeaseReceipt,
 } from "./openclaw-agent-db-lease.js";
@@ -35,7 +36,7 @@ import {
   listOpenClawRegisteredAgentDatabases,
   unregisterOpenClawAgentDatabase,
 } from "./openclaw-agent-db-registry.js";
-import * as schema from "./openclaw-agent-db-schema.js";
+import * as schema from "./openclaw-agent-db-schema-admission.js";
 import {
   clearOpenClawAgentDatabaseOpenFailure,
   closeOpenClawAgentDatabaseByPath,
@@ -140,7 +141,6 @@ async function closeChild(child: ChildProcess) {
 }
 
 async function openUnsealedPeer(pathname: string, env: NodeJS.ProcessEnv) {
-  // A claim needs an existing file, but a peer must not borrow its creator's seal.
   await closeChild(await openChild(pathname, env));
   fs.rmSync(`${pathname}.seal`);
   return openChild(pathname, env);
@@ -229,10 +229,8 @@ it.each(process.platform === "win32" ? [false] : [false, true])(
       });
       reopened.db.exec("INSERT INTO auth_profile_state VALUES ('alias-writer', '{}', 1)");
     } else {
-      // Let the child verify the file itself; a peer that borrows admission cannot certify it.
       closeOpenClawAgentDatabaseByPath(owner.database.path);
     }
-    // An alias cannot borrow peer verification; the last closer must verify explicitly.
     const child = await openChild(childPath, owner.env, undefined, alias);
     if (!alias) {
       openOpenClawAgentDatabase({ agentId: "integrity-lease", env: owner.env }).db.exec(
@@ -252,8 +250,28 @@ it.each(process.platform === "win32" ? [false] : [false, true])(
   },
 );
 
+it("removes a refused worker claim while preserving the live borrower's validation", async () => {
+  const { database, env, cleanClose } = openOwner();
+  const params = { agentId: database.agentId, path: database.path, env };
+  const leaseId = claimOpenClawAgentDatabaseLease(params);
+  const receipt = readOpenClawAgentDatabaseWorkerLeaseReceiptFromClaim(leaseId, params);
+  await cleanupRetiredAgentDatabaseLease({
+    context: captureOpenClawStateWorkerContext({ env }),
+    stopped: Promise.resolve(),
+    assertOwned: () => {},
+    readOpenRefused: () => true,
+    lease: receipt,
+  });
+  const shared = openOpenClawStateDatabase({ env });
+  expect(
+    shared.db.prepare("SELECT lease_id FROM agent_database_leases WHERE lease_id = ?").get(leaseId),
+  ).toBeUndefined();
+  closeOpenClawAgentDatabaseByPath(database.path);
+  expect(cleanClose()).toBe(true);
+});
+
 it.each(["forced cleanup", "stale admission"])(
-  "recovers a killed process via %s without certifying a surviving handle",
+  "certifies after %s of a killed owner when full verification was complete",
   async (recovery) => {
     const owner = openOwner();
     const child = await openChild(owner.database.path, owner.env);
@@ -318,11 +336,10 @@ it.each(["forced cleanup", "stale admission"])(
         .all(child.pid!),
     ).toEqual([]);
     closeOpenClawAgentDatabaseByPath(owner.database.path);
-    expect(owner.cleanClose()).toBe(recovery !== "forced cleanup");
+    expect(owner.cleanClose()).toBe(true);
   },
 );
 
-// Lease provenance (boot, PID namespace, build, inode) is only available on Linux.
 it.runIf(process.platform === "linux")(
   "reuses a live peer process admission instead of rescanning the file",
   async () => {
@@ -337,7 +354,6 @@ it.runIf(process.platform === "linux")(
     expect(diagnostics()?.integrityGateMode).toBeUndefined();
     database.db.exec("INSERT INTO auth_profile_state VALUES ('peer-borrow', '{}', 1)");
     await closeChild(child);
-    // The borrower never checked the file, so closing last leaves verification to the next opener.
     closeOpenClawAgentDatabaseByPath(database.path);
     expect(readSqliteCleanCloseSeal(pathname, fs.statSync(pathname, { bigint: true }))).toBe(
       undefined,
@@ -376,7 +392,6 @@ it.each([
     database.db.exec("INSERT INTO auth_profile_state VALUES ('race-writer', '{}', 1)");
     await closeChild(child);
     closeOpenClawAgentDatabaseByPath(pathname);
-    // Neither borrowed nor bounded admission supplies a full verification receipt.
     expect(
       readSqliteCleanCloseSeal(pathname, fs.statSync(pathname, { bigint: true })),
     ).toBeUndefined();
@@ -685,7 +700,6 @@ it.each(["", "-wal", "-shm", "-journal"])(
     const env = { OPENCLAW_STATE_DIR: tempDirs.make("agent-prior-integrity-state-") };
     const quarantinePath = resolveQuarantineStorePath(env);
     fs.mkdirSync(path.dirname(quarantinePath));
-    // No live handles or receipt rows exist; the durable footprint alone proves prior admission.
     fs.writeFileSync(quarantinePath + suffix, "");
     for (let attempt = 0; attempt < 2; attempt++) {
       const reopened = openOpenClawStateDatabase({ env });
@@ -703,7 +717,6 @@ it.each(["quarantine", "schema-version latch"] as const)(
     closeOpenClawAgentDatabaseByPath(owner.database.path);
     closeOpenClawStateDatabase();
     if (condition === "quarantine") {
-      // Drop process-held proof after persisting quarantine, as on restart.
       seedOpenClawDatabaseQuarantine({
         kind: "agent",
         path: owner.database.path,
@@ -732,7 +745,6 @@ it.each(["quarantine", "schema-version latch"] as const)(
         expect.objectContaining({ name: "SqliteIntegrityError" }),
       );
 
-      // Clearing the quarantine (Doctor repair) makes the same generation readable again.
       expect(clearOpenClawDatabaseQuarantine(owner.database.path, { env: owner.env })).toBe(true);
     }
     const repaired = openOpenClawAgentDatabaseReadOnly(options);

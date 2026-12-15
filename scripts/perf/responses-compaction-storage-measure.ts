@@ -1,10 +1,3 @@
-/**
- * Payload policy cost on an active 2,000-item synthetic session; no DB/filesystem reads.
- * Save the exact baseline beside openai-responses-payload-policy.ts, then run:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/responses-compaction-storage-measure.ts <baseline-path>
- * Five A/A controls and five interleaved A/B pairs; timing and allocation sampled separately.
- * Acceptance: no input mutation, bounded active-input scan, <10us added CPU/request.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

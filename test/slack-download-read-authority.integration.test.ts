@@ -144,7 +144,6 @@ function createOriginatingRun(currentProvider: string, currentChannelId: string)
       currentChannelId,
       currentMessagingTarget: `channel:${currentChannelId}`,
       currentChatType: "channel",
-      // An ambient thread does not add an explicit file-share requirement.
       currentThreadTs: "9999999999.999999",
     },
   });
@@ -189,8 +188,6 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
-// Trust provenance is covered by the installer/loader suites. This fixture uses
-// their attested registration shape and runs the actual Slack action and media path.
 async function withDownloadFixture(
   options: FixtureOptions,
   check: (fixture: {
@@ -329,7 +326,6 @@ async function withDownloadFixture(
           gatewayCacheWrites.push({ ...value });
           return cacheResult(key, value);
         });
-        // Same manual-handler context as send.test.ts, with its real run validator.
         const gatewayContext = {
           dedupe,
           getRuntimeConfig: () => cfg,
@@ -796,7 +792,9 @@ describe("Slack download authority through artifact completion", () => {
 
   it("preserves replacement content at a rejected result's former artifact path", async () => {
     await withDownloadFixture({ phase: "result", replaceResultFile: true }, async (fixture) => {
-      await expect(fixture.invoke()).rejects.toThrow(/no longer active/i);
+      await expect(fixture.invoke()).rejects.toThrow(
+        "Plugin slack was reloaded during the read. Retry the action.",
+      );
       const remaining = (await filesUnder(fixture.mediaDir)).filter(
         (file) => file !== fixture.preservedPath,
       );
@@ -843,7 +841,6 @@ describe("Gateway message.action Slack download completion", () => {
     });
   });
 
-  // Runtime run-claim release is not a completion fence; turn and plugin retirement are.
   it.each([
     { name: "the provider result", phase: "result", revoke: "turn" },
     { name: "late completion after plugin disablement", phase: "gateway-mirror", revoke: "plugin" },
@@ -864,7 +861,7 @@ describe("Gateway message.action Slack download completion", () => {
         expect(response.error?.message).toMatch(
           options.revoke === "turn"
             ? "The message turn has ended. Start a new turn to retry."
-            : /no longer active/i,
+            : "Plugin slack was reloaded during the read. Retry the action.",
         );
         expect(fixture.gatewayResponses).toHaveLength(1);
         expect(fixture.gatewayCacheWrites.some((entry) => entry.ok)).toBe(false);

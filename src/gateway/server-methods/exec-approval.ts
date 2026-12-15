@@ -34,6 +34,7 @@ import { resolveSystemRunApprovalRequestContext } from "../../infra/system-run-a
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { normalizeCommandSpans } from "../../shared/exec-approval-command-spans.js";
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
+import { prepareExecApprovalParticipation } from "../exec-approval-participation.js";
 import { InvalidApprovalIdError } from "../exec-approval-registration.js";
 import {
   buildCronExecOperationBinding,
@@ -46,7 +47,10 @@ import {
   captureApprovalWorkerOwner,
   registerPendingApprovalRecord,
 } from "./approval-registration.js";
-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
+import {
+  captureApprovalAuditBinding,
+  createApprovalRequestAuthority,
+} from "./approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
 import {
   handleApprovalWaitDecision,
@@ -135,8 +139,6 @@ export function createExecApprovalHandlers(
         const p = params;
         const twoPhase = p.twoPhase === true;
         const timeoutMs = p.timeoutMs ?? DEFAULT_EXEC_APPROVAL_TIMEOUT_MS;
-        // IDs are opaque cross-surface handles. Preserve every supplied byte so
-        // the manager can reject unsafe values instead of silently normalizing them.
         const explicitId = p.id ?? null;
         const host = normalizeOptionalString(p.host) ?? "";
         const nodeId = normalizeOptionalString(p.nodeId) ?? "";
@@ -149,6 +151,7 @@ export function createExecApprovalHandlers(
           return;
         }
         const workerOwner = captureApprovalWorkerOwner(trustedAgentRuntime);
+        const bindAudit = captureApprovalAuditBinding(trustedAgentRuntime);
         const approvalContext = resolveSystemRunApprovalRequestContext({
           host,
           command: p.command,
@@ -165,7 +168,6 @@ export function createExecApprovalHandlers(
         const effectiveCommandText = approvalContext.commandText;
         const requestRunId =
           trustedAgentRuntime?.operationalRunInstance.runId ?? normalizeOptionalString(p.runId);
-        // Admission: a request for a run that was already stopped never starts.
         if (requestRunId && context.chatRunState.hasAbortMarker(requestRunId)) {
           respond(
             false,
@@ -253,10 +255,6 @@ export function createExecApprovalHandlers(
         const unavailableDecisions = normalizeExecApprovalUnavailableDecisions(
           p.unavailableDecisions,
         );
-        // Record the cron fact where it happens: the cron run owner registered
-        // its job identity for this active run; a matching gateway-host request
-        // carries it so an allow-always resolution can mint a standing grant
-        // scoped to this exact operation instead of a JSON allowlist digest.
         const cronRunExecSource =
           host === "gateway" && requestRunId ? lookupCronRunExecSource(requestRunId) : undefined;
         const cronExecutionSource =
@@ -266,10 +264,6 @@ export function createExecApprovalHandlers(
                 jobConfigRevision: cronRunExecSource.jobConfigRevision,
               }
             : null;
-        // Automation cards say what allow-always mints. The default expiry is
-        // read at request time for display; the resolve transaction re-reads it
-        // when stamping the grant, so a config change between the two shows the
-        // stale number at worst and never mis-stamps the row.
         const grantDefaultExpiryDays = cronExecutionSource
           ? resolveGrantExpiryDaysConfig(context.getRuntimeConfig())
           : null;
@@ -294,24 +288,12 @@ export function createExecApprovalHandlers(
           envKeys: envBinding.envKeys.length > 0 ? envBinding.envKeys : undefined,
           systemRunBinding: systemRunBinding?.binding ?? null,
           systemRunPlan: approvalContext.plan,
-          // cwd/resolvedPath are display-only in the stored record (execution
-          // binds effectiveCwd via systemRunBinding above); sanitize like the
-          // command so bidi/invisible chars cannot spoof reviewer surfaces.
           cwd: effectiveCwd ? sanitizeExecApprovalDisplayText(effectiveCwd) : null,
-          // nodeId/agentId/sessionKey stay raw: they are matched against the
-          // node registry and session routing, so escaping would break real
-          // lookups without display gain (hostile values match nothing).
           nodeId: host === "node" ? nodeId : null,
-          // host is enum-gated ("node" checks); escape is identity for valid
-          // values and defuses invisible-char spoofing in reviewer meta rows.
           host: host ? sanitizeExecApprovalDisplayText(host) : null,
-          // Closed enums: arbitrary strings become null instead of reaching
-          // reviewer surfaces; decision resolution already treats them as null.
           security: normalizeExecSecurity(p.security) ?? null,
           ask: normalizeExecAsk(p.ask) ?? null,
           warningText: warningText ? sanitizeExecApprovalWarningText(warningText) : null,
-          // Server-derived automation scope wins: the gateway owns the cron
-          // fact, so a client-declared scope never masks what allow-always mints.
           scope: standingGrantScope ?? (p.scope ? sanitizeApprovalScope(p.scope) : null),
           commandAnalysis,
           commandSpans,
@@ -320,7 +302,6 @@ export function createExecApprovalHandlers(
             ask: p.ask ?? null,
             unavailableDecisions,
           }),
-          // The runtime owns the decision; the plan retains node policy identity.
           agentId: trustedAgentRuntime?.agentId ?? effectiveAgentId ?? null,
           resolvedPath: p.resolvedPath ? sanitizeExecApprovalDisplayText(p.resolvedPath) : null,
           sessionKey: trustedAgentRuntime?.sessionKey ?? effectiveSessionKey ?? null,
@@ -364,17 +345,24 @@ export function createExecApprovalHandlers(
           }
           throw error;
         }
+        record.participation = await prepareExecApprovalParticipation(
+          trustedAgentRuntime,
+          runtimeConfig,
+        );
         bindApprovalRequesterMetadata({ record, client });
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
+          bindAudit?.(record, {
+            kind: "exec",
+            toolName: "exec",
+            toolCallId: request.toolCallId,
+          });
         }
         const trustedExecutionIdentity = trustedAgentRuntime?.executionIdentity;
         if (trustedExecutionIdentity && requestRunId === trustedExecutionIdentity.runId) {
           record.executionIdentityToken = trustedExecutionIdentity;
         }
         if (client?.internal?.approvalRuntime === true) {
-          // Reviewer ids widen approval visibility, so only the server-trusted
-          // approval runtime may bind them onto a pending exec approval.
           bindApprovalReviewerDeviceIds({
             record,
             deviceIds: p.approvalReviewerDeviceIds,
@@ -419,10 +407,10 @@ export function createExecApprovalHandlers(
           twoPhase,
           requireDeliveryRoute: p.requireDeliveryRoute,
           suppressDelivery: p.suppressDelivery,
-          // The gateway-derived cron fact wins even when an older in-process
-          // caller omits the flag: cron cards belong on approval surfaces only.
           deliverToApprovalClientsOnly:
-            p.deliverToApprovalClientsOnly === true || cronExecutionSource !== null,
+            p.deliverToApprovalClientsOnly === true ||
+            cronExecutionSource !== null ||
+            record.participation !== undefined,
           forwardRequest: opts?.forwarder?.handleRequested.bind(opts.forwarder),
           getIosPushDelivery: () => opts?.iosPushDelivery,
         });
@@ -515,9 +503,6 @@ export function createExecApprovalHandlers(
         return;
       }
       const { inputId, decision, reviewer } = resolveParams;
-      // Grant terms freeze at resolve time. An explicit per-resolve override
-      // (custom operator UIs) wins over the configured default; the manager
-      // applies tools.exec.grantExpiryDays when this stays undefined.
       const overrideDays = params.grantExpiresInDays;
       const grantExpiresAtMs =
         decision === "allow-always" && typeof overrideDays === "number"
@@ -569,6 +554,7 @@ export function createExecApprovalHandlers(
           decision: decisionLocal,
           resolvedBy,
           resolver,
+          operatorReview,
           guard,
         }) => {
           if (autoReviewResolution) {
@@ -576,6 +562,7 @@ export function createExecApprovalHandlers(
           }
           const grantOptions = {
             guard,
+            operatorReview,
             ...(grantExpiresAtMs !== undefined ? { grantExpiresAtMs } : {}),
           };
           return resolver

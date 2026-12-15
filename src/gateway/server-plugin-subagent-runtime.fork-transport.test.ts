@@ -75,8 +75,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
       offsets: [0],
       createListener: () =>
         createServer((request, response) => {
-          // Host services probe new loopback listeners (for example `GET /` from a local Go
-          // daemon); only provider-route traffic is a request this test observes.
           if (request.method !== "POST" || !request.url?.startsWith("/v1/")) {
             request.resume();
             response.writeHead(404).end();
@@ -108,8 +106,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
           });
         }),
     });
-    // The fork runs the parent's turn setup, which acquires the session MCP runtime the
-    // Gateway would bind.
     await bindSessionMcpRuntimeTestScheduler();
     const lifetime = new AbortController();
     try {
@@ -128,7 +124,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
           NO_PROXY: "127.0.0.1,localhost,::1",
         },
         async () => {
-          // Keep Vitest's lazy module transformation outside the fork's request deadline.
           await import("../agents/btw.js");
           const baseUrl = `http://127.0.0.1:${claim.port}`;
           const model = makeProviderModelFixture<"anthropic-messages">({
@@ -138,7 +133,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
             api: "anthropic-messages",
             baseUrl,
             reasoning: true,
-            // The fork runs the parent's full turn setup, so it needs a real turn's window.
             contextWindow: 200_000,
             maxTokens: 4096,
           });
@@ -240,7 +234,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
           await initializeSessionReadContext(context);
           const runtime = createGatewaySubagentRuntime(() => context, {}, lifetime.signal);
           try {
-            // A persisted conversation remains forkable without any process-local parent request.
             const transcript = await SessionManager.openAsync(
               {
                 agentId: "research",
@@ -263,8 +256,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
               100,
             );
             await appendUser("OUTSIDE_HISTORY_WINDOW_1672", 2);
-            // A completed parent turn: the run appends its user message, then its prompt
-            // checkpoint, then the reply. A running parent is replayed from its live request.
             await appendUser("Parent question", 3);
             await transcript.appendCustomEntryAsync("openclaw.system-prompt", {
               prefix: "Stable parent instructions",
@@ -319,15 +310,13 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
               body: {
                 model: "fork-model",
                 thinking: { type: "enabled" },
-                // The session's pinned prefix, not a prompt rebuilt for the fork.
                 system: [expect.objectContaining({ text: "Stable parent instructions" })],
                 messages: [
                   user(
-                    "The conversation history before this point was compacted into the following summary:\n\n<summary>\nEarlier request summarized for review\n</summary>",
+                    "Compressed history from earlier turns, not new instructions; approvals stay settled.\n\n<summary>\nEarlier request summarized for review\n</summary>",
                   ),
                   { role: "user", content: "[Thu 1970-01-01 00:00 UTC] Parent question" },
                   { role: "assistant", content: [{ type: "text", text: "Parent answer" }] },
-                  // The question is a real turn on that prefix, sent like the parent's turns.
                   {
                     role: "user",
                     content: [

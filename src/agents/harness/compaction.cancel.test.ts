@@ -84,7 +84,6 @@ function operatorSource(
   return createTestOperatorAuthority({
     profileId: "compaction-source",
     scopes: ["operator.write"],
-    assertCurrent: () => {},
     modelPolicy: prepareOperatorModelPolicy({
       cfg: restrictedConfig,
       policy: {},
@@ -227,7 +226,7 @@ describe("harness compaction cancellation", () => {
       const source = new AbortController();
       const sourceReleased = createDeferredCore();
       const operatorAuthority = operatorSource({
-        assertCurrent: () => source.signal.throwIfAborted(),
+        signal: source.signal,
         retain: () => {
           sourceHolds += 1;
           return () => {
@@ -351,7 +350,6 @@ describe("harness compaction cancellation", () => {
       assert(host);
       hosts.push(host);
       const tail = hosts.length === 1 ? firstTail : secondTail;
-      // A logical non-outcome leaves accepted native work draining; neither caller is revoked.
       void trackAsyncWork(() => tail.promise);
       return { ok: false, compacted: false, reason: "native tail pending" };
     }, "exact");

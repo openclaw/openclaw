@@ -128,7 +128,6 @@ function handleBudgetedGatewayWebSocketUpgrade(params: {
   }
 
   let budgetTransferred = false;
-  // The upgrade owns its budget until the connection handler explicitly claims the socket.
   const releaseUpgradeBudget = () => {
     if (!budgetTransferred) {
       budgetTransferred = true;
@@ -137,8 +136,6 @@ function handleBudgetedGatewayWebSocketUpgrade(params: {
   };
   socket.once("close", releaseUpgradeBudget);
   try {
-    // Skip compression on direct-local ingress. Loopback proxies may still serve
-    // remote clients, so use the ingress owner's prepared attribution.
     if (readPreparedGatewayIngressAttribution(req)?.kind === "direct-local") {
       delete req.headers["sec-websocket-extensions"];
     }
@@ -159,7 +156,6 @@ function handleBudgetedGatewayWebSocketUpgrade(params: {
   }
 }
 
-/** Physical and virtual transports share upgrade admission and route ownership. */
 export function attachGatewayUpgradeHandler(opts: {
   httpServer: HttpServer;
   wss: WebSocketServer;
@@ -171,12 +167,9 @@ export function attachGatewayUpgradeHandler(opts: {
   preauthConnectionBudget: PreauthConnectionBudget;
   resolvedAuth: ResolvedGatewayAuth;
   getResolvedAuth?: () => ResolvedGatewayAuth;
-  /** Optional rate limiter for auth brute-force protection. */
   rateLimiter?: AuthRateLimiter;
-  /** Strict public-ingress limiter; loopback is never exempt. */
   publicRateLimiter?: AuthRateLimiter;
   workerIngressEnabled?: boolean;
-  /** Optional logger for error diagnostics. */
   log?: { warn: (msg: string) => void };
   desktopSessionRegistry?: DesktopSessionRegistry;
   nodeDesktopStreamBroker?: NodeDesktopStreamBroker;
@@ -202,10 +195,8 @@ export function attachGatewayUpgradeHandler(opts: {
   } = opts;
   const getResolvedAuth = opts.getResolvedAuth ?? (() => resolvedAuth);
   const handle = async (req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
-    // Node releases socket errors before routing can await a plugin or authenticate.
     socket.once("error", () => socket.destroy());
     const remoteIngress = getRemoteControlUiIngressContext(req);
-    // Listener-owned pre-handlers (remote Control UI, OpenClaw ID tunnel) assign first.
     if (!readGatewayIngressTransport(req)) {
       markGatewayIngressTransport(req, opts.ingressTransport ?? { kind: "ordinary" });
     }
@@ -323,8 +314,6 @@ export function attachGatewayUpgradeHandler(opts: {
         }
       }
       if (nodeCapability) {
-        // Node-capability WebSocket upgrades authenticate before plugin upgrade dispatch so
-        // plugin handlers never receive unauthorized scoped capability sockets.
         const { authorizePluginNodeCapabilityRequest } = await getPluginNodeCapabilityAuthModule();
         const ok = await authorizePluginNodeCapabilityRequest({
           req,
@@ -398,9 +387,6 @@ export function attachGatewayUpgradeHandler(opts: {
           rejectGatewayUpgradeServiceUnavailable(socket, "desktop observe unavailable");
           return;
         }
-        // Desktop observers are long-lived Gateway sockets, so they obey the same
-        // suspension/restart admission boundary as core upgrades. Without this a
-        // drained Gateway would keep accepting new desktop streams.
         if (isGatewayWorkAdmissionClosed()) {
           rejectGatewayUpgradeServiceUnavailable(socket, "Gateway websocket admission closed");
           return;
@@ -432,8 +418,6 @@ export function attachGatewayUpgradeHandler(opts: {
         await opts.nodeDesktopStreamBroker.handleUpgrade(req, socket, head, context.nodeRegistry);
         return;
       }
-      // Plugin-owned upgrade routes have already had the opportunity to claim the socket.
-      // Core Gateway control connections remain reachable throughout a held suspension.
       assertRemoteControlUiIngressCurrent(remoteIngress);
       if (remoteIngress && requestPath !== (opts.controlUiBasePath || "/")) {
         rejectWebSocketUpgrade(socket, { status: 404 });
@@ -462,7 +446,10 @@ export function attachGatewayUpgradeHandler(opts: {
       const remoteAddress = (socket as { remoteAddress?: string }).remoteAddress ?? "unknown";
       const errorMessage = err instanceof Error ? err.message : String(err);
       log?.warn(`ws upgrade error from ${remoteAddress}: ${errorMessage}`);
-      rejectWebSocketUpgrade(socket, { status: 503 });
+      rejectWebSocketUpgrade(socket, {
+        status: 503,
+        headers: { "Cache-Control": "no-store", "Retry-After": "1" },
+      });
     });
   };
   opts.httpServer.on("upgrade", (req, socket, head) => {

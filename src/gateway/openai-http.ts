@@ -159,7 +159,6 @@ function writeAssistantToolCallsIncrementalChunks(
       ],
     });
 
-    // Empty arguments still produce a delta after the tool identity frame.
     let start = 0;
     do {
       const end = avoidTrailingHighSurrogateBreak(
@@ -308,8 +307,6 @@ function buildAgentPrompt(
       normalizedRole === "assistant" ? extractAssistantToolCalls(msg.tool_calls) : [];
     const assistantToolCallsSummary = assistantToolCalls.map(renderConversationToolCall).join("\n");
 
-    // Keep the image-only placeholder scoped to the active user turn so we don't
-    // mention historical image-only turns whose bytes are intentionally not replayed.
     const baseMessageContent =
       normalizedRole === "user" &&
       !content &&
@@ -322,7 +319,6 @@ function buildAgentPrompt(
       .join("\n");
     const name = normalizeOptionalString(msg.name) ?? "";
     const toolCallId = normalizeOptionalString(msg.tool_call_id) ?? "";
-    // Empty output completes a named call; absent or malformed content does not.
     const isToolResult =
       normalizedRole === "tool" &&
       Boolean(role === "function" ? name : toolCallId) &&
@@ -376,7 +372,7 @@ export async function handleOpenAiHttpRequest(
   if (!handled) {
     return handled !== false;
   }
-  const { payload, abortController, senderIsOwner } = handled;
+  const { payload, abortController } = handled;
   const hasMedia = (payload.messages ?? []).some((message) => {
     const content = asOptionalObjectRecord(message)?.content;
     return (
@@ -466,7 +462,7 @@ export async function handleOpenAiHttpRequest(
     agentId,
     sessionKey,
     requestAuth: handled.requestAuth,
-    senderIsOwner,
+    senderIsOwner: handled.grant.owner,
   });
   if (!sessionAuth.allowed) {
     sendJson(res, 403, { error: { message: sessionAuth.message, type: "forbidden" } });
@@ -515,7 +511,6 @@ export async function handleOpenAiHttpRequest(
     return true;
   }
 
-  // Preparation can yield across a runtime policy publication, including the last image.
   if (rejectDisabledGatewayUpload(res, hasMedia)) {
     return true;
   }
@@ -540,7 +535,6 @@ export async function handleOpenAiHttpRequest(
       sessionKey,
       runId,
       messageChannel,
-      senderIsOwner,
       requestAuth: handled.requestAuth,
       operatorScopes: handled.operatorScopes,
       abortSignal: abortController.signal,

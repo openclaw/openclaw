@@ -197,7 +197,6 @@ describe("browser cli snapshot defaults", () => {
         ? { ...base, format, nodes: [] }
         : { ...base, format, snapshot: "", refs: {} };
     };
-    // runtime.error also receives the exit exception, so search every call.
     const allErrorText = () => runtime.error.mock.calls.map((call) => String(call[0])).join("\n");
 
     it.each(["ai", "aria"] as const)(

@@ -12,7 +12,6 @@ export type SessionTranscriptReplaySelection = {
   maxBytes?: number;
 };
 
-/** Bookkeeping can separate a user from its carriers without starting another model turn. */
 export function isSessionTranscriptReplayMetadataType(type: unknown, customType: unknown): boolean {
   return (
     type === "thinking_level_change" ||
@@ -23,7 +22,6 @@ export function isSessionTranscriptReplayMetadataType(type: unknown, customType:
   );
 }
 
-/** Bound both request metadata and uncompressed transcript payload acquisition. */
 export function validateSessionTranscriptReplaySelection(
   selection: SessionTranscriptReplaySelection,
 ): number {

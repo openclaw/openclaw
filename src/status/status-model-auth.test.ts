@@ -101,7 +101,6 @@ function statusAuth(options: {
 }
 
 beforeEach(() => {
-  // These fixtures model an absent host credential, even on credentialed devboxes.
   vi.stubEnv("OPENAI_API_KEY", undefined);
   vi.spyOn(openaiRoutes, "resolveOpenAIModelRoutes").mockReturnValue(dualRoutes);
 });

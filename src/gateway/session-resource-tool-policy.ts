@@ -8,16 +8,15 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
-import { hasGatewayAdminScope } from "./operator-scopes.js";
+import { readGatewayRequestAdmission } from "./operator-admission.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import { resolveChatSendCallerContext } from "./server-methods/gateway-client-identity.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSelectedModelRef } from "./session-utils-model-selection.js";
 
-function denied(
-  message = "The session's current tool policy does not allow this operation.",
-): never {
+function denied(message = operatorRefusalText("tool-policy-denies", "run this operation")): never {
   throw new SessionMutationAuthorizationChangedError(
     errorShape(ErrorCodes.FORBIDDEN, message, {
       details: { code: "SESSION_RESOURCE_TOOL_POLICY" },
@@ -25,7 +24,6 @@ function denied(
   );
 }
 
-/** Evaluate canonical tool policy using facts already prepared by the session authority. */
 export function resolveSessionResourceToolPolicy(params: {
   config: OpenClawConfig;
   client: GatewayClient | null;
@@ -36,15 +34,11 @@ export function resolveSessionResourceToolPolicy(params: {
     storePath?: string;
   }) => SessionEntry | undefined;
   toolName: string;
-  /** Ownership captured from the selected method and its registered tool factory. */
   toolMeta?: { pluginId: string };
-  /** A thread-owned native App borrow supplies its current binding assertion. */
   assertNativeRuntimeCurrent?: () => void;
 }) {
   const { config, current } = params;
   const entry = current.entry;
-  // Native ownership still uses plugin storage. A published, invalidatable ownership
-  // view is required before this retained resource path can serve locked sessions.
   params.assertNativeRuntimeCurrent?.();
   if (entry.modelSelectionLocked === true && !params.assertNativeRuntimeCurrent) {
     denied(
@@ -69,7 +63,6 @@ export function resolveSessionResourceToolPolicy(params: {
   const store: SessionCapabilityLookup = {
     authoritative: true,
     get: readEntry,
-    // Policy lineage is stored as canonical keys. An unresolved id must not open SQLite.
     getById: () => undefined,
   };
   const metadata = getGatewayPluginMetadataSnapshot();
@@ -104,7 +97,7 @@ export function resolveSessionResourceToolPolicy(params: {
     senderId: caller.SenderId,
     senderName: caller.SenderName,
     senderUsername: caller.SenderUsername,
-    senderIsOwner: hasGatewayAdminScope(params.client),
+    senderIsOwner: readGatewayRequestAdmission(params.client).grant.owner,
     agentAccountId: origin?.accountId,
     groupId: entry.groupId,
     groupChannel: entry.groupChannel,

@@ -6,12 +6,13 @@ import {
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
-import { isCompactionReplayCheckpoint } from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
+import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
 import type {
   SessionModelContextLimits,
   SessionTranscriptModelContext,
 } from "./session-history-read.types.js";
+import { isRetiredCompactionReplay } from "./session-model-context-entry.js";
 import {
   selectBoundedModelRequests,
   type ContextEntry,
@@ -20,21 +21,18 @@ import {
 } from "./session-model-context-window.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 
-/** Canonical request membership is shared by cold reads and committed append deltas. */
 export function collectSessionModelContextRequests(entries: ContextEntry[]): ModelContextRequest[] {
   const requests: ModelContextRequest[] = [];
-  for (const { entry, placement, context } of iterateSessionContextEntries(entries)) {
+  for (const { entry, placement } of iterateSessionContextEntries(entries)) {
     const omitCheckpoint =
-      context !== "current" &&
       entry.type === "message" &&
       entry.message.role === "assistant" &&
-      isCompactionReplayCheckpoint(entry.message.providerReplay);
+      isRetiredCompactionReplay(entry.message.providerReplay);
     requests.push({ entry, ...(placement ? { placement } : {}), omitCheckpoint });
   }
   return requests;
 }
 
-/** Accepted artifacts remain recoverable until placed or retired by a history reset. */
 export function collectSessionPendingBackgroundResultRequests(
   entries: ContextEntry[],
 ): ModelContextRequest[] {
@@ -53,7 +51,6 @@ export function collectSessionPendingBackgroundResultRequests(
   return [...pending.values()];
 }
 
-/** Select before reading payloads; durable and memory backends share context projection. */
 export function projectSessionModelContext(
   {
     header,
@@ -92,6 +89,23 @@ export function projectSessionModelContext(
       )
     : requests;
   const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
+  if (!limits) {
+    for (const entry of entries.toReversed()) {
+      if (entry.type === "reset") {
+        break;
+      }
+      if (entry.type !== "custom" || entry.customType !== "openclaw.cache-ttl") {
+        continue;
+      }
+      const checkpoint = readModelEntries([{ entry, omitCheckpoint: false }]).get(entry);
+      if (checkpoint) {
+        payloads.set(entry, checkpoint);
+        if (readCacheTtlCheckpoint([checkpoint])) {
+          break;
+        }
+      }
+    }
+  }
   const placedSources = new Set<ContextEntry>();
   const placements = new Map<ContextEntry, SessionTreeEntry[]>();
   for (const { entry, placement } of selected) {
@@ -175,7 +189,6 @@ export function projectSessionModelContext(
     contextEntries = entries.flatMap(
       (entry) => placedPayload(entry) ?? [payloads.get(entry) ?? { ...entry }],
     );
-    // A retained cut can name the placement marker rather than its referenced artifact.
     for (const entry of contextEntries) {
       if (entry.type === "compaction" || entry.type === "reset") {
         const placement = entries.find((candidate) => candidate.id === entry.firstKeptEntryId);

@@ -1,4 +1,3 @@
-// Regression for the copied shared-state upgrade reported from 2026.6.1-beta.1.
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -30,7 +29,6 @@ CREATE TABLE device_bootstrap_tokens (
 ${historicalIndex("device_bootstrap_tokens", "ts", "ts")}
 `;
 
-// Emit the original predicate order: Doctor accepts only the exact legacy DDL.
 const resolvedApproval = "resolved_at_ms IS NOT NULL AND resolver_kind IS NOT NULL";
 const unconsumedApproval = "consumed_at_ms IS NULL AND consumed_by IS NULL";
 const nullFields = (columns: string) => `${columns.replaceAll(" ", " IS NULL AND ")} IS NULL`;
@@ -115,6 +113,7 @@ function writeHistoricalCopiedStateFixture(stateDir: string): void {
       ${HISTORICAL_DEVICE_BOOTSTRAP_TOKENS_SQL}
       DROP TABLE operator_approvals;
       ${HISTORICAL_OPERATOR_APPROVALS_SQL}
+      ALTER TABLE worker_session_placements DROP COLUMN confirmed_loss_recovery_json;
       DROP INDEX idx_worker_session_placements_environment;
       PRAGMA user_version = 2;
       INSERT INTO schema_meta (
