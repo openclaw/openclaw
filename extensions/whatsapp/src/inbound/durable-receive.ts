@@ -170,10 +170,11 @@ export function createWhatsAppIngressMonitor(params: {
           restoredIngressIds: claim.metadata?.groupHistoryIngressIds,
           replayPollMs: Math.max(1, params.pollIntervalMs),
           read: (sessionKey) => claim.metadata?.groupHistory?.[sessionKey],
-          capture: (sessionKey, snapshot, ingressIds = [claim.id], links) => {
+          capture: (sessionKey, snapshot, batchIds, links) => {
             if (adopted || !refreshClaim) {
               return pending;
             }
+            const ingressIds = batchIds ?? [claim.id];
             const ownerId = ingressIds.at(-1) ?? claim.id;
             const next =
               ownerId === claim.id

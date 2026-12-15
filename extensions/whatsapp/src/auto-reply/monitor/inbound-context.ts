@@ -19,13 +19,12 @@ import type {
   groupText,
 } from "../../inbound/types.js";
 
-type GroupHistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number] & {
-  timestamp?: number;
-};
+type GroupHistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number];
 
 export type GroupHistoryEntry = WhatsAppGroupText & {
   sender: string;
   batchedMessages?: GroupHistoryPart[];
+  pendingWithdrawals?: Set<string>;
   senderJid?: string;
   senderE164?: string;
   media?: HistoryMediaEntry[];
@@ -33,10 +32,11 @@ export type GroupHistoryEntry = WhatsAppGroupText & {
 
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
 type PendingWindow = () => readonly HistoryEntry[];
+type SaveHistory = () => void | Promise<void>;
 type GroupHistoryOwner = {
   id: symbol;
   sources: WeakMap<HistoryEntry, GroupHistoryEntry>;
-  windows: Map<string, Map<PendingWindow, (() => void | Promise<void>) | undefined>>;
+  windows: Map<string, Map<PendingWindow, SaveHistory | undefined>>;
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
 
@@ -65,13 +65,8 @@ export function groupHistoryScope(
     key: scope,
     senders,
     parts: (entry: HistoryEntry) => sources.get(entry)?.batchedMessages,
-    retainQueuedRows(
-      pending: PendingWindow,
-      until: AbortSignal,
-      onEdit?: () => void | Promise<void>,
-    ) {
-      const active =
-        windows.get(scope) ?? new Map<PendingWindow, (() => void | Promise<void>) | undefined>();
+    retainQueuedRows(pending: PendingWindow, until: AbortSignal, onEdit?: SaveHistory) {
+      const active = windows.get(scope) ?? new Map<PendingWindow, SaveHistory | undefined>();
       windows.set(scope, active);
       active.set(pending, onEdit);
       until.addEventListener(
@@ -113,21 +108,6 @@ export function restoreGroupHistory(saved: GroupHistorySnapshot): GroupHistoryEn
   }));
 }
 
-function matchesGroupHistoryEdit(
-  entry: GroupHistoryEntry,
-  messageId: string,
-  sender: Parameters<typeof identitiesOverlap>[1],
-  authDir?: string,
-): boolean {
-  const matchesId = entry.batchedMessages
-    ? entry.batchedMessages.some((part) => part.id === messageId)
-    : entry.id === messageId;
-  return (
-    matchesId &&
-    identitiesOverlap({ jid: entry.senderJid, e164: entry.senderE164 }, sender, authDir)
-  );
-}
-
 export async function editGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
@@ -136,19 +116,30 @@ export async function editGroupHistory(
   messageId: string,
   replacement: ReturnType<typeof groupText> | null,
 ) {
+  const matches = (row: GroupHistoryEntry) => {
+    const matchesId =
+      (replacement === null && row.pendingWithdrawals?.has(messageId)) ||
+      (row.batchedMessages
+        ? row.batchedMessages.some((part) => part.id === messageId)
+        : row.id === messageId);
+    return (
+      matchesId && identitiesOverlap({ jid: row.senderJid, e164: row.senderE164 }, sender, authDir)
+    );
+  };
   const rows = new Set(
-    histories.get(key)?.filter(
-      (row) => !inFlightHistory.has(row) && matchesGroupHistoryEdit(row, messageId, sender, authDir),
-    ),
+    histories.get(key)?.filter((row) => !inFlightHistory.has(row) && matches(row)),
   );
-  const writes = new Set<() => void | Promise<void>>();
+  const writes = new Set<SaveHistory>();
   const owner = historyOwners.get(histories);
   for (const [pending, onEdit] of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
     for (const entry of pending()) {
       const row = owner?.sources.get(entry);
-      if (row && matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
+      if (row && matches(row)) {
         rows.add(row);
         if (onEdit) {
+          if (replacement === null) {
+            (row.pendingWithdrawals ??= new Set()).add(messageId);
+          }
           writes.add(onEdit);
         }
       }
@@ -185,6 +176,11 @@ export async function editGroupHistory(
   }
   for (const write of writes) {
     await write();
+  }
+  if (replacement === null) {
+    for (const row of rows) {
+      row.pendingWithdrawals?.delete(messageId);
+    }
   }
   return edited;
 }

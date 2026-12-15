@@ -40,7 +40,7 @@ export async function requeueWhatsAppQuestion(
     initialLimit: number;
     limit: number;
     onlyBob: boolean;
-    blockRecovered?: boolean;
+    blockRecovered?: "live" | "queued";
     mapping?: "unchanged" | "removed" | "changed";
   },
   editScenario?: "remapped" | "retry-checkpoint",
@@ -72,9 +72,9 @@ export async function requeueWhatsAppQuestion(
     await fs.mkdir(authDir!, { recursive: true });
     await fs.writeFile(mappingPath, JSON.stringify("+111"));
   }
-  const inbound = (id: string, body: string, sender = "111", isEdit = false) =>
+  const inbound = (id: string, body: string, sender = "111", revision?: "edit" | "revoke") =>
     createTestWebInboundMessage({
-      event: { id, isEdit },
+      event: { id, revision, isEdit: revision === "edit" },
       payload: { body },
       platform: {
         chatJid: group,
@@ -88,7 +88,9 @@ export async function requeueWhatsAppQuestion(
         sender: { id: `+${sender}` },
       },
     });
-  for (const restart of [false, true]) {
+  let afterWithdrawal: MsgContext | undefined;
+  for (const round of editScenario === "retry-checkpoint" ? [0, 1, 2] : [0, 1]) {
+    const restart = round > 0;
     if (checkpoint || (restart && editScenario === "retry-checkpoint")) {
       vi.useFakeTimers();
     }
@@ -99,7 +101,7 @@ export async function requeueWhatsAppQuestion(
         await fs.writeFile(mappingPath, JSON.stringify("+222"));
       }
     }
-    if (checkpoint && restart) {
+    if ((checkpoint && restart) || round === 2) {
       await vi.advanceTimersByTimeAsync(1_000);
     }
     const context = createMonitorContext();
@@ -124,6 +126,10 @@ export async function requeueWhatsAppQuestion(
       },
       groupHistoryLimit: policy ? (restart ? policy.limit : policy.initialLimit) : 20,
       dispatchReplyFromConfig: async ({ ctx, replyOptions, cfg }) => {
+        if (round === 2) {
+          afterWithdrawal = ctx;
+          return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+        }
         const result = await enqueue(ctx, replyOptions!, restart, cfg);
         if (result) {
           return result;
@@ -149,10 +155,13 @@ export async function requeueWhatsAppQuestion(
       pollIntervalMs: 10,
       onError,
       dispatch: async ({ message: raw, receiveOrder }, lifecycle) => {
+        const body = raw.message!.conversation!;
         const msg =
           raw.key.id === "edit"
-            ? inbound("note", raw.message!.conversation!, "111", true)
-            : inbound(raw.key.id!, raw.message!.conversation!, policy?.mapping ? "111" : "222");
+            ? inbound("note", body, "111", "edit")
+            : raw.key.id === "withdraw"
+              ? inbound("receipt", body, "111", "revoke")
+              : inbound(raw.key.id!, body, policy?.mapping ? "111" : "222");
         if (debouncer) {
           await debouncer.enqueue({ ...msg, receiveOrder, turnAdoptionLifecycle: lifecycle });
         } else {
@@ -160,7 +169,9 @@ export async function requeueWhatsAppQuestion(
         }
         return {
           kind:
-            raw.key.id === "edit" || (restart && policy?.blockRecovered) ? "completed" : "deferred",
+            msg.event.revision || round === 2 || (restart && policy?.blockRecovered)
+              ? "completed"
+              : "deferred",
         };
       },
     });
@@ -180,7 +191,7 @@ export async function requeueWhatsAppQuestion(
             { id: "dock", body: `Dock 6 ${"d".repeat(500)}` },
             { id: "manifest", body: "a".repeat(1_000) },
             { id: "route", body: "omitted-route" },
-            { id: "gate", body: "omitted-middle" },
+            { id: "gate", timestamp: 1_700_000_000_000, body: "omitted-middle" },
             { id: "receipt", body: `${"z".repeat(1_000)} Bring the receipt.` },
           ];
           const folded = inbound("receipt", batchedMessages.map((part) => part.body).join("\n"));
@@ -214,6 +225,14 @@ export async function requeueWhatsAppQuestion(
         });
       }
       await monitor.waitForIdle();
+      if (round === 2) {
+        expect(afterWithdrawal?.InboundHistory?.[1]).toMatchObject({
+          messageId: "gate",
+          timestamp: 1_700_000_000_000,
+        });
+        expect(afterWithdrawal?.InboundHistory?.[1]?.body).not.toContain("Bring the receipt.");
+        continue;
+      }
       if (checkpoint && debouncer) {
         if (!restart) {
           const flushed = debouncer.drain();
@@ -257,8 +276,23 @@ export async function requeueWhatsAppQuestion(
       expect(onError).not.toHaveBeenCalled();
       if (restart && policy?.blockRecovered) {
         expect(await queue.listClaims()).toEqual([]);
-        await handler(inbound("ask-next", "Remind me @123?", "222"));
+        if (policy.blockRecovered === "live") {
+          await handler(inbound("ask-next", "Remind me @123?", "222"));
+        }
         await handler(inbound("ask-again", "Anything else @123?", "222"));
+        continue;
+      }
+      if (!restart && policy?.blockRecovered === "queued") {
+        await monitor.admit({
+          message: {
+            key: { remoteJid: group, id: "ask-next" },
+            message: { conversation: "Remind me @123?" },
+          },
+          receivedAt: 2,
+          receiveOrder: 3,
+        });
+        await monitor.waitForIdle();
+        expect(await queue.listClaims()).toHaveLength(2);
         continue;
       }
       const claims = await queue.listClaims();
@@ -279,37 +313,40 @@ export async function requeueWhatsAppQuestion(
       expect(saved.parts.find((part) => part.id === "manifest")?.body).toContain("…[omitted]…");
       expect(saved.parts.find((part) => part.id === "route")?.body).toBe("");
       if (restart) {
-        await handler(inbound("dock", "Dock 7", "111", true));
-        await handler(inbound("manifest", "Manifest updated.", "111", true));
-        await handler(inbound("gate", "Use gate B.", "111", true));
+        await handler(inbound("dock", "Dock 7", "111", "edit"));
+        await handler(inbound("manifest", "Manifest updated.", "111", "edit"));
+        await handler(inbound("gate", "Use gate B.", "111", "edit"));
         if (editScenario === "retry-checkpoint") {
-          failCheckpoint = true;
-          await monitor.admit({
-            message: {
-              key: { remoteJid: group, id: "edit" },
-              message: { conversation: "The delivery is Friday." },
-            },
-            receivedAt: Date.now(),
-          });
-          await monitor.waitForIdle();
-          const editId = createWhatsAppDurableInboundMessageId({ remoteJid: group, id: "edit" });
-          const [retry] = await queue.listPending();
-          expect(retry).toMatchObject({ id: editId, attempts: 1 });
-          expect(retry!.lastError).toContain(writeFailure.message);
           const snapshot = async () =>
             Object.values((await queue.listClaims())[0]!.metadata!.groupHistory!)[0]!;
-          expect((await snapshot()).entries[0]!.parts[0]!.body).toBe("The delivery is Thursday.");
-          await vi.advanceTimersByTimeAsync(1_000);
-          await monitor.waitForIdle();
-          expect((await snapshot()).entries[0]!.parts[0]!.body).toBe("The delivery is Friday.");
-          expect((await queue.enqueue(editId, retry!.payload)).kind).toBe("completed");
+          for (const id of ["edit", "withdraw"]) {
+            failCheckpoint = true;
+            const before = await snapshot();
+            await monitor.admit({
+              message: {
+                key: { remoteJid: group, id },
+                message: { conversation: id === "edit" ? "The delivery is Friday." : "" },
+              },
+              receivedAt: Date.now(),
+            });
+            await monitor.waitForIdle();
+            const eventId = createWhatsAppDurableInboundMessageId({ remoteJid: group, id });
+            const [retry] = await queue.listPending();
+            expect(retry).toMatchObject({ id: eventId, attempts: 1 });
+            expect(retry!.lastError).toContain(writeFailure.message);
+            expect(await snapshot()).toEqual(before);
+            await vi.advanceTimersByTimeAsync(1_000);
+            await monitor.waitForIdle();
+            expect((await snapshot()).entries[0]!.parts[0]!.body).toBe("The delivery is Friday.");
+            expect((await queue.enqueue(eventId, retry!.payload)).kind).toBe("completed");
+          }
         } else {
           await handler(
-            inbound("note", "The delivery is Friday.", remapForEdit ? "222" : "111", true),
+            inbound("note", "The delivery is Friday.", remapForEdit ? "222" : "111", "edit"),
           );
         }
         await handler(
-          inbound("note", "The delivery is Saturday.", remapForEdit ? "111" : "222", true),
+          inbound("note", "The delivery is Saturday.", remapForEdit ? "111" : "222", "edit"),
         );
       }
     } finally {

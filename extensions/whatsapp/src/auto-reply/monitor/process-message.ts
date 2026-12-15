@@ -200,17 +200,15 @@ export async function processMessage(params: {
     fromMe: msgForAgent.platform.fromMe,
   });
   using snapshot =
-    conversationKind === "group" &&
-    params.groupHistory === undefined &&
-    admittedGroupHistory === undefined
+    conversationKind === "group" && params.groupHistory === undefined
       ? snapshotGroupHistory(
           params.groupHistories,
           params.groupHistoryKey,
           admission.ingress.admission === "dispatch",
         )
       : undefined;
-  const historySnapshot =
-    admittedGroupHistory === undefined ? (params.groupHistory ?? snapshot) : undefined;
+  const historySnapshot = params.groupHistory ?? snapshot;
+  const unread = historySnapshot?.entries ?? [];
   const historyLimit = params.groupHistoryLimit ?? 0;
   const historyVisibility = {
     mode: contextVisibilityMode,
@@ -222,8 +220,8 @@ export async function processMessage(params: {
     conversationKind === "group" && historyLimit > 0
       ? resolveVisibleWhatsAppGroupHistory({
           history: admittedGroupHistory
-            ? restoreGroupHistory(admittedGroupHistory)
-            : (historySnapshot?.entries ?? []),
+            ? [...unread, ...restoreGroupHistory(admittedGroupHistory)]
+            : unread,
           ...historyVisibility,
         })
       : [];
@@ -444,15 +442,12 @@ export async function processMessage(params: {
           dispatch.collaborativeSteeringRefused ||
           dispatch.beforeAgentRunBlocked
         ) {
-          if (
-            admittedGroupHistory &&
-            visibleGroupHistory?.length &&
-            params.groupHistory === undefined
-          ) {
+          if (admittedGroupHistory && visibleGroupHistory?.length && snapshot) {
             const current = params.groupHistories.get(params.groupHistoryKey) ?? [];
+            const arrived = current.filter((entry) => !unread.includes(entry));
             params.groupHistories.set(
               params.groupHistoryKey,
-              [...visibleGroupHistory, ...current].slice(-historyLimit),
+              [...visibleGroupHistory, ...arrived].slice(-historyLimit),
             );
           }
           return;
