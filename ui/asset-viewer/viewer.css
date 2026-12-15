@@ -1,0 +1,61 @@
+:root {
+  color-scheme: light dark;
+  font:
+    1rem/1.5 system-ui,
+    sans-serif;
+  --bg: Canvas;
+  --bg-hover: color-mix(in srgb, CanvasText 8%, Canvas);
+  --radius-md: 12px;
+}
+main {
+  max-width: 58rem;
+  margin: auto;
+  padding: clamp(12px, 3vw, 32px);
+}
+h1 {
+  font-size: 1.5rem;
+  margin: 0;
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-block: 1rem;
+}
+bdi,
+pre {
+  overflow-wrap: anywhere;
+}
+pre {
+  white-space: pre-wrap;
+  background: var(--bg-hover);
+  padding: 1rem;
+  border-radius: var(--radius-md);
+}
+label {
+  display: inline-block;
+  position: relative;
+}
+label:focus-within {
+  outline: 2px solid Highlight;
+  outline-offset: 2px;
+}
+input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+button,
+label {
+  font: inherit;
+  background: var(--bg-hover);
+  color: inherit;
+  padding: 8px 14px;
+  border: 1px solid color-mix(in srgb, CanvasText 25%, Canvas);
+  border-radius: 8px;
+}

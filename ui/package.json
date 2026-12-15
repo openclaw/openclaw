@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node ../scripts/prepare-protocol-validators.mjs && node ../scripts/run-node-package-bin.mts vite build",
+    "build:asset-viewer": "node ../scripts/run-node-package-bin.mts vite build asset-viewer",
     "dev": "node ../scripts/prepare-protocol-validators.mjs && node ../scripts/run-node-package-bin.mts vite",
     "preview": "node ../scripts/run-node-package-bin.mts vite preview",
     "test": "node ../scripts/ui.js test"

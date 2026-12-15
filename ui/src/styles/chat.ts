@@ -12,5 +12,6 @@ import "./chat/tool-cards.css";
 import "./chat/source-previews.css";
 import "./chat/question-card.css";
 import "./chat/sidebar.css";
+import "./stl-canvas.css";
 import "./chat/split-view.css";
 import "./chat/board.css";

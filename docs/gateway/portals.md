@@ -333,6 +333,14 @@ The proxy rewrites `Host` to the local target, so typical development servers su
 
 Streaming HTTP responses, including server-sent events, forward response headers without waiting for the first body chunk.
 
+### View a file from your device
+
+If you already run a trusted static site behind a dedicated Portal, you can use it as a local file viewer. From the OpenClaw source checkout, run `pnpm --dir ui build:asset-viewer`. Serve only the contents of `.artifacts/asset-viewer/` at that site's root, not the checkout or the Control UI. The build does not start a server or create a Portal.
+
+Open **Control UI → Portals**, select that site, and choose a local file. Only choose files on a site whose code and origin you trust. Portal access does not verify the app. The viewer reads STL models up to 8 MiB and 100,000 triangles and displays UTF-8 text up to 256 KiB literally, without uploading the file. It cannot open session paths or receive a file from Chat.
+
+The embedded panel blocks downloads. If a bookmark opens the expanded view, select **Show all portals**. In the ordinary preview, select the Portal URL to open it in a new tab. Choose a local file in that tab to use **Download original**. A selection in the panel does not carry over.
+
 ## Availability and configuration
 
 The `portal` tool follows ordinary tool policy, described in [Tools configuration](/gateway/config-tools). The optional `gateway.portals.ingress` setting configures only the private wildcard ingress described above, and `gateway.portals.permanent` declares [permanent portals](#permanent-portals); neither grants tool access.
