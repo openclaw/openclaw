@@ -31,6 +31,10 @@ import {
   summarizeIOSBuildTiming,
 } from "./ios-release-e2e-diagnostics.js";
 import { prepareIOSReleaseGateway } from "./ios-release-gateway.js";
+import {
+  installStablePairingFixture,
+  needsStablePairingFixture,
+} from "./ios-release-pairing-fixture.js";
 import { waitForIOSSimulatorHeadroom } from "./ios-simulator-headroom.js";
 import { hasUnjoinedWork, runManagedCommand } from "./managed-child-process.mjs";
 
@@ -434,6 +438,7 @@ export async function createNativeDependencies(options: {
       const developerDir = await realpath(
         await command("xcode-version", "xcode-select", ["--print-path"]),
       );
+      const pairingFixture = needsStablePairingFixture(options);
       const build = await phase("native-build-reuse", () =>
         prepareIOSReleaseNativeBuild({
           buildDir: options.buildDir ?? path.join(root, "native-build"),
@@ -447,11 +452,16 @@ export async function createNativeDependencies(options: {
             arch: process.arch,
             developerDir,
             buildArgs,
-            generatorArgs: ["ios:gen"],
+            generatorArgs: pairingFixture
+              ? ["ios:gen", `stable-pairing:${harnessSha}`]
+              : ["ios:gen"],
           },
           assertCurrentSource,
           build: async (destination) => {
             await command("native-generate", "pnpm", ["ios:gen"], { cwd: clientRoot });
+            if (pairingFixture) {
+              await installStablePairingFixture(clientRoot);
+            }
             await command(
               "native-build",
               "xcodebuild",
