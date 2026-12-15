@@ -750,6 +750,33 @@ describe("configuration approval evidence", () => {
     });
   });
 
+  it("uses existing container identity for alternate numeric path spellings", () => {
+    const ref = { source: "env", provider: "default", id: "SYNTHETIC_EXISTING_TOKEN" } as const;
+    const config: OpenClawConfig = {
+      tools: { media: { models: [{ request: { auth: { token: ref } } }] } },
+      models: { providers: { "0": { apiKey: ref, baseUrl: "https://example.test", models: [] } } },
+    };
+    setRuntimeConfigSnapshot(config, config);
+    for (const path of [
+      'tools.media.models["0"].request.auth.token',
+      "models.providers[0].apiKey",
+    ]) {
+      expect(configSet(`${path}.id`, "SYNTHETIC_REPLACEMENT")).toEqual({
+        unavailable: true,
+        retry: "reference",
+      });
+      expect(
+        describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}.id` }),
+      ).toEqual({
+        unavailable: true,
+        retry: "reference",
+      });
+      expect(configSet(path, ref)).toEqual({
+        description: `set config ${path} to ${JSON.stringify(ref)}`,
+      });
+    }
+  });
+
   it("preserves ordinary source and identity fields", () => {
     expect(configSet("models.providers.openai.models[0].id", "safe-model-id")).toEqual({
       description: 'set config models.providers.openai.models[0].id to "safe-model-id"',

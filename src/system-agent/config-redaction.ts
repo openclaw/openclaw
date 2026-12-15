@@ -480,13 +480,23 @@ function parseConfigReviewPath(
 ): ConcreteConfigPathSegment[] {
   const { tokens, quotedNumericSegments } = parseConcreteConfigPathWithProvenance(path);
   const parts = tokens.map(String);
-  return tokens.map((token, index) =>
-    typeof token === "string" &&
-    !quotedNumericSegments.has(index) &&
-    classifyConfigSchemaPathSegment(metadata.schema, parts.slice(0, index), token) === "array-index"
-      ? (parseConfigPathArrayIndex(token) ?? token)
-      : token,
-  );
+  const source = getRuntimeConfigSourceSnapshot() ?? getRuntimeConfigSnapshot();
+  return tokens.map((token, index) => {
+    const parentPath = parts.slice(0, index);
+    const parent = getAtPath(source, parentPath).value;
+    const segment = String(token);
+    if (Array.isArray(parent)) {
+      return parseConfigPathArrayIndex(segment) ?? token;
+    }
+    if (isRecord(parent)) {
+      return segment;
+    }
+    const kind = classifyConfigSchemaPathSegment(metadata.schema, parentPath, segment);
+    if (kind === "array-index" && !quotedNumericSegments.has(index)) {
+      return parseConfigPathArrayIndex(segment) ?? token;
+    }
+    return kind === "record-key" || kind === "property" ? segment : token;
+  });
 }
 
 function isConfigSecretRefTarget(tokens: readonly ConcreteConfigPathSegment[]): boolean {
