@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -58,12 +59,15 @@ type QaSuiteScenarioFlowEnv = {
 
 const qaSuiteScenarioIdentityDeps = {
   fs,
+  readTextFileSnapshot: (file: string) => ({
+    contents: readFileSync(file, "utf8"),
+    stat: statSync(file),
+  }),
   path,
   sleep,
   randomUUID,
   projectQaToolMessages,
   extractGatewayMessageText,
-  // YAML scenarios resolve these bindings by name; keep the registry statically visible.
   ensureImageGenerationConfigured: suiteRuntimeAgentMedia.ensureImageGenerationConfigured,
   extractMediaPathFromText: suiteRuntimeAgentMedia.extractMediaPathFromText,
   resolveGeneratedImagePath: suiteRuntimeAgentMedia.resolveGeneratedImagePath,
@@ -81,6 +85,7 @@ const qaSuiteScenarioIdentityDeps = {
   readQaSessionTranscriptEvents: suiteRuntimeAgentSession.readQaSessionTranscriptEvents,
   readRawQaSessionStore: suiteRuntimeAgentSession.readRawQaSessionStore,
   readSessionToolActivity: suiteRuntimeAgentSession.readSessionToolActivity,
+  waitForRestartCheckpoint: suiteRuntimeAgentSession.waitForRestartCheckpoint,
   readSessionTranscriptSummary: suiteRuntimeAgentSession.readSessionTranscriptSummary,
   readSkillStatus: suiteRuntimeAgentSession.readSkillStatus,
   readSubagentHandoffReply: suiteRuntimeAgentSession.readSubagentHandoffReply,
@@ -100,7 +105,9 @@ const qaSuiteScenarioIdentityDeps = {
   hasDiscoveryLabels: discoveryEval.hasDiscoveryLabels,
   reportsDiscoveryScopeLeak: discoveryEval.reportsDiscoveryScopeLeak,
   reportsMissingDiscoveryFiles: discoveryEval.reportsMissingDiscoveryFiles,
-  hasModelSwitchContinuitySignal: modelSwitchEval.hasModelSwitchContinuitySignal,
+  hasModelSwitchReplyShape: modelSwitchEval.hasModelSwitchReplyShape,
+  hasModelSwitchRead: modelSwitchEval.hasModelSwitchRead,
+  seedModelSwitchMission: modelSwitchEval.seedModelSwitchMission,
   formatMemoryDreamingDay,
   resolveSessionTranscriptsDirForAgent,
   buildAgentSessionKey,
@@ -115,10 +122,6 @@ const QA_FAILURE_GATEWAY_SENTINEL_LIMIT = 5;
 const isValidGatewayLogMark = (mark: number | undefined): mark is number =>
   Number.isSafeInteger(mark) && (mark ?? -1) >= 0;
 
-// Gateway log sentinels often name the cause of a wait timeout (for example a
-// channel final reply that failed to deliver) while transport timeouts stay
-// content-free. Attach them to the failed step only: parity classifies
-// scenario-level details by keyword, and appended log text must not move it.
 function appendGatewayLogSentinelEvidence(
   result: QaSuiteScenarioResult,
   gateway: QaSuiteScenarioFlowEnv["gateway"],
@@ -197,7 +200,6 @@ function createQaScenarioDeadline(timeoutMs?: number, whenUnhealthy?: Promise<Er
     }
     throw error;
   });
-  // Transport loss may precede the first step; run() still observes the rejection.
   void transportFailure?.catch(() => {});
   return {
     signal: controller.signal,
@@ -206,16 +208,12 @@ function createQaScenarioDeadline(timeoutMs?: number, whenUnhealthy?: Promise<Er
       if (deadlineTimeoutMs !== undefined) {
         deadline ??= new Promise<never>((_resolve, reject) => {
           const timeoutError = new Error(`QA scenario flow timed out after ${timeoutMs}ms`);
-          // Start at this owner's first operation. Preparation has a separate
-          // budget and must not consume a scenario's complete observation window.
           timer = setTimeout(() => {
             controller.abort(timeoutError);
             reject(timeoutError);
           }, deadlineTimeoutMs);
         });
       }
-      // In-flight calls abort cooperatively. The flow runner fences later actions and
-      // preserves DSL finally cleanup; the suite owner then tears down runtime resources.
       const pending = operation();
       const bounded = deadline ? Promise.race([pending, deadline]) : pending;
       return transportFailure ? await Promise.race([bounded, transportFailure]) : await bounded;
@@ -243,6 +241,7 @@ export async function runQaSuiteScenarioDefinition(params: {
     throw new Error(`scenario missing flow: ${params.scenario.id}`);
   }
   const vars: Record<string, unknown> = {};
+  const runtimeParitySessionKeys = new Set<string>();
   const deadline = createQaScenarioDeadline(
     params.scenario.execution.timeoutMs,
     params.env.transport.whenUnhealthy,
@@ -299,6 +298,9 @@ export async function runQaSuiteScenarioDefinition(params: {
             ]
           : scenarioSteps;
       const result = await runQaSuiteScenarioSteps(name, preparedSteps);
+      if (runtimeParitySessionKeys.size > 0) {
+        result.runtimeParitySessionKeys = [...runtimeParitySessionKeys];
+      }
       return result.status === "fail"
         ? appendGatewayLogSentinelEvidence(result, env.gateway, gatewayLogMark)
         : result;
@@ -351,7 +353,15 @@ export async function runQaSuiteScenarioDefinition(params: {
         scanGatewayLogSentinels(readGatewayLogs(options?.since), { ...options, since: 0 }),
       assertNoGatewayLogSentinels: (options?: Parameters<typeof assertNoGatewayLogSentinels>[1]) =>
         assertNoGatewayLogSentinels(readGatewayLogs(options?.since), { ...options, since: 0 }),
-      runRuntimeToolFixture: runtimeToolFixture.runRuntimeToolFixture,
+      runRuntimeToolFixture: (
+        fixtureEnv: Parameters<typeof runtimeToolFixture.runRuntimeToolFixture>[0],
+        config: Parameters<typeof runtimeToolFixture.runRuntimeToolFixture>[1],
+      ) =>
+        runtimeToolFixture.runRuntimeToolFixture(fixtureEnv, config, (sessionKeys) => {
+          for (const sessionKey of sessionKeys) {
+            runtimeParitySessionKeys.add(sessionKey);
+          }
+        }),
       formatErrorMessage: formatQaErrorMessage,
       liveTurnTimeoutMs: resolveQaLiveTurnTimeoutMs,
       resolveQaLiveTurnTimeoutMs,
@@ -396,15 +406,30 @@ export async function runQaSuiteScenarioDefinition(params: {
       reset: resetTransportState,
       signal: deadline.signal,
     };
-    // DSL finally actions share the suite owner without the expired acquisition signal.
     const cleanupApi = { ...api, webOpenPage: createWebPageOpener() };
-    return await runScenarioFlow({
+    const initialBoot = env.gateway.evidenceIdentity?.bootSequence;
+    const result = await runScenarioFlow({
       api,
       cleanupApi,
       flow: params.scenario.execution.flow,
       scenarioTitle: params.scenario.title,
       vars,
     });
+    const finalBoot = env.gateway.evidenceIdentity?.bootSequence;
+    if (
+      result.restartTrace &&
+      initialBoot !== undefined &&
+      finalBoot !== undefined &&
+      finalBoot >= initialBoot
+    ) {
+      result.restartTrace.gatewayRestarts = finalBoot - initialBoot;
+    }
+    if (result.restartTrace?.turn === "unknown" && typeof vars.sessionKey === "string") {
+      if (await suiteRuntimeAgentSession.hasQaSessionModelOutput(env, vars.sessionKey)) {
+        result.restartTrace.turn = "session-model-output";
+      }
+    }
+    return result;
   } finally {
     deadline.dispose();
   }

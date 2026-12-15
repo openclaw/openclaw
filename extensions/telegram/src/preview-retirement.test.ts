@@ -59,8 +59,6 @@ describe("retireTelegramStreamPreviewAcrossAccounts", () => {
     await testState.cleanup();
   });
 
-  // Record and read through the same scope resolution the outbound recorder
-  // uses, so a retired key provably matches the key a sibling history stored.
   function cacheFor(accountId: string) {
     return createTelegramMessageCache({
       scope: resolveTelegramMessageCacheScope(
@@ -128,8 +126,6 @@ describe("retireTelegramStreamPreviewAcrossAccounts", () => {
     expect(
       (await origin.get({ accountId: "default", chatId: 7, messageId: "22" }))?.messageId,
     ).toBe("22");
-    // Bot B's message 21 is its own account-local record, not bot A's deleted
-    // preview; numeric coordinates must not cross private-chat boundaries.
     const sibling = cacheFor("secondary");
     expect(
       (await sibling.get({ accountId: "secondary", chatId: 7, messageId: "21" }))?.messageId,
@@ -140,7 +136,6 @@ describe("retireTelegramStreamPreviewAcrossAccounts", () => {
   });
 
   it("keeps basic-group retirement account-local for the same identity reason", async () => {
-    // Basic-group ids are negative without the shared `-100…` supergroup space.
     const basicGroupChat = { id: -445566, type: "group" as const, title: "Basic" };
     for (const accountId of ["default", "secondary"]) {
       const cache = cacheFor(accountId);
@@ -170,8 +165,6 @@ describe("retireTelegramStreamPreviewAcrossAccounts", () => {
   });
 
   it("keeps basic-group retirement account-local even when the id sits in the -100 space", async () => {
-    // Telegram recycles basic-group ids into the -100… space over time, so
-    // the id prefix cannot prove shared identity; only the chat type can.
     const basicGroupChat = { id: -100123, type: "group" as const, title: "Recycled" };
     for (const accountId of ["default", "secondary"]) {
       const cache = cacheFor(accountId);
@@ -291,7 +284,6 @@ describe("retireTelegramStreamPreviewAcrossAccounts", () => {
       chatType: "supergroup",
     });
 
-    // The sibling's ingress delivers the preview only after retirement ran.
     await sibling.record({
       accountId: "secondary",
       chatId: groupChatId,
@@ -325,8 +317,6 @@ describe("retireTelegramStreamPreviewAcrossAccounts", () => {
       chatType: "supergroup",
     });
 
-    // Reopen the in-memory bucket over the same state dir; the retirement
-    // marker must survive so a durable-ingress replay cannot reinsert 42.
     resetTelegramMessageCacheForTest();
     const reopened = cacheFor("secondary");
     await reopened.record({

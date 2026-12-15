@@ -10,6 +10,10 @@ import {
   withTranscriptWriteSequence,
 } from "../../../src/config/sessions/session-accessor.ts";
 import type { GatewayServer } from "../../../src/gateway/server-public.ts";
+import {
+  connectGatewayClient,
+  disconnectGatewayClient,
+} from "../../../src/gateway/test-helpers.e2e.ts";
 import { linkUserChannelIdentity } from "../../../src/state/user-channel-identities.ts";
 import {
   setDisplayName,
@@ -41,7 +45,7 @@ suite.define(() => {
       label: "slack-inline-identity",
       env: {
         ...deviceGatewayEnv,
-        OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("extensions"),
+        OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("dist/extensions"),
         OPENCLAW_GATEWAY_PASSWORD: undefined,
         OPENCLAW_GATEWAY_TOKEN: undefined,
       },
@@ -68,7 +72,6 @@ suite.define(() => {
           },
         });
         await captureRuntimeConfigAsyncReader()();
-        // Synthetic identities are seeded before this task-owned Gateway starts.
         const sender = ensureProfileForEmail(authenticatedUser);
         const person = ensureProfileForEmail("slack-proof-alice@example.test");
         setDisplayName(sender.id, "Patrick Erichsen");
@@ -112,8 +115,6 @@ suite.define(() => {
             },
           },
         });
-        // Compile the inline Gateway's history adapter before the browser assertion deadline.
-        await import("../../../src/config/sessions/session-history-worker-runtime.ts");
         const { startGatewayServer } = await import("../../../src/gateway/server.js");
         gateway = await startGatewayServer(port, {
           auth: { mode: "trusted-proxy", trustedProxy },
@@ -129,6 +130,18 @@ suite.define(() => {
           expectDefined(proxy.resolvedUrls?.local[0], "Slack proof proxy URL"),
         );
         gatewayUrl.protocol = "ws:";
+        const historyClient = await connectGatewayClient({
+          url: gatewayUrl.href,
+          origin: new URL(suite.server.baseUrl).origin,
+          clientName: "openclaw-control-ui",
+          mode: "ui",
+          scopes: ["operator.read"],
+        });
+        try {
+          await historyClient.request("chat.history", { sessionKey, limit: 1 });
+        } finally {
+          await disconnectGatewayClient(historyClient);
+        }
         await suite.withPage(
           { viewport: { width: 1440, height: 1000 }, locale: "en-US" },
           async ({ page }) => {

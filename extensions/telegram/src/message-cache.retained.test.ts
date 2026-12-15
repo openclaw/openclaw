@@ -202,7 +202,12 @@ describe("Telegram retained message history", () => {
       (await cache.recentBefore({ accountId, chatId, messageId: "103", limit: 10 })).map(
         (node) => node.messageId,
       ),
-    ).toEqual(["8", "9", "10", "99", "100", "101", "102"]);
+    ).toEqual(["9"]);
+    expect(
+      (
+        await cache.recentBefore({ accountId, chatId, threadId: 77, messageId: "103", limit: 10 })
+      ).map((node) => node.messageId),
+    ).toEqual(["8", "10", "99", "100", "101", "102"]);
   });
 
   it("atomically promotes legacy roots and preserves embedded-only ancestry across database reopen", async () => {
@@ -401,7 +406,6 @@ describe("Telegram retained message history", () => {
     expect((await get(cache, 2))?.messageId).toBe("2");
     expect(await historyIds(cache)).toEqual(["2"]);
 
-    // A reopened bucket must not resurrect the retired entry from the store.
     resetTelegramMessageCacheForTest();
     resetPluginStateStoreForTests();
     const reopened = createCache();
@@ -455,8 +459,6 @@ describe("Telegram retained message history", () => {
     const cache = createCache();
     let retirePromise: Promise<boolean> | undefined;
     fixture.beforeCompare = async () => {
-      // The record already passed the fence and is about to commit; the
-      // retirement queues on the same per-key writer and settles the order.
       retirePromise = cache.retireMessage({ accountId, chatId, messageId: 60 });
     };
     await record(cache, message(60));
@@ -470,15 +472,9 @@ describe("Telegram retained message history", () => {
     const retiring = createCache();
     const retireDone = Promise.withResolvers<void>();
     fixture.beforeCompare = async () => {
-      // Production recording and preview retirement use separate handles over
-      // the same bucket. Without a shared writer queue the retiring handle
-      // can complete its fence + delete before this compare commits, and the
-      // stale observation then resurrects the preview.
       void retiring
         .retireMessage({ accountId, chatId, messageId: 60 })
         .then(() => retireDone.resolve());
-      // Give a separate-chain retire time to finish; a shared-chain retire
-      // queues behind this write and the race resolves first.
       await Promise.race([
         retireDone.promise,
         new Promise<void>((resolve) => {
@@ -502,7 +498,6 @@ describe("Telegram retained message history", () => {
     fixture.beforeRegister = async () => {
       retirePromise = cache.retireMessage({ accountId, chatId: 7, messageId: 70 });
     };
-    // Positive chat id: the bounded map path, no retained CAS involved.
     await cache.record({ accountId, chatId: 7, msg: dmMessage(70) });
     await retirePromise;
     expect(await cache.get({ accountId, chatId: 7, messageId: "70" })).toBeNull();

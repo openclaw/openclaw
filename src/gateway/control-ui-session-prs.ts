@@ -33,8 +33,6 @@ import { captureOwnGitHubPullRequestReader } from "./github-publication-inspect-
 import { resolveGitHubForkParent } from "./github-repository-target.js";
 
 const SUCCESS_CACHE_MS = 90_000;
-// Back off refetches while GitHub reports quota exhaustion; the UI keeps
-// showing the last-known chips with the stale warning during this window.
 const RATE_LIMIT_CACHE_MS = 5 * 60_000;
 const FAILURE_CACHE_MS = 30_000;
 const MAX_PULL_REQUESTS = 3;
@@ -47,7 +45,6 @@ export type ControlUiSessionPullRequestsParams = {
 
 type PullListItem = NonNullable<ReturnType<typeof parsePullListItem>>;
 
-/** Retain every merged head; each checkout filters them against its own default branch. */
 type BranchPullRequestsSnapshot = Pick<
   ControlUiSessionPullRequests,
   "pullRequests" | "repository" | "rateLimited" | "status"
@@ -66,8 +63,6 @@ type CacheEntry = {
   expiresAt: number;
   promise: Promise<BranchPullRequestsSnapshot>;
   refreshMode: "normal" | "forced" | null;
-  // Survives refetch failures so rate-limited refreshes degrade to stale
-  // chips instead of clearing the row.
   lastGood?: Omit<BranchPullRequestsSnapshot, "rateLimited" | "status" | "enrichment">;
 };
 
@@ -87,7 +82,6 @@ function branchCacheKey(
     context.owner.toLowerCase(),
     context.repo.toLowerCase(),
     context.branch,
-    // Tracking refs and remote URLs select the head repositories this snapshot covers.
     context.forkHeadCandidates?.map(({ owner, repo }) => [
       owner.toLowerCase(),
       repo.toLowerCase(),
@@ -97,7 +91,6 @@ function branchCacheKey(
   ]);
 }
 
-/** Historical landing facts remain scoped to the current session, source, and credential. */
 export function readKnownSessionBranchMergedHeads(
   context: GitCheckoutContext,
   read: ControlUiSessionPrReadContext,
@@ -123,8 +116,6 @@ type LoadSessionPullRequestDeps = {
   cacheSignal?: AbortSignal;
 };
 
-// git push's own "create a pull request" hint URL; GitHub resolves the base
-// branch (including fork -> parent) so no API call is needed to build it.
 function branchCreateUrl(context: GitCheckoutContext, branchName: string): string {
   const owner = encodeURIComponent(context.owner);
   const repo = encodeURIComponent(context.repo);
@@ -143,8 +134,6 @@ async function resolveSessionBranch(
   }
   const root = context.root;
   if (!root) {
-    // Repository-only sessions have no local checkout to inspect. Their recorded
-    // source still exposes publication; the broker validates the accepted checkpoint.
     return {
       owner: context.owner,
       repo: context.repo,
@@ -183,12 +172,16 @@ async function resolveSessionBranch(
   };
 }
 
-function parsePullList(value: unknown, host: string): PullListItem[] {
+function parsePullList(value: unknown, host: string, branchStartedAt?: number): PullListItem[] {
   if (!Array.isArray(value)) {
     return [];
   }
   return value.map(parsePullListItem).filter((item): item is PullListItem => {
     if (!item) {
+      return false;
+    }
+    const createdAt = item.createdAt ? Date.parse(item.createdAt) : Number.NaN;
+    if (branchStartedAt !== undefined && createdAt < branchStartedAt) {
       return false;
     }
     const url = URL.parse(item.url);
@@ -226,7 +219,6 @@ async function fetchBranchPullRequests(
   read: ReturnType<typeof prepareSessionPullRequestGitHubRead>,
 ): Promise<BranchPullRequestsSnapshot> {
   const head = `${context.owner}:${context.branch}`;
-  // GitHub queries by head owner, while candidate admission still matches each repository.
   const lists = new Map<string, PullListItem[]>();
   const readHead = async (queryHead: string) => {
     let items = lists.get(queryHead);
@@ -234,6 +226,7 @@ async function fetchBranchPullRequests(
       items = parsePullList(
         await read.request(pullsByHeadUrl(context.owner, context.repo, queryHead, read.apiBaseUrl)),
         read.host,
+        context.branchStartedAt,
       );
       lists.set(queryHead, items);
     }
@@ -248,15 +241,12 @@ async function fetchBranchPullRequests(
     if (items.length > 0) {
       break;
     }
-    // An owner/branch query can return a PR from another repository owned by the
-    // same person. Match the actual remote, including renamed forks.
     const repository = `${candidate.owner}/${candidate.repo}`.toLowerCase();
     items = (await readHead(`${candidate.owner}:${context.branch}`)).filter(
       (item) => item.headRepository?.toLowerCase() === repository,
     );
   }
   if (items.length === 0) {
-    // Fork flow: the branch lives on the fork but PRs open against the parent.
     const parent = resolveGitHubForkParent(
       await read.request(
         sessionPullRequestRepositoryApiUrl({ ...context, apiBaseUrl: read.apiBaseUrl }),
@@ -266,13 +256,11 @@ async function fetchBranchPullRequests(
       items = parsePullList(
         await read.request(pullsByHeadUrl(parent.owner, parent.repo, head, read.apiBaseUrl)),
         read.host,
+        context.branchStartedAt,
       );
     }
   }
-  // Landing detection needs every fetched merged head, not just the displayed
-  // slice: a squash-merged PR sorted past the cap still proves the tip landed.
   const isLive = ({ state }: Pick<PullListItem, "state">) => state === "open" || state === "draft";
-  // The display cap must not discard evidence needed by publication recovery.
   const publicationCandidates = items.map((item) =>
     stateOnlyPullRequestChip(item, item.branch ?? context.branch ?? ""),
   );
@@ -302,7 +290,6 @@ async function refreshBranchPullRequests(
     };
     const { rateLimited: _rateLimited, enrichment: _enrichment, ...lastGood } = result;
     entry.lastGood = lastGood;
-    // Publication consumes list facts; only display readers spend quota on details/checks.
     result.enrichment = {
       load: async () => {
         try {
@@ -325,7 +312,6 @@ async function refreshBranchPullRequests(
           }
           throw error;
         }
-        // An older display completion must not replace a newer branch observation.
         if (entry.lastGood === lastGood) {
           if (result.rateLimited) {
             entry.expiresAt = monotonicDeadlineAfter(RATE_LIMIT_CACHE_MS);
@@ -370,7 +356,6 @@ export async function loadControlUiSessionPullRequests(
       branchRead: false,
     };
   }
-  // Publication controls deliberately consume the current branch only.
   if (
     deps.read.projection === "publication" ||
     !deps.read.target.taskReceipts ||
@@ -416,7 +401,6 @@ export async function loadControlUiSessionPullRequests(
   }
   const taskPullRequests = [];
   let taskMetadataUnavailable = false;
-  // Preview work is bounded by the receipt reader, and the subscription owner supplies concurrency.
   for (const known of task.taskPullRequests) {
     const url = new URL(known.url);
     if (url.hostname !== "github.com" && url.hostname !== deps.read.target.githubHost) {
@@ -462,7 +446,6 @@ export async function loadControlUiSessionPullRequests(
         },
       );
     } catch {
-      // A durable publication URL remains useful on a cold or rate-limited lookup.
       taskMetadataUnavailable = true;
       deps.read.assertCurrent();
     }
@@ -556,7 +539,6 @@ async function loadControlUiSessionBranchPullRequests(
         assertCurrent();
         const rateLimited =
           error instanceof gitHubPublicApi.ControlUiGitHubError && error.statusCode === 429;
-        // Quota exhaustion withholds nothing that was verified; the UI keeps the last card with a warning.
         return rateLimited
           ? { pullRequests: [], rateLimited: true, status: "rate-limited" }
           : { pullRequests: [], discardPrevious: true, rateLimited: false, status: "unavailable" };
@@ -580,8 +562,6 @@ async function loadControlUiSessionBranchPullRequests(
       branchCache.release(deps.cacheSignal);
       return { pullRequests: [], rateLimited: false };
     }
-    // Publication controls select the current checkout branch only. Task history
-    // is projected separately from the publication owner's receipts.
     if (!context.branch || context.branch === context.defaultBranch) {
       branchCache.release(deps.cacheSignal);
       return {
@@ -600,8 +580,6 @@ async function loadControlUiSessionBranchPullRequests(
     recordSessionPrDiagnostic("branch-cache-returned", target);
     assertCurrent();
     if (!result) {
-      // Local repository identity survives a cold PR lookup failure, but an
-      // unknown PR list must not enable a Create PR row.
       return {
         pullRequests: [],
         repository: { owner: context.owner, repo: context.repo },
@@ -644,8 +622,6 @@ function trackBranchRefresh(
   mode: "normal" | "forced",
   load: () => Promise<BranchPullRequestsSnapshot>,
 ): Promise<BranchPullRequestsSnapshot> {
-  // Publish the replacement promise before any awaited work so later callers
-  // cannot overtake a queued forced refresh with an older normal result.
   entry.expiresAt = monotonicDeadlineAfter(SUCCESS_CACHE_MS);
   entry.refreshMode = mode;
   const trackedPromise = load().finally(() => {
@@ -673,8 +649,6 @@ async function cachedBranchPullRequests(
     branchCache.release(deps.cacheSignal);
     throw error;
   }
-  // Keep proven branch state and quota backoff scoped to this session/source
-  // generation, independently of other sessions using the same branch.
   const key = branchCacheKey(context, read, sessionIdentity);
   const entry: CacheEntry = branchCache.get(key, deps.cacheSignal) ?? {
     access: createGitHubReadGroup(),
@@ -705,7 +679,6 @@ async function cachedBranchPullRequests(
       promise = trackBranchRefresh(entry, "forced", async () => {
         const snapshot = await pendingSnapshot;
         transportRead.assertCurrent();
-        // Forced refreshes retain quota backoff from the shared preceding request.
         if (snapshot.rateLimited) {
           if (pendingRefreshMode === null) {
             entry.expiresAt = pendingExpiresAt;

@@ -75,6 +75,9 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref }}
           fetch-depth: 0
+          filter: tree:0
+          sparse-checkout: "!/*"
+          sparse-checkout-cone-mode: false
 
       - name: Validate selected ref
         id: validate
@@ -128,7 +131,7 @@ jobs:
   run_discord_smoke:
     name: Run Mantis Discord smoke
     needs: validate_selected_ref
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: qa-live-shared
     steps:

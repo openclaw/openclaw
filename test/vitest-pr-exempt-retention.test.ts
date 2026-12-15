@@ -4,13 +4,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import {
   createNodeTestShardBundles,
-  createUiTestShardGroups,
   resolveCanonicalNodeTestConfig,
 } from "../scripts/lib/ci-node-test-plan.mts";
 import {
   listPrExemptRuntimeTestFiles,
   RELEASE_ONLY_UI_TEST_FILES,
-} from "../scripts/lib/ci-proof-test-inventory.mts";
+} from "../scripts/lib/ci-test-tier-policy.mts";
+import { createUiTestShardGroups } from "../scripts/lib/ci-ui-test-plan.mts";
 import {
   createExtensionTestShards,
   DEFAULT_EXTENSION_TEST_SHARD_COUNT,
@@ -36,7 +36,6 @@ function createPrExemptCensus() {
   const configs = [
     ...new Set([...extensions.map((group) => group.config), uiConfig, browserConfig, e2eConfig]),
   ];
-  // Use an independent Node config graph, without the parent Vitest file filter.
   const discovered: Record<string, Array<{ name: string; files: string[] }>> = JSON.parse(
     execFileSync(
       process.execPath,
@@ -101,6 +100,7 @@ function createPrExemptCensus() {
     const release = mode === "release";
     const periodic = createNodeTestShardBundles({
       runnerBackend: "github",
+      mainValidation: !release,
       includeReleaseOnlyPluginShards: false,
       includeReleaseOnlyRuntimeTests: release,
       includePrExemptRuntimeTests: true,

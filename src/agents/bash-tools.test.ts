@@ -1,6 +1,7 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { afterEach, assert, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
@@ -9,6 +10,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import {
   peekSystemEventEntries,
   peekSystemEvents,
@@ -16,6 +18,7 @@ import {
 } from "../infra/system-events.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import type { SpawnInput } from "../process/supervisor/types.js";
+import { SessionWatchdogError } from "../sessions/session-controller.watchdog-error.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -23,7 +26,11 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
-import { getFinishedSession, waitForExecScope } from "./bash-process-registry.js";
+import {
+  getFinishedSession,
+  processSessionInstanceId,
+  waitForExecScope,
+} from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import * as supervisorExit from "./bash-tools.exec-runtime.test-support.js";
 import { createExecTool, createProcessTool } from "./bash-tools.js";
@@ -93,7 +100,7 @@ vi.mock("../process/supervisor/index.js", async () => {
     getProcessSupervisor: () => ({
       spawn: async (input: Partial<Extract<SpawnInput, { mode: "child" }>>) => {
         const exitGate = takeHeldSupervisorExit();
-        const command = input.argv?.at(-1) ?? "";
+        const command = input.env?.OPENCLAW_EXEC_SCRIPT ?? input.argv?.at(-1) ?? "";
         const output = commandOutput(command, input.env);
         const exitCode = splitCommands(command).includes("exit 1") ? 1 : 0;
         const stagedOutput = command.includes("after")
@@ -194,6 +201,39 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+it("lets read-only process observe but never control an owner's existing command", async () => {
+  const observer = createProcessTool({ scopeKey, readOnly: true });
+  const completedId = await heldExit(async () => {
+    const id = await startBackground(
+      createTool({ notifyOnExit: false }),
+      shellEcho("owner output"),
+    );
+    expect((await observer.execute("list", { action: "list" })).details).toMatchObject({
+      sessions: [{ sessionId: id }],
+    });
+    for (const action of [
+      "write",
+      "send-keys",
+      "paste",
+      "submit",
+      "kill",
+      "clear",
+      "remove",
+    ] as const) {
+      expect(
+        text(await observer.execute(action, { action, sessionId: id, data: "echo injected\n" })),
+      ).toContain("can only list, poll, or log");
+    }
+    expect(text(await observer.execute("log", { action: "log", sessionId: id }))).toContain(
+      "owner output",
+    );
+    return id;
+  });
+  expect(
+    (await observer.execute("poll", { action: "poll", sessionId: completedId })).details,
+  ).toMatchObject({ status: "completed" });
+});
+
 it("yields a pollable process and releases foreground callbacks", async () => {
   const onUpdate = vi.fn();
   const abort = new AbortController();
@@ -242,12 +282,61 @@ it("awaits terminal shell results past the yield window without enabling notific
     expect(settled).toBe(false);
   });
   await expect(execution).resolves.toMatchObject({
-    details: { status: "completed", exitCode: 0, aggregated: "before\nafter" },
+    details: { status: "completed", exitCode: 0, aggregated: "before\nafter\n" },
   });
   expect(peekSystemEvents(sessionKey)).toEqual([]);
   await expect(
     execute(tool, shellEcho("detached"), { awaitResults: true, background: true }),
   ).rejects.toThrow("cannot be detached");
+});
+
+it("hands off a quiet required exec and keeps its eventual output", async () => {
+  const tool = createTool({ notifyOnExit: false, sessionKey });
+  const controller = new AbortController();
+  const sessionId = await heldExit(async (exit) => {
+    const execution = tool.execute(
+      "required-handoff",
+      { command: shellEcho("finished"), awaitResults: true, timeoutSeconds: 0 },
+      controller.signal,
+    );
+    await Promise.race([exit.waitStarted, execution]);
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    const result = await Promise.race([execution, Promise.resolve(undefined)]);
+    expect(result?.details).toMatchObject({ status: "running", sessionId: expect.any(String) });
+    controller.abort();
+    return runningSession(expectDefined(result, "running exec result").details).sessionId;
+  });
+  const poll = await processAction({ action: "poll", sessionId });
+  expect(poll.details).toMatchObject({ status: "completed", exitCode: 0 });
+  expect(text(poll)).toContain("finished");
+  expect(peekSystemEvents(sessionKey)).toEqual([]);
+});
+
+it("keeps partial output when reply recovery cancels a foreground command", async () => {
+  const tool = createTool({ notifyOnExit: true, sessionKey });
+  const controller = new AbortController();
+  let rejected: Promise<void> | undefined;
+  await heldExit(async (exit) => {
+    const execution = tool.execute(
+      "watchdog-stop",
+      { command: shellEcho("partial output"), awaitResults: true },
+      controller.signal,
+    );
+    rejected = expect(execution).rejects.toThrow("Tool execution was aborted");
+    await Promise.race([exit.waitStarted, execution]);
+    controller.abort(new SessionWatchdogError("Reply operation stalled", "no_activity", []));
+  });
+  await rejected;
+  const list = await processAction({ action: "list" });
+  expect(list.details).toMatchObject({ sessions: [{ sessionId: expect.any(String) }] });
+  const sessions = asNonArrayRecord(list.details).sessions;
+  assert(Array.isArray(sessions));
+  const sessionId = asNonArrayRecord(sessions[0]).sessionId;
+  assert(typeof sessionId === "string");
+  const log = await processAction({ action: "log", sessionId });
+  expect(text(log)).toContain("partial output");
+  expect(peekSystemEvents(sessionKey)).toEqual([]);
 });
 
 it("rejects elevated requests when not allowed", async () => {
@@ -270,13 +359,13 @@ it("does not default to elevated when not allowed", async () => {
   expect(text(await execute(tool, shellEcho("hi")))).toContain("hi");
 });
 
-it("reads the unbounded offset log window", async () => {
+it("reads the unbounded offset and clamped tail log windows", async () => {
   const sessionId = await startAndFinish(
     createTool(),
     Array.from({ length: 201 }, (_, i) => shellEcho(`line-${i + 1}`)).join("; "),
   );
   const log = await processAction({ action: "log", sessionId, offset: 30 });
-  expect(log.details).toMatchObject({ totalLines: 201 });
+  expect(text(await processAction({ action: "log", sessionId, limit: -5 }))).toMatch(/^line-201\n/);
   expect(text(log).split("\n")[0]).toBe("line-31");
   expect(text(log)).toMatch(/line-201\n\nProcess exited with code 0\.$/);
   expect(text(log)).not.toContain("showing last 200");
@@ -318,6 +407,40 @@ describe("background completion notifications", () => {
     await state.cleanup();
   });
 
+  it.each([
+    { notifyOnExit: true, lookupFailure: false },
+    { notifyOnExit: false, lookupFailure: false },
+    { notifyOnExit: true, lookupFailure: true },
+  ])(
+    "keeps a hidden dashboard child waiting without an exit wake (%o)",
+    async ({ notifyOnExit, lookupFailure }) => {
+      const child = "agent:main:dashboard:hidden-command";
+      writeSessionEntry(openOpenClawAgentDatabase({ agentId: "main", env: state.env }), child, {
+        sessionId: "hidden-command",
+        lifecycleRevision: "original-revision",
+        updatedAt: Date.now(),
+        spawnedBy: sessionKey,
+        spawnDepth: 1,
+      });
+      if (lookupFailure) {
+        vi.spyOn(sessionReads, "readSessionEntriesFromStoreInWorker").mockRejectedValueOnce(
+          new Error("session worker unavailable"),
+        );
+      }
+      const tool = createTool({ sessionKey: child, config: {}, notifyOnExit });
+      let result: ReturnType<typeof execute> | undefined;
+      await heldExit(async (exit) => {
+        result = execute(tool, shellEcho("child done"), { awaitResults: true, timeoutSeconds: 0 });
+        await Promise.race([exit.waitStarted, result]);
+        await vi.advanceTimersByTimeAsync(120_001);
+      });
+      await expect(result).resolves.toMatchObject({
+        details: { status: "completed", exitCode: 0 },
+      });
+      expect(receipts).toHaveLength(0);
+    },
+  );
+
   it("delivers an assembled exec completion to the conversation's auto-thread", async () => {
     const exec = expectDefined(
       createOpenClawCodingTools({
@@ -335,6 +458,7 @@ describe("background completion notifications", () => {
     });
     expect(result.details).toMatchObject({ status: "running" });
     await waitForExecScope(scopeKey);
+    await vi.waitFor(() => expect(receipts).toHaveLength(1), { timeout: 5_000 });
     const receipt = expectDefined(receipts[0], "completion receipt");
     await expect(receipt.accepted).resolves.toEqual({ ok: true });
     expect(peekSystemEventEntries(sessionKey)).toContainEqual(
@@ -346,37 +470,46 @@ describe("background completion notifications", () => {
   });
 
   it.each([
+    { name: "defaults to notifying a chat provider", chat: true, emits: true },
+    { name: "defaults to notifying a non-chat session", chat: false, emits: true },
     {
-      name: "defaults to notifying chat providers",
-      notifyOnExitEmptySuccess: undefined,
-      emits: true,
+      name: "honors an explicit silent override",
+      chat: true,
+      notifyOnExitEmptySuccess: false,
+      emits: false,
     },
-    { name: "honors an explicit silent override", notifyOnExitEmptySuccess: false, emits: false },
-  ])("$name on empty success", async ({ notifyOnExitEmptySuccess, emits }) => {
+  ])("$name on empty success", async ({ chat, notifyOnExitEmptySuccess, emits }) => {
     const id = await startAndFinish(
       notifyTool({
-        messageProvider: " Telegram ",
-        currentChannelId: "telegram:-100123:topic:47",
-        currentThreadTs: "47",
+        ...(chat
+          ? {
+              messageProvider: " Telegram ",
+              currentChannelId: "telegram:-100123:topic:47",
+              currentThreadTs: "47",
+            }
+          : {}),
         notifyOnExitEmptySuccess,
       }),
       isWin ? "$null" : ":",
     );
-    expect(getFinishedSession(id)).toMatchObject({ id, terminalStatus: "completed", exitCode: 0 });
-    expect(receipts).toHaveLength(emits ? 1 : 0);
+    const finished = expectDefined(getFinishedSession(id), "finished process");
+    expect(finished).toMatchObject({ id, terminalStatus: "completed", exitCode: 0 });
+    await vi.waitFor(() => expect(receipts).toHaveLength(emits ? 1 : 0), { timeout: 5_000 });
     if (emits) {
       const receipt = expectDefined(receipts[0], "completion receipt");
       await expect(receipt.accepted).resolves.toEqual({ ok: true });
       expect(peekSystemEventEntries(sessionKey)).toContainEqual(
         expect.objectContaining({
           id: receipt.id,
-          contextKey: `exec:${id}`,
-          deliveryContext: {
-            channel: "telegram",
-            to: "telegram:-100123:topic:47",
-            threadId: "47",
-            accountId: undefined,
-          },
+          contextKey: `exec:${processSessionInstanceId(finished)}`,
+          deliveryContext: chat
+            ? {
+                channel: "telegram",
+                to: "telegram:-100123:topic:47",
+                threadId: "47",
+                accountId: undefined,
+              }
+            : undefined,
         }),
       );
       expect(
@@ -389,9 +522,13 @@ describe("background completion notifications", () => {
         }),
       ).toBeUndefined();
     }
-    expect(peekSystemEvents(sessionKey)).toEqual(
-      emits ? [`Exec completed (${id.slice(0, 8)}, code 0)`] : [],
-    );
+    const events = peekSystemEvents(sessionKey);
+    expect(events).toHaveLength(emits ? 1 : 0);
+    if (emits) {
+      expect(events[0]).toMatch(
+        new RegExp(`^Exec completed \\(${id.slice(0, 8)}, code 0, [^)]+\\) with no output\\.$`),
+      );
+    }
   });
 });
 

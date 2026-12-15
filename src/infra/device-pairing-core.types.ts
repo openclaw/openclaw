@@ -6,6 +6,7 @@ import type {
 } from "./device-pairing.types.js";
 
 export type PairedDeviceTokenIdentity = { deviceId: string; key: string };
+export type RetiredPairedDeviceToken = { role: string; identity: PairedDeviceTokenIdentity };
 
 export type NodePairingGeneration = {
   nodeId: string;
@@ -17,7 +18,6 @@ export type NodePairingState = {
   generation: NodePairingGeneration | null;
 };
 
-/** Pending request summary returned when a replacement supersedes older requests. */
 type DevicePairingSupersededRequest = Pick<DevicePairingPendingRequest, "requestId" | "deviceId">;
 
 export type RequestDevicePairingResult = {
@@ -28,7 +28,6 @@ export type RequestDevicePairingResult = {
   superseded?: DevicePairingSupersededRequest[];
 };
 
-/** Metadata fields a device may refresh without changing approval or token state. */
 export type PairedDeviceMetadataPatch = Pick<
   PairedDevice,
   | "displayName"
@@ -57,13 +56,11 @@ export type RevokeDeviceTokenResult =
   | { ok: true; entry: DeviceAuthToken }
   | { ok: false; reason: RevokeDeviceTokenDenyReason; scope?: string };
 
-/** Paired-device access metadata refreshed when an existing device reconnects. */
 export type DevicePairingAccessMetadata = Pick<
   PairedDevice,
   "displayName" | "remoteIp" | "lastSeenAtMs" | "lastSeenReason"
 >;
 
-/** Authorization failure categories for owner approval and bootstrap approval flows. */
 type DevicePairingForbiddenReason =
   | "caller-scopes-required"
   | "caller-missing-scope"
@@ -84,28 +81,29 @@ export type ApproveDevicePairingResult =
       status: "approved";
       requestId: string;
       device: PairedDevice;
-      /** Existing connected node transports must be retired before success is returned. */
       nodePairingGenerationChanged?: true;
     }
   | DevicePairingForbiddenResult
   | null;
 
 export type DevicePairingApprovalOptions = {
+  onTokensRetired?: (tokens: RetiredPairedDeviceToken[]) => void;
   callerScopes?: readonly string[];
   accessMetadata?: DevicePairingAccessMetadata;
   approvedVia?: Extract<
     PairedDeviceApprovalKind,
-    "owner" | "silent" | "trusted-cidr" | "trusted-proxy" | "remote-ingress" | "ssh-verified"
+    | "owner"
+    | "silent"
+    | "trusted-cidr"
+    | "trusted-proxy"
+    | "remote-ingress"
+    | "ssh-verified"
+    | "openclaw-id-node"
   >;
-  /** Revalidate automatic approval against current policy after all pairing-lock awaits. */
   isApprovalCurrent?: (state: {
     pending: Readonly<DevicePairingPendingRequest>;
     existing: Readonly<PairedDevice> | undefined;
   }) => boolean;
-  /**
-   * Replace pending scopes for a new operator device, or a trusted ingress
-   * same-key upgrade. The live role set is rechecked under the pairing lock.
-   */
   autoApproveNewDeviceScopes?: readonly string[];
 };
 
@@ -116,7 +114,6 @@ export type DeviceBootstrapApprovalOptions = Pick<
   onTokensReplaced?: (deviceId: string, roles: readonly string[]) => void;
 };
 
-/** Superseded silent pairing removed in favor of a newer record for the same client. */
 export type PrunedSupersededPairedDevice = {
   deviceId: string;
   roles: string[];

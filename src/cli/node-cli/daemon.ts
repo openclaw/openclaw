@@ -97,10 +97,6 @@ function renderNodeServiceStartHints(): string[] {
   });
 }
 
-/**
- * User-level node services stop with the last SSH session unless lingering is enabled.
- * Diagnose this without changing the operator's login policy.
- */
 async function warnIfSystemdUserLingerDisabled(warn: (message: string) => void): Promise<void> {
   if (process.platform !== "linux") {
     return;
@@ -138,7 +134,8 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     fail(error instanceof Error ? error.message : String(error));
     return;
   }
-  const { host, port, contextPath, tls, tlsFingerprint, cloudflareAccess } = gatewayOptions;
+  const { host, port, contextPath, tls, tlsFingerprint, cloudflareAccess, gatewayTarget } =
+    gatewayOptions;
   if (port === null || !Number.isFinite(port) || port <= 0 || port > 65_535) {
     fail(
       opts.port !== undefined
@@ -252,7 +249,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const retainedRuntime = recordedRuntime?.status === "supported" ? recordedRuntime : undefined;
 
   const wrapperPath = installEnv.OPENCLAW_WRAPPER;
-  // Planning validates the runtime and wrapper; the durable copy is checked and placed during install.
   const { devMode, runtime, runtimePath, cliEntrypoint, durableCliReplacement } =
     await resolveDaemonInstallPlanInputs({
       service: "node",
@@ -268,6 +264,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     });
   const { programArguments, workingDirectory } = await resolveNodeProgramArguments({
     cliEntrypoint,
+    resumeSavedTarget: gatewayTarget?.kind === "openclaw-id",
     host,
     port,
     contextPath,
@@ -283,6 +280,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     runtimePath,
     wrapperPath,
   });
+  if (opts.authFromEnv && gatewayTarget?.kind === "openclaw-id") {
+    fail("OpenClaw ID nodes use their enrolled key, not --auth-from-env");
+    return;
+  }
   if (opts.authFromEnv) {
     programArguments.push("--auth-from-env");
   }
@@ -297,11 +298,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     env: installEnv,
     execPath: restoreServiceCli?.executable,
     runtime,
-    // Match the Gateway install path so supervised services keep the chosen
-    // runtime toolchain on PATH for sibling binaries when needed.
     extraPathDirs: resolveDaemonRuntimeBinDir(runtimePath),
   });
-  if (!opts.authFromEnv) {
+  if (gatewayTarget?.kind === "openclaw-id") {
+    delete environment.OPENCLAW_GATEWAY_TOKEN;
+    delete environment.OPENCLAW_GATEWAY_PASSWORD;
+    delete environment.CF_ACCESS_CLIENT_ID;
+    delete environment.CF_ACCESS_CLIENT_SECRET;
+  } else if (!opts.authFromEnv) {
     const savedGateway = (await loadNodeHostConfig(installEnv))?.gateway;
     const identity = savedGateway
       ? await loadDeviceIdentityIfPresentAsync({ env: installEnv })
@@ -369,13 +373,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               CF_ACCESS_CLIENT_ID: "file",
               CF_ACCESS_CLIENT_SECRET: "file", // pragma: allowlist secret
             },
-            description: "OpenClaw Node Host",
             ...(restoreServiceCli
               ? { workingDirectory: existingManagedCommand?.workingDirectory }
               : {}),
           }),
       }),
-    // Failed installation must not carry a misleading linger warning (#107033).
     onVerified: () => warnIfSystemdUserLingerDisabled(warn),
   });
 }

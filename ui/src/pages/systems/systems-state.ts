@@ -1,4 +1,3 @@
-import type { BackupStatusResult, StorageLocationsProbeResult } from "@openclaw/gateway-protocol";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
@@ -7,16 +6,17 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import { enableHostDesktop as enableHostDesktopConfig } from "../../components/desktop/host-desktop-setup.ts";
-import { t } from "../../i18n/index.ts";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { readSystemInfo } from "../../lib/system-info.ts";
+import { getSafeLocalStorage } from "../../local-storage.ts";
 import {
   loadSystemsInventory,
   projectSystemsInventory,
+  projectSystemsTelemetry,
   type SystemsInventory,
   type SystemsInventoryRow,
 } from "./systems-data.ts";
@@ -33,7 +33,16 @@ const UNPLACED = JSON.stringify([null, null]);
 
 const PHONE_WIDTH_QUERY = "(max-width: 640px)";
 
-// Worker lifecycle is only reported by environments.list; a placement change signals it moved.
+const HEALTH_COLLAPSED_STORAGE_KEY = "openclaw:systems:health-collapsed";
+
+function readHealthCollapsed(): boolean {
+  try {
+    return getSafeLocalStorage()?.getItem(HEALTH_COLLAPSED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 function placementFact(payload: unknown): [sessionKey: string, fact: string] | undefined {
   if (!isRecord(payload) || typeof payload.sessionKey !== "string" || !("placement" in payload)) {
     return undefined;
@@ -55,17 +64,14 @@ type SystemsState = {
   query: string;
   sortMode: SystemsSortMode;
   statusFilter: SystemsStatusFilter;
-  /** The operator's toggle choice; null until they make one. */
   showStats: boolean | null;
   showDetails: boolean;
+  healthCollapsed: boolean;
   desktopSetupError: string | null;
-  backups: BackupStatusResult | null;
-  backupsError: string | null;
 };
 
 export type Systems = ReturnType<typeof createSystems>;
 
-/** The route cache owns selection/preferences; mounted views own observation and active reads. */
 export function createSystems(context: ApplicationContext) {
   const state: SystemsState = {
     inventory: null,
@@ -76,21 +82,13 @@ export function createSystems(context: ApplicationContext) {
     statusFilter: "all",
     showStats: null,
     showDetails: false,
+    healthCollapsed: readHealthCollapsed(),
     desktopSetupError: null,
-    backups: null,
-    backupsError: null,
   };
   const phoneWidth = globalThis.matchMedia?.(PHONE_WIDTH_QUERY);
-  // A phone opens on the remote desktop; an explicit toggle wins at every width.
   const statsVisible = () => state.showStats ?? !phoneWidth?.matches;
-  const storageProbes = new Map<string, StorageLocationsProbeResult>();
   const presentationScope = gatewayPresentationScope(context.gateway);
   const lifecycle = createGatewayConnectionLifecycle(context.gateway.snapshot);
-  type Scope = NonNullable<ReturnType<typeof lifecycle.capture>>;
-  const storageProbeRequests = new Map<
-    string,
-    ReturnType<typeof createPageRequest<Scope, StorageLocationsProbeResult>>
-  >();
   const telemetry = new Map<string, readonly SystemsTelemetrySample[]>();
   const listeners = createChangeListeners();
   const notify = listeners.publish;
@@ -98,14 +96,17 @@ export function createSystems(context: ApplicationContext) {
   let desktopSetupRequest: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   let subscriptions: Array<() => void> = [];
 
-  let telemetryRequest: AbortController | undefined;
+  type TelemetrySource = "systemInfo" | "nodes";
+  const telemetryRequests = new Map<
+    TelemetrySource,
+    { controller: AbortController; selection: string | null | undefined }
+  >();
   let active = false;
   let refreshQueued: "automatic" | "manual" | undefined;
   const current = () => presentationScope === gatewayPresentationScope(context.gateway);
 
   const connected = () => current() && context.gateway.snapshot.phase === "connected";
 
-  // Provider teardown and boot finish without a session event; the page tick follows them.
   const needsInventoryRefresh = () =>
     state.inventory === null ||
     refreshQueued !== undefined ||
@@ -131,63 +132,6 @@ export function createSystems(context: ApplicationContext) {
   }
 
   const desktopSetupBusy = () => desktopSetupRequest !== undefined;
-
-  const storageProbeBusy = (name: string) => storageProbeRequests.get(name)?.pending === true;
-
-  const backupsRequest = createPageRequest<Scope, BackupStatusResult>(notify, {
-    task: (scope, { signal }) => scope.client.request("backup.status", {}, { signal }),
-    onComplete: (result) => {
-      state.backups = result;
-    },
-    // The completion receipt carries failures to the native error boundary.
-    onError: () => {},
-  });
-
-  function cancelBackups(): void {
-    backupsRequest.cancel();
-    for (const request of storageProbeRequests.values()) {
-      request.cancel();
-    }
-    storageProbeRequests.clear();
-  }
-
-  function clearBackups(error: string | null = null): void {
-    cancelBackups();
-    state.backups = null;
-    state.backupsError = error;
-    storageProbes.clear();
-  }
-
-  async function readBackupState(name?: string): Promise<void> {
-    const scope = lifecycle.capture();
-    if (
-      !active ||
-      !current() ||
-      !scope ||
-      (name === undefined ? backupsRequest.pending : storageProbeBusy(name)) ||
-      (name === undefined && document.visibilityState === "hidden") ||
-      !hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)
-    ) {
-      return;
-    }
-    if (name === undefined) {
-      state.backupsError = null;
-      return backupsRequest.run(scope);
-    }
-    const request = createPageRequest<Scope, StorageLocationsProbeResult>(notify, {
-      task: (target, { signal }) =>
-        target.client.request("storage.locations.probe", { name }, { signal }),
-      onComplete: (result) => {
-        storageProbes.set(name, result);
-      },
-      onError: (error) => {
-        storageProbes.set(name, { state: "error", message: formatUiError(error) });
-      },
-    });
-    storageProbeRequests.set(name, request);
-    storageProbes.delete(name);
-    return request.run(scope);
-  }
 
   function resetDesktopSetup(): void {
     desktopSetupRequest?.resolve();
@@ -283,7 +227,6 @@ export function createSystems(context: ApplicationContext) {
       }
       const previous = telemetry.get(id) ?? [];
       const last = previous.at(-1);
-      // node.list can return the same report across several UI polls.
       if (last && at <= last.at) {
         continue;
       }
@@ -295,14 +238,15 @@ export function createSystems(context: ApplicationContext) {
 
   function cancelRefresh(): void {
     inventoryRequest.cancel();
-    telemetryRequest?.abort();
-    telemetryRequest = undefined;
+    for (const request of telemetryRequests.values()) {
+      request.controller.abort();
+    }
+    telemetryRequests.clear();
     refreshQueued = undefined;
   }
 
   function clear(): void {
     cancelRefresh();
-    clearBackups();
     state.inventory = null;
     state.rows = [];
     state.selectedId = null;
@@ -318,7 +262,6 @@ export function createSystems(context: ApplicationContext) {
     task: async (intent, { signal }) => ({
       inventory: await loadSystemsInventory(context.gateway, {
         signal,
-        fresh: intent === "manual",
       }),
       intent,
     }),
@@ -328,10 +271,11 @@ export function createSystems(context: ApplicationContext) {
         return;
       }
       const initial = state.inventory === null;
-      state.inventory = inventory;
+      state.inventory = state.inventory
+        ? { ...state.inventory, environments: inventory.environments }
+        : inventory;
       projectRows();
       recordTelemetry(true);
-      // Only initial entry picks a default. Later updates preserve explicit or missing selection.
       if (initial && state.selectedId === null) {
         const currentSession = context.gateway.snapshot.sessionKey;
         state.selectedId =
@@ -356,23 +300,23 @@ export function createSystems(context: ApplicationContext) {
       return;
     }
     const refreshIntent = refreshQueued === "manual" ? "manual" : intent;
-    // Hidden pages and event bursts retain one refresh without cancelling useful work.
     if (loading() || document.visibilityState === "hidden") {
       refreshQueued = refreshIntent;
       return;
     }
     cancelRefresh();
-    void readBackupState();
     const pending = inventoryRequest.run(refreshIntent);
     const receipt = inventoryRequest.read;
+    void refreshTelemetry({ inventory: true, fresh: refreshIntent === "manual" });
     await pending;
     if (inventoryRequest.read === receipt && refreshQueued) {
       void refresh();
     }
   }
 
-  /** Refresh selected-host measurements without reloading profiles or changing the desktop source. */
-  async function refreshTelemetry(): Promise<void> {
+  async function refreshTelemetry(
+    options: { inventory?: boolean; fresh?: boolean } = {},
+  ): Promise<void> {
     const selectedRow = selected();
     const inventory = state.inventory;
     const scope = lifecycle.capture();
@@ -380,84 +324,102 @@ export function createSystems(context: ApplicationContext) {
       !active ||
       !current() ||
       !scope ||
-      !selectedRow ||
-      !inventory ||
-      loading() ||
-      telemetryRequest
+      (!options.inventory && (!selectedRow || !inventory || loading()))
     ) {
       return;
     }
-    const gatewayHost = selectedRow.environment.id === "gateway";
-    if (!gatewayHost && selectedRow.environment.type !== "node") {
+    const gatewayHost = selectedRow?.environment.id === "gateway";
+    if (!options.inventory && !gatewayHost && selectedRow?.environment.type !== "node") {
       return;
     }
-    const request = new AbortController();
-    telemetryRequest = request;
-    const isCurrent = () =>
-      active && current() && lifecycle.isCurrent(scope) && telemetryRequest === request;
-    try {
-      if (gatewayHost) {
-        const sample = await readSystemInfo(context.gateway, request.signal);
-        if (!isCurrent() || !state.inventory) {
-          return;
-        }
-        const { systemInfo: _previousError, ...errors } = state.inventory.errors;
-        state.inventory = {
-          ...state.inventory,
-          gatewaySystemInfo: sample.value,
-          gatewaySampledAtMs: sample.at,
-          errors,
-        };
-      } else {
-        const result = await scope.client.request<{ nodes: NodeListNode[] }>(
-          "node.list",
-          {},
-          { signal: request.signal },
-        );
-        if (!isCurrent() || !state.inventory) {
-          return;
-        }
-        const { nodes: _previousError, ...errors } = state.inventory.errors;
-        state.inventory = { ...state.inventory, nodes: result.nodes, errors };
-      }
-      projectRows();
-      recordTelemetry(gatewayHost);
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
+    const sources: readonly TelemetrySource[] = options.inventory
+      ? ["systemInfo", "nodes"]
+      : gatewayHost
+        ? ["systemInfo"]
+        : ["nodes"];
+    const inventoryReady = options.inventory ? inventoryRequest.read : null;
+    const sample = async (source: TelemetrySource) => {
+      if (telemetryRequests.has(source)) {
         return;
       }
-      if (isCurrent() && state.inventory) {
+      const request = {
+        controller: new AbortController(),
+        selection: options.inventory ? undefined : state.selectedId,
+      };
+      telemetryRequests.set(source, request);
+      const isCurrent = () =>
+        active &&
+        current() &&
+        lifecycle.isCurrent(scope) &&
+        telemetryRequests.get(source) === request;
+      try {
+        const patch = await (source === "systemInfo"
+          ? readSystemInfo(context.gateway, request.controller.signal, {
+              fresh: options.fresh,
+            }).then((result) => ({
+              gatewaySystemInfo: result.value,
+              gatewaySampledAtMs: result.at,
+            }))
+          : scope.client.request<{ nodes: NodeListNode[] }>(
+              "node.list",
+              {},
+              { signal: request.controller.signal },
+            ));
+        const inventoryFailure = await inventoryReady;
+        if (inventoryFailure || !isCurrent() || !state.inventory) {
+          return;
+        }
+        const errors = { ...state.inventory.errors };
+        delete errors[source];
+        state.inventory = { ...state.inventory, ...patch, errors };
+        state.rows = projectSystemsTelemetry(state.rows, patch);
+        recordTelemetry(source === "systemInfo");
+      } catch (error) {
+        const inventoryFailure = await inventoryReady;
+        if (
+          (error instanceof DOMException && error.name === "AbortError") ||
+          inventoryFailure ||
+          !isCurrent() ||
+          !state.inventory
+        ) {
+          return;
+        }
+        if (options.inventory) {
+          const patch =
+            source === "systemInfo"
+              ? { gatewaySystemInfo: null, gatewaySampledAtMs: null }
+              : { nodes: [] };
+          state.inventory = { ...state.inventory, ...patch };
+          state.rows = projectSystemsTelemetry(state.rows, patch);
+        }
         state.inventory = {
           ...state.inventory,
-          errors: {
-            ...state.inventory.errors,
-            [gatewayHost ? "systemInfo" : "nodes"]: formatUiError(error),
-          },
+          errors: { ...state.inventory.errors, [source]: formatUiError(error) },
         };
+      } finally {
+        if (isCurrent()) {
+          telemetryRequests.delete(source);
+          notify();
+        }
       }
-    } finally {
-      if (isCurrent()) {
-        telemetryRequest = undefined;
-        notify();
-      }
-    }
+    };
+    await Promise.all(sources.map(sample));
   }
   return {
     context,
     state,
-    storageProbes,
     sampledAtMs,
     current,
     connected,
     needsInventoryRefresh,
     loading,
+    telemetryLoading: (row: SystemsInventoryRow) =>
+      row.environment.id === "gateway"
+        ? telemetryRequests.has("systemInfo")
+        : row.environment.type === "node" && telemetryRequests.has("nodes"),
     get inventoryRead() {
       return inventoryRequest.read;
     },
-    get backupsRead() {
-      return backupsRequest.read;
-    },
-    storageProbeRead: (name: string) => storageProbeRequests.get(name)?.read ?? null,
     desktopAvailable,
     desktopAccessDenied: () =>
       !hasOperatorAdminAccess(context.gateway.snapshot.hello?.auth ?? null),
@@ -471,8 +433,12 @@ export function createSystems(context: ApplicationContext) {
       if (!current() || !id.trim()) {
         return;
       }
-      telemetryRequest?.abort();
-      telemetryRequest = undefined;
+      for (const [source, request] of telemetryRequests) {
+        if (request.selection !== undefined) {
+          request.controller.abort();
+          telemetryRequests.delete(source);
+        }
+      }
       if (id !== state.selectedId) {
         resetDesktopSetup();
       }
@@ -487,7 +453,13 @@ export function createSystems(context: ApplicationContext) {
       Object.assign(state, patch);
       notify();
     },
-    /** A sidebar subscription only redraws; it never starts a second inventory reader. */
+    setHealthCollapsed(collapsed: boolean): void {
+      state.healthCollapsed = collapsed;
+      try {
+        getSafeLocalStorage()?.setItem(HEALTH_COLLAPSED_STORAGE_KEY, String(collapsed));
+      } catch {}
+      notify();
+    },
     setPresented(presented: boolean): void {
       if (active === presented) {
         return;
@@ -496,12 +468,10 @@ export function createSystems(context: ApplicationContext) {
       if (!presented) {
         subscriptions.splice(0).forEach((unsubscribe) => unsubscribe());
         cancelRefresh();
-        cancelBackups();
         resetDesktopSetup();
         return;
       }
       let location = context.router.getState().location;
-      // Keyed by session from events, so sessions outside the loaded list still refresh workers.
       const placements = new Map<string, string>();
       subscriptions = [
         ...(phoneWidth
@@ -517,34 +487,24 @@ export function createSystems(context: ApplicationContext) {
         context.router.subscribe((next) => {
           if (next.location !== location) {
             location = next.location;
-            // Navigation must release the action before Solid can commit page parking.
             desktopSetupRequest?.resolve();
           }
         }),
-        // Gateway receipts cancel stale inventory, backup, and desktop work before connection or access changes settle.
         context.gateway.subscribe((snapshot) => {
           const changed = lifecycle.transition(snapshot);
           if (!current()) {
             clear();
           } else if (changed) {
             cancelRefresh();
-            clearBackups();
             resetDesktopSetup();
             telemetry.clear();
             if (snapshot.phase === "connected") {
               void refresh();
             }
           }
-          if (!hasOperatorReadAccess(snapshot.hello?.auth ?? null)) {
-            clearBackups(t("systems.backups.readAccessRequired"));
-          }
           notify();
         }),
         context.gateway.subscribeEvents((event) => {
-          if (event.event === "config.changed") {
-            cancelBackups();
-            storageProbes.clear();
-          }
           const placement =
             event.event === "sessions.changed" ? placementFact(event.payload) : undefined;
           const placementChanged =
@@ -569,7 +529,6 @@ export function createSystems(context: ApplicationContext) {
             void refreshTelemetry();
           }
         }),
-        // Rebuild session-to-machine bindings synchronously for selection, telemetry, and shared inventory readers.
         context.sessions.subscribe(() => {
           projectRows();
           notify();
@@ -587,8 +546,6 @@ export function createSystems(context: ApplicationContext) {
     refresh,
     refreshTelemetry,
     enableHostDesktop,
-    refreshBackups: () => readBackupState(),
-    probeStorage: (name: string) => readBackupState(name),
     subscribe: listeners.subscribe,
   };
 }

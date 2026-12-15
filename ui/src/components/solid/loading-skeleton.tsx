@@ -1,5 +1,5 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { onSettled, Repeat, Show } from "solid-js";
+import { onSettled } from "solid-js";
 import {
   bootComposerElement,
   settleBootComposer,
@@ -8,11 +8,8 @@ import {
 import { beginNativeWindowDrag } from "../../app/native-window-drag.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
-// Every chat loading frame shows the document's one boot composer in its
-// composer slot, so typing continues across frames until the chat pane adopts it.
 function BootComposer() {
   const textarea = bootComposerElement();
-  // JSX moves the existing node before the old frame's cleanup can capture it.
   snapshotBootComposerScroll();
   onSettled(() => {
     settleBootComposer();
@@ -36,14 +33,19 @@ export function LoadingSkeleton(
     renderContent?: () => SolidJSX.Element;
   } = {},
 ) {
+  let skeleton: HTMLDivElement;
+  onSettled(() => () => {
+    skeleton.style.setProperty("--skeleton-animation", "none");
+    skeleton.getAnimations({ subtree: true });
+  });
   return (
-    <div class="loading-skeleton">
-      <Show when={!props.messagesOnly && props.header !== false}>
+    <div ref={(element) => (skeleton = element)} class="loading-skeleton">
+      {!props.messagesOnly && props.header !== false ? (
         <div class="loading-skeleton__header" aria-hidden="true">
           <div class="skeleton loading-skeleton__avatar" />
           <div class="skeleton skeleton-line loading-skeleton__title" />
         </div>
-      </Show>
+      ) : null}
       <div
         class={[
           "loading-skeleton__messages",
@@ -58,7 +60,7 @@ export function LoadingSkeleton(
       >
         {props.renderContent ? (
           props.renderContent()
-        ) : (
+        ) : props.composer ? null : (
           <>
             <div class="loading-skeleton__message loading-skeleton__message--user">
               <div class="skeleton skeleton-line" />
@@ -73,14 +75,13 @@ export function LoadingSkeleton(
           </>
         )}
       </div>
-      <Show when={!props.messagesOnly}>
-        <Show
-          when={props.composer}
-          fallback={<div class="skeleton loading-skeleton__composer" aria-hidden="true" />}
-        >
+      {!props.messagesOnly ? (
+        props.composer ? (
           <BootComposer />
-        </Show>
-      </Show>
+        ) : (
+          <div class="skeleton loading-skeleton__composer" aria-hidden="true" />
+        )
+      ) : null}
     </div>
   );
 }
@@ -91,7 +92,6 @@ export function ConnectingSplash(props: {
 }) {
   const basePath = document.documentElement.dataset.openclawControlUiBasePath ?? "";
   const pathname = location.pathname.slice(basePath.length) || "/";
-  // The document's inline boot frame uses this same data-free route selection.
   const route = /^\/new\/?$/.test(pathname)
     ? "new"
     : /^\/(?:settings\/)?sessions\/?$/.test(pathname)
@@ -103,6 +103,7 @@ export function ConnectingSplash(props: {
           : /^\/chat(?:\/|$)/.test(pathname) && !new URLSearchParams(location.search).has("catalog")
             ? "chat"
             : "other";
+  const sidebar = document.getElementById("openclaw-status-sidebar");
   return (
     <main
       class="connect-splash connect-splash--skeleton"
@@ -113,22 +114,20 @@ export function ConnectingSplash(props: {
       aria-label={props.status ?? t("common.loading")}
     >
       <div class="connect-splash__layout" onMouseDown={beginNativeWindowDrag}>
-        <aside class="connect-splash__sidebar" aria-hidden="true">
-          <div class="skeleton loading-skeleton__avatar" />
-          <div class="skeleton connect-splash__new-session" />
-          <Repeat count={6}>{() => <div class="skeleton skeleton-line" />}</Repeat>
+        <aside class="connect-splash__sidebar status-sidebar" aria-hidden="true">
+          {sidebar && Array.from(sidebar.children, (node) => node.cloneNode(true))}
         </aside>
         <div class="connect-splash__main">
           <LoadingSkeleton composer={route === "chat"} renderContent={props.renderContent} />
-          <Show when={!props.renderContent}>
+          {props.status && !props.renderContent ? (
             <span
               class="connect-splash__status"
               aria-hidden="true"
               onMouseDown={(event) => event.stopPropagation()}
             >
-              {props.status ?? t("common.loading")}
+              {props.status}
             </span>
-          </Show>
+          ) : null}
         </div>
       </div>
     </main>

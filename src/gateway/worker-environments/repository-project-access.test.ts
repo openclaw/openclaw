@@ -14,7 +14,6 @@ vi.mock("./repository-project-admission.js", () => ({
   prepareRepositoryWorkerProjectSource: admit,
 }));
 
-// Reopening the store must not turn cached content into access.
 const fixture = usePreparedPoolFixture();
 it.each([
   "reopened store",
@@ -74,7 +73,6 @@ it.each([
   });
   const access = createWorkerEnvironmentAccess({
     store: fixture.store,
-    getCleanupError: () => undefined,
     readStartStatus: () => undefined,
     getConfig: () => fixture.config,
     projectNamespace: "gateway",

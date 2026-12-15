@@ -2,10 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { root as fsRoot } from "@openclaw/fs-safe/root";
-import { readSecretFile } from "@openclaw/fs-safe/secret";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { parseDocument } from "yaml";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import type {
   GitHubIdentityFacts,
   ToolsGitHubStatusResult,
@@ -16,10 +13,10 @@ import {
   composeSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { GitHubToolIdentityConfig } from "../config/types.tools.js";
-import { hasErrnoCode } from "../infra/errno.js";
 import { AGENT_GIT_CONFIG_PARAMETERS } from "../infra/git-maintenance-env.js";
-import { resolveAgentEntry, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
+import { runGitWorkerOperation } from "../infra/git-worker.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { resolveAgentWorkspaceDir } from "./agent-scope-config.js";
 import {
   prepareAppGitHubIdentity,
   configuredAppGitHubIdentityFacts,
@@ -36,7 +33,6 @@ import { inspectGitHubOAuthRecord } from "./github-oauth-records.js";
 import {
   clearNativeGitHubTokenCache,
   createGitHubReadIdentity,
-  GITHUB_IDENTITY_OUTPUT_LIMIT_BYTES as PROFILE_OUTPUT_LIMIT_BYTES,
   GitHubIdentityError,
   normalizeGitHubToken as normalizeManagedGitHubToken,
   readCachedNativeGitHubToken,
@@ -48,7 +44,12 @@ import {
   type PreparedGitHubReadIdentity,
   type PreparedGitHubSourceReadIdentity,
 } from "./github-read-identity.js";
-import { managedGitHubHosts, type GitHubToolAccount } from "./github-tool-account.js";
+import type { GitHubToolAccount } from "./github-tool-account.js";
+import {
+  resolveGitHubToolIdentity,
+  resolveScopedGitHubToolIdentity,
+  resolveSystemGitHubToolIdentity,
+} from "./github-tool-identity-config.js";
 import {
   githubCredentialEnvironmentExclusions,
   managedGitHubIdentityEnvironment,
@@ -63,12 +64,10 @@ import type {
   PreparedGitHubToolEnvironment,
   SharedGitHubIdentityPreparation,
 } from "./github-tool-identity.types.js";
-import {
-  isPrivateManagedGitHubProfile,
-  writeManagedGitHubProfileFiles,
-} from "./github-tool-profile-files.js";
+import { isPrivateManagedGitHubProfile } from "./github-tool-profile-files.js";
 import { resolveManagedGitHubProfileDir } from "./github-tool-profile-path.js";
 
+export { resolveConfiguredGitHubToolIdentity } from "./github-tool-identity-config.js";
 export {
   resolveManagedGitHubAgentKey,
   resolveManagedGitHubProfileDir,
@@ -87,49 +86,8 @@ export function createManagedGitHubProfileId(): string {
   return `ghp_${randomBytes(16).toString("hex")}`;
 }
 
-export function resolveConfiguredGitHubToolIdentity(params: {
-  config: OpenClawConfig;
-  agentId: string;
-  scope: "system" | "agent";
-}): GitHubToolIdentityConfig | undefined {
-  return params.scope === "agent"
-    ? resolveAgentEntry(params.config, params.agentId)?.tools?.github
-    : params.config.tools?.github;
-}
-
-function resolveSystemGitHubToolIdentity(params: Pick<GitHubIdentityPreparation, "config">) {
-  return (
-    resolveScopedGitHubToolIdentity({ ...params, agentId: "", scope: "system" }) ?? {
-      source: "system-detected" as const,
-    }
-  );
-}
-
-function resolveGitHubToolIdentity(params: Pick<GitHubIdentityPreparation, "config" | "agentId">) {
-  return (
-    resolveScopedGitHubToolIdentity({ ...params, scope: "agent" }) ??
-    resolveSystemGitHubToolIdentity(params)
-  );
-}
-
-function resolveScopedGitHubToolIdentity(params: {
-  config: OpenClawConfig;
-  agentId: string;
-  scope: "system" | "agent";
-}) {
-  const config = resolveConfiguredGitHubToolIdentity(params);
-  return config
-    ? {
-        source:
-          params.scope === "agent" ? ("agent-override" as const) : ("system-configured" as const),
-        config,
-      }
-    : undefined;
-}
-
 type ResolvedGitHubToolIdentity = ReturnType<typeof resolveGitHubToolIdentity>;
 
-// Selection checks only need configuration facts; credential consumers own paths.
 function resolveSelectedGitHubProfileDir(
   params: Pick<GitHubIdentityPreparation, "agentId" | "env">,
   identity: Exclude<ResolvedGitHubToolIdentity, { source: "system-detected" }>,
@@ -142,7 +100,6 @@ function resolveSelectedGitHubProfileDir(
   });
 }
 
-/** Prepares the non-secret child overlay and store exclusions once per agent run. */
 export function prepareGitHubToolEnvironment(
   params: GitHubIdentityPreparation,
 ): PreparedGitHubToolEnvironment {
@@ -172,7 +129,6 @@ function prepareGitHubToolEnvironmentForIdentity(
           })
         : {},
     ),
-    // Execution adapters append this after resolving their native Git configuration.
     localGitConfigParameters: AGENT_GIT_CONFIG_PARAMETERS,
     excludedStoreNames: Object.freeze(excludedStoreNames),
     managedLocalIdentity,
@@ -193,52 +149,14 @@ function githubIdentityProbeEnvironment(
 }
 
 async function readManagedGitHubToken(profileDir: string): Promise<string | undefined> {
-  if (!(await isPrivateManagedGitHubProfile(profileDir))) {
-    return undefined;
+  const token = await runGitWorkerOperation({
+    type: "github.profile-token",
+    input: { profileDir, nativeMode: getFsSafeNativeConfig().mode },
+  });
+  if (token) {
+    registerSecretValueForRedaction(token);
   }
-  try {
-    let hosts: Record<string, unknown> | undefined;
-    for (const name of ["hosts.yml", "config.yml"]) {
-      const filePath = path.join(profileDir, name);
-      const stat = await fs.lstat(filePath).catch((error: unknown) => {
-        if (name === "config.yml" && hasErrnoCode(error, "ENOENT")) {
-          return undefined;
-        }
-        throw error;
-      });
-      if (!stat) {
-        continue;
-      }
-      if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) {
-        return undefined;
-      }
-      const raw = await readSecretFile(filePath, "Managed GitHub profile", {
-        maxBytes: PROFILE_OUTPUT_LIMIT_BYTES,
-        rejectSymlink: true,
-      });
-      // parse() logs YAML warnings containing file contents. Inspect the document
-      // instead so corrupt credentials never escape into parser diagnostics.
-      const document = parseDocument(raw, { prettyErrors: false });
-      if (document.errors.length || document.warnings.length) {
-        return undefined;
-      }
-      const value: unknown = document.toJS({ maxAliasCount: 0 });
-      if (!isRecord(value)) {
-        return undefined;
-      }
-      if (name === "hosts.yml") {
-        hosts = value;
-      }
-    }
-    const host = hosts?.[GITHUB_HOST];
-    // gh reads the active host token before considering the global keyring.
-    // User-keyed entries alone cannot prove isolation from native auth.
-    return isRecord(host) && typeof host.oauth_token === "string"
-      ? normalizeManagedGitHubToken(host.oauth_token)
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  return token;
 }
 
 export async function resolveGitHubToolIdentityStatus(
@@ -282,7 +200,6 @@ export async function resolveGitHubToolIdentityStatus(
 export async function resolveSystemGitHubIdentityStatus(
   params: Pick<GitHubIdentityPreparation, "config" | "sourceConfig" | "env">,
 ): Promise<GitHubIdentityFacts> {
-  // Profile settings have no agent owner. Probe the shared identity outside agent workspaces.
   return resolveGitHubIdentityFacts({
     ...params,
     agentId: "",
@@ -366,7 +283,6 @@ export function preparePersonalGitHubPublicationIdentity(
 export function preparePersonalGitHubPublicationIdentity(
   params: PersonalGitHubIdentityPreparation & { forDisplay?: never },
 ): Promise<PreparedGitHubPublicationIdentity>;
-/** Only publication needs a credential-bearing child environment; display verifies the account. */
 export async function preparePersonalGitHubPublicationIdentity(
   params: PersonalGitHubIdentityPreparation,
 ): Promise<Omit<PreparedGitHubPublicationIdentity, "env"> & { env?: NodeJS.ProcessEnv }> {
@@ -408,7 +324,6 @@ export async function preparePersonalGitHubPublicationIdentity(
   });
 }
 
-/** Confirms the current config still selects the prepared publication profile. */
 export function matchesPreparedGitHubPublicationIdentity(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -487,15 +402,11 @@ async function prepareSharedGitHubIdentity(
   }, params);
 }
 
-/** Publication owns a fixed credential snapshot for its already-admitted operation. */
 export async function prepareGitHubPublicationIdentity(
   params: GitHubIdentityPreparation & { assertCurrent?: () => void },
 ): Promise<PreparedGitHubPublicationIdentity> {
   const identity = resolveGitHubToolIdentity(params);
-  // Capture the child environment before awaiting credentials; retirement cannot
-  // redirect an already-admitted publication to another profile.
   const env = { ...githubIdentityProbeEnvironment(params, identity), GH_PROMPT_DISABLED: "1" };
-  // Only publication consumes expiry; bind it to the credential's rotation window.
   const readOAuth = () =>
     identity.source !== "system-detected" && identity.config.kind === "oauth"
       ? inspectGitHubOAuthRecord(identity.config.profileId)
@@ -518,11 +429,10 @@ export async function prepareGitHubPublicationIdentity(
   return Object.freeze({
     ...prepared,
     ...(accessExpiresAtMs !== undefined ? { accessExpiresAtMs } : {}),
-    env: Object.freeze(withGitHubToken(env, token)),
+    env: Object.freeze({ ...withGitHubToken(env, token), GH_HOST: host }),
   });
 }
 
-/** Options expose account facts only; publication obtains its own live credential. */
 export async function prepareGitHubPublicationOptionsIdentity(
   params: GitHubIdentityPreparation & { assertCurrent?: () => void },
 ) {
@@ -559,7 +469,6 @@ export function prepareGitHubReadIdentity(
 export function prepareGitHubReadIdentity(
   params: GitHubReadIdentityPreparation,
 ): Promise<PreparedGitHubReadIdentity>;
-/** Read authority keeps selection and credential policy live through later consuming effects. */
 export async function prepareGitHubReadIdentity(
   params: GitHubReadIdentityPreparation & { allowAnonymous?: boolean },
 ): Promise<PreparedGitHubSourceReadIdentity> {
@@ -587,7 +496,6 @@ export async function prepareGitHubReadIdentity(
     },
   ]);
   const caller = { assertCurrent: assertSelected, startCurrent: params.startActive };
-  // Managed profiles bypass native bearer lookup, not the repository policy that owns it.
   if (
     selected.source !== "system-detected" &&
     kind !== "app-installation" &&
@@ -643,7 +551,6 @@ async function verifyManagedGitHubCredential(token: string) {
   if (verified.status !== "available") {
     throw new Error("GitHub could not verify the managed credential.");
   }
-  // Match gh's classic-token minimum scopes; other token types omit X-OAuth-Scopes.
   const scopes = verified.scopes;
   if (
     scopes.length &&
@@ -655,7 +562,6 @@ async function verifyManagedGitHubCredential(token: string) {
   return { account: verified.account, credential };
 }
 
-/** Verifies a rotated token, then atomically replaces credentials in one stable profile. */
 export async function refreshManagedGitHubProfile(params: {
   profileDir: string;
   token: string;
@@ -671,24 +577,17 @@ export async function refreshManagedGitHubProfile(params: {
   if (account.accountId !== params.expectedAccountId) {
     throw new GitHubAccountMismatchError("GitHub OAuth refresh returned a different account.");
   }
-  const targetHosts = path.join(params.profileDir, "hosts.yml");
-  const targetStat = await fs.lstat(targetHosts);
-  if (!targetStat.isFile() || targetStat.isSymbolicLink()) {
-    throw new Error("The configured GitHub identity profile is unavailable.");
-  }
-  const profile = await fsRoot(params.profileDir);
   await params.prepareEffect?.();
-  params.assertCurrent?.();
-  await profile.write(
-    "hosts.yml",
-    managedGitHubHosts({ login: account.login, token: credential }),
+  await runGitWorkerOperation(
     {
-      mode: 0o600,
-      mkdir: false,
-      durable: false,
-      mutationSymlinks: "reject",
-      assertBeforeMutation: params.assertCurrent,
+      type: "github.profile-refresh",
+      input: {
+        profileDir: params.profileDir,
+        identity: { login: account.login, token: credential },
+        nativeMode: getFsSafeNativeConfig().mode,
+      },
     },
+    { assertCurrent: params.assertCurrent },
   );
   clearNativeGitHubTokenCache();
   params.assertCurrent?.();
@@ -696,7 +595,6 @@ export async function refreshManagedGitHubProfile(params: {
   return account;
 }
 
-/** Publishes a new inactive profile and switches config without retiring in-use generations. */
 export async function installManagedGitHubProfile(params: {
   profileDir: string;
   token: string;
@@ -714,9 +612,13 @@ export async function installManagedGitHubProfile(params: {
   let committed = false;
   try {
     const { account, credential } = await verifyManagedGitHubCredential(params.token);
-    await writeManagedGitHubProfileFiles(stagedProfile, {
-      login: account.login,
-      token: credential,
+    await runGitWorkerOperation({
+      type: "github.profile-stage",
+      input: {
+        profileDir: stagedProfile,
+        identity: { login: account.login, token: credential },
+        nativeMode: getFsSafeNativeConfig().mode,
+      },
     });
     await params.prepareEffect?.();
     params.assertCurrent?.();

@@ -5,9 +5,10 @@ import fs from "node:fs/promises";
 import { hostname } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterAll, beforeAll } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { captureFullEnv } from "../../test-utils/env.js";
 import { withWorktreeMutationLease } from "./allocation.js";
 import { git } from "./git-fixture.test-support.js";
 import { insertRegistryWorktree } from "./registry.js";
@@ -81,14 +82,19 @@ export function useManagedWorktreeTestRepository(
 ): (root: string) => Promise<string> {
   const templateDirs = useAutoCleanupTempDirTracker(afterAll);
   let templateRoot: string;
+  let environment: ReturnType<typeof captureFullEnv>;
+  beforeEach(() => {
+    environment = captureFullEnv();
+  });
+  afterEach(() => {
+    environment.restore();
+  });
   beforeAll(async () => {
     templateRoot = templateDirs.make("openclaw-worktree-template-");
     const repo = await initializeManagedWorktreeTestRepository(templateRoot);
     await prepare?.(repo);
   });
 
-  // Copy the initial push too. Each case owns independent Git metadata and a
-  // real remote; later fetches, pushes, locks, and state cannot reach the template.
   return async (root) => {
     const repo = path.join(root, "repo");
     await fs.cp(templateRoot, root, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
@@ -136,8 +142,6 @@ export async function materializeManagedWorktreeFixtures(
     "HEAD",
   ]);
   if (records.length > 1) {
-    // Fork Git from a small process instead of the resident Vitest runtime.
-    // Every fixture still has a real, independently registered Git worktree.
     const creation = execFileAsync(process.execPath, [
       "-e",
       `const { execFileSync } = require("node:child_process");

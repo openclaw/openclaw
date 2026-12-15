@@ -14,7 +14,6 @@ import {
 } from "./native-subagent-pending-assignments.js";
 import type { CodexNativeSubagentSubmission } from "./native-subagent-submission.js";
 
-/** Pending locators live with the existing binding, not in a parallel task ledger. */
 export class CodexNativeSubagentAssignmentInventory {
   private readonly writes = new Map<ParentState, Promise<void>>();
   private readonly snapshots = new WeakMap<ChildState, string>();
@@ -48,7 +47,6 @@ export class CodexNativeSubagentAssignmentInventory {
     }
   }
 
-  /** New inference authority may escape only after its exact locator commits. */
   recordExecution(
     state: ParentState,
     assignment: CodexNativeSubagentPendingAssignment,
@@ -103,8 +101,8 @@ export class CodexNativeSubagentAssignmentInventory {
     if (
       !assignment ||
       !state.assignmentStore ||
-      child.nativeCompletionDelivered ||
-      child.completionDeliveryAbandoned ||
+      child.completionDelivery?.isConsumed() ||
+      child.completionDelivery?.isRetiring() ||
       child.subscriptionClosed
     ) {
       return;
@@ -131,12 +129,12 @@ export class CodexNativeSubagentAssignmentInventory {
 
   settle(state: ParentState, child: ChildState): void {
     const assignment = this.fact(child);
-    // Disconnection and interrupted execution leave locators for registration.
     if (
       !assignment ||
       !state.assignmentStore ||
       this.acknowledged.has(child) ||
-      (!child.nativeCompletionDelivered && (!child.subscriptionClosed || child.pendingCompletion))
+      (!child.completionDelivery?.isConsumed() &&
+        (!child.subscriptionClosed || child.pendingCompletion))
     ) {
       return;
     }
@@ -181,13 +179,11 @@ export class CodexNativeSubagentAssignmentInventory {
     ) {
       return false;
     }
-    // Codex delivers to the immediate native parent. The root still owns the
-    // saved locator, but must not receive a second copy of a grandchild's result.
     await this.acknowledge(state, child, () => {
       assertCurrent();
       assertHistoryOwnerMatchesRegistration(owner, state.historyOwner, owner.parentThreadId, true);
     });
-    child.nativeCompletionDelivered = true;
+    child.completionDelivery?.consume();
     child.pendingCompletion = undefined;
     return true;
   }
@@ -206,7 +202,6 @@ export class CodexNativeSubagentAssignmentInventory {
       if (!(await state.assignmentStore.consume(assignment, assertAdmission))) {
         throw new Error("Native assignment was not acknowledged.");
       }
-      // Remember a committed acknowledgement even if the following authority read fails.
       this.acknowledged.add(child);
       assertAdmission();
     });
@@ -215,8 +210,6 @@ export class CodexNativeSubagentAssignmentInventory {
   async restore(state: ParentState, owner: ParentOwner): Promise<void> {
     const store = state.assignmentStore;
     const current = state.historyOwner;
-    // Matching IDs identify history, not permission to resume delivery. Capture
-    // a fresh host-issued capability at registration before any asynchronous read.
     if (!store || !current || !owner.completionCustody?.isCurrent()) {
       return;
     }
@@ -252,7 +245,6 @@ export class CodexNativeSubagentAssignmentInventory {
         );
         if (surviving) {
           await this.dependencies.restore(state, surviving, recovery, custody);
-          // Restoring one child can queue binding writes needed by the next read's authority.
           await this.drain(state);
         }
       }
@@ -291,8 +283,6 @@ export class CodexNativeSubagentAssignmentInventory {
       }
       this.dependencies.onSettled(state);
     });
-    // Observation keeps its warning/settlement path; execution admission awaits
-    // the original acknowledgment, so the queue's catch cannot grant authority.
     return recorded;
   }
 }

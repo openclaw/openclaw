@@ -49,6 +49,12 @@ function mutateWorktree<T>(
         config,
       );
     },
+  }).catch(async (error: unknown) => {
+    const { WorktreeRecordNotFoundError } = await import("../agents/worktrees/errors.js");
+    if (error instanceof WorktreeRecordNotFoundError) {
+      throwExpectedCliError(error.message);
+    }
+    throw error;
   });
 }
 
@@ -59,15 +65,13 @@ async function readExactStateRequest(filename: string | undefined) {
   const { readRegularFile } = await import("../infra/fs-safe.js");
   const { exactStateRetirementSchema } =
     await import("../agents/worktrees/snapshot-exact-state-contract.js");
-  let buffer: Buffer;
   try {
-    // Follow selected symlinks while refusing special files before owner admission can hang.
-    ({ buffer } = await readRegularFile({ filePath: realpathSync(filename) }));
+    const { buffer } = await readRegularFile({ filePath: realpathSync(filename) });
+    return exactStateRetirementSchema.parse(JSON.parse(buffer.toString("utf8")));
   } catch (cause) {
     const message = `Cannot read exact-state request ${filename}. Choose a readable regular JSON file and retry.`;
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message, cause });
   }
-  return exactStateRetirementSchema.parse(JSON.parse(buffer.toString("utf8")));
 }
 
 function printRecord(record: ManagedWorktreeRecord, json: boolean): void {
@@ -154,7 +158,7 @@ export function registerWorktreesCli(program: Command): void {
               ? "missing (retirement candidate)"
               : record.removedAt
                 ? "restorable"
-                : "active",
+                : (record.gcProtection ?? "active"),
           })),
         }).trimEnd(),
       );
@@ -177,7 +181,6 @@ export function registerWorktreesCli(program: Command): void {
         repoRoot: string,
         opts: JsonOption & { name?: string; baseRef?: string; sourceProfile?: string[] },
       ) => {
-        // Match the service's physical symlink/.. resolution before yielding to admission.
         const target = realpathSync.native(repoRoot);
         const identity = statSync(target, { bigint: true });
         const input = {
@@ -220,6 +223,12 @@ export function registerWorktreesCli(program: Command): void {
     .argument("<id>", "Managed worktree id")
     .option("--force", "Remove even if snapshot creation fails", false)
     .addOption(
+      new Option(
+        "--retry-preserved",
+        "Retry a preserved checkout after repairing its cause",
+      ).conflicts("ifLossless"),
+    )
+    .addOption(
       new Option("--if-lossless", "Remove without force only when clean and published").conflicts(
         "force",
       ),
@@ -234,7 +243,12 @@ export function registerWorktreesCli(program: Command): void {
     .action(
       async (
         id: string,
-        opts: JsonOption & { force?: boolean; ifLossless?: boolean; exactState?: string },
+        opts: JsonOption & {
+          force?: boolean;
+          ifLossless?: boolean;
+          exactState?: string;
+          retryPreserved?: boolean;
+        },
       ) => {
         const exactState = await readExactStateRequest(opts.exactState);
         const result = await mutateWorktree<
@@ -242,7 +256,13 @@ export function registerWorktreesCli(program: Command): void {
         >(
           "worktrees.remove",
           GATEWAY_SERVER_CAPS.WORKTREES_REMOVE_OWNER,
-          { id, force: opts.force, ifLossless: opts.ifLossless, exactState },
+          {
+            id,
+            force: opts.force,
+            ifLossless: opts.ifLossless,
+            exactState,
+            retryPreserved: opts.retryPreserved,
+          },
           async (service, guard) => {
             if (opts.ifLossless) {
               const removed = await service.removeIfLossless(id, guard);
@@ -257,9 +277,22 @@ export function registerWorktreesCli(program: Command): void {
               ...(exactState ? { exactState } : {}),
               reason: "manual-delete",
               allowSnapshotLoss: opts.force,
+              retryPreserved: opts.retryPreserved,
             });
           },
         );
+        if (result.preserved) {
+          if (opts.json) {
+            defaultRuntime.writeJson(result);
+          } else {
+            defaultRuntime.log(
+              terminalText`Preserved ${id}: ${result.preserved.reason}. After repair, retry with --retry-preserved.`,
+            );
+          }
+          const { exitCliAfterOutput } = await import("./one-shot-exit.js");
+          exitCliAfterOutput(defaultRuntime, 1);
+          return;
+        }
         if (opts.ifLossless) {
           const { removed, cleanup } = result;
           if (opts.json) {

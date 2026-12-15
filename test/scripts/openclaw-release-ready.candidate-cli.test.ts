@@ -6,9 +6,6 @@ import { candidatePublicationFixture } from "./candidate-publication.test-suppor
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Run the actual entry guard/main in Vitest: the authentic candidate fixture
-// imports Vitest and cannot be imported by a plain Node child. Only external
-// GitHub/git transport is replaced, never admission or adoption decisions.
 async function dispatchPrepare(revokeBeforeDispatch: boolean) {
   const qualification = candidatePublicationFixture({ publicationRoute: "prepared" });
   const version = qualification.source.projection?.version;
@@ -62,7 +59,7 @@ async function dispatchPrepare(revokeBeforeDispatch: boolean) {
         }
         return "name: immutable Q plugin policy\n# Fixture data only; never executed.\n";
       }
-      return qualification.client.getWorkflowSource();
+      return qualification.client.getWorkflowSource(sha, path);
     },
   };
   const argv = process.argv;
@@ -72,44 +69,55 @@ async function dispatchPrepare(revokeBeforeDispatch: boolean) {
     ...(await importOriginal<typeof import("../../scripts/release-ci-summary.mjs")>()),
     createReleaseEvidenceClient: () => client,
   }));
-  vi.doMock("node:child_process", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("node:child_process")>()),
-    execFileSync(command: string, args: string[]) {
-      if (command === "git" && args.join(" ") === "show " + qualification.q + ":package.json") {
-        return JSON.stringify({ version });
-      }
-      if (command !== "gh" || args[0] !== "api") {
-        throw new Error("Unexpected external command: " + command + " " + args.join(" "));
-      }
-      const endpoint = args[1] ?? "";
-      const prefix = "repos/" + qualification.repository + "/";
-      if (endpoint === prefix + "git/ref/tags/" + tooling.ref) {
-        tagReads += 1;
-        if (tagReads === 2 && revokeBeforeDispatch) {
-          if (!existsSync(requestPath)) {
-            throw new Error("Revocation preceded request persistence");
-          }
-          qualification.admission.authority.permission = "read";
-          revokedAtEffect = true;
+  vi.doMock("node:child_process", async (importOriginal) => {
+    const original = await importOriginal<typeof import("node:child_process")>();
+    const mocked = {
+      ...original,
+      execFileSync(this: void, command: string, args: string[]) {
+        if (
+          command === "git" &&
+          args.join(" ") ===
+            "fetch --depth=1 --no-tags --no-recurse-submodules origin " + qualification.q
+        ) {
+          return "";
         }
-        return JSON.stringify({
-          ref: tooling.fullRef,
-          object: { type: "commit", sha: tooling.sha },
-        });
-      }
-      if (endpoint === prefix + "commits/" + encodeURIComponent(inputs.tag)) {
-        return JSON.stringify({ sha: qualification.q });
-      }
-      if (endpoint === prefix + "actions/runs/" + qualification.runId + "/attempts/1") {
-        return JSON.stringify(qualification.parent);
-      }
-      if (args.includes("POST")) {
-        posts.push({ endpoint, args: [...args] });
-        return JSON.stringify({ workflow_run_id: 9400 });
-      }
-      throw new Error("Unexpected GitHub transport: " + args.join(" "));
-    },
-  }));
+        if (command === "git" && args.join(" ") === "show " + qualification.q + ":package.json") {
+          return JSON.stringify({ version });
+        }
+        if (command !== "gh" || args[0] !== "api") {
+          throw new Error("Unexpected external command: " + command + " " + args.join(" "));
+        }
+        const endpoint = args[1] ?? "";
+        const prefix = "repos/" + qualification.repository + "/";
+        if (endpoint === prefix + "git/ref/tags/" + tooling.ref) {
+          tagReads += 1;
+          if (tagReads === 2 && revokeBeforeDispatch) {
+            if (!existsSync(requestPath)) {
+              throw new Error("Revocation preceded request persistence");
+            }
+            qualification.admission.authority.permission = "read";
+            revokedAtEffect = true;
+          }
+          return JSON.stringify({
+            ref: tooling.fullRef,
+            object: { type: "commit", sha: tooling.sha },
+          });
+        }
+        if (endpoint === prefix + "commits/" + encodeURIComponent(inputs.tag)) {
+          return JSON.stringify({ sha: qualification.q });
+        }
+        if (endpoint === prefix + "actions/runs/" + qualification.runId + "/attempts/1") {
+          return JSON.stringify(qualification.parent);
+        }
+        if (args.includes("POST")) {
+          posts.push({ endpoint, args: [...args] });
+          return JSON.stringify({ workflow_run_id: 9400 });
+        }
+        throw new Error("Unexpected GitHub transport: " + args.join(" "));
+      },
+    };
+    return { ...mocked, default: { ...original, execFileSync: mocked.execFileSync } };
+  });
   const errors: string[] = [];
   const errorOutput = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
     errors.push(args.map(String).join(" "));
@@ -170,8 +178,6 @@ describe("dispatch-prepare authentic candidate-owned Q != P CLI", () => {
   it("adopts original Q descriptor and dispatches only ClawHub at P", async () => {
     const result = await dispatchPrepare(false);
     expect(result.qualification.q).not.toBe(result.qualification.p);
-    // On base this reports the CLI's normal exit 1 and descriptor rejection,
-    // not a missing-new-export import error or a mocked authorization result.
     expect(result.status, result.errors.join("\n")).toBe(0);
     expect(result.errors).toEqual([]);
     expect(result.policyReads).toEqual([result.qualification.q]);

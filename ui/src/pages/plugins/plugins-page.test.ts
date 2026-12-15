@@ -9,25 +9,22 @@ import { pathForPluginCatalogEntry } from "../../app-route-paths.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { i18n } from "../../i18n/index.ts";
 import { sourceConfigSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
-import type {
-  PluginInstallRequest,
-  PluginListResult,
-  PluginMutationResult,
-} from "../../lib/plugins/index.ts";
+import type { PluginInstallRequest, PluginMutationResult } from "../../lib/plugins/index.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { queryWithin, runtimeFixture } from "./plugins-page.lifecycle-test-support.ts";
+import { pageFixture, runtimeFixture } from "./plugins-page.lifecycle-test-support.ts";
 import {
   clickPluginAction,
+  clickPluginSwitch,
+  findPluginSwitch,
   createClient,
   createContext,
   createDiscoveryDetail,
-  createGateway,
   createInspectResult,
   createPlugin,
-  createPluginsRouteData,
-  createPluginsRouteLocation,
   createResult,
   createRuntimeConfigHarness,
+  methodCalls,
   mountPage,
   resetPluginsPageTestState,
   settlePlugins,
@@ -67,14 +64,6 @@ const consentSelector = '[data-plugin-consent="enable"]';
 const rowAlert = '.plugins-row-message[role="alert"]';
 const uninstallLabel = "Uninstall Community Thing";
 
-function routeFor(
-  gateway: ReturnType<typeof createGateway>["gateway"],
-  result: PluginListResult | null,
-  path: string,
-) {
-  return createPluginsRouteData(gateway, result, createPluginsRouteLocation(path));
-}
-
 function unavailable(message: string) {
   return new GatewayRequestError({ code: "UNAVAILABLE", message });
 }
@@ -103,93 +92,115 @@ function waitForText(page: HTMLElement, text: string, selector?: string) {
   );
 }
 
-function methodCalls(request: ReturnType<typeof createClient>["request"], name: string) {
-  return request.mock.calls.filter(([method]) => method === name);
-}
-
-function scriptedClient(handlers: Record<string, (params: unknown) => unknown>) {
-  return createClient(async (method, params) => {
-    if (method === "plugins.inspect" && !handlers[method]) {
-      return createInspectResult();
+it.each([true, false])(
+  "limits provider sign-in to plugin settings (declared=%s)",
+  async (declared) => {
+    await import("./settings-view.tsx");
+    const plugin = createPlugin({ enabled: true, state: "enabled" });
+    const result = createResult(plugin);
+    const inspection = createInspectResult({
+      plugin: { id: plugin.id, name: plugin.name, installed: true, enabled: true },
+      ...(declared ? { providerSignIn: true } : {}),
+    });
+    const fixture = pageFixture({
+      "plugins.inspect": () => inspection,
+      "plugins.list": () => result,
+    });
+    fixture.emit(fixture.client, true, {
+      hello: gatewayHelloForMethods(["plugins.inspect", "plugins.list", "models.authLogin"]),
+    });
+    const detail = "/settings/plugins/workboard";
+    const { page } = await fixture.mount(detail, result);
+    const signIn = () =>
+      Array.from(page.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.trim() === "Sign in",
+      );
+    await waitForText(page, plugin.name, "h1");
+    expect(signIn()).toBeUndefined();
+    page.routeData = fixture.route(`${detail}?view=settings`, result);
+    await waitForSolid(() =>
+      expect(page.querySelector('input[aria-label="Search settings"]')).not.toBeNull(),
+    );
+    if (declared) {
+      await waitForSolid(() => expect(signIn()).toBeDefined());
+      signIn()!.click();
+      expect(fixture.context.navigate).toHaveBeenCalledWith("model-providers", {
+        search: "?connect=1&plugin=workboard",
+      });
+    } else {
+      expect(signIn()).toBeUndefined();
     }
-    const handler = handlers[method];
-    if (!handler) {
-      throw new Error(`Unexpected method ${method}`);
+  },
+);
+
+it.each([
+  { suffix: "", refreshBeforeEnable: false },
+  { suffix: " after catalog refresh", refreshBeforeEnable: true },
+])(
+  "flushes a pending config draft before enabling and refreshes afterward$suffix",
+  async ({ refreshBeforeEnable }) => {
+    await import("./settings-view.tsx");
+    vi.useFakeTimers();
+    let config: Record<string, unknown> = { pending: false };
+    let hash = "hash-1";
+    const enabled = createPlugin({ enabled: true, state: "enabled" });
+    let inventory = createResult();
+    const fixture = runtimeFixture({
+      "config.get": () => {
+        return sourceConfigSnapshot(config, hash);
+      },
+      "config.set": (params) => {
+        config = JSON.parse((params as { raw: string }).raw) as Record<string, unknown>;
+        hash = "hash-2";
+        return { config, hash };
+      },
+      "plugins.setEnabled": () => {
+        config = { ...config, pluginMutation: "enable" };
+        hash = "hash-3";
+        inventory = createResult(enabled);
+        return { ok: true, plugin: enabled, restartRequired: true };
+      },
+      "plugins.inspect": () => {
+        return createInspectResult();
+      },
+      "config.schema": () => {
+        return { schema: { type: "object", properties: {} }, uiHints: {} };
+      },
+      "plugins.list": () => {
+        return inventory;
+      },
+    });
+    const { runtimeConfig } = fixture;
+    await runtimeConfig.ensureLoaded();
+    const { page } = await fixture.mount();
+    await settlePlugins();
+    if (refreshBeforeEnable) {
+      fixture.request.mockClear();
+      fixture.publishGeneration(1);
+      await fixture.waitForCall("plugins.list");
+      await settlePlugins();
     }
-    return handler(params);
-  });
-}
-
-async function mountInventory(
-  client: ReturnType<typeof createClient>["client"],
-  result: PluginListResult | null = createResult(),
-  path = "/settings/plugins/workboard",
-) {
-  const harness = createGateway(client);
-  const context = createContext(harness.gateway);
-  const { page } = await mountPage(context, routeFor(harness.gateway, result, path));
-  return {
-    harness,
-    context,
-    page,
-    find: queryWithin(page),
-  };
-}
-
-it("flushes a pending config draft before enabling and refreshes afterward", async () => {
-  await import("./settings-view.tsx");
-  vi.useFakeTimers();
-  let config: Record<string, unknown> = { pending: false };
-  let hash = "hash-1";
-  const enabled = createPlugin({ enabled: true, state: "enabled" });
-  const fixture = runtimeFixture({
-    "config.get": () => {
-      return sourceConfigSnapshot(config, hash);
-    },
-    "config.set": (params) => {
-      config = JSON.parse((params as { raw: string }).raw) as Record<string, unknown>;
-      hash = "hash-2";
-      return { config, hash };
-    },
-    "plugins.setEnabled": () => {
-      config = { ...config, pluginMutation: "enable" };
-      hash = "hash-3";
-      return { ok: true, plugin: enabled, restartRequired: true };
-    },
-    "plugins.inspect": () => {
-      return createInspectResult();
-    },
-    "config.schema": () => {
-      return { schema: { type: "object", properties: {} }, uiHints: {} };
-    },
-    "plugins.list": () => {
-      return createResult(enabled);
-    },
-  });
-  const { runtimeConfig } = fixture;
-  await runtimeConfig.ensureLoaded();
-  const { page } = await fixture.mount();
-  await settlePlugins();
-  fixture.request.mockClear();
-  const order = () => fixture.request.mock.calls.map(([method]) => method);
-  runtimeConfig.patchForm(["pending"], true);
-  await clickPluginAction(page, "Enable Workboard");
-  await waitForSolid(() => expect(order()).toContain("plugins.list"));
-  expect(order().slice(0, 4)).toEqual([
-    "config.set",
-    "plugins.setEnabled",
-    "config.get",
-    "plugins.list",
-  ]);
-  expect(runtimeConfig.state.configSnapshot?.hash).toBe("hash-3");
-  expect(runtimeConfig.state.configForm).toMatchObject({
-    pending: true,
-    pluginMutation: "enable",
-  });
-});
+    fixture.request.mockClear();
+    const order = () => fixture.request.mock.calls.map(([method]) => method);
+    runtimeConfig.patchForm(["pending"], true);
+    await clickPluginSwitch(page, "Workboard", false);
+    await waitForSolid(() => expect(order()).toContain("plugins.list"));
+    expect(order().slice(0, 4)).toEqual([
+      "config.set",
+      "plugins.setEnabled",
+      "config.get",
+      "plugins.list",
+    ]);
+    expect(runtimeConfig.state.configSnapshot?.hash).toBe("hash-3");
+    expect(runtimeConfig.state.configForm).toMatchObject({
+      pending: true,
+      pluginMutation: "enable",
+    });
+  },
+);
 
 it("waits for uninstall confirmation and sends nothing when cancelled", async () => {
-  const { client, request } = scriptedClient({
+  const fixture = pageFixture({
     "plugins.inspect": () => createInspectResult({ plugin: removablePlugin() }),
     "plugins.uninstall": () => ({
       ...removalResult("community-thing"),
@@ -198,11 +209,10 @@ it("waits for uninstall confirmation and sends nothing when cancelled", async ()
     }),
     "plugins.list": () => createResult(),
   });
-  const calls = request.mock.calls;
-  const { page, find } = await mountInventory(
-    client,
-    createResult([createPlugin(), removablePlugin()]),
+  const calls = fixture.request.mock.calls;
+  const { page, find } = await fixture.mount(
     "/settings/plugins/community-thing",
+    createResult([createPlugin(), removablePlugin()]),
   );
 
   const confirmation = deferred<boolean>();
@@ -235,30 +245,30 @@ it("waits for uninstall confirmation and sends nothing when cancelled", async ()
 });
 
 it.each([false, true])(
-  "presents the requested enabled state and restores it after rejection (enabled=%s)",
+  "keeps the confirmed switch position while saving and after rejection (enabled=%s)",
   async (enabled) => {
     const pending = deferred<PluginMutationResult>();
     const plugin = createPlugin({ enabled, state: enabled ? "enabled" : "disabled" });
-    const { client, request } = scriptedClient({
+    const fixture = pageFixture({
+      "plugins.inspect": () => createInspectResult(),
       "plugins.setEnabled": () => pending.promise,
       "plugins.list": () => createResult(plugin),
     });
-    const { page, find } = await mountInventory(client, createResult(plugin));
-    const label = `${enabled ? "Disable" : "Enable"} Workboard`;
-    await clickPluginAction(page, label);
-    const action = () => find<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    const { page } = await fixture.mount(undefined, createResult(plugin));
+    await clickPluginSwitch(page, "Workboard", enabled);
+    const action = () => findPluginSwitch(page, "Workboard")!;
     await waitForSolid(() => {
-      expect(action().disabled).toBe(true);
-      expect(action().getAttribute("aria-busy")).toBe("true");
-      expect(action().classList.contains("primary")).toBe(enabled);
+      expect(action().getAttribute("aria-disabled")).toBe("true");
+      expect(action().checked).toBe(enabled);
+      expect(page.textContent).toContain(enabled ? "Disabling" : "Enabling");
     });
     action().click();
-    expect(methodCalls(request, "plugins.setEnabled")).toHaveLength(1);
+    expect(fixture.calls("plugins.setEnabled")).toHaveLength(1);
     pending.reject(unavailable("Change refused."));
     await waitForSolid(() => {
       expect(page.textContent).toContain("Change refused.");
-      expect(action().disabled).toBe(false);
-      expect(action().classList.contains("primary")).toBe(!enabled);
+      expect(action().getAttribute("aria-disabled")).toBeNull();
+      expect(action().checked).toBe(enabled);
     });
   },
 );
@@ -266,7 +276,8 @@ it.each([false, true])(
 it("keeps newer notices when an older uninstall completes", async () => {
   const uninstallResult = deferred<unknown>();
   const enabledPlugin = createPlugin({ enabled: true, state: "enabled" });
-  const { client, request } = scriptedClient({
+  const fixture = pageFixture({
+    "plugins.inspect": () => createInspectResult(),
     "plugins.uninstall": () => uninstallResult.promise,
     "plugins.setEnabled": () => ({
       ok: true,
@@ -276,22 +287,22 @@ it("keeps newer notices when an older uninstall completes", async () => {
     }),
     "plugins.list": () => createResult(enabledPlugin),
   });
-  const { page, find, harness } = await mountInventory(
-    client,
-    createResult([createPlugin(), removablePlugin()]),
+  const { page, find } = await fixture.mount(
     "/settings/plugins/community-thing",
+    createResult([createPlugin(), removablePlugin()]),
   );
 
   await clickPluginAction(page, uninstallLabel);
   await waitForSolid(() =>
-    expect(request).toHaveBeenCalledWith("plugins.uninstall", { pluginId: "community-thing" }),
+    expect(fixture.request).toHaveBeenCalledWith("plugins.uninstall", {
+      pluginId: "community-thing",
+    }),
   );
-  page.routeData = routeFor(
-    harness.gateway,
-    createResult([createPlugin(), removablePlugin()]),
+  page.routeData = fixture.route(
     "/settings/plugins/workboard",
+    createResult([createPlugin(), removablePlugin()]),
   );
-  await clickPluginAction(page, "Enable Workboard");
+  await clickPluginSwitch(page, "Workboard", false);
   await waitForText(page, "Enable requires attention.");
 
   uninstallResult.resolve({
@@ -312,7 +323,8 @@ it("keeps newer notices when an older uninstall completes", async () => {
     "Enable requires attention.",
   );
 });
-it("reports rejected artifacts without another confirmation", async () => {
+
+it("reports a changed artifact without inferring retry authority or seeking another confirmation", async () => {
   const installRequest: PluginInstallRequest = {
     source: "official",
     pluginId: "calendar-runtime",
@@ -326,11 +338,9 @@ it("reports rejected artifacts without another confirmation", async () => {
     install: installRequest,
   });
   const catalog = catalogFor(available, "catalog-calendar-runtime");
-  const { client, request } = createClient(async (method) => {
-    if (method === "plugins.catalog.get") {
-      return catalog;
-    }
-    if (method === "plugins.install") {
+  const fixture = pageFixture({
+    "plugins.catalog.get": () => catalog,
+    "plugins.install": () => {
       const error = new GatewayRequestError({
         code: "INVALID_REQUEST",
         message: "The staged plugin changed before installation. Try installing again.",
@@ -341,13 +351,11 @@ it("reports rejected artifacts without another confirmation", async () => {
       });
       retainGatewayResponsePayload(error, undefined);
       throw error;
-    }
-    throw new Error(`Unexpected method ${method}`);
+    },
   });
-  const { page, find } = await mountInventory(
-    client,
-    createResult(available),
+  const { page, find } = await fixture.mount(
     pathForPluginCatalogEntry(catalog.plugin.id),
+    createResult(available),
   );
   await clickPluginAction(page, "Install");
   await waitForSolid(() =>
@@ -355,17 +363,18 @@ it("reports rejected artifacts without another confirmation", async () => {
   );
   expect(find("[data-plugin-consent]")).toBeNull();
   expect(find(rowAlert)?.textContent).toContain(
-    "Resolve the reported issue, then select Retry install to try again.",
+    "The Gateway did not confirm the installation outcome.",
   );
-  expect(methodCalls(request, "plugins.install")).toHaveLength(1);
-  expect(request.mock.calls.some(([method]) => method === "plugins.inspect")).toBe(false);
+  expect(find(".plugin-install-action__button")?.textContent).not.toMatch(/retry/i);
+  expect(fixture.calls("plugins.install")).toHaveLength(1);
+  expect(fixture.request.mock.calls.some(([method]) => method === "plugins.inspect")).toBe(false);
 });
 
 it.each(["close", "retry"] as const)("handles inspection failure then %s", async (outcome) => {
   const first = deferred<ReturnType<typeof createInspectResult>>();
   const retry = deferred<ReturnType<typeof createInspectResult>>();
   let inspections = 0;
-  const { client, request } = scriptedClient({
+  const fixture = pageFixture({
     "plugins.inspect": () =>
       ++inspections === 1
         ? createInspectResult()
@@ -376,11 +385,11 @@ it.each(["close", "retry"] as const)("handles inspection failure then %s", async
       throw consentError("review-required");
     },
   });
-  const { page, find } = await mountInventory(
-    client,
+  const { page, find } = await fixture.mount(
+    undefined,
     createResult(createPlugin({ origin: "global" })),
   );
-  await clickPluginAction(page, "Enable Workboard");
+  await clickPluginSwitch(page, "Workboard", false);
   const dialog = () => find(consentSelector);
   const loading = () => {
     expect(dialog()?.querySelector('[role="status"]')).not.toBeNull();
@@ -410,7 +419,7 @@ it.each(["close", "retry"] as const)("handles inspection failure then %s", async
   } else {
     await waitForSolid(() => expect(consentAction(page)?.disabled).toBe(false));
   }
-  expect(methodCalls(request, "plugins.setEnabled")).toHaveLength(1);
+  expect(fixture.calls("plugins.setEnabled")).toHaveLength(1);
 });
 
 it("requires fresh inspection and acknowledgement when a reviewed capability surface changes", async () => {
@@ -442,7 +451,7 @@ it("requires fresh inspection and acknowledgement when a reviewed capability sur
   const reinspection = deferred<ReturnType<typeof createInspectResult>>();
   let inspections = 0;
   let acknowledgements = 0;
-  const { client, request } = scriptedClient({
+  const fixture = pageFixture({
     "plugins.inspect": () => {
       inspections += 1;
       return inspections === 1
@@ -462,13 +471,13 @@ it("requires fresh inspection and acknowledgement when a reviewed capability sur
     },
     "plugins.list": () => createResult(updated),
   });
-  const { page, find } = await mountInventory(client, createResult(plugin));
+  const { page, find } = await fixture.mount(undefined, createResult(plugin));
 
-  await clickPluginAction(page, "Enable Workboard");
+  await clickPluginSwitch(page, "Workboard", false);
   await waitForSolid(() =>
-    expect(request).toHaveBeenCalledWith("plugins.setEnabled", enableRequest),
+    expect(fixture.request).toHaveBeenCalledWith("plugins.setEnabled", enableRequest),
   );
-  expect(methodCalls(request, "plugins.inspect")).toHaveLength(1);
+  expect(fixture.calls("plugins.inspect")).toHaveLength(1);
   expect(find("[data-plugin-consent]")).toBeNull();
   enableAttempt.reject(
     new GatewayRequestError({
@@ -482,12 +491,12 @@ it("requires fresh inspection and acknowledgement when a reviewed capability sur
     expect(dialog?.textContent).toContain("Authoritative Workboard");
     expect(dialog?.textContent).toContain("workboard_review");
   });
-  expect(request).toHaveBeenCalledWith("plugins.inspect", { pluginId: "workboard" });
+  expect(fixture.request).toHaveBeenCalledWith("plugins.inspect", { pluginId: "workboard" });
 
   consentAction(page)?.click();
 
   await waitForSolid(() =>
-    expect(request).toHaveBeenCalledWith("plugins.setEnabled", {
+    expect(fixture.request).toHaveBeenCalledWith("plugins.setEnabled", {
       pluginId: "workboard",
       enabled: true,
       acknowledgeCapabilities: { reviewToken: inspection.reviewToken },
@@ -496,8 +505,8 @@ it("requires fresh inspection and acknowledgement when a reviewed capability sur
   await waitForSolid(() => expect(inspections).toBe(3));
   await page.updateComplete;
   expect(consentAction(page)?.disabled).toBe(true);
-  expect(find('[aria-label="Disable Workboard"]')).toBeNull();
-  expect(methodCalls(request, "plugins.setEnabled")).toHaveLength(2);
+  expect(findPluginSwitch(page, "Workboard")?.checked).toBe(false);
+  expect(fixture.calls("plugins.setEnabled")).toHaveLength(2);
 
   reinspection.resolve(changedInspection);
   await waitForSolid(() => {
@@ -505,13 +514,13 @@ it("requires fresh inspection and acknowledgement when a reviewed capability sur
     expect(dialog?.textContent).toContain("workboard_manage");
     expect(consentAction(page)?.disabled).toBe(false);
   });
-  expect(find('[aria-label="Disable Workboard"]')).toBeNull();
-  expect(methodCalls(request, "plugins.setEnabled")).toHaveLength(2);
+  expect(findPluginSwitch(page, "Workboard")?.checked).toBe(false);
+  expect(fixture.calls("plugins.setEnabled")).toHaveLength(2);
 
   consentAction(page)?.click();
 
-  await waitForSolid(() => expect(find('[aria-label="Disable Workboard"]')).not.toBeNull());
-  expect(methodCalls(request, "plugins.setEnabled").map(([, params]) => params)).toEqual([
+  await waitForSolid(() => expect(findPluginSwitch(page, "Workboard")?.checked).toBe(true));
+  expect(fixture.calls("plugins.setEnabled").map(([, params]) => params)).toEqual([
     enableRequest,
     {
       ...enableRequest,
@@ -530,7 +539,7 @@ it("discards stale consent inspections after reconnect", async () => {
   const plugin = createPlugin({ origin: "global" });
   const pendingInspection = deferred<ReturnType<typeof createInspectResult>>();
   let inspections = 0;
-  const { client, request } = scriptedClient({
+  const fixture = pageFixture({
     "plugins.inspect": () => {
       inspections += 1;
       return inspections === 2
@@ -549,34 +558,33 @@ it("discards stale consent inspections after reconnect", async () => {
     },
     "plugins.list": () => createResult(plugin),
   });
-  const { page, find, harness } = await mountInventory(client, createResult(plugin));
+  const { page, find } = await fixture.mount(undefined, createResult(plugin));
 
-  await clickPluginAction(page, "Enable Workboard");
+  await clickPluginSwitch(page, "Workboard", false);
   await waitForSolid(() =>
     expect(find("openclaw-modal-dialog .plugins-consent__hint")).not.toBeNull(),
   );
-  harness.emit(client, false);
-  harness.emit(client, true);
+  fixture.emit(fixture.client, false);
+  fixture.emit(fixture.client, true);
   pendingInspection.resolve(createInspectResult({ reviewToken: "stale-review" }));
   await page.updateComplete;
 
   expect(find("openclaw-modal-dialog")).toBeNull();
-  expect(methodCalls(request, "plugins.setEnabled").map(([, params]) => params)).toEqual([
-    enableRequest,
-  ]);
-  await waitForSolid(() => expect(find('[aria-label="Enable Workboard"]')).not.toBeNull());
-  await clickPluginAction(page, "Enable Workboard");
+  expect(fixture.calls("plugins.setEnabled").map(([, params]) => params)).toEqual([enableRequest]);
+  await waitForSolid(() => expect(findPluginSwitch(page, "Workboard")?.checked).toBe(false));
+  await clickPluginSwitch(page, "Workboard", false);
   await waitForSolid(() => expect(consentAction(page)?.disabled).toBe(false));
   consentAction(page)?.click();
 
   await waitForSolid(() =>
-    expect(request).toHaveBeenCalledWith("plugins.setEnabled", {
+    expect(fixture.request).toHaveBeenCalledWith("plugins.setEnabled", {
       pluginId: "workboard",
       enabled: true,
       acknowledgeCapabilities: { reviewToken: "fresh-review" },
     }),
   );
 });
+
 function createQueuedRuntimeConfig(client: ReturnType<typeof createClient>["client"]) {
   const queued = deferred();
   const release = deferred();
@@ -605,7 +613,7 @@ it("retains a failed uninstall, resumes inspection, and allows retry", async () 
   const removing = deferred<never>();
   let inspectionReads = 0;
   let uninstallAttempts = 0;
-  const { client, request } = scriptedClient({
+  const fixture = pageFixture({
     "plugins.inspect": () => {
       inspectionReads += 1;
       return createInspectResult({
@@ -619,15 +627,11 @@ it("retains a failed uninstall, resumes inspection, and allows retry", async () 
     },
     "plugins.list": () => createResult(uninstallAttempts < 2 ? plugin : []),
   });
-  const { page, find } = await mountInventory(
-    client,
-    createResult(plugin),
-    "/settings/plugins/calendar",
-  );
+  const { page, find } = await fixture.mount("/settings/plugins/calendar", createResult(plugin));
   await waitForText(page, "Existing plugin");
   await clickPluginAction(page, "Uninstall Calendar");
   await waitForSolid(() =>
-    expect(request).toHaveBeenCalledWith("plugins.uninstall", { pluginId: plugin.id }),
+    expect(fixture.request).toHaveBeenCalledWith("plugins.uninstall", { pluginId: plugin.id }),
   );
   expect(page.textContent).toContain("Existing plugin");
   expect(find<HTMLButtonElement>('[aria-label="Uninstall Calendar"]')?.disabled).toBe(true);
@@ -651,15 +655,16 @@ it.each(["removed", "available", "navigated", "failed"] as const)(
       name: "Calendar",
       origin: outcome === "available" ? "official" : "global",
       removable: true,
+      catalogId: "local_Y2FsZW5kYXI",
     });
-    const other = createPlugin({ id: "other", name: "Other" });
+    const other = createPlugin({ id: "other", name: "Other", catalogId: "local_b3RoZXI" });
     const catalog = catalogFor(plugin, "local_Y2FsZW5kYXI", true);
     const otherCatalog = catalogFor(other, "local_b3RoZXI", true);
     const available = availablePlugin(plugin);
     const removing = deferred<unknown>();
     let removed = false;
     let missingCatalogReads = 0;
-    const { client } = scriptedClient({
+    const fixture = pageFixture({
       "plugins.catalog.get": (params) => {
         if ((params as { id: string }).id === otherCatalog.plugin.id) {
           return otherCatalog;
@@ -696,19 +701,20 @@ it.each(["removed", "available", "navigated", "failed"] as const)(
       "plugins.uninstall": () => removing.promise,
       "plugins.list": () => createResult(outcome === "available" ? [available, other] : [other]),
     });
-    const harness = createGateway(client);
-    const context = createContext(harness.gateway);
-    const route = (id: string) =>
-      routeFor(harness.gateway, createResult([plugin, other]), `/plugins/${id}`);
-    const { page } = await mountPage(context, route(catalog.plugin.id));
-    const find = queryWithin(page);
+    const { page, find } = await fixture.mount(
+      `/plugins/${catalog.plugin.id}`,
+      createResult([plugin, other]),
+    );
     await waitForSolid(() => expect(find("h1")?.textContent).toBe("Calendar"));
     await clickPluginAction(page, "Uninstall Calendar");
     await waitForSolid(() =>
       expect(find('[aria-label="Uninstall Calendar"]')?.getAttribute("aria-busy")).toBe("true"),
     );
     if (outcome === "navigated") {
-      page.routeData = route(otherCatalog.plugin.id);
+      page.routeData = fixture.route(
+        `/plugins/${otherCatalog.plugin.id}`,
+        createResult([plugin, other]),
+      );
       await waitForSolid(() => expect(find("h1")?.textContent).toBe("Other"));
     }
     removed = true;
@@ -727,7 +733,7 @@ it.each(["removed", "available", "navigated", "failed"] as const)(
     expect(missingCatalogReads).toBe(0);
     if (outcome === "removed" || outcome === "failed") {
       await waitForSolid(() =>
-        expect(context.replace).toHaveBeenCalledWith("plugins", { pathname: "/plugins" }),
+        expect(fixture.context.replace).toHaveBeenCalledWith("plugins", { pathname: "/plugins" }),
       );
       if (outcome === "failed") {
         expect(find(rowAlert)?.textContent).toContain(
@@ -735,7 +741,7 @@ it.each(["removed", "available", "navigated", "failed"] as const)(
         );
       }
     } else {
-      expect(context.replace).not.toHaveBeenCalled();
+      expect(fixture.context.replace).not.toHaveBeenCalled();
       if (outcome === "available") {
         await waitForSolid(() => expect(find("openclaw-plugin-install-action")).not.toBeNull());
       } else {
@@ -749,18 +755,25 @@ it.each(["confirmation", "queue"] as const)(
   "rejects uninstall after Gateway replacement during %s",
   async (phase) => {
     const result = createResult([createPlugin(), removablePlugin()]);
-    const { client, request } = scriptedClient({
+    const fixture = pageFixture({
       "plugins.inspect": () =>
         createInspectResult(phase === "confirmation" ? { plugin: removablePlugin() } : {}),
     });
-    const initialGateway = createGateway(client);
-    const { client: replacementClient, request: replacementRequest } = scriptedClient({
-      "plugins.list": () => result,
-    });
-    const config = phase === "queue" ? createQueuedRuntimeConfig(client) : undefined;
+    const { client: replacementClient, request: replacementRequest } = createClient(
+      async (method) => {
+        if (method === "plugins.list") {
+          return result;
+        }
+        if (method === "plugins.inspect") {
+          return createInspectResult();
+        }
+        throw new Error(`Unexpected method ${method}`);
+      },
+    );
+    const config = phase === "queue" ? createQueuedRuntimeConfig(fixture.client) : undefined;
     const { page } = await mountPage(
-      createContext(initialGateway.gateway, undefined, undefined, config?.harness),
-      routeFor(initialGateway.gateway, result, "/settings/plugins/community-thing"),
+      createContext(fixture.gateway, undefined, undefined, config?.harness),
+      fixture.route("/settings/plugins/community-thing", result),
     );
     const confirmation = deferred<boolean>();
     if (!config) {
@@ -772,7 +785,7 @@ it.each(["confirmation", "queue"] as const)(
     } else {
       await waitForSolid(() => expect(showConfirmDialog).toHaveBeenCalledOnce());
     }
-    initialGateway.emit(replacementClient, true);
+    fixture.emit(replacementClient, true);
     if (config) {
       await page.updateComplete;
       config.release.resolve();
@@ -780,7 +793,7 @@ it.each(["confirmation", "queue"] as const)(
       confirmation.resolve(true);
     }
     await settlePlugins();
-    expect(methodCalls(request, "plugins.uninstall")).toHaveLength(0);
+    expect(fixture.calls("plugins.uninstall")).toHaveLength(0);
     expect(methodCalls(replacementRequest, "plugins.uninstall")).toHaveLength(0);
   },
 );
@@ -796,48 +809,42 @@ it("requires a fresh install-policy review after reconnect", async () => {
   });
   const catalog = catalogFor(available, "catalog-community-thing");
   let installCalls = 0;
-  const { client } = createClient(async (method, params) => {
-    if (method === "plugins.catalog.get") {
-      return catalog;
-    }
-    if (method === "plugins.list") {
-      return createResult(available);
-    }
-    if (method !== "plugins.install") {
-      throw new Error(`Unexpected method ${method}`);
-    }
-    installCalls += 1;
-    if (!(params as PluginInstallRequest).acknowledgeInstallPolicyWarning) {
-      throw new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "install requires review",
-        details: {
-          installPolicyCode: "install_policy_warning_acknowledgement_required",
-          targetName: "community-thing",
-          targetType: "plugin",
-          requestMode: "install",
-          reason: "Review this plugin before installing it.",
-        },
-      });
-    }
-    return {
-      ok: true,
-      plugin: { ...available, installed: true },
-      restartRequired: true,
-    } satisfies PluginMutationResult;
+  const fixture = pageFixture({
+    "plugins.catalog.get": () => catalog,
+    "plugins.list": () => createResult(available),
+    "plugins.install": (params) => {
+      installCalls += 1;
+      if (!(params as PluginInstallRequest).acknowledgeInstallPolicyWarning) {
+        throw new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "install requires review",
+          details: {
+            installPolicyCode: "install_policy_warning_acknowledgement_required",
+            targetName: "community-thing",
+            targetType: "plugin",
+            requestMode: "install",
+            reason: "Review this plugin before installing it.",
+          },
+        });
+      }
+      return {
+        ok: true,
+        plugin: { ...available, installed: true },
+        restartRequired: true,
+      } satisfies PluginMutationResult;
+    },
   });
-  const { page, harness } = await mountInventory(
-    client,
-    createResult(available),
+  const { page } = await fixture.mount(
     pathForPluginCatalogEntry(catalog.plugin.id),
+    createResult(available),
   );
 
   await clickPluginAction(page, "Install");
   await waitForText(page, "Review this plugin before installing it.");
   expect(installCalls).toBe(1);
   expect(showConfirmDialog).not.toHaveBeenCalled();
-  harness.emit(client, false);
-  harness.emit(client, true);
+  fixture.emit(fixture.client, false);
+  fixture.emit(fixture.client, true);
   await clickPluginAction(page, "Continue installation");
   await waitForText(page, "request a new review");
   expect(installCalls).toBe(1);
@@ -854,7 +861,7 @@ it("requires a fresh install-policy review after reconnect", async () => {
   expect(showConfirmDialog).not.toHaveBeenCalled();
 });
 
-it.each(["settled", "navigated"] as const)(
+it.each(["settled", "navigated", "hub-adopted"] as const)(
   "restores removed-plugin focus for a %s catalog read",
   async (outcome) => {
     const plugin = createPlugin({
@@ -866,12 +873,13 @@ it.each(["settled", "navigated"] as const)(
     });
     const available = availablePlugin(plugin);
     const catalog = catalogFor(plugin, "catalog-calendar");
+    catalog.detail.readme = "# Calendar metadata";
     const refreshed = catalogFor(available, catalog.plugin.id);
     const other = createPlugin({ id: "other", name: "Other", installed: false });
     const otherCatalog = catalogFor(other, "catalog-other");
     const pending = deferred<unknown>();
     let removed = false;
-    const { client, request } = scriptedClient({
+    const fixture = pageFixture({
       // SAFETY: the catalog loader passes its validated request shape to this test client.
       "plugins.catalog.get": (params) =>
         (params as { id: string }).id === otherCatalog.plugin.id
@@ -885,27 +893,32 @@ it.each(["settled", "navigated"] as const)(
         return removalResult(plugin.id);
       },
       "plugins.list": () => createResult(removed ? available : plugin),
+      "plugins.catalog.browse": () => ({ items: [], categories: [] }),
+      "plugins.catalog.categories": () => ({ categories: [] }),
     });
-    const harness = createGateway(client);
-    const { page } = await mountPage(
-      createContext(harness.gateway),
-      routeFor(harness.gateway, createResult(plugin), pathForPluginCatalogEntry(catalog.plugin.id)),
+    const detailPath = pathForPluginCatalogEntry(catalog.plugin.id);
+    const { page, find } = await fixture.mount(
+      outcome === "hub-adopted" ? "/plugins" : detailPath,
+      createResult(plugin),
     );
-    const find = queryWithin(page);
+    if (outcome === "hub-adopted") {
+      page.routeData = fixture.route(detailPath, createResult(plugin));
+    }
     await waitForSolid(() => expect(find('[aria-label="Uninstall Calendar"]')).not.toBeNull());
+    await waitForText(page, "Calendar metadata");
+    await page.updateComplete;
     // SAFETY: waitForSolid above established the control exists before focus is exercised.
     const trigger = find<HTMLButtonElement>('[aria-label="Uninstall Calendar"]')!;
-    const readsBefore = methodCalls(request, "plugins.catalog.get").length;
+    const readsBefore = fixture.calls("plugins.catalog.get").length;
     trigger.focus();
     await clickPluginAction(page, "Uninstall Calendar");
     await waitForSolid(() =>
-      expect(methodCalls(request, "plugins.catalog.get")).toHaveLength(readsBefore + 1),
+      expect(fixture.calls("plugins.catalog.get")).toHaveLength(readsBefore + 1),
     );
     if (outcome === "navigated") {
-      page.routeData = routeFor(
-        harness.gateway,
-        createResult(other),
+      page.routeData = fixture.route(
         pathForPluginCatalogEntry(otherCatalog.plugin.id),
+        createResult(other),
       );
       await waitForSolid(() => expect(find("h1")?.textContent).toBe("Other"));
       pending.reject(new Error("Retired detail"));
@@ -919,7 +932,7 @@ it.each(["settled", "navigated"] as const)(
         expect(title?.textContent).toBe("Calendar");
         expect(document.activeElement).toBe(title);
       });
-      expect(methodCalls(request, "plugins.catalog.get")).toHaveLength(readsBefore + 1);
+      expect(fixture.calls("plugins.catalog.get")).toHaveLength(readsBefore + 1);
     }
     expect(find('[aria-label="Uninstall Calendar"]')).toBeNull();
   },

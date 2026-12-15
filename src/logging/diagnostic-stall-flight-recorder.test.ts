@@ -4,7 +4,9 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { createStallFlightRecorder } from "./diagnostic-stall-flight-recorder.js";
+import { formatStallProfile } from "./diagnostic-stall-profile.js";
 
 const native = vi.hoisted(() => ({
   start: vi.fn(),
@@ -60,7 +62,6 @@ beforeEach(() => {
 });
 
 function profile(start: number, name: string, url = "node:timers", end = start + 1_500) {
-  // Match V8's field order; the parser repairs unescaped strings in this shape.
   return `{"startTime":${start * 1_000},"endTime":${end * 1_000},"nodes":[
     {"id":1,"callFrame":{"functionName":"(root)","lineNumber":-1,"columnNumber":-1,"scriptId":0,"url":""},"children":[2]},
     {"id":2,"callFrame":{"functionName":${JSON.stringify(name)},"lineNumber":9,"columnNumber":0,"scriptId":1,"url":${JSON.stringify(url)}}}
@@ -97,6 +98,65 @@ function capture(json: string) {
   const fixtureState = fixture(json);
   return { ...fixtureState, result: fixtureState.sampleAt(1_500) };
 }
+
+it("keeps the sampled app helper and its callers in the interrupt stack", () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const sequence = [
+    ["copyOwnedBuffer", "dist/owned-buffer-test.mjs"],
+    ["privateCallback", "../private/script.js"],
+    ["appendCommandOutput", "src/process/exec-output.ts"],
+    ["runBufferedCommand", "src/process/exec-runner.ts"],
+    ["outerCaller", "src/process/exec-runner.ts"],
+  ] as const;
+  const frames = sequence.map(([functionName, path]) => ({
+    functionName,
+    url: new URL(`../../${path}`, import.meta.url).href,
+    scriptId: "1",
+    lineNumber: 1,
+    columnNumber: 0,
+  }));
+  const leaf = "copyOwnedBuffer@openclaw:dist/owned-buffer-test.mjs:2";
+  const caller = "appendCommandOutput@openclaw:src/process/exec-output.ts:2";
+  const owner = "runBufferedCommand@openclaw:src/process/exec-runner.ts:2";
+  const outer = "outerCaller@openclaw:src/process/exec-runner.ts:2";
+  const report = formatStallProfile([], { startedAt: 0, endedAt: 1_500 }, root, "", [
+    { at: 1_000, frames },
+  ]);
+  expect(report).toContain(`self=${JSON.stringify([[leaf, 1, null, leaf]])}`);
+  expect(report).toContain(
+    `inclusive=${JSON.stringify([leaf, caller, owner, outer].map((label) => [label, 1]))}`,
+  );
+  expect(report).toContain(`deepest=${JSON.stringify([[1, [owner, caller, leaf]]])}`);
+  expect(report).not.toMatch(/privateCallback|private\/script/);
+  expect(Buffer.byteLength(report)).toBeLessThanOrEqual(2_048);
+});
+
+it("keeps the bounded report when app callers fill the byte budget", () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const url = new URL("../process/exec-output.ts", import.meta.url).href;
+  const frames = ["leaf", "caller", "owner"].map((name) => ({
+    functionName: name.padEnd(200, "x"),
+    url,
+    scriptId: "1",
+    lineNumber: 0,
+    columnNumber: 0,
+  }));
+  const stall = { startedAt: 0, endedAt: 1_500 };
+  const report = formatStallProfile([], stall, root, "", [{ at: 1_000, frames }]);
+  expect(report).toContain("reportTruncated=true");
+  expect(report).toMatch(/deepest=\[\[1,\["owner[^"]+","caller[^"]+","leaf[^"]+"\]\]\]$/);
+  expect(Buffer.byteLength(report)).toBeLessThanOrEqual(2_048);
+});
+
+it("keeps an ordinary app leaf in a one-frame stack when there is no app caller", () => {
+  const url = new URL("../process/exec-output.ts", import.meta.url).href;
+  const { result } = capture(profile(0, "appendCommandOutput", url));
+  const leaf = "appendCommandOutput@openclaw:src/process/exec-output.ts:10";
+  expect(result).toContain(`inclusive=${JSON.stringify([[leaf, 2]])}`);
+  expect(result).toContain(`self=${JSON.stringify([[leaf, 2, 1_500, leaf]])}`);
+  expect(result).toContain(`deepest=${JSON.stringify([[2, [leaf]]])}`);
+});
+
 it("keeps live kernel evidence when sampled stacks exhaust the shared report budget", () => {
   const evidence = ` kernel=${JSON.stringify([{ state: "D", wchan: "filemap_fault", stack: "x".repeat(1_300) }])}`;
   native.kernel.mockReturnValue({ take: () => evidence, stop: vi.fn() });
@@ -194,7 +254,6 @@ it("rotates without a sampling gap and reports only the recent stall's inclusive
 });
 
 function sampledProfile(start: number, end: number, samples: Array<{ at: number; name: string }>) {
-  // Native profile timestamps have a different origin from performance.now().
   const nativeOriginUs = 17_000_000;
   let previousAt = start;
   return JSON.stringify({
@@ -233,7 +292,6 @@ it.skipIf(typeof getBuiltinModule("v8").startCpuProfile !== "function")(
     const recorder = createStallFlightRecorder(warn);
     recorders.push(recorder);
     expect(native.start).toHaveBeenCalledOnce();
-    // A timer gives the block its real runtime stack without the test runner's ancestors.
     const result = await new Promise<string | undefined>((resolve) => {
       setTimeout(() => {
         const startedAt = performance.now();
@@ -335,7 +393,6 @@ it.each([
   "line\nbreak.js",
   'json-{"key":"value"}-file.js',
 ])("keeps trusted caller attribution when native script names contain %j", (filename) => {
-  // V8's native serializer writes these strings verbatim, without JSON escaping.
   const { result, warn, sampleAt } = capture(
     profile(0, "secretAccount")
       .replace('"functionName":"(root)"', '"functionName":"trustedCaller"')
@@ -360,6 +417,46 @@ it("caps oversized windows and disables failed capture without failing the sampl
   expect(recorder.sample({ startedAt: 0, endedAt: 1_500 })).toBeUndefined();
 });
 
+it.each(["unsupported", "failed"])("preserves kernel evidence when CPU capture is %s", (kind) => {
+  const evidence = ' kernel=[{"at":1100,"state":"S","wchan":"futex_wait","syscall":"202"}]';
+  native.kernel.mockReturnValue({
+    take: (stall: unknown) => (stall ? evidence : ""),
+    stop: vi.fn(),
+  });
+  native.versions.node = kind === "unsupported" ? "24.22.1" : "26.6.0";
+  const { handles, sampleAt } = fixture();
+  handles[0]!.stop.mockImplementation(() => {
+    throw new Error("native capture failed");
+  });
+  const result = (() => {
+    using observer = observeMainThreadFs();
+    const report = sampleAt(1_500, {
+      startedAt: 0,
+      endedAt: 1_500,
+      task: "gateway:rpc:config.patch",
+    });
+    expect(observer.calls()).toEqual({});
+    return report;
+  })();
+  expect(result).toContain(evidence);
+  expect(result).toContain("windowMs=1500");
+  expect(result).toContain("cpuProfile=unavailable");
+  expect(result).toContain('task="gateway:rpc:config.patch"');
+  expect(result).not.toContain("intervalMs=");
+  expect(Buffer.byteLength(result!)).toBeLessThanOrEqual(2_048);
+  expect(sampleAt(3_000, null)).toBeUndefined();
+});
+
+it("omits an unattributed or path-shaped task from a kernel-only profile", () => {
+  const evidence = ' kernel=[{"at":100,"state":"D","wchan":"wait_log_commit","syscall":"74"}]';
+  for (const task of ["unattributed", "gateway:rpc:/private/example.txt"]) {
+    const result = formatStallProfile([], { startedAt: 0, endedAt: 1_500, task }, null, evidence);
+    expect(result).toContain(evidence);
+    expect(result).not.toContain("task=");
+    expect(result).not.toContain("private");
+  }
+});
+
 it.each(["runtime", "profiler", "worker"])(
   "leaves an unsupported or conflicting %s alone",
   (kind) => {
@@ -372,17 +469,75 @@ it.each(["runtime", "profiler", "worker"])(
   },
 );
 
-it.skipIf(
-  process.platform !== "linux" ||
-    Boolean(process.versions.bun) ||
-    Number(process.versions.node.split(".")[0]) < 26,
-)(
-  "captures the main thread's live futex wait three times within the profile byte cap",
+it("retains a bounded span of timely interrupted samples until the stall report", () => {
+  native.versions.node = "24.23.0";
+  native.kernel.mockReturnValue({ take: () => "", isCurrentBeat: () => true, stop: vi.fn() });
+  const { sampleAt, elapse } = fixture();
+  const captureStack = Object.getOwnPropertyDescriptor(
+    globalThis,
+    Symbol.for("openclaw.stallFlightRecorder.capture"),
+  )?.value as (requestedAt: number, beat: number) => unknown;
+
+  elapse(1_000);
+  captureStack(999, 1);
+  elapse(2_000);
+  captureStack(2_999, 1);
+  elapse(2_000);
+  captureStack(4_999, 1);
+  elapse(13_000);
+  captureStack(17_999, 1);
+  elapse(2_000);
+  captureStack(10_000, 1);
+
+  const report = sampleAt(20_000, { startedAt: 3_001, endedAt: 18_500 });
+  expect(report).toContain("samples=2 sampleMode=interrupt");
+  expect(sampleAt(20_000, { startedAt: 0, endedAt: 20_000 })).toBeUndefined();
+});
+
+it.skipIf(Boolean(process.versions.bun) || Number(process.versions.node.split(".")[0]) >= 26)(
+  "reports the interrupted Node 24 CPU owner without running queued microtasks",
   async () => {
-    // Vitest runs in a worker; a subprocess exercises the real main-thread recorder.
     const { stdout } = await promisify(execFile)(
       process.execPath,
       [
+        "--import",
+        import.meta.resolve("tsx"),
+        "--input-type=module",
+        "-e",
+        `
+      import { createStallFlightRecorder } from ${JSON.stringify(new URL("./diagnostic-stall-flight-recorder.ts", import.meta.url).href)};
+      import { stallCpuOwner } from ${JSON.stringify(new URL("./diagnostic-stall-cpu.test-support.ts", import.meta.url).href)};
+      const recorder = createStallFlightRecorder(message => { throw new Error(message); });
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        let reentered = false;
+        queueMicrotask(() => { reentered = true; });
+        const startedAt = performance.now();
+        stallCpuOwner();
+        const endedAt = performance.now();
+        console.log(JSON.stringify({reentered, report: recorder.sample({startedAt, endedAt})}));
+      } finally { recorder.stop(); }
+      `,
+      ],
+      { timeout: 12_000 },
+    );
+    const { reentered, report } = JSON.parse(stdout.trim());
+    expect(reentered).toBe(false);
+    expect(report).toContain("sampleMode=interrupt");
+    expect(report).toContain(
+      "stallCpuOwner@openclaw:src/logging/diagnostic-stall-cpu.test-support.ts",
+    );
+    expect(Buffer.byteLength(report)).toBeLessThanOrEqual(2_048);
+  },
+);
+
+it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
+  "captures the main thread's live futex wait three times within the profile byte cap",
+  async () => {
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        "--inspect=127.0.0.1:0",
         "--import",
         import.meta.resolve("tsx"),
         "--input-type=module",

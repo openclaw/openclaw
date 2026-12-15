@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { WorkerOptions } from "node:worker_threads";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
+import { withWorkerPreload } from "../../../../test/helpers/runtime-preload.js";
 import * as sessions from "../../../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
@@ -31,8 +32,14 @@ vi.mock("node:worker_threads", async (importOriginal) => {
           options.workerData?.operation === "reclaim" &&
           options.workerData.databaseOptions.path === reclamation.invalidateAtStart
         ) {
-          // Expire executor preparation before the reclaimer opens its native handle.
-          invalidateOpenClawAgentDatabaseValidation(reclamation.invalidateAtStart);
+          db.openOpenClawAgentDatabase({
+            agentId: "main",
+            path: reclamation.invalidateAtStart,
+          }).db.exec("DROP INDEX idx_agent_transcript_message_idempotency");
+          invalidateOpenClawAgentDatabaseValidation(
+            reclamation.invalidateAtStart,
+            "a maintenance write",
+          );
           reclamation.invalidateAtStart = undefined;
         }
         const gate =
@@ -83,21 +90,12 @@ vi.mock("node:worker_threads", async (importOriginal) => {
               return statement;
             };
           `;
-          options = {
-            ...options,
-            workerData: {
-              ...options.workerData,
-              reclamationTestGate: gate,
-              reclamationTestObserved: observed.buffer,
-              reclamationTestDatabasePath:
-                reclamation.databasePath ?? options.workerData.databaseOptions.path,
-            },
-            execArgv: [
-              ...(options.execArgv ?? []),
-              "--import",
-              `data:text/javascript,${encodeURIComponent(preload)}`,
-            ],
-          };
+          options = withWorkerPreload(options, preload, {
+            reclamationTestGate: gate,
+            reclamationTestObserved: observed.buffer,
+            reclamationTestDatabasePath:
+              reclamation.databasePath ?? options.workerData.databaseOptions.path,
+          });
         }
         super(filename, options);
         if (gate) {
@@ -124,7 +122,6 @@ async function seedSession(sessionId: string, ...otherIds: string[]) {
     ),
   });
   const scope = { agentId: "main", sessionKey, sessionId, storePath };
-  // Empty transcripts bypass reclamation validation.
   await fixtures.seedLinearSessionTranscript({ ...scope, contents: ["retained transcript"] });
   const { path } = resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" });
   const read = () => sessions.loadSessionEntry(scope);
@@ -231,7 +228,6 @@ test("sessions.delete admits same-store patches during validation", async ({ sig
 });
 
 test("sessions.delete rejects revoked authority before repair", async ({ signal }) => {
-  // This test invokes the lifecycle owner directly instead of the foreground RPC dispatcher.
   onTestFinished(retainSessionListForegroundWork());
   const { scope, options, read } = await seedSession("validation-revoked");
   const { sessionKey, storePath } = scope;
@@ -245,12 +241,12 @@ test("sessions.delete rejects revoked authority before repair", async ({ signal 
   const readLeases = () => leases.all(database.path);
   const originalLeases = readLeases();
   expect(originalLeases).toHaveLength(1);
-  database.db.exec("DROP INDEX idx_agent_cache_expiry");
-  invalidateOpenClawAgentDatabaseValidation(database.path);
+  database.db.exec("DROP INDEX idx_agent_transcript_message_idempotency");
+  invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
   const readRepairIndex = () =>
     database.db
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name = ?")
-      .get("idx_agent_cache_expiry");
+      .get("idx_agent_transcript_message_idempotency");
   expect(readRepairIndex()).toBeUndefined();
   await using validation = holdReclamationValidation(database.path);
   const revoked = "caller authority revoked during Worker validation";
@@ -278,7 +274,6 @@ test("sessions.delete rejects revoked authority before repair", async ({ signal 
   expect(Atomics.load(validation.gate, 2)).toBeGreaterThan(0);
   expect(Atomics.load(validation.gate, 3)).toBeGreaterThan(0);
   expect(readRepairIndex()).toBeUndefined();
-  // Rejected validation terminates once; closing the host must not terminate it again.
   expect(reclamation.exitCodes).toEqual([1]);
   expect(readLeases()).toEqual(originalLeases);
   await db.closeOpenClawAgentDatabasesAsync();

@@ -1,5 +1,4 @@
 import { addAbortListener } from "node:events";
-import { requiresClaudeMandatoryAdaptiveThinking } from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -9,11 +8,9 @@ import {
 import { CLAUDE_CLI_CLEAR_ENV } from "./cli-constants.js";
 import { createClaudeCliTransport, type ClaudeCliTransport } from "./cli-transport.js";
 
-// Native initialization can be slow on cold disks; it never runs on a picker request.
 const INITIALIZE_TIMEOUT_MS = 30_000;
 const NATIVE_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
-/** Discover the native menu without submitting a user message or starting a turn. */
 export async function discoverClaudeCliModels(params: {
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
@@ -87,9 +84,8 @@ export async function discoverClaudeCliModels(params: {
       throw new Error("Claude CLI initialization did not return a model menu.");
     }
     const models = new Map<string, ModelDefinitionConfig>();
-    // Claude Code lists its "default" alias first with a "Default (recommended)" label; the
-    // explicit option for the same model carries the model's own name.
     const defaultAliasIds = new Set<string>();
+    const nativeAliases = new Map<string, Set<string>>();
     for (const option of response.models) {
       if (
         !isRecord(option) ||
@@ -99,6 +95,10 @@ export async function discoverClaudeCliModels(params: {
         continue;
       }
       const id = option.resolvedModel.trim();
+      const value = typeof option.value === "string" ? option.value.trim() : "";
+      if (value && value !== "default" && value !== id) {
+        nativeAliases.set(id, (nativeAliases.get(id) ?? new Set()).add(value));
+      }
       const displayName = typeof option.displayName === "string" ? option.displayName : id;
       const existing = models.get(id);
       if (existing) {
@@ -121,14 +121,21 @@ export async function discoverClaudeCliModels(params: {
         input: ["text", "image"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         maxTokens: 128_000,
+        ...(option.supportsFastMode === true ? { params: { claudeCodeFastMode: true } } : {}),
         thinkingLevelMap: {
-          off: requiresClaudeMandatoryAdaptiveThinking({ id }) ? null : "off",
+          off: option.supportsThinkingOff === false ? null : "off",
           minimal: null,
           ...Object.fromEntries(
             NATIVE_EFFORT_LEVELS.map((level) => [level, levels.includes(level) ? level : null]),
           ),
         },
       });
+    }
+    for (const [id, aliases] of nativeAliases) {
+      const model = models.get(id);
+      if (model) {
+        model.params = { ...model.params, nativeModelAliases: [...aliases].toSorted() };
+      }
     }
     return [...models.values()];
   } finally {

@@ -1,4 +1,3 @@
-import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
@@ -6,6 +5,7 @@ import { z } from "zod";
 import type { DoctorRehearsalDatabaseCoverage } from "../commands/doctor-rehearsal-databases.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
   openClawStateDatabaseCache,
@@ -17,15 +17,10 @@ import {
 } from "../state/openclaw-state-maintenance-context.js";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
-import {
-  ensureDurableDirectory,
-  requireDirectorySync,
-  syncDirectory,
-} from "./directory-durability.js";
+import type { BackupEngine } from "./database-engine/types.js";
+import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
 import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessageWithCode } from "./errors.js";
-import { sameFileMutationFingerprint } from "./file-descriptor.js";
-import { hasNodeErrorCode } from "./path-guards.js";
 import { isSqliteSnapshotFile } from "./sqlite-file-header.js";
 import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
 import { throwSqliteLifecycleErrors } from "./sqlite-lifecycle-errors.js";
@@ -33,7 +28,7 @@ import { createPrivateSqliteDirectory } from "./sqlite-private-directory.js";
 import { retainSnapshotWork } from "./sqlite-readonly-location-cleanup.js";
 import type { PreparedSqliteSnapshotSource } from "./sqlite-readonly-location.types.js";
 import { measureUpdateStateFiles } from "./update-candidate-io.js";
-import { UpdateStateDatabaseOwnerSchema } from "./update-candidate-paths.js";
+import { UpdateStateDatabaseOwnerSchema, recoveryOwner } from "./update-candidate-paths.js";
 import type { UpdateStateInspectionProgress } from "./update-candidate-state.diagnostics.js";
 import {
   parseUpdateStateInspectionWorker,
@@ -47,6 +42,10 @@ import {
   readUpdateStateDatabaseSizes,
   readUpdateStateDatabaseSizesInProcess,
 } from "./update-candidate-state.sizes.js";
+import {
+  inspectRestorableDatabaseFiles,
+  prepareRestorableDatabaseFiles,
+} from "./update-database-backup-files.js";
 import { checkUpdateDatabaseBackupSpace } from "./update-database-backup-space.js";
 import type { SqliteDatabaseGenerationReceipt } from "./update-database-generations.js";
 import {
@@ -85,7 +84,6 @@ export const UpdateDatabaseBackupSchema = z.object({
   missingPaths: z.array(z.string()),
   sourcePaths: z.array(z.string()),
   sourceGenerations: z.record(z.string(), z.string().nullable()),
-  /** Manual original images held under maintenance custody; never automatic rollback authority. */
   originalCaptureSourcePaths: z.array(z.string()).optional(),
   databaseOwners: z
     .array(UpdateStateDatabaseOwnerSchema.and(z.object({ path: z.string() })))
@@ -101,6 +99,7 @@ export type UpdateDatabaseBackup = z.infer<typeof UpdateDatabaseBackupSchema> & 
   };
   restoreRefusal?: string;
   restoreRefusalDiagnostics?: string[];
+  pluginCohortRecovery?: import("./update-plugin-cohort-schema.js").PluginCohortRecoveryBinding;
 };
 
 type BackupInput = {
@@ -112,78 +111,27 @@ type BackupInput = {
   additionalFiles?: readonly string[];
   preserveSourceArtifacts?: boolean;
   integrityCheck?: "quick" | "full";
-  /** Native migration owns the stopped Gateway until Doctor takes custody. */
   stopped?: boolean;
   postgresOffline?: boolean;
-  /** Migration exporters may require a physical engine before any server export. */
+  postgresSchemaCaptures?: boolean;
   sourceEngine?: "sqlite";
-  /** Manual recovery evidence: live commits after its coherent image change nothing it promises. */
   originalState?: boolean;
   pluginOwners?: UpdateDatabaseBackup["pluginOwners"];
 };
 type InspectionPlan = z.infer<typeof UpdateStateSchemaInspectionPlanSchema>;
 
 async function loadUpdateDatabaseBackupRuntime() {
-  const [{ discoverBackupDatabasePaths }, { readBackupEngine }] = await Promise.all([
+  const [{ discoverBackupDatabasePaths }, { readBackupEngines }] = await Promise.all([
     import("./backup-sqlite-snapshot.js"),
     import("./database-engine/physical-store.js"),
   ]);
-  return { discoverBackupDatabasePaths, readBackupEngine };
+  return { discoverBackupDatabasePaths, readBackupEngines };
 }
 
 let backupRuntime: ReturnType<typeof loadUpdateDatabaseBackupRuntime> | undefined;
 
-/** Resolve the backup's lazy modules before an updater replaces its own dist tree. */
 export function prepareUpdateDatabaseBackupRuntime() {
   return (backupRuntime ??= loadUpdateDatabaseBackupRuntime());
-}
-
-async function inspectRestorableDatabaseFiles(
-  databases: readonly string[],
-  previous?: ReadonlyMap<string, BigIntStats>,
-  stopped = false,
-) {
-  const identities = new Map<string, BigIntStats>();
-  for (const database of databases) {
-    // Readers mutate/recreate the transient WAL index; only durable files fence capture.
-    for (const suffix of ["", "-wal", "-journal"]) {
-      const file = `${database}${suffix}`;
-      let info;
-      try {
-        info = await fs.lstat(file, { bigint: true });
-      } catch (error) {
-        if (suffix && hasNodeErrorCode(error, "ENOENT")) {
-          continue;
-        }
-        throw error;
-      }
-      if (!info.isFile() || info.nlink !== 1n) {
-        throw new Error(
-          `Update database rollback requires a regular file with one link: ${file}. Resolve database aliases before retrying; the databases have not been migrated.`,
-        );
-      }
-      const before = previous?.get(file);
-      if (
-        before &&
-        !(stopped ? sameFileMutationFingerprint(before, info) : sameFileIdentity(before, info))
-      ) {
-        throw new Error(`Update database file changed during backup: ${file}.`);
-      }
-      // Readers can create an empty WAL beside a checkpointed database.
-      if (suffix !== "-wal" || info.size !== 0n) {
-        identities.set(file, info);
-      }
-    }
-  }
-  if (stopped && previous) {
-    const changed = [...previous.keys(), ...identities.keys()].find(
-      (file) => previous.has(file) !== identities.has(file),
-    );
-    if (changed) {
-      throw new Error(`Update database journal state changed during stopped backup: ${changed}.`);
-    }
-  }
-  return identities;
 }
 
 async function canonicalDatabaseInventory(
@@ -201,7 +149,6 @@ async function canonicalDatabaseInventory(
   const selectedPaths = new Set(
     additionalPaths.filter((file) => !isExcluded(file)).map((file) => path.resolve(file)),
   );
-  // Header readers close only in this backup child, outside the updater's SQLite lock lifetime.
   for (const file of additionalFiles) {
     if (isExcluded(file)) {
       continue;
@@ -226,7 +173,6 @@ async function canonicalDatabaseInventory(
         present.add(canonical);
       } catch (error) {
         ignoreMissingPath(error);
-        // A dangling alias is not proof that a database was absent.
         const entry = await fs.lstat(spelling).catch(ignoreMissingPath);
         if (entry) {
           throw new Error(`Update database path cannot be resolved: ${spelling}`, { cause: error });
@@ -234,7 +180,7 @@ async function canonicalDatabaseInventory(
         canonical = resolvePathViaExistingAncestorSync(spelling);
         missing.add(canonical);
       }
-      for (const owner of database.owners ?? []) {
+      for (const owner of database.owners?.flatMap(recoveryOwner) ?? []) {
         const entry = { path: canonical, ...owner };
         owners.set(JSON.stringify(entry), entry);
       }
@@ -256,21 +202,17 @@ async function canonicalDatabaseInventory(
   };
 }
 
-/** Read-only capture; the caller separately decides whether automatic restoration is safe. */
 export async function createUpdateDatabaseBackupInProcess(
   input: BackupInput & {
     stagingRoot: string;
     inspectionPlan: InspectionPlan;
-    /** Exact families admitted by the owning Doctor before launching this backup child. */
     excludedDatabasePaths?: readonly string[];
-    /** Source custody prepared by the parent only for manual original-state capture. */
     originalCaptureSourcePaths?: readonly string[];
+    sourceEngines?: Readonly<Record<string, BackupEngine>>;
     onProgress?: (progress: UpdateStateInspectionProgress) => void;
   },
 ): Promise<UpdateDatabaseBackup> {
   const directory = await fs.realpath(`${input.backupRoot}.databases`);
-  // Older parents strip owners from discovery before calling the candidate worker.
-  // Compare the same admitted dialect; absent metadata must not become an inventory change.
   const inspectionPlan = input.inspectionPlan;
   const includeOwners = inspectionPlan.files.some(([, database]) => database.owners !== undefined);
   const inventoryFor = (plan: InspectionPlan) =>
@@ -282,13 +224,14 @@ export async function createUpdateDatabaseBackupInProcess(
       input.excludedDatabasePaths,
     );
   const inventory = await inventoryFor(inspectionPlan);
-  const identities = await inspectRestorableDatabaseFiles(inventory.present);
   const { warnings } = await checkUpdateDatabaseBackupSpace(
     directory,
     await measureUpdateStateFiles(inventory.present),
-    input,
   );
-  const { buildBackupArchivePath } = await import("./backup-archive-path-policy.js");
+  const { identities, checkpointed } = await prepareRestorableDatabaseFiles(
+    inventory.present,
+    input.stopped,
+  );
   const { createStoppedSqliteSnapshot, createVerifiedSqliteSnapshot } =
     await import("./sqlite-snapshot.js");
   const { AGENT_FTS_SCHEMAS } = await import("../state/openclaw-agent-fts-schema.js");
@@ -320,9 +263,10 @@ export async function createUpdateDatabaseBackupInProcess(
       return {};
     }
   };
-  const { readBackupEngine, readBackupEngineImage } =
-    await import("./database-engine/physical-store.js");
+  const { readBackupEngine } = await import("./database-engine/physical-store.js");
+  const { readBackupEngineImage } = await import("./database-engine/physical-store-inspection.js");
   const requestedOriginalSources = new Set(input.originalCaptureSourcePaths);
+  const preserveSourceArtifacts = input.stopped || input.preserveSourceArtifacts;
   const stoppedSources = new Set(
     inventory.present.filter(
       (file) =>
@@ -331,8 +275,6 @@ export async function createUpdateDatabaseBackupInProcess(
         (identities.get(`${file}-wal`)?.size ?? 0n) === 0n,
     ),
   );
-  // The inventory gate can yield before every image is consumed. Retain the whole
-  // interval so signal cleanup cannot retire a later family's staging token.
   return retainSnapshotWork(
     Promise.resolve().then(async () => {
       const heldImages = new Set<PreparedSqliteSnapshotSource>();
@@ -342,8 +284,6 @@ export async function createUpdateDatabaseBackupInProcess(
           string,
           ReturnType<typeof readUpdatePhysicalDatabaseObservation>
         >();
-        // Reuse classification from the generation image; only a failed acquisition needs
-        // an engine-only image. PostgreSQL access still waits for the inventory custody gate.
         const engines = new Map(
           inventory.present
             .filter((file) => !stoppedSources.has(file))
@@ -358,7 +298,13 @@ export async function createUpdateDatabaseBackupInProcess(
                   heldImages.add(observation.preparedSource);
                 }
               }
-              return [file, observation?.engine ?? readBackupEngine(file)];
+              const engine =
+                observation?.engine ??
+                input.sourceEngines?.[file] ??
+                (preserveSourceArtifacts || requestedOriginalSources.has(file)
+                  ? withArtifactPreservingStateReads(() => readBackupEngine(file))
+                  : readBackupEngine(file));
+              return [file, engine];
             }),
         );
         if (
@@ -383,18 +329,25 @@ export async function createUpdateDatabaseBackupInProcess(
             "PostgreSQL update capture requires exclusive ownership; stop through the service owner, then rerun.",
           );
         }
-        for (const sourcePath of inventory.present) {
+        const sources = inventory.present.map(
+          (source, index) => [`payload/${index}.sqlite`, source] as const,
+        );
+        for (const [relativePath, sourcePath] of sources) {
           input.onProgress?.({ phase: "pre-migration database backup", path: sourcePath });
-          const archivePath = buildBackupArchivePath("", sourcePath);
-          let parent = directory;
-          for (const component of path.posix.dirname(archivePath).split("/")) {
-            parent = path.join(parent, component);
-            await ensureDurableDirectory({
-              directoryPath: parent,
-              create: createPrivateSqliteDirectory,
-            });
+          if (databases.length === 0) {
+            await createPrivateSqliteDirectory(path.join(directory, "payload"));
+            await fs.writeFile(
+              path.join(directory, "sources.json"),
+              `${JSON.stringify(Object.fromEntries(sources), null, 2)}\n`,
+              {
+                flag: "wx",
+                mode: 0o600,
+                flush: true,
+              },
+            );
+            requireDirectorySync(await syncDirectory(directory), "Database backup source map");
           }
-          const snapshotPath = path.join(directory, archivePath);
+          const snapshotPath = path.join(directory, relativePath);
           const retainGeneration =
             !input.stopped && !input.originalState && !originalCaptureSources.has(sourcePath);
           const before = retainGeneration
@@ -402,7 +355,6 @@ export async function createUpdateDatabaseBackupInProcess(
             : undefined;
           const preparedSource = observations.get(sourcePath)?.preparedSource;
           if (preparedSource) {
-            // Publication now owns cleanup, including refusal before its first write.
             heldImages.delete(preparedSource);
           }
           const snapshot = stoppedSources.has(sourcePath)
@@ -410,6 +362,9 @@ export async function createUpdateDatabaseBackupInProcess(
                 sourcePath,
                 targetPath: snapshotPath,
                 sourceIdentity: identities.get(sourcePath)!,
+                integrity: checkpointed.has(sourcePath)
+                  ? { check: input.integrityCheck ?? "full", ftsSchemas: AGENT_FTS_SCHEMAS }
+                  : undefined,
               })
             : await createVerifiedSqliteSnapshot({
                 sourcePath,
@@ -417,21 +372,17 @@ export async function createUpdateDatabaseBackupInProcess(
                 sourceAcquisition: {
                   mode: "isolated-process",
                   stagingRoot: input.stagingRoot,
-                  preserveSourceArtifacts: input.stopped || input.preserveSourceArtifacts,
+                  preserveSourceArtifacts,
                   preparedSource,
                 },
                 preserveRowIds: true,
                 requireNonEmptySource: true,
-                // Owned FTS indexes are derived; whichever runtime admits this copy rebuilds them.
                 integrity:
                   engines.get(sourcePath)?.engine === "sqlite"
                     ? { check: input.integrityCheck ?? "full", ftsSchemas: AGENT_FTS_SCHEMAS }
                     : undefined,
               });
-          // Checkpointed stopped stores already have a private image; classify that image
-          // instead of copying and comparing the complete source again just for its anchor.
           const engine = engines.get(sourcePath) ?? readBackupEngineImage(snapshotPath, sourcePath);
-          // Stopped, checkpointed stores are classified from the private image, not above.
           if (input.sourceEngine === "sqlite" && engine.engine !== "sqlite") {
             throw new Error(
               "This capture requires physical SQLite sources; no PostgreSQL data was exported.",
@@ -444,6 +395,12 @@ export async function createUpdateDatabaseBackupInProcess(
           if (engine.engine === "postgres") {
             const { capturePostgresBackup } = await import("../snapshot/database-backup.js");
             const exportDirectory = `${snapshotPath}.postgres`;
+            const schemaCapture =
+              input.postgresSchemaCaptures &&
+              resolvePathViaExistingAncestorSync(sourcePath) !==
+                resolvePathViaExistingAncestorSync(
+                  path.join(input.stateDir, "state", "openclaw.sqlite"),
+                );
             await capturePostgresBackup({
               sourcePath,
               directory: exportDirectory,
@@ -451,18 +408,16 @@ export async function createUpdateDatabaseBackupInProcess(
               config: input.config,
               pluginOwners: input.pluginOwners,
               assertCurrent: () => {},
+              ...(schemaCapture ? { carrier: "postgres-schema" as const } : {}),
             });
             postgres = { ...engine, exportDirectory };
           }
-          // Automatic rollback keeps write attribution after custody ends. Manual original
-          // capture stays under its maintenance owner and never grants restore authority.
           if (retainGeneration) {
             const after = await readGeneration(
               sourcePath,
               undefined,
               observations.get(sourcePath)?.sqliteReceipt,
             );
-            // Like Doctor admission, a non-writing open or close between the reads is no write.
             const expected = before?.generation;
             if (
               expected !== undefined &&
@@ -472,7 +427,7 @@ export async function createUpdateDatabaseBackupInProcess(
               sourceGenerations[sourcePath] = after.generation;
             } else {
               warnings.push(
-                `Database changed during capture; its snapshot requires manual recovery: ${sourcePath}`,
+                `Database write generation changed or could not be confirmed during capture (the running Gateway may have written to it); automatic rollback keeps the live database instead of this snapshot: ${sourcePath}`,
               );
             }
           }
@@ -488,7 +443,13 @@ export async function createUpdateDatabaseBackupInProcess(
         const current = await inventoryFor(
           await discoverUpdateStateSchemaInspectionInProcess({
             ...input,
-            preserveSourceArtifacts: input.stopped || input.preserveSourceArtifacts,
+            preserveSourceArtifacts,
+            sharedDatabaseImage: input.stopped
+              ? databases.find(
+                  (database) =>
+                    database.path === path.resolve(input.stateDir, "state", "openclaw.sqlite"),
+                )?.snapshotPath
+              : undefined,
           }),
         );
         if (JSON.stringify(current) !== JSON.stringify(inventory)) {
@@ -537,7 +498,6 @@ export async function createUpdateDatabaseBackupInProcess(
   );
 }
 
-/** Retain raw, verified database files separately from the old package fingerprint. */
 export async function createUpdateDatabaseBackup({
   acquisition,
   purpose,
@@ -549,7 +509,6 @@ export async function createUpdateDatabaseBackup({
   ...input
 }: BackupInput & {
   acquisition?: UpdateRecoveryCaptureAcquisition;
-  /** Original-state evidence is only ever restored manually, so it never records generations. */
   purpose?: "original-state";
   nodeRunner?: string;
   timeoutMs?: number;
@@ -593,7 +552,6 @@ export async function createUpdateDatabaseBackup({
         return backup;
       });
     } catch (error) {
-      // An unjoined inspection child still owns the source read interval.
       retainOwner = hasCommandProcessCleanupError(error);
       throw error;
     } finally {
@@ -603,13 +561,14 @@ export async function createUpdateDatabaseBackup({
     }
   }
   const controller = new AbortController();
-  const { discoverBackupDatabasePaths, readBackupEngine } =
+  const { discoverBackupDatabasePaths, readBackupEngines } =
     await prepareUpdateDatabaseBackupRuntime();
   const prepared = Object.values(resolveDatabaseFamilyEngines(input.config)).includes("postgres")
     ? await (await import("./backup-database-discovery.js")).preparePostgresBackupDiscovery(input)
     : {
-        // Read legacy SQLite registrations from the private inspection copy, before admission.
-        paths: await discoverBackupDatabasePaths({ ...input, agentRegistry: [] }),
+        paths: await withArtifactPreservingStateReads(() =>
+          discoverBackupDatabasePaths({ ...input, agentRegistry: [] }),
+        ),
         pluginOwners: undefined,
       };
   const additionalPaths = [...(input.additionalPaths ?? []), ...prepared.paths].map((file) =>
@@ -628,7 +587,6 @@ export async function createUpdateDatabaseBackup({
     try {
       const sourceEnv = input.env ?? process.env;
       const worker = { nodeRunner, timeoutMs, signal, sourceEnv, stagingRoot: directory };
-      // Each SQLite reader owns its token-protected scratch beneath this private backup directory.
       const workerInput = {
         ...input,
         ...(prepared.pluginOwners ? { pluginOwners: prepared.pluginOwners } : {}),
@@ -644,11 +602,10 @@ export async function createUpdateDatabaseBackup({
         acquisition?.mode === "maintenance-owner" &&
         maintenanceOwnerHasSourceCustody(scope, shared) &&
         !openClawStateDatabaseCache.isOpenClawStateDatabaseOpen(shared);
-      // Only maintenance admission consumes this classification. Other callers
-      // let the backup worker inspect engines without another full source image.
-      const postgresPaths = custody
-        ? prepared.paths.filter((file) => readBackupEngine(file).engine === "postgres")
-        : [];
+      const engines = custody
+        ? withArtifactPreservingStateReads(() => readBackupEngines(prepared.paths))
+        : undefined;
+      const postgres = Object.values(engines ?? {}).some(({ engine }) => engine === "postgres");
       const inspectionPlan =
         custody && maintenanceOwnerMayCopySourcesInProcess(scope, shared)
           ? await discoverUpdateStateSchemaInspectionInProcess({
@@ -698,7 +655,7 @@ export async function createUpdateDatabaseBackup({
       const databases = custody
         ? await readUpdateStateDatabaseSizesInProcess(files, signal)
         : await readUpdateStateDatabaseSizes(files, worker);
-      if (custody && postgresPaths.length > 0) {
+      if (postgres) {
         scope!.assertAdmission();
       }
       const backup = parseUpdateStateInspectionWorker(
@@ -710,13 +667,14 @@ export async function createUpdateDatabaseBackup({
             mode: "database-backup",
             inspectionPlan,
             originalCaptureSourcePaths,
+            sourceEngines: engines,
           },
           ...(custody ? { ioBudget: "deadline" as const } : {}),
           databases,
         }),
         UpdateDatabaseBackupSchema,
       );
-      if (custody && postgresPaths.length > 0) {
+      if (postgres) {
         scope!.assertAdmission();
       }
       rehearsal?.assertCurrent();
@@ -726,7 +684,6 @@ export async function createUpdateDatabaseBackup({
       requireDirectorySync(await syncDirectory(path.dirname(directory)), "Database backup parent");
       return backup;
     } catch (error) {
-      // Partial artifacts stay with recovery; this parent never races the SQLite scratch owners.
       throw new Error(
         `${formatErrorMessageWithCode(error)}. Database backup files retained at ${directory}.`,
         { cause: error },

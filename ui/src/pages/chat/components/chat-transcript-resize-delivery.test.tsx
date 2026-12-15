@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { stubAnimationFrames } from "../chat-view.test-helpers.ts";
 import { mountTestTranscript } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
@@ -43,7 +43,6 @@ it.each([false, true])(
     const before = transcriptSize(container);
 
     emitTranscriptResize(row, 800, 180);
-    // A microtask commit still runs inside the browser's resize delivery cycle.
     await flushDeferredRowPrune();
     expect(transcriptSize(container)).toBe(before);
 
@@ -62,31 +61,35 @@ it.each([false, true])(
 );
 
 it("defers replacement rows when resize delivery reads a pending native jump", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const frame = stubAnimationFrames();
   const rows = contentRows(80);
-  const { container, renderRows } = await mountTestTranscript("resize-native-jump", rows);
+  const mounting = mountTestTranscript("resize-native-jump", rows);
+  await vi.advanceTimersByTimeAsync(0);
+  const { container, renderRows } = await mounting;
   frame();
-  await flushDeferredRowPrune();
+  await vi.advanceTimersByTimeAsync(0);
   renderRows(rows);
   container.scrollTop = 800;
   container.dispatchEvent(new Event("scroll"));
   frame();
-  await flushDeferredRowPrune();
+  await vi.advanceTimersByTimeAsync(0);
   const before = transcriptRows(container);
   const outgoing = before[0]!;
   expect(before.length).toBeLessThan(rows.length);
   expect(container.querySelector('.chat-virtual-row[data-index="40"]')).toBeNull();
 
-  // Native scrolling can advance before its scroll event. The outgoing row's
-  // observer must not replace its own observed subtree during delivery.
   container.scrollTop = 4000;
   emitTranscriptResize(outgoing, 800, 120);
   expect(transcriptRows(container)).toEqual(before);
-  await flushDeferredRowPrune();
+  await vi.advanceTimersByTimeAsync(0);
   expect(transcriptRows(container)).toEqual(before);
 
   frame();
-  await flushDeferredRowPrune();
+  await vi.advanceTimersByTimeAsync(0);
   expect(container.scrollTop).toBe(4000);
   expect(container.querySelector('.chat-virtual-row[data-index="40"]')).not.toBeNull();
 });

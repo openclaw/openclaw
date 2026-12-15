@@ -1,4 +1,3 @@
-// TTS contract suites provide reusable text-to-speech plugin contract assertions.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ResolvedTtsConfig, SpeechProviderPlugin } from "openclaw/plugin-sdk/speech-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -86,8 +85,6 @@ function createResolvedModel(provider: string, modelId: string) {
       contextWindow: 128000,
       maxTokens: 8192,
     } satisfies Model<"openai-completions">,
-    authStorage: { profiles: {} },
-    modelRegistry: { find: vi.fn() },
   };
 }
 
@@ -988,4 +985,3 @@ export function describeTtsAutoApplyContract() {
     });
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

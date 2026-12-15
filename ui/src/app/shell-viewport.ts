@@ -16,7 +16,6 @@ export type ShellViewportSnapshot = Readonly<{
 let snapshot: ShellViewportSnapshot | undefined;
 const listeners = new Set<() => void>();
 
-/** Read-only facts from the existing observer; subscribing never starts a detector. */
 export const shellViewport = {
   get snapshot(): ShellViewportSnapshot | undefined {
     return snapshot;
@@ -73,7 +72,6 @@ function consumesVerticalPan(path: readonly EventTarget[], deltaY: number): bool
     if (overflow !== "auto" && overflow !== "scroll") {
       continue;
     }
-    // A finger moving down reveals content above; moving up reveals content below.
     if (
       deltaY > 0
         ? target.scrollTop > 0
@@ -85,18 +83,6 @@ function consumesVerticalPan(path: readonly EventTarget[], deltaY: number): bool
   return false;
 }
 
-/**
- * iOS Safari overlays the keyboard without resizing the layout viewport, so a
- * vertical drag that no in-app scroller consumes pans the visual viewport over
- * the uncovered layout area below the shell. Each pan resizes the shell a frame
- * late, which jitters and exposes that blank area. While the keyboard is open,
- * cancel those unclaimed single-finger drags; scrollers and pinch keep working.
- * The decision is made once per gesture because WebKit latches the scroller.
- * A drag that starts after a press-and-hold is text selection or the caret
- * loupe, so it stays native; a held drag over bare chrome may still pan.
- * Safari often pans the header away to reveal the focused editor; a downward
- * drag pans back toward it and only shrinks the shell, so it stays native.
- */
 function lockKeyboardPan(viewport: VisualViewport): () => void {
   let start: { x: number; y: number; time: number } | null = null;
   let block: boolean | null = null;
@@ -140,7 +126,6 @@ function lockKeyboardPan(viewport: VisualViewport): () => void {
   return () => stops.forEach((stop) => stop());
 }
 
-/** One viewport owner for the app and fixed/body-portaled shell surfaces. */
 export function connectShellViewport(): () => void {
   const viewport = window.visualViewport;
   if (!viewport) {
@@ -156,8 +141,6 @@ export function connectShellViewport(): () => void {
     const layoutHeight = root.clientHeight || window.innerHeight;
     const nextWidth = root.clientWidth || window.innerWidth;
     const focused = hasKeyboardFocus();
-    // Rotation changes the unoccluded reference; a portrait height must not
-    // classify the following landscape viewport as a still-open keyboard.
     if (width !== nextWidth || !focused) {
       focusHeight = null;
     }
@@ -170,8 +153,6 @@ export function connectShellViewport(): () => void {
       nativeScale &&
       focused &&
       Math.max(layoutHeight, focusHeight ?? 0) - viewport.height >= KEYBOARD_MIN_SHRINK;
-    // Pages whose resting layout centers content (New Session) dock it on
-    // the keyboard instead; CSS cannot observe the visual viewport itself.
     root.toggleAttribute("data-shell-keyboard", keyboard);
     if (keyboard) {
       root.style.setProperty("--shell-safe-area-bottom", "0px");
@@ -182,18 +163,15 @@ export function connectShellViewport(): () => void {
       unlockPan = null;
     }
 
-    // Publish a cap independently of keyboard detection: browser chrome and
-    // standalone viewport-unit mismatches can hide less than 80px. CSS keeps
-    // the smaller dynamic canvas, so this never promotes it to a larger one.
     if (nativeScale) {
-      // A panned caret uses layout coordinates: height alone lifts the footer
-      // twice. Insets are consumed by the app's CSS, not subtracted here too.
+      root.style.setProperty("--shell-visible-height", `${Math.max(0, viewport.height)}px`);
       root.style.setProperty(
         "--shell-viewport-height",
         String(Math.max(0, viewport.height + viewport.offsetTop)) + "px",
       );
     } else {
       root.style.removeProperty("--shell-viewport-height");
+      root.style.removeProperty("--shell-visible-height");
     }
     publish({
       width,
@@ -229,6 +207,7 @@ export function connectShellViewport(): () => void {
       cancelAnimationFrame(frame);
     }
     root.style.removeProperty("--shell-viewport-height");
+    root.style.removeProperty("--shell-visible-height");
     root.style.removeProperty("--shell-safe-area-bottom");
     root.removeAttribute("data-shell-keyboard");
     publish(undefined);

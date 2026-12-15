@@ -1,0 +1,74 @@
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { formatDurationHuman } from "../infra/format-time/format-duration.js";
+import type { ReplyBackendTurnAssessment } from "./session-controller.turn-status.types.js";
+import type { DiagnosticToolAwaiting } from "./session-controller.watchdog.types.js";
+
+export class SessionWatchdogError extends Error {
+  override name = "AbortError";
+  readonly code = "OPENCLAW_SESSION_WATCHDOG";
+  declare readonly assessment?: ReplyBackendTurnAssessment & { durationMs: number };
+
+  constructor(
+    message: string,
+    readonly staleReason: "no_activity" | "rate_limited",
+    readonly pendingTools: {
+      toolName: string;
+      toolCallId: string;
+      elapsedMs: number;
+      explicitDeadline: boolean;
+      awaiting?: readonly DiagnosticToolAwaiting[];
+    }[],
+    assessment?: ReplyBackendTurnAssessment & { durationMs: number },
+  ) {
+    super(message);
+    if (assessment) {
+      this.assessment = assessment;
+    }
+  }
+}
+
+export function describeWatchdogStop(
+  pendingTools: SessionWatchdogError["pendingTools"],
+  assessment: SessionWatchdogError["assessment"],
+  rateLimitMessage: string | undefined,
+  executionDeadline: boolean,
+): SessionWatchdogError {
+  const exec = pendingTools.find((tool) => tool.awaiting?.some((wait) => wait.kind === "exec"));
+  const sessionId = exec?.awaiting?.find((wait) => wait.kind === "exec")?.sessionId;
+  const failure =
+    assessment?.state === "closed"
+      ? "Reply backend closed before completing"
+      : exec && executionDeadline
+        ? "Reply ran out of time"
+        : "Reply operation stalled";
+  const detail = exec ? ", with exec pending for " + formatDurationHuman(exec.elapsedMs) : "";
+  const handle = sessionId ? " (process session " + sessionId + ")" : "";
+  return new SessionWatchdogError(
+    rateLimitMessage ?? failure + detail + handle,
+    rateLimitMessage === undefined ? "no_activity" : "rate_limited",
+    pendingTools,
+    assessment,
+  );
+}
+
+export function readSessionWatchdogFailure(error: unknown) {
+  for (const candidate of collectNestedErrorCandidates(error)) {
+    if (candidate instanceof SessionWatchdogError) {
+      return { staleReason: candidate.staleReason, pendingTools: candidate.pendingTools };
+    }
+  }
+  return undefined;
+}
+
+export function readSessionWatchdogExecStopMessage(error: unknown): string | undefined {
+  for (const candidate of collectNestedErrorCandidates(error)) {
+    if (
+      candidate instanceof SessionWatchdogError &&
+      candidate.staleReason === "no_activity" &&
+      candidate.pendingTools.some((tool) => tool.awaiting?.some((wait) => wait.kind === "exec"))
+    ) {
+      return candidate.message;
+    }
+  }
+  return undefined;
+}

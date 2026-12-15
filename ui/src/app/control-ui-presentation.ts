@@ -23,6 +23,11 @@ const ACCENT_CSS_VARIABLES = [
   "--primary-active",
   "--primary-foreground",
   "--chat-send-foreground",
+  "--chat-send-bg",
+  "--sidebar-rail-action-foreground",
+  "--sidebar-rail-action-bg",
+  "--sidebar-rail-action-hover-bg",
+  "--sidebar-rail-action-active-bg",
   "--chat-send-hover-bg",
   "--chat-send-active-bg",
   "--focus",
@@ -73,19 +78,13 @@ const systemChromeRevisions = new WeakMap<
   }
 >();
 
-/** The committed shell surfaces that border the system chrome. */
 export type ControlUiShellChrome = {
-  /** The route leaves the shell's --bg-content canvas exposed at the narrow viewport edges;
-   * every other layout, including the session workbench, paints --bg. */
   contentCanvas: boolean;
-  /** The mobile navigation drawer's backdrop dims the whole app canvas. */
   navScrim: boolean;
 };
 
-// The last committed shell; theme and breakpoint owners resync without one.
 let committedShell: ControlUiShellChrome = { contentCanvas: false, navScrim: false };
 
-// Opacity of the black `.shell--mobile-nav .shell-nav-backdrop` fill.
 const NAV_SCRIM_ALPHA = 0.44;
 
 function behindNavScrim(color: string): string {
@@ -101,7 +100,6 @@ function behindNavScrim(color: string): string {
     .join("")}`;
 }
 
-// Project the independently rendered shell into the static document's chrome and head metadata.
 export function syncControlUiSystemChrome(
   paletteChanged = false,
   shell?: ControlUiShellChrome,
@@ -112,18 +110,15 @@ export function syncControlUiSystemChrome(
   const root = document.documentElement;
   committedShell = shell ?? committedShell;
   const { contentCanvas, navScrim } = committedShell;
-  const narrow = globalThis.matchMedia?.(
+  const narrow = globalThis.matchMedia(
     "(max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)",
   ).matches;
   const narrowCanvas = narrow && contentCanvas;
-  // iOS Safari shows the document canvas around its browser chrome. Where that canvas
-  // differs from the page surface, it follows the published chrome color.
   const documentCanvas = narrowCanvas || navScrim;
   const revision = (style: string | null) =>
     JSON.stringify([root.dataset.theme, root.dataset.themeMode, style, narrowCanvas, navScrim]);
   const source = revision(root.getAttribute("style"));
   const previous = systemChromeRevisions.get(root);
-  // Most shell commits do not touch styles. Keep that path free of declaration scans.
   if (!paletteChanged && previous?.source === source) {
     return;
   }
@@ -138,8 +133,6 @@ export function syncControlUiSystemChrome(
       return;
     }
     const background = navScrim ? behindNavScrim(surface) : surface;
-    // Background color does not inherit: drawer changes must not invalidate
-    // the entire transcript through a root class or custom property.
     root.style.backgroundColor = documentCanvas ? background : "";
     document.body.style.backgroundColor = documentCanvas ? background : "";
     for (const meta of controlUiDocumentHead().themeColors) {
@@ -156,7 +149,6 @@ export function syncControlUiSystemChrome(
     });
   };
   if (!paletteChanged && previous?.palette === palette) {
-    // Routes and breakpoints select a prepared surface; they do not change its palette.
     if (previous.narrowCanvas === narrowCanvas && previous.navScrim === navScrim) {
       systemChromeRevisions.set(root, { ...previous, source });
     } else {
@@ -164,7 +156,6 @@ export function syncControlUiSystemChrome(
     }
     return;
   }
-  // Derived ink must not survive a reset or become the next palette's input.
   root.style.removeProperty("--link");
   root.style.removeProperty("--link-on-tint");
   const computedStyle = getComputedStyle(root);
@@ -221,20 +212,16 @@ export function syncControlUiSystemChrome(
       themeLinksValue = undefined;
     }
   }
-  // Browser chrome parses theme-color outside the cascade; publish concrete colors, not palette
-  // expressions such as the color-mix() surfaces named themes derive from --bg-content.
   publishBackground(resolveThemeColor(computedStyle, "--bg"), canvas);
 }
 
 export function applyControlUiAccent(userAccent?: string): void {
   userAccentOverride = userAccent;
   const root = document.documentElement;
-  // An explicit theme selection must not expose the lower-precedence seam color.
   const accent =
     userAccentOverride === "theme" ? undefined : (userAccentOverride ?? operatorSeamColor);
   const hex = accent?.trim().replace(/^#/, "");
   const color = hex && /^[0-9a-fA-F]{6}$/.test(hex) ? `#${hex}` : null;
-  // Remove the previous projection before resolving the current theme's palette.
   for (const property of ACCENT_CSS_VARIABLES) {
     root.style.removeProperty(property);
   }
@@ -249,21 +236,34 @@ export function applyControlUiAccent(userAccent?: string): void {
     return;
   }
   const focusSurfaces: string[] = [];
-  for (const family of ["accent", "primary", "chat-send"]) {
-    const source = family === "chat-send" ? "primary" : family;
+  const actionInk = {
+    "chat-send": resolveThemeColor(computed, "--chat-send-foreground"),
+    "sidebar-rail-action": resolveThemeColor(computed, "--accent-foreground"),
+  };
+  for (const family of ["accent", "primary", "chat-send", "sidebar-rail-action"] as const) {
+    const iconAction = family === "chat-send" || family === "sidebar-rail-action";
+    const source =
+      family === "chat-send" ? "primary" : family === "sidebar-rail-action" ? "accent" : family;
     const background = color ?? resolveThemeColor(computed, "--" + source);
-    const hoverProperty =
-      family === "chat-send" ? "--chat-send-hover-bg" : "--" + family + "-hover";
+    const hoverProperty = "--" + family + (iconAction ? "-hover-bg" : "-hover");
     const hover = color ? undefined : resolveThemeColor(computed, hoverProperty) || undefined;
-    const foreground = color
-      ? undefined
-      : resolveThemeColor(computed, "--" + family + "-foreground") || undefined;
-    const states = controlUiAccentStates(background, hover, foreground);
+    const foreground = iconAction
+      ? actionInk[family] || undefined
+      : color
+        ? undefined
+        : resolveThemeColor(computed, "--" + family + "-foreground") || undefined;
+    const states = controlUiAccentStates(
+      background,
+      hover,
+      foreground,
+      color && iconAction ? 3 : undefined,
+    );
     for (const [state, pair] of Object.entries(states)) {
       focusSurfaces.push(pair.background);
-      if (family === "chat-send") {
-        if (state !== "normal") {
-          root.style.setProperty("--chat-send-" + state + "-bg", pair.background);
+      if (iconAction) {
+        if (color || state !== "normal") {
+          const suffix = state === "normal" ? "-bg" : "-" + state + "-bg";
+          root.style.setProperty("--" + family + suffix, pair.background);
         }
       } else if (color || state !== "normal") {
         const suffix = state === "normal" ? "" : "-" + state;
@@ -295,12 +295,13 @@ export function applyControlUiAccent(userAccent?: string): void {
   );
 }
 
-export function applyControlUiOperatorSeamColor(seamColor?: string): void {
+export function applyControlUiOperatorSeamColor(seamColor?: string): boolean {
   const root = document.documentElement;
-  if (operatorSeamRoot === root && operatorSeamColor === seamColor) {
-    return;
+  if (operatorSeamColor === seamColor && (seamColor === undefined || operatorSeamRoot === root)) {
+    return false;
   }
   operatorSeamRoot = root;
   operatorSeamColor = seamColor;
   applyControlUiAccent(userAccentOverride);
+  return true;
 }

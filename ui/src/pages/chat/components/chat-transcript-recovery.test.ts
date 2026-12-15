@@ -56,7 +56,6 @@ class RecoveryTranscriptElement extends TranscriptTestHost {
   override renderTranscript = () => renderChatThread(this.props, this.transcript, { search: true });
 
   override disconnectedCallback() {
-    // Match the pane-specific production reset before disposing the transcript.
     if (this.resetPresentationOnDisconnect) {
       resetChatViewState(this.props.paneId);
     }
@@ -195,13 +194,14 @@ describe("chat transcript full-message recovery", () => {
         displayFacts,
         loadFullAssistantMessage: () => pending.promise,
       });
+      let renderTime = performance.now();
+      const renderClock = vi.spyOn(performance, "now").mockImplementation(() => (renderTime += 20));
       document.body.append(pane);
       await pane.settleUpdates();
-      expect(bubble(pane)?.textContent).toContain("Preview");
+      renderClock.mockRestore();
+      await waitForSolid(() => expect(bubble(pane)?.textContent).toContain("Preview"));
       pending.resolve(fullMessage(markdown));
-      await pending.promise;
-      await pane.settleUpdates();
-      expect(bubble(pane)?.textContent).toContain("COMPLETE_REPLY");
+      await waitForSolid(() => expect(bubble(pane)?.textContent).toContain("COMPLETE_REPLY"));
       expect(
         displayFacts.forRow("assistant-full-1")?.read()?.facts?.recoveredMessage,
       ).toBeUndefined();
@@ -253,15 +253,14 @@ describe("chat transcript full-message recovery", () => {
         },
       ],
     };
-    await pane.updateComplete;
-    await expectDefined(load.mock.results[0]?.value, "full-message load");
-    await pane.updateComplete;
-    expect(load).toHaveBeenCalledExactlyOnceWith({
-      sessionKey: "agent:work:main",
-      agentId: "work",
-      messageId: "oversized-tools",
-      maxChars: 8_000_000,
-    });
+    await waitForSolid(() =>
+      expect(load).toHaveBeenCalledExactlyOnceWith({
+        sessionKey: "agent:work:main",
+        agentId: "work",
+        messageId: "oversized-tools",
+        maxChars: 8_000_000,
+      }),
+    );
     const disclosure = await waitForSolid(() =>
       expectDefined(
         pane.querySelector<HTMLButtonElement>(".chat-tool-msg-summary:enabled"),
@@ -318,7 +317,6 @@ describe("chat transcript full-message recovery", () => {
       await render(pane, { messages: [] });
       await render(pane, { messages: [previewMessage] });
     } else {
-      // Reconnect retains presentation; remount also exercises the pane reset.
       pane.resetPresentationOnDisconnect = retirement === "remount";
       pane.remove();
       if (retirement === "reconnect") {

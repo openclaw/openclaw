@@ -16,6 +16,7 @@ import {
 import { SessionIconGraphic } from "./session-icon-glyph-solid.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { Kbd, ShortcutText } from "./solid/kbd.tsx";
+import { MenuHeading } from "./solid/menu-heading.tsx";
 
 registerSessionMenuEnglish();
 
@@ -93,7 +94,6 @@ export function AppearancePicker(props: AppearancePickerProps) {
       : ([...EMOJI_CHOICES, ...SESSION_ICON_GLYPH_IDS].find((icon) => icon === props.currentIcon) ??
         EMOJI_CHOICES[0]),
   );
-  // `slot` keys roving focus; the repeated clear choice gets its own and is never the tab stop.
   const choice = (icon: string | null, glyph = false, slot: string | null = icon) => (
     <button
       type="button"
@@ -132,7 +132,10 @@ export function AppearancePicker(props: AppearancePickerProps) {
           <span>{props.sessionLabel}</span>
         </div>
       )}
-      <div class="session-menu__icon-section-label">{t("sessionsView.setColorMenu")}</div>
+      <MenuHeading
+        class="session-menu__icon-section-label"
+        label={t("sessionsView.setColorMenu")}
+      />
       <div class="session-menu__colors" role="group" aria-label={t("sessionsView.setColorMenu")}>
         <For each={props.clearable === false ? SESSION_COLOR_IDS : [null, ...SESSION_COLOR_IDS]}>
           {(color) => {
@@ -198,9 +201,11 @@ export function AppearancePicker(props: AppearancePickerProps) {
             ),
           )}
         >
-          <div class="session-menu__icon-section-label">{t("sessionsView.iconEmojiSection")}</div>
-          {/* Emoji and glyph share one icon slot; both sections lead with the same clear
-              choice, but only the first one is a tab stop. */}
+          <MenuHeading
+            class="session-menu__icon-section-label"
+            label={t("sessionsView.iconEmojiSection")}
+          />
+          {}
           <div class="session-menu__icon-grid">
             {props.clearable !== false ? choice(null, true) : undefined}
             <For each={EMOJI_CHOICES}>{(icon) => choice(icon)}</For>
@@ -224,7 +229,10 @@ export function AppearancePicker(props: AppearancePickerProps) {
               <Icon name="moreHorizontal" />
             </button>
           </div>
-          <div class="session-menu__icon-section-label">{t("sessionsView.iconGlyphSection")}</div>
+          <MenuHeading
+            class="session-menu__icon-section-label"
+            label={t("sessionsView.iconGlyphSection")}
+          />
           <div class="session-menu__icon-grid">
             {props.clearable !== false ? choice(null, true, "glyph:none") : undefined}
             <For each={SESSION_ICON_GLYPH_IDS}>{(icon) => choice(icon, true)}</For>

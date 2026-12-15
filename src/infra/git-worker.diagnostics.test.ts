@@ -58,7 +58,10 @@ it.each([
       },
       { value: [], hashes: [], metrics: { contentHashCount: 0, memoHitCount: 0 } },
     ],
-    worktrees: [{ type: "worktree.directory-size", input: { root } }, 0],
+    worktrees: [
+      { type: "worktree.provisioning-inspection", input: { sourceRoot: root } },
+      { paths: [], estimatedBytes: 0 },
+    ],
     worktreeMaintenance: [{ type: "worktree.eviction-repositories", input: { repoRoots: [] } }, []],
   };
   const [command, expected] = cases[owner];
@@ -75,9 +78,7 @@ it.each([
   };
   const before = starts();
   const run = () => expect(runGitWorkerOperation(command)).resolves.toEqual(expected);
-  // Existing mock availableParallelism=3 makes reads a two-worker pool.
   const initialWorkers = owner === "reads" ? 2 : 1;
-  // Real Git process cleanup may poll timers while the task is awaited.
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "performance"],
     shouldAdvanceTime: true,
@@ -90,7 +91,14 @@ it.each([
   const idleMs = owner === "reads" ? 120_001 : 60_001;
   for (const [reason, retained, retire] of [
     ["idle_timeout", Number(floor), () => vi.advanceTimersByTimeAsync(idleMs)],
-    ["memory_pressure", 0, () => channel("openclaw.memory.critical").publish({})],
+    [
+      "memory_pressure",
+      0,
+      async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        channel("openclaw.memory.critical").publish({});
+      },
+    ],
   ] as const) {
     const started = starts(),
       retired = exits(reason),
@@ -100,7 +108,7 @@ it.each([
     if (reason === "idle_timeout") {
       await vi.advanceTimersByTimeAsync(10 * 60_000);
     }
-    expect([live(), starts()]).toEqual([retained, started]); // No eager replacements.
+    expect([live(), starts()]).toEqual([retained, started]);
     await run();
     expect(starts()).toBe(started + Number(!retained));
   }
@@ -157,7 +165,6 @@ it.each([
         windowsEncoding: null,
       };
     });
-    // Exercise the real broker and logger without a worker boot or wall-clock timeout.
     vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementation(async (input, options) => {
       clock += 400;
       if (typeof input === "function") {

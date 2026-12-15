@@ -1,24 +1,34 @@
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import fs from "node:fs/promises";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
-import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
+import {
+  isPidDefinitelyDead,
+  isPidDefinitelyDeadAsync,
+  parseLinuxProcessStat,
+} from "../../shared/pid-alive.js";
 import { readDarwinProcessCensus } from "../darwin-process-inspection.js";
+import type { ReleasedProcess } from "./types.js";
 
 export type ProcessCommand =
   | {
       argv: string[];
       executable?: string;
       serviceMarker?: string;
-      /** A JS runtime whose environment Darwin could not bound; argv still classifies. */
       serviceMarkerUnavailable?: true;
       uid?: number;
       owner?: "same" | "different" | "unknown";
     }
   | { argvUnavailable: true; uid: number; owner?: "same" | "different" | "unknown" }
-  | { argvUnavailable: true; uid?: never; owner: "different" };
+  | { argvUnavailable: true; uid?: never; owner: "different" }
+  | {
+      argvUnavailable: true;
+      executable: string;
+      uid?: never;
+      owner?: "same" | "different" | "unknown";
+    };
 
-/** Reject a known unsupported legacy contract before launching application work. */
 export function assertProcessGroupControl(): void {
   if (process.platform !== "linux") {
     return;
@@ -44,7 +54,6 @@ function readLinuxProcessUid(pid: number): number | undefined {
         : null;
     const ids = fields?.slice(1).map(Number);
     const inspectorUid = process.getuid?.();
-    // Any matching credential UID denotes our account; otherwise retain the real UID.
     return ids?.every((uid) => Number.isSafeInteger(uid) && uid <= 0xffff_ffff)
       ? (ids.find((uid) => uid === inspectorUid) ?? ids[0])
       : undefined;
@@ -53,7 +62,6 @@ function readLinuxProcessUid(pid: number): number | undefined {
   }
 }
 
-/** Only kernel absence, observed outside the owned group, confirms extinction. */
 export function isOwnedProcessGroupGone(pgid: number): boolean {
   try {
     process.kill(-pgid, 0);
@@ -70,7 +78,6 @@ export function isOwnedProcessGroupGone(pgid: number): boolean {
   }
 }
 
-/** Stop in-group descendants without killing the anchor that observes their lineage. */
 export function killOwnedProcessGroupMembers(): void {
   for (const { pid, pgid } of readProcessGroupMembers(1_000)) {
     if (pid === process.pid || pgid !== process.pid) {
@@ -86,7 +93,30 @@ export function killOwnedProcessGroupMembers(): void {
   }
 }
 
-/** The caller supplies command inspection; group cleanup only reads native topology. */
+type ProcessGroupMember = {
+  pid: number;
+  ppid?: number;
+  pgid: number;
+  state: string;
+  command?: { ppid: number } & ProcessCommand;
+};
+
+function parseLinuxProcessGroupMember(pid: number, stat: string) {
+  const match = /^(\d+) \([\s\S]*\) (\S) (\d+) (-1|\d+)(?:\s|$)/.exec(stat);
+  if (!match || Number(match[1]) !== pid) {
+    throw new Error("Process group census is unavailable");
+  }
+  return { pid, ppid: Number(match[3]), pgid: Number(match[4]), state: match[2]! };
+}
+
+export async function readLinuxProcessGroupMemberAsync(pid: number) {
+  const stat = await fs.readFile(`/proc/${pid}/stat`, "utf8");
+  return {
+    ...parseLinuxProcessGroupMember(pid, stat),
+    startedAt: parseLinuxProcessStat(pid, stat)?.startedAt ?? null,
+  };
+}
+
 export function* readProcessGroupMembers(
   timeoutMs: number,
   commandInspection?: {
@@ -95,13 +125,7 @@ export function* readProcessGroupMembers(
       owner: "same" | "different" | "unknown",
     ) => ProcessCommand | undefined;
   },
-): Generator<{
-  pid: number;
-  ppid?: number;
-  pgid: number;
-  state: string;
-  command?: { ppid: number } & ProcessCommand;
-}> {
+): Generator<ProcessGroupMember> {
   const includeCommand = commandInspection !== undefined;
   if (process.platform === "linux") {
     const deadline = Date.now() + timeoutMs;
@@ -136,7 +160,6 @@ export function* readProcessGroupMembers(
           }
         }
       } catch (error) {
-        // Foreign processes may disappear between enumeration and their stat read.
         if (pid !== process.pid && ["ENOENT", "ESRCH"].includes(extractErrorCode(error) ?? "")) {
           continue;
         }
@@ -145,16 +168,11 @@ export function* readProcessGroupMembers(
           { cause: error },
         );
       }
-      // comm can contain spaces, newlines and parentheses; pgrp follows PPID
-      // after its final closing parenthesis (Linux procfs stat fields 1..5).
-      // A task reaped during do_task_stat can retain the kernel's pgid=-1 sentinel.
-      const match = /^(\d+) \([\s\S]*\) (\S) (\d+) (-1|\d+)(?:\s|$)/.exec(stat);
-      if (!match || Number(match[1]) !== pid || Date.now() >= deadline) {
+      const member = parseLinuxProcessGroupMember(pid, stat);
+      if (Date.now() >= deadline) {
         throw new Error("Process group census is unavailable");
       }
       if (argv?.length === 0) {
-        // Empty cmdline is normal for kernel threads, but cannot identify a live
-        // userspace process (including a zombie leader with surviving threads).
         const flags = Number(stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[6]);
         const kernelThread = Number.isInteger(flags) && (flags & 0x0020_0000) !== 0;
         if (!kernelThread && !isPidDefinitelyDead(pid)) {
@@ -171,12 +189,12 @@ export function* readProcessGroupMembers(
       }
       yield {
         pid,
-        pgid: Number(match[4]),
-        state: match[2]!,
+        pgid: member.pgid,
+        state: member.state,
         ...(argv
-          ? { command: { ppid: Number(match[3]), argv, ...(uid === undefined ? {} : { uid }) } }
+          ? { command: { ppid: member.ppid, argv, ...(uid === undefined ? {} : { uid }) } }
           : opaqueForeignOwner && uid !== undefined
-            ? { command: { ppid: Number(match[3]), argvUnavailable: true, uid } }
+            ? { command: { ppid: member.ppid, argvUnavailable: true, uid } }
             : {}),
       };
     }
@@ -196,14 +214,12 @@ export function* readProcessGroupMembers(
             : commandInspection?.readDarwinCommand(member.pid, member.owner)
           : undefined;
       } catch (error) {
-        // One unparseable argument image (Intel layout-mismatch) leaves only that PID unknown.
         if (
           !(error instanceof ProcSafeError) ||
           (error.code !== "incomplete" && error.code !== "layout-mismatch")
         ) {
           throw error;
         }
-        // Preserve unknown custody for this PID without dropping later observations.
         yield { ...row, ppid: member.ppid };
         continue;
       }
@@ -247,7 +263,118 @@ export function* readProcessGroupMembers(
   }
 }
 
-/** Advisory retirement timing only; the host owns kernel group-disappearance proof. */
+function isLiveCensusMember({ pid, state }: { pid: number; state: string }): boolean {
+  return !state.startsWith("Z") || (process.platform === "linux" && !isPidDefinitelyDead(pid));
+}
+
+export function isOwnProcfs(): boolean {
+  if (process.platform !== "linux") {
+    return true;
+  }
+  try {
+    return readlinkSync("/proc/self") === String(process.pid);
+  } catch {
+    return false;
+  }
+}
+
+export function isProcessGroupGoneByCensus(pgid: number): boolean {
+  if (!isOwnProcfs()) {
+    return false;
+  }
+  try {
+    for (const member of readProcessGroupMembers(1_000)) {
+      if (member.pgid === pgid && isLiveCensusMember(member)) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readLiveProcessGroups(): Set<number> | undefined {
+  if (!isOwnProcfs()) {
+    return undefined;
+  }
+  try {
+    const live = new Set<number>();
+    for (const member of readProcessGroupMembers(1_000)) {
+      if (!live.has(member.pgid) && isLiveCensusMember(member)) {
+        live.add(member.pgid);
+      }
+    }
+    return live;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function* readLinuxProcessGroupMembersAsync(
+  timeoutMs: number,
+): AsyncGenerator<ReturnType<typeof parseLinuxProcessGroupMember>> {
+  if (process.platform !== "linux") {
+    throw new Error("Asynchronous Linux process census requires Linux");
+  }
+  const deadline = Date.now() + timeoutMs;
+  for (const name of await fs.readdir("/proc")) {
+    if (Date.now() >= deadline) {
+      throw new Error("Process group census exceeded its deadline");
+    }
+    if (!/^\d+$/.test(name)) {
+      continue;
+    }
+    const pid = Number(name);
+    let stat: string;
+    try {
+      stat = await fs.readFile(`/proc/${name}/stat`, "utf8");
+    } catch (error) {
+      if (pid !== process.pid && ["ENOENT", "ESRCH"].includes(extractErrorCode(error) ?? "")) {
+        continue;
+      }
+      throw error;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error("Process group census exceeded its deadline");
+    }
+    yield parseLinuxProcessGroupMember(pid, stat);
+  }
+  if (Date.now() >= deadline) {
+    throw new Error("Process group census exceeded its deadline");
+  }
+}
+
+export async function isOwnProcfsAsync(): Promise<boolean> {
+  if (process.platform !== "linux") {
+    return true;
+  }
+  try {
+    return (await fs.readlink("/proc/self")) === String(process.pid);
+  } catch {
+    return false;
+  }
+}
+
+export async function isProcessGroupGoneByCensusAsync(pgid: number): Promise<boolean> {
+  if (!(await isOwnProcfsAsync())) {
+    return false;
+  }
+  try {
+    for await (const member of readLinuxProcessGroupMembersAsync(1_000)) {
+      if (
+        member.pgid === pgid &&
+        (!member.state.startsWith("Z") || !(await isPidDefinitelyDeadAsync(member.pid)))
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function hasLiveOwnedProcessGroupMembers(timeoutMs = 1_000): boolean | undefined {
   let observedOwner = false;
   try {
@@ -259,11 +386,7 @@ export function hasLiveOwnedProcessGroupMembers(timeoutMs = 1_000): boolean | un
           return undefined;
         }
         observedOwner = true;
-      } else if (
-        pgid === process.pid &&
-        // A zombie leader may retain live Linux threads; share the existing check.
-        (!state.startsWith("Z") || (process.platform === "linux" && !isPidDefinitelyDead(pid)))
-      ) {
+      } else if (pgid === process.pid && isLiveCensusMember({ pid, state })) {
         return true;
       }
     }
@@ -271,4 +394,133 @@ export function hasLiveOwnedProcessGroupMembers(timeoutMs = 1_000): boolean | un
     return undefined;
   }
   return observedOwner ? false : undefined;
+}
+
+const MAX_RELEASED_COMMAND_CHARS = 200;
+
+type ProcessRow = { pid: number; ppid: number; pgid: number; live: boolean; command?: string };
+
+function readLinuxProcessRow(pid: number): ProcessRow | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const command = readFileSync(`/proc/${pid}/cmdline`, "utf8")
+      .split("\0")
+      .filter(Boolean)
+      .join(" ");
+    return {
+      pid,
+      ppid: Number(fields[1]),
+      pgid: Number(fields[2]),
+      live: fields[0] !== "Z" && fields[0] !== "X",
+      command: command || undefined,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function readProcessRows(): ProcessRow[] {
+  if (process.platform === "linux") {
+    return readdirSync("/proc")
+      .filter((name) => /^\d+$/.test(name))
+      .flatMap((name) => readLinuxProcessRow(Number(name)) ?? []);
+  }
+  const listing = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,pgid=,stat=,command="], {
+    encoding: "utf8",
+    timeout: 1_000,
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  if (listing.status !== 0 || listing.error) {
+    throw listing.error ?? new Error(`ps exited with status ${String(listing.status)}`);
+  }
+  return listing.stdout.split("\n").flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    return match
+      ? [
+          {
+            pid: Number(match[1]),
+            ppid: Number(match[2]),
+            pgid: Number(match[3]),
+            live: !match[4]!.startsWith("Z"),
+            command: match[5]!.trim() || undefined,
+          },
+        ]
+      : [];
+  });
+}
+
+export function describeReleasedProcesses(
+  rootPid: number | undefined,
+  adoptedPids: readonly number[] = [],
+): ReleasedProcess[] | undefined {
+  let rows: ProcessRow[];
+  try {
+    rows = readProcessRows();
+  } catch {
+    return undefined;
+  }
+  if (rows.length === 0) {
+    return undefined;
+  }
+  const children = new Map<number, ProcessRow[]>();
+  for (const row of rows) {
+    const siblings = children.get(row.ppid);
+    if (siblings) {
+      siblings.push(row);
+    } else {
+      children.set(row.ppid, [row]);
+    }
+  }
+  const closure = (seeds: Iterable<number>) => {
+    const found = new Set<number>();
+    const queue = [...seeds];
+    for (let pid = queue.pop(); pid !== undefined; pid = queue.pop()) {
+      if (found.has(pid)) {
+        continue;
+      }
+      found.add(pid);
+      queue.push(...(children.get(pid) ?? []).map((child) => child.pid));
+    }
+    return found;
+  };
+  const helpers = closure(
+    (children.get(process.pid) ?? [])
+      .filter((row) => row.pid !== rootPid && !adoptedPids.includes(row.pid))
+      .map((row) => row.pid),
+  );
+  const seeds = rows
+    .filter((row) => adoptedPids.includes(row.pid) || row.pgid === process.pid)
+    .map((row) => row.pid)
+    .filter((pid) => pid !== process.pid && !helpers.has(pid));
+  const released = closure(seeds);
+  return rows
+    .filter((row) => row.live && released.has(row.pid) && !helpers.has(row.pid))
+    .toSorted((left, right) => left.pid - right.pid)
+    .map(describeRow);
+}
+
+function describeRow({ pid, command }: ProcessRow): ReleasedProcess {
+  return command === undefined
+    ? { pid }
+    : {
+        pid,
+        command:
+          command.length > MAX_RELEASED_COMMAND_CHARS
+            ? `${command.slice(0, MAX_RELEASED_COMMAND_CHARS - 1)}…`
+            : command,
+      };
+}
+
+export function describeLiveProcesses(
+  include: (row: { pid: number; pgid: number }) => boolean,
+): ReleasedProcess[] | undefined {
+  try {
+    return readProcessRows()
+      .filter((row) => row.live && include(row))
+      .toSorted((left, right) => left.pid - right.pid)
+      .map(describeRow);
+  } catch {
+    return undefined;
+  }
 }

@@ -1,4 +1,3 @@
-// SQLite backends use native primitives without loading host database lifecycle owners.
 import type { DatabaseSync } from "node:sqlite";
 import type { PostgresSqlConnection } from "../infra/sql-connection.js";
 import type {
@@ -30,8 +29,6 @@ type WorkerSchemaEnsure = <Result = void>(
   transact?: ((install: () => void) => Result) & NoInfer<SyncReturnGuard<Result>>,
 ) => void;
 
-// Private worker callbacks reject inferred thenables without changing released
-// SDK signatures. Keep the native function identities and runtime erasure guards.
 export const runSqliteDeferredTransactionSync: WorkerTransaction = runDeferredTransaction;
 export const runSqliteImmediateTransactionSync: WorkerTransaction = runImmediateTransaction;
 export const runSqliteReadSnapshotSync: WorkerTransaction = runReadSnapshot;
@@ -40,7 +37,6 @@ export const runSqliteSingleStatementSync: <Result>(
   statement: SynchronousSqliteCallback<Result>,
 ) => Result = runSingleStatement;
 
-// The schema owner only passes its synchronous void installer to transact.
 export const ensureOpenClawAgentStandingIntentsSchema =
   // SAFETY: Narrow only that private producer; its released generic signature stays intact.
   ensureStandingIntentsSchema as WorkerSchemaEnsure;
@@ -87,3 +83,5 @@ export { bindSqliteWorkerDatabase } from "../infra/sqlite-worker-binding.js";
 export { withSqlitePostCommitPublications } from "../infra/sqlite-post-commit.js";
 export { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 export { stageOpenClawAgentDatabaseSchemaExtension } from "../state/openclaw-agent-db-schema-extension.worker.js";
+
+export { observeConnection as observeSqliteConnection } from "../infra/database-engine/observation.js";

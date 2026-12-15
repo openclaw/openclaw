@@ -1,12 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { toErrorObject, toStringifiedError } from "@openclaw/normalization-core/error-coercion";
-import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/boundary-path.js";
+import { settleWithCleanup } from "../../infra/error-graph-internal.js";
 import {
   acquireStateDatabaseSchemaLease,
   type captureStateDatabaseAccess,
   type StateDatabaseSchemaLease,
 } from "../../infra/gateway-state-owner.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { retainSqliteWriteAdmissionService } from "../../infra/sqlite-transaction.js";
+import { resolveDatabasePathKeyAsync } from "../../infra/sqlite-worker-identity.js";
 import { createSqliteDatabaseAdmissionRelay } from "../../infra/sqlite-worker-operation-admission.js";
 import type {
   RetainedWorkerTransactionAdmission,
@@ -14,6 +16,7 @@ import type {
 } from "../../infra/sqlite-worker-operation-settlement.js";
 import { recordWorkerMessage } from "../../infra/worker-message-metrics.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-lifecycle.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly.js";
 import {
@@ -32,7 +35,10 @@ import {
 } from "../../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import type { SqliteSessionReclamationAdmissionDiagnostics } from "./session-accessor.sqlite-contract.js";
-import { revokeSqliteReclamationCommit } from "./session-accessor.sqlite-reclamation-commit.js";
+import {
+  createSqliteReclamationCommitGate,
+  revokeSqliteReclamationCommit,
+} from "./session-accessor.sqlite-reclamation-commit.js";
 import {
   observeSqliteMutationWorkerEnd,
   terminateSqliteMutationWorker,
@@ -40,14 +46,12 @@ import {
   type SqliteMutationWorkerTransport,
 } from "./session-accessor.sqlite-worker-transport.js";
 
-/** The database owner closed this request; caller cancellation and completion stay distinct. */
 export class SqliteMutationWorkerRetiredError extends Error {
   constructor() {
     super("SQLite mutation Worker request was revoked");
   }
 }
 
-/** Register before the first await and drain through the parent's retained claim release. */
 export function withSqliteMutationWorkerLifetime<T>(
   options: { agentId: string; path: string; env?: NodeJS.ProcessEnv },
   run: (request: {
@@ -62,7 +66,7 @@ export function withSqliteMutationWorkerLifetime<T>(
   const state = captureOpenClawStateDatabaseReadAdmission(
     resolveOpenClawStateSqlitePath(options.env),
   );
-  const commitGate = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+  const commitGate = createSqliteReclamationCommitGate();
   const controller = new AbortController();
   const revoke = (reason: unknown) => {
     revokeSqliteReclamationCommit(commitGate);
@@ -129,8 +133,8 @@ export type SqliteMutationWorkerValidationOwner =
       isCurrent: () => boolean;
     }
   | {
-      source: { agentId: string; path: string };
-      claim: AgentDatabaseGenerationClaim;
+      source: { agentId: string; path: string; canonicalPath: string };
+      claim: Pick<AgentDatabaseGenerationClaim, "identity" | "incarnation" | "assertCurrent">;
     };
 
 export type SqliteMutationWorkerMessage<Result> =
@@ -145,14 +149,12 @@ export type SqliteMutationWorkerMessage<Result> =
       validation?: OpenClawAgentDatabaseValidation;
     };
 
-/** Transport settlement is separate from the caller's refused authority. */
 export class SqliteMutationWorkerSettledRefusal extends Error {
   constructor(cause: Error) {
     super(cause.message, { cause });
   }
 }
 
-/** Share request authority, not connection lifetime: cold mutations join exit; sweeps join each result. */
 export function runSqliteMutationWorkerRequest<Result>(params: {
   transport: SqliteMutationWorkerTransport;
   operationId: number;
@@ -166,9 +168,9 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
   onCommitRequest?: () => void;
   nativeStopped?: Promise<void>;
   withWriteAdmission: SqliteWorkerWriteAdmission<Result>;
+  onResultReceived?: (result: Result) => void;
   validationOwner?: SqliteMutationWorkerValidationOwner;
   validationPath?: string;
-  /** Opening proof remains revocable and is adopted only against the worker's native identity. */
   readOpeningValidation?: () => OpenClawAgentDatabaseValidation | undefined;
   dispatch?: () => void;
   getFailure?: () => Error | undefined;
@@ -177,9 +179,12 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
   const { transport, operationId } = params;
   const validationOwner = params.validationOwner;
   const validationPath = validationOwner
-    ? "database" in validationOwner
-      ? validationOwner.database.path
-      : validationOwner.source.path
+    ? {
+        canonicalPath:
+          "database" in validationOwner
+            ? readOpenClawAgentDatabaseIdentity(validationOwner.database).canonicalPath
+            : validationOwner.source.canonicalPath,
+      }
     : params.validationPath;
   if (validationOwner && "source" in validationOwner) {
     validationOwner.claim.assertCurrent();
@@ -214,16 +219,12 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
     try {
       validationOwner.claim.assertCurrent();
     } catch {
-      // Retirement after settlement cannot revive proof or reject an acknowledged result.
       return;
     }
     receiveValidation?.(validationOwner.claim.identity, validation);
   };
   const worker = transport.channel;
   return new Promise((resolve, reject) => {
-    // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun Worker fix ships.
-    // TODO(bun): Rely on the Worker's native async resource once Bun ships
-    // https://github.com/oven-sh/bun/pull/42593.
     const runInOperationContext = AsyncLocalStorage.snapshot();
     const settlement = createDeferredCore<SqliteWorkerOperationSettlement>();
     const retained = { settled: settlement.promise, nativeStopped: params.nativeStopped };
@@ -256,7 +257,6 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
     };
     const error = (failure: unknown) =>
       runInOperationContext(() => {
-        // Parent authority failures take precedence over the Worker's generic unwind error.
         transportError ??= toStringifiedError(failure);
       });
     const messageError = (failure: unknown) =>
@@ -314,7 +314,6 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
           finish();
         }
       });
-    // Worker events inherit its first caller; each request must retain its own authority context.
     const receiveInOperationContext = (message: SqliteMutationWorkerMessage<Result>) => {
       if (message.operationId !== operationId) {
         return;
@@ -323,7 +322,6 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
         try {
           params.onCommitRequest?.();
         } catch (failure) {
-          // The rejected shared gate makes the Worker roll back and unwind.
           workerError ??= toStringifiedError(failure);
         }
       } else if (message.type === "admission-request") {
@@ -363,17 +361,25 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
                       maintenanceScope: authority.maintenanceScope,
                     })
                   : undefined;
-              if (assertStateAccess) {
+              const creationPaths = new Set(
+                allowed && authority
+                  ? await Promise.all(
+                      authority.creationPaths.map(resolveIdentityPathViaExistingAncestor),
+                    )
+                  : [],
+              );
+              const validationSource =
+                allowed && typeof validationPath === "string"
+                  ? { canonicalPath: await resolveDatabasePathKeyAsync(validationPath) }
+                  : validationPath;
+              if (allowed) {
                 assertCreationCurrent();
-                assertStateAccess();
+                assertStateAccess?.();
               }
               const metadata =
                 allowed && authority
                   ? createSqliteDatabaseAdmissionRelay(assertCreationCurrent)
                   : undefined;
-              const creationPaths = new Set(
-                authority?.creationPaths.map(resolveIdentityPathViaExistingAncestorSync),
-              );
               if (metadata && authority) {
                 let schemaLease: StateDatabaseSchemaLease | undefined;
                 const assertAccess = () => {
@@ -389,7 +395,7 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
                   assertRequest: assertCreationCurrent,
                   assertAccess,
                   assertCreate(location) {
-                    if (!creationPaths.has(resolveIdentityPathViaExistingAncestorSync(location))) {
+                    if (!creationPaths.has(location)) {
                       throw new Error(
                         "SQLite reclamation creation target differs from its admitted databases",
                       );
@@ -416,41 +422,46 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
                       metadata.service(),
                     )
                   : undefined;
-              try {
-                if (assertStateAccess) {
-                  assertCreationCurrent();
-                  assertStateAccess();
-                }
-                worker.postMessage(
-                  {
-                    type: "admission",
-                    operationId,
-                    allowed,
-                    validation: allowed ? readValidation() : undefined,
-                    integrityRevoked:
-                      allowed && validationPath !== undefined
-                        ? hasRevokedOpenClawAgentDatabaseValidation(validationPath)
-                        : false,
-                    ...(metadata ? { databaseAdmissionPort: metadata.port } : {}),
-                  },
-                  metadata ? [metadata.port] : [],
-                );
-                if (transport.kind === "pooled") {
-                  recordWorkerMessage("admission", "to_worker");
-                }
-                // Refusal holds the FIFO until exit. The owner publishes successful results
-                // before returning this writer section; preliminary admissions release separately.
-                await requested.released.promise;
-                if (metadata?.failure) {
-                  throw toErrorObject(metadata.failure, "SQLite worker admission failed");
-                }
-                return completed && !workerError && !transportError && !params.getFailure?.()
-                  ? result
-                  : undefined;
-              } finally {
-                metadata?.finish();
-                releaseService?.();
-              }
+              return settleWithCleanup(
+                (async () => {
+                  if (assertStateAccess) {
+                    assertCreationCurrent();
+                    assertStateAccess();
+                  }
+                  worker.postMessage(
+                    {
+                      type: "admission",
+                      operationId,
+                      allowed,
+                      validation: allowed ? readValidation() : undefined,
+                      integrityRevoked:
+                        allowed && validationSource !== undefined
+                          ? hasRevokedOpenClawAgentDatabaseValidation(validationSource)
+                          : false,
+                      ...(metadata ? { databaseAdmissionPort: metadata.port } : {}),
+                    },
+                    metadata ? [metadata.port] : [],
+                  );
+                  if (transport.kind === "pooled") {
+                    recordWorkerMessage("admission", "to_worker");
+                  }
+                  await requested.released.promise;
+                  if (metadata?.failure) {
+                    throw toErrorObject(metadata.failure, "SQLite worker admission failed");
+                  }
+                  return completed && !workerError && !transportError && !params.getFailure?.()
+                    ? result
+                    : undefined;
+                })(),
+                async () => {
+                  try {
+                    await metadata?.finish();
+                  } finally {
+                    releaseService?.();
+                  }
+                },
+                "SQLite reclamation and admission cleanup failed",
+              );
             },
             requested.diagnostics,
             retained,
@@ -489,6 +500,7 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
       } else if (message.type === "reclaimed") {
         settlement.resolve({ kind: "completed" });
         result = message.result;
+        params.onResultReceived?.(message.result);
         validation = message.validation;
         if (params.completion === "result") {
           finish();
@@ -504,7 +516,6 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
     try {
       params.dispatch?.();
     } catch (failure) {
-      // Uncertain dispatch is terminal; never replay on a successor Worker.
       fail(failure);
     }
   });

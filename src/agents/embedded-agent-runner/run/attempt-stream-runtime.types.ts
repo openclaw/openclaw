@@ -16,6 +16,10 @@ export type PreparedStreamRuntime = {
   };
   history: Awaited<ReturnType<typeof prepareEmbeddedAttemptHistory>>;
   isProbeSession: boolean;
+  isToolBoundarySafe?: () => boolean;
+  lastReplyScrubbedEndingToolName?: ReturnType<
+    typeof installEmbeddedAttemptStreamGuards
+  >["lastReplyScrubbedEndingToolName"];
   onBlockReplyFlush: Parameters<typeof prepareEmbeddedAttemptStream>[0]["onBlockReplyFlush"];
   promptActiveSession: (
     prompt: string,

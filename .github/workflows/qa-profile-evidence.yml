@@ -221,6 +221,9 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref }}
           fetch-depth: 0
+          filter: tree:0
+          sparse-checkout: "!/*"
+          sparse-checkout-cone-mode: false
 
       - name: Validate selected ref
         id: validate
@@ -307,8 +310,8 @@ jobs:
     needs: validate_selected_ref
     runs-on: &linux_runner_medium >-
       ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
-      toJSON(inputs.runner_group), toJSON('blacksmith-8vcpu-ubuntu-2404'))) ||
-      ('blacksmith-8vcpu-ubuntu-2404') }}
+      toJSON(inputs.runner_group), toJSON(vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404'))) ||
+      (vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') }}
     # Selected-revision code requires the protected QA environment before runner allocation.
     environment: qa-live-shared
     outputs:

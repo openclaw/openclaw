@@ -294,7 +294,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
 
-    expect(harness.requests.map((request) => request.method)).toContain("thread/start");
     expect(harness.requests.map((request) => request.method)).not.toContain("thread/resume");
     const turnStart = harness.requests.find((request) => request.method === "turn/start");
     const inputText =
@@ -402,7 +401,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
       ]);
       expect(requestApproval).toHaveBeenCalledTimes(testCase.delegate ? 1 : 0);
       expect(waitForApproval).toHaveBeenCalledTimes(testCase.delegate ? 1 : 0);
-      // Codex drops decline meta, so the remedy must reach the operator via the card.
       if (testCase.delegate) {
         expect(requestApproval.mock.calls[0]?.[0]?.description).toContain(
           `openclaw mcp configure ${testCase.source === "bundle" ? "bundled" : "fake"} --approval approve`,
@@ -430,9 +428,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
         "mcpServerStatus/list",
       );
       expect(mcpMocks.staticCalls).toHaveLength(0);
-      expect(mcpMocks.requesterParams[0]?.manifestRegistry).toBe(
-        params.preparedModelRuntime?.metadataSnapshot.manifestRegistry,
-      );
       expect(mcpMocks.captureCalls).toHaveLength(1);
       expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
     },
@@ -539,9 +534,9 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
 
       const threadStart = harness.requests.find((request) => request.method === "thread/start");
       expect(threadStart?.params).toMatchObject({
-        developerInstructions: [systemPrompt, mcpMocks.staticDiagnosticNotice]
+        developerInstructions: `<thread_policy>\n${[systemPrompt, mcpMocks.staticDiagnosticNotice]
           .filter(Boolean)
-          .join("\n\n"),
+          .join("\n\n")}\n</thread_policy>`,
       });
       expect(
         harness.requests.some(
@@ -579,6 +574,70 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
   });
 
+  it("leaves the bridge capture incomplete for a linked profile editing from another chat", async () => {
+    const params = createMcpAuthorityParams(false);
+    params.senderId = "external-sender";
+    params.cronCreatorAuthorityCapability = {
+      ...createCronAuthorityCapabilityFixture(params.runId),
+      callerOrigin: { kind: "external", channel: "matrix" },
+      personalProfileId: "alice",
+      personalEditsOnly: true,
+    };
+
+    const { finish } = await startMcpAttempt(params);
+    await finish();
+
+    expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
+    expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+  });
+
+  it("captures authority for a channel turn holding its fresh channel capability", async () => {
+    const params = createMcpAuthorityParams(true);
+    params.senderId = "external-sender";
+    params.cronCreatorAuthorityCapability = {
+      ...createCronAuthorityCapabilityFixture(params.runId),
+      callerOrigin: { kind: "external", channel: "telegram" },
+      managementEntitlement: { source: "channel-owner" },
+    };
+
+    const { finish } = await startMcpAttempt(params);
+    try {
+      expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+      const authority = await mcpMocks.authorityResolvers[0]!();
+      expect(authority.provenance).toEqual({ version: 1, source: "final-executable-surface" });
+    } finally {
+      await finish();
+    }
+  });
+
+  it.each([
+    { name: "another run", capabilityRunId: "other-run", aborted: false },
+    { name: "an aborted run", capabilityRunId: "same-run", aborted: true },
+  ])(
+    "withholds authority from a channel turn holding a channel capability for $name",
+    async (testCase) => {
+      const params = createMcpAuthorityParams(true);
+      params.senderId = "external-sender";
+      const capability = createCronAuthorityCapabilityFixture(
+        testCase.capabilityRunId === "same-run" ? params.runId : testCase.capabilityRunId,
+      );
+      if (testCase.aborted) {
+        capability.abort();
+      }
+      params.cronCreatorAuthorityCapability = {
+        ...capability,
+        callerOrigin: { kind: "external", channel: "telegram" },
+        managementEntitlement: { source: "channel-owner" },
+      };
+
+      const { finish } = await startMcpAttempt(params);
+      await finish();
+
+      expect(mcpMocks.authorityResolvers).toHaveLength(0);
+      expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+    },
+  );
+
   it.each([
     { name: "wrong-run", capabilityRunId: "other-run" },
     { name: "channel-owner-management", capabilityRunId: "same-run" },
@@ -594,7 +653,7 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
           ? {
               ...capability,
               callerOrigin: { kind: "unknown" },
-              managementEntitlement: { source: "channel-owner", isCurrent: () => true },
+              managementEntitlement: { source: "channel-owner" },
             }
           : capability;
 

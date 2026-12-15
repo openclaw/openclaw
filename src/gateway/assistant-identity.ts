@@ -1,7 +1,6 @@
-// Combines agent config and workspace identity files for Control UI display.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { listAgentEntries } from "../agents/agent-scope-config.js";
+import { listAgentEntries, resolveAgentEntry } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import {
   loadAgentIdentityFromWorkspaceAsync,
@@ -51,6 +50,7 @@ const preparedIdentities = new WeakMap<
     string,
     {
       file: AgentIdentityFile | null;
+      entryName?: string;
       name?: string;
       emoji?: string;
       avatar?: string;
@@ -84,8 +84,6 @@ function normalizeAvatarValue(value: string | undefined): string | undefined {
   if (isAvatarUrl(trimmed)) {
     return trimmed;
   }
-  // URI-like values are not local paths. Reject unsupported schemes before
-  // the slash heuristic so a bad high-priority value cannot shadow a fallback.
   if (hasAvatarUriScheme(trimmed) && !isWindowsAbsolutePath(trimmed)) {
     return undefined;
   }
@@ -112,14 +110,12 @@ function normalizeEmojiValue(value: string | undefined): string | undefined {
   return value;
 }
 
-// Presentation may choose the first roster entry even when ambient work needs an explicit owner.
 export function resolveAssistantAgentId(cfg: OpenClawConfig, agentId?: string | null): string {
   return normalizeAgentId(
     agentId ?? tryResolveLegacyCompatibilityAgentId(cfg) ?? listAgentEntries(cfg)[0]?.id ?? "main",
   );
 }
 
-/** Name-only reads need workspace fallback only when the configured name is absent. */
 export async function resolveAssistantIdentityName(
   params: AssistantIdentityParams,
 ): Promise<Pick<ResolvedAssistantIdentity, "agentId" | "name">> {
@@ -132,7 +128,6 @@ export async function resolveAssistantIdentityName(
   return { agentId, name: identity.name };
 }
 
-/** Avatar requests need workspace fallback only when no configured source is usable. */
 export async function resolveAssistantIdentityAvatar(
   params: AssistantIdentityParams,
 ): Promise<Pick<ResolvedAssistantIdentity, "agentId" | "avatar">> {
@@ -147,22 +142,22 @@ export async function resolveAssistantIdentityAvatar(
   return { agentId, avatar: identity.avatar };
 }
 
-/** Resolve the display name/avatar/emoji for an agent-facing assistant identity. */
 export async function resolveAssistantIdentity(
   params: AssistantIdentityParams,
 ): Promise<ResolvedAssistantIdentity> {
   const agentId = resolveAssistantAgentId(params.cfg, params.agentId);
   const workspaceDir = params.workspaceDir ?? resolveAgentWorkspaceDir(params.cfg, agentId);
+  const entry = resolveAgentEntry(params.cfg, agentId);
+  const entryName = entry?.name;
   const {
     name: configuredName,
     emoji: configuredEmoji,
     avatar: configuredAvatar,
-  } = resolveAgentIdentity(params.cfg, agentId) ?? {};
+  } = entry?.identity ?? {};
   const agentName = normalizeIdentityValue("name", configuredName);
   const agentAvatar =
     normalizeAvatarValue(configuredAvatar) ?? normalizeAvatarValue(configuredEmoji);
   const agentEmoji = normalizeEmojiValue(normalizeIdentityValue("emoji", configuredEmoji));
-  // A complete configured identity has no workspace fallback to refresh.
   const fileIdentity =
     workspaceDir && (!agentName || !agentAvatar || !agentEmoji)
       ? await loadAgentIdentityFromWorkspaceAsync(workspaceDir)
@@ -173,6 +168,7 @@ export async function resolveAssistantIdentity(
   if (
     cached &&
     cached.file === fileIdentity &&
+    cached.entryName === entryName &&
     cached.name === configuredName &&
     cached.emoji === configuredEmoji &&
     cached.avatar === configuredAvatar
@@ -183,11 +179,14 @@ export async function resolveAssistantIdentity(
   }
 
   const fileName = normalizeIdentityValue("name", fileIdentity?.name);
+  const displayName = normalizeIdentityValue("name", entryName);
   const resolvedName: [string, AssistantIdentityNameSource] | undefined = agentName
     ? [agentName, "agent"]
     : fileName
       ? [fileName, "workspace"]
-      : undefined;
+      : displayName
+        ? [displayName, "agent"]
+        : undefined;
   const [name, nameSource] = resolvedName ?? [DEFAULT_ASSISTANT_IDENTITY.name, "default"];
 
   const avatarCandidates = [
@@ -208,6 +207,7 @@ export async function resolveAssistantIdentity(
   const identity = { agentId, name, nameSource, avatar, emoji };
   prepared.set(key, {
     file: fileIdentity,
+    entryName,
     name: configuredName,
     emoji: configuredEmoji,
     avatar: configuredAvatar,

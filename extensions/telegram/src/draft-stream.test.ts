@@ -1,3 +1,4 @@
+import { GrammyError } from "grammy";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -9,6 +10,16 @@ import {
 import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./format.js";
 import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js";
 import { buildTelegramRichMarkdownPlan, type TelegramInputRichMessage } from "./rich-message.js";
+
+function floodError(description: string) {
+  const retryAfter = Number(/retry after (\d+)/.exec(description)?.[1]);
+  return new GrammyError(
+    `Call to 'sendMessage' failed! (429: ${description})`,
+    { ok: false, error_code: 429, description, parameters: { retry_after: retryAfter } },
+    "sendMessage",
+    {},
+  );
+}
 
 function createForumDraftStream(api: ReturnType<typeof createMockDraftApi>) {
   return createDraftStream(api, { thread: { id: 99, scope: "forum" } });
@@ -202,9 +213,6 @@ describe("createTelegramDraftStream", () => {
   it("converts <br> joins to newlines before parse_mode=HTML transport", async () => {
     const api = createMockDraftApi();
     const stream = createDraftStream(api, {
-      // Progress drafts join rendered lines with <br>; Bot API parse_mode=HTML
-      // has no <br> tag, so sending it verbatim 400s every multi-line edit and
-      // drops the preview to the unformatted plain fallback.
       renderText: (text) => ({
         text: `<b>Shelling</b><br>🧠 <i>${text}</i>`,
         parseMode: "HTML",
@@ -268,7 +276,6 @@ describe("createTelegramDraftStream", () => {
 
         await vi.advanceTimersByTimeAsync(4_000);
         expect(api.deleteMessage).toHaveBeenCalledWith(123, 17);
-        // The preview may still be visible, so its history copies must stay.
         expect(onPreviewRetired).not.toHaveBeenCalled();
       } finally {
         vi.useRealTimers();
@@ -303,8 +310,6 @@ describe("createTelegramDraftStream", () => {
         expect(api.deleteMessage).toHaveBeenCalledWith(123, 17);
         expect(warn).toHaveBeenCalledWith(expect.stringContaining("cleanup failed"));
 
-        // The old message remains visible, so later pages must not reuse its
-        // single-use reply target after cleanup rejection.
         stream.forceNewMessage();
         await updateAndFlush(stream, "Later preview");
         expectNthPreviewSend(api, 3, "Later preview", { message_thread_id: 42 });
@@ -374,7 +379,7 @@ describe("createTelegramDraftStream", () => {
 
       await vi.advanceTimersByTimeAsync(10_000);
       expect(api.sendMessage).toHaveBeenCalledTimes(2);
-      expect(stream.sendMayHaveLanded()).toBe(true);
+      expect(stream.sendMayHaveLanded("Replacement")).toBe(true);
       expect(api.deleteMessage).not.toHaveBeenCalled();
 
       await stream.clear();
@@ -411,7 +416,7 @@ describe("createTelegramDraftStream", () => {
     await stream.flush();
 
     expect(api.sendMessage).toHaveBeenCalledTimes(2);
-    expect(stream.sendMayHaveLanded?.()).toBe(false);
+    expect(stream.sendMayHaveLanded("Hello")).toBe(false);
     expect(stream.messageId()).toBe(17);
   });
 
@@ -478,10 +483,92 @@ describe("createTelegramDraftStream", () => {
     stream.update("Hello final");
     await stream.stop();
 
-    // Skipped previews do not spend the failure budget that stops the stream.
     expect(api.editMessageText).toHaveBeenLastCalledWith(123, 17, "Hello final");
     expect(stream.lastDeliveredText()).toBe("Hello final");
     expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("preview failed"));
+  });
+
+  it("paces group previews to the group budget and keeps DM previews at one second", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(60_000);
+      const countPreviewCalls = async (chatId: number) => {
+        const api = createMockDraftApi();
+        const stream = createDraftStream(api, { chatId });
+        for (let step = 1; step <= 40; step += 1) {
+          stream.update(`Working on step ${step}`);
+          await vi.advanceTimersByTimeAsync(250);
+        }
+        await stream.stop();
+        return api.sendMessage.mock.calls.length + api.editMessageText.mock.calls.length;
+      };
+
+      expect(await countPreviewCalls(123)).toBe(11);
+      expect(await countPreviewCalls(-100123)).toBe(4);
+    });
+  });
+
+  it("retries a skipped group preview after the reported wait without a newer update", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(60_000);
+      const api = createMockDraftApi();
+      api.sendMessage.mockRejectedValueOnce(
+        floodError(
+          "Too Many Requests: retry after 6 (group budget wait; replaceable update not sent)",
+        ),
+      );
+      const stream = createDraftStream(api, { chatId: -100123 });
+
+      stream.update("Thinking about the request");
+      await vi.advanceTimersByTimeAsync(5_900);
+      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(api.sendMessage).toHaveBeenCalledTimes(2);
+      expect(api.sendMessage).toHaveBeenLastCalledWith(-100123, "Thinking about the request", {});
+      expect(stream.messageId()).toBe(17);
+    });
+  });
+
+  it("cancels a pending local retry when Telegram rejects a newer preview with 429", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(60_000);
+      const api = createMockDraftApi();
+      api.sendMessage
+        .mockRejectedValueOnce(
+          floodError(
+            "Too Many Requests: retry after 5 (group budget wait; replaceable update not sent)",
+          ),
+        )
+        .mockRejectedValueOnce(floodError("Too Many Requests: retry after 2"));
+      const stream = createDraftStream(api, { chatId: -100123 });
+
+      stream.update("Thinking about the request");
+      await vi.advanceTimersByTimeAsync(4_100);
+      stream.update("Thinking about the request again");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.sendMessage).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.sendMessage).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("waits for a newer update after Telegram itself rejects a preview with 429", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(60_000);
+      const api = createMockDraftApi();
+      api.sendMessage.mockRejectedValueOnce(floodError("Too Many Requests: retry after 2"));
+      const stream = createDraftStream(api, { chatId: 123 });
+
+      stream.update("Thinking about the request");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+
+      stream.update("Thinking about the request again");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(api.sendMessage).toHaveBeenCalledTimes(2);
+      expect(api.sendMessage).toHaveBeenLastCalledWith(123, "Thinking about the request again", {});
+    });
   });
 
   it("stops the preview after repeated retryable edit failures", async () => {
@@ -596,8 +683,6 @@ describe("createTelegramDraftStream", () => {
     const onSupersededPreview = vi.fn();
     const text = telegramDraftCodeFixture;
     const stream = createDraftStream(api, {
-      // Plain code body is shorter than HTML-wrapped rich text; keep the limit
-      // under the pre body so pagination still splits across messages.
       maxChars: 30,
       richMessages: true,
       onRetainedPage: onSupersededPreview,

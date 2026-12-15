@@ -26,7 +26,6 @@ import { applyMailboxMessage } from "./mailbox-reader.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
 import { startOpenClawIdPeopleEvents } from "./people-events.js";
 
-// Transport-shaped clients; admission/membership is the real persisted authority.
 function client(connId: string, peerKey?: string, scopes = ["operator.admin"]): GatewayWsClient {
   return {
     connId,
@@ -61,7 +60,6 @@ async function fixture() {
     service,
     effects,
     clients,
-    local,
     owner,
     events,
     broadcast,
@@ -92,6 +90,7 @@ describe("OpenClaw ID People invalidations", () => {
     await applyMailboxMessage(mail.message, {
       submit: (statement) => h.claw.authority.submit(statement, "mailbox"),
       redeem: (redemption, sender) => h.claw.authority.redeem(redemption, sender),
+      redeemNode: (redemption) => h.claw.authority.redeemNode(redemption),
     });
     await requested;
     const admitted = h.next();
@@ -128,7 +127,6 @@ describe("OpenClaw ID People invalidations", () => {
     const disconnected = h.next();
     h.clients.delete(member);
     expect((await disconnected).ids).toEqual(["local", "owner"]);
-    // A prepared guard must see the owner's later removal, not its preparation snapshot.
     const prepared = await h.service.prepareOwnerClientCheck("tunnel", h.claw.w1);
     const removal = await signStatement(
       "Revocation",
@@ -205,6 +203,7 @@ describe("OpenClaw ID People invalidations", () => {
       await applyMailboxMessage(mail.message, {
         submit: (statement) => h.claw.authority.submit(statement, "mailbox"),
         redeem: (redemption, sender) => h.claw.authority.redeem(redemption, sender),
+        redeemNode: (redemption) => h.claw.authority.redeemNode(redemption),
       });
       await requested;
       return { invite, mail };
@@ -274,6 +273,7 @@ describe("OpenClaw ID People invalidations", () => {
     await applyMailboxMessage(mail.message, {
       submit: (statement) => h.claw.authority.submit(statement, "mailbox"),
       redeem: (redemption, sender) => h.claw.authority.redeem(redemption, sender),
+      redeemNode: (redemption) => h.claw.authority.redeemNode(redemption),
     });
     await pendingRequested;
     const pendingExpired = h.next();
@@ -282,7 +282,6 @@ describe("OpenClaw ID People invalidations", () => {
     expect((await h.service.linkStatus()).invites?.every((item) => item.status === "expired")).toBe(
       true,
     );
-    // Certificate display expiry must also invalidate while no tunnel runtime is running.
     const laptop = await generateEd25519Signer();
     const issuedAt = Math.floor(Date.now() / 1000);
     const expiring = await signStatement(

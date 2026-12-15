@@ -23,7 +23,7 @@ function renderComposer({
 }: ComposerOverrides & {
   session?: Partial<GatewaySessionRow>;
   authProfileId?: string | null;
-} = {}) {
+}) {
   const controls = createComposerControlsFixture();
   controls.model.accountSelection = {
     kind: "shared",
@@ -48,8 +48,8 @@ const part = (root: ParentNode, name: string) => root.querySelector(`.context-us
 const contextRingFor = (root: ParentNode) => root.querySelector(".context-ring");
 const compactButton = (root: ParentNode) =>
   root.querySelector<HTMLButtonElement>(".context-usage__actions .chat-context__compact");
-const statsTitle = (root: ParentNode) => part(root, "stats [title]")?.getAttribute("title");
-const defaultSessions = () => ({ sessions: [], defaults: { contextTokens: 200_000 } });
+const statsTitle = (root: ParentNode) =>
+  part(root, 'usage [role="cell"][title]')?.getAttribute("title");
 const textContents = (root: ParentNode, selector: string) =>
   [...root.querySelectorAll(selector)].map((element) => element.textContent);
 
@@ -87,7 +87,7 @@ function planProvider(
 const planUsage = (providers: ModelAuthStatusProvider[]) => ({
   modelAuthStatusResult: { ts: Date.now(), providers },
 });
-const assistant = (overrides: Record<string, unknown> = {}) => ({
+const assistant = (overrides: Record<string, unknown>) => ({
   role: "assistant",
   content: "hello",
   provider: "openai",
@@ -156,7 +156,7 @@ describe("renderChatComposer context usage", () => {
     });
     expect(contextRingFor(container)?.getAttribute("title")).toBe("Context: 89% used");
     expect(part(container, "context-value")?.textContent).toContain("180k");
-    expect(part(container, "title")?.textContent).toBe("Prompt budget");
+    expect(part(container, "header .oc-menu-heading__label")?.textContent).toBe("Prompt budget");
     expect(contextRingFor(container)?.classList.contains("context-ring--warning")).toBe(true);
   });
 
@@ -234,8 +234,8 @@ describe("renderChatComposer context usage", () => {
         session: { modelProvider: "anthropic", estimatedCostUsd: 0.02 },
         providerUsage: planUsage([provider]),
       });
-      expect(part(container, "stats")?.textContent).not.toContain("Cost");
-      expect(part(container, "stats")?.textContent).not.toContain("$0.02");
+      expect(part(container, "usage")?.textContent).not.toContain("Cost");
+      expect(part(container, "usage")?.textContent).not.toContain("$0.02");
       if (scenario !== "no-quota" && scenario !== "expired") {
         expect(container.textContent).toContain("Quota account unknown");
       }
@@ -297,8 +297,8 @@ describe("renderChatComposer context usage", () => {
         ),
     ).toBe(true);
     expect(limits[3]?.querySelector(".context-usage__limit-reset")).toBeNull();
-    expect(part(container, "stats")).not.toBeNull();
-    expect(part(container, "stats")?.textContent).not.toContain("Cost");
+    expect(part(container, "usage")).not.toBeNull();
+    expect(part(container, "usage")?.textContent).not.toContain("Cost");
   });
 
   it("keeps distinct subscription accounts separate when selecting a provider", async () => {
@@ -363,7 +363,7 @@ describe("renderChatComposer context usage", () => {
   it("uses response provenance only when the session provider is absent", () => {
     const session = sessionRow({
       model: "gateway-injected",
-      modelProvider: "openclaw" as string | undefined,
+      modelProvider: "openclaw",
       estimatedCostUsd: 0.03,
     });
     const composerProps = {
@@ -372,7 +372,6 @@ describe("renderChatComposer context usage", () => {
         assistant({ cost: { input: 0.01, output: 0.02 }, responseModel: "gpt-5.5" }),
       ],
       selectedSession: session,
-      sessions: { ...defaultSessions(), sessions: [session] },
       providerUsage: planUsage([weekly("anthropic", "Claude", 25), weekly("openai", "OpenAI", 72)]),
     };
     const providerNames = (container: HTMLElement) =>
@@ -380,13 +379,13 @@ describe("renderChatComposer context usage", () => {
         row.getAttribute("data-provider-icon"),
       );
 
-    const container = renderComposer(composerProps as never);
+    const container = renderComposer(composerProps);
 
     expect(providerNames(container)).toEqual([]);
     expect(statsTitle(container)).toBe("Input $0.01 · Output $0.02");
 
     session.modelProvider = undefined;
-    expect(providerNames(renderComposer(composerProps as never))).toEqual(["codex"]);
+    expect(providerNames(renderComposer(composerProps))).toEqual(["codex"]);
   });
 
   it("selects the authoritative account regardless of response order", async () => {
@@ -442,7 +441,6 @@ describe("renderChatComposer context usage", () => {
         estimatedCostUsd: 0.03,
         modelProvider: "openai",
       },
-      sessions: defaultSessions() as never,
       providerUsage: planUsage([
         planProvider("github-copilot", "Copilot", [["Day", 41]], { type: "token" }),
       ]),
@@ -454,6 +452,25 @@ describe("renderChatComposer context usage", () => {
     for (const text of ["Context window", "Latest run", "Cost", "$0.03"]) {
       expect(popoverText).toContain(text);
     }
+  });
+
+  it("leaves calls without a cache split out of the run cache rate", () => {
+    const unmeasured = (state: string) =>
+      assistant({
+        usage: { input: 1_000, cacheRead: 0, cacheWrite: 0, cacheTelemetry: { state } },
+      });
+    const run = (...calls: unknown[]) =>
+      part(
+        renderComposer({
+          session: { estimatedCostUsd: 0.01 },
+          messages: [{ role: "user", content: "hi" }, ...calls],
+        }),
+        'usage [data-chat-usage-row="run"]',
+      )?.textContent;
+    const measured = assistant({ usage: { input: 10, cacheRead: 990, cacheWrite: 0 } });
+    expect(run(measured, unmeasured("available"))).toContain("49.50%");
+    expect(run(measured, unmeasured("unavailable"))).toContain("99.00%");
+    expect(run(unmeasured("unavailable"))).not.toContain("%");
   });
 
   it("omits the cost tooltip when every recorded cost is zero", () => {
@@ -471,27 +488,27 @@ describe("renderChatComposer context usage", () => {
           usage: { cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
         }),
       ],
-      sessions: defaultSessions() as never,
     });
 
-    expect(part(container, "stats [title]")).toBeNull();
-    expect(part(container, "stats")?.textContent).toContain("$0.00");
+    expect(part(container, 'usage [role="cell"][title]')).toBeNull();
+    expect(part(container, "usage")?.textContent).toContain("$0.00");
   });
 
   it("offers a secondary Compact beside View context in every popover state", () => {
     const onCompact = vi.fn();
-    const render = (overrides: ComposerOverrides & { session?: Partial<GatewaySessionRow> }) =>
-      compactButton(
-        renderComposer({ sessions: defaultSessions() as never, onCompact, ...overrides }),
+    const highUsage = { totalTokens: 190_000 };
+    const state = (overrides: ComposerOverrides & { session?: Partial<GatewaySessionRow> }) => {
+      const button = compactButton(renderComposer({ session: highUsage, onCompact, ...overrides }));
+      return (
+        button && {
+          label: button.textContent,
+          filled: button.classList.contains("chat-context__compact--high"),
+          disabled: button.disabled,
+          busy: button.getAttribute("aria-busy"),
+          title: button.title,
+        }
       );
-    const state = (button: HTMLButtonElement | null) =>
-      button && {
-        label: button.textContent,
-        filled: button.classList.contains("chat-context__compact--high"),
-        disabled: button.disabled,
-        busy: button.getAttribute("aria-busy"),
-        title: button.title,
-      };
+    };
     const ready = {
       label: "Compact",
       filled: false,
@@ -500,33 +517,25 @@ describe("renderChatComposer context usage", () => {
       title: "Summarizes older messages to free up space.",
     };
 
-    expect(compactButton(renderComposer({ session: { totalTokens: 190_000 } }))).toBeNull();
-    // Near the limit the ring carries the warning; the action stays secondary.
+    expect(compactButton(renderComposer({ session: highUsage }))).toBeNull();
     for (const session of [
       { totalTokens: 40_000 },
-      { totalTokens: 190_000 },
-      { totalTokens: 190_000, totalTokensFresh: false },
+      highUsage,
+      { ...highUsage, totalTokensFresh: false },
     ]) {
-      expect(state(render({ session }))).toEqual(ready);
+      expect(state({ session })).toEqual(ready);
     }
-    expect(state(render({ session: { totalTokens: 190_000 }, runActive: true }))).toEqual({
+    expect(state({ runActive: true })).toEqual({
       ...ready,
       disabled: true,
       title: "Available after this reply finishes.",
     });
-    expect(state(render({ session: { totalTokens: 190_000 }, connected: false }))).toEqual({
-      ...ready,
-      disabled: true,
-    });
-    // A compaction the pane already tracks (runtime or another surface) reads as busy.
+    expect(state({ connected: false })).toEqual({ ...ready, disabled: true });
     expect(
-      state(
-        render({
-          session: { totalTokens: 190_000 },
-          runActive: true,
-          compactionStatus: { phase: "active", runId: "run-1", startedAt: 1, completedAt: null },
-        }),
-      ),
+      state({
+        runActive: true,
+        compactionStatus: { phase: "active", runId: "run-1", startedAt: 1, completedAt: null },
+      }),
     ).toEqual({ ...ready, label: "Compacting", disabled: true, busy: "true" });
     expect(onCompact).not.toHaveBeenCalled();
   });
@@ -536,7 +545,6 @@ describe("renderChatComposer context usage", () => {
     const onCompact = vi.fn(() => pending.promise);
     const container = renderComposer({
       session: { totalTokens: 190_000 },
-      sessions: defaultSessions() as never,
       onCompact,
     });
     const details = container.querySelector<HTMLDetailsElement>(".context-usage details")!;
@@ -565,7 +573,6 @@ describe("renderChatComposer context usage", () => {
           totalTokens: 190_000,
           ...(totalTokensFresh === false ? { totalTokensFresh } : {}),
         },
-        sessions: defaultSessions() as never,
       });
       const ring = contextRingFor(container);
       expect(ring?.getAttribute("aria-label")).toBe(
@@ -578,5 +585,31 @@ describe("renderChatComposer context usage", () => {
         expect(container.textContent).not.toContain("Compact");
       }
     }
+  });
+
+  it("shows the prompt cache time as a usage row, never beside the ring", () => {
+    const now = Date.now();
+    const cacheRow = (root: ParentNode) =>
+      root.querySelector('.context-usage__usage [data-chat-usage-row="prompt-cache"]');
+    const cell = (root: ParentNode) => cacheRow(root)?.querySelector<HTMLElement>('[role="cell"]');
+
+    const warm = renderComposer({ session: { promptCacheExpiresAt: now + 3 * 60_000 + 12_000 } });
+    expect(warm.querySelector(".context-usage > :not(details)")).toBeNull();
+    expect(cacheRow(warm)?.querySelector('[role="rowheader"]')?.textContent).toBe("Prompt cache");
+    expect(cell(warm)?.textContent).toMatch(/^warm for 3:1[12]$/);
+    expect(cell(warm)?.tagName).toBe("B");
+
+    const long = renderComposer({ session: { promptCacheExpiresAt: now + 2 * 3_600_000 } });
+    expect(cell(long)?.textContent).toMatch(/^warm until \d/);
+
+    for (const [overrides, text] of [
+      [{ session: { promptCacheExpiresAt: now - 1 } }, "expired"],
+      [{ session: { promptCacheExpiresAt: now + 60_000 }, runActive: true }, "—"],
+    ] as const) {
+      const container = renderComposer(overrides);
+      expect(cell(container)?.textContent).toBe(text);
+      expect(cell(container)?.tagName).toBe("SPAN");
+    }
+    expect(cacheRow(renderComposer({ session: {} }))).toBeNull();
   });
 });

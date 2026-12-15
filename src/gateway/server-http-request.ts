@@ -15,6 +15,7 @@ import { parseDevicePairingJoinRequestPath } from "../pairing/join-code.js";
 import { getWebhookLegacyListener } from "../plugins/http-legacy-listener.js";
 import { NODE_WORKER_BUNDLE_TRANSFER_PATH } from "../worker/node-bundle-install-protocol.js";
 import { resolveAssistantAgentId } from "./assistant-identity.js";
+import { parseBrowserPairRequestPath } from "./browser-pair-route.js";
 import { parseControlUiResourcePath } from "./control-ui-contract.js";
 import { respondNotFound, respondPlainText } from "./control-ui-http-utils.js";
 import {
@@ -24,7 +25,7 @@ import {
 import { controlUiPluginAssetRoot } from "./control-ui-plugin-assets-contract.js";
 import { resolveAssistantMediaRoutePath } from "./control-ui-resource-routes.js";
 import {
-  classifyControlUiRequest,
+  isControlUiHttpRequest,
   isControlUiApprovalDocumentPath,
   isControlUiPluginManagerRequest,
 } from "./control-ui-routing.js";
@@ -55,8 +56,10 @@ import {
 import {
   assertRemoteControlUiIngressCurrent,
   getRemoteControlUiIngressContext,
+  isManagedTailscaleServeRequest,
   markGatewayIngressTransport,
   prepareGatewayIngressAttribution,
+  readGatewayIngressTransport,
 } from "./ingress-attribution.js";
 import { isTrustedProxyAddress } from "./net.js";
 import { normalizePluginNodeCapabilityScopedUrl } from "./plugin-node-capability.js";
@@ -71,6 +74,7 @@ import {
 import {
   getNativeHookRelayModule,
   getControlUiModule,
+  getControlUiAssistantMediaHandler,
   getControlUiPluginAssetsModule,
   getCanvasServeModule,
   getBoardHttpModule,
@@ -84,6 +88,7 @@ import {
   getSessionHistoryHttpModule,
   getSessionKillHttpModule,
   getToolsInvokeHttpModule,
+  getBrowserPairHttpModule,
   getDevicePairingJoinHttpModule,
   getPluginNodeCapabilityAuthModule,
   getHttpAuthUtilsModule,
@@ -103,7 +108,6 @@ import { handleNodeWorkspaceTransferHttpRequest } from "./worker-environments/no
 
 type GatewayHttpRequestStage = () => Promise<boolean> | boolean;
 
-/** Listener and service transports enter the same admission and route owner. */
 export function createGatewayHttpRequestHandler(
   opts: Omit<GatewayHttpServerOptions, "testListener" | "tlsOptions">,
 ): GatewayHttpRequestHandler {
@@ -123,8 +127,7 @@ export function createGatewayHttpRequestHandler(
   } = opts;
   const getResolvedAuth = opts.getResolvedAuth ?? (() => resolvedAuth);
   const loadGatewayConfig = opts.getRuntimeConfig ?? getRuntimeConfig;
-  const controlUiRouteBasePath =
-    controlUiBasePath && controlUiBasePath !== "/" ? controlUiBasePath.replace(/\/$/, "") : "";
+  const controlUiRouteBasePath = normalizeControlUiBasePath(controlUiBasePath);
   const pluginAssetRoot = controlUiPluginAssetRoot(controlUiRouteBasePath);
   const publicSessionRoute = createControlUiSessionRoutes(opts);
   const handleServerRequest = (
@@ -132,7 +135,7 @@ export function createGatewayHttpRequestHandler(
     res: ServerResponse,
     expectation?: "continue" | "reject",
   ) => {
-    if (!getRemoteControlUiIngressContext(req)) {
+    if (!readGatewayIngressTransport(req)) {
       markGatewayIngressTransport(req, opts.ingressTransport ?? { kind: "ordinary" });
     }
     return runGatewayHttpRequest(req, res, opts.httpRequestLifetime, () =>
@@ -152,7 +155,6 @@ export function createGatewayHttpRequestHandler(
   ): Promise<"failed" | undefined> {
     const remoteIngress = getRemoteControlUiIngressContext(req);
     assertRemoteControlUiIngressCurrent(remoteIngress);
-    // Legacy ports retain their plugin's raw URLs and wire responses, not Gateway endpoints.
     if (getWebhookLegacyListener(req)) {
       try {
         if (!(await handlePluginRequest?.(req, res)) && !res.writableEnded && !res.destroyed) {
@@ -172,11 +174,7 @@ export function createGatewayHttpRequestHandler(
       }
       return undefined;
     }
-    // Read only the published snapshot: even liveness and rejection responses need
-    // current headers without depending on config IO or auth resolution.
     setDefaultSecurityHeaders(res, getRuntimeConfigSnapshot()?.gateway?.http?.securityHeaders);
-    // Preserve Node's version/token classification while deferring its response
-    // until admission; reparsing Expect here would change HTTP/1.0 semantics.
     if (expectation === "reject") {
       res.writeHead(417);
       res.end();
@@ -186,7 +184,6 @@ export function createGatewayHttpRequestHandler(
       res.writeContinue();
     }
 
-    // Don't interfere with real WebSocket upgrades; ws handles the 'upgrade' event.
     if (isWebSocketUpgradeRequest(req)) {
       return undefined;
     }
@@ -199,13 +196,12 @@ export function createGatewayHttpRequestHandler(
     }
 
     try {
-      const requestPath = URL.parse(req.url ?? "/", "http://localhost")?.pathname;
-      if (requestPath === undefined) {
+      const requestUrl = URL.parse(req.url ?? "/", "http://localhost");
+      if (!requestUrl) {
         sendGatewayAuthFailure(res, { ok: false, reason: "unauthorized" });
         return undefined;
       }
-      // Share documents and images stay fetchable for previews, but never invite
-      // indexing, including static, unavailable, and rejected responses.
+      const requestPath = requestUrl.pathname;
       if (isControlUiSharePath(requestPath, controlUiRouteBasePath)) {
         res.setHeader("X-Robots-Tag", "noindex, nofollow");
       }
@@ -236,14 +232,24 @@ export function createGatewayHttpRequestHandler(
         return undefined;
       }
 
+      const startup = probeKind === "outside" ? getStartup?.() : undefined;
+      if (
+        startup &&
+        startup.status !== "started" &&
+        (!remoteIngress || remoteRoute === "document")
+      ) {
+        const { serveControlUiStartupRequest } = await import("./control-ui-availability.js");
+        if (await serveControlUiStartupRequest(req, res, startup, requestUrl, opts)) {
+          return undefined;
+        }
+      }
+
       if (probeKind === "outside" || probeKind === "namespace") {
         await opts.waitForRequestRuntime?.();
       }
       const configSnapshot = loadGatewayConfig();
       const controlUiEnabled =
         opts.controlUiEnabled ?? configSnapshot.gateway?.controlUi?.enabled ?? true;
-      // Pin endpoint admission and input limits to the same request snapshot.
-      // Only explicit server overrides survive config reloads.
       const openAiChatCompletionsConfig = configSnapshot.gateway?.http?.endpoints?.chatCompletions;
       const openResponsesConfig = configSnapshot.gateway?.http?.endpoints?.responses;
       const openAiChatCompletionsEnabled =
@@ -256,9 +262,8 @@ export function createGatewayHttpRequestHandler(
       const ingressAttribution = prepareGatewayIngressAttribution({
         req,
         trustedProxies,
+        trustedProxy: getResolvedAuth().trustedProxy,
         allowRealIpFallback,
-        // HTTP authorization must observe Tailnet revocation on the next request.
-        // WebSocket upgrades retain the ordinary cache because they authenticate once.
         tailscaleWhois: (ip) =>
           readTailscaleWhoisIdentity(ip, undefined, { cacheTtlMs: 0, errorTtlMs: 0 }),
       });
@@ -268,16 +273,12 @@ export function createGatewayHttpRequestHandler(
         return undefined;
       }
       if (scopedNodeCapability.rewrittenUrl) {
-        // Scoped capability URLs are normalized before auth/routing so built-in handlers,
-        // plugin route matching, and audit context all see the same canonical path.
         req.url = scopedNodeCapability.rewrittenUrl;
       }
       const scopedRequestPath = scopedNodeCapability.pathname;
       const pluginPathContext = resolvePluginRoutePathContext(scopedRequestPath);
       const nodeCapability = resolvePluginNodeCapabilityRoute?.(pluginPathContext);
       const resolvedAuthValue = getResolvedAuth();
-      // Configured proxies can probe without a client identity; diagnostic details
-      // still require attribution and authorization in the probe owner.
       if (
         !remoteIngress &&
         (ingressAttribution.kind !== "unattributable-proxy" ||
@@ -330,22 +331,8 @@ export function createGatewayHttpRequestHandler(
         config: configSnapshot,
         ...routeAuth,
       };
-      const loadControlUi = () => {
-        const url = req.url ? new URL(req.url, "http://localhost") : undefined;
-        // Media owns its method/query policy, including explicit-allow POSTs.
-        // Classify the current URL so plugin fallthrough cannot load unrelated UI code.
-        return url &&
-          (url.pathname === resolveAssistantMediaRoutePath(controlUiBasePath) ||
-            classifyControlUiRequest({
-              basePath: normalizeControlUiBasePath(controlUiBasePath),
-              pathname: url.pathname,
-              search: url.search,
-              method: req.method,
-              accept: req.headers.accept,
-            }).kind !== "not-control-ui")
-          ? getControlUiModule()
-          : undefined;
-      };
+      const loadControlUi = () =>
+        isControlUiHttpRequest(req, controlUiRouteBasePath) ? getControlUiModule() : undefined;
       const handleControlUiRequest = async () =>
         (await loadControlUi())?.handleControlUiHttpRequest(req, res, {
           ...controlUiRouteOptions,
@@ -418,7 +405,15 @@ export function createGatewayHttpRequestHandler(
         }),
       );
 
-      const devicePairingJoinShortcode = parseDevicePairingJoinRequestPath(scopedRequestPath);
+      const devicePairingJoinShortcode = await parseDevicePairingJoinRequestPath(
+        scopedRequestPath,
+        async (contextPath) =>
+          contextPath === "" ||
+          contextPath === controlUiRouteBasePath ||
+          (await (
+            await getDevicePairingJoinHttpModule()
+          ).isDevicePairingJoinContextPath(contextPath, configSnapshot)),
+      );
       if (devicePairingJoinShortcode !== null) {
         addAdmittedStage(true, async () =>
           (await getDevicePairingJoinHttpModule()).handleDevicePairingJoinHttpRequest({
@@ -428,8 +423,27 @@ export function createGatewayHttpRequestHandler(
         );
       }
 
+      const browserPairAction = controlUiEnabled
+        ? parseBrowserPairRequestPath(scopedRequestPath, controlUiRouteBasePath)
+        : null;
+      if (browserPairAction) {
+        addAdmittedStage(true, async () =>
+          (await getBrowserPairHttpModule()).handleBrowserPairHttpRequest({
+            ...transferRequest,
+            action: browserPairAction,
+            config: configSnapshot,
+          }),
+        );
+      }
+
       addAdmittedStage(scopedRequestPath === PROVIDER_OAUTH_CALLBACK_PATH, () =>
         handleProviderOAuthCallback(req, res),
+      );
+      addAdmittedStage(
+        scopedRequestPath === "/api/chat/video-upload" ||
+          scopedRequestPath === `${controlUiRouteBasePath}/api/chat/video-upload`,
+        async () => (await import("./chat-video-upload.js")).receiveChatVideo(req, res, clients),
+        "video-upload",
       );
       addAdmittedStage(
         scopedRequestPath.startsWith(ARTIFACT_DOWNLOAD_PATH) ||
@@ -442,17 +456,12 @@ export function createGatewayHttpRequestHandler(
           }),
         "artifact",
       );
-      // Before hooks: an operator hooks.path of "/oauth" would otherwise claim
-      // this exact GET and 405 every provider redirect. The claim is exact-path
-      // and config-gated, so preceding hooks cannot shadow any hook route.
       addAdmittedStage(
         req.method === "GET" &&
           scopedRequestPath === "/oauth/mcp/callback" &&
           Boolean(opts.handleMcpOAuthCallbackRequest),
         () => opts.handleMcpOAuthCallbackRequest?.(req, res) ?? false,
       );
-      // The hook owner claims only its configured base path before entering HTTP admission;
-      // this unconditional dispatcher must stay plain so unrelated routes can fall through.
       addRequestStage(true, () => handleHooksRequest(req, res));
       addAdmittedStage(
         Boolean(opts.handleWatchNodeRequest) && scopedRequestPath.startsWith("/api/nodes/watch/"),
@@ -468,7 +477,10 @@ export function createGatewayHttpRequestHandler(
         (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, routeAuth),
       );
       addAdmittedStage(scopedRequestPath === "/tools/invoke", async () =>
-        (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, operatorAuth()),
+        (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, {
+          ...operatorAuth(),
+          isStartupPluginRuntimeReady: opts.isStartupPluginRuntimeReady,
+        }),
       );
       addAdmittedStage(/^\/sessions\/[^/]+\/kill$/.test(scopedRequestPath), async () =>
         (await getSessionKillHttpModule()).handleSessionKillHttpRequest(req, res, routeAuth),
@@ -571,8 +583,6 @@ export function createGatewayHttpRequestHandler(
           isCanvasDocumentHttpPath(scopedRequestPath),
         async () => (await getCanvasServeModule()).handleCanvasDocumentHttpRequest(req, res),
       );
-      // This page must remain reachable when a plugin route is broken so the
-      // operator can disable it. Other explicit plugin routes retain precedence.
       addRequestStage(
         controlUiEnabled &&
           isControlUiPluginManagerRequest({
@@ -589,20 +599,27 @@ export function createGatewayHttpRequestHandler(
         configSnapshot.mcp?.apps?.enabled === true &&
           (mcpAppRoute === "shell" || mcpAppRoute === "view"),
         async () => {
-          const standalone = await getMcpAppStandaloneModule();
-          return await standalone.handleMcpAppStandaloneHttpRequest(req, res, {
+          const { MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE, resolveSandboxOrigin } =
+            await import("./sandbox-view.js");
+          const sandboxOrigin = resolveSandboxOrigin(
+            configSnapshot.mcp?.apps?.sandboxOrigin,
+            isManagedTailscaleServeRequest(req, ingressAttribution),
+          );
+          if (sandboxOrigin === null && (req.method === "GET" || req.method === "HEAD")) {
+            respondPlainText(res, 503, MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE);
+            return true;
+          }
+          return (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {
             sandboxPort: configSnapshot.mcp?.apps?.sandboxPort,
-            sandboxOrigin: configSnapshot.mcp?.apps?.sandboxOrigin,
+            sandboxOrigin: sandboxOrigin ?? undefined,
+            policyContext: opts.getGatewayRequestContext?.(),
           });
         },
       );
-      // Core and recovery routes run first, then plugin routes, then read-only Control UI
-      // surfaces. Non-GET requests the SPA does not claim reach the startup 503 before final 404.
       if (handlePluginRequest && (!remoteIngress || remoteRoute === "plugin-panel")) {
         let pluginAuthorization: Awaited<
           ReturnType<typeof authorizePluginGatewayHttpRequestOrReply>
         > = null;
-        // Auth and dispatch stay separate so authorized context reaches the handler.
         requestStages.push(
           async () => {
             if (
@@ -616,8 +633,6 @@ export function createGatewayHttpRequestHandler(
             ) {
               return false;
             }
-            // Bypass paths come only from activated channel plugins; every other protected
-            // route must authorize before runtime scopes are derived.
             const { authorizePluginGatewayHttpRequestOrReply } = await getHttpAuthUtilsModule();
             const { resolvePluginRouteRuntimeOperatorScopes } =
               await getPluginRouteRuntimeScopesModule();
@@ -630,18 +645,13 @@ export function createGatewayHttpRequestHandler(
             });
             return !pluginAuthorization;
           },
-          () => {
-            if (pluginAuthorization?.requestAuth.hasCurrentClientAuthority?.() === false) {
-              sendGatewayAuthFailure(res, { ok: false, reason: "unauthorized" });
-              return true;
-            }
-            return handlePluginRequest(req, res, pluginPathContext, {
+          () =>
+            handlePluginRequest(req, res, pluginPathContext, {
               gatewayAuthSatisfied: pluginAuthorization !== null,
               gatewayRequestAuth: pluginAuthorization?.requestAuth,
               gatewayRequestOperatorScopes: pluginAuthorization?.operatorScopes,
               gatewayRequestClientIp: requestClientIp,
-            });
-          },
+            }),
         );
       }
 
@@ -678,13 +688,13 @@ export function createGatewayHttpRequestHandler(
           "resource",
         );
       }
-      // Authenticated media also serves non-browser clients when dashboard hosting is disabled.
       addRequestStage(
         scopedRequestPath === resolveAssistantMediaRoutePath(controlUiBasePath),
         async () =>
-          (await loadControlUi())?.handleControlUiAssistantMediaRequest(req, res, {
+          (await getControlUiAssistantMediaHandler(req.url, controlUiBasePath))?.(req, res, {
             ...controlUiRouteOptions,
             agentId: resolveAssistantAgentId(configSnapshot),
+            getGatewayRequestContext: opts.getGatewayRequestContext,
           }) ?? false,
         false,
         "assistant-media",
@@ -699,7 +709,6 @@ export function createGatewayHttpRequestHandler(
       );
       addRequestStage(controlUiEnabled, handleControlUiRequest, false, "document");
 
-      // A completed or disconnected response owns the request even when a stage reports fallthrough.
       for (const stage of requestStages) {
         assertRemoteControlUiIngressCurrent(remoteIngress);
         if ((await stage()) || res.destroyed || res.writableEnded) {
@@ -708,12 +717,16 @@ export function createGatewayHttpRequestHandler(
       }
 
       assertRemoteControlUiIngressCurrent(remoteIngress);
-      // Startup owns sidecar readiness. The plugin registry is still empty here, so an
-      // unclaimed path may be a plugin route that would otherwise dead-end as a transient 404.
       if (opts.isStartupPluginRuntimeReady?.() === false) {
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Retry-After", "1");
         respondPlainText(res, 503, "Plugin runtime is starting");
+        return undefined;
+      }
+      if (opts.isChannelAutostartSuppressed?.() === true) {
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Retry-After", "1");
+        respondPlainText(res, 503, "Channel autostart is suppressed by crash-loop safe mode");
         return undefined;
       }
 

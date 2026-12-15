@@ -123,7 +123,6 @@ afterAll(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  // A timed-out body's finally still needs the PID files while joining its native runner.
   await Promise.allSettled(pendingChildCompletions);
   cleanupTempDirs(tempDirs);
 });
@@ -263,7 +262,6 @@ function createMacosGuest(phases: PhaseRunner): MacosGuest {
   );
 }
 
-// The host wrapper escalates then settles; it exposes no foreign-PID reap signal.
 async function waitForProcessGone(pid: number, signal: AbortSignal): Promise<void> {
   while (isProcessPresent(pid)) {
     await delay(5, undefined, { signal }).catch((error: unknown) => {
@@ -563,7 +561,6 @@ run(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(parentScrip
   const ready = Promise.race([
     receipts.waitFor(readyPath, "ready"),
     closed.then(() => {
-      // PID publication precedes the parent's ready record; receipt delivery is unordered.
       if (!existsSync(readyPath) || !existsSync(grandchildPidPath)) {
         throw new Error("condition was not met before timeout");
       }
@@ -1354,7 +1351,6 @@ if (commandArgs[0] === "list") {
         version: "2026.1.1",
         artifactRoot: tempDir,
         timeout: 20_000,
-        // Darwin exercises the source-relative Python transport beside the script.
         runtimeArgs:
           process.platform === "darwin"
             ? ["--import", "tsx", TS_PATHS.macos]
@@ -1611,8 +1607,6 @@ if (commandArgs[0] === "list") {
   });
 
   it("seeds agent workspace state before OS smoke agent turns", () => {
-    // workspace-state.json was retired (b6535fb8de5: stop writing retired
-    // smoke state); identity/bootstrap seeding remains the contract.
     expect(workspace).not.toContain("workspace-state.json");
     expect(workspace).toContain("IDENTITY.md");
     expect(workspace).toContain("BOOTSTRAP.md");
@@ -1857,9 +1851,7 @@ if (commandArgs[0] === "list") {
         exit: [fakeResult(0, "0\n")],
         tail: () => {
           const until = Date.now() + 30;
-          while (Date.now() < until) {
-            // Simulate a completed log drain that exhausts the phase deadline.
-          }
+          while (Date.now() < until) {}
           return fakeResult(0, "update complete\n");
         },
       },
@@ -2138,8 +2130,6 @@ if (commandArgs[0] === "list") {
       const readyFile = join(tempDir, "ready");
       const drainFile = join(tempDir, "drained");
 
-      // Force descendant startup past the deadline, then release the real timeout
-      // callback only after signal handlers are installed. Cleanup timers stay real.
       const result = runNode(drainableProcessTreeScript(25), {
         check: false,
         env: {
@@ -2200,7 +2190,6 @@ if (commandArgs[0] === "list") {
       const fixture = deadlineFixture("openclaw-parallels-host-command-pipes-");
       const { grandchildPidPath, deadlineFile } = fixture;
       let grandchildPid = 0;
-      // Outlive the assertion bound, but self-clean if PID setup fails.
       const grandchildScript = "setTimeout(() => process.exit(0), 3_000);";
       const parentScript = [
         "const { spawn } = require('node:child_process');",
@@ -2225,12 +2214,10 @@ if (commandArgs[0] === "list") {
             ...fixture.env,
             GRANDCHILD_PID_PATH: grandchildPidPath,
           },
-          // Let the command spawn its pipe holder before exercising timeout settlement.
           timeoutMs: 200,
         });
 
         const durationMs = Date.now() - startedAt;
-        // The renamed path publishes a complete PID even if timeout settles first.
         expect(existsSync(grandchildPidPath)).toBe(true);
         grandchildPid = Number(readFileSync(grandchildPidPath, "utf8"));
 

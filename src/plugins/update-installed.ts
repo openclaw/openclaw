@@ -9,6 +9,8 @@ import {
   readInstalledPackageVersion,
 } from "../infra/package-update-utils.js";
 import { resolveUserPath } from "../utils.js";
+import { resolveCompatibilityHostVersion } from "../version.js";
+import { detectBundleManifestFormat, loadBundleManifest } from "./bundle-manifest.js";
 import {
   resolveBundledPluginSources,
   resolveSourceCheckoutBundledPluginIds,
@@ -33,7 +35,8 @@ import {
   PLUGIN_INSTALL_ERROR_CODE,
   resolvePluginInstallDir,
 } from "./install.js";
-import { buildNpmResolutionInstallFields, recordPluginInstall } from "./installs.js";
+import { buildNpmResolutionInstallFields, artifactKey, recordPluginInstall } from "./installs.js";
+import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
 import type { PackageManifest } from "./manifest.js";
 import {
@@ -45,6 +48,10 @@ import {
   auditDeclaredOpenClawHostDependency,
   repairInstalledOpenClawHostLinks,
 } from "./plugin-peer-link.js";
+import {
+  buildManagedPluginDependencyStatus,
+  normalizePluginDependencySpecs,
+} from "./status-dependencies-core.js";
 import {
   buildClawHubTrustSkippedOutcome,
   buildDryRunPluginUpdateOutcome,
@@ -59,19 +66,16 @@ import {
   type NpmPluginUpdateSuccess,
 } from "./update-attempt.js";
 import { preparePluginUpdateCapabilityConsent } from "./update-capability-consent.js";
-import {
-  hasRunnableInstalledNpmPayload,
-  migratePluginConfigId,
-  resolveRecordedExtensionsDir,
-} from "./update-config.js";
+import { migratePluginConfigId, resolveRecordedExtensionsDir } from "./update-config.js";
 import {
   reconcileDuplicateNpmPluginAliases,
   stageDuplicateNpmPluginAlias,
 } from "./update-duplicate-aliases.js";
 import { prepareNpmPluginUpdateMetadata } from "./update-npm-metadata.js";
+import { canRetainInstalledNpmPayload } from "./update-retention.js";
 import {
+  createStablePluginUpdateVersionPolicy,
   expectedIntegrityForNpmUpdate,
-  isNpmMetadataCompatibleWithCurrentHost,
   isPluginInstallRecordUpdateSource,
   resolveClawHubNpmUpdateFallback,
   resolveClawHubUpdateSpecs,
@@ -86,7 +90,7 @@ import {
   resolveRecordedClawHubPackage,
   runPluginUpdateWithClawHubLease,
 } from "./update-template-lifecycle.js";
-import { reconcileUnchangedUpdate } from "./update-unchanged.js";
+import { reconcileRetainedSpec, reconcileUnchangedUpdate } from "./update-unchanged.js";
 
 export async function updateNpmInstalledPlugins(
   params: UpdateInstalledPluginsParams,
@@ -111,12 +115,14 @@ async function runInstalledPluginUpdate(
   const normalizedPluginConfig = params.skipDisabledPlugins
     ? normalizePluginsConfig(params.config.plugins)
     : undefined;
-  const bundled = resolveBundledPluginSources({});
-  const sourceBundledIds = resolveSourceCheckoutBundledPluginIds({
-    config: params.config,
-    installRecords: installs,
-    bundledSources: bundled,
-  });
+  const bundled = targets.size > 0 ? resolveBundledPluginSources({}) : undefined;
+  const sourceBundledIds = bundled
+    ? resolveSourceCheckoutBundledPluginIds({
+        config: params.config,
+        installRecords: installs,
+        bundledSources: bundled,
+      })
+    : undefined;
   const outcomes: PluginUpdateOutcome[] = [];
   const installOwnerMigrations: Record<string, string> = {};
   let next = params.config;
@@ -139,6 +145,9 @@ async function runInstalledPluginUpdate(
   const completedCanonicalUpdates = new Set<string>();
 
   for (const pluginId of targets) {
+    if (params.signal?.aborted) {
+      break;
+    }
     if (params.skipIds?.has(pluginId)) {
       recordSkippedOutcome(pluginId, `Skipping "${pluginId}" (already updated).`);
       continue;
@@ -150,7 +159,7 @@ async function runInstalledPluginUpdate(
       continue;
     }
 
-    if (sourceBundledIds.has(pluginId)) {
+    if (sourceBundledIds?.has(pluginId)) {
       const message = formatSourceBundledPluginNotice(pluginId);
       outcomes.push({ pluginId, status: "unchanged", code: "source-bundled-plugin", message });
       logger.warn?.(message);
@@ -179,7 +188,6 @@ async function runInstalledPluginUpdate(
     const officialClawHubSpec = params.syncOfficialPluginInstalls
       ? trustedOfficialClawHubInstall?.clawhubSpec
       : undefined;
-    // Catalog-verified targeted updates inherit the core channel; explicit and third-party selectors stay authoritative.
     const updateChannel =
       params.updateChannel ??
       (trustedOfficialNpmSpec || trustedOfficialClawHubInstall
@@ -232,8 +240,9 @@ async function runInstalledPluginUpdate(
     }
     const clawhubSpecs =
       record.source === "clawhub"
-        ? resolveClawHubUpdateSpecs({
+        ? await resolveClawHubUpdateSpecs({
             record,
+            timeoutMs: params.timeoutMs,
             officialSpec: trustedOfficialClawHubInstall?.clawhubSpec,
             officialSpecOverride: officialClawHubSpec,
             updateChannel,
@@ -256,7 +265,6 @@ async function runInstalledPluginUpdate(
       npmSpecs?.npmResolution && effectiveSpec
         ? { spec: effectiveSpec, metadata: npmSpecs.npmResolution }
         : undefined;
-    // Keep catalog integrity bound to its exact spec through probing, never to overrides or channels.
     const catalogExpectedIntegrity =
       trustedOfficialNpmInstall && effectiveSpec === trustedOfficialNpmInstall.npmSpec
         ? trustedOfficialNpmInstall.expectedIntegrity?.trim()
@@ -267,6 +275,13 @@ async function runInstalledPluginUpdate(
         : record.source === "clawhub"
           ? clawhubSpecs?.recordSpec
           : record.spec;
+    const minimumStableVersion =
+      npmSpecs?.minimumStableVersion ?? clawhubSpecs?.minimumStableVersion;
+    if (minimumStableVersion && record.spec !== recordSpec) {
+      logger.warn?.(
+        `Plugin "${pluginId}" follows stable: replacing saved selector ${record.spec} with ${recordSpec} after a successful update.`,
+      );
+    }
     const trustedSourceLinkedOfficialInstall = Boolean(
       npmTarget?.officialPackageName &&
       parseRegistryNpmSpec(effectiveSpec ?? "")?.name === npmTarget.officialPackageName,
@@ -289,7 +304,7 @@ async function runInstalledPluginUpdate(
     }
 
     if (record.source === "clawhub" || record.source === "marketplace") {
-      const bundledSource = bundled.get(pluginId);
+      const bundledSource = bundled?.get(pluginId);
       if (
         bundledSource?.version &&
         record.version &&
@@ -333,6 +348,17 @@ async function runInstalledPluginUpdate(
       installedManifest = readInstalledPackageManifest(installPath) as PackageManifest | undefined;
       currentVersion =
         typeof installedManifest?.version === "string" ? installedManifest.version : undefined;
+      if (
+        !currentVersion &&
+        record.source === "clawhub" &&
+        record.clawhubFamily === "bundle-plugin"
+      ) {
+        const bundleFormat = detectBundleManifestFormat(installPath);
+        const bundle = bundleFormat && loadBundleManifest({ rootDir: installPath, bundleFormat });
+        if (bundle?.ok && bundle.manifest.id === pluginId) {
+          currentVersion = bundle.manifest.version;
+        }
+      }
     } catch (err) {
       recordFailure(
         pluginId,
@@ -356,9 +382,12 @@ async function runInstalledPluginUpdate(
       code?: string,
       source: "npm" | "clawhub" = "npm",
     ): Promise<void> => {
+      if (minimumStableVersion) {
+        logger.warn?.(
+          `Keeping "${pluginId}" at ${currentVersion ?? record.version ?? "its installed version"}: no compatible stable update was installed. ${message}`,
+        );
+      }
       let installedPayloadRunnable = false;
-      // Metadata failures precede target availability; core sync must retain a
-      // runnable install during a registry outage when retention is requested.
       if (
         retainOnUnavailable &&
         (code === PLUGIN_INSTALL_ERROR_CODE.NPM_METADATA_FAILURE ||
@@ -366,17 +395,12 @@ async function runInstalledPluginUpdate(
         !params.dryRun &&
         currentVersion
       ) {
-        const compatible = isNpmMetadataCompatibleWithCurrentHost(
-          { packageOpenClaw: installedManifest?.openclaw },
-          { hostVersion: params.coreVersion, allowLegacyBareSemver: true },
-        );
-        try {
-          installedPayloadRunnable =
-            compatible &&
-            (await hasRunnableInstalledNpmPayload({ installPath, manifest: installedManifest }));
-        } catch {
-          // Damaged or unreadable payloads do not qualify for retention.
-        }
+        installedPayloadRunnable = await canRetainInstalledNpmPayload({
+          currentHostVersion: params.coreVersion ?? resolveCompatibilityHostVersion(),
+          pluginId,
+          installPath,
+          manifest: installedManifest,
+        });
       }
       if (retainOnUnavailable && installedPayloadRunnable) {
         const retainedMessage =
@@ -402,6 +426,12 @@ async function runInstalledPluginUpdate(
     const extensionsDir = resolveRecordedExtensionsDir({
       pluginId,
       installPath,
+    });
+    const stableVersion = createStablePluginUpdateVersionPolicy({
+      pluginId,
+      currentVersion: currentVersion ?? record.version,
+      minimumStableVersion,
+      logger,
     });
 
     if (
@@ -429,6 +459,7 @@ async function runInstalledPluginUpdate(
         if (
           currentVersion &&
           prepared.unchangedEligible &&
+          !stableVersion.error(metadataResult.metadata.version) &&
           !(await auditDeclaredOpenClawHostDependency({
             packageDir: installPath,
             packageName: pluginId,
@@ -437,7 +468,13 @@ async function runInstalledPluginUpdate(
             currentVersion,
             record,
             metadata: metadataResult.metadata,
-          })
+          }) &&
+          buildManagedPluginDependencyStatus({
+            rootDir: installPath,
+            dependencyRootDir:
+              resolveRetainedManagedNpmInstallPackageInfo(installPath)?.projectRoot ?? installPath,
+            ...normalizePluginDependencySpecs(installedManifest ?? {}),
+          }).requiredInstalled
         ) {
           const unchanged = await reconcileUnchangedUpdate({
             config: next,
@@ -474,6 +511,7 @@ async function runInstalledPluginUpdate(
       }
     }
 
+    const canRetainInstalled = currentVersion && !stableVersion.error(currentVersion);
     const capabilityConsent = preparePluginUpdateCapabilityConsent({
       config: params.config,
       pluginId,
@@ -497,9 +535,13 @@ async function runInstalledPluginUpdate(
           timeoutMs: params.timeoutMs,
           workTimeoutMs: params.workTimeoutMs,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
-          onBeforePluginArtifactCommit: capabilityConsent.onBeforePluginArtifactCommit,
+          onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
+          onBeforePluginArtifactCommit: stableVersion.beforeCommit(
+            capabilityConsent.onBeforePluginArtifactCommit,
+          ),
           expectedIntegrity,
-          clawhubSpecs,
+          clawhubFallbackSpec: clawhubSpecs?.fallbackSpec,
+          retainInstalled: canRetainInstalled ? { record, installPath } : undefined,
           officialNpmFallback,
           trustedSourceLinkedOfficialInstall,
           expectedReplacementPluginId: replacementPluginId,
@@ -521,7 +563,6 @@ async function runInstalledPluginUpdate(
     if (attempt.kind === "exception") {
       const error = attempt.error;
       if (error instanceof ManagedPluginLifecycleError && error.capabilityConsent) {
-        // Staging was rolled back; pending consent must not disable the previous installation.
         outcomes.push({
           pluginId,
           status: "error",
@@ -537,7 +578,7 @@ async function runInstalledPluginUpdate(
       continue;
     }
 
-    const { result, activeClawHubInstallSpec, channelFallbackSuffix, npmFallbackSpec } = attempt;
+    const { result, activeClawHubInstallSpec, sourceFallbackSuffix, npmFallbackSpec } = attempt;
     if (!result.ok) {
       const trustSkipCode =
         record.source === "clawhub" && resolveClawHubTrustSkipCode({ result, currentVersion });
@@ -575,13 +616,19 @@ async function runInstalledPluginUpdate(
               ? `Failed to ${phase} ${pluginId}: ${result.error} (git ${effectiveSpec}).`
               : `Failed to ${phase} ${pluginId}: ${result.error} (marketplace plugin ${record.marketplacePlugin} from ${record.marketplaceSource}).`;
       await recordSourceFailure(
-        message + channelFallbackSuffix,
+        message + sourceFallbackSuffix,
         code,
         record.source === "clawhub" && !npmFallbackSpec ? "clawhub" : "npm",
       );
       continue;
     }
     if (params.dryRun) {
+      const stableError = stableVersion.error(result.version);
+      if (stableError) {
+        logger.warn?.(stableError);
+        recordSkippedOutcome(pluginId, stableError);
+        continue;
+      }
       outcomes.push(
         await buildDryRunPluginUpdateOutcome({
           pluginId,
@@ -592,7 +639,7 @@ async function runInstalledPluginUpdate(
           hasSpecOverride: Boolean(npmSpecOverride),
           updateChannel,
           timeoutMs: params.timeoutMs,
-          channelFallbackSuffix,
+          sourceFallbackSuffix,
           checkNewerExactPinnedClawHubDefaultLine:
             Boolean(trustedOfficialClawHubInstall) && recordSpec === record.spec,
         }),
@@ -601,57 +648,64 @@ async function runInstalledPluginUpdate(
       continue;
     }
 
-    const resolvedPluginId = result.pluginId;
-    retainPluginInstallTransaction(params, result);
-    if (resolvedPluginId !== pluginId) {
-      installOwnerMigrations[pluginId] = resolvedPluginId;
-      next = migratePluginConfigId(next, pluginId, resolvedPluginId);
-    }
-
     const nextVersion = result.version ?? (await readInstalledPackageVersion(result.targetDir));
-    let installRecord: PluginInstallRecord;
-    if (record.source === "npm" || npmFallbackSpec) {
-      const npmResult = result as NpmPluginUpdateSuccess;
-      installRecord = {
-        source: "npm",
-        spec: npmFallbackSpec ?? recordSpec,
-        ...buildNpmResolutionInstallFields(npmResult.npmResolution),
-      };
-    } else if (record.source === "clawhub") {
-      const clawhubResult = result as ClawHubPluginUpdateSuccess;
-      installRecord = {
-        ...buildClawHubPluginInstallRecordFields(clawhubResult.clawhub),
-        spec: recordSpec ?? record.spec ?? `clawhub:${record.clawhubPackage!}`,
-      };
-    } else if (record.source === "git") {
-      const gitResult = result as GitPluginUpdateSuccess;
-      installRecord = {
-        source: "git",
-        spec: effectiveSpec ?? record.spec,
-        resolvedAt: gitResult.git.resolvedAt,
-        gitUrl: gitResult.git.url,
-        gitRef: gitResult.git.ref,
-        gitCommit: gitResult.git.commit,
-      };
+    if (record.source === "clawhub" && "unchanged" in result && result.unchanged) {
+      const retainedConfig = reconcileRetainedSpec(next, pluginId, record, recordSpec);
+      changed ||= retainedConfig !== next;
+      next = retainedConfig;
     } else {
-      const marketplaceResult = result as MarketplacePluginUpdateSuccess;
-      installRecord = {
-        source: "marketplace",
-        marketplaceName: marketplaceResult.marketplaceName ?? record.marketplaceName,
-        marketplaceSource: record.marketplaceSource,
-        marketplacePlugin: record.marketplacePlugin,
-      };
+      const resolvedPluginId = result.pluginId;
+      changed = retainPluginInstallTransaction(params, result) || changed;
+      if (resolvedPluginId !== pluginId) {
+        installOwnerMigrations[pluginId] = resolvedPluginId;
+        changed = true;
+        next = migratePluginConfigId(next, pluginId, resolvedPluginId);
+      }
+
+      let installRecord: PluginInstallRecord;
+      if (record.source === "npm" || npmFallbackSpec) {
+        const npmResult = result as NpmPluginUpdateSuccess;
+        installRecord = {
+          source: "npm",
+          spec: npmFallbackSpec ?? recordSpec,
+          ...buildNpmResolutionInstallFields(npmResult.npmResolution),
+        };
+      } else if (record.source === "clawhub") {
+        const clawhubResult = result as ClawHubPluginUpdateSuccess;
+        installRecord = {
+          ...buildClawHubPluginInstallRecordFields(clawhubResult.clawhub),
+          spec: recordSpec ?? record.spec ?? `clawhub:${record.clawhubPackage!}`,
+        };
+      } else if (record.source === "git") {
+        const gitResult = result as GitPluginUpdateSuccess;
+        installRecord = {
+          source: "git",
+          spec: effectiveSpec ?? record.spec,
+          resolvedAt: gitResult.git.resolvedAt,
+          gitUrl: gitResult.git.url,
+          gitRef: gitResult.git.ref,
+          gitCommit: gitResult.git.commit,
+        };
+      } else {
+        const marketplaceResult = result as MarketplacePluginUpdateSuccess;
+        installRecord = {
+          source: "marketplace",
+          marketplaceName: marketplaceResult.marketplaceName ?? record.marketplaceName,
+          marketplaceSource: record.marketplaceSource,
+          marketplacePlugin: record.marketplacePlugin,
+        };
+      }
+      next = recordPluginInstall(
+        next,
+        capabilityConsent.acceptInstallRecord({
+          pluginId: resolvedPluginId,
+          ...installRecord,
+          installPath: result.targetDir,
+          version: nextVersion,
+        }),
+      );
+      changed ||= artifactKey(record) !== artifactKey(next.plugins?.installs?.[pluginId]);
     }
-    next = recordPluginInstall(
-      next,
-      capabilityConsent.acceptInstallRecord({
-        pluginId: resolvedPluginId,
-        ...installRecord,
-        installPath: result.targetDir,
-        version: nextVersion,
-      }),
-    );
-    changed = true;
     completedCanonicalUpdates.add(pluginId);
 
     outcomes.push(
@@ -661,7 +715,7 @@ async function runInstalledPluginUpdate(
         result,
         currentVersion,
         nextVersion,
-        channelFallbackSuffix,
+        sourceFallbackSuffix,
         checkNewerExactPinnedClawHubDefaultLine:
           Boolean(trustedOfficialClawHubInstall) && recordSpec === record.spec,
         updateChannel,

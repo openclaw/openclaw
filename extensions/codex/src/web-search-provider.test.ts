@@ -13,7 +13,6 @@ import type { CodexAppServerStartOptions } from "./app-server/config.js";
 import { isJsonObject, type JsonValue } from "./app-server/protocol.js";
 import * as shared from "./app-server/shared-client.js";
 import { createCodexWebSearchProvider } from "./web-search-provider.js";
-// Loads the provider's lazy runtime at collection, outside the first test's deadline.
 import "./web-search-provider.runtime.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -134,6 +133,32 @@ function searchFixture(options?: Parameters<typeof createFakeClient>[0], pluginC
 }
 
 describe("codex web search provider", () => {
+  it("uses the selected model and exact profile instead of the native default", async () => {
+    const { client, requests } = createFakeClient({
+      models: [baseModel("gpt-5.5"), baseModel("gpt-5.4")],
+    });
+    let selectedProfile: string | null | undefined;
+    vi.spyOn(shared, "createIsolatedCodexAppServerClient").mockImplementation(async (options) => {
+      selectedProfile = options?.authProfileId;
+      return client;
+    });
+    const provider = createCodexWebSearchProvider();
+    const result = await createSearchTool(provider)?.execute(
+      { query },
+      {
+        modelSelection: { provider: "openai", model: "gpt-5.4", authProfileId: "openai:research" },
+      },
+    );
+    expect(selectedProfile).toBe("openai:research");
+    expect(requests.find((request) => request.method === "thread/start")?.params).toMatchObject({
+      model: "gpt-5.4",
+      modelProvider: "openai",
+    });
+    expect(result).toMatchObject({
+      model: "gpt-5.4",
+      citations: [{ url: "https://example.com/source", title: "Source" }],
+    });
+  });
   it("registers a selectable keyless provider contract", () => {
     const provider = createContractCodexWebSearchProvider();
 

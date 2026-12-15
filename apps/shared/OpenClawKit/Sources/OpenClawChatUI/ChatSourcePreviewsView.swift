@@ -1,12 +1,41 @@
-import ImageIO
 import SwiftUI
 
 @MainActor
 struct ChatSourcePreviewsView: View {
     let sources: [ChatSourcePreview]
-    let contextRevision: UUID
-    let faviconsEnabled: Bool
-    let loadFavicon: @MainActor @Sendable (String) async -> Data?
+    #if os(iOS)
+    @State private var showsSources = false
+    @ScaledMetric(relativeTo: .footnote) private var labelSize: CGFloat = 13
+
+    var body: some View {
+        Button {
+            self.showsSources = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "globe")
+                Text(verbatim: Self.sourceCount(self.sources.count))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: self.labelSize * 0.6, weight: .semibold))
+                    .accessibilityHidden(true)
+            }
+            .font(OpenClawChatTypography.footnote)
+            .foregroundStyle(.secondary)
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("chat-source-previews")
+        .sheet(isPresented: self.$showsSources) {
+            ChatSourcesSheet(sources: self.sources)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    static func sourceCount(_ count: Int) -> String {
+        String(AttributedString(localized: "^[\(count) source](inflect: true)").characters)
+    }
+    #else
     @State private var selectedSource: ChatSourcePreview?
 
     var body: some View {
@@ -26,12 +55,10 @@ struct ChatSourcePreviewsView: View {
                         .accessibilityLabel(Text(verbatim: "\(source.title), \(source.domain)"))
                         .accessibilityHint(String(localized: "Shows recorded source preview"))
                         .accessibilityIdentifier("chat-source-preview-card")
-                        #if os(macOS)
                         .popover(isPresented: self.isSelected(source), arrowEdge: .bottom) {
                             ChatSourcePreviewDetail(source: source) { self.selectedSource = nil }
                                 .frame(width: 320)
                         }
-                        #endif
                     }
                 }
                 .padding(.vertical, 2)
@@ -44,15 +71,6 @@ struct ChatSourcePreviewsView: View {
                 self.selectedSource = sources.first { $0.id == selected.id }
             }
         }
-        #if os(iOS)
-        .sheet(item: self.$selectedSource) { source in
-            ScrollView {
-                ChatSourcePreviewDetail(source: source) { self.selectedSource = nil }
-            }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
-        #endif
     }
 
     private func card(_ source: ChatSourcePreview) -> some View {
@@ -63,11 +81,7 @@ struct ChatSourcePreviewsView: View {
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 5) {
-                ChatSourceFavicon(
-                    host: source.domain,
-                    contextRevision: self.contextRevision,
-                    enabled: self.faviconsEnabled,
-                    load: self.loadFavicon)
+                ChatSourceFavicon(host: source.domain)
                 Text(verbatim: source.domain)
                     .font(OpenClawChatTypography.caption2)
                     .lineLimit(1)
@@ -82,7 +96,6 @@ struct ChatSourcePreviewsView: View {
         .contentShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    #if os(macOS)
     private func isSelected(_ source: ChatSourcePreview) -> Binding<Bool> {
         Binding(
             get: { self.selectedSource?.id == source.id },
@@ -91,6 +104,88 @@ struct ChatSourcePreviewsView: View {
     #endif
 }
 
+#if os(iOS)
+private struct ChatSourcesSheet: View {
+    let sources: [ChatSourcePreview]
+    @Environment(\.dismiss) private var dismiss
+    @State private var path: [String] = []
+
+    var body: some View {
+        NavigationStack(path: self.$path) {
+            List(self.sources) { source in
+                NavigationLink(value: source.id) {
+                    HStack(spacing: 10) {
+                        ChatSourceFavicon(host: source.domain)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: source.title).font(OpenClawChatTypography.body)
+                            Text(verbatim: source.domain)
+                                .font(OpenClawChatTypography.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("chat-source-preview-card")
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Sources")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { self.dismiss() }
+                }
+            }
+            .navigationDestination(for: String.self) { id in
+                if let source = self.sources.first(where: { $0.id == id }) {
+                    self.detail(source)
+                }
+            }
+        }
+        .onChange(of: self.sources) { _, sources in
+            self.path.removeAll { id in !sources.contains { $0.id == id } }
+        }
+    }
+
+    private func detail(_ source: ChatSourcePreview) -> some View {
+        List {
+            if let excerpt = source.excerpt, !excerpt.isEmpty {
+                Section {
+                    Text(verbatim: excerpt)
+                        .font(OpenClawChatTypography.callout)
+                        .textSelection(.enabled)
+                } header: {
+                    Text(source.excerptKind == .page ? "Page excerpt" : "Search snippet")
+                        .font(OpenClawChatTypography.footnoteSemiBold)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(source.title)
+        .modifier(ChatSourceDomainSubtitle(domain: source.domain))
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom, alignment: .trailing) {
+            Link(destination: source.url) {
+                OpenClawFloatingActionLabel("Open source", systemImage: "arrow.up.right")
+            }
+            .openClawFloatingAction(prominent: true)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+        }
+        .accessibilityIdentifier("chat-source-preview-detail")
+    }
+}
+
+private struct ChatSourceDomainSubtitle: ViewModifier {
+    let domain: String
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.navigationSubtitle(Text(verbatim: self.domain))
+        } else {
+            content
+        }
+    }
+}
+#else
 private struct ChatSourcePreviewDetail: View {
     let source: ChatSourcePreview
     let dismiss: () -> Void
@@ -144,23 +239,25 @@ private struct ChatSourcePreviewDetail: View {
     }
 }
 
+#endif
+
+/// The only source view that reads the source context, so a context refresh restarts favicon loads
+/// without re-running the rows that hold the cards.
 @MainActor
 private struct ChatSourceFavicon: View {
+    @Environment(\.openClawChatGateway) private var gateway
     let host: String
-    let contextRevision: UUID
-    let enabled: Bool
-    let load: @MainActor @Sendable (String) async -> Data?
     @State private var image: CGImage?
 
     private struct RequestIdentity: Hashable {
         let host: String
-        let revision: UUID
-        let enabled: Bool
+        let context: OpenClawChatSourceContext?
     }
 
     var body: some View {
+        let context = self.gateway?.faviconContext()
         Group {
-            if self.enabled, let image {
+            if context != nil, let image {
                 Image(decorative: image, scale: 1)
                     .resizable()
                     .scaledToFit()
@@ -171,18 +268,11 @@ private struct ChatSourceFavicon: View {
         }
         .frame(width: 14, height: 14)
         .accessibilityHidden(true)
-        .task(id: RequestIdentity(host: self.host, revision: self.contextRevision, enabled: self.enabled)) {
+        .task(id: RequestIdentity(host: self.host, context: context)) {
             self.image = nil
-            guard self.enabled, let data = await self.load(self.host), !Task.isCancelled,
-                  data.count <= 256 * 1024,
-                  let source = CGImageSourceCreateWithData(data as CFData, nil)
+            guard context != nil, let image = await self.gateway?.loadFavicon(self.host), !Task.isCancelled
             else { return }
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 32,
-            ]
-            self.image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            self.image = image
         }
     }
 }

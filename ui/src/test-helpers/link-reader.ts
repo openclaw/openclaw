@@ -39,3 +39,13 @@ export function testLinkPreview(
     ...overrides,
   };
 }
+
+export function createLinkHover(timers: {
+  advanceTimersByTimeAsync(ms: number): Promise<unknown>;
+}): (anchor: HTMLElement) => Promise<void> {
+  return async (anchor) => {
+    await Promise.resolve();
+    anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
+    await timers.advanceTimersByTimeAsync(250);
+  };
+}

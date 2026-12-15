@@ -4,7 +4,6 @@ import { sweepCronRunSessions } from "../session-reaper.js";
 import type { CronServiceState } from "./state.js";
 import { ensureLoaded } from "./store.js";
 
-/** Reap expired sessions independently of worker-owned run recovery. */
 export async function runCronSchedulerMaintenance(state: CronServiceState): Promise<void> {
   try {
     if (state.deps.resolveSessionStorePath || state.deps.sessionStorePath) {
@@ -12,7 +11,6 @@ export async function runCronSchedulerMaintenance(state: CronServiceState): Prom
         try {
           await ensureLoaded(state);
         } catch (err) {
-          // Known session owners still need cleanup when cron inventory is unavailable.
           state.deps.log.warn({ err: String(err) }, "cron: session reaper inventory unavailable");
         }
       }

@@ -1,8 +1,6 @@
-// Deterministic test vectors for signed statements. The JSON fixture in
-// fixtures/v1-draft/statements.json is this function's output; other languages and
-// repositories can verify against the fixture without running TypeScript.
 import { bytesToHex, hexToBytes, utf8 } from "../bytes.js";
 import { ed25519SignerFromSeed, sha256, type StatementSigner } from "../crypto.js";
+import { deriveInviteProofKey, inviteSecretHash } from "../invites.js";
 import { canonicalize, type JsonValue } from "../jcs.js";
 import {
   displayFingerprint,
@@ -14,6 +12,11 @@ import {
   type KeyFingerprint,
 } from "../keys.js";
 import { deriveRootSeed, encodeKit } from "../kit.js";
+import {
+  buildNodeJoinLink,
+  computeNodeRedemptionProof,
+  nodeVerificationCode,
+} from "../node-invites.js";
 import { signingInput, signStatement } from "../statements/envelope.js";
 import type { BindingEvidence, ClawPin } from "../statements/pin.js";
 import {
@@ -24,20 +27,21 @@ import {
   type StatementType,
 } from "../statements/types.js";
 import type { TrustAnchor, VerifyErrorCode } from "../statements/verify.js";
+import { buildUnlinkVectors, type UnlinkPinVector } from "./unlink-vectors.js";
 
-/** Fixed clock for every vector, unix seconds (2026-10-30T00:00:00Z). */
 export const VECTOR_NOW = 1793318400;
-/** Issue time used inside vector statements. */
 export const VECTOR_ISSUED_AT = VECTOR_NOW - 3600;
-/** Claw id used by the vectors. */
 export const VECTOR_CLAW_ID = "0123456789abcdef0123456789abcdef";
-/** Hostname used by the vectors. */
 export const VECTOR_HOST = "studio-k7x2q.crabd.me";
 
-/** Which verifier a vector exercises. */
-export type VectorVerifier = "owner" | "snapshot" | "redemption" | "reset";
+export type VectorVerifier =
+  | "owner"
+  | "snapshot"
+  | "redemption"
+  | "reset"
+  | "node_redemption"
+  | "unlink";
 
-/** One statement vector. */
 export type StatementVector = {
   name: string;
   verifier: VectorVerifier;
@@ -45,20 +49,16 @@ export type StatementVector = {
   signing_input_hex: string;
 };
 
-/** A current owner device of the vector claw: verifiers check device signatures against these. */
 export type OwnerVector = { device_pub: Ed25519PublicKey; caps: OwnerCapability[] };
 
-/** One statement that must fail verification with `expected_error`. */
 export type InvalidStatementVector = {
   name: string;
   verifier: VectorVerifier;
   statement: SignedStatement;
-  /** Anchor to verify under when it is not the file's default `anchor`. */
   anchor?: TrustAnchor;
   expected_error: VerifyErrorCode;
 };
 
-/** One pin check: evidence served by Discovery, the stored pin, and the expected outcome. */
 export type PinVector = {
   name: string;
   host: string;
@@ -67,7 +67,6 @@ export type PinVector = {
   expected: { ok: true; pin: ClawPin } | { ok: false; error: VerifyErrorCode };
 };
 
-/** The complete vector file. */
 export type StatementVectors = {
   status: "v1-draft";
   description: string;
@@ -86,11 +85,18 @@ export type StatementVectors = {
   >;
   jcs: { input: JsonValue; canonical: string }[];
   anchor: TrustAnchor;
-  /** The claw's current owner devices (its allowlist); every other device key is not an owner. */
   owners: OwnerVector[];
   valid: StatementVector[];
   invalid: InvalidStatementVector[];
   pins: PinVector[];
+  unlink_pins: UnlinkPinVector[];
+  node_invite: {
+    secret_hex: string;
+    proof_key_hex: string;
+    proof: string;
+    link: string;
+    verification_code: string;
+  };
 };
 
 const KEY_NAMES = [
@@ -106,6 +112,7 @@ const KEY_NAMES = [
   "invitee",
   "mallory",
   "root-2",
+  "node",
 ] as const;
 type KeyName = (typeof KEY_NAMES)[number];
 
@@ -136,10 +143,6 @@ function vector<T extends StatementType>(
   };
 }
 
-/**
- * Builds every vector from fixed seeds. Ed25519 signatures are deterministic, so the
- * output is byte-identical on every run and platform.
- */
 export async function buildStatementVectors(): Promise<StatementVectors> {
   const kitSecret = hexToBytes("000102030405060708090a0b0c0d0e0f");
   const rootSeed = await deriveRootSeed(kitSecret);
@@ -147,7 +150,6 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
   const rootPub = formatEd25519PublicKey(root.publicKey);
   const rootFp = await fingerprint(rootPub);
 
-  // Named keys: each seed is used both as an Ed25519 signing key and an iroh endpoint key.
   // SAFETY: the loop below fills a signer for every KeyName before any read.
   const signers = {} as Record<KeyName, StatementSigner>;
   const keys: StatementVectors["keys"] = {};
@@ -182,8 +184,6 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
     root_epoch: ROOT_EPOCH,
   });
 
-  // The claw's owner allowlist: device-1 (approved by R), device-2 (approved by device-1) and
-  // device-3, which may approve devices and bind but not invite. device-4 was removed.
   const cert1 = await signStatement("OwnerDeviceCert", certBody("device-1"), root);
   const cert2 = await signStatement("OwnerDeviceCert", certBody("device-2"), signers["device-1"]);
   const limitedCaps: StatementBodies["OwnerDeviceCert"]["caps"] = ["approve_device", "bind"];
@@ -236,6 +236,47 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
     },
     signers["device-1"],
   );
+  const memberDeviceChange = await signStatement(
+    "MembershipChange",
+    {
+      ...change.body,
+      target: {
+        op: "add_member_device",
+        account_id: "acct_bob",
+        peer_key: iroh("peer-1"),
+        device_pub: pub("device-5"),
+        label: "Bob phone",
+      },
+    },
+    signers["device-1"],
+  );
+  const guestInvite = await signStatement(
+    "InviteCap",
+    { ...invite.body, role: "guest" },
+    signers["device-2"],
+  );
+  const guestAdd = await signStatement(
+    "MembershipChange",
+    {
+      ...change.body,
+      target: {
+        op: "add",
+        account_id: "acct_bob",
+        role: "guest",
+        peer_keys: [iroh("invitee")],
+        invite_id: invite.body.invite_id,
+      },
+    },
+    signers["device-1"],
+  );
+  const guestRoleChange = await signStatement(
+    "MembershipChange",
+    {
+      ...change.body,
+      target: { op: "set_role", account_id: "acct_bob", role: "support_team-2" },
+    },
+    signers["device-1"],
+  );
   const revocation = await signStatement(
     "Revocation",
     {
@@ -260,9 +301,18 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
         { device_pub: pub("device-2"), caps: [...allCaps].toSorted() },
       ].toSorted((a, b) => a.device_pub.localeCompare(b.device_pub)),
       owner_peer_keys: [iroh("device-1"), iroh("device-2")],
+      node_peer_keys: [iroh("node")],
       members: [{ account_id: "acct_bob", role: "operator", peer_keys: [iroh("invitee")] }],
       protocols: { statement: [1], descriptor: [1] },
       issued_at: VECTOR_ISSUED_AT,
+    },
+    signers.gateway,
+  );
+  const guestSnapshot = await signStatement(
+    "MembershipSnapshot",
+    {
+      ...snapshot.body,
+      members: [{ account_id: "acct_bob", role: "guest", peer_keys: [iroh("invitee")] }],
     },
     signers.gateway,
   );
@@ -275,12 +325,85 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
       device_pub: pub("invitee"),
       peer_key: iroh("invitee"),
       proof: bytesToHex(await sha256(utf8("placeholder proof; see invites vectors"))),
+      label: "Bob browser",
       requested_at: VECTOR_ISSUED_AT,
     },
     signers.invitee,
   );
 
-  // Forgeries and invalid statements.
+  const nodeSecret = new Uint8Array(32).fill(42);
+  const nodeProofKey = await deriveInviteProofKey(nodeSecret);
+  const nodeParts = {
+    claw_id: VECTOR_CLAW_ID,
+    invite_id: "ffeeddccbbaa99887766554433221100",
+    peer_key: iroh("node"),
+  };
+  const nodeProof = await computeNodeRedemptionProof(nodeProofKey, nodeParts);
+  const nodeInvite = await signStatement(
+    "NodeInviteCap",
+    {
+      claw_id: nodeParts.claw_id,
+      invite_id: nodeParts.invite_id,
+      label: "build node",
+      created_at: VECTOR_ISSUED_AT,
+      expires_at: VECTOR_ISSUED_AT + 600,
+      secret_hash: await inviteSecretHash(nodeProofKey),
+    },
+    signers["device-1"],
+  );
+  const description = {
+    display_name: "Build node",
+    platform: "linux",
+    commands: ["system.run"],
+    caps: ["system"],
+  };
+  const nodeRedemption = await signStatement(
+    "NodeRedemption",
+    { ...nodeParts, description, proof: nodeProof, requested_at: VECTOR_NOW },
+    signers.node,
+  );
+  const nodeChange = await signStatement(
+    "MembershipChange",
+    {
+      claw_id: VECTOR_CLAW_ID,
+      seq: 3,
+      target: {
+        op: "add_node",
+        peer_key: iroh("node"),
+        label: "build node",
+        invite_id: nodeParts.invite_id,
+      },
+      issued_at: VECTOR_NOW,
+    },
+    signers["device-1"],
+  );
+  const nodeRemoval = await signStatement(
+    "MembershipChange",
+    {
+      claw_id: VECTOR_CLAW_ID,
+      seq: 4,
+      target: { op: "remove_node", peer_key: iroh("node") },
+      issued_at: VECTOR_NOW,
+    },
+    signers["device-1"],
+  );
+
+  const cert3 = await signStatement("OwnerDeviceCert", certBody("device-3"), signers["device-1"]);
+  const deviceNodeChange = await signStatement(
+    "MembershipChange",
+    {
+      claw_id: VECTOR_CLAW_ID,
+      seq: 5,
+      target: {
+        op: "add_owner_device",
+        cert: cert3,
+        node: { peer_key: iroh("node"), label: "Mac Studio", description },
+      },
+      issued_at: VECTOR_NOW,
+    },
+    signers["device-1"],
+  );
+
   const malloryBinding = await signStatement(
     "ServerBinding",
     bindingBody(9, "mallory"),
@@ -291,8 +414,6 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
     bindingBody(9, "server-2"),
     signers["device-1"],
   );
-  // A binding from another root fails the pin at any seq, unless the claw's K_gw vouched for
-  // the new root with a RootReset (owner reset: K_srv and K_gw stay, binding_seq 2 -> 3).
   const newRootBinding = await signStatement(
     "ServerBinding",
     bindingBody(3, "server-2"),
@@ -312,7 +433,6 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
     signers.gateway,
   );
   const tampered = { ...binding1, body: { ...binding1.body, k_srv: iroh("mallory") } };
-  // Signature over the same body under another type's domain must not verify (domain separation).
   const crossType = {
     ...change,
     // SAFETY: deliberately signs a MembershipChange body under the Revocation domain.
@@ -345,8 +465,14 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
   const anchor: TrustAnchor = { root_pub: rootPub };
   const freshPin: ClawPin = { claw_id: null, root_fp: rootFp, binding_seq: 0 };
   const seenPin: ClawPin = { claw_id: VECTOR_CLAW_ID, root_fp: rootFp, binding_seq: 2 };
-  // What a client stores after verifying binding 2: the pin also keeps that binding's K_gw.
   const keyedPin: ClawPin = { ...seenPin, k_gw: pub("gateway") };
+  const unlink = await buildUnlinkVectors({
+    clawId: VECTOR_CLAW_ID,
+    gateway: signers.gateway,
+    mallory: signers.mallory,
+    keyedPin,
+    seenPin,
+  });
   const evidence = (binding: SignedStatement<"ServerBinding">, rootKey = rootPub) => ({
     root_pub: rootKey,
     binding,
@@ -357,6 +483,20 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
     description:
       "OpenClaw ID signed statement vectors. Regenerate with buildStatementVectors(); never edit by hand.",
     now: VECTOR_NOW,
+    node_invite: {
+      verification_code: await nodeVerificationCode(nodeRedemption.body),
+      secret_hex: bytesToHex(nodeSecret),
+      proof_key_hex: bytesToHex(nodeProofKey),
+      proof: nodeProof,
+      link: buildNodeJoinLink({
+        invite_id: nodeParts.invite_id,
+        secret: nodeSecret,
+        claw_id: VECTOR_CLAW_ID,
+        root_fp: rootFp,
+        hostname: VECTOR_HOST,
+        relay_url: "https://relay.example.test/",
+      }),
+    },
     kit: {
       secret_hex: bytesToHex(kitSecret),
       text: await encodeKit(kitSecret),
@@ -376,12 +516,35 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
       vector("root signs server binding seq 2 (new server key)", "owner", binding2),
       vector("owner device-2 signs invite", "owner", invite),
       vector("owner device-1 adds member", "owner", change),
+      vector("owner adds member device", "owner", memberDeviceChange),
+      vector("owner invites opaque guest role", "owner", guestInvite),
+      vector("owner approves exact guest role", "owner", guestAdd),
+      vector("owner changes opaque role", "owner", guestRoleChange),
+      vector("gateway mirrors opaque guest role", "snapshot", guestSnapshot),
       vector("owner device-2 revokes device-3", "owner", revocation),
       vector("gateway signs membership snapshot", "snapshot", snapshot),
       vector("invitee signs redemption request", "redemption", redemption),
       vector("gateway signs root reset to root-2", "reset", rootReset),
+      vector("gateway unlinks the claw at binding 2", "unlink", unlink.statement),
+      vector("owner invites a node", "owner", nodeInvite),
+      vector("node W signs redemption", "node_redemption", nodeRedemption),
+      vector("owner approves node", "owner", nodeChange),
+      vector("owner removes node", "owner", nodeRemoval),
+      vector("owner approves a device with its node", "owner", deviceNodeChange),
     ],
     invalid: [
+      {
+        name: "node redemption signed by another W",
+        verifier: "node_redemption",
+        statement: await signStatement("NodeRedemption", nodeRedemption.body, signers.mallory),
+        expected_error: "wrong_signer",
+      },
+      {
+        name: "Gateway cannot invite nodes",
+        verifier: "owner",
+        statement: await signStatement("NodeInviteCap", nodeInvite.body, signers.gateway),
+        expected_error: "not_an_owner",
+      },
       {
         name: "binding signed by an unknown key (Discovery substitution)",
         verifier: "owner",
@@ -460,6 +623,7 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
         statement: otherClawReset,
         expected_error: "wrong_claw",
       },
+      ...unlink.invalid,
     ],
     pins: [
       {
@@ -545,5 +709,6 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
         expected: { ok: false, error: "root_mismatch" },
       },
     ],
+    unlink_pins: unlink.pins,
   };
 }

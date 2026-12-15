@@ -33,7 +33,11 @@ import {
 } from "./thread-lifecycle-errors.js";
 import type { CodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timing.js";
 import type { CodexAppServerThreadLifecycleBinding } from "./thread-lifecycle-types.js";
-import { buildDeveloperInstructions } from "./thread-prompt.js";
+import {
+  buildDeveloperInstructions,
+  prepareCodexThreadPrompt,
+  resolveCodexOpenClawBaseInstructions,
+} from "./thread-prompt.js";
 import {
   attestCodexRestrictedToolSurfaceMcpServersDisabled,
   buildCodexRuntimeThreadConfigForRun,
@@ -157,8 +161,6 @@ export async function materializePendingSupervisionBranch(
   let cleanupExpected: CodexAppServerPendingSupervisionBranch | undefined = pending;
   const trackPendingSupervisionArtifacts = async (cleanupThreadIds: string[]): Promise<void> => {
     const expected = pending;
-    // Native creation is already a fact, even if tracking never writes or throws
-    // after writing. Keep artifact ownership separate from the durable CAS snapshot.
     pending = withPendingSupervisionCleanup(pending, cleanupThreadIds);
     let updated: boolean;
     try {
@@ -215,8 +217,6 @@ export async function materializePendingSupervisionBranch(
         await attestRestrictedToolSurface(probeThreadId, probeParams.config);
       }
     } finally {
-      // Ephemeral probes have no rollout to archive. Release this physical
-      // subscription before creating any durable branch or cleanup artifact.
       await unsubscribeCodexAppServerLiveThread(
         params.client,
         probeThreadId,
@@ -242,11 +242,22 @@ export async function materializePendingSupervisionBranch(
     }
 
     const nativeAttempt = { ...params.attempt, modelId: nativeModel };
-    const startParams = await buildThreadStartParams(nativeAttempt, {
+    const nativeStartOptions = {
       ...params,
+      preserveNativeCollaboration: true,
       model: nativeModel,
       modelProvider: nativeModelProvider,
-    });
+      nativeModelProvider,
+      preparedRuntimePrompt: prepareCodexThreadPrompt(nativeAttempt, {
+        provider: nativeModelProvider,
+        modelId: nativeModel,
+      }),
+    };
+    const startParams = await buildThreadStartParams(nativeAttempt, nativeStartOptions);
+    const openClawBaseInstructions = resolveCodexOpenClawBaseInstructions(
+      nativeAttempt,
+      nativeStartOptions,
+    );
     assertExactSupervisionModelSelection(startParams, {
       model: nativeModel,
       modelProvider: nativeModelProvider,
@@ -283,8 +294,6 @@ export async function materializePendingSupervisionBranch(
           }),
         );
       } catch (error) {
-        // The fresh persistent branch has no rollout yet; delete it and
-        // retain its cleanup artifact for recovery if deletion fails.
         const finalCleanupConfirmed = await discardUnattestedCodexPluginThread({
           client: params.client,
           threadId: finalThreadId,
@@ -374,8 +383,6 @@ export async function materializePendingSupervisionBranch(
         "committing a supervised Codex branch",
       );
     }
-    // This thread now belongs to the durable binding. Later diagnostics must
-    // never route it through provisional artifact cleanup.
     bindingCommitted = true;
     params.lifecycleTiming.mark("thread-ready");
     params.lifecycleTiming.logSummary({
@@ -393,6 +400,8 @@ export async function materializePendingSupervisionBranch(
       model: nativeModel,
       modelProvider: bindingModelProvider,
       historyCoveredThrough,
+      preparedOpenClawBaseInstructions: openClawBaseInstructions,
+      preparedInstructionSources: startResponse.instructionSources,
       lifecycle: { action: "forked" },
     };
   } catch (error) {
@@ -406,7 +415,6 @@ export async function materializePendingSupervisionBranch(
     const remaining = await cleanPendingSupervisionArtifacts(params.client, pending);
     const nextPending = withPendingSupervisionCleanup(pending, remaining);
     let cleanupStateError: unknown;
-    // A rejected tracking CAS permits artifact compensation, never a successor write.
     if (cleanupExpected && !isDeepStrictEqual(cleanupExpected, nextPending)) {
       try {
         await params.bindingStore.mutate(params.bindingIdentity, {

@@ -148,6 +148,8 @@ export function normalizeGoogleProviderConfig(
 export function resolveGoogleThinkingProfile({
   modelId,
   reasoning,
+  thinkingLevelMap,
+  modelProfileDefaultThinkingLevel,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
   const isGemini3ThinkingModel = isGoogleGemini3ThinkingLevelModel(normalizedModelId);
@@ -155,19 +157,24 @@ export function resolveGoogleThinkingProfile({
     return undefined;
   }
 
-  const levels: ProviderThinkingProfile["levels"] = isGoogleGemini3ProModel(normalizedModelId)
-    ? [{ id: "off" }, { id: "low" }, { id: "adaptive" }, { id: "high" }]
-    : [
-        { id: "off" },
-        { id: "minimal" },
-        { id: "low" },
-        { id: "medium" },
-        { id: "adaptive" },
-        { id: "high" },
-      ];
+  const levels: ProviderThinkingProfile["levels"] = [
+    { id: "off" },
+    ...(isGoogleGemini3ProModel(normalizedModelId) ? [] : [{ id: "minimal" as const }]),
+    { id: "low" },
+    { id: "medium" },
+    { id: "adaptive" },
+    { id: "high" },
+  ];
 
+  const requestedDefaultLevel =
+    reasoning === true &&
+    modelProfileDefaultThinkingLevel === "medium" &&
+    thinkingLevelMap?.medium !== null
+      ? modelProfileDefaultThinkingLevel
+      : undefined;
   return {
     levels,
+    ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     ...(isGemini3ThinkingModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
 }
@@ -205,6 +212,9 @@ export function resolveGoogleFastModeSupport(
     return false;
   }
   if (normalizeLowercaseStringOrEmpty(ctx.provider) !== "google") {
+    return false;
+  }
+  if (ctx.authMode === "oauth") {
     return false;
   }
   if (!ctx.api) {

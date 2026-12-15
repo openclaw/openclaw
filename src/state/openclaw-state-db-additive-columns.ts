@@ -6,8 +6,8 @@ type LazyColumn = readonly [
   firstUseOnly?: true,
 ];
 
-// Added after v6 shipped; first-use-only columns stay absent until their feature writes.
 const lazyColumns = [
+  ["workspace_setup_state", "bootstrap_deferred", "INTEGER", true],
   ["agent_deletion_journal", "phase", "TEXT", true],
   ["agent_database_leases", "provenance", "TEXT", true],
   ["user_profile_identities", "canonical_login", "TEXT"],
@@ -49,6 +49,7 @@ const lazyColumns = [
   ["session_watch_cursors", "watcher_store_path", "TEXT", true],
   ["subagent_runs", "requester_store_path", "TEXT", true],
   ["subagent_runs", "controller_store_path", "TEXT", true],
+  ["subagent_runs", "maintenance_protected", "INTEGER", true],
   ["cron_jobs", "grant_definition_revision", "TEXT"],
   ["cron_jobs", "grant_definition_generation", "INTEGER"],
   ["cron_jobs", "grant_definition_updated_at", "INTEGER"],
@@ -64,7 +65,6 @@ export const CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS = lazyColumnDefinitions
 export const CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS = lazyColumnDefinitions(false);
 export const CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS = lazyColumnDefinitions(true);
 
-// Historical repairs retain these groups at their original backfill boundaries.
 export const ORDERED_STARTUP_ADDITIVE_STATE_COLUMNS = {
   packageUpdatedAt: [["template_package_refs", "updated_at_ms INTEGER NOT NULL DEFAULT 0"]],
   packageIntegrity: [

@@ -13,6 +13,7 @@ import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { releaseChatAttachmentPayloads } from "../attachment-payload-store.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { admitChatSubmission, reduceChatSessionProjection } from "../history-merge.ts";
+import { settleChatMount } from "../test-helpers/chat-mount-frames.ts";
 import { buildInitialChatSubmission, buildLocalUserMessage } from "../user-message-content.ts";
 import { releaseChatMediaResourceOwner } from "./chat-message-media.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
@@ -95,13 +96,15 @@ function mountTranscriptPane(props: ChatThreadProps) {
   const renderPane = () => {
     setCurrent({ ...props, mediaOwner: renderPane });
     flush();
-    root ??= mountSolid(
-      () => (
-        <ContentPresentation value={presented}>
-          <ChatThread props={current()} transcript={transcript} />
-        </ContentPresentation>
+    root ??= settleChatMount(() =>
+      mountSolid(
+        () => (
+          <ContentPresentation value={presented}>
+            <ChatThread props={current()} transcript={transcript} />
+          </ContentPresentation>
+        ),
+        { container },
       ),
-      { container },
     );
     transcript.update();
     flush();
@@ -153,9 +156,13 @@ function changeImage(
   }
 }
 
+function pngUrls(...payloads: string[]) {
+  return payloads.map((bytes) => `data:image/png;base64,${bytes}`);
+}
+
 async function imageFixture(
   factIndexes = [0],
-  inlineUrls = ["data:image/png;base64,aW5saW5l"],
+  inlineUrls = pngUrls("aW5saW5l"),
   origin: "canonical" | "queued" | "submitted" | "initial receipt" = "canonical",
 ) {
   const requests: Array<{ resolve: (response: Response) => void; signal?: AbortSignal | null }> =
@@ -247,7 +254,6 @@ async function imageFixture(
     expect(new Set(previewUrls).size).toBe(previewUrls.length);
   }
   for (const image of displayed) {
-    // jsdom has no decoder; deliver the browser's successful load boundary.
     Object.defineProperty(image, "naturalWidth", { value: 1 });
     imageEvent(image);
   }
@@ -306,7 +312,6 @@ async function imageFixture(
 
 beforeEach(() => {
   installTranscriptDomMocks();
-  // jsdom has no native Blob URL store; retain its actual Blob for byte checks.
   vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
     if (!(blob instanceof Blob)) {
       throw new Error("Attachment preview must allocate a Blob URL");
@@ -359,7 +364,6 @@ it.each(["inline", "metadata", "loaded"] as const)(
     } else {
       expect(view.requests).toHaveLength(2);
     }
-    // The retained pixels do not suppress the new policy's access check.
     await view.receive(metadataResponse(false), view.requests.length - 1);
     view.expectEmpty("Attachment removed");
   },
@@ -401,11 +405,7 @@ it("does not lend a displayed inline image to another pane of the same canonical
 });
 
 it("binds local previews by fact position when inline blocks reorder mixed image receipts", async () => {
-  const view = await imageFixture(
-    [0, 1],
-    ["data:image/png;base64,aW1hZ2VB", "data:image/png;base64,aW1hZ2VC"],
-    "queued",
-  );
+  const view = await imageFixture([0, 1], pngUrls("aW1hZ2VB", "aW1hZ2VC"), "queued");
   view.publish(
     {
       mediaImageLayout: {
@@ -427,19 +427,13 @@ it("binds local previews by fact position when inline blocks reorder mixed image
 });
 
 it("adopts submitted images across interleaved non-image fact slots", async () => {
-  const view = await imageFixture(
-    [1, 3],
-    ["data:image/png;base64,YQ==", "data:image/png;base64,Yg=="],
-    "submitted",
-  );
+  const view = await imageFixture([1, 3], pngUrls("YQ==", "Yg=="), "submitted");
   view.publish();
   view.expectImages();
 });
 
 it("retains sparse reordered duplicate slots through reversed completion and removal", async () => {
-  const factIndexes = [2, 0, 3];
-  const inlineUrls = ["YQ==", "Yg==", "YQ=="].map((bytes) => `data:image/png;base64,${bytes}`);
-  const view = await imageFixture(factIndexes, inlineUrls);
+  const view = await imageFixture([2, 0, 3], pngUrls("YQ==", "Yg==", "YQ=="));
   view.media[3] = view.media[2] ?? null;
   view.publish();
   const sourceOrder = [1, 0, 2];
@@ -569,7 +563,6 @@ it.each([
         return new Response("Service temporarily unavailable", { status: responseStatus });
       });
 
-      // Exhaust renewals, then cross the 31-second view ticket's expiry.
       for (const elapsed of [11_000, 20_001]) {
         await vi.advanceTimersByTimeAsync(elapsed);
         view.expectImages([displayed]);

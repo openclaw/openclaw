@@ -79,7 +79,7 @@ internal class VoiceNoteRecorderController(
   private var releaseAcquisition: (() -> Unit)? = null
 
   // Permission callbacks can outlive cancellation; only the current owner may start capture.
-  private var pendingStart: Any? = null
+  private var pendingStart: ComposerMicPermission? = null
 
   /** Retires this attempt's acquisition exactly once, including permission waits and refused starts. */
   suspend fun start(
@@ -93,11 +93,11 @@ internal class VoiceNoteRecorderController(
           return false
         }
         releaseAcquisition = onReleased
-        Any().also { pendingStart = it }
+        ComposerMicPermission().also { pendingStart = it }
       }
     val permitted =
       try {
-        requestPermission()
+        operation.await(requestPermission)
       } catch (error: Throwable) {
         synchronized(lock) { if (pendingStart === operation) resetLocked(_state.value) }
         throw error
@@ -220,6 +220,7 @@ internal class VoiceNoteRecorderController(
   }
 
   private fun resetLocked(nextState: VoiceNoteRecorderState) {
+    val pending = pendingStart
     pendingStart = null
     elapsedJob?.cancel()
     elapsedJob = null
@@ -234,6 +235,7 @@ internal class VoiceNoteRecorderController(
     val release = releaseAcquisition
     releaseAcquisition = null
     release?.invoke()
+    pending?.cancel()
   }
 
   private fun releaseMicLocked() {

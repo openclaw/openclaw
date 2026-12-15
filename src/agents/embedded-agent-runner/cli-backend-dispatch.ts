@@ -1,9 +1,19 @@
-// Subscription-auth callers opt into CLI latency to avoid metered direct-API passthrough.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  getCliSessionBinding,
+  resolveCliTranscriptEndCheckpoint,
+} from "../../config/sessions/cli-session-binding.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolvePreparedRunAdmission } from "../admitted-run-context.js";
+import { resolveAgentRunCwd } from "../agent-scope.js";
+import {
+  cliBackendSupportsSessionFork,
+  resolveCliRuntimeCanonicalProvider,
+} from "../cli-backends.js";
+import { claudeCliSessionTranscriptHasContent } from "../command/attempt-execution.helpers.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { isToolResultError } from "../tool-result-error.js";
@@ -24,26 +34,31 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   if (params.cliBackendDispatch !== "subscription-auth") {
     return undefined;
   }
-  // The one-shot bridge cannot carry authenticated source-channel delivery
-  // context; private source replies must stay with their embedded owner.
   if (params.sourceReplyDeliveryMode === "message_tool_only") {
     return undefined;
   }
-  // The CLI runner needs the caller-owned transcript path; runs without one
-  // stay on the passthrough where session targets are resolved internally.
-  const sessionFile = params.sessionFile?.trim();
+  const sessionFile =
+    params.sessionFile?.trim() ||
+    (params.sessionManager ? `in-memory:${params.sessionManager.getSessionId()}` : undefined);
   if (!sessionFile) {
     return undefined;
   }
-  // The CLI bridge supports only a non-empty named allowlist bounded by its loopback grant.
-  // Other policies stay on the embedded path so dispatch cannot widen tool access (#57326).
-  if (params.disableTools || params.modelRun) {
+  if (
+    params.disableTools ||
+    params.modelRun ||
+    params.runtimePluginToolGrant?.toolNames.length ||
+    params.streamParams?.maxTokens !== undefined
+  ) {
     return undefined;
   }
-  if (!params.toolsAllow || params.toolsAllow.length === 0) {
+  const allowed =
+    params.toolExecutionAllow?.filter(
+      (tool) => !params.toolsAllow || params.toolsAllow.includes(tool),
+    ) ?? params.toolsAllow;
+  if (!allowed) {
     return undefined;
   }
-  const names = params.toolsAllow.map(normalizeToolPolicyName);
+  const names = allowed.map(normalizeToolPolicyName);
   if (names.some((name) => !name || name.includes("*"))) {
     return undefined;
   }
@@ -53,22 +68,80 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     return undefined;
   }
   const { runCliAgent } = await import("../cli-runner.runtime.js");
+  const { cliBackendAcceptsAuthProfileForwarding, resolveCliExecutionAuthProfileId } =
+    await import("../cli-execution-auth.js");
+  const { config, agentDir } = params;
+  const { storePath, expectedLifecycleRevision, expectedWriterRunId } = params.sessionTarget;
+  const policySessionKey =
+    params.sandboxSessionKey && params.sandboxSessionKey !== params.sessionKey
+      ? params.sandboxSessionKey
+      : undefined;
+  const policySessionEntry = policySessionKey
+    ? await readSessionEntryReadOnlyInWorker({
+        agentId: params.agentId,
+        sessionKey: policySessionKey,
+        storePath,
+      })
+    : undefined;
+  const sourceBinding =
+    params.toolExecutionAllow &&
+    params.sessionManager &&
+    cliBackendSupportsSessionFork(eligibility.provider, config)
+      ? getCliSessionBinding(policySessionEntry, eligibility.provider)
+      : undefined;
+  const resumeAt =
+    sourceBinding &&
+    resolveCliTranscriptEndCheckpoint(params.sessionManager!.getBranch(), sourceBinding);
+  const sourceCwd =
+    policySessionEntry?.spawnedCwd?.trim() ||
+    (config && params.agentId ? resolveAgentRunCwd(config, params.agentId) : undefined);
+  const nativeFork =
+    sourceBinding &&
+    resumeAt &&
+    (await claudeCliSessionTranscriptHasContent({
+      sessionId: sourceBinding.sessionId,
+      workspaceDir: sourceCwd ?? params.workspaceDir,
+    }))
+      ? { binding: sourceBinding, resumeAt }
+      : undefined;
+  const authProfileId =
+    config &&
+    agentDir &&
+    cliBackendAcceptsAuthProfileForwarding({
+      provider: eligibility.provider,
+      config,
+      agentId: params.agentId,
+    })
+      ? await resolveCliExecutionAuthProfileId({
+          cliExecutionProvider: eligibility.provider,
+          authProfileProvider: params.provider ?? eligibility.provider,
+          config,
+          agentDir,
+          selected: { authProfileId: params.authProfileId },
+          ...(nativeFork ? { sessionBinding: nativeFork.binding } : {}),
+        })
+      : params.authProfileId;
   const admittedRunContext = await resolvePreparedRunAdmission({
     runId: params.runId,
     runtimeKind: "embedded",
     admittedRunContext: params.admittedRunContext,
     preparedRunAdmission: params.preparedRunAdmission,
   });
-  // Only the granted loopback tools are selectable; native tools, message sends,
-  // and user/plugin MCP servers remain unavailable.
-  const cliToolAvailability = {
-    native: [] as [],
-    openClaw: toolsAllow,
-  };
+  const toolSurface = nativeFork
+    ? {
+        controlOperation: "fork" as const,
+        cliSessionId: nativeFork.binding.sessionId,
+        cliSessionBinding: nativeFork.binding,
+        forkCliSessionOnResume: true,
+        cliSessionResumeAt: nativeFork.resumeAt,
+        toolExecutionAllow: toolsAllow,
+        cwd: sourceCwd,
+      }
+    : {
+        cliToolAvailability: { native: [], openClaw: toolsAllow },
+        requireExplicitMessageTarget: true,
+      };
   const onAgentToolResult = params.onAgentToolResult;
-  const { storePath, expectedLifecycleRevision, expectedWriterRunId } = params.sessionTarget;
-  // Durable turns mirror CLI output for transcript readers and timeout salvage.
-  // Detached runs may borrow the identity without owning its transcript.
   const transcript =
     params.sessionManager || params.sessionPersistence === "detached"
       ? undefined
@@ -81,7 +154,6 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
           expectedLifecycleRevision,
           expectedWriterRunId,
         });
-  // Match native embedded tool names and soft-error signals after CLI transport decoding.
   const unsubscribe = onAgentEventForRun(params.runId, (evt) => {
     if (evt.stream === "assistant" && typeof evt.data.text === "string") {
       transcript?.noteAssistantText(evt.data.text);
@@ -110,14 +182,16 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       return;
     }
     const isError = evt.data.isError === true || isToolResultError(evt.data.result);
-    const resultContentSource = evt.data.resultContentSource === "network" ? "network" : undefined;
+    const { resultContentSource } = evt.data;
     transcript?.noteToolEvent({
       phase,
       toolName,
       toolCallId,
       result: evt.data.result,
       isError,
-      ...(resultContentSource ? { resultContentSource } : {}),
+      ...(resultContentSource === "network" || resultContentSource === "untrusted-memory"
+        ? { resultContentSource }
+        : {}),
     });
     onAgentToolResult?.({
       toolName,
@@ -125,12 +199,10 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       isError,
     });
   });
-  // Timeout salvage reads before the killed CLI child settles; flush on abort.
   const flushOnAbort = () => transcript?.flushAssistantSnapshot();
   params.abortSignal?.addEventListener("abort", flushOnAbort, { once: true });
-  // Match native post-admission lifecycle and watchdog activation.
   log.info(
-    `dispatching embedded run through CLI backend: runId=${params.runId} provider=${eligibility.provider} model=${params.model ?? ""}`,
+    `dispatching embedded run through CLI backend: runId=${params.runId} provider=${eligibility.provider} model=${params.model ?? ""} nativeFork=${nativeFork !== undefined}`,
   );
   let finalAssistantText: string | undefined;
   try {
@@ -142,6 +214,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     const result = await runCliAgent({
       admittedRunContext,
       sessionManager: params.sessionManager,
+      cliForkHistorySource: params.sessionForkRequest?.cliHistorySource,
       disableTrajectory: params.disableTrajectory,
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
@@ -164,9 +237,16 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       provider: eligibility.provider,
       model: params.model,
       ...(params.requestedRouteResolution === "resolved" && params.provider && params.model
-        ? { requesterModel: { provider: params.provider, model: params.model } }
+        ? {
+            requesterModel: {
+              provider:
+                resolveCliRuntimeCanonicalProvider({ runtime: params.provider, config }) ??
+                params.provider,
+              model: params.model,
+            },
+          }
         : {}),
-      authProfileId: params.authProfileId,
+      authProfileId,
       modelHasVision: params.modelHasVision,
       contextWindow: params.contextWindow,
       thinkLevel: params.thinkLevel,
@@ -181,25 +261,35 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       extraSystemPrompt: params.extraSystemPrompt,
       messageChannel: params.messageChannel,
       messageProvider: params.messageProvider,
+      ...(policySessionKey ? { runtimePolicySessionKey: policySessionKey } : {}),
+      ...(policySessionEntry ? { sessionEntry: policySessionEntry } : {}),
+      agentAccountId: params.agentAccountId,
+      groupId: params.groupId,
+      groupChannel: params.groupChannel,
+      groupSpace: params.groupSpace,
+      spawnedBy: params.spawnedBy,
+      senderId: params.senderId,
+      senderName: params.senderName,
+      senderUsername: params.senderUsername,
+      senderE164: params.senderE164,
+      senderIsOwner: params.senderIsOwner,
+      inputProvenance: params.inputProvenance,
       bootstrapContextMode: params.bootstrapContextMode,
       bootstrapContextRunKind: params.bootstrapContextRunKind,
       abortSignal: params.abortSignal,
       onBlockReply: params.onBlockReply,
       onPartialReply: params.onPartialReply,
       onExecutionPhase: params.onExecutionPhase,
-      cliToolAvailability,
-      // One-shot helper run: fresh CLI process, no warm live session left
-      // behind, and no implicit message sends without an explicit target.
+      onToolResultTaint: transcript?.noteToolResultTaint,
+      ...toolSurface,
       disableCliLiveSession: true,
       cleanupCliLiveSessionOnRunEnd: true,
       runtimeFactsInTurn: true,
-      requireExplicitMessageTarget: true,
       cleanupBundleMcpOnRunEnd: params.cleanupBundleMcpOnRunEnd,
     });
     finalAssistantText = result.payloads?.find(
       (payload) => payload.isReasoning !== true && typeof payload.text === "string",
     )?.text;
-    // A one-shot dispatch has no session owner for a returned CLI binding.
     const agentMeta = result.meta.agentMeta;
     if (!agentMeta?.cliSessionBinding && agentMeta?.clearCliSessionBinding !== true) {
       return result;
@@ -218,8 +308,6 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   } finally {
     params.abortSignal?.removeEventListener("abort", flushOnAbort);
     unsubscribe();
-    // Flush before the promise settles: timeout salvage reads the session
-    // file as soon as the caller observes the rejection.
     await transcript?.finalize(finalAssistantText);
   }
 }

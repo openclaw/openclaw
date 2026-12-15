@@ -1,4 +1,3 @@
-// Projects session lifecycle updates to websocket subscribers.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
@@ -9,7 +8,7 @@ import { resolveVisibleActiveSessionRunState } from "./server-methods/session-ac
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { hasSessionChangeReceivers } from "./session-change-receivers.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
-import { withPreparedEventRow } from "./session-event-prepared-row.js";
+import { sessionEventPublicationRows, withPreparedEventRow } from "./session-event-prepared-row.js";
 import { prepareSessionEventProjection } from "./session-event-projection.js";
 import {
   resolvePrivateSessionEventBroadcastScope,
@@ -20,7 +19,6 @@ import { resolveSessionSubscriptionKeys } from "./session-subscription-keys.js";
 
 type SessionEventSubscribers = Pick<SessionEventSubscriberRegistry, "getAll">;
 
-/** Creates a lifecycle-event broadcaster for session list refreshes. */
 export function createLifecycleEventBroadcastHandler(params: {
   broadcastToConnIds: GatewayBroadcastToConnIdsFn;
   sessionEventSubscribers: SessionEventSubscribers;
@@ -42,6 +40,11 @@ export function createLifecycleEventBroadcastHandler(params: {
       return;
     }
     const [eventAgentId, routingAgentId, compatibilityOwnerAgentId] = agentScope;
+    const runStatusChange =
+      emittedEvent.reason === "agent.input.settled" ||
+      emittedEvent.reason === "background-processes" ||
+      emittedEvent.reason === "run-capacity" ||
+      emittedEvent.reason === "subagent-status";
     const broadcastOptions = {
       ...resolvePrivateSessionEventBroadcastScope(emittedEvent.sessionKey, agentScope),
       sessionEventSubscriptionKeys: routingAgentId
@@ -51,14 +54,9 @@ export function createLifecycleEventBroadcastHandler(params: {
             compatibilityOwnerAgentId,
           )
         : [emittedEvent.sessionKey],
-      dropIfSlow: true,
+      dropIfSlow: !runStatusChange,
     };
-    // Key-only lifecycle deletes invalidate membership; a later row is not deletion evidence.
-    if (
-      emittedEvent.reason === "delete" ||
-      !routingAgentId ||
-      (!eventAgentId && !compatibilityOwnerAgentId)
-    ) {
+    const broadcastInvalidation = (withoutRow: boolean) =>
       params.broadcastToConnIds(
         "sessions.changed",
         {
@@ -68,15 +66,23 @@ export function createLifecycleEventBroadcastHandler(params: {
           ...(emittedEvent.catalogChanged ? { catalogChanged: true } : {}),
           ts: Date.now(),
         },
-        connIds,
-        broadcastOptions,
+        params.sessionEventSubscribers.getAll(),
+        withoutRow
+          ? { ...broadcastOptions, dropIfSlow: false, prepareSessionProjection: () => undefined }
+          : broadcastOptions,
       );
+    if (
+      emittedEvent.reason === "delete" ||
+      emittedEvent.reason === "run-settled" ||
+      !routingAgentId ||
+      (!eventAgentId && !compatibilityOwnerAgentId)
+    ) {
+      broadcastInvalidation(emittedEvent.reason === "run-settled");
       return;
     }
     const projection = params.getSessionRowProjection?.();
     const query = { key: emittedEvent.sessionKey, agentId: routingAgentId };
     const captured = projection?.capture(query);
-    // Discovery has no original incarnation: publish current facts, not the old event's fields.
     const event: SessionLifecycleEvent =
       projection && !captured
         ? {
@@ -96,13 +102,11 @@ export function createLifecycleEventBroadcastHandler(params: {
         sessionId: session.sessionId,
         agentId: routingAgentId,
         defaultAgentId: compatibilityOwnerAgentId,
-        // Capacity transitions retain their synchronous memory edge before row preparation.
         projectedAgentRunIndex:
           event.reason === "run-capacity"
             ? undefined
             : projection?.state.rowContext.projectedAgentRuns,
       });
-    // Capacity acquisition and release can both occur before row preparation settles.
     const capacityState =
       event.reason === "run-capacity" && projection
         ? readActiveState(
@@ -114,9 +118,8 @@ export function createLifecycleEventBroadcastHandler(params: {
               projection.state.scope({ agentId: routingAgentId }).path,
           )
         : undefined;
-    // Committed lifecycle publications settle with the Gateway, not their producer's scope.
-    await runOutsideAsyncWorkScope(() =>
-      withPreparedEventRow(projection, query, (read, ancestors) => {
+    const publish = () =>
+      withPreparedEventRow(projection, query, (read, ancestors, record) => {
         const current = captured ?? projection?.capture(query);
         if (
           params.getSessionRowProjection?.() !== projection ||
@@ -124,7 +127,6 @@ export function createLifecycleEventBroadcastHandler(params: {
         ) {
           return;
         }
-        const record = read?.describe(query);
         const sessionRow = record && read?.present(record);
         const activeRunState =
           capacityState ??
@@ -169,7 +171,16 @@ export function createLifecycleEventBroadcastHandler(params: {
               : {}),
           },
         );
-      }),
-    );
+      });
+    try {
+      await runOutsideAsyncWorkScope(() =>
+        projection ? sessionEventPublicationRows(projection).prepareLifecycle(publish) : publish(),
+      );
+    } catch (error) {
+      if (runStatusChange) {
+        broadcastInvalidation(true);
+      }
+      throw error;
+    }
   };
 }

@@ -36,6 +36,7 @@ export async function loadStagedWorkerWorkspace(
   root: string,
   stagedResultRef: string,
   buildCacheInputs?: string[],
+  reconciliation?: { baseManifestRef: string; alreadyAccepted?: boolean },
 ): Promise<
   Omit<StagedWorkerWorkspaceInventory, "reconciliation"> & {
     nodes: {
@@ -123,10 +124,17 @@ export async function loadStagedWorkerWorkspace(
   ) {
     throw new Error("Cloud workspace staged Git history is invalid");
   }
-  // Stored receipts predate admission limits. Keep accepted work recoverable;
-  // manifests, payload bytes, and the apply owner's rollback records stay bounded.
   const nodes = { baseNodes: manifestNodes(base), currentNodes: manifestNodes(current) };
-  const changedResult = parseChangedWorkspaceResult(base, current, false, nodes);
+  const changedResult = parseChangedWorkspaceResult(
+    base,
+    current,
+    Boolean(
+      reconciliation &&
+      !reconciliation.alreadyAccepted &&
+      reconciliation.baseManifestRef === baseManifestRef,
+    ),
+    nodes,
+  );
   const changedEntries = changedResult.entries;
   const treeEntries =
     version === 1
@@ -150,8 +158,6 @@ export async function loadStagedWorkerWorkspace(
       throw new Error("Cloud workspace staged result tree is invalid");
     }
     const entryPath = parsed[3]!;
-    // Older receipts can contain caches that the authenticated manifest reader
-    // now excludes. Apply the same rule without rewriting the retained result.
     if (
       isDerivedWorkspacePath(
         entryPath,
@@ -227,7 +233,6 @@ export async function readStagedWorkerWorkspaceEntries(params: {
     return Buffer.alloc(0);
   }
 
-  // Only verified OIDs enter the line protocol; filenames remain in the manifest.
   const result = await runGitBuffered(params.root, ["cat-file", "--batch"], {
     input: Buffer.from(params.entries.map(({ object }) => `${object.objectId}\n`).join("")),
     timeoutMs: PATCH_TIMEOUT_MS,
@@ -269,17 +274,16 @@ export async function readStagedWorkerWorkspaceEntries(params: {
   if (offset !== result.stdout.byteLength) {
     throw new Error("Cloud workspace staged result contains unexpected payload bytes");
   }
-  // Links are validated above; their filesystem representation uses the manifest target.
   return contents.length === 1 ? contents[0]! : Buffer.concat(contents);
 }
 
-/** The private staging directory is host-owned; decoded inventories never cross this boundary. */
 export async function materializeStagedWorkerWorkspace(
   root: string,
   stagingRoot: string | undefined,
   snapshot: Pick<StagedWorkerWorkspaceInventory, "changedEntries" | "objectsByPath">,
 ): Promise<void> {
   let nextEntry = 0;
+  const symlinks: (() => Promise<void>)[] = [];
   while (nextEntry < snapshot.changedEntries.length) {
     const entries: StagedWorkerWorkspaceReadEntry[] = [];
     let bytes = 0;
@@ -305,12 +309,13 @@ export async function materializeStagedWorkerWorkspace(
       const content =
         entry.type === "file" ? contents.subarray(offset, offset + entry.size) : undefined;
       offset += entry.type === "file" ? entry.size : 0;
+      const target = path.join(stagingRoot, entry.path);
+      if (entry.type === "symlink") {
+        symlinks.push(() => fs.symlink(entry.target, target));
+      }
       return async () => {
-        const target = path.join(stagingRoot, entry.path);
         await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-        if (entry.type === "symlink") {
-          await fs.symlink(entry.target, target);
-        } else {
+        if (entry.type === "file") {
           await fs.writeFile(target, content!, { mode: entry.mode, flag: "wx" });
           await fs.chmod(target, entry.mode);
         }
@@ -320,6 +325,10 @@ export async function materializeStagedWorkerWorkspace(
     if (result.hasError) {
       throw result.firstError;
     }
+  }
+  const result = await runTasksWithConcurrency({ tasks: symlinks, limit: 4, errorMode: "stop" });
+  if (result.hasError) {
+    throw result.firstError;
   }
 }
 

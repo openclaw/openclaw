@@ -10,12 +10,12 @@ import {
 } from "../request-timeout.js";
 import { getMSTeamsRuntime } from "../runtime.js";
 import { ensureUserAgentHeader } from "../user-agent.js";
+import { resolveMSTeamsMediaKind } from "./html.js";
 import {
   applyAuthorizationHeaderForUrl,
   type MSTeamsAttachmentDownloadLogger,
   type MSTeamsAttachmentFetchPolicy,
   resolveAttachmentFetchPolicy,
-  resolveMSTeamsMediaKind,
   safeFetchWithPolicy,
 } from "./shared.js";
 import type {
@@ -26,13 +26,6 @@ import type {
 
 const BOT_FRAMEWORK_SCOPE = "https://api.botframework.com";
 
-/**
- * Detect Bot Framework personal chat ("a:") and MSA orgid ("8:orgid:") conversation
- * IDs. These identifiers are not recognized by Graph's `/chats/{id}` endpoint, so we
- * must fetch media via the Bot Framework v3 attachments endpoint instead.
- *
- * Graph-compatible IDs start with `19:` and are left untouched by this detector.
- */
 export function isBotFrameworkPersonalChatId(conversationId: string | null | undefined): boolean {
   if (typeof conversationId !== "string") {
     return false;
@@ -96,12 +89,6 @@ async function fetchBotFrameworkAttachment(
   return response;
 }
 
-/**
- * Download media for a single attachment via the Bot Framework v3 attachments
- * endpoint. Used for personal DM conversations where the Graph `/chats/{id}`
- * path is not usable because the Bot Framework conversation ID (`a:...`) is
- * not a valid Graph chat identifier.
- */
 type BotFrameworkDownloadOptions = {
   serviceUrl: string;
   tokenProvider?: MSTeamsAccessTokenProvider;
@@ -173,8 +160,6 @@ async function downloadMSTeamsBotFrameworkAttachment(
   }
 
   const views = Array.isArray(info.views) ? info.views : [];
-  // Prefer the "original" view when present, otherwise fall back to the first
-  // view the Bot Framework service returned.
   const original = views.find((view) => view?.viewId === "original");
   const candidateView = original ?? views.find((view) => typeof view?.viewId === "string");
   const viewId =
@@ -232,12 +217,6 @@ async function downloadMSTeamsBotFrameworkAttachment(
   };
 }
 
-/**
- * Download media for every attachment referenced by a Bot Framework personal
- * chat activity. Returns all successfully fetched media along with diagnostics
- * compatible with `downloadMSTeamsGraphMedia`'s result shape so callers can
- * reuse the existing logging path.
- */
 export async function downloadMSTeamsBotFrameworkAttachments(
   params: BotFrameworkDownloadOptions & { attachmentIds: string[] },
 ): Promise<MSTeamsGraphMediaResult> {

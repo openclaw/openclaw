@@ -1,10 +1,12 @@
 import { Portal } from "@solidjs/web";
 import { Errored, For, Loading, Show, createMemo, lazy, onSettled, type Element } from "solid-js";
+import { isNativeMacWebChromeHost } from "../../app/native-web-chrome.ts";
 import {
   isStaleChunkImportError,
   retryStaleChunkReloadWhenReachable,
 } from "../../app/stale-chunk-reload.ts";
 import { registryFor } from "../../components/overlay-registry.ts";
+import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { LazyViewError } from "../../components/solid/lazy-view-error.tsx";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
@@ -67,6 +69,7 @@ function MobileHostBoundary(props: { children: Element; fallback?: Element }) {
 }
 
 export function SidebarRegionView(props: SidebarRegionViewProps) {
+  const macTitlebar = isNativeMacWebChromeHost();
   let shell!: HTMLElement;
   let regionView: HTMLElementTagNameMap["openclaw-chat-sidebar-region"] | undefined;
   let detailsMount!: HTMLDivElement;
@@ -74,7 +77,6 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
   let header!: HTMLDivElement;
   let primary!: HTMLDivElement;
   let outlet!: HTMLDivElement;
-  // The lazy native region mounts after this caller's refs have attached.
   const elements: NonNullable<RegionProps["elements"]> = {
     get shell() {
       return region;
@@ -93,7 +95,6 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
     (previous) => previous === true || Boolean(props.mobileHost),
   );
   const mobileVisible = () => Boolean(props.mobileHost?.open && !props.mobileHost.suspended);
-  // Direction of the latest in-sheet navigation: 1 pushes deeper, -1 pops back.
   const mobileNavigation = createMemo<{ depth: number; push?: 1 | -1 } | undefined>((previous) => {
     const destination = props.mobileHost?.destination;
     if (!destination || !mobileVisible()) {
@@ -115,7 +116,6 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
     column()?.panels.filter(
       (panel) => panel.slot !== "conversation" && isSidebarSlotVisible(props.layout, panel.slot),
     ) ?? [];
-  // Match the layout owner's visibility contract, including an empty launcher.
   const sideVisible = () =>
     props.layout.open === true && (!props.layout.expanded || props.layout.expandedSide === true);
   const chatMain = () =>
@@ -145,7 +145,7 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
                   <header class="rail-header">
                     <strong>{definition().label}</strong>
                     <button
-                      class="rail-header__action"
+                      class="oc-icon-button oc-icon-button--28 rail-header__action"
                       type="button"
                       aria-label={t("chat.sidebarColumns.close", { panel: definition().label })}
                       onClick={() => props.callbacks.closeSlot(panel().slot)}
@@ -167,7 +167,6 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
     );
   }
   function RegionRuntime() {
-    // Refs belong to the conditional region, outside Loading's tracked children.
     const regionRefs = [
       elementRef((element: HTMLElementTagNameMap["openclaw-chat-sidebar-region"]) =>
         props.onRegionViewRef?.(element),
@@ -191,6 +190,7 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
         <Loading fallback={<RegionPlaceholder />}>
           <ChatSidebarRegion
             ref={regionRefs}
+            visualPresentation={props.visualPresentation}
             elements={elements}
             panelIdPrefix={props.panelIdPrefix}
             mobileHost={props.mobileHost}
@@ -216,8 +216,6 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
     <div
       ref={[(element) => (region = element), elementRef(props.onRegionElementRef)]}
       onKeyDown={(event) => {
-        // Portalled panels skip the physical host in Solid's delegated event path.
-        // Stay after child handlers so their Escape handling takes precedence.
         if (
           event.key !== "Escape" ||
           event.isComposing ||
@@ -227,7 +225,6 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
           return;
         }
         const host = props.mobileHost;
-        // Document-bubble overlays (including a menu focused on its trigger) own Escape first.
         if (
           host &&
           event.composedPath().includes(shell) &&
@@ -323,17 +320,20 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
       </div>
       <Show when={props.externalPanelsToggle}>
         <div class="sidebar-region__panels-toggle">
-          <openclaw-tooltip prop:content={t("chat.sessionHeader.panels")}>
-            <button
-              type="button"
-              class="btn btn--ghost btn--icon chat-icon-btn chat-pane__panels-toggle"
-              aria-label={t("chat.sessionHeader.panels")}
-              aria-expanded={sideVisible() ? "true" : "false"}
-              onClick={() => props.callbacks.setOpen(!sideVisible())}
-            >
-              <Icon name={sideVisible() ? "sessionPanelsActive" : "sessionPanels"} />
-            </button>
-          </openclaw-tooltip>
+          <IconButton
+            size={28}
+            class={["chat-pane__panels-toggle", { "macos-titlebar-sidebar-toggle": macTitlebar }]}
+            label={t("chat.sessionHeader.panels")}
+            icon={
+              macTitlebar
+                ? "macosTitlebarSidebar"
+                : sideVisible()
+                  ? "sessionPanelsActive"
+                  : "sessionPanels"
+            }
+            aria-expanded={sideVisible() ? "true" : "false"}
+            onClick={() => props.callbacks.setOpen(!sideVisible())}
+          />
         </div>
       </Show>
       <div

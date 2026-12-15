@@ -18,6 +18,44 @@ function expectSchemaFailurePath(result: SchemaParseResult, prefix: string): voi
 const validateAgents = (agents: OpenClawConfig["agents"]) => validateConfigObject({ agents });
 
 describe("agent defaults schema", () => {
+  it("accepts up to 100 ordinary children per parent", () => {
+    const subagents = { maxChildrenPerAgent: 100 };
+    expect(AgentDefaultsSchema.parse({ subagents })?.subagents).toEqual(subagents);
+    expectSchemaFailurePath(
+      AgentDefaultsSchema.safeParse({ subagents: { maxChildrenPerAgent: 101 } }),
+      "subagents.maxChildrenPerAgent",
+    );
+  });
+
+  it("accepts only nonnegative whole MiB for the CLI memory floor", () => {
+    for (const cliLiveSessionMinFreeMiB of [0, 512]) {
+      expect(AgentDefaultsSchema.parse({ cliLiveSessionMinFreeMiB })).toMatchObject({
+        cliLiveSessionMinFreeMiB,
+      });
+    }
+    for (const cliLiveSessionMinFreeMiB of [-1, 0.5, "512"]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ cliLiveSessionMinFreeMiB }),
+        "cliLiveSessionMinFreeMiB",
+      );
+    }
+  });
+
+  it("accepts only a Boolean opt-in for the usage-ranked tool index without adding defaults", () => {
+    expect(AgentDefaultsSchema.parse({})?.experimental).toBeUndefined();
+    for (const usageRankedToolIndex of [true, false]) {
+      expect(AgentDefaultsSchema.parse({ experimental: { usageRankedToolIndex } })).toMatchObject({
+        experimental: { usageRankedToolIndex },
+      });
+    }
+    for (const usageRankedToolIndex of ["true", { enabled: true }, null]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ experimental: { usageRankedToolIndex } }),
+        "experimental.usageRankedToolIndex",
+      );
+    }
+  });
+
   it("accepts bounded explicit picker runtimes only on exact model refs", () => {
     const models = {
       "openai/gpt-5.6-sol": { agentRuntime: { id: "openclaw" }, pickerRuntimes: ["codex"] },

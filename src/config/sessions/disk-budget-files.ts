@@ -6,7 +6,7 @@ import { resolveRealpathOrAbsolute as canonicalizePathForComparison } from "../.
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { isMigrationArchiveArtifactName } from "./artifacts.js";
 import { resolveSessionArtifactDirectory } from "./paths.js";
-import { listDurableSqliteTargetPathsForSessionStorePath } from "./session-sqlite-target.js";
+import { listSqliteTargetCandidatePathsForSessionStorePath } from "./session-sqlite-target-paths.js";
 
 export type SessionPhysicalDiskUsage = {
   databaseWalBytes: number;
@@ -23,7 +23,6 @@ export type SessionsDirFileStat = {
 
 const SESSIONS_DIR_STAT_CONCURRENCY = 8;
 
-// A removed empty file is success; bytes alone cannot signal removal.
 export type FileRemovalResult = Result<number, "not-removed">;
 
 export async function removeFileIfExists(filePath: string): Promise<FileRemovalResult> {
@@ -32,7 +31,6 @@ export async function removeFileIfExists(filePath: string): Promise<FileRemovalR
     return err("not-removed");
   }
   getOpenClawDatabaseMaintenanceScope()?.assertAdmission();
-  // Forced removal would count paths another cleanup already removed after stat.
   return fs.promises.rm(filePath).then(
     () => ok(stat.size),
     () => err("not-removed"),
@@ -59,7 +57,6 @@ export async function readSessionsDirFiles(sessionsDir: string): Promise<Session
   const dirEntries = await fs.promises
     .readdir(sessionsDir, { withFileTypes: true })
     .catch(() => []);
-  // Skip rollback archives before concurrent stats so retained bytes cannot evict live sessions.
   const results = await pMap(
     dirEntries.filter((dirent) => dirent.isFile() && !isMigrationArchiveArtifactName(dirent.name)),
     (dirent) => readSessionFileStat(path.join(sessionsDir, dirent.name)),
@@ -83,7 +80,6 @@ async function readSqliteDatabaseFiles(
   return files;
 }
 
-/** Measures current physical session artifacts plus the agent SQLite main file and WAL. */
 export async function readSessionPhysicalDiskUsage(
   storePath: string,
 ): Promise<SessionPhysicalDiskUsage> {
@@ -91,7 +87,13 @@ export async function readSessionPhysicalDiskUsage(
   const sessionsDirFiles = await readSessionsDirFiles(sessionsDir);
   const coldArchiveFiles = await readSessionsDirFiles(path.join(sessionsDir, "cold"));
   const promptBlobFiles = await readSessionPromptBlobFiles(sessionsDir);
-  const databasePaths = listDurableSqliteTargetPathsForSessionStorePath(storePath);
+  const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
+  const databasePaths =
+    candidates.length === 1
+      ? candidates
+      : (
+          await import("./session-sqlite-target.js")
+        ).listDurableSqliteTargetPathsForSessionStorePath(storePath);
   const databaseFiles = await readSqliteDatabaseFiles(databasePaths);
   const databaseMetadataPaths = new Set(
     databasePaths.flatMap((databasePath) =>

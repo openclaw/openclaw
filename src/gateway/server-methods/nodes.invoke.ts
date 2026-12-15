@@ -34,11 +34,7 @@ import {
   respondUnavailableOnNodeInvokeErrorWithProvenance,
   parseGatewayPayload,
 } from "./nodes.helpers.js";
-import {
-  captureNodeSystemRunEventSource,
-  isForwardedNodeInvokeApprovalAuthorityActive,
-  resolveNodeInvokeRuntimeAuthorityError,
-} from "./nodes.invoke-authority.js";
+import { captureNodeSystemRunEventSource } from "./nodes.invoke-authority.js";
 import { shouldQueueAsPendingForegroundAction } from "./nodes.invoke-foreground.js";
 import { emitTalkPttNodeEvent } from "./nodes.invoke-talk-events.js";
 import { toPendingParamsJSON } from "./nodes.pending.js";
@@ -71,8 +67,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
     const nodeId = normalizeOptionalString(p.nodeId) ?? "";
     const command = normalizeOptionalString(p.command) ?? "";
     const sessionKey = normalizeOptionalString(p.sessionKey);
-    // Only the authenticated agent bridge can bind completion delivery. Payload
-    // route hints are approval replay metadata, not source-conversation authority.
     const turnSource = client?.internal?.agentRuntimeIdentity
       ? {
           channel: p.turnSourceChannel,
@@ -212,8 +206,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         return;
       }
       const wakeLifecycle = captureNodeWakeLifecycle(nodeId, generation.key);
-      // Wake helpers identify their owner by the original signal. Compose the
-      // caller only for dispatched node work; never replace that owner signal.
       const invocationLifecycle = signal ? AbortSignal.any([wakeLifecycle, signal]) : wakeLifecycle;
       let releaseApprovalHandoff: (() => void) | undefined;
       try {
@@ -247,7 +239,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             `node wake start node=${nodeId} req=${wakeReqId} command=${command}`,
           );
 
-          // Wake attempts can be shared; each stage retains this caller's deadline.
           for (const force of [false, true]) {
             const wake = await wakeNodeForReconnect({
               nodeId,
@@ -344,8 +335,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           }
           return true;
         };
-        // A reload may revoke authority for an in-flight request, but it must not
-        // retroactively grant one that was denied when admitted before node wake.
         for (const authorizationCfg of [cfg, context.getRuntimeConfig()]) {
           if (!authorizeNodeCommand(nodeSession, authorizationCfg)) {
             return;
@@ -383,18 +372,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             return;
           }
         }
-        const runtimeAuthorityError = () =>
-          resolveNodeInvokeRuntimeAuthorityError({
-            context,
-            client,
-            approvalAuthority: forwardedParams.approvalAuthority,
-          });
-        const isForwardedApprovalAuthorityActive = () =>
-          isUploadAllowed() &&
-          isForwardedNodeInvokeApprovalAuthorityActive({
-            manager: context.execApprovalManager,
-            authority: forwardedParams.approvalAuthority,
-          });
         if (rejectDisabledUpload()) {
           return;
         }
@@ -417,8 +394,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             signal: invocationLifecycle,
             resolveRemainingTimeoutMs: resolveRemainingInvokeTimeoutMs,
             onNodeCommandDispatched: () => {
-              // Deadline races must retain transport ownership so a command
-              // already handed to the node is never advertised as retry-safe.
               nodeCommandDispatched = true;
             },
             idempotencyKey: p.idempotencyKey,
@@ -428,7 +403,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
                 generation,
                 lifecycle: wakeLifecycle,
               })) && isUploadAllowed(),
-            isApprovalAuthorityActive: isForwardedApprovalAuthorityActive,
+            isApprovalAuthorityActive: isUploadAllowed,
             ...(nodeInvokeStream ? { nodeInvokeStream } : {}),
           }),
         );
@@ -440,8 +415,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           return;
         }
         if (policyResult) {
-          // Plugin policies can satisfy an invocation without crossing the raw
-          // node command channel; still emit mirrored Talk events for UI state.
           if (!policyResult.ok) {
             const permission = publishNodePermissionMissing({
               error: asOptionalObjectRecord(policyResult.details)?.nodeError,
@@ -484,15 +457,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           respondIfInvokeExpired();
           return;
         }
-        // Policy, pairing, and approval checks above may await. Revalidate the
-        // exact runtime capability at the final raw transport handoff.
-        const authorityError = runtimeAuthorityError();
-        if (authorityError) {
-          respondError(respond, ErrorCodes.INVALID_REQUEST, authorityError, {
-            details: { code: "APPROVAL_AUTHORITY_CLOSED" },
-          });
-          return;
-        }
         if (rejectDisabledUpload()) {
           return;
         }
@@ -515,9 +479,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             idleTimeoutMs: nodeInvokeStream.idleTimeoutMs,
           }),
           isDispatchAuthorized: () =>
-            isUploadAllowed() &&
-            (nodeInvokeStream?.isRuntimeCurrent() ?? true) &&
-            runtimeAuthorityError() === undefined,
+            isUploadAllowed() && (nodeInvokeStream?.isRuntimeCurrent() ?? true),
           onDispatchReady: (invokeId) => {
             nodeCommandDispatched = true;
             nodeInvokeStream?.onDispatchReady(invokeId);
@@ -533,13 +495,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
               command,
               error: res.error,
             }) &&
-            // Pending actions outlive this RPC. Closure-bound agent or approval
-            // authority cannot be transferred to a later device pull.
             !client?.internal?.agentRuntimeIdentity &&
+            !client?.internal?.operatorRunAuthority &&
             !forwardedParams.approvalAuthority
           ) {
-            // Foreground-only iOS commands become pullable pending actions instead
-            // of failing permanently while the device is locked/backgrounded.
             const paramsJSON = toPendingParamsJSON(forwardedParams.params);
             const queued = enqueuePendingNodeAction({
               nodeId,
@@ -547,6 +506,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
               command,
               paramsJSON,
               idempotencyKey: p.idempotencyKey,
+              openclawIdPrincipal: client?.internal?.openclawIdPrincipal,
               ttlMs: nodeInvokePolicy.pendingActionTtlMs,
               maxPerNode: nodeInvokePolicy.pendingActionMaxPerNode,
             });

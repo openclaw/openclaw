@@ -11,6 +11,11 @@ import type {
   CliBackendLiveSessionHandle,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
+import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import {
+  AUDIENCE_CHILD_KEY,
+  withChildAudience,
+} from "../../plugins/memory-provider-runtime.audience.test-support.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import {
@@ -24,11 +29,13 @@ import {
   createTestMcpLoopbackServer,
   createTestMcpLoopbackServerConfig,
 } from "../cli-runner.test-helpers.js";
+import { FailoverError } from "../failover-error.js";
+import { prepareCliBundleMcpCaptureAttempt } from "./bundle-mcp.js";
 import {
   acceptsCliLiveSession,
   createCliLiveSessionCapability,
 } from "./cli-live-session-registry.js";
-import { resolveCliChildEnv } from "./execution-env.js";
+import { runCliRecovery } from "./cli-run-recovery.js";
 import {
   resetCliRunnerPrepareTestDeps,
   setCliRunnerPrepareTestDeps,
@@ -45,7 +52,6 @@ const processToken = "stable-loopback-token";
 const loopbackRuntime = () => ({
   port: 31783,
   ownerToken: runtimeOwnerToken,
-  nonOwnerToken: "loopback-non-owner-token",
 });
 
 export function createCliMcpTool(name: string, label: string, description: string) {
@@ -190,12 +196,9 @@ export function registerCliMcpPreparationTests({
   getFixture: () => ReturnType<typeof createCliRunnerPrepareFixture>;
   createConfig: () => OpenClawConfig;
 }) {
-  it("revokes each minted warm turn while reusing the same process for the next turn", async () => {
-    const fixture = getFixture();
-    // Keep real mint, transfer, capture and cleanup. Only external preparation
-    // seams are replaced, so the same regression also runs against token cleanup.
+  const setupLiveMcp = (turnOwnerToken: string) => {
     resetCliRunnerPrepareTestDeps();
-    const turnOwnerToken = `minted-turn-runtime-${randomUUID()}`;
+
     setCliRunnerPrepareTestDeps({
       isWorkspaceBootstrapPending: async () => false,
       makeBootstrapWarn: () => () => undefined,
@@ -203,7 +206,6 @@ export function registerCliMcpPreparationTests({
       getActiveMcpLoopbackRuntime: () => ({
         port: 31783,
         ownerToken: turnOwnerToken,
-        nonOwnerToken: "fixture-reader",
       }),
       ensureMcpLoopbackServer: createTestMcpLoopbackServer,
       createMcpLoopbackServerConfig: createTestMcpLoopbackServerConfig,
@@ -224,6 +226,103 @@ export function registerCliMcpPreparationTests({
         liveSession: "claude-stdio",
       },
     });
+  };
+
+  it.each(["released", "cleanup failed"])(
+    "starts same-turn recovery only after the rejected fork retires: %s",
+    async (retirement) => {
+      const retryRuntime = randomUUID();
+      setupLiveMcp(retryRuntime);
+      const fixture = getFixture();
+      const context = await fixture.prepare({
+        agentId: "main",
+        sessionKey: fixture.session.sessionTarget.sessionKey,
+        provider: "native-cli",
+        config: {},
+        timeoutMs: 60_000,
+        forkCliSessionOnResume: true,
+      });
+      context.reusableCliSession = { mode: "reuse", sessionId: "missing-checkpoint" };
+      context.openClawHistoryPrompt = "original task";
+      const requests: { token: string; runtimeOwnerToken: string; captureKey: string }[] = [];
+      const minted = vi.spyOn(grants, "mintMcpLoopbackClientGrant");
+      try {
+        const run = runCliRecovery({
+          context,
+          executeAttempt: async (sessionId) => {
+            const backend = context.preparedBackend;
+            const captureKey = randomUUID();
+            await prepareCliBundleMcpCaptureAttempt({ preparedBackend: backend, captureKey });
+            const argv = backend.backend.args ?? [];
+            const file = expectDefined(argv[argv.indexOf("--mcp-config") + 1], "Claude MCP config");
+            const { headers } = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers.openclaw;
+            const request = {
+              token: headers.Authorization.slice(7),
+              runtimeOwnerToken: retryRuntime,
+              captureKey: headers["x-openclaw-cli-capture-key"],
+            };
+            requests.push(request);
+            const capture = expectDefined(backend.mcpClientGrantCapture, "capture");
+            const live = createCliLiveSessionCapability({
+              context,
+              argv,
+              env: backend.env ?? {},
+              captureKey,
+              abortSignal: new AbortController().signal,
+              beginCapture: (key) => capture.activate(expectDefined(key, "capture key"), () => {}),
+              claimResources: () => async () => {
+                if (retirement === "cleanup failed") {
+                  throw new Error("retired process cleanup failed");
+                }
+              },
+            });
+            const handle = {
+              generation: randomUUID(),
+              fingerprint: live.fingerprint,
+              isIdle: () => true,
+              close: () => {},
+              waitForExit: async () => {},
+            };
+            live.register(handle);
+            try {
+              live.activate(handle);
+              const grant = grants.resolveMcpLoopbackClientGrant(request);
+              expect(grant?.admittedRunContext).toBe(context.params.admittedRunContext);
+              expect(grant?.context.sessionKey).toBe(fixture.session.sessionTarget.sessionKey);
+              if (sessionId) {
+                throw new FailoverError("fork checkpoint rejected", { reason: "session_expired" });
+              }
+              const retired = expectDefined(requests[0], "retired request");
+              expect(request.token).not.toBe(retired.token);
+              expect(grants.activateMcpLoopbackClientGrantCapture(retired)).toBe(false);
+            } finally {
+              live.remove(handle);
+            }
+          },
+          finishAttempt: async () => ({ meta: { durationMs: 0 } }),
+          finishDeliveredFailure: async () => undefined,
+          onTerminalFailure: async () => {},
+        });
+        if (retirement === "cleanup failed") {
+          await expect(run).rejects.toThrow("retired process cleanup failed");
+          expect(minted).not.toHaveBeenCalled();
+        } else {
+          await run;
+          expect(minted).toHaveBeenCalledOnce();
+          expect(requests).toHaveLength(2);
+        }
+      } finally {
+        minted.mockRestore();
+        await context.preparedBackend.cleanup?.();
+        grants.revokeMcpLoopbackClientGrantsForRuntime(retryRuntime);
+      }
+    },
+  );
+
+  it("revokes each minted warm turn while reusing the same process for the next turn", async () => {
+    const fixture = getFixture();
+    const turnOwnerToken = `minted-turn-runtime-${randomUUID()}`;
+    setupLiveMcp(turnOwnerToken);
     const prepared: PreparedCliRunContext[] = [];
     const originalCaptureKey = "original-process-capture";
     const signal = new AbortController().signal;
@@ -299,8 +398,6 @@ export function registerCliMcpPreparationTests({
         expect(secondGrant?.admittedRunContext).toBe(second.params.admittedRunContext);
         expect(secondGrant?.isCurrent()).toBe(true);
 
-        // This cleanup must remove the transferred row before process removal.
-        // Resolving an inactive capture alone would conceal the retained-row bug.
         await finish(second);
         expect(grants.activateMcpLoopbackClientGrantCapture(processGrant)).toBe(false);
         expect(secondGrant?.isCurrent()).toBe(false);
@@ -326,7 +423,6 @@ export function registerCliMcpPreparationTests({
         await finish(third);
         expect(grants.activateMcpLoopbackClientGrantCapture(processGrant)).toBe(false);
       } finally {
-        // Only fixture teardown removes the process; all three turn assertions precede it.
         original.remove(handle);
       }
     } finally {
@@ -337,69 +433,30 @@ export function registerCliMcpPreparationTests({
     }
   });
 
-  it("keeps prepared Gemini runtime settings in native-only child environments", async () => {
-    const fixture = getFixture();
-    const home = path.join(fixture.session.dir, "restricted-home");
-    setRawCliBackendForPrepareTest({
-      id: "google-gemini-cli",
-      pluginId: "google",
-      bundleMcp: true,
-      bundleMcpMode: "gemini-system-settings",
-      prepareExecution: async (ctx) => ({
-        env: { ...ctx.env, GEMINI_CLI_HOME: home },
-        clearEnv: ["GEMINI_CLI_SYSTEM_SETTINGS_PATH", "GEMINI_CLI_HOME"],
-        toolAvailabilityEnforced: true,
-      }),
-      config: {
-        command: "gemini",
-        args: ["--prompt", "{prompt}"],
-        output: "json",
-        input: "arg",
-        sessionMode: "existing",
-      },
-    });
-    setCliRunnerPrepareTestDeps({ getActiveMcpLoopbackRuntime: vi.fn(loopbackRuntime) });
-    const context = await fixture.prepare({
-      sessionKey: "agent:main:main",
-      provider: "google-gemini-cli",
-      model: "gemini-2.5-pro",
-      nativeAuthOnly: true,
-      config: {},
-    });
-    try {
-      const { env } = resolveCliChildEnv(context.preparedBackend, context.params);
-      expect(env.GEMINI_CLI_HOME).toBe(home);
-      const settingsPath = expectDefined(
-        env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,
-        "Gemini system settings path",
-      );
-      expect(settingsPath).toBe(context.preparedBackend.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH);
-      const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-      expect(settings.mcp.allowed).toEqual(["openclaw"]);
-    } finally {
-      await context.preparedBackend.cleanup?.();
-    }
-  });
-
   it("preserves already-admitted authority through MCP grant transfer", async () => {
     const messageActionTurnCapability = "test-current-message-authority";
     const activateCapture = vi.fn(() => ({ captureNativeToolAuthority: () => true }));
     const deactivateCapture = vi.fn(() => true);
     const transferGrant = vi.fn(() => true);
+    let scopedArgs: unknown;
     const { mint, revoke, revokeMinted } = mockCliMcpPreparation({
       activateMcpLoopbackClientGrantCapture: activateCapture,
       deactivateMcpLoopbackClientGrantCapture: deactivateCapture,
       transferMcpLoopbackClientGrant: transferGrant,
-      resolveMcpLoopbackScopedTools: () => ({
-        agentId: "main",
-        tools: [createCliMcpTool("message", "Message", "Send a message")],
-      }),
+      resolveMcpLoopbackScopedTools: (args: unknown) => {
+        scopedArgs = args;
+        return {
+          agentId: "main",
+          tools: [createCliMcpTool("message", "Message", "Send a message")],
+        };
+      },
     });
     setRawCliBackendForPrepareTest({
       id: "native-cli",
       pluginId: "native-plugin",
       bundleMcp: true,
       bundleMcpMode: "codex-config-overrides",
+      nativeToolMode: "none",
       config: { command: "native-cli", args: ["--print"], input: "arg", sessionMode: "existing" },
     });
     const sessionKey = "agent:main:telegram:group:chat123";
@@ -462,6 +519,7 @@ export function registerCliMcpPreparationTests({
       OPENCLAW_MCP_CLI_CAPTURE_KEY: "",
     });
     expect(JSON.stringify(preparedBackend.env)).not.toContain(messageActionTurnCapability);
+    expect(scopedArgs).toMatchObject({ messageActionTurnCapability });
     const settings = { permissionMode: undefined, toolOverrides: undefined };
     expect(mint).toHaveBeenCalledWith({
       context: {
@@ -475,7 +533,11 @@ export function registerCliMcpPreparationTests({
         workspaceDir,
         modelId: "test-model",
         messageProvider: "telegram",
-        requester: { channel: "telegram", senderId: "canonical-sender" },
+        requester: {
+          channel: "telegram",
+          senderId: "canonical-sender",
+          deviceId: "reviewer-device",
+        },
         accountId: undefined,
         inboundEventKind: "room_event",
         senderIsOwner: false,
@@ -487,6 +549,7 @@ export function registerCliMcpPreparationTests({
       admittedRunContext: params.admittedRunContext,
       toolPolicyConfig: {},
       sessionEventSourcePolicy: { toolsAllow: undefined, settings },
+      sessionEventSteerEligible: true,
       messageActionTurnCapability,
       bindQuestionAnswerAuthority: expect.any(Function),
       toolAuth: {
@@ -532,7 +595,12 @@ export function registerCliMcpPreparationTests({
       const projectTools = (scope: McpProjectionParams) => ({
         agentId: "main",
         tools: ["exec", "process", "message"]
-          .filter((name) => !scope.context.toolsAllow || scope.context.toolsAllow.includes(name))
+          .filter(
+            (name) =>
+              !scope.context.toolsAllow ||
+              scope.context.toolsAllow.includes("*") ||
+              scope.context.toolsAllow.includes(name),
+          )
           .map((name) => ({ name })),
       });
       const { mint } = mockCliMcpPreparation({
@@ -558,44 +626,213 @@ export function registerCliMcpPreparationTests({
       });
       expect(context.hostOwnedTools).toEqual(managed ? ["exec", "process"] : undefined);
       expect(mint.mock.calls[0]?.[0]?.context.toolsAllow).toEqual(
-        overrides.toolsAllow ?? (managed ? ["exec", "process", "message"] : undefined),
+        overrides.toolsAllow ?? ["exec", "process", "message"],
       );
+      if (!managed) {
+        expect(context.params.cliToolAvailability?.native).toEqual([]);
+      }
+    },
+  );
+
+  it.each<[name: string, eligible: boolean, overrides?: McpRunOverrides]>([
+    ["ordinary", true],
+    ["wildcard tools", true, { toolsAllow: ["*"] }],
+    ["exact tools", false, { toolsAllow: ["message"] }],
+  ])(
+    "carries host-owned wake steering eligibility into the MCP grant for %s",
+    async (_name, eligible, overrides = {}) => {
+      const projectTools = () => ({
+        agentId: "main",
+        tools: [createCliMcpTool("message", "Message", "Send a message")],
+      });
+      const { mint } = mockCliMcpPreparation({
+        resolveMcpLoopbackScopedTools: projectTools,
+        resolveMcpLoopbackPolicyTools: projectTools,
+      });
+      setRawCliBackendForPrepareTest({
+        id: "managed-cli",
+        pluginId: "managed-plugin",
+        bundleMcp: true,
+        bundleMcpMode: "claude-config-file",
+        nativeToolMode: "selectable",
+        hostOwnedTools: ["exec", "process"],
+        toolAvailabilityEnforcement: "execution-args",
+        resolveExecutionArgs: ({ baseArgs }) => baseArgs,
+        config: createJsonlStdinBackendConfig("managed-cli"),
+      });
+      await getFixture().prepare({
+        provider: "managed-cli",
+        agentId: "main",
+        ...overrides,
+        config: { ...createConfig(), ...overrides.config },
+      });
+      expect(mint).toHaveBeenCalledTimes(1);
+      const mintArgs = mint.mock.calls[0]?.[0];
+      if (eligible) {
+        expect(mintArgs).toHaveProperty("sessionEventSteerEligible", true);
+      } else {
+        expect(mintArgs).not.toHaveProperty("sessionEventSteerEligible");
+      }
+    },
+  );
+
+  it.each<[name: string, hookToolsAllow: string[] | undefined, narrowed: boolean]>([
+    ["no hook allowlist", undefined, false],
+    ["a wildcard hook allowlist", ["*"], false],
+    ["a narrowing hook allowlist", ["exec"], true],
+  ])(
+    "carries before_prompt_build narrowing into the MCP grant for chained wakes with %s",
+    async (_name, hookToolsAllow, narrowed) => {
+      const projectTools = () => ({
+        agentId: "main",
+        tools: [createCliMcpTool("message", "Message", "Send a message")],
+      });
+      const { mint } = mockCliMcpPreparation({
+        resolveMcpLoopbackScopedTools: projectTools,
+        resolveMcpLoopbackPolicyTools: projectTools,
+      });
+      vi.mocked(getGlobalHookRunner).mockReturnValue({
+        hasHooks: (hookName: string) => hookName === "before_prompt_build",
+        runBeforePromptBuild: vi.fn(async () =>
+          hookToolsAllow ? { toolsAllow: hookToolsAllow } : undefined,
+        ),
+      } as never);
+      setRawCliBackendForPrepareTest({
+        id: "managed-cli",
+        pluginId: "managed-plugin",
+        bundleMcp: true,
+        bundleMcpMode: "claude-config-file",
+        nativeToolMode: "selectable",
+        hostOwnedTools: ["exec", "process"],
+        toolAvailabilityEnforcement: "execution-args",
+        resolveExecutionArgs: ({ baseArgs }) => baseArgs,
+        config: createJsonlStdinBackendConfig("managed-cli"),
+      });
+      await getFixture().prepare({
+        provider: "managed-cli",
+        agentId: "main",
+        config: createConfig(),
+      });
+      expect(mint).toHaveBeenCalledTimes(1);
+      const mintArgs = mint.mock.calls[0]?.[0];
+      if (narrowed) {
+        expect(mintArgs).toHaveProperty("sessionEventSteerNarrowed", true);
+        expect(mintArgs).not.toHaveProperty("sessionEventSteerEligible");
+      } else {
+        expect(mintArgs).not.toHaveProperty("sessionEventSteerNarrowed");
+      }
     },
   );
 
   it("hands the admitted turn's memory audience to the CLI grant and releases it at run end", async () => {
-    const sessionKey = "agent:main:telegram:direct:owner";
-    const memoryAudience: MemoryAudience = Object.freeze({
-      kind: "owner-private",
-      agentId: "main",
+    await withChildAudience(true, async ({ audience: memoryAudience }) => {
+      const sessionKey = AUDIENCE_CHILD_KEY;
+      const release = vi.fn();
+      const resolveAudience = vi.fn(async () => ({ memoryAudience, release }));
+      const { mint, revokeMinted } = mockCliMcpPreparation({
+        resolveCliMcpMemoryAudience: resolveAudience,
+      });
+      const runBeforePromptBuild = vi.fn(async (_event: unknown, _ctx: unknown) => undefined);
+      vi.mocked(getGlobalHookRunner).mockReturnValue({
+        hasHooks: (hookName: string) => hookName === "before_prompt_build",
+        runBeforePromptBuild,
+      } as never);
+      const sessionEntry = { sessionId: "session-test", chatType: "direct", updatedAt: 1 } as const;
+
+      const context = await getFixture().prepare({
+        sessionKey,
+        senderIsOwner: true,
+        sessionEntry,
+        config: createConfig(),
+      });
+
+      expect(resolveAudience).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionEntry, senderIsOwner: true }),
+        { agentId: "main", sessionKey },
+      );
+      expect(mint).toHaveBeenCalledWith(
+        expect.objectContaining({
+          memoryAudience,
+          context: expect.not.objectContaining({ memoryAudience: expect.anything() }),
+        }),
+      );
+      const hookCtx = runBeforePromptBuild.mock.calls[0]?.[1] as {
+        memoryAudience?: MemoryAudience;
+        assertMemoryAudienceCurrent?: () => void;
+      };
+      expect(hookCtx.memoryAudience).toBe(memoryAudience);
+      expect(() => hookCtx.assertMemoryAudienceCurrent?.()).not.toThrow();
+      expect(context.memoryAudience).toBe(memoryAudience);
+      expect(release).not.toHaveBeenCalled();
+      await context.preparedBackend.cleanup?.();
+      expect(revokeMinted).toHaveBeenCalledExactlyOnceWith(mint.mock.results[0]?.value);
+      expect(release).toHaveBeenCalledOnce();
+      expect(revokeMinted.mock.invocationCallOrder[0]).toBeLessThan(
+        release.mock.invocationCallOrder[0] ?? 0,
+      );
     });
+  });
+
+  it("admits a prepared-only scheduled run before resolving its shared turn audience", async () => {
+    await withChildAudience(true, async ({ audience: memoryAudience }) => {
+      const sessionKey = AUDIENCE_CHILD_KEY;
+      const admission = prepareSystemAgentRunAdmission({}, "run-scheduled", "main", "cron");
+      const release = vi.fn();
+      const resolveAudience = vi.fn(
+        async (run: { admittedRunContext?: { operationalRunInstance: unknown } }) =>
+          run.admittedRunContext?.operationalRunInstance === admission.operationalRunInstance
+            ? { memoryAudience, release }
+            : { release },
+      );
+      const { mint } = mockCliMcpPreparation({ resolveCliMcpMemoryAudience: resolveAudience });
+      const runBeforePromptBuild = vi.fn(async (_event: unknown, _ctx: unknown) => undefined);
+      vi.mocked(getGlobalHookRunner).mockReturnValue({
+        hasHooks: (hookName: string) => hookName === "before_prompt_build",
+        runBeforePromptBuild,
+      } as never);
+      try {
+        const context = await getFixture().prepare({
+          runId: "run-scheduled",
+          preparedRunAdmission: admission,
+          sessionKey,
+          sessionEntry: { sessionId: "session-test", updatedAt: 1 },
+          config: createConfig(),
+        });
+
+        expect(resolveAudience).toHaveBeenCalledOnce();
+        const hookCtx = runBeforePromptBuild.mock.calls[0]?.[1] as {
+          memoryAudience?: MemoryAudience;
+        };
+        expect(hookCtx.memoryAudience).toBe(memoryAudience);
+        expect(context.memoryAudience).toBe(memoryAudience);
+        expect(mint).toHaveBeenCalledWith(expect.objectContaining({ memoryAudience }));
+        await context.preparedBackend.cleanup?.();
+        expect(release).toHaveBeenCalledOnce();
+      } finally {
+        admission.close();
+      }
+    });
+  });
+
+  it("releases the turn audience once when CLI preparation fails after resolving it", async () => {
     const release = vi.fn();
-    const resolveAudience = vi.fn(async () => ({ memoryAudience, release }));
-    const { mint, revokeMinted } = mockCliMcpPreparation({
+    const resolveAudience = vi.fn(async () => ({ release }));
+    mockCliMcpPreparation({
       resolveCliMcpMemoryAudience: resolveAudience,
-    });
-    const sessionEntry = { sessionId: "session-test", chatType: "direct", updatedAt: 1 } as const;
-
-    const context = await getFixture().prepare({
-      sessionKey,
-      senderIsOwner: true,
-      sessionEntry,
-      config: createConfig(),
+      resolveBootstrapContextForRun: async () => {
+        throw new Error("bootstrap unavailable");
+      },
     });
 
-    expect(resolveAudience).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ sessionEntry, senderIsOwner: true }),
-      { agentId: "main", sessionKey },
-    );
-    expect(mint).toHaveBeenCalledWith(
-      expect.objectContaining({
-        memoryAudience,
-        context: expect.not.objectContaining({ memoryAudience: expect.anything() }),
+    await expect(
+      getFixture().prepare({
+        sessionKey: "agent:main:telegram:direct:owner",
+        senderIsOwner: true,
+        sessionEntry: { sessionId: "session-test", chatType: "direct", updatedAt: 1 },
+        config: createConfig(),
       }),
-    );
-    expect(release).not.toHaveBeenCalled();
-    await context.preparedBackend.cleanup?.();
-    expect(revokeMinted).toHaveBeenCalledExactlyOnceWith(mint.mock.results[0]?.value);
+    ).rejects.toThrow("bootstrap unavailable");
+    expect(resolveAudience).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();
   });
 

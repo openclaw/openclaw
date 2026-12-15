@@ -19,6 +19,17 @@ function git(root, ...args) {
   return run("git", args, root);
 }
 
+function timePreparation(label, operation) {
+  const startedAt = performance.now();
+  try {
+    return operation();
+  } finally {
+    console.log(
+      `[mobile-release] ${label}: ${Math.round(performance.now() - startedAt)}ms elapsed.`,
+    );
+  }
+}
+
 function clean(root) {
   if (git(root, "status", "--porcelain", "--untracked-files=all")) {
     throw new Error(
@@ -28,7 +39,7 @@ function clean(root) {
 }
 
 function mainSha(root) {
-  git(root, "fetch", "--no-tags", "origin", "refs/heads/main");
+  timePreparation("Fetch main", () => git(root, "fetch", "--no-tags", "origin", "refs/heads/main"));
   return git(root, "rev-parse", "FETCH_HEAD");
 }
 
@@ -71,7 +82,6 @@ function uploadedRef(root, platform, plan, planPath) {
 }
 
 function bridgeLocalTools(root, source, platform) {
-  // Reuse installed dependencies; release source stays on the selected main commit.
   const manifests = git(root, "ls-files", "package.json", "**/package.json").split("\n");
   for (const manifest of manifests) {
     const relative = path.join(path.dirname(manifest), "node_modules");
@@ -124,7 +134,6 @@ function collectArtifacts(source, recovery, platform) {
         ]
       : []),
   ];
-  // Raw Xcode logs and xcresults can contain environment or pairing credentials.
   for (const group of groups) {
     const directory = path.join(source, group.source);
     if (!fs.existsSync(directory)) {
@@ -256,7 +265,7 @@ function testflightNonUploadOutcome(root, plan, sourceSha) {
 }
 
 async function prepareAndUpload(root, platform, recovery, releaseArgs, destination) {
-  clean(root);
+  timePreparation("Clean checkout", () => clean(root));
   const isGithubActions = process.env.GITHUB_ACTIONS === "true";
   if (isGithubActions && process.env.GITHUB_RUN_ATTEMPT !== "1") {
     throw new Error(
@@ -393,24 +402,26 @@ async function prepareAndUpload(root, platform, recovery, releaseArgs, destinati
   let completed = false;
   try {
     bridgeLocalTools(root, source, platform);
-    run(
-      process.execPath,
-      [
-        "--import",
-        "./scripts/tsx.mjs",
-        "scripts/mobile-release-notes.ts",
-        "generate",
-        "--platform",
-        platform,
-        "--plan",
-        planPath,
-        "--output",
-        notesPath,
-      ],
-      source,
-      { stdio: "inherit" },
-    );
-    retainSummary(notesPath);
+    if (stageExisting) {
+      run(
+        process.execPath,
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          "scripts/mobile-release-notes.ts",
+          "generate",
+          "--platform",
+          platform,
+          "--plan",
+          planPath,
+          "--output",
+          notesPath,
+        ],
+        source,
+        { stdio: "inherit" },
+      );
+      retainSummary(notesPath);
+    }
     clean(source);
     if (git(source, "rev-parse", "HEAD") !== sourceSha) {
       throw new Error("Release preparation changed source identity.");
@@ -422,7 +433,7 @@ async function prepareAndUpload(root, platform, recovery, releaseArgs, destinati
       );
     }
     console.log(
-      `Prepared ${platform} release from main source ${sourceSha}. Saved plan and notes: ${recovery}`,
+      `Prepared ${platform} release from main source ${sourceSha}. Recovery directory: ${recovery}`,
     );
     if (stageExisting) {
       uploadedRef(root, platform, plan, planPath);
@@ -440,6 +451,9 @@ async function prepareAndUpload(root, platform, recovery, releaseArgs, destinati
         env: releaseEnvironment(platform, recovery, sourceSha),
       },
     );
+    if (!stageExisting) {
+      retainSummary(notesPath);
+    }
     const playRef = uploadedRef(root, platform, plan, planPath);
     console.log(`Verified uploaded release: ${playRef}`);
     if (firebase) {
@@ -497,7 +511,6 @@ async function recoverAndroidFirebase(root, recovery) {
       "Firebase recovery requires a saved Android internal plan with Firebase configuration.",
     );
   }
-  // The immutable Play record must exist before any Firebase-only recovery.
   const playRef = uploadedRef(root, "android", plan, planPath);
   const firebase = createAndroidFirebaseDistribution({ env: process.env });
   await distributeAndroidFirebase(firebase, plan, recovery, playRef);
@@ -533,7 +546,6 @@ function stageIos(root, recovery) {
   } else {
     git(root, "worktree", "add", "--detach", source, plan.sourceSha);
   }
-  // Recover with corrected tooling while retaining the uploaded source for identity checks.
   run("/bin/bash", ["scripts/ios-release-upload.sh", "--stage-only", ...uploadArgs(plan)], root, {
     stdio: "inherit",
     env: releaseEnvironment("ios", recovery, plan.sourceSha),
@@ -617,7 +629,6 @@ async function runCli() {
     fs.mkdirSync(parent, { recursive: true });
     recovery = fs.mkdtempSync(path.join(parent, `${platform}-release-`));
   }
-  // Recovery data must survive removing its source worktree.
   const relativeRecovery = path.relative(root, recovery);
   if (
     relativeRecovery === "" ||

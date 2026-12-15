@@ -8,9 +8,9 @@ const SUPERVISOR_HINTS = {
   schtasks: ["OPENCLAW_WINDOWS_TASK_NAME"],
 } as const;
 
-/** Environment keys that imply the gateway process is supervised by an external respawner. */
 export const SUPERVISOR_HINT_ENV_VARS = [
   "OPENCLAW_SUPERVISOR_MODE",
+  "OPENCLAW_LAUNCHER_IPC",
   "LAUNCH_JOB_LABEL",
   "LAUNCH_JOB_NAME",
   "XPC_SERVICE_NAME",
@@ -21,7 +21,6 @@ export const SUPERVISOR_HINT_ENV_VARS = [
   "OPENCLAW_SERVICE_KIND",
 ] as const;
 
-/** Supported supervisor families that can respawn the gateway after update/restart handoff. */
 export type RespawnSupervisor = "launchd" | "systemd" | "schtasks";
 type GatewayRespawnSupervisor = RespawnSupervisor | "external";
 
@@ -53,7 +52,6 @@ function isCurrentGatewayLaunchdJob(env: NodeJS.ProcessEnv): boolean {
   return env.XPC_SERVICE_NAME?.trim() === GATEWAY_LAUNCH_AGENT_LABEL;
 }
 
-/** Detects the current platform supervisor from process environment hints. */
 export function detectRespawnSupervisor(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
@@ -80,7 +78,6 @@ export function detectRespawnSupervisor(
   return null;
 }
 
-/** Resolves gateway restart ownership without treating external mode as a native service manager. */
 export function detectGatewayRespawnSupervisor(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,

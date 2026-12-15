@@ -20,7 +20,11 @@ async function menuFixture(mobile: boolean | undefined, group = "Alpha") {
   const close = vi.fn<() => void>(() => setCurrentPage(undefined));
   menu.mobile = mobile;
   menu.compact = true;
-  menu.mobileHost = { open, close, isCurrent: (page) => presented() && currentPage() === page };
+  menu.mobileHost = {
+    open: (destination, source) => open(destination.page, source),
+    close,
+    isCurrent: (page) => presented() && currentPage() === page,
+  };
   menu.onAction = onAction;
   menu.copyMarkdownAllowed = true;
   menu.archiveAllowed = true;
@@ -31,6 +35,7 @@ async function menuFixture(mobile: boolean | undefined, group = "Alpha") {
   expect(menu.openMenu()).toBe(true);
   flush();
   await menu.updateComplete;
+  await import("./chat-header-session-menu-content.tsx");
   await waitForSolid(() =>
     expect(
       menu.querySelector(mobile ? '[value="mobile-copy"]' : '[value="rename"]'),
@@ -60,6 +65,8 @@ it.each([
   ["Mu\u0308nchen", "M\u00fcnchen"],
 ])("opens the controlled group picker and selects %s without autofocus", async (query, group) => {
   const { menu, open, close, onAction } = await menuFixture(true, group);
+  menu.groups = [...menu.groups, ...Array.from({ length: 7 }, (_, index) => `Zzz ${index}`)];
+  await menu.updateComplete;
   menu.querySelector<HTMLButtonElement>('[value="compact:open-group"]')!.click();
   flush();
   expect(open).toHaveBeenCalledOnce();

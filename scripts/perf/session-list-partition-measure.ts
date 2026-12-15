@@ -1,19 +1,3 @@
-/**
- * Resident selection owner benchmark; no Gateway/transport or authorization claim.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-list-partition-measure.ts \
- *   --source src/gateway/session-utils-list.ts --iterations 2500 --mode timing --churn 1
- * Repeat with --mode allocation in a fresh process. A baseline source copy must sit
- * beside session-utils-list.ts so its relative imports retain the same dependency closure.
- * When ordering helpers differ, also copy the baseline session-list-order.ts beside it
- * and point the baseline list import at that copy; never measure baseline with candidate helpers.
- * Run counterbalanced baseline/candidate processes on the approved benchmark host.
- * Acceptance: identical full-selection oracle and digests, page-bounded retained
- * candidate reads, and lower CPU/allocation without a reproducible adverse sibling.
- * --case sidebar,archived,agent,search selects filter shapes; --cold refilters all
- * partitions on each call. Run each shape with --sessions 1000, 5000, and 25000.
- * Cold construction precedes measurement; --churn replaces N rows before each call.
- * Allocation sampling includes collected objects but excludes TypedArray backing stores.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -38,6 +22,7 @@ import { readSessionListSelectionFacts } from "../../src/gateway/session-list-ta
 import { identity, type SelectionRow } from "../../src/gateway/session-row-projection-record.js";
 import { createSessionRowSelection } from "../../src/gateway/session-row-selection.js";
 import { buildSessionListRowMetadataContext } from "../../src/gateway/session-utils-projection.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -82,6 +67,7 @@ const cases: Array<[string, SessionsListParams]> = [
   ["sidebar", { archived: false }],
   ["archived", { archived: true }],
   ["agent", { agentId: "ops" }],
+  ["agent-involving", { agentId: "ops", involvingMe: true }],
   ["search", { search: "fixture-7" }],
   ["offset", { offset: 50 }],
   ["activity", { sortBy: "activity" }],
@@ -201,7 +187,14 @@ for (const [name, query] of cases.filter(
       const previous = rows[index]!;
       const row = { ...previous, entry: { ...previous.entry, updatedAt: now + revision } };
       rows[index] = row;
-      owner.change({ kind: "row", id: identity(row), key: row.key, agentId: row.agentId, row });
+      owner.change({
+        kind: "row",
+        id: identity(row),
+        key: row.key,
+        agentId: row.agentId,
+        storePath: row.storeTarget.storePath,
+        row,
+      });
     }
     if (values.cold) {
       retained.clear();
@@ -217,24 +210,31 @@ for (const [name, query] of cases.filter(
   const collections: PerformanceEntry[] = [];
   const observer = new PerformanceObserver((list) => collections.push(...list.getEntries()));
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   } else {
     observer.observe({ entryTypes: ["gc"] });
   }
   const hostLoad = loadavg();
   const times = new Float64Array(iterations);
+  const taskCpuTimes = values.mode === "timing" ? new Float64Array(iterations) : undefined;
+  let maxTaskMs = 0;
+  let maxTaskCpuMs: number | undefined;
   const cpu = process.threadCpuUsage();
   const started = performance.now();
   let last = read();
   for (let index = 0; index < iterations; index++) {
+    const taskCpu = taskCpuTimes && process.threadCpuUsage();
     const before = performance.now();
     last = run();
     times[index] = performance.now() - before;
+    if (taskCpu && taskCpuTimes) {
+      const used = process.threadCpuUsage(taskCpu);
+      taskCpuTimes[index] = (used.user + used.system) / 1000;
+      if (times[index]! > maxTaskMs) {
+        maxTaskMs = times[index]!;
+        maxTaskCpuMs = taskCpuTimes[index];
+      }
+    }
   }
   const elapsedMs = performance.now() - started;
   const used = process.threadCpuUsage(cpu);
@@ -255,6 +255,7 @@ for (const [name, query] of cases.filter(
     `${name}: retained selection differs from full ordered filtering`,
   );
   times.sort();
+  taskCpuTimes?.sort();
   const gcByKind: Record<number, { count: number; ms: number; maxMs: number }> = {};
   for (const entry of collections) {
     const { kind } = (entry as PerformanceNodeEntry).detail as { kind: number };
@@ -274,7 +275,12 @@ for (const [name, query] of cases.filter(
     cpuMs: (used.user + used.system) / 1000,
     cpuUsPerCall: (used.user + used.system) / iterations,
     p50Ms: times[Math.floor(iterations * 0.5)],
+    p95Ms: times[Math.min(iterations - 1, Math.floor(iterations * 0.95))],
     p99Ms: times[Math.min(iterations - 1, Math.floor(iterations * 0.99))],
+    maxMs: times[iterations - 1],
+    maxTaskCpuMs,
+    p99TaskCpuMs: taskCpuTimes?.[Math.min(iterations - 1, Math.floor(iterations * 0.99))],
+    maxCpuMs: taskCpuTimes?.[iterations - 1],
     sampledBytesPerCall: bytes === undefined ? undefined : bytes / iterations,
     gcMs,
     gcMsPerMinute: (gcMs * 60_000) / elapsedMs,

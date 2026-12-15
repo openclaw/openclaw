@@ -1,10 +1,14 @@
+import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { resolveCronRateLimitResetAt } from "../../cron/rate-limit-reset.js";
 import {
   createCronRunDiagnosticsFromAgentResult,
+  createCronRunDiagnosticsFromError,
   mergeCronRunDiagnostics,
 } from "../../cron/run-diagnostics.js";
 import { projectCronRunUsage } from "../../cron/run-telemetry.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -30,7 +34,6 @@ import type {
 
 const log = createSubsystemLogger("session-events");
 
-/** Retain the event's exact cleanup destination before config or state remapping. */
 export function prepareCronRunContinuationCleanup(
   sessionKey: string,
   storePath: string,
@@ -41,7 +44,6 @@ export function prepareCronRunContinuationCleanup(
   }
   const context = captureOpenClawStateWorkerContext({ env });
   return () => {
-    // Cleanup must outlive the completed event's async work scope.
     void runWithGatewayDetachedWorkContinuation(
       () =>
         runWithSessionControllerCleanup(async () => {
@@ -69,7 +71,6 @@ export function resolveSessionEventReplyOptions(
   Pick<SessionEventOptions, "replyExpectation"> & { modelOverride?: string } {
   const automation = options.scheduledAutomation;
   if (!automation) {
-    // A host producer's silence permission travels only through these host-owned options.
     return options.replyExpectation ? { replyExpectation: options.replyExpectation } : {};
   }
   const payload = automation.job.payload;
@@ -92,14 +93,32 @@ export type ScheduledAutomationAdmission = Pick<
   "admissionDeferred" | "admissionDeferredReason"
 >;
 
-/** Wait behind foreground work, then recheck the same automation's current start policy. */
+export function withScheduledSessionProviderAdmission(
+  automation: ScheduledSessionAutomation | undefined,
+  onWait: (provider: string) => void,
+): ScheduledSessionAutomation | undefined {
+  const slot = automation?.providerRunSlot;
+  if (!automation || !slot) {
+    return automation;
+  }
+  return {
+    ...automation,
+    beforeModelRun(provider) {
+      if (slot.tryStart(provider)) {
+        return true;
+      }
+      onWait(provider);
+      return false;
+    },
+  };
+}
+
 export async function prepareScheduledAutomationStart(params: {
   automation?: ScheduledSessionAutomation;
   operation: () => ReplyOperationObservation | undefined;
   signal: AbortSignal;
   prepareCurrent: () => Promise<void>;
   admission: ScheduledAutomationAdmission;
-  /** Start synchronously with the successful gate, before yielding back to the receipt owner. */
   onReady?: () => void;
 }): Promise<void> {
   const { automation, admission } = params;
@@ -125,7 +144,6 @@ export async function prepareScheduledAutomationStart(params: {
   }
 }
 
-/** Settle the event and publish only its completed automation result. */
 export async function settleSessionEventTurn(params: {
   automation?: ScheduledSessionAutomation;
   config: OpenClawConfig;
@@ -133,9 +151,10 @@ export async function settleSessionEventTurn(params: {
   sessionKey: string;
   binding?: Pick<SessionEventTarget, "sessionId" | "lifecycleRevision">;
   runStartedAt: number;
+  turnStartedAtMs?: number;
   signal: AbortSignal;
   assertCurrent: () => void;
-  onFailure: (error: string) => void;
+  onFailure: (error: string, generic: boolean) => void;
   runId: string;
   deliveryEvidence: Parameters<SessionEventExecution["onTerminal"]>[2];
   prepareCurrent: () => Promise<void>;
@@ -150,13 +169,34 @@ export async function settleSessionEventTurn(params: {
     | "conversationResultCommitted"
   >
 > {
-  const { automation, runId, deliveryEvidence } = params;
-  if (params.outcome !== "completed") {
+  const { automation, runId, deliveryEvidence, turnStartedAtMs } = params;
+  const turn =
+    turnStartedAtMs === undefined
+      ? undefined
+      : { startedAtMs: turnStartedAtMs, endedAtMs: Date.now() };
+  const failed = params.outcome !== "completed";
+  const failureCause = deliveryEvidence?.failureCause;
+  const signInReason = failed
+    ? findErrorProperty(failureCause, (candidate) =>
+        isFailoverError(candidate) &&
+        (candidate.reason === "auth" || candidate.reason === "auth_permanent")
+          ? candidate.reason
+          : undefined,
+      )
+    : undefined;
+  const presentedError =
+    deliveryEvidence?.meta?.error?.message ||
+    deliveryEvidence?.payloads?.find((payload) => payload.isError && payload.text?.trim())?.text;
+  const ownedCause =
+    failed && !presentedError
+      ? findErrorProperty(failureCause, (candidate) =>
+          candidate instanceof OperatorRefusalError ? candidate.message : undefined,
+        )
+      : undefined;
+  if (failed) {
     params.onFailure(
-      deliveryEvidence?.meta?.error?.message ||
-        deliveryEvidence?.payloads?.find((payload) => payload.isError && payload.text?.trim())
-          ?.text ||
-        `Session event execution ${params.outcome}`,
+      presentedError || ownedCause || `Session event execution ${params.outcome}`,
+      !presentedError && !ownedCause && params.outcome === "failed",
     );
   }
   await params.prepareCurrent();
@@ -196,14 +236,21 @@ export async function settleSessionEventTurn(params: {
       model: deliveryEvidence?.meta?.agentMeta?.model ?? deliveryEvidence?.resolved?.model,
       usage: projectCronRunUsage(deliveryEvidence?.meta?.agentMeta?.usage),
       replyDisposition: deliveryEvidence?.meta?.terminalReply?.disposition,
-      diagnostics: createCronRunDiagnosticsFromAgentResult(deliveryEvidence, {
-        finalStatus: params.outcome === "completed" ? "ok" : "error",
-      }),
+      diagnostics: ownedCause
+        ? mergeCronRunDiagnostics(
+            createCronRunDiagnosticsFromAgentResult(deliveryEvidence, { finalStatus: "error" }),
+            createCronRunDiagnosticsFromError("agent-run", ownedCause),
+          )
+        : createCronRunDiagnosticsFromAgentResult(deliveryEvidence, {
+            finalStatus: failed ? "error" : "ok",
+          }),
+      ...(failed && signInReason
+        ? { errorClassification: { kind: "reason" as const, reason: signInReason } }
+        : {}),
+      ...(failed ? { rateLimitResetAt: resolveCronRateLimitResetAt(failureCause) } : {}),
     },
   };
 
-  // Execution prose is audit-only. Publish the settled answer once,
-  // independently of whether this occurrence requests a notification.
   const payloads = selectAutomationReplyPayloads(
     deliveryEvidence?.payloads ?? [],
     settled.automationResult.result?.outcome === "no_change",
@@ -212,7 +259,6 @@ export async function settleSessionEventTurn(params: {
     (payload) =>
       !shouldSuppressReasoningPayload(payload) &&
       isRenderablePayload(payload) &&
-      // Source-reply mirrors retain their existing transcript writer.
       getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror?.sessionKey !==
         params.sessionKey,
   );
@@ -231,11 +277,10 @@ export async function settleSessionEventTurn(params: {
       agentId: params.agentId,
       jobId: automation.job.id,
       runStartedAt: automation.job.state.runningAtMs ?? params.runStartedAt,
-      conversation: {
-        sessionKey: params.sessionKey,
-        sessionId: binding.sessionId,
-        lifecycleRevision: binding.lifecycleRevision,
-      },
+      idempotencyKey: `cron-current-completion:${runId}`,
+      turn,
+      conversation: { sessionKey: params.sessionKey },
+      displayOnly: true,
       payloads,
       signal: params.signal,
       deliveryAttemptFence: {

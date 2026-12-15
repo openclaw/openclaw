@@ -261,7 +261,7 @@ it.each([undefined, "Gateway unavailable"])(
   async (gatewayDisabledReason) => {
     const { result, modal, button, submit } = await openDialog({ gatewayDisabledReason });
     expect(button("gateway").disabled).toBe(Boolean(gatewayDisabledReason));
-    expect(button("gateway").getAttribute("aria-pressed")).toBe("false");
+    expect(button("gateway").getAttribute("aria-checked")).toBe("false");
     expect(submit.disabled).toBe(true);
     modal.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     flush();
@@ -313,14 +313,12 @@ it.each([
     expect(submit.disabled).toBe(true);
     click("cloud:cloud");
     if (unchanged) {
-      // A supported source remains selected in configuration, but is not a move.
       const machines = await openChoices(modal, "Device size");
       expect(choice(machines, "Large").getAttribute("aria-checked")).toBe("true");
       expect(submit.disabled).toBe(true);
       choice(machines, "Small").click();
       flush();
     } else {
-      // The only replacement class is static; it must still be submittable.
       expect(
         modal.querySelector('button[aria-haspopup="menu"][aria-label="Device size"]'),
       ).toBeNull();

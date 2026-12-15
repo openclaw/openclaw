@@ -13,16 +13,13 @@ import {
 } from "./local-embedding-provider.js";
 import type { MemoryManagerProviderFactory } from "./manager-registry.js";
 
-export type EmbeddingProvider = MemoryEmbeddingProvider;
-export type EmbeddingProviderRuntime = MemoryEmbeddingProviderRuntime;
-
 export type EmbeddingProviderResult = {
-  provider: EmbeddingProvider | null;
+  provider: MemoryEmbeddingProvider | null;
   requestedProvider: string;
   fallbackFrom?: string;
   fallbackReason?: string;
   providerUnavailableReason?: string;
-  runtime?: EmbeddingProviderRuntime;
+  runtime?: MemoryEmbeddingProviderRuntime;
 };
 
 type CreateEmbeddingProviderOptions = Omit<MemoryEmbeddingProviderCreateOptions, "dimensions"> & {
@@ -84,7 +81,6 @@ export function resolveEmbeddingProviderFallbackRemote(
   if (!remote) {
     return undefined;
   }
-  // Endpoint and auth belong to the primary provider; batch settings are safe to reuse.
   const { baseUrl: _baseUrl, apiKey: _apiKey, headers: _headers, ...sharedRemote } = remote;
   return Object.keys(sharedRemote).length > 0 ? sharedRemote : undefined;
 }
@@ -163,7 +159,6 @@ export async function createEmbeddingProvider(
         const fallbackResult = await createWithAdapter(fallbackAdapter, {
           ...options,
           provider: options.fallback,
-          // The configured model names the primary provider; the fallback serves its own.
           model: resolveEmbeddingProviderFallbackModel(
             options.fallback,
             options.model,

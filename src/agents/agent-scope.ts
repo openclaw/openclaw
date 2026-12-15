@@ -104,7 +104,6 @@ type AutoFallbackSessionEntry = Pick<
   | "modelOverrideFallbackOriginModel"
 >;
 
-/** Detects old auto-fallback session entries that lack primary-origin metadata. */
 export function hasLegacyAutoFallbackWithoutOrigin(
   entry:
     | Pick<
@@ -134,7 +133,7 @@ export function resolveAutoFallbackPrimaryProbe(params: {
     | undefined;
   sessionKey?: string | null;
   primaryProvider: string;
-  primaryModel: string;
+  primaryModel: string | undefined;
   probeState?: Map<string, number>;
 }): AutoFallbackPrimaryProbe | undefined {
   const entry = params.entry;
@@ -257,6 +256,12 @@ export function resolveAgentExecutionContract(
   return agentContract ?? defaultContract;
 }
 
+export function isAgentToolRepeatGuardEnabled(cfg: OpenClawConfig | undefined, agentId?: string) {
+  const agentSetting =
+    cfg && agentId ? resolveAgentConfig(cfg, agentId)?.tools?.loopDetection?.enabled : undefined;
+  return (agentSetting ?? cfg?.tools?.loopDetection?.enabled) !== false;
+}
+
 export function resolveAgentExplicitModelPrimary(
   cfg: OpenClawConfig,
   agentId: string,
@@ -295,8 +300,6 @@ export function setAgentEffectiveModelPrimary(
 ): AgentModelPrimaryWriteTarget {
   const id = normalizeAgentId(agentId);
   const target = options.target ?? (options.forceAgent ? "agent" : undefined);
-  // An explicit agent target pins the write even without an existing model,
-  // so a per-agent override never rewrites the shared default route.
   if (target !== "defaults" && (target === "agent" || resolveAgentExplicitModelPrimary(cfg, id))) {
     const entry = resolveMutableAgentEntry(cfg, id);
     if (entry) {
@@ -355,8 +358,6 @@ export function resolveSubagentModelConfigSelectionResult(params: {
     params.agentConfigOverride ??
     (params.agentId ? resolveAgentConfig(params.cfg, params.agentId) : undefined);
   const agentModel = resolveAgentModelConfigForRuntime(agentConfig);
-  // Keep cron and fallback routing aligned with native spawn: per-agent subagent,
-  // then the global subagent default, then agent-primary inheritance.
   const candidates = [
     [agentConfig?.subagents?.model, "subagent"],
     [params.cfg.agents?.defaults?.subagents?.model, "default-subagent"],

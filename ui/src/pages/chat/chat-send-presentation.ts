@@ -1,10 +1,14 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
-export function describePendingSteerWait(tools: readonly string[]): string {
+export function describePendingSteerWait(steerNow: {
+  status: string;
+  tools: readonly string[];
+}): string {
   return t(
-    tools.length ? "chat.pendingInputs.steerBlocked" : "chat.pendingInputs.steerUnavailable",
-    { tools: tools.join(", ") },
+    steerNow.status === "blocked" && !steerNow.tools.length
+      ? "chat.pendingInputs.steerUnavailable"
+      : "chat.pendingInputs.steerBlocked",
   );
 }
 
@@ -12,8 +16,6 @@ export function isChatSendReconnecting(
   state: ChatQueueItem["sendState"],
   connected: boolean | undefined,
 ): boolean {
-  // Delivery versions retain this state for recovery and captured edits. A
-  // restart ack may briefly precede the socket close; connection owns the label.
   return state === "waiting-reconnect" && connected !== true;
 }
 

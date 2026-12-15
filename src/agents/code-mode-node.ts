@@ -111,19 +111,18 @@ function newestIdlePool(
   return warm;
 }
 
-function retireIdlePool(owner: NodePool): void {
+function retireIdlePool(owner: NodePool, reason: WorkerRetirementReason = "memory_pressure"): void {
   if (!idlePools.has(owner)) {
     return;
   }
   void runBestEffortCleanup({
-    cleanup: () => closePool(owner, "memory_pressure"),
+    cleanup: () => closePool(owner, reason),
     onError: (error) =>
       process.emitWarning(`Code Mode worker retirement failed: ${formatErrorMessage(error)}`),
   });
 }
 
 function retireIdlePools(): void {
-  // Suspended continuations also have idle task slots, but only completed cells are warm.
   for (const owner of idlePools.keys()) {
     retireIdlePool(owner);
   }
@@ -132,7 +131,6 @@ function retireIdlePools(): void {
 async function closePool(owner: NodePool, reason: WorkerRetirementReason): Promise<void> {
   removeIdlePool(owner);
   gcStorm.unsubscribe(owner.onGcStorm);
-  // Native slots retain custody until exit; keep their owner through pending or failed cleanup.
   retiringPools.add(owner);
   await owner.tasks.close(undefined, owner.draining ? "gc-storm" : reason);
   retiringPools.delete(owner);
@@ -195,7 +193,6 @@ async function takePool(memoryLimitBytes: number, signal: AbortSignal): Promise<
     await Promise.all([...retiring].map((owner) => closePool(owner, "rotation")));
   }
   const warm = newestIdlePool(lifetime, workerUrl.href, memoryLimitBytes);
-  // Reuse the newest matching pool so serial work lets an earlier burst expire.
   if (warm) {
     removeIdlePool(warm);
     return warm;
@@ -209,10 +206,8 @@ async function takePool(memoryLimitBytes: number, signal: AbortSignal): Promise<
       if (workerId !== owner.id || owner.draining || performance.now() < nextGcStormRetirementAt) {
         return;
       }
-      // Admit at most one draining worker per minute; later detector windows retry the rest.
       nextGcStormRetirementAt = performance.now() + 60_000;
       owner.draining = true;
-      // Only the lifecycle owner knows whether an idle task slot holds a continuation.
       retireIdlePool(owner);
     },
     tasks: new WorkerTaskPool({
@@ -225,14 +220,12 @@ async function takePool(memoryLimitBytes: number, signal: AbortSignal): Promise<
         retiringPools.add(owner);
       },
       workerOptions: {
-        // Node requires this flag to call the VM's rejecting module loader.
         execArgv: [
           ...resolveRuntimeWorkerThreadExecArgv(workerUrl),
           ...(process.versions.bun ? [] : ["--experimental-vm-modules"]),
         ],
         env: {},
         resourceLimits: {
-          // V8 heap limits exclude ArrayBuffer/native allocations and are not an RSS boundary.
           maxOldGenerationSizeMb: Math.max(1, Math.floor(memoryLimitBytes / (1024 * 1024)) - 4),
           maxYoungGenerationSizeMb: 4,
         },
@@ -265,11 +258,9 @@ async function releasePool(owner: NodePool): Promise<void> {
   const previous = newestIdlePool(lifetime, owner.url, owner.memoryLimitBytes);
   idlePools.set(owner, {
     expired: false,
-    // Warm-worker retirement belongs to the host, never the completed turn's transcript context.
     job: runInDetachedAsyncContext(() =>
       lifetime.scheduler.schedule({
         id: `code-mode-worker-surplus:${++nextPoolId}`,
-        // Each slot remembers recent demand; serial reuse does not renew surplus capacity.
         delayMs: 3 * 60_000,
         run: () => {
           const idle = idlePools.get(owner);
@@ -286,9 +277,8 @@ async function releasePool(owner: NodePool): Promise<void> {
   if (idlePools.size === 1) {
     memoryPressure.subscribe(retireIdlePools);
   }
-  // A completed later cell supersedes a warm floor without renewing its old deadline.
   if (previous && idlePools.get(previous)?.expired) {
-    await closePool(previous, "idle-expiry");
+    runInDetachedAsyncContext(() => retireIdlePool(previous, "idle-expiry"));
   }
 }
 
@@ -311,7 +301,6 @@ function continuation(pool: NodePool): CodeModeExecutorContinuation {
   let closing: Promise<void> | undefined;
   return {
     executor: "node",
-    // There is no serialized VM image; report the configured heap as a diagnostic estimate.
     retainedBytes: pool.memoryLimitBytes,
     resume(input, options) {
       if (state !== "owned") {
@@ -413,7 +402,6 @@ async function run(
             value as CodeModeWorkerBoundary,
             { ...context, maxTimeoutMs: admittedTimeoutMs },
           );
-          // Delivery is synchronous; the Worker is parked until this exchange gets its reply.
           progress.resetOutput();
           const { onConsumed, ...command } = await response;
           return {
@@ -503,7 +491,6 @@ export const nodeCodeModeExecutor: CodeModeExecutor = {
     try {
       pool = await racePromiseWithAbortSignal(acquisition, signal);
     } catch (error) {
-      // The waiter can end before native retirement; a late pool must never execute its source.
       void runBestEffortCleanup({
         cleanup: () =>
           acquisition.then(

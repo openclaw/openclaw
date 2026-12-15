@@ -1,10 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  assertDatabasePathIdentity,
-  readDatabasePathIdentitySync,
-} from "../../infra/sqlite-worker-identity.js";
-import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
-import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { assertDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import type {
   SessionTranscriptWriteScope,
@@ -46,7 +42,6 @@ import { startSessionTranscriptIndexReconcile } from "./session-transcript-recon
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import { captureOwnedTranscriptWriteAssertion } from "./transcript-write-context.js";
 
-/** One callback retains its canonical writer through reads and accepted settlement. */
 export async function withWorkerTranscriptWriteLock<T>(
   scope: SessionTranscriptWriteScope &
     ResolvedTranscriptScope & { env: NodeJS.ProcessEnv; path: string; storePath: string },
@@ -61,16 +56,15 @@ export async function withWorkerTranscriptWriteLock<T>(
     ownerScope?: SessionTranscriptWriteScope,
   ) => Promise<R>,
 ): Promise<T> {
-  // Ownership keeps the caller's locator while storage retains its physical pin.
-  // Replacing either with the other rejects valid owners or reroutes awaited writes.
   const assertOwned = captureOwnedTranscriptWriteAssertion(ownerScope);
   const custody = captureSessionPendingInputWorkerCustody();
   const database = { ...toDatabaseOptions(scope), path: scope.path };
-  const identity = readDatabasePathIdentitySync(scope.path);
-  const execution = captureOpenClawAgentDatabaseExecution(
+  const execution = await captureOpenClawAgentDatabaseExecutionAsync(
     database,
-    toAgentExecutionConstraints(identity),
+    {},
+    "observed-absence",
   );
+  const identity = execution.capturedIdentity;
   const resolved: ResolvedTranscriptScope = {
     agentId: scope.agentId,
     databaseAgentId: scope.databaseAgentId,
@@ -85,7 +79,6 @@ export async function withWorkerTranscriptWriteLock<T>(
   try {
     const owned = await prepareSessionSourceAuthority(assertOwned);
     if (owned.nativeSource) {
-      // Released synchronous callbacks remain through 2026-12-31, then retire in January 2027 stable.
       try {
         execution.assertCurrent();
         releaseExecution = false;
@@ -140,14 +133,14 @@ export async function withWorkerTranscriptWriteLock<T>(
                     writer.runExisting(source, (worker) =>
                       executeSessionMessageRewriteOperation(worker, database.agentId, {
                         type: "session.transcript.lock.cold",
-                        input: { scope: resolved },
+                        input: { scope: resolved, readCustody: source.readCustody },
                       }),
                     ),
                   );
                   if (!metadata) {
                     throw new Error("Locked transcript lost its admitted database");
                   }
-                  return metadata.archive;
+                  return metadata;
                 },
               },
               {
@@ -255,7 +248,6 @@ export async function withWorkerTranscriptWriteLock<T>(
             if (!("kind" in receipt)) {
               throw new Error("Locked transcript omitted its committed receipt");
             }
-            // Transport preserves anchor fields but not their frozen state.
             if (receipt.result?.anchor) {
               Object.freeze(receipt.result.anchor);
             }
@@ -264,8 +256,6 @@ export async function withWorkerTranscriptWriteLock<T>(
             }
             return receipt;
           };
-          // Source authority and message preparation can both read this writer.
-          // Settle their reads before commit without queuing behind the append itself.
           const prepareWithLockedReads = <R>(prepare: () => Promise<R>) =>
             withTranscriptLockSettlement((queueRead) =>
               withLockedSessionTranscriptReads(
@@ -305,7 +295,6 @@ export async function withWorkerTranscriptWriteLock<T>(
               ...target,
               options: {
                 ...serializable,
-                // Replay and suppression must not serialize discarded custom JSON values.
                 message:
                   originalMessage === undefined
                     ? undefined
@@ -344,7 +333,6 @@ export async function withWorkerTranscriptWriteLock<T>(
               ),
             );
             if (freshGuard?.nativeSource || authority.nativeSource || (legacyPrepare && !prepare)) {
-              // Released synchronous callbacks remain through 2026-12-31, then retire in January 2027 stable.
               try {
                 return await native(
                   fenced,
@@ -427,7 +415,7 @@ export async function withWorkerTranscriptWriteLock<T>(
                       },
                     );
                     assertCurrent();
-                    snapshot = { kind: "current", rows: read.rows };
+                    snapshot = { kind: "current", digest: read.digest };
                     return read.events;
                   }),
                 readMessageFacts: (params) =>

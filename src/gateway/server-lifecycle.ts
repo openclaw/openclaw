@@ -46,10 +46,12 @@ import type { prepareGatewayKernelState } from "./server-runtime-state-prepare.j
 import { resolveGatewayShutdownNotice, runGatewayCloseSteps } from "./server-shutdown.js";
 import type { GatewayShutdownRuntime } from "./server-shutdown.runtime.js";
 import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
+import { createGatewayReadyAnnouncer } from "./server-startup-readiness.js";
 import { refreshGatewayHealthSnapshot } from "./server/health-state.js";
 import { createSessionViewerPresenceDeclarations } from "./session-viewer-presence.js";
 import { prepareTalkConnectionClose } from "./talk/session-registry.js";
 import { withAgentTerminalOpenAdmission } from "./terminal/open-admission.js";
+import { disposeGatewayDelegationCredentials } from "./trusted-proxy-delegation.js";
 
 type GatewayRuntimePreparation = Awaited<ReturnType<typeof prepareGatewayKernelState>>;
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
@@ -112,6 +114,7 @@ export async function prepareGatewayLifecycle(params: {
   const { nodeWorkerSupervisorTransport, closeHostStats, ...nodeRuntime } =
     createGatewayNodeSessionRuntime({
       broadcast,
+      captureNodeSessionRead: runtime.captureNodeSessionRead,
       sessionEventSubscribers,
       sessionMessageSubscribers,
       listRegisteredNodePluginToolCommands: () => pluginRuntime.registry.nodeHostCommands,
@@ -217,7 +220,6 @@ export async function prepareGatewayLifecycle(params: {
     withOpenAdmission: withAgentTerminalOpenAdmission,
     emit: (connId: string, event: string, payload: unknown) =>
       broadcastToConnIds(event, payload, new Set([connId]), {
-        // PTY flow control is primary; dropping is the last-resort socket cap guard.
         dropIfSlow: event === TERMINAL_EVENT_DATA,
       }),
     getBufferedAmount,
@@ -248,24 +250,18 @@ export async function prepareGatewayLifecycle(params: {
       runtimeState.pluginServices = services;
     },
   });
-  // Kernel methods are the only writers for readiness and advertised-method state.
   const startupMethodsReady = createDeferredCore();
   if (unavailableGatewayMethods.size === 0) {
     startupMethodsReady.resolve();
   }
-  let readyAnnounced = false;
-  const announceReady = () => {
-    if (
-      !readyAnnounced &&
-      !unavailableGatewayMethods.has("chat.send") &&
-      startupState.sidecarsReady &&
-      runtime.getReadiness().ready
-    ) {
-      readyAnnounced = true;
-      runtime.startupTrace.mark("ready");
-      log.info("gateway ready");
-    }
-  };
+  const announceReady = createGatewayReadyAnnouncer({
+    getReadiness: runtime.getReadiness,
+    isClosing: () => lifecycle.closePreludeStarted,
+    isChatSendAvailable: () => !unavailableGatewayMethods.has("chat.send"),
+    areSidecarsReady: () => startupState.sidecarsReady,
+    startupTrace: runtime.startupTrace,
+    log,
+  });
   const kernel = {
     startupMethodsReady: startupMethodsReady.promise,
     pluginRuntimeGeneration,
@@ -281,7 +277,7 @@ export async function prepareGatewayLifecycle(params: {
         unavailableGatewayMethods.delete(method);
       }
       startupMethodsReady.resolve();
-      announceReady();
+      return announceReady();
     },
     publishMethodSurface: (methods: readonly string[]) => {
       runtimeState.gatewayMethods.splice(0, runtimeState.gatewayMethods.length, ...methods);
@@ -327,7 +323,6 @@ export async function prepareGatewayLifecycle(params: {
       publishHooksTokenEnvKey(next.hooksConfig);
       runtimeState.hookClientIpConfig = next.hookClientIpConfig;
     },
-    // Stable callbacks keep reload transactions out of retained plugin contexts.
     getCronService: () => runtimeState.cronState.cron,
     swapCronState: (next: typeof runtimeState.cronState) => {
       const previous = runtimeState.cronState;
@@ -400,7 +395,6 @@ export async function prepareGatewayLifecycle(params: {
     (modelAccountStopPromise ??= runtime
       .resolvePluginGatewayContext()
       ?.modelAccountConnectService?.stop());
-  // Connect, RPC, and maintenance refreshes share a Gateway owner, not a socket lifetime.
   const healthWork = new AsyncWorkScope();
   let closeCleanupStarted = false;
   const markClosePreludeStarted = (options?: GatewayCloseOptions) => {
@@ -413,15 +407,13 @@ export async function prepareGatewayLifecycle(params: {
     const notice = resolveGatewayShutdownNotice(options);
     markGatewaySuspendExiting();
     authRateLimiter.dispose();
+    disposeGatewayDelegationCredentials();
     browserAuthRateLimiter.dispose();
     talkClose.beginClose();
     void runtimeState.maintenance?.stopPeriodicTasks();
-    void mentionInbox.dispose();
     healthWork.beginClose();
     broadcast("shutdown", notice);
     connectionDependentSidecarStopOwner.beginClose();
-    // Keep late general sidecars owned until received work drains. Fence background
-    // producers now, before their plugin/channel and shared-state dependencies can close.
     void runtimeState.stopDeliveryRecovery();
     void stopMediaCleanupForClose();
     void runtimeState.stopGatewayUpdateCheck().catch(() => {});
@@ -445,8 +437,6 @@ export async function prepareGatewayLifecycle(params: {
     ]);
   const beginClosePrelude = async (options?: GatewayCloseOptions) => {
     await step("prelude-fence", () => markClosePreludeStarted(options));
-    // Owners are fenced synchronously above. Join them before any runtime they
-    // can publish into is torn down.
     await Promise.all([
       drainClosePersistence(),
       step("pending-request-entries", () => requestEntryLifetime.waitForPendingEntries()),
@@ -461,7 +451,6 @@ export async function prepareGatewayLifecycle(params: {
       step("health-work", () => healthWork.drain()),
     ]);
   };
-  // Set synchronously by prepareClose, before the close plan reaches the prelude.
   let exitAfterClose = false;
   const runClosePrelude = async () => {
     await beginClosePrelude();
@@ -521,42 +510,41 @@ export async function prepareGatewayLifecycle(params: {
   };
   const prepareClose = async (optsValue?: GatewayCloseOptions) => {
     exitAfterClose = optsValue?.exitAfterClose === true;
-    // Fence admission now; database cleanup must wait for restart marker persistence.
     fenceSessionSuspensionWritesForGatewayShutdown();
     lifecycle.closePreludeStarted = true;
-    // Close intake before cancellation; accepted persistence keeps its own drain.
     worktreeRunEnd.beginClose();
     sandboxRegistry.beginClose();
+    void mentionInbox.dispose();
     void stopModelAccountsForClose();
     void closeAuthProfileUsage(params.sdkResourceHost);
     requestEntryLifetime.beginClose();
-    runtime.scheduler.beginClose();
+    runtime.scheduler.fence();
+    runtime.resolvePluginGatewayContext()?.scopeUpgradeCoordinator?.beginClose();
     cronReconciliation.invalidate();
     const preparation = await shutdownRuntime.prepareGatewayClose(
       {
         resolveGatewayContext: runtime.resolvePluginGatewayContext,
         preparePluginRegistryClose: () => pluginRuntime.prepareClose(),
-        persistRunningSessionsForRestart: async (signal) => {
+        persistRunningSessionsForRestart: async (signal, collectNotice) => {
           const cfg = runtimeState.configReloader.getCommittedRuntimeConfig?.();
-          // Input admission stays closed until this instance's config owner is prepared.
           if (!cfg) {
             return;
           }
-          const { persistRunningSessionsForRestart } = await import("./session-restart-resume.js");
-          await persistRunningSessionsForRestart({
+          await shutdownRuntime.sessionRestartResume.persistRunningSessionsForRestart({
             cfg,
             signal,
+            ...(optsValue?.restartExpectedMs != null ? { collectNotice } : {}),
           });
         },
         terminateRunningSubagentsForShutdown: async () => {
-          // Persistence has settled or timed out; release marker retention before run claims.
           void Promise.resolve(markClosePreludeStarted(optsValue)).catch(() => {});
-          const { terminateLiveSubagentsForShutdown } =
-            await import("../agents/subagents/registry/subagent-registry.js");
-          await terminateLiveSubagentsForShutdown(runtime.resolvePluginGatewayContext);
+          await shutdownRuntime.subagentRegistry.terminateLiveSubagentsForShutdown(
+            runtime.resolvePluginGatewayContext,
+          );
         },
         cancelReceivedWork: (reason) => {
-          // Entry is fenced; retained principals still need their binding to settle.
+          requestEntryLifetime.retire(reason);
+          runtime.scheduler.beginClose();
           runtime.connectionWork.beginClose(reason);
         },
         disposeAllCodeModeRuns: shutdownRuntime.disposeAllCodeModeRuns,
@@ -566,10 +554,7 @@ export async function prepareGatewayLifecycle(params: {
       optsValue,
     );
     await beginClosePrelude(optsValue);
-    // Startup may still publish cleanup owners while received work settles.
-    // Resolve their handles only when the caller reaches final teardown.
     return async () => {
-      // The close plan has joined received execution and its finalizers.
       kernel.setDispatchReady(false);
       gatewayInstanceRuntimeRef.current?.close();
       const channelIds = listLoadedChannelPluginsForRegistry(pluginRuntime.registry).map(
@@ -668,7 +653,6 @@ export async function prepareGatewayLifecycle(params: {
     await runGatewayCloseSteps({
       owner: closeStepOwner,
       exitAfterClose: closeOptions.exitAfterClose,
-      // Prepare before the plan runs so earlier teardown steps see closed admission.
       close: await prepareClose(closeOptions),
       onError: (message) => log.error(message),
     });

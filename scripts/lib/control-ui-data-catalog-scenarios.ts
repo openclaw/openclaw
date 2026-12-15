@@ -30,6 +30,15 @@ const toolsPerGroup = 25;
 const catalogPageSize = 100;
 const pluginQuery = "Data plugin 09";
 const skillQuery = "Data skill 0999";
+const cardContent =
+  "# Data skill 0999 instructions\n\nCheck the local skill requirements before use.\n";
+export const dataCatalogSkillCard = {
+  schema: "openclaw.skills.skill-card.v1",
+  skillKey: "data-skill-0999",
+  path: "/synthetic/skills/data-skill-0999/skill-card.md",
+  sizeBytes: Buffer.byteLength(cardContent),
+  content: cardContent,
+} as const;
 const skillScrollRowSelector =
   "css:light=.agent-skills-group:last-child .agent-skill-row:last-child";
 
@@ -40,9 +49,9 @@ function suffix(index: number) {
 function createDataCatalogInventory(revision = 1) {
   const plugins: PluginCatalogItem[] = Array.from({ length: inventorySize }, (_, index) => ({
     id: `data-plugin-${suffix(index)}`,
-    catalogId: `data-catalog-${suffix(index)}`,
+    catalogId: `installed-data-catalog-${suffix(index)}`,
     name: `Data plugin ${suffix(index)}${index === 0 && revision > 1 ? " updated" : ""}`,
-    packageName: `@synthetic/data-plugin-${suffix(index)}`,
+    packageName: `@synthetic/installed-data-plugin-${suffix(index)}`,
     description: `Synthetic catalog integration ${index} for data-heavy page profiling.`,
     origin: "global",
     kind: ["tool"],
@@ -63,15 +72,17 @@ function createDataCatalogInventory(revision = 1) {
       latestVersion: "1.0.0",
     },
     local: {
-      pluginId: plugin.id,
-      present: true,
-      installed: true,
-      enabled: true,
-      state: "enabled",
-      action: "manage",
+      present: false,
+      installed: false,
+      enabled: false,
+      state: "not-installed",
+      action: "install",
     },
   }));
-  return { plugins, entries };
+  return {
+    plugins,
+    entries,
+  };
 }
 
 function catalogPage(
@@ -216,6 +227,15 @@ function createDataCatalogFixture(revision = 1): InteractionFixtureOverrides {
             bundled: index % 4 === 0,
             primaryEnv: undefined,
             description: `Synthetic skill ${index} with availability diagnostics.`,
+            ...(index === 999
+              ? {
+                  skillCard: {
+                    present: true,
+                    path: dataCatalogSkillCard.path,
+                    sizeBytes: dataCatalogSkillCard.sizeBytes,
+                  },
+                }
+              : {}),
             missing: { bins: ["synthetic-tool"], anyBins: [], env: [], config: [], os: [] },
             eligible: false,
           }),
@@ -322,6 +342,7 @@ async function agentRowCounts(page: Page) {
 async function revealAgentOption(page: Page, agentId: string) {
   const picker = page.locator(".settings-sidebar__agent openclaw-agent-select");
   if (agentId === "data-agent-0299") {
+    await picker.locator('[role="listbox"]').focus();
     await page.keyboard.press("End");
     await waitForAgentOptions(page);
     await page.waitForFunction((id) => {
@@ -334,10 +355,16 @@ async function revealAgentOption(page: Page, agentId: string) {
           document.activeElement?.getAttribute("aria-activedescendant") === option.id)
       );
     }, agentId);
-  } else if (await picker.locator(".header-search__toggle").count()) {
-    await picker.locator(".header-search__toggle").click();
-    await picker.locator("input.picker-select__search").fill(agentId);
-    await waitForAgentOptions(page, 1);
+  } else {
+    const toggle = picker.locator(".header-search__toggle");
+    if (await toggle.count()) {
+      await toggle.click();
+    }
+    const search = picker.locator("input.picker-select__search");
+    if (await search.count()) {
+      await search.fill(agentId);
+      await waitForAgentOptions(page, 1);
+    }
   }
   const option = picker.locator(`[data-agent-option][value="${agentId}"]`);
   await option.waitFor({ state: "visible" });
@@ -382,7 +409,6 @@ function agentSelectionScenario(roundTripMs: 0 | 100): InteractionScenario {
     rowSelector: "[data-agent-option]",
     createRequestHandlers: () => ({
       "agent.identity.get": async (params) => {
-        // Simulate only this RPC's 100 ms round trip, not asset or Internet latency.
         if (roundTripMs) {
           await new Promise<void>((resolve) => {
             setTimeout(resolve, roundTripMs);
@@ -584,7 +610,6 @@ const agentSelectionRetentionScenario: InteractionScenario = {
   expected: "Repeated selections reach agents across the 300-agent catalog and return to main.",
   prepare: async (page) => {
     await prepareAgentSelector(page);
-    // Pay each visited agent's first-use cost before the first retained-heap checkpoint.
     await cycleRetentionSelections(page);
   },
   run: async (page, gateway) => {
@@ -773,7 +798,6 @@ function catalogEntryScenario(roundTripMs: 0 | 100): InteractionScenario {
             throw new Error("Expected only the initial all-catalog request");
           }
           if (roundTripMs) {
-            // Delay only this browse response; category and asset reads stay local.
             await new Promise<void>((resolve) => {
               setTimeout(resolve, roundTripMs);
             });
@@ -848,12 +872,10 @@ function catalogScenario(
                 ? params.category === "tools" && params.cursor === "catalog:900"
                 : params.query === pluginQuery;
               if (delayed) {
-                // Only the measured catalog RPC waits; setup reads and assets stay local.
                 await new Promise<void>((resolve) => {
                   setTimeout(resolve, roundTripMs);
                 });
               }
-              // A handler owns every browse response, including undelayed setup pages.
               const offset =
                 typeof params.cursor === "string"
                   ? Number(params.cursor.slice("catalog:".length))
@@ -955,6 +977,50 @@ function catalogScenario(
 }
 
 export const dataCatalogScenarios: readonly InteractionScenario[] = [
+  {
+    ...fixture,
+    id: "data-catalog-inventory-readiness",
+    explicitOnly: true,
+    route: pathForRoute("plugins"),
+    expected: "Catalog search works before installed inventory permits installation.",
+    prepare: async (page) => countRows(page, ".plugin-catalog-card", 8),
+    run: async (page) => {
+      const search = page.getByRole("searchbox", { name: "Search plugins" });
+      if (!(await search.isEditable())) {
+        throw new Error("Catalog search must be editable");
+      }
+      const inputReadyAtMs = await page.evaluate(() => performance.now());
+      await search.fill(pluginQuery);
+      await catalogCount(page, 100);
+      const install = page.getByRole("button", { name: "Install Data plugin 0900", exact: true });
+      await install.waitFor({ state: "visible" });
+      const inventoryPendingAtSearch = await install.isDisabled();
+      const inventoryLoadingVisible = await page
+        .locator('#plugins-hub-panel > [role="status"]')
+        .isVisible();
+      if ((await search.inputValue()) !== pluginQuery) {
+        throw new Error("Catalog search lost its accepted query");
+      }
+      const searchReadyAtMs = await page.evaluate(() => performance.now());
+      await page.waitForFunction(() => {
+        const button = document.querySelector<HTMLButtonElement>(
+          'button[aria-label="Install Data plugin 0900"]',
+        );
+        return button?.checkVisibility() && !button.disabled;
+      });
+      await frames(page);
+      return {
+        searchAccepted: true,
+        inputReadyAtMs,
+        searchReadyAtMs,
+        inventoryPendingAtSearch,
+        inventoryLoadingVisible,
+        inventoryReadyAtMs: await page.evaluate(() => performance.now()),
+        matchingPlugins: 100,
+        installedPlugins: inventorySize,
+      };
+    },
+  },
   catalogEntryScenario(0),
   catalogEntryScenario(100),
   {

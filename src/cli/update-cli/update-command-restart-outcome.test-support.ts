@@ -136,7 +136,6 @@ export function registerRestartOutcomeTests(
         await expect(activation).rejects.toThrow("Original update owner revoked");
         expect(mocks.restart).not.toHaveBeenCalled();
         expect(onVerified).not.toHaveBeenCalled();
-        // The completed install child keeps its timing; nothing after revocation is recorded.
         expect(result.steps.map(({ name }) => name)).toEqual(["managed-service-install"]);
       } else {
         await expect(activation).resolves.toBe("ok");
@@ -190,7 +189,6 @@ export function registerRestartOutcomeTests(
         const packageRoot = path.join(root, "npm", "lib", "node_modules", "openclaw");
         const packageEntry = path.join(packageRoot, "dist", "index.js");
         await writePackageRoot(packageRoot, VERSION);
-        // Model the persisted output of candidate Doctor before service revalidation.
         const configPath = path.join(root, ".openclaw", "openclaw.json");
         const config = JSON.parse(await fs.readFile(configPath, "utf8"));
         config.update = { channel: "stable" };

@@ -1,4 +1,3 @@
-import { applyPatch } from "diff";
 import { describe, expect, it } from "vitest";
 import { prepareFileEdit, type Edit } from "./edit-diff.js";
 import { prepareFileDiff } from "./file-diff.js";
@@ -45,6 +44,24 @@ describe("applyEditsToNormalizedContent", () => {
 
     expect(message.match(/near line/g)).toHaveLength(3);
     expect(message.indexOf("near line 2")).toBeLessThan(message.indexOf("near line 3"));
+  });
+
+  it("preserves cutoff scores and earlier equal-score lines as the top three tighten", () => {
+    const expected = "a".repeat(100);
+    const line = (distance: number) => "a".repeat(100 - distance) + "b".repeat(distance);
+    const message = getMismatchMessage(
+      [line(56), line(54), line(20), line(20), line(20), line(1), line(1), line(1), line(1)].join(
+        "\n",
+      ),
+      expected,
+    );
+    expect(message.match(/near line \d+ \(\d+% match\)/g)).toEqual([
+      "near line 6 (99% match)",
+      "near line 7 (99% match)",
+      "near line 8 (99% match)",
+    ]);
+    expect(getMismatchMessage(line(54), expected)).toContain("46% match");
+    expect(getMismatchMessage(line(56), expected)).not.toContain("Closest matching lines");
   });
 
   it("uses the most meaningful oldText line for multiline diagnostics", () => {
@@ -133,14 +150,10 @@ describe("prepareFileDiff", () => {
     const newContent = oldContent.replace(/^2$/m, "TWO").replace(/^9$/m, "NINE");
 
     const result = prepareFileDiff("example.txt", oldContent, newContent, { context: 1 });
-    expect(result).toMatchObject({
+    expect(result).toEqual({
       diff: "  1 1\n- 2 2\n+ 2 TWO\n  3 3\n    ...\n  8 8\n- 9 9\n+ 9 NINE\n 10 10",
       firstChangedLine: 2,
     });
-    if (!result) {
-      throw new Error("Expected an unbounded diff receipt");
-    }
-    expect(applyPatch(oldContent, result.patch)).toBe(newContent);
   });
 });
 

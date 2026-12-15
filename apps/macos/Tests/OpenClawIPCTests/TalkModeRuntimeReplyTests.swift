@@ -402,7 +402,11 @@ private func withTalkReplyFixture(
 extension TalkModeRuntime {
     fileprivate func _test_enableForReply() async {
         self.isEnabled = true
-        await self.commitTalkConfig(self.fetchTalkConfig(), locale: "en-US")
+        await self.commitTalkConfig(self.fetchTalkConfig())
+    }
+
+    fileprivate func _test_setPhase(_ phase: TalkModePhase) {
+        self.phase = phase
     }
 }
 
@@ -529,6 +533,29 @@ struct TalkModeRuntimeReplyTests {
             let delivery = await sink.snapshot()
             #expect(delivery.isEmpty)
             #expect(await runtime.recognitionGeneration == 1)
+        }
+    }
+
+    @Test func `unpause after a reply finished while paused resumes listening`() async throws {
+        try await withTalkReplyFixture(.stopWhileWaiting) { runtime, wire, sink in
+            await runtime._test_setPhase(.thinking)
+            let sending = Task { await runtime.sendAndSpeak("synthetic") }
+            do {
+                try await wire.waitUntilHeld()
+                await runtime.setPaused(true)
+                await wire.releaseHeldWait()
+                try await TestWait.value(of: sending, "reply finished while paused")
+            } catch {
+                sending.cancel()
+                await wire.releaseHeldWait()
+                _ = await sending.value
+                throw error
+            }
+            #expect(await sink.snapshot().isEmpty)
+            #expect(await runtime.phase == .idle)
+            let pausedRecognition = await runtime.recognitionGeneration
+            await runtime.setPaused(false)
+            #expect(await runtime.recognitionGeneration == pausedRecognition + 1)
         }
     }
 

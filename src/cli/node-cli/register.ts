@@ -47,6 +47,32 @@ export function registerNodeCli(program: Command) {
     { hidden: true },
   );
 
+  addNodeCommandOptions(
+    node.command("join").description("Enroll this node with an OpenClaw ID invitation"),
+  )
+    .argument("<link>", "openclaw-node:// invitation link")
+    .option("--service", "Install and run the node host as an OS service")
+    .option(
+      "--discovery-url <url>",
+      "Discovery API origin (overrides the origin carried by the invitation link)",
+    )
+    .option("--display-name <name>", "Override node display name")
+    .action(async (link: string, opts, command: Command) => {
+      try {
+        const { runNodeJoin } = await import("../../node-host/openclaw-id-join.js");
+        await runNodeJoin(link, {
+          service: opts.service,
+          discoveryUrl: opts.discoveryUrl,
+          displayName: opts.displayName,
+          commands: opts.commands ?? inheritOptionFromParent<string[]>(command, "commands"),
+          allCommands: opts.allCommands ?? inheritOptionFromParent<boolean>(command, "allCommands"),
+        });
+      } catch (error) {
+        defaultRuntime.error(error instanceof Error ? error.message : String(error));
+        defaultRuntime.exit(1);
+      }
+    });
+
   addNodeGatewayOptions(
     addNodeCommandOptions(
       node.command("run").description("Run the headless node host (foreground)"),
@@ -93,8 +119,16 @@ export function registerNodeCli(program: Command) {
         defaultRuntime.exit(1);
         return;
       }
-      const { host, port, contextPath, tls, tlsFingerprint, cloudflareAccess, gatewayCandidates } =
-        gatewayOptions;
+      const {
+        host,
+        port,
+        contextPath,
+        tls,
+        tlsFingerprint,
+        cloudflareAccess,
+        gatewayCandidates,
+        gatewayTarget,
+      } = gatewayOptions;
       if (port === null) {
         defaultRuntime.error(formatInvalidPortOption("--port"));
         defaultRuntime.exit(1);
@@ -114,6 +148,7 @@ export function registerNodeCli(program: Command) {
         gatewayContextPath: contextPath,
         gatewayCloudflareAccess: cloudflareAccess,
         gatewayCandidates,
+        gatewayTarget,
         gatewayBootstrapToken: pair?.bootstrapToken,
         gatewayBootstrapExpiresAtMs: pair?.expiresAtMs,
         preferGatewayBootstrapToken: opts.pair !== undefined,
@@ -146,7 +181,6 @@ export function registerNodeCli(program: Command) {
     .option("--identity <key>", "Identity key: primary, node, or shareExtension", "primary")
     .option("--json", "Output JSON", false)
     .action(async (opts: { json?: boolean; identity?: string }) => {
-      // SSH pairing probes must never mint an identity on a host that has not run the node host.
       const identityKey = opts.identity ?? "primary";
       if (!["primary", "node", "shareExtension"].includes(identityKey)) {
         const message = "identity must be primary, node, or shareExtension";

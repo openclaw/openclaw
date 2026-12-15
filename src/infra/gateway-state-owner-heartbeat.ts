@@ -2,14 +2,17 @@ import fs from "node:fs";
 import { MessageChannel } from "node:worker_threads";
 import { coerceErrorMessage, toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { requestCliParentTermination } from "../../cli-parent-lifetime.mjs";
+import { RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS } from "../../gateway-shutdown-budget.mjs";
+import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { settlesWithin } from "../shared/settle-within.js";
 import { hasErrnoCode } from "./errno.js";
 import { GATEWAY_OWNER_HEARTBEAT_MS } from "./gateway-lock-payload.js";
 import {
   type GatewayStateOwnerHeartbeatData,
   type GatewayStateOwnerVerification,
   type GatewayStateOwnerHeartbeatLoss,
-  renewGatewayStateOwnerLock,
+  heartbeatStartup,
   isGatewayStateOwnerLockSnapshotCurrent,
 } from "./gateway-state-owner-heartbeat.runtime.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
@@ -35,10 +38,9 @@ function captureLock(lock: StateOwnerLock) {
   return raw;
 }
 
-/** Process and schema owners share one renewal worker and one failure deadline. */
 export function startGatewayStateOwnerHeartbeat(
   heldLocks: ReadonlySet<StateOwnerLock>,
-  onLost: (error: Error) => void,
+  onLost: (error: Error, lockPath?: string) => void,
 ) {
   const locks: Record<string, string> = {};
   for (const lock of heldLocks) {
@@ -54,8 +56,8 @@ export function startGatewayStateOwnerHeartbeat(
   );
   return runInDetachedAsyncContext(() => {
     const lastBeat = new BigInt64Array(new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT));
-    // Match the lock's mtime clock; Bun workers have independent hrtime origins.
     Atomics.store(lastBeat, 0, BigInt(now()));
+    const startup = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     const { port1, port2 } = new MessageChannel();
     const worker = createCpuTrackedWorker(url, {
       workerData: {
@@ -65,9 +67,16 @@ export function startGatewayStateOwnerHeartbeat(
         failureMs: 60_000,
         lastBeat: lastBeat.buffer,
         events: port2,
+        startup,
       } satisfies GatewayStateOwnerHeartbeatData,
       transferList: [port2],
       execArgv: resolveRuntimeWorkerThreadExecArgv(url),
+    });
+    const closed = createDeferredCore();
+    worker.on("message", (message: unknown) => {
+      if (message === "closed") {
+        closed.resolve();
+      }
     });
     worker.unref();
     let nextVerification = 0;
@@ -82,13 +91,12 @@ export function startGatewayStateOwnerHeartbeat(
       pending.clear();
       port1.unref();
     };
-    // Parent expiration checks verify physical custody directly.
     port1.on("message", (message: HeartbeatEvent) => {
       recordWorkerMessage("lifecycle", "from_worker");
       if (message === "parent-lost") {
         requestCliParentTermination();
       } else if (message && typeof message === "object" && message.type === "lost") {
-        onLost(new Error(`${message.error}; restart the Gateway.`));
+        onLost(new Error(`${message.error}; restart the Gateway.`), message.lockPath);
       } else if (message && typeof message === "object" && message.type === "verified") {
         const request = pending.get(message.id);
         pending.delete(message.id);
@@ -108,9 +116,10 @@ export function startGatewayStateOwnerHeartbeat(
       rejectPending(error);
       onLost(error);
     });
-    worker.once("exit", () =>
-      rejectPending(new Error("Gateway state ownership verification worker stopped")),
-    );
+    worker.once("exit", () => {
+      closed.resolve();
+      rejectPending(new Error("Gateway state ownership verification worker stopped"));
+    });
     let termination: Promise<number> | undefined;
     const remainingUntilInspection = () => {
       const renewedAt = Atomics.load(lastBeat, 0);
@@ -120,49 +129,12 @@ export function startGatewayStateOwnerHeartbeat(
     const inspect = () => {
       const remaining = remainingUntilInspection();
       if (remaining <= 0) {
-        try {
-          const renewalStartedAt = now();
-          const stamp = new Date(renewalStartedAt);
-          for (const lock of heldLocks) {
-            if (!lock.verifyStillHeld()) {
-              if (lock.lockPath !== rootPath) {
-                continue;
-              }
-              throw new Error("owner lock was removed or replaced");
-            }
-            const fd = fs.openSync(lock.lockPath, "r+");
-            try {
-              const held = fs.fstatSync(fd, { bigint: true });
-              if (
-                lock.lockPath === rootPath &&
-                (held.dev !== rootIdentity.dev || held.ino !== rootIdentity.ino)
-              ) {
-                throw new Error("owner lock was removed or replaced");
-              }
-              const raw = fs.readFileSync(fd, "utf8");
-              if (
-                !lock.verifyStillHeld() ||
-                !renewGatewayStateOwnerLock(fd, lock.lockPath, raw, stamp)
-              ) {
-                throw new Error("owner lock was removed or replaced");
-              }
-            } finally {
-              fs.closeSync(fd);
-            }
-          }
-          Atomics.store(lastBeat, 0, BigInt(renewalStartedAt));
-          return 60_000;
-        } catch (error) {
-          onLost(
-            new Error(
-              `Gateway state ownership is no longer current at ${rootPath}: ${coerceErrorMessage(error)}; restart the Gateway.`,
-            ),
-          );
-        }
+        throw new Error(
+          `Gateway state ownership renewal is overdue at ${rootPath}; retry after storage recovers.`,
+        );
       }
       return remaining;
     };
-    // Synchronous native custody keeps inspect(); timers renew through async filesystem I/O.
     const renewAsync = async () => {
       const renewalStartedAt = now();
       const stamp = new Date(renewalStartedAt);
@@ -200,7 +172,6 @@ export function startGatewayStateOwnerHeartbeat(
               }
               throw new Error("owner lock was removed or replaced");
             }
-            // Release can only race a touch of this retained inode, never its successor.
             await file.utimes(stamp, stamp);
           } finally {
             await file.close();
@@ -250,8 +221,27 @@ export function startGatewayStateOwnerHeartbeat(
         clearTimeout(timer);
         rejectPending(new Error("Gateway state ownership is no longer current"));
         port1.close();
-        worker.postMessage("stop", []);
-        termination = worker.terminate();
+        worker.ref();
+        termination = (async () => {
+          if (
+            Atomics.compareExchange(
+              startup,
+              0,
+              heartbeatStartup.pending,
+              heartbeatStartup.cancelled,
+            ) === heartbeatStartup.pending
+          ) {
+            return worker.terminate();
+          }
+          worker.postMessage("stop", []);
+          if (!(await settlesWithin(closed.promise, RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS))) {
+            process.emitWarning(
+              `Gateway state-owner heartbeat did not close within ${RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS}ms; forcing termination. Lock file descriptors may remain open until process exit.`,
+              { code: "GATEWAY_STATE_HEARTBEAT_CLOSE_TIMEOUT" },
+            );
+          }
+          return worker.terminate();
+        })();
       }
       return Promise.all([termination, renewal]).then(() => undefined);
     };

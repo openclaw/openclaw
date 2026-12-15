@@ -1,15 +1,21 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import { deserialize } from "node:v8";
 import { zstdDecompressSync } from "node:zlib";
 import { requestGitWorkerEffect } from "../../infra/git-worker-context.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { decodeLocalWorkspaceTree } from "./local-workspace-cas.js";
-import type { LocalWorkspaceManifestRecord } from "./local-workspace-manifest-tree.js";
+import { prepareLocalWorkspaceFingerprints } from "./local-workspace-fingerprints.js";
+import {
+  createLocalWorkspaceManifestTree,
+  type LocalWorkspaceManifestRecord,
+} from "./local-workspace-manifest-tree.js";
 import {
   pruneWorkspaceHashMemo,
   withWorkerWorkspaceHashMemo,
   withWorkspaceHashMemo,
   withoutWorkspaceHashContext,
+  workspaceStatIdentity,
   type WorkspaceHashMetrics,
 } from "./workspace-hash-memo.js";
 import {
@@ -29,11 +35,11 @@ import type {
 } from "./workspace-manifest-computation.js";
 import { applyWorkspaceSourceOverlay } from "./workspace-manifest-overlay.js";
 import {
+  gitFileMode,
   parseWorkerWorkspaceManifest,
   serializeWorkerWorkspaceManifest,
 } from "./workspace-manifest.js";
 
-// One prepared tree per existing worker; another owner or root refills it.
 let preparedLocalManifest:
   | { owner: string; records: Map<string, LocalWorkspaceManifestRecord> }
   | undefined;
@@ -86,6 +92,55 @@ export async function executeWorkspaceManifestComputation(
   assertBeforeMutation?: () => void,
 ): Promise<WorkspaceManifestComputationResult> {
   switch (command.type) {
+    case "workspace.manifest.template": {
+      const { readActualWorkspaceManifestImpl } = await import("./workspace-actual-manifest.js");
+      const input = decodeManifestValue(command);
+      const previous = input.previous;
+      const entries = new Map(
+        previous
+          ? parseWorkerWorkspaceManifest(previous.rawManifest, previous.manifestRef).entries.map(
+              (entry) => [entry.path, entry] as const,
+            )
+          : [],
+      );
+      const changed = new Set(previous?.changedPaths);
+      const fingerprints = input.captureFingerprints
+        ? prepareLocalWorkspaceFingerprints(new Map<string, never>(), "", null, Date.now())
+        : undefined;
+      const { manifest, rawManifest, manifestRef } = await readActualWorkspaceManifestImpl(
+        { ...input, buildCacheInputs: new Set(input.buildCacheInputs) },
+        previous
+          ? (relative, stats) => {
+              const entry = entries.get(relative);
+              const reused =
+                !changed.has(relative) &&
+                !/(?:^|\/)node_modules\//u.test(relative) &&
+                entry?.type === "file" &&
+                entry.size === Number(stats.size) &&
+                entry.mode === gitFileMode(Number(stats.mode & 0o777n))
+                  ? entry
+                  : undefined;
+              if (reused) {
+                fingerprints?.observe(relative, workspaceStatIdentity("gateway", stats), true);
+              }
+              return reused;
+            }
+          : undefined,
+        fingerprints && ((relative, identity) => fingerprints.observe(relative, identity, true)),
+      );
+      return {
+        rawManifest,
+        manifestRef,
+        ...(fingerprints
+          ? {
+              projectionFingerprints: fingerprints.encode(
+                new Map(manifest.entries.map((node) => [node.path, { node }])),
+                manifestRef,
+              ),
+            }
+          : {}),
+      };
+    }
     case "workspace.manifest.local": {
       const { executeLocalWorkspaceManifestRead } =
         await import("./local-workspace-manifest-scan.js");
@@ -113,29 +168,20 @@ export async function executeWorkspaceManifestComputation(
           action.kind === "materialize" ||
           action.kind === "archive")
       ) {
-        // A scan consumes this map. Its actual root may still await acceptance;
-        // the next authoritative header must match it before any reuse.
         preparedLocalManifest = { owner, records };
       }
       return result;
     }
     case "workspace.manifest.base-refresh": {
-      const { readActualWorkspaceManifestImpl } = await import("./workspace-actual-manifest.js");
+      const { readWorkspaceBaseRefreshTrees } = await import("./workspace-base-refresh-trees.js");
       const input = command.input;
       return await withHashes(input.hashes, async () => {
-        const { manifest: before } = await readActualWorkspaceManifestImpl({
-          root: input.beforeRoot,
-          baseCommit: input.baseCommit,
-        });
-        const { manifest: after } = await readActualWorkspaceManifestImpl({
-          root: input.afterRoot,
-          baseCommit: input.baseCommit,
-        });
         const accepted = parseWorkerWorkspaceManifest(
           decodeUtf8(input.baseRaw),
           input.baseRef,
           input.buildCacheInputs,
         );
+        const [before, after] = await readWorkspaceBaseRefreshTrees(input, accepted);
         const current = applyWorkspaceSourceOverlay(before, accepted, after);
         current.buildCacheInputs = [
           ...new Set([...input.buildCacheInputs, ...after.entries.map((entry) => entry.path)]),
@@ -156,27 +202,6 @@ export async function executeWorkspaceManifestComputation(
           buildCacheInputs: current.buildCacheInputs,
         };
       });
-    }
-    case "workspace.manifest.equal": {
-      const input = command.input;
-      const left = manifestNodes(
-        parseWorkerWorkspaceManifest(
-          decodeUtf8(input.baseRaw),
-          input.baseRef,
-          input.buildCacheInputs,
-        ),
-      );
-      const right = manifestNodes(
-        parseWorkerWorkspaceManifest(
-          decodeUtf8(input.currentRaw),
-          input.currentRef,
-          input.buildCacheInputs,
-        ),
-      );
-      return (
-        left.size === right.size &&
-        [...left].every(([file, entry]) => sameEntry(entry, right.get(file)))
-      );
     }
     case "workspace.manifest.remote-capture": {
       const { captureNodeWorkspaceManifestImpl } =
@@ -209,6 +234,7 @@ export async function executeWorkspaceManifestComputation(
         command.input.root,
         command.input.ref,
         command.input.buildCacheInputs,
+        command.input.reconciliation,
       );
       const reconciliation = command.input.reconciliation;
       if (
@@ -252,17 +278,48 @@ export async function executeWorkspaceManifestComputation(
     case "workspace.manifest.capture":
     case "workspace.manifest.snapshot":
     case "workspace.manifest.document":
+    case "workspace.manifest.initial":
     case "workspace.manifest.reference": {
       const { readActualWorkspaceManifestImpl } = await import("./workspace-actual-manifest.js");
       const input = decodeManifestValue(command);
+      const empty =
+        command.type === "workspace.manifest.initial"
+          ? createLocalWorkspaceManifestTree([])
+          : undefined;
+      const fingerprints = empty
+        ? prepareLocalWorkspaceFingerprints(empty, empty.get("")!.treeRef, null, Date.now())
+        : undefined;
       const result = await withHashes(input.hashes, () =>
-        readActualWorkspaceManifestImpl({
-          ...input,
-          includePaths: input.includePaths && new Set(input.includePaths),
-          buildCacheInputs: input.buildCacheInputs && new Set(input.buildCacheInputs),
-          preserveDirectories: input.preserveDirectories && new Set(input.preserveDirectories),
-        }),
+        readActualWorkspaceManifestImpl(
+          {
+            ...input,
+            includePaths: input.includePaths && new Set(input.includePaths),
+            gitIgnore: input.gitIgnore && {
+              paths: new Set(input.gitIgnore.paths),
+              retainedPaths: new Set(input.gitIgnore.retainedPaths),
+            },
+            buildCacheInputs: input.buildCacheInputs && new Set(input.buildCacheInputs),
+            preserveDirectories: input.preserveDirectories && new Set(input.preserveDirectories),
+          },
+          undefined,
+          fingerprints?.observe,
+        ),
       );
+      if (fingerprints) {
+        const { manifest, rawManifest, manifestRef } = result.value;
+        const records = createLocalWorkspaceManifestTree([
+          ...manifest.entries,
+          ...(manifest.directories ?? []).map((path) => ({ path, type: "directory" as const })),
+        ]);
+        return {
+          ...result,
+          value: {
+            rawManifest,
+            manifestRef,
+            projectionFingerprints: fingerprints.encode(records, records.get("")!.treeRef),
+          },
+        };
+      }
       if (command.type === "workspace.manifest.document") {
         const { manifestRef, rawManifest } = result.value;
         return { ...result, value: { manifestRef, rawManifest } };
@@ -283,6 +340,64 @@ export async function executeWorkspaceManifestComputation(
         readWorkspaceFileSnapshotWithLimit(input.path, input.maxBytes, input.root),
       );
     }
+    case "workspace.reconcile.temporary": {
+      const { join } = await import("node:path");
+      const { resolvePreferredOpenClawTmpDir } = await import("../../infra/tmp-openclaw-dir.js");
+      return join(resolvePreferredOpenClawTmpDir(), command.input.prefix);
+    }
+    case "workspace.reconcile.ownership": {
+      const { assertWorkspaceInputOwnership } = await import("./workspace-reconcile-core.js");
+      return await assertWorkspaceInputOwnership(command.input);
+    }
+    case "workspace.reconcile.recover": {
+      const { recoverWorkerWorkspaceReconciliation } =
+        await import("./workspace-reconcile-recovery.js");
+      return await recoverWorkerWorkspaceReconciliation({
+        ...command.input,
+        journal: {
+          ...command.input.journal,
+          basePack: await fs.readFile(command.input.basePackPath),
+        },
+        assertCurrent: assertBeforeMutation,
+      });
+    }
+    case "workspace.reconcile.apply": {
+      const { root, appliedEntries, buildCacheInputs, patchPath } = command.input;
+      const { root: openRoot } = await import("../../infra/fs-safe.js");
+      const { createStagedInputPathMatcher } = await import("../../media/staged-inputs.js");
+      const { prepareNonDirectoryTargets } = await import("./workspace-reconcile-derived-paths.js");
+      const { applyWorkspacePatch } = await import("./workspace-reconcile-recovery.js");
+      const { applyWorkspaceDirectoryChanges } = await import("./workspace-reconcile-core.js");
+      const staged = createStagedInputPathMatcher(await openRoot(root));
+      await prepareNonDirectoryTargets(
+        root,
+        appliedEntries,
+        async (entryPath) => Boolean(buildCacheInputs?.has(entryPath)) || (await staged(entryPath)),
+        assertBeforeMutation,
+        buildCacheInputs !== undefined,
+      );
+      await applyWorkspacePatch({
+        root,
+        patch: await fs.readFile(patchPath),
+        assertCurrent: assertBeforeMutation,
+      });
+      return await applyWorkspaceDirectoryChanges({
+        ...command.input,
+        assertCurrent: assertBeforeMutation,
+      });
+    }
+    case "workspace.reconcile.diff": {
+      const { readWorkspacePatch } = await import("./workspace-reconcile-recovery.js");
+      return await readWorkspacePatch(
+        command.input.root,
+        command.input.baseTree,
+        command.input.currentTree,
+      );
+    }
+    case "workspace.reconcile.patch": {
+      const { createWorkspacePatch } = await import("./workspace-reconcile-recovery.js");
+      return await createWorkspacePatch(decodeManifestValue(command));
+    }
     case "workspace.reconcile.preflight": {
       const { preflightWorkspaceApplyImpl } = await import("./workspace-reconcile-preflight.js");
       const input = decodeManifestValue(command);
@@ -295,7 +410,6 @@ export async function executeWorkspaceManifestComputation(
         input.expectedRef,
         input.buildCacheInputs,
       );
-      // Parsing already projects eligible entries; keep the directory-first path order.
       return new Set([
         ...(manifest.directories ?? []),
         ...manifest.entries.map((entry) => entry.path),
@@ -324,20 +438,24 @@ export async function executeWorkspaceManifestComputation(
       return { raw, manifestRef: `sha256:${createHash("sha256").update(raw).digest("hex")}` };
     }
     case "workspace.manifest.pair": {
+      const { baseRef, buildCacheInputs, enforceChangeLimit = false } = command.input;
       const baseRaw = decodeUtf8(command.input.baseRaw);
       const currentRaw = decodeUtf8(command.input.currentRaw);
-      const base = parseWorkerWorkspaceManifest(
-        baseRaw,
-        command.input.baseRef,
-        command.input.buildCacheInputs,
-      );
-      const current = parseWorkerWorkspaceManifest(
-        currentRaw,
-        command.input.currentRef,
-        command.input.buildCacheInputs,
-      );
-      const compared = parseChangedWorkspaceResult(base, current, false);
-      return { base, current, ...compared, paths: compared.entries.map((entry) => entry.path) };
+      const base = parseWorkerWorkspaceManifest(baseRaw, baseRef, buildCacheInputs);
+      const identical = baseRaw === currentRaw;
+      const currentRef =
+        command.input.currentRef ??
+        (identical ? baseRef : `sha256:${createHash("sha256").update(currentRaw).digest("hex")}`);
+      const current =
+        identical && currentRef === baseRef
+          ? base
+          : parseWorkerWorkspaceManifest(currentRaw, currentRef, buildCacheInputs);
+      return {
+        base,
+        current,
+        currentRef,
+        ...parseChangedWorkspaceResult(base, current, enforceChangeLimit),
+      };
     }
   }
   command satisfies never;

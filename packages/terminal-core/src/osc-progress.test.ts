@@ -1,4 +1,3 @@
-// Terminal Core tests cover osc progress behavior.
 import { describe, expect, it } from "vitest";
 import { formatOscProgress, supportsOscProgress } from "./osc-progress.js";
 

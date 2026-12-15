@@ -1,47 +1,6 @@
-/* Keep shadow-hosted resets, with separate ancestors for selector fast rejection. */
-.oc-overlay,
-.oc-modal-dialog,
-.oc-overlay *,
-.oc-modal-dialog * {
-  box-sizing: border-box;
-  scrollbar-width: thin;
-}
-
-.oc-overlay::-webkit-scrollbar,
-.oc-modal-dialog::-webkit-scrollbar,
-.oc-overlay ::-webkit-scrollbar,
-.oc-modal-dialog ::-webkit-scrollbar {
-  width: var(--scrollbar-size);
-  height: var(--scrollbar-size);
-}
-
-:is(.oc-overlay, .oc-modal-dialog)::-webkit-scrollbar-track,
-:is(.oc-overlay, .oc-modal-dialog)::-webkit-scrollbar-corner,
-.oc-overlay ::-webkit-scrollbar-track,
-.oc-modal-dialog ::-webkit-scrollbar-track,
-.oc-overlay ::-webkit-scrollbar-corner,
-.oc-modal-dialog ::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
-:is(.oc-overlay, .oc-modal-dialog)::-webkit-scrollbar-thumb,
-.oc-overlay ::-webkit-scrollbar-thumb,
-.oc-modal-dialog ::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb);
-  background-clip: content-box;
-  border: var(--scrollbar-thumb-inset) solid transparent;
-  border-radius: var(--radius-full);
-}
-
-:is(.oc-overlay, .oc-modal-dialog)::-webkit-scrollbar-thumb:hover,
-.oc-overlay ::-webkit-scrollbar-thumb:hover,
-.oc-modal-dialog ::-webkit-scrollbar-thumb:hover {
-  background: var(--scrollbar-thumb-hover);
-  background-clip: content-box;
-}
-
-/* The anchor owner sets position-anchor; each surface keeps its own placement and size budget. */
 .oc-overlay {
+  --scrollbar-size: var(--scrollbar-size-compact);
+
   position: fixed;
   inset: auto;
   z-index: var(--z-dropdown);
@@ -53,7 +12,7 @@
   );
   max-height: min(
     var(--oc-overlay-max-height, 420px),
-    var(--oc-overlay-available-height, calc(100% - 16px)),
+    var(--oc-overlay-available-height, calc(100dvh - 16px)),
     calc(100dvh - 16px)
   );
   margin: var(--oc-overlay-distance, 4px) 0 0;
@@ -63,7 +22,9 @@
   position-try-fallbacks:
     flip-block,
     flip-inline,
-    flip-block flip-inline;
+    flip-block flip-inline,
+    --oc-overlay-fit,
+    --oc-overlay-fit flip-inline;
   transform-origin: top left;
 }
 
@@ -98,20 +59,10 @@
   transform-origin: right top;
 }
 
-/* Use the viewport to detect flips; consumer size budgets must win even when loaded first. */
-.oc-overlay:where(
-  [data-placement="left"],
-  [data-placement="left-start"],
-  [data-placement="left-end"],
-  [data-placement="right"],
-  [data-placement="right-start"],
-  [data-placement="right-end"]
-) {
-  max-height: min(
-    var(--oc-overlay-max-height, 420px),
-    var(--oc-overlay-available-height, calc(100dvh - 16px)),
-    calc(100dvh - 16px)
-  );
+@position-try --oc-overlay-fit {
+  position-area: span-all span-right;
+  align-self: anchor-center;
+  margin: 8px 0;
 }
 
 .oc-overlay[data-placement="left"],
@@ -172,7 +123,6 @@
   transform-origin: left bottom;
 }
 
-/* A menu taller than both half-planes can still scroll beside its trigger. */
 @position-try --oc-overlay-right-center {
   position-area: right;
   margin: 0 0 0 var(--oc-overlay-distance, 4px);
@@ -227,24 +177,15 @@
   font: inherit;
   font-weight: var(--control-ui-font-weight-normal);
   text-align: start;
-  opacity: 0;
-  scale: 0.95;
-  /* Keep the native top layer until the lifecycle's closing animation settles. */
-  transition:
-    opacity var(--oc-overlay-hide-duration, var(--menu-exit-duration)) var(--overlay-ease-exit),
-    scale var(--oc-overlay-hide-duration, var(--menu-exit-duration)) var(--overlay-ease-exit),
-    display var(--oc-overlay-hide-duration, var(--menu-exit-duration)) allow-discrete,
-    overlay var(--oc-overlay-hide-duration, var(--menu-exit-duration)) allow-discrete;
+  scale: 1;
 }
 
-/* Zero specificity: every caller's own size budget wins regardless of load order. */
 :where(.oc-menu) {
   --oc-overlay-max-height: calc(100dvh - 16px);
 
   min-width: min(220px, calc(100dvw - 16px));
 }
 
-/* Flyouts clear the parent's gutter, then line their first row up with the parent row. */
 :where(.oc-menu-item--submenu) + :where(.oc-menu) {
   --oc-overlay-distance: calc(var(--menu-padding) + 4px);
   --oc-overlay-max-width: min(360px, calc(100dvw - 16px));
@@ -281,6 +222,81 @@
   font-weight: var(--control-ui-font-weight-semibold);
 }
 
+.oc-menu-heading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  margin: 0;
+  padding-inline: var(--oc-menu-item-padding-inline, 8px);
+}
+
+.oc-menu-heading__label {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-body);
+  font-size: var(--control-ui-text-xs);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.06em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.oc-menu-heading__action,
+.oc-menu-heading__value {
+  flex: none;
+  font-family: var(--font-body);
+  font-size: var(--control-ui-text-sm);
+  font-weight: var(--control-ui-font-weight-normal);
+  line-height: 1.2;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.oc-menu-heading__action {
+  width: auto;
+  min-height: 0;
+  margin-inline-end: -6px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--menu-item-radius);
+  background: transparent;
+  color: var(--muted);
+  text-decoration: none;
+  cursor: var(--cursor-action);
+}
+
+.oc-menu-heading__action:is(:hover, :focus-visible) {
+  background: var(--menu-hover);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.oc-menu-heading__value {
+  color: var(--text);
+  font-weight: var(--control-ui-font-weight-semibold);
+}
+
+.oc-menu-item.oc-menu-heading__action {
+  min-height: 0;
+  padding: 3px 6px;
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+  line-height: 1.2;
+}
+
+.oc-menu-item.oc-menu-heading__action:is(:hover, :focus-visible) {
+  background: var(--menu-hover);
+  color: var(--text);
+}
+
 .oc-popover {
   padding: var(--oc-popover-padding, 1.5rem);
 }
@@ -304,8 +320,6 @@
   cursor: var(--cursor-action);
 }
 
-/* Standalone rows retain their gap; the menu owner marks custom row wrappers.
-   Zero specificity lets a row's own margin win. */
 :where(.oc-menu-item) + :where(.oc-menu-item) {
   margin-block-start: var(--menu-item-gap);
 }
@@ -319,14 +333,12 @@ a.oc-menu-item[href] {
   cursor: pointer;
 }
 
-/* Hover, focus and an open submenu parent read as one state. */
 .oc-menu-item:is(:hover, :focus-visible, [aria-expanded="true"]):not(:disabled):not(
     [aria-disabled="true"]
   ) {
   background: var(--surface-hover);
 }
 
-/* A chosen row carries its own fill; a row whose switch shows the state opts out. */
 .oc-menu-item[aria-checked="false"]:not(.oc-menu-item--switch):is(
     :hover,
     :focus-visible,
@@ -374,7 +386,6 @@ a.oc-menu-item[href] {
   min-width: 0;
 }
 
-/* An icon-only trigger centers its glyph instead of sitting it on a text baseline. */
 @media (max-width: 640px) {
   :where(.oc-menu-trigger) > .oc-menu-item__label:where(:has(> svg:only-child)) {
     display: flex;
@@ -389,7 +400,6 @@ a.oc-menu-item[href] {
   white-space: nowrap;
 }
 
-/* Plain text labels stay on one line; rows with custom content keep their own wrapping. */
 .oc-menu-item__label--text {
   max-width: 320px;
   overflow: hidden;
@@ -401,7 +411,6 @@ a.oc-menu-item[href] {
   display: contents;
 }
 
-/* On phones the larger trigger exposes the label's line box: center a lone glyph in the button. */
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   :where(.oc-menu-trigger) > .oc-menu-item__label:where(:has(> svg:only-child)) {
     display: flex;
@@ -463,7 +472,6 @@ a.oc-menu-item[href] {
   color: var(--text-tertiary);
 }
 
-/* The chevron's glyph sits inset in its box; pull it out to the shortcut column's edge. */
 .oc-menu-item__submenu-icon > svg {
   display: block;
   flex: none;
@@ -473,8 +481,6 @@ a.oc-menu-item[href] {
   stroke-width: 1.75px;
 }
 
-/* Shortcuts reserve the indicator rail only when a row of this same menu shows an
-   indicator; nested flyouts decide for themselves, so the column stays aligned. */
 .oc-menu:has(
   > .oc-menu-item > .oc-menu-item__check,
   > :not(.oc-overlay) > .oc-menu-item > .oc-menu-item__check,
@@ -505,13 +511,16 @@ a.oc-menu-item[href] {
   transform: scaleX(-1);
 }
 
-/* Single-arm wrappers keep Lightning CSS from merging these back into an unindexed list. */
-:is(.oc-menu:popover-open:where(:not([data-phase="closing"]))),
-:is(.oc-popover:popover-open:where(:not([data-phase="closing"]))) {
-  opacity: 1;
-  scale: 1;
-  transition-duration: var(--oc-overlay-show-duration, var(--menu-enter-duration));
-  transition-timing-function: var(--overlay-ease-enter);
+:is(.oc-menu[data-phase="opening"]),
+:is(.oc-popover[data-phase="opening"]) {
+  animation: oc-overlay-enter var(--oc-overlay-show-duration, var(--menu-enter-duration))
+    var(--overlay-ease-enter);
+}
+
+:is(.oc-menu[data-phase="closing"]),
+:is(.oc-popover[data-phase="closing"]) {
+  animation: oc-overlay-exit var(--oc-overlay-hide-duration, var(--menu-exit-duration))
+    var(--overlay-ease-exit) forwards;
 }
 
 .oc-overlay[hidden],
@@ -520,18 +529,18 @@ a.oc-menu-item[href] {
   display: none;
 }
 
-@starting-style {
-  :is(.oc-menu:popover-open),
-  :is(.oc-popover:popover-open) {
-    scale: 0.95;
-    opacity: 0;
+@keyframes oc-overlay-enter {
+  from {
+    opacity: var(--oc-overlay-enter-opacity, 0);
+    scale: var(--oc-overlay-enter-scale, 0.95);
+    translate: var(--oc-overlay-enter-translate, 0);
   }
 }
 
-/* Translucency needs a blur behind it to stay legible, and users can opt out of it. */
-@supports not (backdrop-filter: blur(8px)) {
-  :root {
-    --menu-surface: var(--popover);
+@keyframes oc-overlay-exit {
+  to {
+    opacity: 0;
+    scale: var(--oc-overlay-enter-scale, 0.95);
   }
 }
 
@@ -548,8 +557,6 @@ a.oc-menu-item[href] {
     corner-shape: superellipse(1.5);
   }
 
-  /* Every option row draws the same corner as its menu. corner-shape doesn't
-     inherit, so a fill drawn by a pseudo-element is listed with its row. */
   .oc-menu-item,
   .slash-menu-item,
   .chat-reply-context-menu button,
@@ -581,11 +588,10 @@ a.oc-menu-item[href] {
   .session-menu__item,
   .sidebar-session-filter-footer,
   .sidebar-session-filter-panel .picker-select--submenu .picker-select__trigger,
-  .sidebar-session-menu-reset,
+  .oc-menu-heading__action,
   .sidebar-session-menu-row,
   .sidebar-session-menu-switch,
-  .sidebar-session-sort-menu__item,
-  .usage-filter-option {
+  .sidebar-session-sort-menu__item {
     corner-shape: superellipse(1.5);
   }
 }
@@ -612,6 +618,8 @@ a.oc-menu-item[href] {
 @media (prefers-reduced-motion: reduce) {
   .oc-menu,
   .oc-popover,
+  .oc-menu[data-phase],
+  .oc-popover[data-phase],
   .oc-menu-item {
     animation: none;
     transition: none;
@@ -623,34 +631,39 @@ a.oc-menu-item[href] {
   flex: none;
   align-items: center;
   min-width: 12rem;
-  gap: var(--space-1);
+  gap: var(--header-search-gap, 8px);
   min-height: var(--menu-item-height);
   margin-block-end: 6px;
   padding-block-end: 6px;
   padding-inline: 8px 2px;
   border-block-end: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
-  color: var(--text);
-  font-size: var(--control-ui-text-sm);
+  color: var(--muted);
+  font-size: calc(13px * var(--control-ui-text-scale));
   line-height: 1.4;
 }
 
-.header-search__title,
+.header-search__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--header-search-icon-slot, 16px);
+  height: 16px;
+  cursor: text;
+}
+
+.header-search__icon svg {
+  width: 14px;
+  height: 14px;
+}
+
 .header-search__input {
   flex: 1 1 auto;
   min-width: 0;
 }
 
-.header-search__title {
-  overflow: hidden;
-  font-weight: var(--control-ui-font-weight-semibold);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 :is(.header-search, .oc-menu-item__label) .header-search__input,
 :is(.header-search, .oc-menu-item__label) .header-search__input:focus,
 :is(.header-search, .oc-menu-item__label) .header-search__input:focus-visible {
-  width: 100%;
   min-height: 0;
   height: auto;
   padding: 0;
@@ -662,6 +675,15 @@ a.oc-menu-item[href] {
   font: inherit;
 }
 
+.oc-menu-item__label > .header-search__input {
+  width: 100%;
+}
+
+.header-search > .header-search__input {
+  flex: 1 1 0;
+  width: 0;
+}
+
 .header-search__input::placeholder {
   color: var(--muted);
 }
@@ -670,7 +692,8 @@ a.oc-menu-item[href] {
   display: none;
 }
 
-.header-search__toggle {
+.header-search__toggle,
+.header-search__clear {
   display: inline-grid;
   flex: none;
   place-items: center;
@@ -683,17 +706,24 @@ a.oc-menu-item[href] {
   color: var(--muted);
 }
 
-.header-search__toggle:hover:not(:disabled) {
+.header-search__clear {
+  margin-block: -4px;
+}
+
+.header-search__toggle:hover:not(:disabled),
+.header-search__clear:hover {
   background: var(--bg-hover);
   color: var(--text);
 }
 
-.header-search__toggle:focus-visible {
+.header-search__toggle:focus-visible,
+.header-search__clear:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }
 
-.header-search__toggle svg {
+.header-search__toggle svg,
+.header-search__clear svg {
   width: 14px;
   height: 14px;
 }

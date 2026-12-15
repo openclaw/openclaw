@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { MessagePort } from "node:worker_threads";
 import { expect, it } from "vitest";
 import {
@@ -27,7 +28,21 @@ import {
   usePreparedCatalogWorkerFixtures,
 } from "./test-helpers/prepared-model-catalog-worker-fixture.js";
 
-const { makeTempDir, observeWorkers, createCatalogPool } = usePreparedCatalogWorkerFixtures();
+const {
+  makeTempDir,
+  observeWorkers,
+  createCatalogPool: createWorkerPool,
+} = usePreparedCatalogWorkerFixtures();
+
+function createCatalogPool(env: NodeJS.ProcessEnv) {
+  const preload = path.join(makeTempDir("openclaw-catalog-retention-"), "preload.mjs");
+  fs.writeFileSync(
+    preload,
+    `import { forceFullGc } from ${JSON.stringify(new URL("../test-utils/retention.ts", import.meta.url).href)};
+globalThis[Symbol.for("openclaw.test.catalog.forceFullGc")] = forceFullGc;`,
+  );
+  return createWorkerPool(env, pathToFileURL(preload));
+}
 
 it("shares remote catalog revisions across workspaces without retaining superseded copies", async () => {
   const fixture = await createCatalogFixture(makeTempDir, 0);
@@ -216,7 +231,6 @@ module.exports = { id: ${JSON.stringify(PLUGIN_ID)}, register(api) {
       },
     },
   });
-  // Both URLs serve the default config across the documented v1 -> v2 catalog upgrade.
   const catalog = (revision: string, version: number, price: number): ActiveRemoteModelCatalog => ({
     sourceUrl: `https://catalog.openclaw.ai/models/v${version}/catalog.json`,
     revision,
@@ -328,7 +342,6 @@ module.exports = { id: ${JSON.stringify(PLUGIN_ID)}, register(api) {
     await run(first);
     const expanded = taskFor(input(catalog("B", 1, 2)));
     expanded.request = { ...expanded.request, providerIds: [PROVIDER_ID, borrowed, extra] };
-    // Reject only after the worker acquires the expanded registry, before it can publish B.
     const failed = await pool.run(expanded, {
       timeoutMs: 30_000,
       onRequest: async () => ({ input: false, timeoutMs: 30_000 }),
@@ -386,6 +399,7 @@ it("collects superseded remote snapshots while reusing registered catalog callba
   writeFixtureFiles(path.join(fixture.root, "plugin"), {
     "index.cjs": `
 const fs = require("node:fs");
+const forceFullGc = globalThis[Symbol.for("openclaw.test.catalog.forceFullGc")];
 const state = globalThis[Symbol.for("catalog.remote.retention")] ??= {
   snapshots: new Map(), configs: new Map(), callbacks: [], captures: [], control: new WeakRef({})
 };
@@ -400,7 +414,7 @@ module.exports = { id: ${JSON.stringify(PLUGIN_ID)}, register(api) {
     state.configs.set(config.plugins.entries[${JSON.stringify(PLUGIN_ID)}].config.revision, new WeakRef(config));
     for (let pass = 0; pass < 2; pass++) {
       await new Promise(resolve => setImmediate(() => {
-        require("node:v8").queryObjects(WeakRef);
+        forceFullGc();
         resolve();
       }));
     }
@@ -462,7 +476,6 @@ module.exports = { id: ${JSON.stringify(PLUGIN_ID)}, register(api) {
           upstreamPricing: {},
         },
       };
-      // The second request observes the settled predecessor after all worker owners advance.
       for (let request = 0; request < 2; request++) {
         const result = await pool.run(catalogTask(value), { timeoutMs: 30_000 });
         expect(result).toMatchObject({ status: "ok", kind: "catalog" });
@@ -491,7 +504,7 @@ it("bounds catalog worker retention across repeated fleet preparations", async (
   fs.writeFileSync(
     path.join(fixture.root, "plugin", "index.cjs"),
     `
-const v8 = require("node:v8");
+const forceFullGc = globalThis[Symbol.for("openclaw.test.catalog.forceFullGc")];
 const state = globalThis[Symbol.for("openclaw.catalogHeapFixture")] ??= {
   callbacks: 0, finalizedCallbacks: 0, calls: 0, controlCollected: false
 };
@@ -510,7 +523,7 @@ module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, register(api) {
       // JSC's promise stack can retain completed callbacks; collect from native immediates.
       for (let pass = 0; pass < 8; pass++) {
         await new Promise(resolve => setImmediate(() => {
-          v8.queryObjects(FinalizationRegistry);
+          forceFullGc();
           resolve();
         }));
       }
@@ -575,7 +588,6 @@ module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, register(api) {
       }
       hashes.set(revision, hash);
     }
-    // Reuse the last generation after its predecessor's retirement has completed.
     await pool.run(catalogTask(inputs[(count - 1) % inputs.length]!), { timeoutMs: 30_000 });
     const retained = JSON.parse(fs.readFileSync(fixture.marker, "utf8")) as {
       callbacks: number;
@@ -662,7 +674,6 @@ export function register(api) {
     plugins: {
       ...fixture.config.plugins,
       load: { paths: [entry] },
-      // Keep registration inputs stable instead of applying Vitest's memory defaults per load.
       slots: { memory: "none" },
     },
   };
@@ -739,7 +750,6 @@ it("freezes cloned remote catalog data without inspecting each model property ag
     upstreamPricing: {},
   };
   await using fixture = await createNativeCatalogFixture({
-    // Instrument only the private worker, after its first task installs this plugin.
     setup: `const descriptor = Object.getOwnPropertyDescriptor;
 const freeze = Object.freeze;
 let descriptorReads = 0;
@@ -813,13 +823,13 @@ it("reuses immutable config across remote catalog revisions but captures config 
 
 it("reuses one installed native ESM evaluation across 20 catalog context changes", async () => {
   await using fixture = await createNativeCatalogFixture({
-    setup: `import { queryObjects } from "node:v8";
+    setup: `const forceFullGc = globalThis[Symbol.for("openclaw.test.catalog.forceFullGc")];
 const control = new WeakRef({});
 const retained = new Uint8Array(${NATIVE_ESM_BUFFER_BYTES});
 retained[0] = 7;`,
     catalog: `if (retained[0] !== 7) throw new Error("lost retained module state");
 // Measure retained buffers after collection, independent of the runtime's GC schedule.
-queryObjects(WeakRef);
+forceFullGc();
 extra = { controlCollected: control.deref() === undefined };`,
   });
   const samples: NativeCatalogSample[] = [];
@@ -857,7 +867,6 @@ it.each(["native", "compiled"] as const)(
   async (kind) => {
     await using fixture = await createNativeCatalogFixture({
       setup: kind === "compiled" ? 'import { readLater } from "./helper.ts";' : "",
-      // The import must first execute after the generation that compiled it has retired.
       catalog: `if (catalogs >= 3) {
         modelId = ${kind === "compiled" ? "await readLater()" : '(await import("./later.js")).modelId'};
       }`,
@@ -869,7 +878,6 @@ it.each(["native", "compiled"] as const)(
     });
     const first = await fixture.run(0);
     await fixture.run(1);
-    // A following task runs after the predecessor's asynchronous retirement.
     expect(await fixture.run(1)).toMatchObject({
       modelId: "imported-after-release",
       url: first.url,

@@ -1,12 +1,3 @@
-/**
- * Encoded model body handoff through the real fetch guard and native Request extraction.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/model-request-body-measure.ts
- *   --base HEAD --iterations 500 --pairs 5 [--allocation]
- * A/A/B arms reuse worker-shaped, owned 600 KiB UTF-8 bytes. Encoding and network
- * latency are excluded; each dispatch consumes native Fetch's body snapshot.
- * Acceptance: identical wire bytes, lower CPU and allocation, no material GC regression.
- * Sampled JS allocation excludes native backing stores; count eliminated native copies separately.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { hash } from "node:crypto";
@@ -19,6 +10,7 @@ import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
 import * as candidate from "../../packages/ai/src/transports/model-request-body.js";
 import { fetchWithSsrFGuard } from "../../src/infra/net/fetch-guard.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
 const { values } = parseArgs({
@@ -77,12 +69,7 @@ async function arm(module: typeof candidate, label: string, pair: number) {
   globalThis.gc!();
   const inspector = new Session();
   if (values.allocation) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const gc = new GCProfiler();
   gc.start();

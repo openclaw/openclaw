@@ -25,12 +25,11 @@ export type NativeReferenceProgress = { pluginId: string; completed: number };
 export const nativeReferenceProgress = channel("openclaw.plugin-native-reference");
 let verifiedMembers = 0;
 
-/** A hardlink needs the owner's complete-directory check before the generation is exposed. */
 export function linkPluginNativeReference(
   source: string,
   target: string,
   fact: PluginNativeArtifactFact,
-): "symlink" | "hardlink" {
+): "symlink" | "hardlink" | "copy" {
   try {
     fs.symlinkSync(fact.capturedPath, target, "file");
     return "symlink";
@@ -40,7 +39,7 @@ export function linkPluginNativeReference(
     }
   }
   const boundary = path.dirname(fact.capturedPath);
-  linkPluginSourceFile(fact.capturedPath, boundary, target);
+  const linked = linkPluginSourceFile(fact.capturedPath, boundary, target);
   if (fact.contentHash) {
     const content = hashPluginSourceFile(fact.capturedPath, boundary);
     if (content.contentHash !== fact.contentHash || content.sizeBytes !== fact.sizeBytes) {
@@ -61,7 +60,7 @@ export function linkPluginNativeReference(
   }
   fact.sourceIdentity = identity;
   fact.capturedIdentity = pluginSourceStatIdentity(captured);
-  return "hardlink";
+  return linked ? "hardlink" : "copy";
 }
 
 function resolveNativeHost(filename: string): string | undefined {
@@ -74,7 +73,6 @@ function resolveNativeHost(filename: string): string | undefined {
   return undefined;
 }
 
-/** Verdicts belong to one capture; replacement namespaces and placements must be admitted again. */
 export function createPluginNativeReferenceValidator(boundary: string, pluginId: string) {
   const admitted = new WeakMap<
     PluginNativeNamespaceFact,
@@ -98,7 +96,6 @@ export function createPluginNativeReferenceValidator(boundary: string, pluginId:
           admitted.set(namespace, verdict);
         }
         const admittedMembers = verdict.members;
-        // Hardlinks keep bytes but not realpath parents; only a coherent captured directory can use them.
         nativeReferenceProgress.publish({
           pluginId,
           completed: verifiedMembers,
@@ -108,7 +105,6 @@ export function createPluginNativeReferenceValidator(boundary: string, pluginId:
             continue;
           }
           const memberPath = path.join(path.dirname(target), path.relative(directory, name || "."));
-          // Parent and child native directories can cover the same member at the same placement.
           const memberKey = `${name}\0${memberPath}`;
           if (admittedMembers.has(memberKey)) {
             continue;
@@ -162,7 +158,6 @@ export function createPluginNativeReferenceValidator(boundary: string, pluginId:
   };
 }
 
-/** The caller has selected this exact recovery-map entry; symlinks and hardlinks retain its inode. */
 export function admitPluginNativeRecoveryReference(
   canonical: string,
   fact: PluginNativeArtifactFact,

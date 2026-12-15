@@ -1,6 +1,5 @@
 import childProcess from "node:child_process";
 import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { afterEach, expect, vi } from "vitest";
 import {
@@ -10,6 +9,7 @@ import {
 import { withRuntimePreload } from "../../test/helpers/runtime-preload.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
+import { SQLITE_READONLY_CHILD_ARG } from "../infra/runtime-process-entrypoints.js";
 import { isSqliteSnapshotStagingMode } from "../infra/sqlite-readonly-worker-protocol.js";
 import * as tempRoot from "../infra/tmp-openclaw-dir.js";
 import { resolveManagedUpdateLeaseDatabasePath } from "../infra/update-managed-service-handoff-lease.js";
@@ -58,15 +58,12 @@ export function setupDoctorAdmissionFixture() {
       directories.cleanup();
     } finally {
       vi.restoreAllMocks();
-      syncBuiltinESMExports();
       vi.unstubAllEnvs();
     }
   });
   return (keepWriter = false) => {
     const root = fs.realpathSync(directories.make("doctor-admission-source-"));
     const binding = createManagedHandoffTestBinding(root);
-    // Children that never resolve shared scratch still fence every real native
-    // handoff open. This guard runs before their entrypoint and never mocks SQL.
     const guard = path.join(root, "handoff-open-guard.mjs");
     const refused = path.join(root, "refused", "managed-update-handoffs.sqlite");
     fs.mkdirSync(path.dirname(refused));
@@ -77,7 +74,6 @@ export function setupDoctorAdmissionFixture() {
       import fs from 'node:fs';
       import path from 'node:path';
       import sqlite from 'node:sqlite';
-      import { syncBuiltinESMExports } from 'node:module';
       import { fileURLToPath } from 'node:url';
       if (process.versions.bun) {
         const { ensureSqliteLibrarySelected } = await import(${JSON.stringify(new URL("../infra/bun-sqlite-library.js", import.meta.url).href)});
@@ -100,7 +96,6 @@ export function setupDoctorAdmissionFixture() {
           return Reflect.construct(target, args, newTarget);
         }
       });
-      syncBuiltinESMExports();
       // A wrong but disposable path must be refused before SQLite creates it.
       assert.throws(() => new sqlite.DatabaseSync(${JSON.stringify(refused)}),
         /Handoff must use the task-private database/);
@@ -110,12 +105,14 @@ export function setupDoctorAdmissionFixture() {
       native.close();
       fs.writeFileSync(path.join(root, 'sqlite-open-guard-' + process.pid + '.json'),
         JSON.stringify({ pid: process.pid, entry: process.argv[1], databasePath: expected }));
-      process.on('message', (message) => {
-        if (message && typeof message === 'object' && Array.isArray(message.args)) {
-          fs.appendFileSync(path.join(root, 'sqlite-readonly-requests-' + process.pid + '.jsonl'),
-            JSON.stringify(message.args) + '\\n');
-        }
-      });
+      if (process.argv[2] === ${JSON.stringify(SQLITE_READONLY_CHILD_ARG)}) {
+        process.on('message', (message) => {
+          if (message && typeof message === 'object' && Array.isArray(message.args)) {
+            fs.appendFileSync(path.join(root, 'sqlite-readonly-requests-' + process.pid + '.jsonl'),
+              JSON.stringify(message.args) + '\\n');
+          }
+        });
+      }
     `,
     );
     const childEnv = withRuntimePreload(
@@ -126,14 +123,11 @@ export function setupDoctorAdmissionFixture() {
     vi.stubEnv("BUN_OPTIONS", childEnv.BUN_OPTIONS);
     vi.spyOn(tempRoot, "resolvePreferredOpenClawTmpDir").mockReturnValue(root);
     expect(binding.assertPath(resolveManagedUpdateLeaseDatabasePath())).toBe(binding.databasePath);
-    // Compiled runtime modules use native builtin exports, outside Vitest's facade.
-    // Observe the actual functions and synchronize ESM bindings; calls stay real.
     const spawns = [
       vi.spyOn(childProcess, "spawnSync"),
       vi.spyOn(childProcess, "spawn"),
       vi.spyOn(childProcess, "execFile"),
     ];
-    syncBuiltinESMExports();
     const env = { OPENCLAW_STATE_DIR: root, OPENCLAW_TEST_FAST: "1" };
     const run = createUpdateRun({ trigger: "cli" }, { env });
     finishUpdateRun(run.runId, { status: "succeeded" }, { env });
@@ -141,7 +135,6 @@ export function setupDoctorAdmissionFixture() {
       closeOpenClawStateDatabaseForTest();
     }
     const database = path.join(root, "state", "openclaw.sqlite");
-    // Even artifact hashing must not close raw source descriptors in a writer's process.
     const family = () => {
       const child = childProcess.spawnSync(
         process.execPath,
@@ -173,7 +166,7 @@ export function setupDoctorAdmissionFixture() {
           if (call[0] !== process.execPath || !Array.isArray(args)) {
             continue;
           }
-          const marker = args.indexOf("--openclaw-sqlite-readonly-child");
+          const marker = args.indexOf(SQLITE_READONLY_CHILD_ARG);
           if (marker < 1) {
             continue;
           }
@@ -206,22 +199,17 @@ export function setupDoctorAdmissionFixture() {
               : [args.slice(marker + 1)];
           expect(requests.length).toBeGreaterThan(0);
           for (const [mode, sourcePath] of requests) {
-            // Allocation/retirement requests name private directories; actual reads still
-            // prove their source, including those delivered over the persistent child's IPC.
             if (isSqliteSnapshotStagingMode(mode) || mode === "reclaim") {
               continue;
             }
             expect([database, resolveClientCredentialStorePath(env)]).toContain(sourcePath);
           }
-          // An actual resolver consumer must have its own witness. Explicit-path
-          // workers need no fabricated consumer; their native opener is fenced.
           if (records.some((record) => record.phase === "consumer")) {
             assertManagedHandoffTestConsumer(binding, pid, path.dirname(path.dirname(entry)));
           }
           guardedWorkers++;
         }
       }
-      // A warm admitted source can serve current rows without launching an inspection child.
       if (!keepWriter) {
         expect(guardedWorkers).toBeGreaterThan(0);
       }

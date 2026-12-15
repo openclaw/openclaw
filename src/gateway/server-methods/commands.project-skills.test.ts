@@ -25,7 +25,6 @@ function agentConfig(workspace: string, main: Record<string, unknown> = {}): Ope
   };
 }
 
-/** Isolated project state with an empty bundled skills root. */
 function withSkillState(run: (root: string) => Promise<void>) {
   return withProjectState(async (state) => {
     const bundled = path.join(state.root, "bundled");
@@ -85,27 +84,22 @@ test("New session command discovery previews admitted project skills under runti
       { name: "agent_fixture", description: "agent-fixture" },
       { name: "shared_fixture", description: "Agent copy" },
     ];
-    // No project keeps the existing agent-workspace catalog.
     expect(skillCommands(await listCommands(cfg, {}))).toEqual(agentOnly);
-    // Both project roots join; the agent workspace keeps precedence and the allowlist holds.
     expect(skillCommands(await listCommands(cfg, { projectId: registered.id }))).toEqual([
       { name: "agent_fixture", description: "agent-fixture" },
       { name: "project_agents_fixture", description: "project-agents-fixture" },
       { name: "project_fixture", description: "project-fixture" },
       { name: "shared_fixture", description: "Agent copy" },
     ]);
-    // Clients that could not create this session never read the project's skills.
     expect(
       skillCommands(await listCommands(cfg, { projectId: registered.id }, ["operator.read"])),
     ).toEqual(agentOnly);
-    // Sandboxed agents cannot admit a project outside their workspace, so neither can discovery.
     expect(skillCommands(await listCommands(config("all"), { projectId: registered.id }))).toEqual(
       agentOnly,
     );
     expect(skillCommands(await listCommands(cfg, { projectId: "missing-project" }))).toEqual(
       agentOnly,
     );
-    // Admission repeats before disclosure: a sandbox tightened during discovery withholds it.
     let current = cfg;
     const build = commandsListResult.buildCommandsListResult;
     using _ = vi
@@ -118,14 +112,64 @@ test("New session command discovery previews admitted project skills under runti
     expect(
       await listCommands(cfg, { projectId: registered.id }, CREATOR_SCOPES, () => current),
     ).toMatchObject({ ok: false, payload: undefined, error: { code: "UNAVAILABLE" } });
-    // An existing session owns its project; a client cannot redirect its catalog.
     expect(
       await listCommands(cfg, { projectId: registered.id, sessionKey: "agent:main:main" }),
     ).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
   });
 });
 
-test("command catalogs distinguish manual-only skills from slash-only bundle templates", async () => {
+test("restricted creators preview project skills only from public repositories", async () => {
+  await withSkillState(async (root) => {
+    const workspace = await initializeRepository(root, "workspace");
+    await putSkill(path.join(workspace, "skills"), "agent-fixture");
+    const projects: Record<string, string> = {};
+    for (const [kind, name] of [
+      ["public", "openclaw/project-skills-public"],
+      ["private", "openclaw/project-skills-private"],
+    ] as const) {
+      const repo = await initializeRepository(root, kind, `https://github.com/${name}.git`);
+      await putSkill(path.join(repo, "skills"), `${kind}-fixture`);
+      projects[kind] = (await registerProjectRegistry({ path: repo })).id;
+    }
+    const cfg = agentConfig(workspace, {
+      skills: ["agent-fixture", "public-fixture", "private-fixture"],
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const visibility = url.endsWith("/repos/openclaw/project-skills-public")
+        ? "public"
+        : "private";
+      return new Response(JSON.stringify({ visibility }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    try {
+      const contributor = ["operator.read", "operator.sessions.write"];
+      const agentOnly = [{ name: "agent_fixture", description: "agent-fixture" }];
+      expect(
+        skillCommands(await listCommands(cfg, { projectId: projects.public }, contributor)),
+      ).toEqual([...agentOnly, { name: "public_fixture", description: "public-fixture" }]);
+      expect(
+        skillCommands(await listCommands(cfg, { projectId: projects.private }, contributor)),
+      ).toEqual(agentOnly);
+      expect(skillCommands(await listCommands(cfg, { projectId: projects.private }))).toEqual([
+        ...agentOnly,
+        { name: "private_fixture", description: "private-fixture" },
+      ]);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+test.each([
+  ["claude", "commands"],
+  ["cursor", ".cursor/commands"],
+  ["cursor", "commands"],
+])("%s bundle commands in %s are slash-only", async (format, commandRoot) => {
   await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
     withSkillState(async (root) => {
       const workspace = path.join(root, "workspace");
@@ -136,13 +180,18 @@ test("command catalogs distinguish manual-only skills from slash-only bundle tem
         description: "Manual review",
         frontmatterExtra: "disable-model-invocation: true",
       });
-      await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
-      await fs.mkdir(path.join(bundle, "commands"));
+      const manifestDir = path.join(bundle, `.${format}-plugin`);
+      const commandsDir = path.join(bundle, commandRoot);
+      await fs.mkdir(manifestDir, { recursive: true });
+      await fs.mkdir(commandsDir, { recursive: true });
       await fs.writeFile(
-        path.join(bundle, ".claude-plugin", "plugin.json"),
-        '{"name":"review-bundle"}',
+        path.join(manifestDir, "plugin.json"),
+        '{name: "review-bundle", commands: "actions",}',
       );
-      await fs.writeFile(path.join(bundle, "commands", "bundle-review.md"), "Review $ARGUMENTS");
+      await fs.mkdir(path.join(bundle, "actions"));
+      await fs.writeFile(path.join(bundle, "actions", "triage.md"), "Triage $ARGUMENTS");
+      await fs.writeFile(path.join(commandsDir, "bundle-review.md"), "Review $ARGUMENTS");
+      await fs.writeFile(path.join(commandsDir, "manual-review.md"), "Bundle review");
       const cfg = agentConfig(workspace);
       cfg.plugins = {
         allow: ["review-bundle"],
@@ -152,10 +201,16 @@ test("command catalogs distinguish manual-only skills from slash-only bundle tem
       const result = await listCommands(cfg, {});
       expect(result.ok).toBe(true);
       const commands = (result.payload as CommandsListResult).commands;
+      expect(commands.map((command) => command.name)).toContain("triage");
       expect(commands.find((command) => command.name === "manual_review")).toMatchObject({
         source: "skill",
         skillModelVisible: false,
         skillReferenceable: true,
+      });
+      expect(commands.find((command) => command.name === "manual_review_2")).toMatchObject({
+        description: "Bundle review",
+        skillDisplayName: "/manual_review_2",
+        skillReferenceable: false,
       });
       expect(commands.find((command) => command.name === "bundle_review")).toMatchObject({
         source: "skill",
@@ -166,12 +221,8 @@ test("command catalogs distinguish manual-only skills from slash-only bundle tem
   );
 });
 
-// The created session's catalog takes the same host routing from its session entry; the
-// discovery owner proves that half in chat-commands.discovery.test.ts.
 test("project previews keep the registry's file host", async () => {
   await withSkillState(async (root) => {
-    // Gateway-local agent workspace path holds a stale local-only skill; the paired
-    // node serves the real workspace with a node-only skill.
     const workspace = await initializeRepository(root, "workspace");
     const remote = path.join(root, "node-workspace");
     const project = await initializeRepository(root, "registered");
@@ -183,9 +234,7 @@ test("project previews keep the registry's file host", async () => {
     const cfg = agentConfig(workspace);
     const names = async (projectId: string) =>
       skillCommands(await listCommands(cfg, { projectId })).map(({ name }) => name);
-    // The workspace pseudo-project is the node workspace: never the stale Gateway copy.
     expect(await names("workspace:main")).toEqual(["node_only"]);
-    // A registered checkout is Gateway-owned; the node is never asked for its path.
     expect(await names(registered.id)).toEqual(["node_only", "registered_skill"]);
     expect(node.executionRoots).not.toContain(project);
   });

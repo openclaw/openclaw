@@ -87,6 +87,7 @@ export async function cleanupSessionBeforeMutation(params: {
     target: params.target,
     sessionId: params.entry?.sessionId,
     sessionLifecycleRevision: params.entry?.lifecycleRevision,
+    cause: params.reason === "session-delete" ? "deleted" : undefined,
     assertCurrent: params.assertCurrent,
   });
   if (cleanupError) {
@@ -97,7 +98,6 @@ export async function cleanupSessionBeforeMutation(params: {
     registry: getActivePluginRegistry(),
     reason: params.reason === "session-reset" ? "reset" : "delete",
     sessionKey: params.target.canonicalKey,
-    // Unscoped keys can exist in several agent stores; this lifecycle owns only its target.
     sessionStoreTargets: [params.target],
     shouldCleanup: () => {
       params.assertCurrent?.();
@@ -127,8 +127,6 @@ export async function cleanupSessionBeforeMutation(params: {
     return parentAcpError;
   }
   if (params.entry?.sessionId) {
-    // Clear physical harness ownership after the old run drains but before the
-    // store can expose a successor generation to a new turn.
     await resetSessionAgentHarnesses({
       cfg: params.cfg,
       target: params.target,

@@ -180,6 +180,41 @@ it.each<[() => Response, { maxBodyBytes?: number; timeoutMs: number }, string]>(
   ).rejects.toThrow(error);
 });
 
+it.each(["", "private-user:private-token@"])(
+  "reports the registry endpoint and nested cause without credentials (%s)",
+  (credentials) => {
+    const root = makeInstalledPackageRoot({ name: "openclaw", version });
+    const preload = writeInstalledFile(
+      root,
+      "fetch-failure.mjs",
+      'globalThis.fetch = async () => { throw new Error("registry connection rejected", { cause: new Error("certificate has expired") }); };',
+    );
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        join(process.cwd(), "scripts/tsx.mjs"),
+        "--import",
+        preload,
+        join(process.cwd(), "scripts/openclaw-npm-postpublish-verify.ts"),
+        version,
+      ],
+      {
+        cwd: root,
+        encoding: "utf8",
+        timeout: 10_000,
+        env: { ...process.env, npm_config_registry: `https://${credentials}network.example/` },
+      },
+    );
+    expect([result.error, result.status], result.stderr).toEqual([undefined, 1]);
+    expect(result.stderr).toContain("https://network.example/openclaw/2026.3.23");
+    expect(result.stderr).toContain("registry connection rejected");
+    expect(result.stderr).toContain("Caused by: certificate has expired");
+    expect(result.stderr).not.toContain("private-user");
+    expect(result.stderr).not.toContain("private-token");
+  },
+);
+
 it("requires a trusted GitHub release identity for the exact SLSA provenance attestation", async () => {
   const verifyBundle = makeBundleVerifier();
   await verifyProvenance({ verifyBundle }).resolves.toBeUndefined();
@@ -226,12 +261,10 @@ it("derives attested release-publish tooling only after the trusted-source check
   }).rejects.toThrow("protected release tooling tag is missing or unreadable.");
   expect(verifyBundle).not.toHaveBeenCalled();
 
-  // An attested commit that does not match the tag's SHA prefix is never derived.
   await verify({
     attestations: attestationsFor(buildProvenancePayload(version, publishRef, "b".repeat(40))),
   }).rejects.toThrow("has no matching workflow revision to verify");
 
-  // A partial explicit override stays strict instead of falling back to derivation.
   verifyDerivedWorkflow.mockClear();
   await verify({ expectedWorkflowRef: publishRef }).rejects.toThrow(
     "does not match the approved workflow ref and SHA",
@@ -475,7 +508,6 @@ it("finishes vendor call graphs while retaining root dependency checks", () => {
     "dist/vendor.js",
     `${calls.join("\n")}\nrequire("root-runtime");`,
   );
-  // A subprocess deadline is necessary because the original synchronous graph scan never yields.
   expect(probeVerifier(packageRoot, "collectInstalledRootDependencyManifestErrors")).toEqual([
     "installed package root is missing declared runtime dependency 'root-runtime' for dist importers: vendor.js. Add it to package.json dependencies/optionalDependencies.",
   ]);
@@ -524,12 +556,12 @@ function makeLegacyFixture(source = legacyCompanionSource, fileName?: string) {
   };
 }
 
-it.each(["//#region", "//"])(
+it.each(["//#region", "//", "//!"])(
   "uses generated source ownership only when the compatibility gate is enabled (%s)",
   (label) => {
     const source = legacyCompanionSource
-      .replace("//#region", label)
-      .replace("//#endregion", label === "//" ? "" : "//#endregion");
+      .replace("//#region ", label === "//!" ? label : `${label} `)
+      .replace("//#endregion", label === "//#region" ? "//#endregion" : "");
     const { packageRoot, legacyErrors } = makeLegacyFixture(source);
     expectDependencyErrors(packageRoot, "@discordjs/voice");
     expect(legacyErrors()).toStrictEqual([]);

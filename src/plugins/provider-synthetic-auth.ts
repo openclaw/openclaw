@@ -1,4 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { captureEnvironmentKey, resolveEnvironmentKey } from "../shared/environment-key.js";
 import type {
   ProviderResolveSyntheticAuthContext,
   ProviderSyntheticAuthResult,
@@ -34,14 +35,13 @@ function scopeFor(config: object | undefined, options: ScopeOptions, create = fa
   if (!config) {
     return undefined;
   }
-  // Each capture owner has one fixed config; it must never reopen a closed worker scope.
   const owner = restoredConfigs.has(config) ? config : (options.preparationOwner ?? config);
   let environments = scopes.get(owner);
   if (!environments && create) {
     environments = new WeakMap();
     scopes.set(owner, environments);
   }
-  const env = options.env ?? process.env;
+  const env = create ? captureEnvironmentKey(options.env) : resolveEnvironmentKey(options.env);
   let workspaces = environments?.get(env);
   if (!workspaces && create) {
     workspaces = new Map();
@@ -55,7 +55,6 @@ function scopeFor(config: object | undefined, options: ScopeOptions, create = fa
   return scope;
 }
 
-/** Captured resolver outcomes are authoritative before a worker loads any provider implementation. */
 export function readPreparedSyntheticAuthFact(
   context: ProviderResolveSyntheticAuthContext,
   options: ScopeOptions = {},
@@ -67,7 +66,6 @@ export function readPreparedSyntheticAuthFact(
   return scope?.restored?.get(normalizeProviderId(context.provider));
 }
 
-/** Read-only workers receive a closed generation: missing facts never start external work. */
 export function restorePreparedSyntheticAuthFacts(
   facts: PreparedSyntheticAuthFacts,
   targets: readonly (ScopeOptions & { config: object })[],
@@ -80,7 +78,6 @@ export function restorePreparedSyntheticAuthFacts(
   }
 }
 
-/** Policy overlays and registration captures share their admission's closed scopes. */
 export function inheritPreparedSyntheticAuthScope(
   source: object | undefined,
   derived: object | undefined,
@@ -88,7 +85,6 @@ export function inheritPreparedSyntheticAuthScope(
   if (!source || !derived || !restoredConfigs.has(source)) {
     return;
   }
-  // Share scopes, not the current facts map: later refreshes must reach retained callbacks.
   scopes.set(derived, scopes.get(source)!);
   restoredConfigs.add(derived);
 }
@@ -133,8 +129,6 @@ export async function prepareSyntheticAuthWithProvider(
     throw new Error(`Prepared synthetic auth is missing for ${context.provider}`);
   }
   const ref = normalizeProviderId(context.provider);
-  // Registry attribution wraps descriptors; the executable hook identifies the
-  // implementation whose result belongs to this config/env/workspace scope.
   const prepare = provider.prepareSyntheticAuth;
   let entries = scope?.resolvers.get(prepare);
   if (!entries && scope) {
@@ -145,7 +139,6 @@ export async function prepareSyntheticAuthWithProvider(
   entries?.set(ref, current);
   let result = current.result;
   if (result === undefined) {
-    // Completed facts are shared, but each in-flight probe belongs to its cancellation scope.
     let pending = current.pending.get(options.signal);
     if (!pending) {
       pending = Promise.resolve()

@@ -13,7 +13,6 @@ import {
   type RouteId,
 } from "../app-route-paths.ts";
 import { routeIdFromPath, type ApplicationRouter } from "../app-routes.ts";
-import { pathForSession } from "../app-session-path-builder.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
@@ -28,6 +27,7 @@ import {
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { isDefaultChatLanding } from "../pages/model-setup/first-run.ts";
 import { newSessionLocationFromSearch } from "../pages/new-session/location.ts";
+import { finishBootFrame } from "./boot-composer.ts";
 import type {
   ApplicationContext,
   ApplicationGateway,
@@ -37,58 +37,11 @@ import { waitForGatewayClient } from "./gateway-readiness.ts";
 import { releasedSessionQuery, resolvePersistedAgentId } from "./released-session-query.ts";
 import { loadGatewaySessionSelection } from "./settings.ts";
 
-// Saved selection only fills an implicit landing. Agent paths and plugin slug
-// candidates remain explicit, even before Gateway hello registers plugin tabs.
 function isPersistedSessionLanding(location: RouteLocation, basePath: string): boolean {
   return (
-    isDefaultChatLanding(location, basePath, routeIdFromPath) &&
+    isDefaultChatLanding(location, basePath) &&
     !/^\/chat\/main\/?$/u.test(location.pathname.slice(basePath.length))
   );
-}
-
-async function normalizeReleasedSessionQueryLocation(params: {
-  location: RouteLocation;
-  basePath: string;
-  gateway: Pick<ApplicationGateway, "snapshot" | "subscribe">;
-  agentsList: () => AgentsListResult | null;
-  selectedAgentId?: string | null;
-  signal: AbortSignal;
-}): Promise<RouteLocation | null> {
-  const released = releasedSessionQuery(params.location, params.basePath);
-  if (!released) {
-    return null;
-  }
-  const defaultsKnown = Boolean(
-    params.agentsList()?.mainKey?.trim() ||
-    (params.gateway.snapshot.phase === "connected" && params.gateway.snapshot.hello),
-  );
-  const parsed = parseAgentSessionKey(released.sessionKey);
-  if (released.sessionKey && !defaultsKnown) {
-    await waitForGatewayClient(params.gateway, params.signal);
-  }
-  const defaults = {
-    agentsList: params.agentsList(),
-    hello: params.gateway.snapshot.hello,
-  };
-  const agentId =
-    parsed?.agentId ??
-    (resolvePersistedAgentId(params.selectedAgentId, defaults.agentsList) ||
-      resolveUiDefaultAgentId(defaults));
-  const mainKey = resolveUiConfiguredMainKey(defaults);
-  const pathname = released.sessionKey
-    ? pathForSession(released.face, agentId, released.sessionKey, params.basePath, {
-        mainKey,
-      })
-    : null;
-  const search = new URLSearchParams(params.location.search);
-  search.delete("session");
-  search.delete("face");
-  const nextSearch = search.toString();
-  return {
-    ...params.location,
-    pathname: pathname ?? pathForRoute(released.face, params.basePath),
-    search: nextSearch ? `?${nextSearch}` : "",
-  };
 }
 
 export function normalizeInitialApplicationLocation(
@@ -157,7 +110,7 @@ export function resolveBootstrapModelCatalogTarget(
       ...(target.slugHint ? { slugHint: target.slugHint } : {}),
     };
   }
-  if (isDefaultChatLanding(location, basePath, routeIdFromPath)) {
+  if (isDefaultChatLanding(location, basePath)) {
     const agentId =
       parseAgentSessionKey(selection.sessionKey)?.agentId ?? selection.selectedAgentId;
     return { sessionKey: selection.sessionKey, ...(agentId ? { agentId } : {}) };
@@ -165,7 +118,26 @@ export function resolveBootstrapModelCatalogTarget(
   return undefined;
 }
 
-/** Explicit location parts replace a route's default; Workboard keeps its active board path. */
+export function navigateApplicationLink(
+  context: Pick<ApplicationContext, "basePath" | "navigate">,
+  url: URL,
+): boolean {
+  if (
+    url.origin !== location.origin ||
+    (url.pathname === location.pathname && url.search === location.search) ||
+    url.hash.includes("=") ||
+    ["gatewayUrl", "token", "password"].some((key) => url.searchParams.has(key)) ||
+    releasedSessionQuery(url, context.basePath)
+  ) {
+    return false;
+  }
+  const route = routeIdFromPath(url.pathname, context.basePath);
+  if (route) {
+    context.navigate(route, url);
+  }
+  return route !== null;
+}
+
 export function applicationRouteLocation(
   router: Pick<ApplicationRouter, "getState">,
   basePath: string,
@@ -193,10 +165,6 @@ export function applicationRouteLocation(
   return location;
 }
 
-/**
- * Whether the browser still shows the default landing, or the session startup
- * restored for it, once that resolution settles. Navigation meanwhile wins.
- */
 export async function isResolvedDefaultLanding(
   resolved: Promise<RouteLocation>,
   history: Pick<RouterHistory, "location">,
@@ -204,9 +172,7 @@ export async function isResolvedDefaultLanding(
 ): Promise<boolean> {
   const landing = await resolved;
   const current = history.location();
-  return (
-    isDefaultChatLanding(current, basePath, routeIdFromPath) || sameRouteLocation(current, landing)
-  );
+  return isDefaultChatLanding(current, basePath) || sameRouteLocation(current, landing);
 }
 
 export function createInitialApplicationLocationResolver(params: {
@@ -234,9 +200,26 @@ export async function resolveInitialApplicationLocation(params: {
   selectedAgentId?: string | null;
   signal: AbortSignal;
 }): Promise<RouteLocation> {
-  const releasedLocation = await normalizeReleasedSessionQueryLocation(params);
-  if (releasedLocation) {
-    return releasedLocation;
+  const released = releasedSessionQuery(params.location, params.basePath);
+  if (released) {
+    const { gateway, basePath, location } = params;
+    if (
+      released.sessionKey &&
+      !params.agentsList()?.mainKey?.trim() &&
+      !(gateway.snapshot.phase === "connected" && gateway.snapshot.hello)
+    ) {
+      await waitForGatewayClient(gateway, params.signal);
+    }
+    const defaults = { agentsList: params.agentsList(), hello: gateway.snapshot.hello };
+    const mainKey = resolveUiConfiguredMainKey(defaults);
+    const fallbackAgent =
+      resolvePersistedAgentId(params.selectedAgentId, defaults.agentsList) ??
+      resolveUiDefaultAgentId(defaults);
+    return {
+      ...location,
+      pathname: released.path(fallbackAgent, mainKey) ?? pathForRoute(released.face, basePath),
+      search: released.search,
+    };
   }
   if (!isPersistedSessionLanding(params.location, params.basePath)) {
     return params.location;
@@ -282,13 +265,9 @@ export async function resolveInitialApplicationLocation(params: {
       );
     } catch {
       params.signal.throwIfAborted();
-      // Validation is optional during a connection failure. The exact route below
-      // preserves the saved identity without guessing from a shortened key.
     }
     params.signal.throwIfAborted();
     if (params.gateway.snapshot.client !== client || params.gateway.snapshot.hello !== hello) {
-      // The response belongs to the captured Gateway generation. Re-entering
-      // prevents a reconnect from installing state the replacement never confirmed.
       return resolveInitialApplicationLocation(params);
     }
     if (resolved && !resolved.ok) {
@@ -306,7 +285,6 @@ export async function resolveInitialApplicationLocation(params: {
   );
 }
 
-/** Bind route and selection facts to the connection scheduler before roster hydration subscribes. */
 export function subscribeForegroundChatBootstrap({
   router,
   gateway,
@@ -323,6 +301,7 @@ export function subscribeForegroundChatBootstrap({
   initialChatRoute: boolean;
 }): () => void {
   connectionBootstrap.setForegroundRoute(initialChatRoute ? undefined : null);
+  const bootPath = window.location.pathname;
   const synchronizeRoute = (state: ReturnType<ApplicationRouter["getState"]>) => {
     const match = state.pendingMatches[0] ?? state.matches[0];
     if (!match && state.status === "idle") {
@@ -331,12 +310,10 @@ export function subscribeForegroundChatBootstrap({
     const data = asOptionalRecord(match?.data);
     const key =
       data?.kind === "session" && typeof data.sessionKey === "string" ? data.sessionKey : null;
-    // Admission previews have no transcript controller and cannot claim its
-    // bootstrap priority. Resume ordinary scheduling until the real pane mounts.
-    connectionBootstrap.setForegroundRoute(
+    const foregroundRoute =
       !isSessionRouteId(match?.routeId) ||
-        chatSubmissions.creation ||
-        (key !== null && chatSubmissions.creationFor(key)?.admitted === false)
+      chatSubmissions.creation ||
+      (key !== null && chatSubmissions.creationFor(key)?.admitted === false)
         ? null
         : match.status === "pending"
           ? undefined
@@ -354,8 +331,11 @@ export function subscribeForegroundChatBootstrap({
                   agentId: typeof data?.agentId === "string" ? data.agentId : undefined,
                 },
               )
-            : null,
-    );
+            : null;
+    connectionBootstrap.setForegroundRoute(foregroundRoute);
+    if (window.location.pathname !== bootPath || foregroundRoute === null) {
+      finishBootFrame();
+    }
   };
   const synchronize = () => synchronizeRoute(router.getState());
   const stopConnection = gateway.subscribe((snapshot) => {
@@ -363,7 +343,6 @@ export function subscribeForegroundChatBootstrap({
       client: snapshot.client,
       connected: snapshot.phase === "connected",
     });
-    // Literal routes can settle before hello assigns their storage scope.
     synchronize();
   });
   const stops = [

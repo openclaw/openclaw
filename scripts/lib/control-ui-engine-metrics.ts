@@ -1,6 +1,7 @@
 import type { Page } from "playwright";
+import type { ControlUiAllocationProfile } from "./control-ui-allocation-profile.ts";
 
-export type ControlUiEngine = "chromium" | "webkit";
+export type ControlUiEngine = "chromium" | "webkit" | "firefox";
 
 export type EngineMetrics = {
   collection: "cdp-performance" | "webkit-inspector" | "untraced";
@@ -57,6 +58,7 @@ export type EngineMeasurement = {
   metrics: EngineMetrics;
   timeline?: unknown[];
   profile?: unknown;
+  allocations?: ControlUiAllocationProfile;
   cpuSamples?: WebKitCpuEvent[];
 };
 
@@ -65,9 +67,9 @@ type MeasurementOptions = {
   cpuOnly?: boolean;
   cpuProfile?: boolean;
   nativeAudit?: boolean;
+  allocations?: boolean;
 };
 
-/** Union nested same-category records so recursive calls are counted once. */
 function intervalMilliseconds(intervals: Array<{ startTime: number; endTime: number }>) {
   let total = 0;
   let end = -Infinity;
@@ -82,8 +84,7 @@ function intervalMilliseconds(intervals: Array<{ startTime: number; endTime: num
 
 async function startWebKitMeasurement(page: Page, trace: boolean) {
   // SAFETY: Playwright 1.64.1 has no public WebKit inspector session. This
-  // validated private contract uses its existing in-process pipe; absent
-  // shapes fail explicitly below, and a changed target fails at stop.
+
   // eslint-disable-next-line no-underscore-dangle -- The pinned Playwright in-process bridge is the WebKit inspector transport.
   const implementation = (page as Page & WebKitPage)._connection?.toImpl?.(page);
   // eslint-disable-next-line no-underscore-dangle -- WKPage owns this exact inspector session; no extra attachment is created.
@@ -158,15 +159,11 @@ async function startWebKitMeasurement(page: Page, trace: boolean) {
     async stop(): Promise<EngineMeasurement> {
       let stopped = false;
       try {
-        // Keep a comparable observed span for the smoothed usage diagnostic.
-        // This cannot isolate short-action CPU because usage includes prior work.
         if (!trace) {
           do {
             await waitForCpuSample();
           } while (cpuSamples.at(-1)!.timestamp - cpuSamples[0]!.timestamp < 1);
         }
-        // The local HTTP initial navigation/reload retains its target in the
-        // pinned build. Fail on a process swap rather than report partial boot.
         // eslint-disable-next-line no-underscore-dangle -- A target swap invalidates this private-session measurement.
         if (implementation?.delegate?._session !== session) {
           throw new Error("WebKit target changed during measurement; metrics would be incomplete");
@@ -188,8 +185,6 @@ async function startWebKitMeasurement(page: Page, trace: boolean) {
           );
         const layout = category("Layout");
         const style = category("RecalculateStyles");
-        // Mach cpu_usage is an aged utilization estimate, not an interval delta.
-        // Integrate only as a diagnostic area; never report it as action CPU.
         let coveredMs = 0;
         let usageAreaMs = 0;
         for (let index = 1; index < cpuSamples.length; index++) {
@@ -252,16 +247,23 @@ async function startWebKitMeasurement(page: Page, trace: boolean) {
   };
 }
 
-/** Start immediately before the measured action, stop after its visible result. */
 export async function startEngineMeasurement(
   page: Page,
   engine: ControlUiEngine,
   options: MeasurementOptions,
 ) {
-  if (engine === "webkit") {
-    if (!options.trace && !options.cpuOnly) {
-      // Inspector instrumentation has measurable cost. Keep cross-engine wall
-      // comparisons untraced; collect attribution in a separate --trace run.
+  if (engine !== "chromium") {
+    if (engine === "firefox" || (!options.trace && !options.cpuOnly)) {
+      if (
+        engine === "firefox" &&
+        (options.trace ||
+          options.cpuOnly ||
+          options.cpuProfile ||
+          options.nativeAudit ||
+          options.allocations)
+      ) {
+        throw new Error("Firefox exposes no CPU counters or native profiler through this harness");
+      }
       return {
         async stop(): Promise<EngineMeasurement> {
           return {
@@ -277,7 +279,9 @@ export async function startEngineMeasurement(
               jsHeapUsedBytes: null,
               cpuMs: null,
               notes: [
-                "WebKit has no public untraced script/layout/heap counters. Use a separate --trace run for Inspector attribution; these missing metrics are not zero.",
+                engine === "firefox"
+                  ? "Firefox supports browser-local application elapsed time, not CPU, script/layout, heap counters or native traces in this harness. Missing metrics are not zero."
+                  : "WebKit has no public untraced script/layout/heap counters. Use a separate --trace run for Inspector attribution; these missing metrics are not zero.",
               ],
             },
           };
@@ -288,13 +292,14 @@ export async function startEngineMeasurement(
   }
   const session = await page.context().newCDPSession(page);
   const timeline: unknown[] = [];
+  const scriptUrls = new Map<string, string>();
   try {
     await session.send("Performance.enable", { timeDomain: "threadTicks" });
     if (options.trace || options.nativeAudit) {
       session.on("Tracing.dataCollected", ({ value }) => timeline.push(...value));
       await session.send("Tracing.start", {
         categories: options.nativeAudit
-          ? "toplevel,blink,blink.user_timing,devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.stack,disabled-by-default-devtools.timeline.invalidationTracking,v8,disabled-by-default-v8.gc,cc"
+          ? "toplevel,blink,blink.user_timing,devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.stack,disabled-by-default-devtools.timeline.invalidationTracking,v8,disabled-by-default-v8.gc,cc,accessibility"
           : "toplevel,blink.user_timing,devtools.timeline",
         transferMode: "ReportEvents",
       });
@@ -308,10 +313,29 @@ export async function startEngineMeasurement(
       return Object.fromEntries(metrics.map(({ name, value }) => [name, value]));
     };
     const before = await read();
+    if (options.allocations) {
+      session.on("Debugger.scriptParsed", ({ scriptId, url }) => scriptUrls.set(scriptId, url));
+      await session.send("Debugger.enable");
+      await session.send("HeapProfiler.startSampling", {
+        samplingInterval: 4096,
+        includeObjectsCollectedByMajorGC: true,
+        includeObjectsCollectedByMinorGC: true,
+      });
+    }
     return {
       async stop(): Promise<EngineMeasurement> {
         try {
           const after = await read();
+          const allocations = options.allocations
+            ? (await session.send("HeapProfiler.stopSampling")).profile
+            : undefined;
+          if (allocations) {
+            const restoreUrl = (node: typeof allocations.head) => {
+              node.callFrame.url ||= scriptUrls.get(node.callFrame.scriptId) ?? "";
+              node.children.forEach(restoreUrl);
+            };
+            restoreUrl(allocations.head);
+          }
           const delta = (key: string, factor = 1_000) => {
             const previous = before[key];
             const current = after[key];
@@ -360,6 +384,7 @@ export async function startEngineMeasurement(
             },
             ...(options.trace || options.nativeAudit ? { timeline } : {}),
             ...(options.trace || options.cpuProfile || options.nativeAudit ? { profile } : {}),
+            ...(allocations ? { allocations } : {}),
           };
         } finally {
           await session.detach();

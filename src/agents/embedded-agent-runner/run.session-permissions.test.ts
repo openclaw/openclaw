@@ -1,10 +1,10 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { queryObjects } from "node:v8";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { settleReplyDispatcher } from "../../auto-reply/dispatch-dispatcher.js";
 import type { ReplyDispatchRuntimeInfo } from "../../auto-reply/reply/reply-dispatcher.types.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { forceFullGc } from "../../test-utils/retention.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "./result-fallback-classifier.js";
 import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
@@ -34,9 +34,6 @@ function requestPermissionChange(
   return withAuthorizedPermissionChange(change.owner, mode, () => change.request(mode));
 }
 
-// The mocked harness only supports the OpenAI route, so these params keep the
-// plugin harness selected. Falling back to the built-in host harness would drag
-// the whole OpenClaw tool graph into this shard and prove the wrong owner.
 function createPluginHarnessRunParams(state: OpenClawTestState) {
   return {
     ...createOverflowRunParams(state),
@@ -52,7 +49,7 @@ describe("embedded run permissions and timeout delivery", () => {
   let runEmbeddedAgent: TestRunEmbeddedAgent;
   let buildEmbeddedRunPayloads: typeof import("./run/payloads.js").buildEmbeddedRunPayloads;
   let createReplyDispatcher: typeof import("../../auto-reply/reply/reply-dispatcher.js").createReplyDispatcher;
-  const run = (overrides: Partial<Parameters<TestRunEmbeddedAgent>[0]> = {}) =>
+  const run = (overrides: Partial<Parameters<TestRunEmbeddedAgent>[0]>) =>
     runEmbeddedAgent({ ...createPluginHarnessRunParams(state), ...overrides });
 
   beforeAll(async () => {
@@ -112,17 +109,16 @@ describe("embedded run permissions and timeout delivery", () => {
       ]);
       expect(result.meta.error).toBeUndefined();
     }
-    // Mock call/result histories must not become an artificial transcript owner.
     vi.clearAllMocks();
     const control = new WeakRef({ unowned: true });
     await nextTurn();
-    queryObjects(WeakRef);
+    forceFullGc();
     expect(control.deref()).toBeUndefined();
     const whileCallbacksRetained = snapshots.filter((reference) => reference.deref()).length;
     expect(retainedCallbacks.length).toBe(12);
     retainedCallbacks.length = 0;
     await nextTurn();
-    queryObjects(WeakRef);
+    forceFullGc();
     const afterCallbacksReleased = snapshots.filter((reference) => reference.deref()).length;
     expect({ whileCallbacksRetained, afterCallbacksReleased }).toEqual({
       whileCallbacksRetained: 0,

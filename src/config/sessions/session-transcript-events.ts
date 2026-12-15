@@ -9,14 +9,13 @@ import { runLockedSessionTranscriptRead } from "./session-transcript-execution-r
 import { getSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
-import { targetDiscoveryLane } from "./session-transcript-worker-resources.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import {
   withSessionHistoryWorkerDatabase,
   type SessionHistoryWorkerDatabase,
 } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
-/** Load durable raw events through the existing full-transcript hydration owner. */
 export async function loadSessionTranscriptEvents(
   scope: SessionTranscriptReadScope,
 ): Promise<TranscriptEvent[]> {
@@ -82,7 +81,7 @@ export async function loadSessionTranscriptEvents(
     };
     return (
       runLockedSessionTranscriptRead(options, () =>
-        withSessionHistoryWorkerDatabase(options, read, targetDiscoveryLane),
+        withSessionHistoryWorkerDatabase(options, read, sessionStoreLane),
       ) ?? read(durableSource.owner)
     );
   });

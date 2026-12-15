@@ -1,4 +1,3 @@
-// Resolves persisted session model metadata without loading Gateway projections.
 import {
   hasSessionActiveAutoModelFallback,
   resolveSessionModelOverrideRouteResolution,
@@ -28,13 +27,13 @@ type SessionModelEntry =
       | "model"
       | "modelProvider"
       | "modelOverride"
+      | "modelOverrideSource"
       | "providerOverride"
       | "modelOverrideRouteResolution"
       | "modelOverrideFallbackOriginProvider"
       | "modelOverrideFallbackOriginModel"
     >;
 
-/** Preserve a known submitted selection without mistaking automatic failover for a user edit. */
 export function resolveSessionSubmittedModelRef(
   entry: SessionEntry | undefined,
 ): { provider: string; model: string } | undefined {
@@ -61,29 +60,49 @@ export function resolveSessionSubmittedModelRef(
     : undefined;
 }
 
-/** Keep prepared host metadata outside the published session-model resolver contract. */
 export function resolveSessionModelRef(
   cfg: OpenClawConfig,
   entry?: SessionModelEntry,
   agentId?: string,
   options?: { allowPluginNormalization?: boolean },
-): { provider: string; model: string } {
+): { provider: string; model: string } | undefined {
   return resolveSessionModelRefCore(cfg, entry, agentId, {
     allowPluginNormalization: options?.allowPluginNormalization,
   });
+}
+
+export function resolveSessionSpeedModelRef(
+  cfg: OpenClawConfig,
+  entry: SessionEntry | undefined,
+  agentId?: string,
+) {
+  if (entry?.fastMode === undefined) {
+    return undefined;
+  }
+  if (
+    entry.modelOverrideFallbackOriginProvider &&
+    entry.modelOverrideFallbackOriginModel &&
+    hasSessionActiveAutoModelFallback(entry)
+  ) {
+    return {
+      provider: entry.modelOverrideFallbackOriginProvider,
+      model: entry.modelOverrideFallbackOriginModel,
+    };
+  }
+  return resolveSessionModelRef(cfg, entry, agentId);
 }
 
 export function resolveSessionConfiguredDefault(
   cfg: OpenClawConfig,
   agentId?: string,
   options?: SessionModelResolutionOptions,
-): { provider: string; model: string } {
+): { provider: string; model: string } | undefined {
   const defaults = options?.configuredDefaultModelByAgent;
   const defaultKey =
     defaults &&
     `${agentId ? normalizeAgentId(agentId) : ""}\0${options?.allowPluginNormalization !== false}`;
   let resolved = defaultKey ? defaults?.get(defaultKey) : undefined;
-  if (!resolved) {
+  if (!defaultKey || !defaults?.has(defaultKey)) {
     resolved = resolveDefaultModelForAgent({
       cfg,
       agentId,
@@ -102,7 +121,10 @@ function resolveSessionModelRefCore(
   entry?: SessionModelEntry,
   agentId?: string,
   options?: SessionModelResolutionOptions,
-): { provider: string; model: string } {
+): { provider: string; model: string } | undefined {
+  if (entry?.modelOverrideSource === "default") {
+    return resolveSessionConfiguredDefault(cfg, agentId, options);
+  }
   const overrideRouteResolution = resolveSessionModelOverrideRouteResolution(entry);
   const normalizedOverride = normalizeStoredOverrideModel({
     providerOverride: entry?.providerOverride,
@@ -122,10 +144,7 @@ function resolveSessionModelRefCore(
   const resolved = resolveSessionConfiguredDefault(cfg, agentId, options);
 
   const persisted = resolvePersistedSelectedModelRef({
-    defaultProvider: resolved.provider || DEFAULT_PROVIDER,
-    // Runtime fields record the previous run. Agent-scoped selection must use
-    // current config or an explicit override; legacy callers without an agent
-    // still use the persisted pair as their fallback selection context.
+    defaultProvider: resolved?.provider ?? DEFAULT_PROVIDER,
     runtimeProvider: agentId ? undefined : entry?.modelProvider,
     runtimeModel: agentId ? undefined : entry?.model,
     overrideProvider: normalizedOverride.providerOverride,
@@ -143,7 +162,7 @@ export function resolveSessionModelIdentityRef(
   agentId?: string,
   fallbackModelRef?: string,
   options?: SessionModelResolutionOptions,
-): { provider?: string; model: string } {
+): { provider?: string; model: string } | undefined {
   const runtimeModel = entry?.model?.trim();
   const runtimeProvider = entry?.modelProvider?.trim();
   if (runtimeModel && runtimeProvider) {
@@ -174,5 +193,5 @@ export function resolveSessionModelIdentityRef(
     );
   }
   const resolved = resolveSessionModelRefCore(cfg, entry, agentId, options);
-  return { provider: resolved.provider, model: resolved.model };
+  return resolved && { provider: resolved.provider, model: resolved.model };
 }

@@ -1,4 +1,3 @@
-// Tests execution approval policy matching and persistence.
 import path from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -52,7 +51,6 @@ function collectScopes(
 }
 
 describe("exec approvals policy helpers", () => {
-  // Reload once to isolate this suite from facade mocks left by other test files.
   beforeAll(loadActualExecApprovalModules);
 
   it("normalizes exec target whitespace", () => {
@@ -126,6 +124,25 @@ describe("exec approvals policy helpers", () => {
     },
   );
 
+  it.each([
+    [{}, true],
+    [{ defaults: { allowAlways: false } }, false],
+    [{ defaults: { allowAlways: true }, agents: { "*": { allowAlways: false } } }, false],
+    [{ defaults: { allowAlways: false }, agents: { "*": { allowAlways: true } } }, true],
+    [{ agents: { "*": { allowAlways: true }, runner: { allowAlways: false } } }, false],
+    [{ agents: { "*": { allowAlways: false }, runner: { allowAlways: true } } }, true],
+  ] as const)("resolves permanent approval policy for %j", (policy, allowAlways) => {
+    const result = snapshot({
+      approvals: { version: 1, ...policy },
+      agentId: "runner",
+      scopeExecConfig: { security: "allowlist", ask: "on-miss" },
+    });
+    expect(result.allowedDecisions).toEqual(
+      allowAlways ? ["allow-once", "allow-always", "deny"] : ["allow-once", "deny"],
+    );
+    expect(result.ask.effective).toBe("on-miss");
+  });
+
   it("derives unavailable optional decisions from effective approval policy", () => {
     expect(execApprovals.resolveExecApprovalUnavailableDecisions({ ask: "on-miss" })).toEqual([]);
     expect(execApprovals.resolveExecApprovalUnavailableDecisions({ ask: "always" })).toEqual([
@@ -163,7 +180,7 @@ describe("exec approvals policy helpers", () => {
     ).toBe(true);
   });
 
-  it("marks policy-blocked segments as non-durable allowlist entries", () => {
+  it("marks policy-blocked segments as non-durable allowlist entries", async () => {
     const executable = makeMockExecutableResolution({
       rawExecutable: "/usr/bin/echo",
       resolvedPath: "/usr/bin/echo",
@@ -177,7 +194,7 @@ describe("exec approvals policy helpers", () => {
         source: "allow-always" as const,
       },
     ];
-    const result = execApprovals.evaluateExecAllowlist({
+    const result = await execApprovals.evaluateExecAllowlist({
       analysis: {
         ok: true,
         segments: [

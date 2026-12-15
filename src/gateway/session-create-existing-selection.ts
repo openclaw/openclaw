@@ -9,6 +9,7 @@ import {
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentConfig, resolveAgentDir } from "../agents/agent-scope.js";
 import { prepareAuthProfileProvider } from "../agents/auth-profiles/store-runtime.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import {
   resolveDefaultModelForAgent,
@@ -20,10 +21,10 @@ import { isSubagentSessionKey } from "../routing/session-key.js";
 import { shouldPreserveSessionAuthProfileOverride } from "../sessions/auth-profile-preservation.js";
 import { ADMIN_SCOPE } from "./operator-scopes.js";
 import { resolveSessionPatchModelSelection } from "./server-methods/sessions-patch-model-selection.js";
+import { resolveAttendedSessionPermissionDefault } from "./session-create-permission-default.js";
 import type { CreateGatewaySessionParams } from "./session-create-service.types.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 
-/** Project requested settings without turning omitted fields into clearing mutations. */
 export function buildSessionCreateSettingsPatch(
   params: Pick<
     CreateGatewaySessionParams,
@@ -43,8 +44,6 @@ export function buildSessionCreateSettingsPatch(
     fastMode?: FastMode;
   },
 ) {
-  // Patch appliers read key presence as caller intent (present = change, null = clear).
-  // Omitted model/context/effort fields must stay absent to retain selection state.
   return {
     key: selected.key,
     label: selected.label,
@@ -63,7 +62,6 @@ export function buildSessionCreateSettingsPatch(
   };
 }
 
-/** Creation can adopt a key, but only an explicit settings mutation can replace its policy. */
 export function sessionCreatePolicyAdoptionError(
   existing: SessionEntry | undefined,
   projected: SessionEntry,
@@ -86,7 +84,7 @@ async function existingSessionSelectionWouldChange(params: {
   agentId: string;
   cfg: OpenClawConfig;
   catalogModel?: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   defaultProvider: string;
   existingEntry: SessionEntry;
   loadGatewayModelCatalogSnapshot?: () => Promise<ModelCatalogSnapshot>;
@@ -99,9 +97,6 @@ async function existingSessionSelectionWouldChange(params: {
   subagentModelHint?: string;
 }): Promise<boolean> {
   if (params.catalogModel) {
-    // Public catalog creates cannot include a key, and the service rejects
-    // catalog targets for existing rows. If a trusted caller reaches this,
-    // keep catalog-owned model/runtime adoption fail-closed.
     return true;
   }
   if (
@@ -141,9 +136,6 @@ async function existingSessionSelectionWouldChange(params: {
     return false;
   }
   if (!params.loadGatewayModelCatalogSnapshot) {
-    // Public/TUI model selection paths provide the catalog loader used by the
-    // patch resolver. Without it, an existing-row model request cannot prove
-    // it is a no-op, so non-admin callers must not reach the mutation path.
     return true;
   }
   const catalog = await params.loadGatewayModelCatalogSnapshot();
@@ -160,8 +152,6 @@ async function existingSessionSelectionWouldChange(params: {
     subagentModelHint: params.subagentModelHint,
   });
   if (!resolved.ok) {
-    // Admin callers still receive the precise model error from sessions.patch.
-    // Non-admin existing-row creates fail closed before that mutation path.
     return true;
   }
   let existingProvider =
@@ -208,7 +198,6 @@ async function existingSessionSelectionWouldChange(params: {
   );
 }
 
-/** Select only new attended defaults; retain a guard independent of model selection. */
 export function prepareSessionCreatePermissionSelection(
   request: CreateGatewaySessionParams,
   target: {
@@ -234,11 +223,11 @@ export function prepareSessionCreatePermissionSelection(
   ) {
     return { ok: true, mode: request.permissionMode };
   }
-  const mode = resolveAgentConfig(request.cfg, target.agentId)?.newSessionPermissionMode;
+  const configuredMode = resolveAgentConfig(request.cfg, target.agentId)?.newSessionPermissionMode;
+  const mode = resolveAttendedSessionPermissionDefault(configuredMode, authority.scopes);
   if (!mode) {
     return { ok: true };
   }
-  authority.assertCurrent();
   if (mode === "full" && !authority.scopes.includes(ADMIN_SCOPE)) {
     return {
       ok: false,
@@ -246,10 +235,9 @@ export function prepareSessionCreatePermissionSelection(
     };
   }
   const assertCurrent = () => {
-    authority.assertCurrent();
     if (
       resolveAgentConfig(request.getCurrentConfig?.() ?? request.cfg, target.agentId)
-        ?.newSessionPermissionMode !== mode
+        ?.newSessionPermissionMode !== configuredMode
     ) {
       throw new SessionMutationAuthorizationChangedError(
         errorShape(
@@ -264,7 +252,6 @@ export function prepareSessionCreatePermissionSelection(
   return { ok: true, mode, assertCurrent };
 }
 
-/** Existing-key adoption preserves selection unless the caller can change settings. */
 export async function validateExistingSessionCreateSelection(
   request: CreateGatewaySessionParams,
   target: { agentId: string; sessionKey: string; existingEntry: SessionEntry },
@@ -274,8 +261,8 @@ export async function validateExistingSessionCreateSelection(
     agentId: target.agentId,
     cfg: request.cfg,
     catalogModel: normalizeOptionalString(request.catalogTarget?.model),
-    defaultModel: defaults.model,
-    defaultProvider: defaults.provider,
+    defaultModel: defaults?.model,
+    defaultProvider: defaults?.provider ?? DEFAULT_PROVIDER,
     existingEntry: target.existingEntry,
     loadGatewayModelCatalogSnapshot: request.loadGatewayModelCatalogSnapshot,
     requestedModel: request.model,

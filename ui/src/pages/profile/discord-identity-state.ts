@@ -100,7 +100,11 @@ export class DiscordIdentityState {
       }
       this.accounts = result.accounts ?? [];
       if (!this.selected) {
-        this.accountId = this.accounts[0]?.accountId ?? "";
+        this.accountId =
+          this.accounts.find((account) => account.senderIds.length > 0)?.accountId ??
+          this.accounts.find((account) => account.available)?.accountId ??
+          this.accounts[0]?.accountId ??
+          "";
       }
       this.error = null;
     } catch (error) {
@@ -122,7 +126,6 @@ export class DiscordIdentityState {
     const accountId = this.accountId;
     const nonce = crypto.randomUUID();
     const cookie = "openclaw-channel-link-" + nonce;
-    // Written before leaving this authenticated browser. The OAuth callback requires it.
     document.cookie =
       cookie +
       "=" +

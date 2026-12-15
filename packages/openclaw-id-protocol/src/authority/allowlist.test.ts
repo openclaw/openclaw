@@ -1,5 +1,3 @@
-// The allowlist model: approval by a current owner device, removal with every device it
-// approved, inactivity drops without a cascade, per-claw caps, and history-free snapshots.
 import { describe, expect, it } from "vitest";
 import { fingerprint, type IrohEndpointKey } from "../keys.js";
 import { signStatement } from "../statements/envelope.js";
@@ -29,7 +27,6 @@ const DAY = 86400;
 type World = Awaited<ReturnType<typeof buildWorld>>;
 type Key = World["device1"];
 
-// Applies a write and fails loudly when it is refused.
 async function apply(state: AuthorityState, statement: unknown, context: WriteContext = tunnel) {
   const result = await submitStatement(state, statement, context);
   if (!result.ok) {
@@ -38,7 +35,6 @@ async function apply(state: AuthorityState, statement: unknown, context: WriteCo
   return result;
 }
 
-// `approver` approves `device` as an owner device at the claw (signs cert and change).
 async function approve(state: AuthorityState, approver: Key, device: Key) {
   const cert = await signStatement("OwnerDeviceCert", certBody(device), approver.signer);
   return submitStatement(
@@ -48,7 +44,6 @@ async function approve(state: AuthorityState, approver: Key, device: Key) {
   );
 }
 
-// An owner-device Revocation of `target` at the claw's current seq, signed by `signer`.
 async function revocation(state: AuthorityState, target: Key, signer: Key) {
   return signRevocation(state, signer.signer, await fingerprint(target.pub));
 }
@@ -182,7 +177,7 @@ describe("inactivity", () => {
 
   it("honours configurable windows and reports when the next drop is due", async () => {
     const world = await buildWorld();
-    const windows = { ownerDeviceSeconds: 10, memberPeerKeySeconds: 5 };
+    const windows = { ownerDeviceSeconds: 10, memberPeerKeySeconds: 5, nodeSeconds: 5 };
     expect(dropInactive(world.state, WORLD_NOW + 10, windows)).toBeNull();
     expect(nextInactivityDrop(world.state, windows)).toBe(WORLD_NOW + 11);
     expect(dropInactive(world.state, WORLD_NOW + 11, windows)?.state.owner_devices).toEqual({});

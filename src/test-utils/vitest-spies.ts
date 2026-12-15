@@ -1,7 +1,5 @@
-// Shared Vitest spy helpers for repeated mock assertions.
 import { vi } from "vitest";
 
-/** Minimal mock contract for helpers that restore spies after a scoped run. */
 type RestorableMock = {
   mockRestore(): void;
 };
@@ -12,7 +10,6 @@ function restoreMocks(mocks: readonly RestorableMock[]): void {
   }
 }
 
-// This guard requires concrete Promise.finally narrowing for synchronous cleanup overloads.
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
   return (
     typeof value === "object" &&
@@ -99,8 +96,6 @@ function forceWindowsAclVerificationUnavailable(
   missingSystemRoot: string,
 ): void {
   clearWindowsAclEnv(env);
-  // Disable the optional native backend and make both Windows ACL tool paths
-  // unavailable, so permission checks exercise the real fail-closed result.
   forceFsSafeNativeFallback(env);
   env.SystemRoot = missingSystemRoot;
   env.WINDIR = missingSystemRoot;

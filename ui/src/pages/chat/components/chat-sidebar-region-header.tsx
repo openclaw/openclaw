@@ -39,7 +39,6 @@ import type {
   RegionElement,
 } from "./chat-sidebar-region-types.ts";
 
-/** Complete a single close without interfering with Close all's retained launcher. */
 export function closeEmptyMobileHost(
   props: Pick<RegionProps, "mobileHost" | "layout">,
   scopeKey: string | undefined,
@@ -109,7 +108,6 @@ export function PanelTypeOption(props: { type: SidebarPanelDefinition }) {
   );
 }
 
-/** Catalog projection only: native availability and open operations remain with the pane. */
 export function SidebarPanelLauncher(props: {
   definitions: SidebarPanelDefinition[];
   onOpen: (slot: SidebarSlotId) => void;
@@ -155,6 +153,7 @@ export function SidebarPanelLauncher(props: {
                     aria-disabled={!type().available ? "true" : undefined}
                     onClick={() => {
                       if (type().available) {
+                        type().prepare?.();
                         props.onOpen(type().slot);
                       }
                     }}
@@ -250,19 +249,21 @@ function TypeMenu(props: SidebarRegionHeaderProps) {
       id={`side-panel-type-${id}`}
       class="side-panel-type-menu"
       panelClass="side-panel-type-menu__panel"
-      triggerClass="rail-header__action side-panel-type-menu__trigger"
+      triggerClass="oc-icon-button oc-icon-button--28 rail-header__action side-panel-type-menu__trigger"
       triggerAttributes={{ title: t("chat.sidePanel.addTab") }}
       placement="bottom-start"
       label={t("chat.sidePanel.addTab")}
       trigger={<Icon name="plus" />}
       items={entries()()}
       onSelect={(item) => {
-        const slot = props.panelDefinitions.find(
+        const definition = props.panelDefinitions.find(
           (type) => type.available && type.slot === item.id,
-        )?.slot;
-        if (!slot) {
+        );
+        if (!definition) {
           return;
         }
+        definition.prepare?.();
+        const slot = definition.slot;
         const alreadyOpen = openSlots().has(slot);
         props.callbacks?.openSlot(slot);
         const request = HOSTED_TAB_REQUESTS.find(([panel]) => panel === slot);
@@ -356,8 +357,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           domId: `${props.panelIdPrefix}-tab-${encodeURIComponent(JSON.stringify([panel.id, tab.id]))}`,
           contentId,
           label: tab.label,
-          labelTooltip: tab.label,
-          title: tab.title,
+          title: tab.title || tab.label,
           hostedTab: tab,
           statusLabel: tab.statusLabel,
           badge: tab.badge,
@@ -393,7 +393,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           domId: `${props.panelIdPrefix}-tab-${encodeURIComponent(panel.id)}`,
           contentId,
           label: tab.label,
-          labelTooltip: activatesExpansion
+          title: activatesExpansion
             ? t(
                 props.layout.expanded &&
                   props.layout.expandedSide &&
@@ -504,8 +504,6 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
       return;
     }
     activeClose = view;
-    // This owner must publish and settle every close before admitting the next one.
-    // Keeping its busy state outside an action lets those intermediate commits finish.
     view.setClosing(true);
     const current = view.current;
     try {
@@ -526,7 +524,6 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           }
         }
         if (hasPanel(panel.id)) {
-          // A resource created while another close was being confirmed was not in this request.
           if (readRegionHostedTabs(props.host, panel)?.hostedTabs.length) {
             return;
           }
@@ -535,7 +532,6 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           }
         }
       }
-      // The owner refuses completion if another resource appeared during confirmation.
       if (!current()) {
         return;
       }
@@ -650,8 +646,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
             <Show when={state().tabs.length > 0 && props.callbacks?.newTab}>
               <button
                 type="button"
-                class="rail-header__action tabstrip-new"
-                title={t("browser.newTab")}
+                class="oc-icon-button oc-icon-button--28 rail-header__action tabstrip-new"
                 aria-label={t("browser.newTab")}
                 disabled={closing()}
                 onClick={() => props.callbacks?.newTab?.open()}
@@ -669,8 +664,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
             <Show when={props.onOpenMobileLauncher} fallback={<TypeMenu {...props} />}>
               <button
                 type="button"
-                class="rail-header__action tabstrip-new"
-                title={t("browser.newTab")}
+                class="oc-icon-button oc-icon-button--28 rail-header__action tabstrip-new"
                 aria-label={t("browser.newTab")}
                 onClick={() => props.onOpenMobileLauncher?.()}
               >

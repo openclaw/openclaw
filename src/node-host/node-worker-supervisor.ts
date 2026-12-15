@@ -4,12 +4,12 @@ import { resolveStateDir } from "../config/paths.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { withTimeout } from "../infra/fs-safe.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { WorkerLaunchDescriptor } from "../worker/launch-descriptor.js";
 import {
   nodeWorkerPlanHash,
   nodeWorkerTurnMatchesIdentity,
-  validateNodeWorkerLaunchInput,
   type NodeWorkerEnvironmentStopInput,
   type NodeWorkerLaunchInput,
   type NodeWorkerSupervisorIdentity,
@@ -54,7 +54,8 @@ import {
 import { NodeWorkerTurnStore, type NodeWorkerTurnReceipt } from "./node-worker-turn-store.js";
 import { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
 
-/** Coordinates turn admission, cancellation, workspace custody, and journal shutdown. */
+const log = createSubsystemLogger("node/worker");
+
 class NodeWorkerSupervisor {
   private readonly children: NodeWorkerChildLifecycle;
   private readonly starting = new Map<string, Promise<NodeWorkerLaunchReceipt>>();
@@ -91,7 +92,11 @@ class NodeWorkerSupervisor {
       : undefined;
     this.workspace =
       options.workspace ??
-      new NodeWorkerWorkspaceRuntime({ root: bundleRoot, env: startup.workerEnv });
+      new NodeWorkerWorkspaceRuntime({
+        root: bundleRoot,
+        env: startup.workerEnv,
+        filesystemIsolation: options.filesystemIsolation,
+      });
     this.capacity = new NodeWorkerCapacity(this.store, options);
     this.recoverRunning = createNodeWorkerLaunchRecovery({
       store: this.store,
@@ -101,6 +106,8 @@ class NodeWorkerSupervisor {
       isRecoveryActive: () => !this.closed,
     });
     this.children = new NodeWorkerChildLifecycle({
+      gatewayProxyEnv: containerEngine ? undefined : env,
+      gatewayUpstreams: this.workspace.gatewayUpstreams,
       onProcessesChanged: options.onProcessesChanged,
       bundleRoot,
       ...startup,
@@ -110,6 +117,7 @@ class NodeWorkerSupervisor {
       containerEngine,
       containerLifecycle: this.containerLifecycle,
       containerImage: options.containerImage,
+      filesystemIsolation: options.filesystemIsolation,
       starting: this.starting,
       initialize: () => this.initialize(),
       isClosed: () => this.closed,
@@ -156,12 +164,18 @@ class NodeWorkerSupervisor {
   }
 
   async launch(
-    rawInput: NodeWorkerLaunchInput,
+    input: NodeWorkerLaunchInput,
     connectionEndpoint: WorkerConnectionEndpoint,
     signal?: AbortSignal,
     localMcp?: NodeWorkerMcpSession,
   ): Promise<NodeWorkerLaunchReceipt> {
-    const input = validateNodeWorkerLaunchInput(structuredClone(rawInput));
+    const launchStartedAt = performance.now();
+    const markPhase = (phase: string) =>
+      log.debug("Worker launch phase", {
+        phase,
+        launchId: input.launchId,
+        elapsedMs: performance.now() - launchStartedAt,
+      });
     const parsedEndpoint = parseWorkerConnectionEndpoint(connectionEndpoint);
     if (!parsedEndpoint) {
       throw new Error("invalid worker launch descriptor");
@@ -206,11 +220,13 @@ class NodeWorkerSupervisor {
       );
     const admissionSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
     const done = (async () => {
+      markPhase("prepared-workspace-acquire-start");
       const workspace = await this.workspace.acquirePreparedWorkspace({
         ...binding,
         sessionKey: input.sessionKey,
       });
       try {
+        markPhase("prepared-workspace-acquire-end");
         admissionSignal.throwIfAborted();
         if (this.closed) {
           throw new Error("node worker supervisor is closed");
@@ -220,6 +236,7 @@ class NodeWorkerSupervisor {
         const homeDir: string | undefined = workspace?.homeDir;
         const assertWorkspaceCurrent: (() => void) | undefined = workspace?.assertCurrent;
         await this.initialize();
+        markPhase("initialization-end");
         const supervisor = (this.supervisorIdentity ??= requireNodeWorkerProcessIdentity(
           process.pid,
         ));
@@ -228,6 +245,7 @@ class NodeWorkerSupervisor {
         }
         launchSignal.throwIfAborted();
         const previous = await this.turns.get(input.launchId);
+        markPhase("previous-turn-lookup-end");
         launchSignal.throwIfAborted();
         if (previous) {
           await this.turns.claim({
@@ -253,7 +271,6 @@ class NodeWorkerSupervisor {
           await this.children.statusOwner(owner.launchId);
           launchSignal.throwIfAborted();
           if (owner.retiring) {
-            // Shutdown must abort admission before stopping its retiring physical owner.
             await racePromiseWithAbortSignal(owner.done, launchSignal, (aborted) => aborted.reason);
           }
           launchSignal.throwIfAborted();
@@ -293,12 +310,11 @@ class NodeWorkerSupervisor {
         const claim = await this.capacity.claim(claimInput, supervisor, launchSignal, () =>
           this.children.reclaimIdle(),
         );
+        markPhase("capacity-claim-end");
         if (claim.action === "recover") {
           await this.recoverRunning(claim.receipt);
         }
         if (claim.action !== "start") {
-          // A pruned turn can share the first launch's ID. Its physical anchor is
-          // cleanup authority, never a substitute receipt for that expired turn.
           throw new Error("node worker turn receipt expired; request a fresh turn");
         }
         try {
@@ -389,7 +405,6 @@ class NodeWorkerSupervisor {
           current.ownerLaunchId,
         )?.turn;
         const admission = this.admissions.get(nodeWorkerEnvironmentKey(current));
-        // A journaled turn can precede its live owner. Follow admission into settlement.
         const done: Promise<unknown> | undefined =
           turn?.claim.launchId === launchId
             ? turn.done
@@ -397,7 +412,6 @@ class NodeWorkerSupervisor {
                 admission.identity.planHash === current.planHash
               ? admission.done.catch(() => undefined)
               : undefined;
-        // Completion can publish between the journal read and capturing the live owner.
         current = await this.readStatus(launchId);
         if (!current || (current.state !== "pending" && current.state !== "running")) {
           break;
@@ -407,7 +421,6 @@ class NodeWorkerSupervisor {
           options.signal,
         );
         options.signal?.throwIfAborted();
-        // Settlement follows persistence; a timed-out observation also reconciles recovery.
         current = await (notified ? this.turns.get(launchId) : this.readStatus(launchId));
         if (!notified) {
           break;
@@ -463,7 +476,6 @@ class NodeWorkerSupervisor {
     }
   }
 
-  /** External cancellation joins admission; startup invokes only the turn primitive. */
   async cancel(
     expected: NodeWorkerSupervisorIdentity,
   ): Promise<NodeWorkerLaunchReceipt | undefined> {
@@ -534,7 +546,6 @@ class NodeWorkerSupervisor {
         errors.push(error);
       }
       const durableResults = Promise.allSettled(durableStops);
-      // Admission owns its cancellation order and can materialize a child after abort.
       await matchingAdmission?.done.catch(() => undefined);
       for (const owner of this.children.active.values()) {
         if (!nodeWorkerEnvironmentMatches(owner.binding, expected)) {
@@ -599,7 +610,6 @@ class NodeWorkerSupervisor {
         if (owner.turn.settling) {
           settling = owner.turn.settling;
         } else {
-          // The start gate must close before journal admission can yield.
           owner.turn.cancelled = true;
         }
       }
@@ -637,7 +647,6 @@ class NodeWorkerSupervisor {
     turn.cancelled = true;
     turn.mcp?.close();
     try {
-      // A worker that stopped reading can block the write as well as the reply.
       await withTimeout(
         sendNodeWorkerInput(active.adapter, { type: "cancel", turnId: expected.launchId }).then(
           () => turn.done,
@@ -662,6 +671,7 @@ class NodeWorkerSupervisor {
     }
     this.closed = true;
     this.capacity.close();
+    this.workspace.gatewayUpstreams.close();
     for (const admission of this.admissions.values()) {
       admission.abort.abort(new Error("node worker supervisor is closed"));
     }
@@ -674,7 +684,6 @@ class NodeWorkerSupervisor {
     return (this.closePromise = closePromise);
   }
 
-  /** Join accepted work and physical cleanup before sealing the journal. */
   private async settleClose(): Promise<void> {
     const initialization = this.initializationPromise;
     const errors: unknown[] = [];

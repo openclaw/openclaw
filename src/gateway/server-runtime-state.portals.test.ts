@@ -1,6 +1,7 @@
 import { request } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
+import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 import { createGatewayRuntimeStateForTest } from "./test-helpers.server-runtime-state.js";
 
 vi.mock("../infra/tailscale.js", () => ({ claimTailscaleServePort: vi.fn() }));
@@ -49,7 +50,12 @@ describe("Gateway portal ingress startup", () => {
             portals: { ingress: { domain: "previews.example.net", port: 0 } },
           },
         },
-        getReadiness: () => ({ ready: true, coreReady: true, failing: [], uptimeMs: 1 }),
+        getReadiness: createPreparedReadinessFixture(() => ({
+          ready: true,
+          coreReady: true,
+          failing: [],
+          uptimeMs: 1,
+        })),
       });
       runtimes.push(runtime);
       const gatewayServers = [...runtime.httpServers];
@@ -75,6 +81,20 @@ describe("Gateway portal ingress startup", () => {
       expect(runtime.httpServer.listening).toBe(true);
     },
   );
+
+  it("opens permanent portals after the listener starts", async () => {
+    const runtime = await createGatewayRuntimeStateForTest(undefined, {
+      cfg: { gateway: { portals: { permanent: { notes: { port: 3000, title: "Notes" } } } } },
+    });
+    runtimes.push(runtime);
+    await runtime.startListening();
+    const onChanged = vi.fn();
+    runtime.startPermanentPortals(onChanged);
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
+    expect(runtime.portalService.list()).toEqual([
+      expect.objectContaining({ id: "p3000", title: "Notes", permanent: { name: "notes" } }),
+    ]);
+  });
 
   it("fails startup instead of reusing an occupied external ingress listener", async () => {
     await withServer(

@@ -2,7 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred as createDeferredRead, createSignal } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { SkillStatusReport } from "../../api/types.ts";
 import type { ClawHubSearchResult } from "../../lib/skills/clawhub-search.ts";
@@ -11,7 +11,6 @@ import {
   type ClawHubSkillDetail,
   type ClawHubSkillSecurityVerdict,
 } from "../../lib/skills/index.ts";
-import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { cleanupSkillsViews, renderSkills } from "./view.solid.test-support.tsx";
@@ -23,6 +22,8 @@ import {
   normalizeText,
 } from "./view.test-support.ts";
 import { Skills } from "./view.tsx";
+
+beforeAll(() => import("./skill-detail.tsx"));
 afterEach(cleanupSkillsViews);
 
 const dialogRestores: Array<() => void> = [];
@@ -41,8 +42,15 @@ function createView(dialog = false) {
     container,
     query: (selector: string) => container.querySelector<HTMLElement>(selector),
     text: () => normalizeText(container),
-    render: (overrides: Parameters<typeof createProps>[0] = {}) => renderView(container, overrides),
+    render: (overrides: Parameters<typeof createProps>[0] = {}) =>
+      renderSkills(createProps(overrides), container),
   };
+}
+
+async function renderedPage(container: HTMLElement): Promise<HTMLElement> {
+  const loaded = () => container.querySelector<HTMLElement>(".skill-page h1, .skill-page__absent");
+  await waitForFast(() => expect(loaded()).not.toBeNull());
+  return expectDefined(loaded()?.closest<HTMLElement>(".skill-page"), "skill page");
 }
 
 function buttons(root: ParentNode) {
@@ -105,48 +113,24 @@ function verdicts(value = verdict(), ownerHandle?: string) {
   };
 }
 
-function renderView(container: HTMLElement, overrides: Parameters<typeof createProps>[0] = {}) {
-  renderSkills(createProps(overrides), container);
-}
-
-type Verdicts = Record<string, ClawHubSkillSecurityVerdict>;
-
-function mountVerdictView(container: HTMLElement, initial: Promise<Verdicts>) {
-  let changeRead: ((next: Promise<Verdicts>) => void) | undefined;
-  const owner = mountSolid(
-    () => {
-      const [receipt, setReceipt] = createSignal(initial);
-      changeRead = (next) => {
-        void setReceipt(next);
-      };
-      const read = createDeferredRead(() => receipt());
-      const props = createProps({
-        report: skillReport([createLinkedSkill()]),
-        readClawHubVerdicts: read,
-        detailKey: "agentreceipt",
-      });
-      return <Skills {...props} />;
-    },
-    { container },
-  );
-  dialogRestores.push(owner.unmount);
-  return (next: Promise<Verdicts>) => expectDefined(changeRead, "verdict receipt callback")(next);
-}
+const linkedOrigin = {
+  status: "linked",
+  valid: true,
+  registry: "https://clawhub.ai",
+  installedAt: 123,
+  originPath: "/tmp/.clawhub/origin.json",
+  lockPath: "/tmp/workspace/.clawhub/lock.json",
+} as const;
 
 function createLinkedSkill(ownerHandle?: string) {
   return createSkill({
     skillKey: "agentreceipt",
     name: "AgentReceipt",
     clawhub: {
-      status: "linked",
-      valid: true,
-      registry: "https://clawhub.ai",
+      ...linkedOrigin,
       slug: "agentreceipt",
       ownerHandle,
       installedVersion: "1.2.3",
-      installedAt: 123,
-      originPath: "/tmp/.clawhub/origin.json",
-      lockPath: "/tmp/workspace/.clawhub/lock.json",
     },
   });
 }
@@ -159,43 +143,45 @@ describe("renderSkills", () => {
     }
   });
 
+  const secretRef = { source: "env", provider: "default", id: "KEY" };
   it.each([
     { editValue: "   ", disabled: true },
     { editValue: "  sk-test  ", disabled: false },
+    { editValue: "sk-test", disabled: true, apiKey: secretRef, text: "Set by a SecretRef." },
+    { editValue: "sk-test", disabled: true, error: "denied", text: "Couldn't read the config" },
   ])(
-    "only enables credential replacement for nonblank input: $editValue",
-    async ({ editValue, disabled }) => {
-      const container = document.createElement("div");
-      installDialogMethod("showModal", function () {
-        expect(this.isConnected).toBe(true);
-        this.setAttribute("open", "");
-      });
+    "only enables credential replacement for nonblank input over plaintext: %o",
+    async ({ editValue, disabled, apiKey, error, text }) => {
+      const { container, render } = createView();
       const onSaveKey = vi.fn();
+      const retry = vi.fn();
+      const config = { skills: { entries: { "repo-skill": { apiKey } } } };
+      const snapshot = error ? null : { config, parsed: config, valid: true };
 
-      renderView(container, {
+      render({
         detailKey: "repo-skill",
         edits: { "repo-skill": editValue },
+        apiKeyConfig: { snapshot: () => snapshot, error: () => error ?? null, retry },
         onSaveKey,
       });
-      document.body.append(container);
-      dialogRestores.push(() => container.remove());
-      const { dialog } = await getRenderedModalDialog(container);
-      expect(dialog.open).toBe(true);
+      await renderedPage(container);
 
       const input = container.querySelector<HTMLInputElement>('input[type="password"]');
       const save = findButton(container, "Save key");
       expect(input?.required).toBe(true);
-      expect(normalizeText(expectDefined(input?.labels?.[0], "API key label"))).toBe(
-        "API key (OPENAI_API_KEY)",
-      );
+      expect(input?.getAttribute("aria-label")).toBe("API key (OPENAI_API_KEY)");
       expect(save?.disabled).toBe(disabled);
+      expect(input?.disabled).toBe(Boolean(text));
+      expect(`${input?.placeholder} ${container.textContent}`).toContain(text ?? "");
+      findButton(container, "Retry")?.click();
+      expect(retry).toHaveBeenCalledTimes(error ? 1 : 0);
 
       save?.click();
 
       if (disabled) {
         expect(onSaveKey).not.toHaveBeenCalled();
       } else {
-        expect(onSaveKey).toHaveBeenCalledWith("repo-skill");
+        expect(onSaveKey).toHaveBeenCalledWith("repo-skill", expect.any(Function));
       }
     },
   );
@@ -214,12 +200,15 @@ describe("renderSkills", () => {
   it("preserves Unicode matches, raw detail targets and retained groups", async () => {
     const { container, render } = createView();
     const report = skillReport([
+      createSkill({ skillKey: "inst", name: "Installed Skill", source: "openclaw-managed" }),
       createSkill({ skillKey: "ws", name: "Workspace Skill", source: "openclaw-workspace" }),
       createSkill({ skillKey: "Cafe\u0301-key", name: "Cafe\u0301", bundled: true }),
-      createSkill({ skillKey: "inst", name: "Installed Skill", source: "openclaw-managed" }),
     ]);
     const onDetailOpen = vi.fn();
     render({ report, onDetailOpen });
+    expect(
+      [...container.querySelectorAll(".skill-inventory-row__name")].map((el) => el.textContent),
+    ).toEqual(["Workspace Skill"]);
     await waitForFast(() =>
       expect(container.querySelector('.skills-group[aria-busy="true"]')).toBeNull(),
     );
@@ -271,7 +260,7 @@ describe("renderSkills", () => {
     await Promise.resolve();
     expect(findButton(container, "Install unrelated CLI")).toBeUndefined();
     const install = findButton(container, "Install Codex CLI");
-    expect(query(".callout")?.textContent).toContain("bin:any of (claude, codex, opencode)");
+    expect(query(".skill-requirement")?.textContent).toContain("claude / codex / opencode");
     install!.click();
     expect(onInstall).toHaveBeenCalledWith("coding-agent", "Coding Agent", "node-codex");
   });
@@ -343,29 +332,14 @@ describe("renderSkills", () => {
     expect(onMutation).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { phone: false, focused: true },
-    { phone: true, focused: false },
-  ])(
-    "focuses discovery search on arrival unless at phone width: %o",
-    async ({ phone, focused }) => {
-      vi.stubGlobal("matchMedia", () => ({
-        matches: phone,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      }));
-      try {
-        const { container, render } = createView();
-        render({ surface: "discovery" });
-        await Promise.resolve();
-        const search = container.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
-        expect(search.hasAttribute("autofocus")).toBe(focused);
-        expect(document.activeElement === search).toBe(focused);
-      } finally {
-        vi.unstubAllGlobals();
-      }
-    },
-  );
+  it("leaves focus where it was when discovery opens", async () => {
+    const { container, render } = createView();
+    render({ surface: "discovery" });
+    await Promise.resolve();
+    const search = container.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
+    expect(search.hasAttribute("autofocus")).toBe(false);
+    expect(document.activeElement === search).toBe(false);
+  });
 
   it("keeps status and detail targets after a Unicode-filtered row is enabled", async () => {
     const { container, query, render } = createView();
@@ -402,7 +376,7 @@ describe("renderSkills", () => {
     expect(onDetailOpen).toHaveBeenCalledWith("apple-notes");
   });
 
-  it("filters by status from a select that carries each count", async () => {
+  it("filters by status from the select", async () => {
     const { container, render } = createView(true);
     const onStatusFilterChange = vi.fn();
     render({
@@ -415,12 +389,6 @@ describe("renderSkills", () => {
     await Promise.resolve();
 
     const select = container.querySelector<HTMLSelectElement>(".skills-toolbar__status")!;
-    expect([...select.options].map((option) => option.textContent)).toEqual([
-      "All 2",
-      "Ready 1",
-      "Needs setup 0",
-      "Disabled 1",
-    ]);
     select.value = "needs-setup";
     select.dispatchEvent(new Event("change", { bubbles: true }));
     expect(onStatusFilterChange).toHaveBeenCalledWith("needs-setup");
@@ -438,11 +406,11 @@ describe("renderSkills", () => {
     expect(text()).toContain("Needs setup 1");
 
     render({ report, statusFilter: "needs-setup", detailKey: "repo-skill" });
-    await Promise.resolve();
+    await renderedPage(container);
 
     expect(query(".plugins-item .settings-status--warn")).not.toBeNull();
     expect(text()).toContain("Reason: blocked by agent filter");
-    expect(query(".skill-reader-dialog .settings-status--warn")).not.toBeNull();
+    expect(query(".skill-page .settings-status--warn")).not.toBeNull();
   });
 
   it("gives one signal per meaning and says why the toggle is locked", async () => {
@@ -452,31 +420,33 @@ describe("renderSkills", () => {
       detailKey: "agentreceipt",
       canUpdate: false,
     });
-    await Promise.resolve();
-    expect(query(".skill-reader-dialog .oc-dialog__title .statusDot")).toBeNull();
-    const dialog = expectDefined(query(".skill-reader-dialog"), "skill dialog");
-    const labels = Array.from(dialog.querySelectorAll(".oc-dialog__row-label")).map(normalizeText);
+    const dialog = await renderedPage(container);
+    expect(query(".skill-page h1 .statusDot")).toBeNull();
+    const labels = Array.from(dialog.querySelectorAll(".skill-page__facts dt")).map(normalizeText);
     expect(labels).toEqual(expect.arrayContaining(["Package", "Security check", "Source"]));
     expect(normalizeText(dialog)).toContain("You need admin access to change this skill.");
-    expect(container.querySelector(".skill-reader-dialog input[type=checkbox]")).toHaveProperty(
+    expect(container.querySelector(".skill-page input[type=checkbox]")).toHaveProperty(
       "disabled",
       true,
     );
   });
 
-  it("closes installed details and installs ClawHub details with their cached icon", async () => {
-    const { container, query, render } = createView(true);
+  it("leaves installed pages by their way back and installs ClawHub pages with their cached icon", async () => {
+    const { container, query, render } = createView();
     const onDetailClose = vi.fn();
     const onClawHubInstall = vi.fn();
-    installDialogMethod("close", function () {
-      this.removeAttribute("open");
-      this.dispatchEvent(new Event("close"));
-    });
     render({ detailKey: "repo-skill", onDetailClose });
-    expect((await getRenderedModalDialog(container)).dialog.open).toBe(true);
-    container
-      .querySelector<HTMLButtonElement>('.skill-reader-dialog [aria-label="Close"]')!
-      .click();
+    await renderedPage(container);
+    expect(query(".skills-list-surface")?.hidden).toBe(true);
+    const back = expectDefined(
+      container.querySelector<HTMLAnchorElement>(
+        ".skill-page .plugins-settings-breadcrumb__parent",
+      ),
+      "way back",
+    );
+    expect(back.getAttribute("href")).toBe("/skills");
+    expect(normalizeText(back)).toBe("Skills");
+    back.click();
     expect(onDetailClose).toHaveBeenCalledOnce();
 
     const icon = `https://clawhub.ai/api/v1/skill-icons/${"b".repeat(64)}`;
@@ -489,30 +459,127 @@ describe("renderSkills", () => {
       clawhubIconUrls: { [icon]: "blob:clawhub-detail-icon" },
       onClawHubInstall,
     });
-    await getRenderedModalDialog(container);
+    await renderedPage(container);
     expect([...container.querySelectorAll(".callout")].map(normalizeText)).toEqual([
       "rate limited Retry",
       "Installed other",
     ]);
-    expect(container.querySelector<HTMLImageElement>(".clawhub-skill-icon--detail")?.src).toBe(
+    expect(container.querySelector<HTMLImageElement>(".skill-page__tile img")?.src).toBe(
       "blob:clawhub-detail-icon",
     );
-    expect(query(".clawhub-skill-icon--profile")).toBeNull();
-    const install = findButton(container, "Install GitHub");
+    expect(query(".skill-tile--profile")).toBeNull();
+    const install = findButton(container, "Add GitHub");
     install!.click();
     expect(onClawHubInstall).toHaveBeenCalledExactlyOnceWith("github");
   });
 
-  it("updates the latest ClawHub version in an open detail dialog", async () => {
+  it.each([
+    {
+      showInventory: true,
+      error: "Inventory unavailable",
+      action: "Installation status unavailable",
+    },
+    { showInventory: false, error: null, action: "Import skill" },
+    {
+      showInventory: true,
+      workspaceInventoryVisible: false,
+      error: null,
+      action: "Installation status unavailable",
+    },
+  ])(
+    "does not reveal a workspace installation with $action",
+    async ({ showInventory, workspaceInventoryVisible, error, action }) => {
+      const { container, render } = createView(true);
+      const registry = "https://clawhub.ai";
+      const installed = createLinkedSkill("openclaw");
+      render({
+        surface: "discovery",
+        showInventory,
+        workspaceInventoryVisible: workspaceInventoryVisible ?? true,
+        error,
+        report: skillReport([installed]),
+        clawhubDetailRef: "@openclaw/agentreceipt",
+        clawhubDetail: { ...githubDetail({ slug: "agentreceipt" }), registry },
+      });
+      const page = await renderedPage(container);
+      const button = findButton(page, action);
+      expect(button).toBeDefined();
+      expect(button?.disabled).toBe(showInventory);
+      expect(findButton(page, "Installed")).toBeUndefined();
+      expect(page.querySelector('[role="switch"]')).toBeNull();
+    },
+  );
+
+  it("swaps Installed for the added skill's switch once the inventory names it", async () => {
     const { container, query, render } = createView(true);
+    const onToggle = vi.fn();
+    const added = createSkill({
+      skillKey: "github",
+      name: "github",
+      clawhub: {
+        ...linkedOrigin,
+        slug: "github",
+        ownerHandle: "openclaw",
+        installedVersion: "1.0.0",
+      },
+    });
+    const opened = {
+      surface: "discovery",
+      clawhubInstallMessage: { ref: "@openclaw/github", kind: "success", text: "Installed" },
+      clawhubDetailRef: "@openclaw/github",
+      clawhubDetail: {
+        ...githubDetail(),
+        registry: "https://clawhub.ai",
+        card: { status: "available", content: "# GitHub skill card" },
+      },
+      onToggle,
+    } satisfies Parameters<typeof createProps>[0];
+    render({ ...opened, report: skillReport([]) });
+    const skillPage = await renderedPage(container);
+    expect(normalizeText(expectDefined(query(".plugin-catalog-detail__actions"), "actions"))).toBe(
+      "Installed",
+    );
+
+    render({ ...opened, report: skillReport([added]) });
+    await Promise.resolve();
+    const toggle = expectDefined(
+      query('.plugin-catalog-detail__actions input[role="switch"]'),
+      "added skill switch",
+    );
+    expect(normalizeText(expectDefined(query(".plugin-catalog-detail__actions"), "actions"))).toBe(
+      "Enabled",
+    );
+    toggle.click();
+    expect(onToggle).toHaveBeenCalledExactlyOnceWith("github", false);
+
+    render({
+      ...opened,
+      report: skillReport([added]),
+      messages: { github: { kind: "error", message: "Could not disable GitHub" } },
+    });
+    await waitForFast(() => {
+      expect(query('.skill-page [role="alert"]')?.textContent ?? "").toContain(
+        "Could not disable GitHub",
+      );
+      expect(skillPage.querySelector(".sidebar-markdown")?.textContent).toContain(
+        "GitHub skill card",
+      );
+      expect(query(".skill-page")).toBe(skillPage);
+      expect(skillPage.querySelector('input[role="switch"]')).toBe(toggle);
+    });
+  });
+
+  it("updates the latest ClawHub version on an open page", async () => {
+    const { container, render } = createView();
     const detail = {
       ...githubDetail({ summary: "GitHub integration for OpenClaw" }),
       latestVersion: { version: "1.0.0", createdAt: 1_700_000_200 },
     };
     render({ clawhubDetailRef: "github", clawhubDetail: detail });
-    const { dialog } = await getRenderedModalDialog(container);
-    const body = expectDefined(query(".skill-reader-dialog__body"), "ClawHub detail body");
-    expect(normalizeText(body)).toContain("Latest: v1.0.0");
+    const body = await renderedPage(container);
+    const version = () =>
+      normalizeText(expectDefined(body.querySelector(".skill-page__facts dd"), "version fact"));
+    expect(version()).toBe("1.0.0");
 
     render({
       clawhubDetailRef: "github",
@@ -522,26 +589,24 @@ describe("renderSkills", () => {
       },
     });
 
-    expect((await getRenderedModalDialog(container)).dialog).toBe(dialog);
-    expect(query(".skill-reader-dialog__body")).toBe(body);
-    expect(normalizeText(body)).toContain("Latest: v2.0.0");
-    expect(normalizeText(body)).not.toContain("Latest: v1.0.0");
+    expect(await renderedPage(container)).toBe(body);
+    expect(version()).toBe("2.0.0");
   });
 
   it.each([
     [true, 1],
     [undefined, 0],
   ])(
-    "marks official ClawHub skills in the detail title: isOfficial=%s",
+    "marks official ClawHub skills beside their publisher: isOfficial=%s",
     async (isOfficial, count) => {
-      const { container, render } = createView(true);
+      const { container, render } = createView();
       render({
         clawhubDetailRef: "@openclaw/github",
-        clawhubDetail: githubDetail({ isOfficial }),
+        clawhubDetail: { ...githubDetail({ isOfficial }), owner: { handle: "openclaw" } },
       });
-      await getRenderedModalDialog(container);
+      await renderedPage(container);
       const badges = container.querySelectorAll(
-        ".clawhub-skill-detail__identity [role='img'][aria-label='Official']",
+        ".skill-page__byline [role='img'][aria-label='Official']",
       );
       expect(badges).toHaveLength(count);
     },
@@ -558,7 +623,6 @@ describe("renderSkills", () => {
       clawhubQuery: "pdf",
       clawhubResults: [
         searchResult({
-          // The Gateway marks external sources install-only; it serves no card for them.
           installRef: "skills-sh:openai/skills/pdf",
           installOnly: true,
           trustState: "not-scanned-by-clawhub",
@@ -573,18 +637,16 @@ describe("renderSkills", () => {
 
     const rows = [...container.querySelectorAll<HTMLElement>(".plugin-catalog-card")];
     expect(rows).toHaveLength(2);
-    // A detail button on the external row would open a dialog the Gateway always refuses.
     expect(rows[0]!.querySelector(".plugin-catalog-card__primary-link")).toBeNull();
     expect(rows[1]!.querySelector(".plugin-catalog-card__primary-link")).not.toBeNull();
     const native = rows[1]!;
     const detail = native.querySelector<HTMLButtonElement>(".plugin-catalog-card__primary-link")!;
     expect(detail.getAttribute("aria-label")).toBe("Open Pdf details");
     expect(detail.querySelector(".plugin-catalog-card__install")).toBeNull();
-    expect(native.querySelector("h2")?.textContent).toBe("Pdf");
+    expect(native.querySelector("h3")?.textContent).toBe("Pdf");
     expect(native.querySelector(".plugin-card-author")?.textContent).toBe("@awspace/pdf");
     expect(native.textContent).toContain("Native PDF integration");
     expect(native.querySelector<HTMLImageElement>("img")?.src).toBe("blob:clawhub-search-icon");
-    // The row is the only place left to say the source was never scanned.
     expect(rows[0]!.textContent).toContain("Not scanned by ClawHub");
 
     for (const row of rows) {
@@ -593,7 +655,6 @@ describe("renderSkills", () => {
         .dispatchEvent(new MouseEvent("click", { bubbles: true }));
     }
 
-    // Install keeps the exact source the operator picked instead of a same-slug native skill.
     expect(onClawHubInstall.mock.calls.flat()).toEqual([
       "skills-sh:openai/skills/pdf",
       "@awspace/pdf",
@@ -620,15 +681,11 @@ describe("renderSkills", () => {
       report: skillReport([
         createSkill({
           clawhub: {
-            status: "linked",
-            valid: true,
-            registry: "https://clawhub.ai",
+            ...linkedOrigin,
             slug: "pdf",
             requestedReference: "skills-sh:openai/skills/pdf",
             installedVersion: "0.0.0",
             installedAt: 1,
-            originPath: "/tmp/.clawhub/origin.json",
-            lockPath: "/tmp/workspace/.clawhub/lock.json",
           },
         }),
       ]),
@@ -643,7 +700,7 @@ describe("renderSkills", () => {
     expect(onClawHubInstall).not.toHaveBeenCalled();
   });
 
-  it("renders installed ClawHub verdicts and the local Skill Card tab", async () => {
+  it("renders installed ClawHub verdicts and the local Skill Card on request", async () => {
     const { container, query, text, render } = createView(true);
 
     const linkedSkill = createSkill({
@@ -668,32 +725,26 @@ describe("renderSkills", () => {
       }),
       "openclaw",
     );
-    const onDetailTabChange = vi.fn();
-
     render({
       report,
       detailKey: "agentreceipt",
-      onDetailTabChange,
       clawhubVerdicts: suspicious,
     });
-    await Promise.resolve();
+    await renderedPage(container);
 
     expect(text()).toContain("Review");
     expect(text()).toContain("@openclaw/agentreceipt@1.2.3");
     expect(text()).toContain("security.suspicious");
     expect(
-      container.querySelector<HTMLAnchorElement>('a[href*="security-audit"]')?.textContent?.trim(),
+      container
+        .querySelector<HTMLAnchorElement>('a[href*="security-audit"]')
+        ?.getAttribute("aria-label"),
     ).toBe("Full security report");
-    expect(query("#skill-detail-tab-overview")?.hasAttribute("active")).toBe(true);
-    container
-      .querySelector("#skill-detail-tab-card")
-      ?.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true }));
-    expect(onDetailTabChange).toHaveBeenCalledWith("card");
+    expect(text()).toContain("Skill card");
 
     render({
       report,
       detailKey: "agentreceipt",
-      detailTab: "card",
       skillCardContents: {
         agentreceipt: "# AgentReceipt\n\nLocal **trust** card.",
       },
@@ -701,7 +752,6 @@ describe("renderSkills", () => {
     });
     await Promise.resolve();
 
-    expect(query("#skill-detail-tab-card")?.hasAttribute("active")).toBe(true);
     expect(query(".sidebar-markdown strong")?.textContent).toBe("trust");
     expect(text()).toContain("AgentReceipt Local trust card.");
   });
@@ -777,8 +827,8 @@ describe("renderSkills", () => {
     expect(refresh().getAttribute("aria-busy")).toBeNull();
   });
 
-  it("renders card read errors and retries inside the existing detail dialog", async () => {
-    const { container, render } = createView(true);
+  it("renders card read errors and retries inside the open page", async () => {
+    const { container, render } = createView();
     const report = skillReport([
       createSkill({
         skillCard: { present: true, path: "/tmp/skill/SKILL.md", sizeBytes: 12 },
@@ -790,12 +840,11 @@ describe("renderSkills", () => {
       render({
         report,
         detailKey: "repo-skill",
-        detailTab: "card",
         skillCardReads: { "repo-skill": receipt },
         skillCardContents: content === undefined ? {} : { "repo-skill": content },
       });
     showCard(read);
-    const { dialog } = await getRenderedModalDialog(container);
+    const dialog = await renderedPage(container);
     expect(normalizeText(dialog)).toContain("Loading");
     pending.resolve({ value: undefined, error: "Card temporarily unavailable" });
     await waitForFast(() =>
@@ -809,34 +858,52 @@ describe("renderSkills", () => {
     retry.resolve({ value: "# Restored card", error: null });
     showCard(retriedRead, "# Restored card");
     await waitForFast(() => expect(normalizeText(dialog)).toContain("Restored card"));
-    expect((await getRenderedModalDialog(container)).dialog).toBe(dialog);
+    expect(await renderedPage(container)).toBe(dialog);
     expect(dialog.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("retains inventory and dialog through missing verdicts, read failure, and retry", async () => {
-    const { container, query } = createView(true);
+  it("retains inventory and page through missing verdicts, read failure, and retry", async () => {
+    const { container, query } = createView();
     const first = createDeferred<Record<string, ClawHubSkillSecurityVerdict>>();
-    const changeRead = mountVerdictView(container, first.promise);
-    const { dialog } = await getRenderedModalDialog(container);
+    const [receipt, setReceipt] = createSignal(first.promise);
+    const owner = mountSolid(
+      () => {
+        const props = createProps({
+          report: skillReport([createLinkedSkill()]),
+          readClawHubVerdicts: createDeferredRead(receipt),
+          detailKey: "agentreceipt",
+        });
+        return <Skills {...props} />;
+      },
+      { container },
+    );
+    dialogRestores.push(owner.unmount);
+    const dialog = await renderedPage(container);
     const row = query(".plugins-item");
     const search = query('input[name="skills-filter"]');
     const verdictLabels = () =>
-      [...container.querySelectorAll(".settings-status, .chip")].map(normalizeText);
+      [
+        ...container.querySelectorAll(
+          ".settings-status, .chip, .plugin-catalog-detail__security-verdict",
+        ),
+      ].map(normalizeText);
     expect(verdictLabels().filter((label) => label === "Refreshing…")).toHaveLength(2);
     first.reject(new Error("Verdicts temporarily unavailable"));
     await waitForFast(() =>
       expect(normalizeText(dialog)).toContain("Verdicts temporarily unavailable"),
     );
     const retry = createDeferred<Record<string, ClawHubSkillSecurityVerdict>>();
-    changeRead(retry.promise);
+    void setReceipt(retry.promise);
     await waitForFast(() => expect(normalizeText(dialog)).toContain("Refreshing"));
     expect(normalizeText(dialog)).not.toContain("Verdicts temporarily unavailable");
     retry.resolve({});
-    await waitForFast(() => expect(normalizeText(dialog)).toContain("Unavailable"));
-    expect(verdictLabels().filter((label) => label === "Unavailable")).toHaveLength(2);
+    await waitForFast(() => expect(normalizeText(dialog)).toContain("Security result unavailable"));
+    expect(verdictLabels().filter((label) => label === "Security result unavailable")).toHaveLength(
+      2,
+    );
     expect(query(".plugins-item")).toBe(row);
     expect(query('input[name="skills-filter"]')).toBe(search);
-    expect((await getRenderedModalDialog(container)).dialog).toBe(dialog);
+    expect(await renderedPage(container)).toBe(dialog);
     expect(normalizeText(dialog)).not.toContain("Verdicts temporarily unavailable");
   });
 
@@ -849,14 +916,14 @@ describe("renderSkills", () => {
       detailKey: "agentreceipt",
       clawhubVerdicts: verdicts(verdict({ ok: false })),
     });
-    await Promise.resolve();
+    await renderedPage(container);
 
-    const statuses = Array.from(
-      container.querySelectorAll(".skill-reader-dialog .settings-status"),
+    const security = expectDefined(
+      container.querySelector(".skill-page .plugin-catalog-detail__security"),
+      "security fact",
     );
-    const verdictStatus = statuses.find((status) => normalizeText(status) === "Unavailable");
-    expect(verdictStatus).toBeDefined();
-    expect(statuses.some((status) => normalizeText(status) === "Clean")).toBe(false);
-    expect(verdictStatus?.classList.contains("settings-status--ok")).toBe(false);
+    expect(normalizeText(security.querySelector("dd")!)).toBe("Security result unavailable");
+    expect(normalizeText(security)).not.toContain("Clean");
+    expect(security.classList.contains("plugin-catalog-detail__security--pass")).toBe(false);
   });
 });

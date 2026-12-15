@@ -1,4 +1,5 @@
 import { createServer, type RequestListener, type Server } from "node:http";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 
 export function listenBrowserHttpServer(
   app: RequestListener,
@@ -15,10 +16,8 @@ export function listenBrowserHttpServer(
       server.off("error", onError);
       resolve(server);
     };
-    // Install both terminal listeners before listen so Express cannot settle
-    // its callback with a bind error before this startup Promise rejects.
     server.once("error", onError);
     server.once("listening", onListening);
-    server.listen(port, host);
+    runInDetachedAsyncContext(() => server.listen(port, host));
   });
 }

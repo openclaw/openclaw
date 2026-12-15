@@ -18,6 +18,7 @@ const m = vi.hoisted(() => ({
   hostAvailable: vi.fn((_config: unknown, _profileName?: string) => false),
   inspect: vi.fn(),
   prepareUpload: vi.fn(),
+  runtime: vi.fn<() => unknown>(() => null),
 }));
 vi.mock("../browser-host-availability.js", () => ({ isBrowserHostAvailable: m.hostAvailable }));
 // mock-isolation: Dashboard admission uses synthetic state, not the persistent dashboard owner.
@@ -35,6 +36,10 @@ vi.mock("../browser/routes/dispatcher.js", () => ({
 vi.mock("../browser-proxy-upload.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../browser-proxy-upload.js")>()),
   prepareBrowserProxyUploadRequest: m.prepareUpload,
+}));
+vi.mock("../browser-runtime-state.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../browser-runtime-state.js")>()),
+  getOptionalBrowserStateRuntime: m.runtime,
 }));
 vi.mock("openclaw/plugin-sdk/runtime-config-snapshot", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/runtime-config-snapshot")>()),
@@ -86,6 +91,9 @@ function dispatchLocally(body: unknown = { ok: true }, status = 200) {
 }
 function policy(mode: "auto" | "manual" | "off" = "auto", selectedNode?: string) {
   m.config.mockReturnValue({ gateway: { nodes: { browser: { mode, node: selectedNode } } } });
+}
+function catalog(...nodes: Array<{ nodeId: string; displayName?: string }>) {
+  m.runtime.mockReturnValueOnce({ gateway: { request: async () => ({ nodes }) } });
 }
 type NodeInvoke = RequestOptions["context"]["nodeRegistry"]["invoke"];
 type NodeInvokeResult = Awaited<ReturnType<NodeInvoke>>;
@@ -150,6 +158,7 @@ beforeEach(() => {
     browserTab: { target: "host", profile: "openclaw", targetId: "dashboard-tab" },
   });
   m.prepareUpload.mockReset().mockImplementation(async ({ body }: { body: unknown }) => ({ body }));
+  m.runtime.mockReset().mockReturnValue(null);
 });
 
 it.each([
@@ -326,6 +335,40 @@ it("rejects configured-node uploads pending approval before preparation", async 
   expect(reply(respond)[2]?.message).toContain("remote upload transfer is pending approval");
 });
 
+it("selects browser nodes by their catalog names and preserves exact ids", async () => {
+  const office = { nodeId: "a".repeat(64), displayName: "Studio" };
+  const lab = { nodeId: "b".repeat(64), displayName: "lab-pi" };
+  const claimed = (nodeId: string, displayName: string) => browserNode(nodeId, { displayName });
+
+  for (const selector of ["office-mac", office.nodeId]) {
+    policy("auto", selector);
+    catalog(office, lab);
+    const result = await runRequest("/tabs", {}, undefined, [claimed(lab.nodeId, selector)]);
+    expectNoCalls(result.nodeRegistry.invoke);
+    expectFailure(result.respond, {
+      code: "UNAVAILABLE",
+      message: expect.stringContaining(`unknown node: ${selector}`),
+    });
+  }
+
+  const connected = [claimed(office.nodeId, "office-mac"), claimed(lab.nodeId, "studio")];
+  for (const selector of ["Studio", office.nodeId]) {
+    policy("auto", selector);
+    catalog(office, lab);
+    const result = await runRequest("/tabs", {}, undefined, connected);
+    expect(nodeInvocation(result.nodeRegistry).nodeId).toBe(office.nodeId);
+  }
+
+  policy("auto", "Studio");
+  catalog(office, { ...lab, displayName: "Studio" });
+  const ambiguous = await runRequest("/tabs", {}, undefined, connected);
+  expectNoCalls(ambiguous.nodeRegistry.invoke);
+  expectFailure(ambiguous.respond, {
+    code: "UNAVAILABLE",
+    message: expect.stringContaining("ambiguous node: Studio"),
+  });
+});
+
 it.each([
   ["missing", 0, "No connected browser-capable nodes"],
   ["disabled", 0, "Node browser proxy is disabled"],
@@ -466,6 +509,9 @@ describe("session tab scope", () => {
         targetId,
         ...(target === "node" ? { node: node.nodeId } : {}),
       });
+      if (target === "node") {
+        catalog({ nodeId: node.nodeId, displayName: "Work Browser" });
+      }
       const { respond, nodeRegistry } = await runRequest(
         "/tabs",
         {

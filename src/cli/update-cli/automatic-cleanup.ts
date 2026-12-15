@@ -9,18 +9,20 @@ import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { runWithLocalStateOwner } from "../local-state-owner.js";
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 
-/** A durably failed run that never activated retires its own original-state capture. */
-export function failedBeforeActivation(runId: string, env: NodeJS.ProcessEnv): boolean {
+export function failedUpdateCanCleanUp(runId: string, env: NodeJS.ProcessEnv): boolean {
   try {
     const record = getUpdateRun(runId, { env });
-    return record !== undefined && isNeverActivatedFailedUpdate(record);
+    return (
+      record !== undefined &&
+      (isNeverActivatedFailedUpdate(record) ||
+        (record.finishedAtMs !== null &&
+          (record.status === "failed" || record.status === "rolled-back")))
+    );
   } catch {
-    // Unreadable history cannot release a recovery source.
     return false;
   }
 }
 
-/** Route to a live Gateway rather than borrowing its lock or stopping it a second time. */
 export async function automaticallyCleanUpdateRecovery(
   runId: string,
   env: NodeJS.ProcessEnv,
@@ -45,7 +47,6 @@ export async function automaticallyCleanUpdateRecovery(
       }),
     );
   } catch (error) {
-    // A refusal or uncertain RPC never authorizes offline fallback or rollback.
     result = automaticRecoveryCleanupWarning(error);
   }
   if (result) {

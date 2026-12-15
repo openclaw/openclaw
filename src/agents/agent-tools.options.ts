@@ -6,7 +6,7 @@ import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.j
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { SkillSnapshot, SkillUsagePath } from "../skills/types.js";
 import type { OperationalRunInstanceRef } from "./admitted-run-context.js";
-import type { ToolOutcomeObserver } from "./agent-tools.before-tool-call.js";
+import type { HookContext } from "./agent-tools.before-tool-call.types.js";
 import type { MemoryFlushToolRunContext } from "./agent-tools.memory-flush.types.js";
 import type { SkillInstructionDeliveryCache } from "./agent-tools.read.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
@@ -18,14 +18,17 @@ import type {
 } from "./command/execution-context.types.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import type { DelegationCapability } from "./delegation-capability.js";
+import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ModelAuthMode } from "./model-auth.js";
 import type { ModelAwareToolContext } from "./openclaw-tools.model-context.js";
-import type { OpenClawSharedToolsOptions } from "./openclaw-tools.types.js";
+import type { OpenClawToolsOptions, OpenClawSharedToolsOptions } from "./openclaw-tools.types.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import type { SpawnedToolContext } from "./spawned-context.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import type { OpenClawCodingToolConstructionPlan } from "./tool-catalog.js";
 import type { PreparedSessionPermissionPolicy } from "./tool-fs-policy.js";
+import type { ToolOutcomeObserver } from "./tool-outcome-observation.js";
+import type { ToolSearchConfig } from "./tool-search-protocol.js";
 import type {
   ToolSearchCatalogRef,
   ToolSearchCatalogToolExecutor,
@@ -33,13 +36,10 @@ import type {
 } from "./tool-search.js";
 import type { CronCreatorToolAllowlistEntry, CronToolsAllowCaptureRef } from "./tools/cron-tool.js";
 
-/** Public options for building one plugin-owned agent tool surface. */
 export type OpenClawCodingToolsOptions = {
   agentId?: string;
-  /** Retained policy owner; execution identity remains agentId/runSessionKey. */
   policyAgentId?: string;
   exec?: ExecToolDefaults & ProcessToolDefaults;
-  /** Specific ingress provider used only for transport tool availability. */
   toolPolicyMessageProvider?: string;
   messageTo?: string;
   messageThreadId?: string | number;
@@ -47,90 +47,48 @@ export type OpenClawCodingToolsOptions = {
   sessionKey?: string;
   requesterThinkingLevel?: ThinkLevel;
   requesterModel?: SpawnedToolContext["requesterModel"];
-  /** Exact admitted run instance for lifecycle-bound subprocess capabilities. */
   operationalRunInstance?: OperationalRunInstanceRef;
-  /** Host-prepared effective paired-node Computer Use surface. */
   pairedNodeComputerUse?: import("./computer-use-node-capabilities.js").PreparedPairedComputerUse;
-  /** Diagnostic trace context for hook/log correlation during this run. */
   trace?: DiagnosticTraceContext;
-  /** What initiated this run (for trigger-specific tool restrictions). */
   trigger?: string;
-  /** Stable cron job identifier populated for cron-triggered runs. */
   jobId?: string;
-  /** Relative workspace path that memory-triggered writes may append to. */
   memoryFlushWritePath?: string;
-  /** Provider-owned persistence surface for a tools-arm memory flush. */
   memoryFlushTools?: MemoryFlushToolRunContext;
   workspaceDir?: string;
-  /** Additional containment for a trusted scheduled workspace; never weakens configured policy. */
   requireWorkspaceOnly?: true;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   abortSignal?: AbortSignal;
-  /** Disable hook-owned diagnostics when an outer runtime owns tool diagnostics. */
   emitBeforeToolCallDiagnostics?: boolean;
-  /** Attempt-local authority to start or redirect delegated work. */
   delegationCapability?: DelegationCapability;
-  /** Model API for the current provider (used for provider-native tool arbitration). */
   modelApi?: string;
-  /** Resolved endpoint for provider-native tool eligibility. */
   modelBaseUrl?: string;
-  /** Secret-free capability facts from the selected runtime model route. */
   modelParams?: Record<string, unknown>;
-  /** Resolved runtime model compatibility hints. */
   modelCompat?: ModelCompatConfig;
-  /** If false, keep OpenClaw web_search even when a provider-native search tool is active. */
   suppressManagedWebSearch?: boolean;
-  /**
-   * Auth mode for the current provider. We only need this for Anthropic OAuth
-   * tool-name blocking quirks.
-   */
   modelAuthMode?: ModelAuthMode;
-  /** Normalized conversation id exposed to tool hooks. Defaults to currentChannelId. */
   hookChannelId?: string;
-  /** Trusted provider role ids for the requester in this group turn. */
   memberRoleIds?: string[];
-  /** True when runtimeToolAllowlist is real parent authority that child sessions inherit. */
   inheritRuntimeToolAllowlist?: boolean;
-  /** Plugin-owned optional tools granted to this run (e.g. subagent toolsAlsoAllow). */
   runtimePluginToolGrant?: import("../plugins/runtime/tool-grant.js").RuntimePluginToolGrant;
-  /** Mutable spawn capability snapshot refreshed after late-bound runtime tools are authorized. */
   inheritedToolAllowlistRef?: string[];
-  /** Mutable cron creator cap ref for callers that append final runtime tools later. */
   cronCreatorToolAllowlistRef?: CronCreatorToolAllowlistEntry[];
-  /** Mutable proof that the cron cap reached the final executable surface. */
   cronCreatorToolAllowlistCaptureRef?: CronToolsAllowCaptureRef;
-  /** Attempt-local full skill reads that remain visible in the model context. */
   skillInstructionDeliveryCache?: SkillInstructionDeliveryCache;
-  /** Keep the message tool available even when the selected profile omits it. */
   forceMessageTool?: boolean;
-  /** If false, build plugin tools only while preserving the shared policy pipeline. */
   includeCoreTools?: boolean;
-  /** Include Tool Search control tools when enabled for this run. */
   includeToolSearchControls?: boolean;
-  /** Executes cataloged tools through the active agent run lifecycle. */
+  toolSearchConfig?: ToolSearchConfig;
   toolSearchCatalogExecutor?: ToolSearchCatalogToolExecutor;
-  /** Runtime-local Tool Search catalog ref shared with attempt compaction. */
   toolSearchCatalogRef?: ToolSearchCatalogRef;
-  /** Already-admitted skill locations for mistaken tool-id recovery. */
   codeModeSkills?: ToolSearchToolContext["codeModeSkills"];
-  /** Limits which tool families are materialized before the shared policy pipeline runs. */
   toolConstructionPlan?: OpenClawCodingToolConstructionPlan;
-  /** Ring-zero OpenClaw tool; set only by the OpenClaw agent runner. */
   systemAgentTool?: import("./tools/system-agent-tool.js").SystemAgentToolOptions;
-  /** Live observer called after wrapped tool outcomes are recorded. */
   onToolOutcome?: ToolOutcomeObserver;
-  /** Reads the sticky untrusted-content flag for the current user turn. */
-  isTurnTainted?: () => boolean;
-  /** Supplies run-global model-call ordering for parallel tool outcomes. */
   allocateToolOutcomeOrdinal?: (toolCallId?: string) => number;
-  /** Original identities for sandbox-materialized skill instruction paths. */
   skillUsagePaths?: SkillUsagePath[];
-  /** Prepared conversation-scoped facts for callers that already resolved this run context. */
   conversationCapabilityProfile?: ResolvedConversationCapabilityProfile;
-  /** Trusted conversation policy prepared at channel ingress. */
   conversationToolPolicy?: GroupToolPolicyConfig;
   inputProvenance?: InputProvenance;
-  /** Consumed in-process completion capability; never derived from model-facing input. */
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
 } & OpenClawSharedToolsOptions &
   Omit<ModelAwareToolContext, "requesterAgentIdOverride"> &
@@ -139,24 +97,32 @@ export type OpenClawCodingToolsOptions = {
   AgentRunChannelContext;
 
 export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
-  /** Describe prospective GitHub actions before policy filtering; never executable. */
+  childToolPolicyCapture?: { refresh?: (tools: Array<{ name: string }>) => void };
+  deferToolAbortWrapping?: true;
+  readDelegationConfig?: OpenClawToolsOptions["readDelegationConfig"];
+  githubPublicationConfigurationAware?: true;
   githubPublicationPreview?: true;
   assertInvocationCurrent?: () => void;
-  /** Live harness-owned local execution, independent of the Gateway tool catalog. */
+  prepareHostFileMutation?: HostFileMutationPreparer;
   nativeHarnessExecution?: true;
+  unverifiedExecutionPolicy?: true;
   pluginExecutionAuthority?: import("./admitted-run-context.js").AdmittedRunOperatorAuthority;
   pluginExecutionSkillsSnapshot?: SkillSnapshot;
+  recordedInputProvenance?: InputProvenance;
   awaitSessionDiffBaseline?: () => Promise<void>;
-  /** Policy-approved tool names unavailable here but usable in a child's own workspace. */
+  watchdogAttempt?: HookContext["watchdogAttempt"];
+  getRunAbortDeadlineAtMs?: () => number | undefined;
   additionalInheritedToolNamesRef?: string[];
-  /** The host owns continuation policy when this factory builds only part of its tool surface. */
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
+  toolPolicyScope?: "conversation" | "turn";
+  sessionEventSteerEligible?: true | (() => boolean);
+  sessionEventSteerNarrowed?: () => boolean;
 };
 
 export type PluginCodingToolsOptions = Omit<
   OpenClawCodingToolsOptions,
   | "sessionReadScopeKey"
   | "onProgressCardPlanSaved"
-  | "authProfileStoreSource"
   | "onWebSearchConfiguration"
+  | "sessionEventSteerNarrowed"
 >;

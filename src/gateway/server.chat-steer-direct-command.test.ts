@@ -51,8 +51,6 @@ const runAttempt = vi.hoisted(() =>
   vi.fn<(params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>>(),
 );
 
-// The real harness selects the runtime and binds its authority to the controller
-// operation before this model-execution boundary.
 vi.mock("../agents/embedded-agent-runner/run/attempt.js", () => ({
   runEmbeddedAttempt: runAttempt,
 }));
@@ -92,7 +90,7 @@ it.for(["browser", "system"] as const)(
   "keeps caller custody for browser corrections to a %s direct command",
   async (source, { signal }) => {
     const steered = source === "browser";
-    const expectedReply = steered ? "result-required" : "optional";
+    const expectedReply = steered ? "required" : "optional";
     const expectedAnswer = steered ? "Correction applied." : "Completed.";
     const sessionKey = `agent:main:direct-steering-${source}`;
     const sessionId = `direct-steering-session-${source}`;
@@ -163,7 +161,6 @@ it.for(["browser", "system"] as const)(
     const modelStarted = createDeferred();
     const sessionLifecycleState = await import("./session-lifecycle-state.js");
     const startCommitted = createDeferred();
-    // Persistence and model readiness must both settle before inspecting sharing facts.
     void startCommitted.promise.catch(() => undefined);
     const prepareLifecycle = sessionLifecycleState.prepareGatewaySessionLifecycleEvent;
     const lifecycleSpy = vi
@@ -363,7 +360,6 @@ it.for(["browser", "system"] as const)(
       expect(handle.terminalReplyExpectation).toBe(expectedReply);
       expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(steered ? 0 : 1);
     } finally {
-      // The fixture prevents completion until release; only then does its response budget begin.
       const settled =
         source === "browser" && !browserTerminalObserved
           ? Promise.allSettled([onceMessage(harness.ws, isOriginalTerminal)])

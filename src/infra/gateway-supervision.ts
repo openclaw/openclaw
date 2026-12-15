@@ -1,4 +1,3 @@
-// Defines gateway lifecycle ownership shared by service, restart, and update paths.
 import { isDefaultInstallIdentity, resolveNativeServiceProfileConflict } from "../config/paths.js";
 import { resolveGatewayNativeServiceIdentityConflict } from "../daemon/constants.js";
 
@@ -11,7 +10,6 @@ export function isGatewayExternallySupervised(env: NodeJS.ProcessEnv = process.e
   return env[GATEWAY_SUPERVISOR_MODE_ENV]?.trim().toLowerCase() === "external";
 }
 
-/** A declared external supervisor or Kubernetes owns stop and replacement decisions. */
 export function resolveGatewayPlatformSupervisor(
   env: NodeJS.ProcessEnv = process.env,
 ): "external" | "kubernetes" | undefined {
@@ -40,6 +38,7 @@ export function formatExternalSupervisorUpdateRequired(): string {
 export function assertGatewayServiceMutationAllowed(
   action: string,
   env: NodeJS.ProcessEnv = process.env,
+  checkDeadline?: () => void,
 ): void {
   if (isGatewayExternallySupervised(env)) {
     throw new Error(formatExternalSupervisorActionRequired(action));
@@ -64,7 +63,7 @@ export function assertGatewayServiceMutationAllowed(
       `service management skipped: named profiles cannot override ${serviceIdentityConflict.envKey} for ${platformName} service management. Unset ${serviceIdentityConflict.envKey} so OpenClaw derives the native service identity from OPENCLAW_PROFILE to ${action}, or keep this profile runtime-only without a native service.`,
     );
   }
-  if (!isDefaultInstallIdentity(env)) {
+  if (!isDefaultInstallIdentity(env, undefined, undefined, checkDeadline)) {
     throw new Error(
       `${NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON}. Rerun with HOME set to the OS account home, OPENCLAW_HOME either unset or pointing at that same home, and OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH either unset or pointing at the canonical paths for that account home and profile to ${action}.`,
     );
@@ -74,9 +73,10 @@ export function assertGatewayServiceMutationAllowed(
 export function resolveGatewayServiceMutationError(
   action: string,
   env: NodeJS.ProcessEnv = process.env,
+  checkDeadline?: () => void,
 ): Error | null {
   try {
-    assertGatewayServiceMutationAllowed(action, env);
+    assertGatewayServiceMutationAllowed(action, env, checkDeadline);
     return null;
   } catch (error) {
     return error instanceof Error ? error : new Error(String(error));

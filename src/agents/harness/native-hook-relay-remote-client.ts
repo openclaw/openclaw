@@ -1,4 +1,4 @@
-import { request } from "node:https";
+import { Agent, request } from "node:https";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import type {
   InvokeNativeHookRelayParams,
@@ -8,7 +8,6 @@ import type {
 const MAX_CREDENTIAL_BYTES = 16_384;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 
-/** Read a dedicated credential, never a Gateway config or shared state database. */
 export async function invokeRemoteNativeHookRelay(
   credentialPath: string,
   params: InvokeNativeHookRelayParams,
@@ -43,6 +42,10 @@ export async function invokeRemoteNativeHookRelay(
   }
   signal.throwIfAborted();
   const body = JSON.stringify(params);
+  const agent =
+    process.env.NODE_USE_ENV_PROXY === "1"
+      ? new Agent({ keepAlive: false, maxSockets: 1, proxyEnv: process.env })
+      : false;
   return await new Promise((resolve, reject) => {
     let outcome:
       | { ok: true; value: NativeHookRelayProcessResponse }
@@ -52,14 +55,11 @@ export async function invokeRemoteNativeHookRelay(
       outcome ??= { ok: false, error: new Error(message) };
       req.destroy();
     };
-    // Node's HTTPS client verifies certificates, honors NODE_EXTRA_CA_CERTS, and
-    // does not follow redirects. A relay credential never leaves this endpoint.
     const req = request(
       url,
       {
         method: "POST",
-        // The cold relay owns this socket through close, never an idle pooled connection.
-        agent: false,
+        agent,
         signal,
         headers: {
           authorization: `Bearer ${credential.token}`,
@@ -103,10 +103,11 @@ export async function invokeRemoteNativeHookRelay(
         });
       },
     );
-    // Do not surface URLs, headers, or a server-supplied error containing secrets.
     req.on("error", () => fail("Native hook callback connection failed"));
-    // An error or response end does not yet prove the owned socket closed.
     req.once("close", () => {
+      if (agent) {
+        agent.destroy();
+      }
       if (outcome?.ok) {
         resolve(outcome.value);
       } else {

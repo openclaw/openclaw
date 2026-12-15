@@ -1,21 +1,3 @@
-/**
- * Session-list partition lifetime CPU/allocation proof; no Gateway or database.
- *
- * node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/session-list-partition-retention-measure.ts \
- *   --mode cpu --iterations 3000 --output .local/partition-cpu.json
- * Repeat with --mode allocation. Run the identical script on base/candidate in
- * AB/BA order; compare untraced CPU and separate 16 KiB allocation samples.
- *
- * Fixture: 10,000 sessions, the real selection owner's 64 partitions, four fixed
- * query windows, and one sidebar baseline. Each iteration updates one partition
- * and reads every query. Initial population is excluded. A fresh final cache
- * reports the same live work without historical accounting; final selection JSON
- * must match uncached reads and its digest must match between revisions.
- * Acceptance: no phantom growth/avoidable baseline loss, identical selections,
- * and no controlled adverse CPU/allocation regression. This
- * measures owner work, not network/serialization/rendering or production rates.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -39,6 +21,7 @@ import {
   waitForDiagnosticEventsDrained,
 } from "../../src/infra/diagnostic-events.js";
 import { getSessionRowSelectionMetrics } from "../../src/infra/gateway-work-metrics.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -133,12 +116,7 @@ try {
   await waitForDiagnosticEventsDrained();
   globalThis.gc?.();
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 16_384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 16_384);
   }
   const hostLoadBefore = loadavg();
   const initialEstimatedBytes = cacheBytes(cache);
@@ -160,6 +138,7 @@ try {
       id: identity(row),
       key,
       agentId: "main",
+      storePath: row.storeTarget.storePath,
       row: selectionRow(row),
       scope: "session-entry",
     });
@@ -184,7 +163,6 @@ try {
   await waitForDiagnosticEventsDrained();
   const after = partitionMetrics();
   const finalEstimatedBytes = cacheBytes(cache);
-  // Collection is observation only, outside timing; eviction must never await it.
   for (let pass = 0; pass < 2; pass++) {
     await setImmediate();
     globalThis.gc?.();

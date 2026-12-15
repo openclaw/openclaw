@@ -32,10 +32,7 @@ import {
 import { resolveTranscriptsConfig } from "../../transcripts/config.js";
 import { manualTranscriptSourceProvider } from "../../transcripts/manual-source.js";
 import { listTranscriptSourceProviders } from "../../transcripts/provider-registry.js";
-import type {
-  TranscriptSessionDescriptor,
-  TranscriptToolCaller,
-} from "../../transcripts/provider-types.js";
+import type { TranscriptToolCaller } from "../../transcripts/provider-types.js";
 import { presentTranscriptSession } from "../../transcripts/read-live.js";
 import { projectTranscriptSession, projectTranscriptNotes } from "../../transcripts/read.js";
 import {
@@ -45,6 +42,7 @@ import {
 } from "../../transcripts/source-locator.js";
 import { TranscriptsSummaryChangedError } from "../../transcripts/store-errors.js";
 import { transcriptSessionSelector, type TranscriptsStore } from "../../transcripts/store.js";
+import type { TranscriptSessionDescriptor } from "../../transcripts/types.js";
 import { truncateUtf16Safe } from "../../utils.js";
 import { readNonNegativeIntegerParam, type AnyAgentTool } from "./common.js";
 import {
@@ -73,7 +71,6 @@ async function listPastTranscripts({ ctx, store, rawParams }: ReadParams) {
   }
   const offset = readNonNegativeIntegerParam(rawParams, "offset") ?? 0;
   const sessions: Omit<TranscriptSessionSummary, "overview">[] = [];
-  // Bound work before authorization; denied rows advance the continuation too.
   const { entries, hasMore } = await store.listReadEntries({ limit: TRANSCRIPTS_LIST_MAX, offset });
   ctx.assertCallerActive?.();
   let scanned = 0;
@@ -299,8 +296,6 @@ async function summarizeExisting(params: {
 }) {
   const selection = await resolveTranscriptToolSession({ ...params, action: "summarize" });
   params.ctx.assertCallerActive?.();
-  // Finalization owns notes through export. Older model results must not
-  // overwrite it, even while the same capture reservation is still held.
   const ownsSummary = () =>
     isTranscriptSelectionOwned(selection) &&
     (!selection.selectedActive || selection.selectedActive.session === selection.session) &&
@@ -393,8 +388,6 @@ async function statusTranscripts(ctx: TranscriptsRuntimeContext) {
       source: entry.session.source,
       cleanupPending: entry.cleanupPending === true,
     }));
-  // Three complete canonical selectors keep this model-facing section under 1 KiB.
-  // Recovery handles take priority; structured details retain the full authorized list.
   const displayActive = active.toSorted((left, right) =>
     left.selector.localeCompare(right.selector),
   );
@@ -435,7 +428,6 @@ async function statusTranscripts(ctx: TranscriptsRuntimeContext) {
       title: entry.title ? truncateUtf16Safe(entry.title, 120) : undefined,
       ...(entry.cleanupPending ? { cleanupPending: true } : {}),
     });
-    // Keep complete handles and source context within the shared display budget.
     if (line.length + 1 > remainingChars) {
       continue;
     }
@@ -465,7 +457,6 @@ export function createTranscriptsTool(options: {
   agentId?: string;
   caller?: TranscriptToolCaller;
   assertCallerActive?: () => void;
-  /** The turn has no human or operator identity to authorize transcript access. */
   callerUnavailable?: true;
   config?: OpenClawConfig;
 }): AnyAgentTool {

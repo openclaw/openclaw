@@ -261,6 +261,13 @@ provider credentials. The required placement checks the node's model and
 credentials before running the turn. Explicit Gateway account pins still require
 that account to be available.
 
+The model picker also allows configured OpenClaw models on this required worker
+route when the Gateway has no provider credential. Their authentication remains
+unknown until worker admission checks the node; this does not advertise the node's
+private model catalog or claim the provider is reachable. Other harnesses,
+configured account pins, and linked personal defaults keep their own authentication
+requirements.
+
 **Current limitation:** optional profiles still use Gateway model availability
 and auth checks for explicit model/runtime selection; worker proxy auth values
 do not satisfy those checks. The model picker is not a catalog of the node's model
@@ -380,6 +387,27 @@ Before downgrading either service to a build without this feature:
 - The runtime guards literal credential reflection, including stream fragments
   and normalized values. This is not general data-loss prevention or an isolation
   boundary against code running as the node's operating-system user.
+
+## Observe model calls
+
+To observe worker-local inference, subscribe to the Node.js
+`openclaw.worker.model` diagnostics channel in the Gateway process before
+starting the turn. The Gateway enables reporting when the worker supports
+`worker-model-observation-v1` and the channel has a subscriber. Keep the
+callback short and handle errors inside it. Node runs subscribers synchronously
+and treats thrown errors as uncaught exceptions.
+
+Group events by `modelCallId`. A call emits `started`, zero or more `attempt`
+events, and one of `succeeded`, `failed`, or `cancelled`. Each attempt reports
+one provider `fetch` that settled on the model's inference route. A retry that
+calls `fetch` again gets its own attempt number. A replay inside a single
+`fetch` (for example, after HTTP 421) shares that number and only the final
+status is visible. A rejected fetch reports `transportError: true`.
+
+Delivery is best effort. A fetch still pending when the call ends has no
+attempt event. The worker can also drop observations on disconnect or when
+its queue fills. Use these events to diagnose retries. Provider receipts and
+billing require separate evidence.
 
 ## Verification
 

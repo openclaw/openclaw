@@ -1,3 +1,4 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import {
@@ -20,8 +21,13 @@ import {
 import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
+import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
+import {
+  parkedChatQueueRows,
+  resumeParkedChatQueueItem,
+  setChatQueuePaused,
+} from "./chat-queue-pause.ts";
 import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { deliverChatQueueItem } from "./chat-send-delivery.ts";
@@ -57,15 +63,10 @@ const resetRetryState = (
     !entry.attachmentStorageError &&
     entry.queueMode !== "steer" &&
     !entry.intent;
-  // An ID-less post-clear review barrier has no transport attempt to preserve.
   const attempted = !renewAdmission && hasAttemptedChatDelivery(entry);
   return {
     ...entry,
-    // Local payload failure cannot erase an uncertain transport attempt. Keep its
-    // identity until the explicitly admitted retry actually reaches transport.
     sendAttempts: attempted ? entry.sendAttempts : 0,
-    // A failed delivery keeps its diagnostic while an explicit retry waits for
-    // run admission; the transcript uses it to retain the same optimistic row.
     sendError: entry.sendState === "failed" ? entry.sendError : undefined,
     sendRequestStartedAtMs: attempted ? entry.sendRequestStartedAtMs : undefined,
     sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
@@ -75,6 +76,12 @@ const resetRetryState = (
 };
 
 export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
+  if (id.startsWith("pending-input:")) {
+    return mutateChatPendingInput(host, {
+      kind: "steer-queued",
+      inputId: id.slice("pending-input:".length),
+    });
+  }
   if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
     return;
   }
@@ -94,22 +101,13 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
   await retryQueuedChatMessage(host, id);
 }
 
-/**
- * Moves a queued row to the target row's position in its own movable segment. A locked row
- * ends that segment, so the move can never carry a message past work the drain
- * is still waiting on. Every changed row commits as one durable unit, so a
- * storage failure mid-permutation leaves the prior order intact instead of a
- * partially reshuffled queue.
- */
 type ChatQueueMoveResult = "moved" | "rejected" | "noop";
 
-/** Resume after Stop: the head row sends now, or after a run the user started meanwhile. */
 export function resumeChatQueue(host: ChatHost): void {
   setChatQueuePaused(host, false);
   void flushChatQueueForEvent(host);
 }
 
-/** Discards the rows Stop parked; an open row edit keeps its source and draft. */
 export function clearChatQueue(host: ChatHost): void {
   const parked = parkedChatQueueRows(host);
   for (const item of host.chatQueue) {
@@ -138,8 +136,6 @@ export function moveQueuedChatMessage(
     return "rejected";
   }
   const scope = owner.snapshot(host, located.scope);
-  // Stable targets survive display filtering and intervening queue changes.
-  // Inspect edits before splitting so crossing a peer's edit remains a visible conflict.
   const offeredSegment = chatQueueMovableSegments(scope).find((rows) =>
     rows.some((row) => row.id === id),
   );
@@ -169,7 +165,6 @@ export function moveQueuedChatMessage(
   const reordered = scope
     .map((item) => movedById.get(item.id) ?? item)
     .toSorted(compareChatQueueOrder);
-  // Expanding equal positions must not carry a row across a locked neighbor.
   if (reordered.some((item, index) => !segmentIds.has(item.id) && scope[index]?.id !== item.id)) {
     return "noop";
   }
@@ -195,8 +190,9 @@ export function moveQueuedChatMessage(
 export async function retryQueuedChatMessage(
   host: ChatHost,
   id: string,
-  canDispatch?: () => boolean,
+  automatic?: { canDispatch: () => boolean },
 ) {
+  const canDispatch = automatic?.canDispatch;
   if (
     chatProviderReviewRow(host)?.providerReview ||
     isInitialChatHistoryUnavailable(host) ||
@@ -227,6 +223,9 @@ export async function retryQueuedChatMessage(
   const owner = chatOutboxOwner(host);
   const located = owner.locate(host, item.id);
   if (!located) {
+    return;
+  }
+  if (automatic && parkedChatQueueRows(host, located.scope)?.has(id)) {
     return;
   }
   const needsReviewedBinding =
@@ -263,6 +262,9 @@ export async function retryQueuedChatMessage(
           setChatError(host, chatOfflineQueueStorageError());
           return;
         }
+        if (!automatic) {
+          resumeParkedChatQueueItem(host, located.scope, id);
+        }
         await deliverChatQueueItem(host, retry, {
           routingSessionKey: retry.sessionKey ?? host.sessionKey,
           storageMode: "memory",
@@ -287,6 +289,9 @@ export async function retryQueuedChatMessage(
     return;
   }
   const outbox = retried.scope;
+  if (!automatic) {
+    resumeParkedChatQueueItem(host, outbox, id);
+  }
   const explicitAdmission = retry.queueMode || retriesFailedDelivery || retriesAttempted;
   const options: QueuedChatSendOptions | undefined = explicitAdmission
     ? {
@@ -296,10 +301,9 @@ export async function retryQueuedChatMessage(
       }
     : undefined;
   const connectionIsCurrent = captureChatConnectionOwner(host);
-  const [{ scheduleStoredChatOutboxDrain }, { chatOutboxDrainDependencies }] = await Promise.all([
-    import("./chat-outbox-drain.ts"),
-    import("./chat-send-delivery.runtime.ts"),
-  ]);
+  const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } = await retryControlUiImport(
+    () => import("./chat-send-delivery.runtime.ts"),
+  );
   if (!connectionIsCurrent() || (canDispatch && !canDispatch())) {
     return;
   }

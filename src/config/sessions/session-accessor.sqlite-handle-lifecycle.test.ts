@@ -30,6 +30,7 @@ import {
 } from "./session-accessor.js";
 import { readSessionTranscriptMessageEventPage } from "./session-accessor.sqlite-active-events.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
+import { clearHistoryNavigation } from "./session-accessor.sqlite-history.test-support.js";
 import { applySessionEntryCanonicalReplacements } from "./session-accessor.sqlite-replacement-projection.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { enforceSqliteSessionHistoryDiskBudget } from "./session-history-eviction.js";
@@ -51,7 +52,6 @@ const archiveMaterializationHook = vi.hoisted(() => ({
   afterMaterialize: undefined as (() => void) | undefined,
 }));
 
-// Close the cached handle after the real archive worker yields back to its caller.
 vi.mock("./session-accessor.sqlite-archive.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./session-accessor.sqlite-archive.js")>();
   return {
@@ -132,7 +132,6 @@ describe("SQLite session handle lifecycle", () => {
 
     expect(() => loadTranscriptEventsSync(scope)).toThrow(SyntaxError);
     expect(database.db.isTransaction).toBe(false);
-    // A leaked iterator can retain a read lock even after the transaction rolls back.
     expect(database.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({
       busy: 0,
     });
@@ -208,7 +207,6 @@ describe("SQLite session handle lifecycle", () => {
           }
         });
       if (route === "native") {
-        // Released opaque guards retain the synchronous reader used by this batching proof.
         await withSessionTranscriptWriteAssertion(scope, () => {}, read);
       } else {
         await read();
@@ -264,15 +262,10 @@ describe("SQLite session handle lifecycle", () => {
       }),
     ];
     await persist(messages);
-    runOpenClawAgentWriteTransaction((database) => {
-      database.db
-        .prepare(`UPDATE transcript_events
-          SET navigation_type = NULL, navigation_custom_type = NULL,
-              navigation_display = 0, message_role = NULL, navigation_last_type = NULL,
-              navigation_last_custom_type = NULL, navigation_valid = 1
-          WHERE session_id = ?`)
-        .run(scope.sessionId);
-    }, databaseOptions());
+    runOpenClawAgentWriteTransaction(
+      (database) => clearHistoryNavigation(database, scope.sessionId),
+      databaseOptions(),
+    );
     const facts = await withTranscriptWriteLock(scope, (transcript) =>
       transcript.readMessageFacts({
         idempotencyKeys: ["old-delivery"],
@@ -340,7 +333,6 @@ describe("SQLite session handle lifecycle", () => {
         {
           message: { role: "user", content: "append after close" },
           shouldAppend: async () => {
-            // The callback owns writer admission; evict only its cached host handle.
             evictHandle(planningDatabase);
             return true;
           },
@@ -519,7 +511,6 @@ describe("SQLite session handle lifecycle", () => {
         }),
       ]);
       assert(outcome.kind === "rejected", "Projection wait must reject after cancellation");
-      // Status reads keep the reason; native timer cancellation wraps it.
       if (outcome.error !== abortReason) {
         assert(outcome.error instanceof Error);
         expect(outcome.error.name).toBe("AbortError");

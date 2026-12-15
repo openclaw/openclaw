@@ -1,12 +1,7 @@
-// Device tokens bound to the authenticated endpoint key (spec section 5 step 6,
-// G5). A token issued over the tunnel records the device key W that obtained
-// it; presenting it from any other W, or relayed without the W it was issued
-// to, is refused and logged as a security event. The bindings are read from the
-// local claw record once at Gateway start, whatever the Labs switch says, so a
-// restart with the switch off keeps refusing tunnel-issued tokens on ordinary
-// ingress. Without saved bindings no owner is published and nothing here runs.
+import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
+import { listApprovedPairedDeviceRoles } from "../../infra/device-pairing-identity.js";
+import type { PairedDevice } from "../../infra/device-pairing.types.js";
 
-/** One recorded binding: the token of (device, role) belongs to `peerKey`. */
 export type DeviceTokenBinding = {
   device_id: string;
   role: string;
@@ -14,13 +9,10 @@ export type DeviceTokenBinding = {
   bound_at: number;
 };
 
-/** The binding owner the OpenClaw ID service publishes while it is on. */
 export type DeviceTokenBindingOwner = {
-  /** The bound peer key of a device token, if any. Synchronous: served from memory. */
   lookup(deviceId: string, role: string): string | undefined;
-  /** Records that a token was issued to `peerKey` (write-through to the claw record). */
   record(deviceId: string, role: string, peerKey: string): Promise<void>;
-  /** Reports a refused token for the security log. */
+  forget(tokens: ReadonlyArray<{ deviceId: string; role: string; peerKey: string }>): Promise<void>;
   reportMismatch(event: {
     deviceId: string;
     role: string;
@@ -29,32 +21,40 @@ export type DeviceTokenBindingOwner = {
   }): void;
 };
 
-/** Why a device token was refused on this connection. */
 type DeviceTokenPeerRefusal = "device-token-peer-mismatch" | "device-token-bindings-unreadable";
 
-// "unreadable": the saved bindings could not be read, so no device token can be
-// told apart from a tunnel-issued one and every device token is refused.
 let owner: DeviceTokenBindingOwner | "unreadable" | undefined;
 let loading: Promise<void> = Promise.resolve();
 
-/** Publishes or clears the binding owner (the OpenClaw ID service does this). */
+export function openclawIdPeerKeyOf(attribution: {
+  kind: string;
+  peerKey?: string;
+}): string | undefined {
+  return attribution.kind === "openclaw-id-tunnel" ? attribution.peerKey : undefined;
+}
+
 export function setDeviceTokenBindingOwner(
   next: DeviceTokenBindingOwner | "unreadable" | undefined,
 ): void {
   owner = next;
 }
 
-/** Holds every device-token check until the Gateway-start binding read settles. */
 export function setDeviceTokenBindingsLoading(next: Promise<void>): void {
   loading = next;
 }
 
-/**
- * Decides whether a verified device token may be used on this connection.
- * `peerKey` is the relayed connection's authenticated W, or undefined for any
- * other ingress. Tokens issued over the tunnel are usable only from their W;
- * relayed connections may use only tokens bound to their own W.
- */
+export async function prepareDeviceTokenBindingLookup(): Promise<
+  (deviceId: string, role: string) => string | undefined
+> {
+  await loading;
+  return (deviceId, role) => {
+    if (owner === "unreadable") {
+      throw new Error("OpenClaw ID device-token bindings are unavailable");
+    }
+    return owner?.lookup(deviceId, role);
+  };
+}
+
 export async function checkDeviceTokenPeer(params: {
   deviceId: string;
   role: string;
@@ -71,7 +71,6 @@ export async function checkDeviceTokenPeer(params: {
   try {
     boundTo = owner.lookup(params.deviceId, params.role);
   } catch {
-    // An uncertain claw commit cannot distinguish unbound tokens from newly bound ones.
     return { ok: false, reason: "device-token-bindings-unreadable" };
   }
   if (boundTo === undefined && params.peerKey === undefined) {
@@ -89,13 +88,67 @@ export async function checkDeviceTokenPeer(params: {
   return { ok: false, reason: "device-token-peer-mismatch" };
 }
 
-/** Records the binding of a token just issued to a relayed connection. */
+export function isOpenClawIdBrowserDevice(
+  device: Pick<PairedDevice, "clientId" | "role" | "roles">,
+): boolean {
+  return (
+    device.clientId === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+    !listApprovedPairedDeviceRoles(device).includes("node")
+  );
+}
+
+export function hasOpenClawIdOperatorBinding(deviceId: string): boolean {
+  if (!owner || owner === "unreadable") {
+    return false;
+  }
+  try {
+    return owner.lookup(deviceId, "operator") !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+export async function recordTokenlessOpenClawIdOperator(
+  deviceId: string,
+  peerKey: string,
+): Promise<void> {
+  if (!owner || owner === "unreadable") {
+    return;
+  }
+  try {
+    if (owner.lookup(deviceId, "operator") !== peerKey) {
+      await owner.record(deviceId, "operator", peerKey);
+    }
+  } catch {}
+}
+
+export async function forgetDeviceTokenBindings(
+  deviceId: string,
+  roles: readonly string[],
+): Promise<void> {
+  if (!owner || owner === "unreadable") {
+    return;
+  }
+  const current = owner;
+  const tokens = roles.flatMap((role) => {
+    const peerKey = current.lookup(deviceId, role);
+    return peerKey ? [{ deviceId, role, peerKey }] : [];
+  });
+  if (tokens.length > 0) {
+    await current.forget(tokens);
+  }
+}
+
 export async function recordDeviceTokenPeer(params: {
   deviceId: string;
   role: string;
   peerKey: string | undefined;
 }): Promise<void> {
-  if (owner && owner !== "unreadable" && params.peerKey) {
-    await owner.record(params.deviceId, params.role, params.peerKey);
+  if (!params.peerKey) {
+    return;
   }
+  if (!owner || owner === "unreadable") {
+    throw new Error("OpenClaw ID device-token bindings are unavailable; refusing a relayed token");
+  }
+  await owner.record(params.deviceId, params.role, params.peerKey);
 }

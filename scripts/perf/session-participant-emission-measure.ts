@@ -1,20 +1,3 @@
-/**
- * Real native participant writes and their post-commit lifecycle notifications.
- * Seeds 10,000 sessions, then rotates count-only contributions through ten hot
- * sessions. One real lifecycle listener counts publications; no simulated socket
- * fanout, Gateway latency, or whole-Gateway savings are claimed.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-participant-emission-measure.ts \
- *   --output .local/participant-candidate --iterations 3000
- * Add --allocation for a separate sampled-allocation pass including collected
- * objects. Alternate fresh baseline/candidate processes. --owner-file <path>
- * substitutes a saved session-accessor.sqlite-participants.native.ts while keeping
- * its imports in this checkout. This workload measures only the native writer.
- * Acceptance: unchanged public participant projection and exact aggregate counts,
- * fewer lifecycle notifications, and no material CPU/allocation regression.
- * Setup, warmup, final-state verification and cleanup are outside the measured
- * window. Results and synthetic state remain in --output for caller-owned cleanup.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -24,6 +7,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -127,12 +111,7 @@ try {
   globalThis.gc();
   const inspector = values.allocation ? new Session() : undefined;
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const hostLoadBefore = loadavg();
   const cpuBefore = process.threadCpuUsage();

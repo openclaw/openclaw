@@ -1,8 +1,3 @@
-// Run with node --import ./scripts/tsx.mjs and --repo <built runtime> --output <fresh directory>.
-// Count mode also requires --observer-root <frozen SQL harness>; --mode profile captures each thread.
-// Native source update + Gateway diagnostic. The caller owns the timing lock/quiet-host gate.
-// Synthetic fixtures only; no QA test watchdog is changed and no live state is read.
-// --retained-wal leaves committed WAL at CLI entry.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -71,7 +66,6 @@ assert.ok(!fs.existsSync(output), "--output must not already exist");
 fs.mkdirSync(output, { recursive: true });
 const scratchParent = process.env.TMPDIR;
 assert.ok(scratchParent, "Set TMPDIR to the lane's internal-disk scratch directory");
-// An explicit root is created fresh and owned by this invocation, with the same cleanup.
 const scratch = values["scratch-root"]
   ? path.resolve(values["scratch-root"])
   : fs.mkdtempSync(path.join(scratchParent, "doctor-direct-"));
@@ -86,7 +80,6 @@ if (values["scratch-root"]) {
 for (const name of ["home", "state", "cache"]) {
   fs.mkdirSync(path.join(scratch, name));
 }
-// Isolate the harness itself before importing QA modules, as well as its owned child.
 Object.assign(process.env, {
   HOME: path.join(scratch, "home"),
   OPENCLAW_HOME: path.join(scratch, "home"),
@@ -118,8 +111,6 @@ if (mode === "count") {
 const profileDir = path.join(output, "profiles");
 fs.mkdirSync(profileDir);
 const probe = path.join(output, "probe.cjs");
-// Probe-only propagation is necessary: QA strips NODE_OPTIONS for child commands,
-// and the fresh Doctor explicitly discards execArgv. Production launchers stay intact.
 fs.writeFileSync(
   probe,
   String.raw`
@@ -293,8 +284,6 @@ async function stopOwned(owned: Owned) {
   owned.stop ??= (async () => {
     assert.ok(stopTree);
     await stopTree(owned.child);
-    // The repository process-group owner uses bounded SIGTERM/SIGKILL settlement.
-    // Pipe drain is separately bounded, as in the QA lifecycle owner.
     let timer: NodeJS.Timeout | undefined;
     try {
       await Promise.race([
@@ -402,6 +391,10 @@ try {
       ...cfg.plugins.entries.codex,
       config: { appServer: { command: "/synthetic/custom-codex" } },
     };
+    cfg.agents!.defaults!.models!["openai/gpt-5.6-sol"] = {
+      agentRuntime: { id: "codex" },
+      params: { responsesServerCompaction: true, responsesCompactThreshold: 80_000 },
+    };
     summary.customCodexCommand = true;
   }
   if (values["standing-advisories"]) {
@@ -445,7 +438,6 @@ try {
         },
       }),
     );
-    // The loader observes this still-supported import and emits its real dated SDK notice.
     fs.writeFileSync(
       path.join(pluginRoot, "channel.js"),
       `import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
@@ -488,7 +480,6 @@ export default { id: "postpass-advisory", register(api) { api.registerChannel({ 
     cfg.channels[id] = { enabled: true, dmPolicy: "allowlist", allowFrom: peers };
     cfg.session = { ...cfg.session, dmScope: "main" };
     cfg.bindings = [...(cfg.bindings ?? []), { agentId: "qa", match: { channel: id } }];
-    // Doctor inspects authenticated LAN config; the proof Gateway still binds loopback below.
     cfg.gateway.bind = "lan";
     summary.standingAdvisories = {
       channel: id,
@@ -620,7 +611,6 @@ export default { id: "postpass-advisory", register(api) { api.registerChannel({ 
         });
       },
     );
-    // Attach now: the Gateway may exit before readiness has started awaiting it.
     void ended.catch(() => {});
     const closed = new Promise<void>((resolve) => {
       child.once("close", () => resolve());
@@ -715,7 +705,6 @@ export default { id: "postpass-advisory", register(api) { api.registerChannel({ 
     } finally {
       database.close();
     }
-    // Restore the committed family after close checkpoints it, omitting the rebuildable index.
     fs.copyFileSync(path.join(saved, "main"), filename);
     fs.copyFileSync(path.join(saved, "wal"), `${filename}-wal`);
     fs.rmSync(`${filename}-shm`, { force: true });
@@ -728,7 +717,6 @@ export default { id: "postpass-advisory", register(api) { api.registerChannel({ 
   summary.updateArgs = updateArgs;
   async function update(label: string, runtimeRoot: string) {
     assert.equal(gitHead(runtimeRoot), driverSha, "Each update must start from the common driver");
-    // Serialize the updater's real dependency installation with the campaign.
     while (true) {
       assert.ok(!interrupted, "Diagnostic interrupted");
       try {

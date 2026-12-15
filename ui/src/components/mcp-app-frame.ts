@@ -21,7 +21,6 @@ export function buildMcpAppFrameHostContext(
   const rect = element?.getBoundingClientRect();
   const touch = navigator.maxTouchPoints > 0 || window.matchMedia?.("(pointer: coarse)").matches;
   const themeMode = document.documentElement.dataset.themeMode;
-  // The SDK schema preserves optional style values while normalizing its complete key map.
   return McpUiHostContextSchema.parse({
     theme:
       themeMode === "light" || themeMode === "dark"
@@ -43,9 +42,6 @@ export function buildMcpAppFrameHostContext(
       hover: window.matchMedia?.("(hover: hover)").matches,
     },
     safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
-    // Additive alongside `theme`: the string says which appearance is active,
-    // these say what it actually resolves to. Republished by the same theme
-    // subscription that re-sends this context.
     styles: { variables: collectMcpAppStyleVariables() },
   });
 }
@@ -54,19 +50,44 @@ export function loadMcpAppSandbox(
   iframe: HTMLIFrameElement,
   url: string,
   addCleanup: AddCleanup,
+  onReload: () => void,
+  sandboxShellHtml?: string,
 ): Promise<void> {
+  const sandboxOrigin = new URL(url).origin;
   const ready = new Promise<void>((resolve, reject) => {
+    let readyReceived = false;
     const timeout = window.setTimeout(() => {
       cleanup();
       reject(new Error(t("mcpApp.errors.sandboxTimedOut")));
     }, 15_000);
     const onMessage = (event: MessageEvent) => {
+      if (event.source !== iframe.contentWindow || event.origin !== sandboxOrigin) {
+        return;
+      }
       if (
-        event.source === iframe.contentWindow &&
-        event.data?.method === "ui/notifications/sandbox-proxy-ready"
+        event.data?.method === "ui/notifications/sandbox-bootstrap-ready" &&
+        event.data?.params?.version === 1 &&
+        sandboxShellHtml !== undefined
       ) {
-        cleanup();
-        resolve();
+        iframe.contentWindow?.postMessage(
+          {
+            jsonrpc: "2.0",
+            method: "ui/notifications/sandbox-bootstrap-shell",
+            params: { html: sandboxShellHtml },
+          },
+          sandboxOrigin,
+        );
+        return;
+      }
+      if (event.data?.method === "ui/notifications/sandbox-proxy-ready") {
+        if (readyReceived) {
+          cleanup();
+          onReload();
+        } else {
+          readyReceived = true;
+          window.clearTimeout(timeout);
+          resolve();
+        }
       }
     };
     const stop = listen(window, "message", onMessage);
@@ -104,7 +125,7 @@ export async function waitForMcpAppInitialization(
   }
 }
 
-export async function waitForMcpAppHandlerRegistration(): Promise<void> {
+export async function waitForMcpAppPaint(): Promise<void> {
   await Promise.race([
     new Promise<void>((resolve) => {
       window.requestAnimationFrame(() => {

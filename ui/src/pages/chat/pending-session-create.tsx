@@ -1,5 +1,4 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
-import { buildAgentOnboardingGreeting } from "../../../../src/shared/agent-onboarding.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { readDeletedSessionStartup } from "../../app/deleted-session-startup.ts";
@@ -10,17 +9,15 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
-import { resolveSessionDisplayName } from "../../lib/session-display.ts";
+import { isSessionTitlePending, resolveSessionDisplayName } from "../../lib/session-display.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { defineSolidBridge } from "../../lib/solid-bridge.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { CreationComposer } from "../new-session/creation-composer-render.tsx";
 import { NewSessionBody } from "../new-session/draft-body.solid.tsx";
-import { ChatAvatar } from "./chat-avatar-view.tsx";
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { createComposerQuestions } from "./components/chat-composer-questions.ts";
 import { ChatComposer, resetChatComposerState } from "./components/chat-composer.tsx";
-import { MessageMarkdown } from "./components/chat-message-text-view.tsx";
 import { ChatPaneHeader } from "./components/chat-pane-header.tsx";
 import type { ChatPaneHeaderProps } from "./components/chat-pane-header.types.ts";
 import { ChatPaneMobileHeader } from "./components/chat-pane-mobile-header.tsx";
@@ -38,7 +35,6 @@ type PendingSessionCreateProps = {
   gatewayStatus?: GatewayStatusProps | null;
 };
 
-/** Draft-owned input stays local; real pane controllers mount after acceptance. */
 function PendingSessionCreateContent(
   props: PendingSessionCreateProps,
   context: ApplicationContext,
@@ -66,7 +62,6 @@ function PendingSessionCreateContent(
   };
   const closeImage = () => openImage(null);
   onSettled(() => {
-    // These events revoke image custody synchronously, even between render commits.
     const stopGateway = context.gateway.subscribe(closeImage);
     const stopCreate = context.chatSubmissions.subscribeCreate(closeImage);
     return () => {
@@ -124,7 +119,6 @@ function PendingSessionCreateContent(
       : submissions.readCreateMessage(props.sessionKey);
     const creationComposer = composerProjection()?.read();
     const displayName = pendingCreate?.displayName;
-    // A background start can be opened from the Gateway's row before it answers.
     const row = context.sessions.state.result?.sessions.find(
       (candidate) => candidate.key === props.sessionKey,
     );
@@ -132,7 +126,6 @@ function PendingSessionCreateContent(
     const agent = context.agents.state.agentsList?.agents.find((entry) => entry.id === agentId);
     const creatingAgent =
       pendingCreate !== undefined && context.agents.state.pendingAgent?.id === agentId;
-    // Foreground handoffs await a generated title; a background start is plainly "New session".
     const background = pendingCreate !== undefined && pendingCreate !== submissions.readCreate();
     const statusLabel =
       snapshot.phase !== "connected"
@@ -140,8 +133,6 @@ function PendingSessionCreateContent(
         : creatingAgent
           ? t("agentChip.creatingAgent")
           : (chatStartupStatusLabel(null, startup) ?? t("newSession.starting"));
-    // Reuse the chat chrome without mounting session controllers or granting
-    // mutation access to an identity that the Gateway has not admitted yet.
     const noAction = () => {};
     return {
       submitting,
@@ -154,7 +145,10 @@ function PendingSessionCreateContent(
         title:
           displayName ??
           (row ? resolveSessionDisplayName(props.sessionKey, row) : t("newSession.title")),
-        titlePending: submitting && !displayName && !row && !background,
+        titlePending:
+          submitting &&
+          !displayName &&
+          (row ? isSessionTitlePending(props.sessionKey, row) : !background),
         session: undefined,
         incognito: isIncognitoSessionKey(props.sessionKey),
         catalog: false,
@@ -185,7 +179,6 @@ function PendingSessionCreateContent(
         errorAction: errorAction
           ? {
               ...errorAction,
-              // Placement recovery needs its recovery scope; a background retry only a connection.
               disabled:
                 snapshot.phase !== "connected" ||
                 (!failure && !snapshot.client?.recoveryScopeReady),
@@ -204,29 +197,6 @@ function PendingSessionCreateContent(
             : undefined,
         renderDraft: () => (
           <div class="new-session-page__starting chat-thread-inner">
-            <Show when={creatingAgent}>
-              {/* The shared greeting is a presentation preview; only the Gateway persists it. */}
-              <div class="chat-group assistant">
-                <ChatAvatar
-                  role="assistant"
-                  assistant={{
-                    agentId,
-                    name: displayName ?? t("agentChip.newAgent"),
-                    avatar: null,
-                  }}
-                />
-                <div class="chat-group-messages">
-                  <div class="chat-bubble chat-bubble--first">
-                    <MessageMarkdown
-                      markdown={buildAgentOnboardingGreeting(displayName)}
-                      messageKey={`${composerId}-greeting`}
-                      options={{ role: "assistant", isStreaming: false }}
-                      markdownOptions={{ codeBlockChrome: "none" }}
-                    />
-                  </div>
-                </div>
-              </div>
-            </Show>
             <div class="chat-group assistant chat-group--working">
               <div class="chat-group-messages">
                 <ChatWorkingIndicator
@@ -271,16 +241,13 @@ function PendingSessionCreateContent(
     <>
       <div class="sidebar-region">
         <div class="sidebar-region__header">
-          {/* Phones show the admitted chat's own header from the first frame; its
-              session controls stay disabled until the Gateway accepts the session. */}
+          {}
           <Show when={props.mergedChrome} fallback={<ChatPaneHeader {...view().header} />}>
             <ChatPaneMobileHeader
-              active
               title={view().header.title}
               titlePending={view().header.titlePending}
               incognito={view().header.incognito}
               navDrawerOpen={props.navDrawerOpen}
-              panelsOpen={false}
               notice={
                 props.gatewayStatus?.kind && props.gatewayStatus.kind !== "connected"
                   ? {

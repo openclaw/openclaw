@@ -50,7 +50,6 @@ it.each(["source replacement", "transport refresh"] as const)(
       path: support.testState.stateDb.path,
       now: () => support.testState.nowMs,
     });
-    // Gate only timing; the original manager guard still reaches the actual native store.
     const begin = vi.fn<WorkerInferenceStore["begin"]>(async (...args) => {
       entered.resolve();
       await proceed.promise;
@@ -70,7 +69,7 @@ it.each(["source replacement", "transport refresh"] as const)(
       inference,
       isStopping: () => false,
       now: () => support.testState.nowMs,
-      withLock: (key, task) => locks.enqueue(key, task),
+      withTurnLock: (key, task) => locks.enqueue(key, task),
     });
     let first: ReturnType<typeof rpc.startInference> | undefined;
     let reconnected: ReturnType<typeof rpc.startInference> | undefined;
@@ -105,13 +104,12 @@ it.each(["source replacement", "transport refresh"] as const)(
       ]);
       let nextIdentity = identity;
       if (change === "source replacement") {
-        // Same claim, run, target, and registry authority; only the bound source owner changes.
         await bind();
         const successor = getWorkerTurnExecutionIdentityCapability(placements, claim);
         assert(successor, "Reconnect fixture did not capture its successor source");
         expect(successor).not.toBe(original);
         expect(() => successor.receiptAuthority()).not.toThrow();
-        expect(() => original.receiptAuthority()).toThrow("worker turn authority changed");
+        expect(() => original.receiptAuthority()).toThrow("worker turn ended");
       } else {
         const credentialHash = await renewCredential("reconnected-fixture");
         nextIdentity = { ...identity, credentialHash };

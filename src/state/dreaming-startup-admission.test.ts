@@ -249,7 +249,7 @@ it.for(["inspection", "preparation"] as const)(
           async (admission, activate) => {
             const joining = createDeferredCore();
             const observer = admission.observation;
-            const wait = observer.waitForAgentPreparation.bind(observer);
+            const wait = observer.waitForAgentPreparation;
             vi.spyOn(observer, "waitForAgentPreparation").mockImplementation((...args) => {
               expect(getAgentDatabaseStartupAdmission()).toBeUndefined();
               const preparation = wait(...args);
@@ -257,7 +257,6 @@ it.for(["inspection", "preparation"] as const)(
               return preparation;
             });
             const startup = fixture.start();
-            // Startup returns while background cleanup waits for database preparation.
             await withinTest(startup, signal);
             await withinTest(joining.promise, signal);
             const prepared = wait("main", { env: state.env });
@@ -303,7 +302,7 @@ it("does not wait for unrelated pending agents when the selected agent is prepar
       await expect(
         cleanupSessionLifecycleArtifacts({ ...cleanupParams, agentId: "healthy" }),
       ).resolves.toEqual(emptyCleanup);
-      expect(admission.hasPendingAgents).toBe(true);
+      expect(admission.observation.hasPendingAgents).toBe(true);
     });
   });
 });
@@ -361,7 +360,6 @@ it("does not warn when fresh agent stores are created during dreaming startup cl
         }
         expect(fs.existsSync(state.agentDir(params.agentId))).toBe(false);
         const pending = cleanup(params);
-        // First creation races after the real cleanup captures the absent source.
         createStore(params.agentId);
         startedAgents.push(params.agentId);
         if (startedAgents.length === agentIds.length) {
@@ -448,7 +446,6 @@ it.for([
     );
     const runtime = (getPluginOriginalValue(registeredRuntime, instance) ??
       registeredRuntime) as typeof registeredRuntime;
-    // Service restarts reopen indexes only after a manager has run in this process.
     const earlier = await runtime.getMemorySearchManager({ cfg: config, agentId: "main" });
     assert(earlier.manager, earlier.error ?? "Expected an earlier memory manager");
     await runtime.closeAllMemorySearchManagers?.();
@@ -467,7 +464,7 @@ it.for([
         async (admission, activate) => {
           const joined = createDeferredCore();
           const observer = admission.observation;
-          const wait = observer.waitForAgentPreparation.bind(observer);
+          const wait = observer.waitForAgentPreparation;
           let joinedPreparation = false;
           vi.spyOn(observer, "waitForAgentPreparation").mockImplementation((...args) => {
             const preparation = wait(...args);
@@ -477,7 +474,6 @@ it.for([
           });
           owner.bindGateway();
           try {
-            // Gateway releases preparationReady only after plugin services return.
             await withinTest(Promise.resolve(service.start(context)), signal);
             await withinTest(Promise.race([joined.promise, acquired.promise]), signal);
             expect(joinedPreparation).toBe(true);

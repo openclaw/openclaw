@@ -1,14 +1,3 @@
-// Run: node --import ./scripts/tsx.mjs scripts/perf/worktree-index-metadata-measure.ts
-// --base-file <saved-checkout-apfs.ts> selects the previous owner; --allocation
-// runs a separate sampled-heap pass. Default: 2,000 copies after 20 warmups.
-// Exercises the real APFS index parser/translator on a 3,000-entry Git v2 index.
-// Synthetic filesystem/metadata adapters exclude native syscalls, worker queues,
-// clone timestamp waits, and Gateway latency. Metadata replies are cloned to
-// represent the fresh objects delivered by a worker. Counts prove boundary work;
-// CPU/allocation describe this owner, not the complete preparation pipeline.
-// Every result must equal an independently constructed destination index.
-// Acceptance: identical index bytes and file coverage, fewer metadata requests,
-// lower CPU or allocation without a material regression in the other metric.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -19,6 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { CloneFileMetadata } from "../../src/infra/fs-safe-copy-worker-contract.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -142,12 +132,7 @@ try {
   }
   state.counts = counts();
   if (values.allocation) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 16384);
   }
   const loadBefore = loadavg();
   const cpuStart = process.cpuUsage();

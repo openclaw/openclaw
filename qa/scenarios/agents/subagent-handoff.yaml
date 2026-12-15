@@ -54,10 +54,10 @@ flow:
                 expr: |-
                   (async () => {
                     const activity = await readSessionToolActivity(env, sessionKey, { allowEmpty: true });
-                    const spawn = activity.find((call) => call.toolName === 'sessions_spawn' && call.completed);
+                    const spawn = activity.find((call) => call.toolName === 'sessions_spawn' && call.completed && call.successful);
                     if (!spawn) { return undefined; }
                     const child = extractQaToolPayload(spawn.result);
-                    if (!spawn.successful || child?.status !== 'accepted' || !child.runId || !child.childSessionKey) {
+                    if (child?.status !== 'accepted' || !child.runId || !child.childSessionKey) {
                       throw new Error('sessions_spawn did not return an accepted child run');
                     }
                     return child;

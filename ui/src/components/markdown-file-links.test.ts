@@ -32,6 +32,13 @@ function linkInfo(input: string) {
   }));
 }
 
+it("does not turn ambiguous repository names into file links in prose or code spans", () => {
+  const source = "See openclaw/openclaw.ai and `openclaw/openclaw.ai` for the website repo.";
+  const fragment = render(source);
+  expect(fileLinks(fragment)).toHaveLength(0);
+  expect(fragment.textContent?.trim()).toBe(source.replaceAll("`", ""));
+});
+
 it.each([
   ["see src/lib/foo.ts for details", "src/lib/foo.ts"],
   ["[x](/Users/a/b.ts)", "/Users/a/b.ts"],
@@ -40,7 +47,58 @@ it.each([
   expect(render(source, {}).querySelector("a[href], a[data-file-path]")).toBeNull();
 });
 
+it.each([
+  ["[Open](file:///Users/me/ws/hello.html)", "/Users/me/ws/hello.html", "Open"],
+  ["[`hello.html`](file://localhost/srv/ws/hello.html)", "/srv/ws/hello.html", "hello.html"],
+  ["[Doc](file:///C:/ws/my%20doc.html)", "C:/ws/my doc.html", "Doc"],
+  ["[Summary](file:///ws/report.html#summary)", "/ws/report.html", "Summary"],
+  ["[Open](file:/ws/report.html)", "/ws/report.html", "Open"],
+  ["[Notes](file:///ws/a%23b.html)", "/ws/a#b.html", "Notes"],
+  ["[Open](sandbox:/ws/hello.html)", "/ws/hello.html", "Open"],
+  ["[Readme](file:///srv/ws/README)", "/srv/ws/README", "Readme"],
+  ["[Readme](sandbox:/workspace/README#intro)", "/workspace/README", "Readme"],
+  ["[Why](file:///srv/ws/why%3F.html)", "/srv/ws/why?.html", "Why"],
+  ["[Escaped](file:///ws/100%2525.txt)", "/ws/100%25.txt", "Escaped"],
+])("opens the local file named by a file URL: %s", (source, path, label) => {
+  const link = workspaceLink(render(source), path);
+  expect(link?.textContent).toBe(label);
+});
+
+it.each([
+  ["[Open](file:///ws/report%3A12)", "/ws/report:12", undefined],
+  ["[Open](file:///ws/app.ts:12)", "/ws/app.ts", "12"],
+])("keeps an encoded colon in the filename: %s", (source, path, line) => {
+  workspaceLink(render(source), path, line);
+});
+
+it.each([
+  "[Open](file://server/share/hello.html)",
+  "[Open](sandbox://server/hello.html)",
+  "[Open](file:///)",
+  "[Open](sandbox:/)",
+  "[Open](file:///ws/bad%E0%A4%A.html)",
+  "[Open](file:///ws/a%2F..%2Fsecret.txt)",
+  "[Open](file:///ws/reports%2Ftoday.html)",
+  "[Open](file:///ws/reports%5Ctoday.html)",
+  "[Open](file:///ws/a%0Ab.txt)",
+])("does not open an unsafe or non-local file URL: %s", (source) => {
+  const fragment = render(source);
+  expect(fileLinks(fragment)).toHaveLength(0);
+  expect(fragment.querySelector("a[href^='file:'], a[href^='sandbox:']")).toBeNull();
+  expect(fragment.textContent?.trim()).toBe("Open");
+});
+
 it.each<[string, string[], string[]?]>([
+  [
+    "src/index.TS ./assets/logo.ai `../assets/logo.ai` /tmp/logo.ai [website repository](openclaw/openclaw.ai)",
+    [
+      "src/index.TS",
+      "./assets/logo.ai",
+      "../assets/logo.ai",
+      "/tmp/logo.ai",
+      "openclaw/openclaw.ai",
+    ],
+  ],
   ["~/n.md ./x.ts ../y.ts f.ts i.csv", ["~/n.md", "./x.ts", "../y.ts"], ["f.ts", "i.csv"]],
   ["rotated logs/app.log.1 but see src/lib/foo.ts.", ["src/lib/foo.ts"], ["logs/app.log.1"]],
   [
@@ -48,7 +106,7 @@ it.each<[string, string[], string[]?]>([
     ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "src/e.ts"],
   ],
   ["prefix:src/a.ts and see src/b.ts", ["src/b.ts"], ["prefix:src/a.ts"]],
-
+  ["C:\\me\\.cfg\\a.json \\\\s\\h\\_x", ["C:\\me\\.cfg\\a.json"], ["\\\\s\\h\\_x"]],
   ["bumped 1.1/1.2 and `2026.9.2`, see v1.2/3.4 [part](assets/part.3mf)", ["assets/part.3mf"]],
   ["`a/x.ts` `x.ts` `i.csv` `f.b()` `n.xyz`", ["a/x.ts", "x.ts", "i.csv"], ["f.b()", "n.xyz"]],
   ["`e\u0301.md` and `C:\\文档\\café.md:9`", ["e\u0301.md", "C:\\文档\\café.md"]],
@@ -62,6 +120,17 @@ it.each<[string, string[], string[]?]>([
   expect(fragment.querySelectorAll("a[data-file-path]")).toHaveLength(paths.length);
   for (const text of preserved) {
     expect(fragment.textContent).toContain(text);
+  }
+});
+
+it("preserves authored Windows file actions before rejecting unsupported schemes", () => {
+  const source = "[Read](C:/repo/notes.md) [Unsafe](javascript:alert)";
+  const link = workspaceLink(render(source), "C:/repo/notes.md");
+  expect(link?.textContent).toBe("Read");
+  for (const options of [{ fileLinks: true }, {}]) {
+    const fragment = render(source, options);
+    expect(fragment.querySelector("a[href]")).toBeNull();
+    expect(fragment.textContent).toContain("Unsafe");
   }
 });
 
@@ -144,7 +213,6 @@ it("scopes authored relative file links to document readers without changing mes
     "/chat/main/notes/readme.md",
   ]);
   expect(fileLinks(document).at(-1)?.dataset.fileDocumentRelative).toBeUndefined();
-  // The render cache must not let either context lend its link behavior to the other.
   expect(render(source, options).innerHTML).toBe(message.innerHTML);
   expect(message.querySelector("[data-file-document-relative]")).toBeNull();
   expect(message.querySelector('a[href="evidence/log.md#details"]')).not.toBeNull();
@@ -187,8 +255,20 @@ it.each<[string, ...Partial<ReturnType<typeof linkInfo>[number]>[]]>([
   expect(linkInfo(input)).toMatchObject(expected);
 });
 
+it("keeps empty file segments and renders even ambiguous full paths with their separator", () => {
+  const expected = new Map([
+    ["src/a.ts", "src/a.ts"],
+    ["/src/a.ts", "/src/a.ts"],
+    ["src//a.ts", "/a.ts"],
+    ["C:\\lib/b.ts", "C:\\lib\\b.ts"],
+    ["C:/lib/b.ts", "C:/lib/b.ts"],
+    ["\\\\server\\share\\c.ts", "share\\c.ts"],
+    ["other/c.ts", "other/c.ts"],
+  ]);
+  expect(shortestFileLabels([...expected.keys(), "other/c.ts"])).toEqual(expected);
+});
+
 it("keeps per-path lookup cost linear as path count grows (performance contract)", () => {
-  // #124230: detect the former O(n²) rescan without wall-clock timing.
   const countMapLookups = (pathCount: number): number => {
     const paths = Array.from({ length: pathCount }, (_, i) => `s/p${i % 50}/m${i}/f${i}.ts`);
     const getSpy = vi.spyOn(Map.prototype, "get");
@@ -201,7 +281,7 @@ it("keeps per-path lookup cost linear as path count grows (performance contract)
   };
 
   const small = countMapLookups(500);
-  const large = countMapLookups(4000); // 8x the paths
+  const large = countMapLookups(4000);
 
   expect(large).toBeGreaterThan(small * 4);
   expect(large).toBeLessThan(small * 16);

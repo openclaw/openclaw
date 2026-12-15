@@ -76,6 +76,7 @@ suite.define(() => {
     const modelSelect = main.locator('[data-chat-model-select="true"]');
     const effortSelect = main.locator('[data-chat-thinking-select="true"]');
 
+    await expect.poll(() => effortSelect.getAttribute("aria-disabled")).toBe("false");
     await effortSelect.click();
     await expect.poll(() => main.locator('[data-chat-thinking-option="off"]').count()).toBe(1);
     expect(await main.locator('[data-chat-thinking-slider="true"]').count()).toBe(0);
@@ -87,7 +88,7 @@ suite.define(() => {
     await modelSelect.click();
     const modelOption = main.locator(`[data-chat-model-option="${modelKey}"]`);
     await revealChatModelOption(main, modelKey);
-    await expect.poll(() => modelOption.textContent()).toContain("262.1k");
+    await expect.poll(() => modelOption.textContent()).toContain("262k");
 
     await page.keyboard.press("Escape");
     await effortSelect.click();

@@ -84,7 +84,6 @@ it("keeps each selected owner's metadata and rejects a replaced lifecycle", () =
         agentRuntime: { id: "openclaw", source: "model" },
       });
     } finally {
-      // Join native ACP maintenance before the shared fixture closes databases and restores env.
       const maintenance = resolveMaintenanceConfig();
       await Promise.all(
         owners.map((owner) =>

@@ -17,31 +17,23 @@ import { XAI_BASE_URL } from "./model-definitions.js";
 import { isXaiGrokProxyBaseUrl } from "./provider-catalog.js";
 import { isXaiProviderId } from "./provider-id.js";
 
+export const XAI_GROK_OAUTH_CLIENT_VERSION = "1.0.13";
+
 function isXaiEndpoint(model: Parameters<StreamFn>[0], endpoint: string): boolean {
   return isXaiProviderId(model.provider) && model.baseUrl?.trim().replace(/\/+$/u, "") === endpoint;
 }
 
-function createXaiGrokOAuthHeadersWrapper(
-  baseStreamFn: StreamFn | undefined,
-  clientVersion: string | undefined,
-): StreamFn {
+function createXaiGrokOAuthHeadersWrapper(baseStreamFn: StreamFn | undefined): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
-  const normalizedClientVersion = clientVersion?.trim();
   return (model, context, options) => {
-    if (
-      !normalizedClientVersion ||
-      !isXaiProviderId(model.provider) ||
-      !isXaiGrokProxyBaseUrl(model.baseUrl)
-    ) {
+    if (!isXaiProviderId(model.provider) || !isXaiGrokProxyBaseUrl(model.baseUrl)) {
       return underlying(model, context, options);
     }
-    // The Grok OAuth proxy requires its CLI identity and a concrete catalog model.
-    // Keep these proxy-only so ordinary xAI API-key traffic retains its public contract.
     return underlying(model, context, {
       ...options,
       headers: mergeTransportHeaders(options?.headers, {
         "X-XAI-Token-Auth": "xai-grok-cli",
-        "x-grok-client-version": normalizedClientVersion,
+        "x-grok-client-version": XAI_GROK_OAUTH_CLIENT_VERSION,
         "x-grok-model-override": model.id,
       }),
     });
@@ -121,7 +113,6 @@ function normalizeXaiResponsesToolResultPayload(
   payloadObj: Record<string, unknown>,
   model: Parameters<StreamFn>[0],
 ): void {
-  // The native API accepts call-bound media; retain the existing replay contract on other routes.
   if (
     model.api !== "openai-responses" ||
     isXaiEndpoint(model, XAI_BASE_URL) ||
@@ -138,7 +129,6 @@ function normalizeXaiResponsesToolResultPayload(
     if (itemObj?.type !== "function_call_output") {
       return [item];
     }
-    // String outputs also occupy a result position, even though they carry no images.
     toolResultIndex += 1;
     let normalizedItem = item;
     if (Array.isArray(itemObj.output)) {
@@ -150,7 +140,6 @@ function normalizeXaiResponsesToolResultPayload(
           textOutput += part.text;
         }
         if (includeImages && isReplayableInputImagePart(part)) {
-          // Emit one ownership label before this result's first replayable image.
           if (imageContentParts.length === imageStart) {
             imageContentParts.push({
               type: "input_text",
@@ -165,7 +154,6 @@ function normalizeXaiResponsesToolResultPayload(
         output: textOutput || describeXaiFunctionOutputMediaPlaceholder(outputParts) || "",
       };
     }
-    // Keep parallel outputs together, then anchor their images before later history.
     if (
       imageContentParts.length === 0 ||
       asOptionalRecord(input[index + 1])?.type === "function_call_output"
@@ -218,7 +206,6 @@ async function normalizeXaiGifPayload(payload: Record<string, unknown>) {
       if (!canonical?.startsWith("data:image/gif;base64,")) {
         continue;
       }
-      // Encode the first frame in this request projection, never in retained history.
       const { resizeToJpeg } = await import("openclaw/plugin-sdk/media-runtime");
       const bytes = await resizeToJpeg({
         buffer: Buffer.from(canonical.slice(canonical.indexOf(",") + 1), "base64"),
@@ -261,15 +248,12 @@ function createXaiGifCompatibilityWrapper(baseStreamFn: StreamFn | undefined): S
   };
 }
 
-export function wrapXaiProviderStream(
-  ctx: ProviderWrapStreamFnContext,
-  runtime?: { clientVersion?: string },
-): StreamFn | undefined {
+export function wrapXaiProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
   const extraParams = ctx.extraParams;
   const toolStreamEnabled = extraParams?.tool_stream !== false;
   return composeProviderStreamWrappers(
     ctx.streamFn,
-    (streamFn) => createXaiGrokOAuthHeadersWrapper(streamFn, runtime?.clientVersion),
+    (streamFn) => createXaiGrokOAuthHeadersWrapper(streamFn),
     (streamFn) => xaiReasoning.wrapStreamFn?.({ ...ctx, streamFn }) ?? streamFn ?? streamSimple,
     createXaiToolPayloadCompatibilityWrapper,
     createXaiGifCompatibilityWrapper,
@@ -296,5 +280,16 @@ export function wrapXaiProviderStream(
       }),
     createPlainTextToolCallCompatWrapper,
     (streamFn) => createToolStreamWrapper(streamFn, toolStreamEnabled),
+  );
+}
+
+export function wrapXaiSimpleCompletionStream(
+  ctx: ProviderWrapStreamFnContext,
+): StreamFn | undefined {
+  return composeProviderStreamWrappers(
+    ctx.streamFn,
+    (streamFn) => createXaiGrokOAuthHeadersWrapper(streamFn),
+    (streamFn) => xaiReasoning.wrapStreamFn?.({ ...ctx, streamFn }) ?? streamFn ?? streamSimple,
+    createXaiToolPayloadCompatibilityWrapper,
   );
 }
