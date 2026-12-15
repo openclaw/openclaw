@@ -25,6 +25,7 @@ export type OwnershipChallenge = OwnerContext & {
           | "prove-ownership"
           | "unlink-lost-host"
           | "establish-binding"
+          | "accept-reset"
           | "accept-signing-keys";
       }
     | { intent: "upgrade-signing-keys"; successorDigest: string }
@@ -152,6 +153,7 @@ function ownershipStatement(expected: OwnershipChallenge) {
       intent !== "prove-ownership" &&
       intent !== "unlink-lost-host" &&
       intent !== "establish-binding" &&
+      intent !== "accept-reset" &&
       intent !== "accept-signing-keys") ||
     typeof audience !== "string" ||
     !audience.trim() ||

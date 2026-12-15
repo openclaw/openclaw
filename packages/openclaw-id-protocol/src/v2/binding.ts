@@ -45,7 +45,7 @@ export async function hashBinding(binding: ClawBinding) {
   return bytesToBase64url(await sha256(utf8(`openclaw/claw-binding/v2\0${canonicalize(binding)}`)));
 }
 
-function signingPair(keys: BindingKeys, input: OwnershipChallenge) {
+export function signingPair(keys: BindingKeys, input: OwnershipChallenge) {
   const owner = Object.freeze(input);
   const { intent, bindingDigest, audience, challenge } = owner;
   const successorDigest = intent === "upgrade-signing-keys" ? owner.successorDigest : undefined;
@@ -63,7 +63,7 @@ function signingPair(keys: BindingKeys, input: OwnershipChallenge) {
   return { owner, gateway: utf8(gateway), verify };
 }
 
-function signature(value: unknown) {
+export function signature(value: unknown) {
   if (typeof value !== "string" || value.length !== 6170) {
     throw new Error("Invalid binding signature");
   }

@@ -229,6 +229,7 @@ has no mutation authority. `unlink-lost-host` is explicit, not a generic proof o
 request to transfer the address. `upgrade-signing-keys` additionally requires the exact
 `successorDigest`. `establish-binding` and `accept-signing-keys` prove possession for
 setup and a proposed successor respectively. Neither substitutes for current approval.
+`accept-reset` proves possession only for the fresh owner and exact reset transcript.
 No other intent or payload is supported. Show the owner the intended
 action and verifier before signing. `verifyOwnership(expected, registeredOwnerKey,
 signature, verifier)` checks a 4627-byte signature against trusted state. The verifier
@@ -355,7 +356,8 @@ v1 behavior is implied.
    binding from independent inputs and require `await plan.verify(receipt, verifier)`.
    Recomputing its digest checks consistency, **not** approval. For ordinary updates
    use the currently pinned binding. Load the latest accepted checkpoint as `previous`;
-   use null only for confirmed initial setup, never for a lost checkpoint or reset.
+   use null only for initial setup or inside the reset-only proof below to prepare the
+   new generation. Never discard a predecessor to recover a missing checkpoint.
 2. On the Gateway call `signGrantPublication(state, {membershipRevision, grantDigest,
    issuedAtMs}, sign)` with the live membership authority's nonnegative safe-integer
    revision and matching snapshot digest from one consistent read. `sign` uses the
@@ -418,7 +420,7 @@ operator, node-certificate, device approval or mailbox rights. Keep existing req
 authentication, account visibility, relay rules, retention and expiry unchanged.
 
 Use `state = {binding, bindingDigest, previous}` with the independently verified current
-binding and latest `DiscoveryCheckpoint` (null only at initial setup). Call
+binding and latest `DiscoveryCheckpoint` (null only when preparing the first record of a generation). Call
 `signDiscoveryProjection(state, publication, projection, sign, verifier)` on the Gateway
 and `verifyDiscoveryProjection(state, publication, text, verifier)` at Discovery. Both
 verify the exact compact grant publication above. Reject null. The result contains the
@@ -451,6 +453,63 @@ stale rows across a binding change. Require fresh channel proof separately befor
 The escaped-ID cap test wraps the signed projection, initial binding receipt, publication
 and signed route in 746,476 bytes, below the 1 MiB snapshot/descriptor budget. Enforce
 byte limits before parsing; do not raise the general 80 KiB limit.
+
+## Full reset evidence (local proposal)
+
+A reset is neither setup over an existing record nor a signing upgrade. It requires the
+local approval and owning-account confirmation described above. Never ask for the old
+owner kit. The Gateway and Discovery independently load `current = {binding, bindingDigest,
+checkpoint, route}`: the pinned binding, its digest, latest Discovery checkpoint and
+server route checkpoint. Refuse missing or divergent state; never infer it from the
+submitted proof. The Gateway must also pin its exact local recovery-store predecessor.
+
+1. On the original host generate a fresh Gateway key. On the independent owner client
+   call `issueOwnerKit` for the same claw and account, new generation and new Gateway key
+   ID. Derive the public recovery key from that same kit and confirm it was saved. Never
+   send the kit or private keys to the Gateway. The client checks its own keys, pin and
+   the complete proposed reset before signing.
+2. Gateway calls `prepareResetSuccessor(current, inventory, replacement)` against the
+   complete approved live inventory. Supply the new `generation`, `rootPin`, `ownerKey`,
+   `gatewayKey`, `recoveryKey`, `grantId` and `scopeDigest`. This checks the old inventory
+   against its checkpoint and constructs exactly one new owner grant and registration,
+   no devices, members or nodes. Only the new generation, pin, binding public keys and
+   grant digest leave this step. Do not publish the registration, grant ID or scope.
+   After verification store the new registration with the new binding digest. Check key
+   freshness and historical non-reuse locally; different public keys cannot prove that
+   the client generated a fresh secret.
+3. Each participant reconstructs `plan = await prepareClawReset({current, successor,
+   operationId, challenge, audience})` with the confirmed plan, a unique operation ID,
+   fresh public 32-byte challenge and expected verifier. **Never use an account code
+   as a challenge or operation ID.** Keep it out of the transcript, receipt and logs.
+   The new generation starts at binding and owner key revision zero with the same claw,
+   hostname and owner account and a newly computed initial pin.
+4. The successor Gateway signs the new generation's first publication, empty projection
+   (all four lists empty) and explicit server route using the existing helpers with the
+   plan's binding and digest and `previous: null`. These are provisional, not permission
+   to replace a claw. `proof = await plan.prepareProof({publication, projection, route},
+   verifier)` checks the three records. It rejects nonempty public rows. Discovery cannot
+   infer the private owner-only inventory from its commitment; the local check in step 2
+   and independent confirmation of that exact successor are required.
+5. The retiring Gateway signs `proof.currentGateway`: UTF-8 `openclaw/reset-remote-access/v2`,
+   a zero byte and UTF-8 JCS of `{v: 2, kind: "reset-remote-access", profile: "ML-DSA-87",
+   before, after, operationId, challenge, audience}`. Each side commits to `bindingDigest`,
+   `publicationDigest`, `grantDigest`, `projectionDigest`, `routeDigest`, `membershipRevision`,
+   `issuedAtMs` and `routeRevision`. SHA-256 of those signing bytes is `resetDigest`.
+   The fresh owner signs `proof.owner` through `proveOwnership`; the fresh Gateway signs
+   `proof.gateway`. Both use the role-specific binding transcripts with `accept-reset`,
+   the successor binding digest and `resetDigest` as their challenge.
+6. Call `await proof.verify(text)` with exact JCS of `{binding, owner, gateway,
+   currentGateway}` using the successor binding and three base64url signatures. Reject
+   errors or null. The returned successor checkpoints and server key are evidence only.
+   No setup, upgrade, unlink or recovery signature substitutes for reset evidence.
+
+Recheck direct local owner admission, impact consent, same-machine evidence and the
+exact predecessor under the Gateway writer. Discovery independently requires the current
+owning account's one-time code and checks and consumes it atomically with conditional
+publication. Serialize against unlink, revoke previous access and reconcile retries by
+operation ID and reset digest as described above. A copied Gateway key is not physical
+host continuity. No proof grants a session, moves a claw or lets a pinned client silently
+follow a reset. Endpoint rotation policy is unchanged.
 
 ## Client recovery kit codec (local proposal)
 
