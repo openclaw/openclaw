@@ -300,11 +300,14 @@ export async function handleGatewayRequest(
           ],
         )
       : undefined;
-  const attached = opts.methodRegistry ?? context.getGatewayMethodRegistry?.();
   const methodRegistry =
-    attached?.getHandler(req.method) !== undefined
-      ? attached
-      : createRequestGatewayMethodRegistry(opts.extraHandlers, attached?.methodServices);
+    opts.methodRegistry?.getHandler(req.method) !== undefined
+      ? opts.methodRegistry
+      : createRequestGatewayMethodRegistry(
+          opts.extraHandlers,
+          opts.methodRegistry?.methodServices ??
+            context.getGatewayMethodRegistry?.()?.methodServices,
+        );
   using diffTiming =
     req.method === "sessions.diff"
       ? startDiffReadTiming("sessions.diff", diagnostics?.startedAt)
