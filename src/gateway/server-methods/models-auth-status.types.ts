@@ -81,6 +81,7 @@ export type ModelProviderCapability = {
 
 export type PersonalModelAccountStatus = {
   profileId: string;
+  reconnectUnavailable?: true;
   reconnect?: {
     provider: string;
     displayName: string;

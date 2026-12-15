@@ -551,7 +551,6 @@ export async function runEmbeddedAttemptPromptPhase(
         systemPrompt: promptContext.systemPromptForHook,
         toolResultAggregateMaxChars: promptContext.promptToolResultAggregateMaxChars,
         toolResultMaxChars: promptContext.promptToolResultMaxChars,
-        transcriptLeafId,
         transcriptPrompt: promptContext.promptForSession,
         promptActiveSession,
         toolResultPromptProjectionState,

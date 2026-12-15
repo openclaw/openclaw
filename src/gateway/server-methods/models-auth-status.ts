@@ -24,6 +24,7 @@ import {
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileDisplayNameTarget } from "../../agents/auth-profiles/display-name.js";
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
+import { getPreparedSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.js";
 import { personalSignInStatus } from "../../agents/auth-profiles/personal-store.js";
 import { refreshRuntimeAuthProfileStoreSources } from "../../agents/auth-profiles/runtime-snapshots.js";
 import { readPersonalCatalogProfiles } from "../../agents/auth-profiles/sqlite-read.js";
@@ -33,7 +34,7 @@ import {
   isActiveUnusableWindow,
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
-import { resolveLegacyInheritedAuthDir } from "../../agents/legacy-inherited-auth-dir.js";
+import { resolveLegacyInheritedAuthAgentId } from "../../agents/legacy-inherited-auth-dir.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
@@ -44,6 +45,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ProviderAuthMethod } from "../../plugins/provider-authentication.types.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { normalizeAgentId } from "../../routing/session-key.js";
 import { refreshActiveProviderAuthRuntimeSnapshot } from "../../secrets/runtime.js";
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
@@ -262,6 +264,7 @@ async function readPersonalAccountStatus(options: GatewayRequestHandlerOptions, 
       catalog ??= context.modelAccountConnectService.catalog(action);
       const provider = catalog.providers.find((entry) => entry.id === credential.provider);
       if (!provider) {
+        selected.reconnectUnavailable = true;
         continue;
       }
       selected.reconnect = {
@@ -566,7 +569,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         awaitRefresh: Boolean(params.refreshUsage),
       });
 
-      const sharedStore = agentDir === resolveLegacyInheritedAuthDir(cfg);
+      const sharedStore =
+        includeProfileIdentity &&
+        getPreparedSharedAuthStoreOwnership(process.env)?.location === "legacy-main" &&
+        agentId === normalizeAgentId(resolveLegacyInheritedAuthAgentId(cfg));
       const localProfileIds = new Set(
         store.runtimeLocalProfileIds ??
           Object.keys(store.profiles).filter((profileId) => !externalProfileIds.has(profileId)),

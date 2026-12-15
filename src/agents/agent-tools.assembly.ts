@@ -256,7 +256,6 @@ export function* assembleOpenClawCodingTools(
               preparedRunEnvironment: options?.exec?.preparedRunEnvironment,
               reviewer: options?.exec?.reviewer ?? execConfig.reviewer,
               participation: participationCeiling !== undefined,
-              reviewTranscript: options?.exec?.reviewTranscript,
               trigger: options?.trigger,
               node: options?.exec?.node ?? execConfig.node,
               pathPrepend: mergeGatewayAgentCliPath(
@@ -296,6 +295,7 @@ export function* assembleOpenClawCodingTools(
                 options?.swarmCollector ||
                 readSessionForkSource(options?.inputProvenance) !== undefined,
               backgroundMs: options?.exec?.backgroundMs ?? execConfig.backgroundMs,
+              runWaitsForJobs: options?.runWaitsForJobs,
               timeoutSec: options?.exec?.timeoutSec ?? execConfig.timeoutSec,
               approvalRunningNoticeMs:
                 options?.exec?.approvalRunningNoticeMs ?? execConfig.approvalRunningNoticeMs,

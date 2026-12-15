@@ -244,7 +244,10 @@ const unrelated = "extensions/unrelated";
 const selectedCases: [string[], string[]][] = [
   [["ui/src/leaf.ts", `${unrelated}/README.md`], []],
   [["src/leaf.ts", `${unrelated}/README.md`], smokeRoots],
+  [["src/leaf.test.ts", "src/leaf.spec.mts", "packages/common/leaf.test.cts"], []],
+  [["src/leaf.test.ts", "src/leaf.ts"], smokeRoots],
   [[`${alpha}/index.ts`, `${unrelated}/README.md`], [alpha]],
+  [["src/leaf.test.ts", `${alpha}/index.test.ts`], [alpha]],
   [[`${alpha}/test/fixtures/README.md`], [alpha]],
   [[`${alpha}/prompts/runtime.md`], [alpha]],
   [["scripts/lib/settings.mts"], smokeRoots],
