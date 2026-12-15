@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { createApiRegistry, createNodeLlmRuntime, type Model } from "@openclaw/ai";
+import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { assert, beforeAll, describe, expect, it, vi } from "vitest";
@@ -59,6 +60,17 @@ function model(overrides: Partial<Model<"openai-completions">> = {}): Model<"ope
   };
 }
 
+function upperEffortModel() {
+  return model({
+    thinkingLevelMap: { xhigh: "max", max: "max" },
+    compat: {
+      supportsReasoningEffort: true,
+      supportedReasoningEfforts: ["high", "max"],
+      reasoningEffortMap: { xhigh: "max" },
+    },
+  });
+}
+
 function prepare(candidate: Model) {
   return prepareCandidateModelProfile({
     provider: candidate.provider,
@@ -104,7 +116,7 @@ function initial(candidate: Model, preparedModelProfile: PreparedCandidateModelP
 }
 
 async function request(
-  hook: (typeof hooks)[number],
+  hook: (typeof hooks)[number] | "bare",
   candidate: Model<"openai-completions">,
   level?: ThinkLevel,
 ) {
@@ -133,13 +145,18 @@ async function request(
   const runtime = createNodeLlmRuntime(apis, { buildModelFetch: () => fetchMock });
   const streamFn: StreamFn = (selected, messages, options) =>
     runtime.streamSimple(selected, messages, options);
-  const wrapped = policy[hook]?.({
-    provider,
-    modelId,
-    model: candidate,
-    streamFn,
-    thinkingLevel: level,
-  });
+  const wrapped =
+    hook === "bare"
+      ? streamFn
+      : policy[hook]?.({
+          provider,
+          modelId,
+          model: candidate,
+          streamFn,
+          ...(hook === "wrapSimpleCompletionStreamFn"
+            ? { sourceApi: candidate.api }
+            : { thinkingLevel: level }),
+        });
   assert(wrapped, "Missing registered Token Plan completion hook");
   const before = structuredClone(candidate);
   const stream = await wrapped(
@@ -204,9 +221,10 @@ describe.each(hooks)("%s registered DeepSeek V4 Pro profile", (hook) => {
   it.each(["off", "max", "xhigh"] as const)(
     "preserves explicit %s over the profile",
     async (level) => {
-      const candidate = model();
+      const candidate = upperEffortModel();
       const selected = select(candidate, prepare(candidate), level);
       expect(selected).toEqual({ requestedLevel: level, level, supported: true });
+      expect(clampThinkingLevel(candidate, level)).toBe(level);
       const payload = await request(hook, candidate, selected.level);
       expect(payload).toMatchObject({ enable_thinking: level !== "off" });
       if (level === "off") {
@@ -217,8 +235,26 @@ describe.each(hooks)("%s registered DeepSeek V4 Pro profile", (hook) => {
     },
   );
 
+  it.each(["max", "xhigh"] as const)(
+    "distinguishes a raw %s request from session admission on an unmapped row",
+    async (level) => {
+      const candidate = model();
+      const admitted = clampThinkingLevel(candidate, level);
+      expect(admitted).toBe("high");
+      expect(await request("bare", candidate, level)).toHaveProperty("reasoning_effort", "high");
+      expect(await request(hook, candidate, level)).toMatchObject({
+        enable_thinking: true,
+        reasoning_effort: "max",
+      });
+      expect(await request(hook, candidate, admitted)).toMatchObject({
+        enable_thinking: true,
+        reasoning_effort: "high",
+      });
+    },
+  );
+
   it("consumes alternate profile intent and rejects stale physical facts", async () => {
-    const candidate = model();
+    const candidate = upperEffortModel();
     const alternate = prepareThinkingProfileFixture({
       provider,
       modelId,
