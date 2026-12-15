@@ -10771,8 +10771,8 @@ describe("package artifact reuse", () => {
       expect(JSON.parse(recorded.output.candidate_artifact_json ?? "")).toMatchObject({
         packageArtifactId: binding.package.artifact.id,
         packageSha256: binding.package.packageSha256,
-        imageArtifactId: binding.sharedImage.artifact.id,
-        prepublishPluginRegistryArtifactId: binding.prepublishPluginRegistry.artifact.id,
+        imageArtifactId: manifest.sharedImage.artifact.id,
+        prepublishPluginRegistryArtifactId: manifest.prepublishPluginRegistry.artifact.id,
       });
       expect(
         runCandidateAcquisitionStep("Enforce candidate acquisition", {

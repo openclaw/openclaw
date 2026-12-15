@@ -2817,7 +2817,7 @@ jobs:
           set -euo pipefail
           mkdir -p .artifacts/docker-tests
 
-          if [[ "$PACKAGE_ONLY" == "true" ]]; then
+          if [[ "${PACKAGE_ONLY:-false}" == "true" ]]; then
             [[ "$BIND_PREPARED_PACKAGE" == "true" ]] || exit 1
             printf '%s\n' '{"needs":{"package":true}}' > .artifacts/docker-tests/plan.json
             node .release-harness/scripts/docker-e2e.mjs github-outputs .artifacts/docker-tests/plan.json >> "$GITHUB_OUTPUT"
