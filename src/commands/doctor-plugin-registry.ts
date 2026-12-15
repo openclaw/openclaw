@@ -374,10 +374,12 @@ function removeManagedNpmPackageLockDependency(params: {
   }
 }
 
-function resolveExistingRealPath(filePath: string): string {
-  const resolved = path.resolve(filePath);
+function resolveDirectoryEntryPath(resolved: string): string {
   try {
-    return resolvePathViaExistingAncestorSync(resolved);
+    return path.join(
+      resolvePathViaExistingAncestorSync(path.dirname(resolved)),
+      path.basename(resolved),
+    );
   } catch {
     return resolved;
   }
@@ -388,6 +390,10 @@ function withoutInstallRecordsInside(
   removedDirs: readonly string[],
   env: NodeJS.ProcessEnv | undefined,
 ): Record<string, PluginInstallRecord> {
+  const removed = removedDirs.map((dir) => {
+    const resolved = path.resolve(dir);
+    return { resolved, entry: resolveDirectoryEntryPath(resolved) };
+  });
   let remaining = records;
   for (const [pluginId, record] of Object.entries(records)) {
     const location =
@@ -395,8 +401,11 @@ function withoutInstallRecordsInside(
     if (!location) {
       continue;
     }
-    const resolved = resolveExistingRealPath(resolveUserPath(location, env));
-    if (removedDirs.some((dir) => isPathInside(dir, resolved))) {
+    const resolved = path.resolve(resolveUserPath(location, env));
+    const entry = resolveDirectoryEntryPath(resolved);
+    if (
+      removed.some((dir) => isPathInside(dir.resolved, resolved) || isPathInside(dir.entry, entry))
+    ) {
       remaining = removePluginInstallRecordFromRecords(remaining, pluginId);
     }
   }
@@ -431,7 +440,7 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
 
   const installRecords = withoutInstallRecordsInside(
     params.installRecords ?? loadInstalledPluginIndexInstallRecordsSync(params),
-    stale.map((plugin) => resolveExistingRealPath(plugin.packageDir)),
+    stale.map((plugin) => plugin.packageDir),
     params.env,
   );
   const removedPluginIds = [...new Set(stale.map((plugin) => plugin.pluginId))].toSorted(

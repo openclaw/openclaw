@@ -744,6 +744,56 @@ describe("maybeRepairPluginRegistryState", () => {
     expect(persisted.installRecords["other-demo"]).toEqual(otherRecord);
   });
 
+  it("unlinks a symlinked shadow but keeps the direct install behind it", async () => {
+    const { stateDir, managed, params } = createBundledNpmFixture();
+    const targetDir = path.join(stateDir, "dev", "bundled-demo");
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.copyFileSync(
+      path.join(managed.packageDir, "package.json"),
+      path.join(targetDir, "package.json"),
+    );
+    fs.writeFileSync(
+      path.join(targetDir, "openclaw.plugin.json"),
+      "// JSON5 manifest\n{\n  id: 'bundled-demo',\n  configSchema: { type: 'object' },\n}\n",
+    );
+    fs.rmSync(managed.npmRoot, { recursive: true });
+    const npmRoot = path.join(stateDir, "npm");
+    const linkPath = path.join(npmRoot, "node_modules", "@openclaw", "bundled-demo");
+    fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+    fs.writeFileSync(
+      path.join(npmRoot, "package.json"),
+      JSON.stringify({ dependencies: { "@openclaw/bundled-demo": "2026.5.2" } }),
+    );
+    fs.symlinkSync(targetDir, linkPath, "dir");
+    const directRecord: PluginInstallRecord = {
+      source: "path",
+      sourcePath: targetDir,
+      installPath: targetDir,
+      version: "2026.5.2",
+    };
+    await writePersistedInstalledPluginIndex(
+      createCurrentIndex({
+        "@openclaw/bundled-demo": {
+          source: "npm",
+          spec: "@openclaw/bundled-demo@2026.5.2",
+          installPath: linkPath,
+        },
+        "bundled-demo": directRecord,
+      }),
+      { stateDir },
+    );
+
+    await maybeRepairPluginRegistryState({ ...params, prompter: { shouldRepair: true } });
+
+    expect(vi.mocked(note).mock.calls.join("\n")).toContain(
+      "Removed stale managed npm plugin package",
+    );
+    expect(fs.lstatSync(linkPath, { throwIfNoEntry: false })).toBeUndefined();
+    expect(fs.existsSync(path.join(targetDir, "openclaw.plugin.json"))).toBe(true);
+    const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
+    expect(persisted.installRecords).toEqual({ "bundled-demo": directRecord });
+  });
+
   it.each([false, true])(
     "handles stale local bundled plugin install records with repair=%s",
     async (shouldRepair) => {
