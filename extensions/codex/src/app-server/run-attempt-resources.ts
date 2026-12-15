@@ -351,10 +351,12 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
                 if (!turnId || !isCodexAppServerApprovalRequest(request.method)) {
                   return undefined;
                 }
-                const isCurrent = () =>
-                  codexNativeSubagentMonitorRuntime.isCurrentChildTurn(client, threadId, turnId);
-                await submissionStore?.assertCurrentAsync();
-                if (!isCurrent()) {
+                const isCurrent = await codexNativeSubagentMonitorRuntime.prepareChildApproval(
+                  client,
+                  threadId,
+                  turnId,
+                );
+                if (!isCurrent) {
                   return undefined;
                 }
                 const decision = await nativeHookRelay.withChildApproval(

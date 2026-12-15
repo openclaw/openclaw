@@ -49,7 +49,7 @@ type NativeMonitor = {
     request: NativeModelSourceRequest,
   ): Promise<NativeModelSourceCapture | undefined>;
   resolveModelThreadId(turnId: string): string | undefined;
-  isCurrentChildTurn(threadId: string, turnId: string): boolean;
+  prepareChildApproval(threadId: string, turnId: string): Promise<(() => boolean) | undefined>;
   prepareModelInput(request: NativeModelToolInputRequest): Promise<void>;
   releasePendingModelInputs(threadId: string): void;
 };
@@ -278,8 +278,8 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
       monitors.get(client)?.captureModelSource(request) ?? Promise.resolve(undefined),
     resolveModelThreadId: ({ client, turnId }: { client: CodexAppServerClient; turnId: string }) =>
       monitors.get(client)?.resolveModelThreadId(turnId),
-    isCurrentChildTurn: (client: CodexAppServerClient, threadId: string, turnId: string) =>
-      monitors.get(client)?.isCurrentChildTurn(threadId, turnId) === true,
+    prepareChildApproval: (client: CodexAppServerClient, threadId: string, turnId: string) =>
+      monitors.get(client)?.prepareChildApproval(threadId, turnId),
     prepareModelInput: ({
       client,
       ...request
