@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString as readStringParam } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveMergedModelProviderConfig,
@@ -340,7 +341,9 @@ export function resolveSharedNativeLoginRoute(params: {
   const { harness, provider } = params;
   if (
     harness.authBootstrap !== "harness" ||
-    !harness.modelCatalogProviderIds?.includes(provider) ||
+    !harness.modelCatalogProviderIds?.some(
+      (id) => normalizeProviderId(id) === normalizeProviderId(provider),
+    ) ||
     resolveAgentHarnessAutoSelectionHint({ harness, provider }) === undefined
   ) {
     return undefined;

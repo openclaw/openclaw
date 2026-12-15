@@ -889,7 +889,7 @@ export async function runAcpHarnessAttempt(params: {
       params.agent === "vibe" && input.provider === "mistral"
         ? resolveVibeMistralModelId(
             input.modelId,
-            status.models?.availableModels.map(({ modelId }) => modelId) ?? [],
+            status.models?.availableModels?.map(({ modelId }) => modelId) ?? [],
           )
         : input.modelId;
     if (!nativeModelId) {
