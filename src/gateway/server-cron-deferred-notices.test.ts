@@ -13,7 +13,10 @@ import {
   cronTestJob,
 } from "../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../cron/service.js";
-import { createCronServiceWithStateForTest } from "../cron/service.test-harness.js";
+import {
+  createCronServiceWithStateForTest,
+  writeCronStoreSnapshot,
+} from "../cron/service.test-harness.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
 import { onTimer } from "../cron/service/timer.test-support.js";
@@ -336,7 +339,7 @@ it.each([
     );
   let failures = mode === "unread repeated retry" ? 2 : unread ? 1 : 0;
   let targetUnavailable = false;
-  let interrupt = interruptedRetry || mode.startsWith("interrupted");
+  let interrupt = interruptedRetry || mode === "interrupted force" || mode === "interrupted edit";
   const start = Date.parse("2030-01-02T09:00:00Z");
   const day = 86_400_000;
   const schedule = { kind: "cron" as const, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 };
@@ -543,6 +546,47 @@ it.each([
         cron.update(job.id, { schedule: { kind: "at", at }, enabled: true }),
       ).rejects.toThrow("edit rejected");
       expect(cron.getJob(job.id)?.enabled).toBe(false);
+    } else if (mode === "interrupted") {
+      const store = noticeStore(job.id);
+      const prior = (await store.entries()).find(({ value }) => value.text === b);
+      expect.assert(prior);
+      expect(prior.value.overflowForJobCreatedAtMs).toBe(job.createdAtMs);
+      const priorDeadline = now + 1;
+      await adapter.rescheduleDeferredSessionEvents(
+        job.id,
+        new Set([prior.key]),
+        priorDeadline,
+        job.createdAtMs,
+      );
+      const stopped = cron.getJob(job.id);
+      expect.assert(stopped);
+      cron.stop();
+      await cron.waitForIdle();
+      const followUp = now + 300_000;
+      await writeCronStoreSnapshot({
+        storePath: resolveDefaultCronStorePath(process.env),
+        jobs: [
+          {
+            ...stopped,
+            enabled: true,
+            state: {
+              lastRunAtMs: now,
+              lastRunStatus: "ok",
+              nextRunAtMs: followUp,
+              pacedNextRunAtMs: followUp,
+              runningAtMs: followUp,
+            },
+          },
+        ],
+      });
+      now = followUp + 120_000;
+      cron = createCron(gateway());
+      await cron.start();
+      expect(cron.getJob(job.id)?.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
+      expect((await store.entries()).find(({ key }) => key === prior.key)?.value).toMatchObject({
+        notBeforeRunAtMs: priorDeadline,
+        overflowForJobCreatedAtMs: job.createdAtMs,
+      });
     } else if (mode.startsWith("interrupted")) {
       const next = start + 2 * day;
       await cron.update(job.id, { schedule, enabled: true });

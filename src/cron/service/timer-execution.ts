@@ -410,12 +410,13 @@ export async function executeJobCore(
       const { runningAtMs } = job.state;
       if (overflowIds?.size && runningAtMs !== undefined) {
         const { automationEndsAfterSuccess } = await import("../../infra/system-events.js");
+        const parked = automationEndsAfterSuccess(job);
         hasNoticeOverflow = true;
         await state.deps.rescheduleDeferredSessionEvents?.(
           job.id,
           overflowIds,
-          runningAtMs + 1,
-          automationEndsAfterSuccess(job) ? job.createdAtMs : undefined,
+          parked ? Number.MAX_SAFE_INTEGER : runningAtMs + 1,
+          parked ? job.createdAtMs : undefined,
         );
         assertCurrent();
         sessionPreparation?.notices.assertCurrent();

@@ -114,7 +114,6 @@ function isParkedOverflow(job: CronStoredJob, notice: Notice) {
 function interruptedNotice(job: CronStoredJob, notice: Notice) {
   return (
     notice.custody?.kind === "scheduled" &&
-    !isParkedOverflow(job, notice) &&
     (noticeExposureThroughMs(job) ?? -1) >= notice.notBeforeRunAtMs
   );
 }
