@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { resolveUserPath } from "../utils.js";
@@ -12,6 +13,10 @@ import {
   isThirdPartyNpmInstallRecord,
   isTrustedOfficialPluginInstallRecord,
 } from "./official-external-install-records.js";
+import {
+  getOfficialExternalPluginCatalogEntryForPackage,
+  resolveOfficialExternalPluginId,
+} from "./official-external-plugin-catalog.js";
 import { isPathInside } from "./path-safety.js";
 import { pluginCacheRealpathSync } from "./plugin-cache-files.js";
 import type { PluginTrust } from "./plugin-trust.js";
@@ -73,12 +78,79 @@ export function matchesInstalledPluginRecord(params: {
   );
 }
 
-export function resolvePluginTrust(params: {
-  candidate: PluginCandidate;
-  env: NodeJS.ProcessEnv;
-  installRecords: Record<string, PluginInstallRecord>;
-  registryPath: string;
-}): PluginTrust {
+type DeploymentVerifier = {
+  readAuthenticatedApproval: (pluginId: string) =>
+    | Readonly<{
+        pluginId: string;
+        packageName: string;
+        version: string;
+        root: string;
+        entry: string;
+        closureSha256: Uint8Array;
+      }>
+    | undefined;
+  measureImmutableClosureSha256: (canonicalRoot: string) => Uint8Array | undefined;
+};
+
+function matchesDeployment(
+  candidate: PluginCandidate,
+  pluginId: string,
+  verifier: DeploymentVerifier,
+): boolean {
+  const { rootDir, source, packageName, packageVersion } = candidate;
+  if (
+    !packageName ||
+    !packageVersion ||
+    candidate.packageDir !== rootDir ||
+    candidate.setupSource !== undefined ||
+    (candidate.effectivePluginId ?? pluginId) !== pluginId ||
+    resolvePluginCandidateInstallOwner(candidate)
+  ) {
+    return false;
+  }
+  const catalog = getOfficialExternalPluginCatalogEntryForPackage(packageName);
+  if (
+    !catalog ||
+    catalog.name !== packageName ||
+    resolveOfficialExternalPluginId(catalog) !== pluginId
+  ) {
+    return false;
+  }
+  try {
+    const approval = verifier.readAuthenticatedApproval(pluginId);
+    if (
+      !approval ||
+      approval.pluginId !== pluginId ||
+      approval.packageName !== packageName ||
+      approval.version !== packageVersion ||
+      approval.root !== rootDir ||
+      approval.entry !== source ||
+      realpathSync(rootDir) !== rootDir ||
+      realpathSync(source) !== source ||
+      source === rootDir ||
+      !isPathInside(rootDir, source) ||
+      !(approval.closureSha256 instanceof Uint8Array) ||
+      approval.closureSha256.length !== 32
+    ) {
+      return false;
+    }
+    const measured = verifier.measureImmutableClosureSha256(rootDir);
+    return measured instanceof Uint8Array && Buffer.from(approval.closureSha256).equals(measured);
+  } catch {
+    return false;
+  }
+}
+
+export function resolvePluginTrust(
+  params: {
+    manifestId?: string;
+    candidate: PluginCandidate;
+    env: NodeJS.ProcessEnv;
+    installRecords: Record<string, PluginInstallRecord>;
+    registryPath: string;
+  },
+  verifier?: DeploymentVerifier,
+): PluginTrust {
   const installOwner = resolveCandidateInstallOwner(params);
   const record = installOwner ? params.installRecords[installOwner] : undefined;
   const origin = params.candidate.origin;
@@ -95,7 +167,14 @@ export function resolvePluginTrust(params: {
   ) {
     reason = "origin-path";
   } else if (!record || !installOwner) {
-    reason = "record-missing";
+    reason =
+      origin === "config" &&
+      verifier &&
+      params.manifestId &&
+      !Object.hasOwn(params.installRecords, params.manifestId) &&
+      matchesDeployment(params.candidate, params.manifestId, verifier)
+        ? "trusted-official"
+        : "record-missing";
   } else if (!matchesInstalledPluginRecord({ ...params, installPathOnly: true })) {
     reason = "install-path-mismatch";
   } else if (record.source === "archive") {
