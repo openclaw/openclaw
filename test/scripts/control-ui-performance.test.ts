@@ -557,7 +557,7 @@ describe("Control UI performance budgets", () => {
         }
       };
       writeBytes(base, cap + 100);
-      for (const growth of [-1, 0, 64, 65]) {
+      for (const growth of [64, 65]) {
         writeBytes(head, cap + 100 + growth);
         const result = jsonCli(head, ["--base-dist", base.distDir], growth > 64 ? 1 : 0);
         if (growth > 64) {

@@ -3,7 +3,42 @@ import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
-import { handoffMaxBytes, selectSwitchView } from "./context-handoff.js";
+import {
+  type ContextHandoffRecord,
+  handoffMaxBytes,
+  selectSwitchView as selectView,
+  withContextHandoff,
+} from "./context-handoff.js";
+
+// A request served a switch view records it on its replies, as the prompt phase stamps them: each
+// switch below stamps the replies its route wrote after the row it followed.
+const served: { route: string; after: AgentMessage; record: ContextHandoffRecord }[] = [];
+const selectSwitchView = (params: Parameters<typeof selectView>[0]) => {
+  for (const { route, after, record } of served) {
+    for (const messages of [params.messages, params.recorded ?? []]) {
+      // A fallback's turn can hold the failed model's work before this route's replies.
+      let answered = false;
+      for (let index = messages.indexOf(after) + 1; index > 0 && index < messages.length; index++) {
+        const message = messages[index]!;
+        const replyRoute =
+          message.role === "assistant" ? `${message.provider}/${message.model}` : undefined;
+        if (answered && replyRoute !== undefined && replyRoute !== route) {
+          break;
+        }
+        if (replyRoute === route) {
+          answered = true;
+          Object.assign(message, withContextHandoff(message, record));
+        }
+      }
+    }
+  }
+  const view = selectView(params);
+  const after = params.messages[params.pendingStart - 1];
+  if (view?.record && after) {
+    served.push({ route: params.route, after, record: view.record });
+  }
+  return view;
+};
 
 it("scales the handoff cap with the target window, narrowed by the configured limit", () => {
   expect(handoffMaxBytes(200_000)).toBe(64_000);
@@ -226,12 +261,17 @@ it("never splits a tool call from its result", () => {
 it("reuses a returning model's prefix when the missed turns fit, and re-anchors when not", () => {
   const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
   const onB = [...history, ...exchange(B, 40), ...exchange(B, 41)];
+  // B's switch request recorded its view, so its later turns keep it.
+  viewOf([...history, onB[history.length]!], B, history.length);
   const bView = viewOf(onB, B)!;
   const backOnA = [...onB, ...exchange(A, 42)];
   // A read the whole context from its start, so its return replays it with B's turns.
   expect(viewOf(onB, A)).toBeUndefined();
-  const onC = [...backOnA, ...exchange(B, 43)];
-  // B's earlier run was followed by one A turn: B keeps its earlier prefix.
+  const returning = [...backOnA, userTurn("question 43")];
+  // B's earlier run was followed by one A turn: B keeps its earlier prefix, on later turns too.
+  const returned = viewOf(returning, B, backOnA.length)!;
+  expect(returned.messages.slice(0, bView.messages.length)).toEqual(bView.messages);
+  const onC = [...returning, reply(B, "answer 43")];
   expect(viewOf(onC, B)!.messages.slice(0, bView.messages.length)).toEqual(bView.messages);
   const longAway = [
     ...onB,
@@ -360,4 +400,67 @@ it("reads a ready checkpoint and its kept turns instead of the history it summar
   })!;
   expect(JSON.stringify(oversized.messages)).not.toContain("CHECKPOINT");
   expect(JSON.stringify(oversized.messages)).toContain("GOAL: ship the handoff");
+});
+
+it("keeps the whole history on later turns of a model whose run was served it", () => {
+  const summary: AgentMessage = {
+    role: "compactionSummary",
+    summary: "SUMMARY: the transcription script lives in tools/",
+    tokensBefore: 90_000,
+    timestamp: clock++,
+  };
+  const onA = [summary, ...Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat()];
+  // B's first turns read the whole history (a build before switch views were recorded), so its
+  // later turns keep reading it instead of dropping what B already used.
+  const onB = [...onA, ...exchange(B, 40), ...exchange(B, 41)];
+  expect(viewOf(onB, B)).toBeUndefined();
+  const pending = [...onB, userTurn("question 42")];
+  expect(viewOf(pending, B, onB.length)).toBeUndefined();
+  // A switch to another model is still bounded, and records its view for its later turns.
+  const switched = viewOf(pending, "openai/other", onB.length)!;
+  expect(switched.record).toMatchObject({ previousModel: B });
+  expect(viewOf([...pending, reply("openai/other", "answer 42")], "openai/other")).toBeDefined();
+});
+
+it("keeps a compaction summary larger than the cap in a switch view", () => {
+  const summary: AgentMessage = {
+    role: "compactionSummary",
+    summary: `SUMMARY ${"s".repeat(30_000)}`,
+    tokensBefore: 90_000,
+    timestamp: clock++,
+  };
+  const history = [summary, ...Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat()];
+  const view = viewOf(history, B)!;
+  expect(view.omitted).toBeGreaterThan(0);
+  expect(view.messages[1]).toBe(summary);
+  // A summary that fits the configured transcript limit alone, but not with the pointer, would be
+  // cut with it: recent turns take its place.
+  const nearLimit = { ...summary, summary: `SUMMARY ${"s".repeat(19_800)}` };
+  const near = [nearLimit, ...history.slice(1)];
+  const limited = selectSwitchView({
+    messages: near,
+    pendingStart: near.length,
+    route: B,
+    maxBytes: 20_000,
+    transcriptMaxBytes: 20_000,
+    now: clock,
+    cacheLifetimeMs: lifetime,
+    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+  })!;
+  expect(limited.messages).not.toContain(nearLimit);
+  expect(limited.messages).toContain(near.at(-1));
+  expect(JSON.stringify(limited.messages[0])).toContain("compaction summary is omitted");
+});
+
+it("replays the whole history on a warm return to a model whose run was served it", () => {
+  const onA = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  // B read the whole history (a build before switch views were recorded), then one C exchange.
+  const away = [...onA, ...exchange(B, 40), ...exchange(B, 41), ...exchange("openai/other", 42)];
+  const returning = [...away, userTurn("question 43")];
+  expect(viewOf(returning, B, away.length)).toBeUndefined();
+  // B's cache is gone after ten minutes: a fresh bounded view.
+  clock += 10 * 60_000;
+  const cold = [...away, userTurn("question 44")];
+  expect(viewOf(cold, B, away.length)?.switched).toBe(true);
 });

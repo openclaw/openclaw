@@ -97,22 +97,6 @@ function element(root: ParentNode, selector: string): HTMLElement {
   return expectDefined(root.querySelector<HTMLElement>(selector), selector);
 }
 
-function videoAttachment(
-  url: string,
-  overrides: Partial<AttachmentItem["attachment"]> = {},
-): AttachmentItem {
-  return {
-    type: "attachment",
-    attachment: {
-      kind: "video",
-      label: "recording.mp4",
-      mimeType: "video/mp4",
-      url,
-      ...overrides,
-    },
-  };
-}
-
 afterEach(() => {
   document.body.replaceChildren();
 });
@@ -387,11 +371,18 @@ it.each(["ready", "unavailable", "error"] as const)(
     const pending = createDeferred<{ url: string } | null>();
     const secondResolver = vi.fn(() => pending.promise);
     const firstResolver = vi.fn(async () => ({ url: `${source}?mediaTicket=first` }));
-    const attachment = videoAttachment(source, {
-      sizeBytes: 574_000,
-      artifactId: `artifact_${attachmentId}`,
-      playback: "native",
-    });
+    const attachment: AttachmentItem = {
+      type: "attachment",
+      attachment: {
+        kind: "video",
+        label: "recording.mp4",
+        mimeType: "video/mp4",
+        url: source,
+        sizeBytes: 574_000,
+        artifactId: `artifact_${attachmentId}`,
+        playback: "native",
+      },
+    };
     let rerender = () => {};
     mountSolid(
       () => {

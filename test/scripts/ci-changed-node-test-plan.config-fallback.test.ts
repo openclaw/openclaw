@@ -20,6 +20,7 @@ import * as extensionTestPlan from "../../scripts/lib/extension-test-plan.mts";
 import * as buildPrerequisites from "../../scripts/lib/vitest-build-prerequisites.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
+import { databaseWorkerExtensionTestFiles } from "../vitest/vitest.extension-database-workers-paths.mjs";
 import { isSharedVitestExcludedPath } from "../vitest/vitest.pattern-file.ts";
 import {
   gatewayCallsitesGuard,
@@ -103,18 +104,9 @@ it.each([
     expect(workerGroups).toEqual([
       expect.objectContaining({
         configs: ["test/vitest/vitest.extension-database-workers.config.ts"],
-        includePatterns: [
-          "extensions/qa-lab/src/codex-plugin-lifecycle.test.ts",
-          "extensions/qa-lab/src/execution-identity-storage-inspection.test.ts",
-          "extensions/qa-lab/src/gateway-child-artifacts.test.ts",
-          "extensions/qa-lab/src/gateway-child-auth-handoff.test.ts",
-          "extensions/qa-lab/src/gateway-child-auth-profiles.test.ts",
-          "extensions/qa-lab/src/gateway-child-lifecycle.test.ts",
-          "extensions/qa-lab/src/gateway-child.test.ts",
-          "extensions/qa-lab/src/live-transports/matrix/scenarios/scenario-runtime-state-files.test.ts",
-          "extensions/qa-lab/src/providers/shared/auth-store.test.ts",
-          "extensions/qa-lab/src/suite-runtime-agent-session.test.ts",
-        ],
+        includePatterns: databaseWorkerExtensionTestFiles
+          .filter((file) => file.startsWith(`${root}/`))
+          .toSorted(),
         requiresDist: false,
       }),
     ]);

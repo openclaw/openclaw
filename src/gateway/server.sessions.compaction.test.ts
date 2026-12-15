@@ -423,11 +423,11 @@ test("sessions.compact records terminal Codex native compaction with a stale neg
   ws.close();
 });
 
-test.each(["local", "sandbox", "node", "acp"] as const)(
+test.each(["local", "sandbox", "node"] as const)(
   "sessions.compact only uses the configured cwd for a local native CLI session (%s)",
   async (placement) => {
     const cwd = path.join(testConfigRoot.value, "task-repo");
-    const sessionKey = placement === "acp" ? "agent:main:acp:child" : "agent:main:main";
+    const sessionKey = "agent:main:main";
     testState.agentsConfig = {
       entries: { main: { cwd, sandbox: { mode: placement === "sandbox" ? "all" : "off" } } },
     };

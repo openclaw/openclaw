@@ -17,6 +17,13 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 64,
   },
   {
+    id: "communication_guidance",
+    owner: "system-prompt-policy-sections.ts",
+    region: "stable",
+    includedWhen: "full prompt",
+    budgetBytes: 160,
+  },
+  {
     id: "interaction_style",
     owner: "provider contribution (sectionOverrides.interaction_style)",
     region: "stable",
@@ -28,7 +35,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "system-prompt-policy-sections.ts",
     region: "stable",
     includedWhen: "full prompt, or a provider override",
-    budgetBytes: 650,
+    budgetBytes: 704,
   },
   {
     id: "promised_work",

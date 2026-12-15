@@ -198,6 +198,7 @@ it(
             const errors = history.messages.filter(
               (message) => message.openclawRunError?.runId === started.runId,
             );
+            const expectsTimeout = scenario !== "started-tool";
             expect.soft(errors, scenario).toEqual([
               expect.objectContaining({
                 role: "custom",
@@ -206,8 +207,18 @@ it(
                   summary: expect.stringMatching(/\S/),
                   cause: {
                     provider: "stream-fixture",
-                    ...(scenario === "started-tool" ? {} : { failoverReason: "timeout" }),
+                    model: "stream-fixture",
+                    ...(expectsTimeout ? { failoverReason: "timeout" } : {}),
                   },
+                  ...(expectsTimeout
+                    ? {
+                        presentation: {
+                          title: expect.stringMatching(/\S/),
+                          description: expect.stringMatching(/\S/),
+                          recoveries: ["retry"],
+                        },
+                      }
+                    : {}),
                 },
               }),
             ]);

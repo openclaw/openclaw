@@ -69,6 +69,12 @@ cover agent inspections only. `stateSealCount`, `stateIntegrityCheckCount`, and
 check. State preflight time also includes reader startup, schema and ownership
 inspection, target registry reads, and cleanup.
 
+When startup requires full verification of current-schema shared state, the
+runtime open can reuse the inspection process result for that start. Reuse
+requires the same physical database, unchanged database and journal metadata,
+the same schema cookie, and compatible SQLite and validation policy. If any of
+these checks fails, runtime admission verifies the store again.
+
 Any rejected clean-close seal takes bounded admission on an otherwise current
 agent database; its rejection reason is diagnostic, not evidence of corruption.
 The writable owner repairs canonical
@@ -86,6 +92,14 @@ steps. They do not scan unchanged session tables for startup-additive repairs
 that the version phase does not run. Historical rebuilds and ordinary additive
 convergence retain their affected-table FULL checks. The Gateway startup owner
 still runs whole-file verification in a background worker after preparation.
+
+Any lease release without a confirmed close revokes the file's admission facts,
+so the next open runs schema admission again. A dead owner's reclaim then
+republishes the completed full-verification timestamp, so no new whole-file
+scan is owed; a live owner's unconfirmed release drops it, with a warning. This
+relies on SQLite's crash consistency: agent connections use WAL
+(rollback journal on network volumes) with `synchronous = NORMAL`, so a killed
+process loses at most uncommitted work and never damages committed pages.
 
 Full admission can also repair a missing or drifted canonical unique index that
 backs a foreign key. Physical integrity checks run first. If SQLite then reports
@@ -152,10 +166,10 @@ Each owned database can have a regular file named `<database>.seal` beside it,
 for example `openclaw.sqlite.seal`. The database admission owner writes this file
 after the final accepted writer settles, a `TRUNCATE` checkpoint completes, and
 the native database closes successfully. Failed or unfinished cleanup cannot
-publish a seal. The Gateway owner-lease release seals only when no read still
-borrows the shared handle; a restart whose startup outlived its stop budget
-keeps that handle open, releases its lease, and the next startup validates
-instead. The seal contains the admitted schema and integrity facts, a
+publish a seal. During Gateway shutdown, the state owner drains shared-state
+resources before releasing the Gateway owner lease. The lease deletion is the
+final write and its connection checkpoints and closes before publishing the
+seal. The seal contains the admitted schema and integrity facts, a
 schema identity, the time and kind of the accepted verification, and the final
 physical file metadata. A recovery-quick receipt remains distinct from a full
 verification. The seal is reconstructible verification metadata, not database state
@@ -214,6 +228,13 @@ disables seal reuse. Admitted facts identify agent
 and shared-state databases, including databases at custom paths. A shared-state
 schema change does not invalidate an unchanged agent database's seal, or vice versa.
 Unclassified or mixed admission facts conservatively depend on both schemas.
+For a recognized same-version additive shared-state schema transition, OpenClaw
+can reuse the prior full integrity verification when the checkpointed file and
+catalog still match the clean-close seal. Startup validates the catalog against
+the new schema and applies the additive changes through the schema owner. An
+unknown transition or an invalid seal follows the normal foreground verification
+path. A recovery-quick receipt cannot supply this full verification.
+
 Application versions, commit IDs, and build IDs do not invalidate seals for otherwise
 compatible storage stacks. Maintainers must advance the policy revision for code-only
 migrations, validation rules, or serialized admission fact changes. SQLite identity
@@ -266,11 +287,12 @@ Legacy seals report `identity-mismatch` when their combined identity differs.
 Shared-state startup reports the admission owner's refusal as
 `stateIntegrityReason` on `cli.bootstrap.admission.database-readiness` whenever
 it runs integrity verification. `schema-mismatch` can follow a clean shutdown:
-canonical SQL changes, including same-version additive columns, change the seal
-identity even when the numeric schema version stays unchanged. The first startup
-under that schema verifies the database; a successful runtime open and clean
-close publishes compatible proof for subsequent restarts. Read-only preflight
-does not reseal the database, so repeating preflight alone repeats verification.
+canonical SQL changes change the seal identity even when the numeric schema
+version stays unchanged. Outside recognized additive transitions, the first
+startup under that schema verifies the database. A successful runtime open and
+clean close publishes compatible proof for subsequent restarts. Read-only
+preflight does not reseal the database, so repeating preflight alone repeats
+verification.
 `startup-not-ready` means no refusal was recorded but reusable startup admission
 was unavailable; `maintenance` identifies explicit maintenance inspection.
 These diagnostics do not weaken integrity checks or change the seal lifetime.

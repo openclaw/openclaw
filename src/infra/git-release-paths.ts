@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveStateDir } from "../config/paths.js";
+import { isMissingPathError } from "./errno.js";
 import {
   packageReleaseGlobalRoot,
   packageReleasePrefixOfRoot,
@@ -12,6 +13,20 @@ const GIT_RELEASE_DIR = "git-install";
 
 export const GIT_RELEASE_LAUNCHER = "openclaw-launcher.mjs";
 export const GIT_RELEASE_TRIAL = ".trial";
+
+export function appLauncherNeedsRepair(prefix: string): Promise<boolean> {
+  const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+  return fs.promises
+    .lstat(launcher)
+    .then(
+      (file) =>
+        file.isFile() &&
+        file.size === 0 &&
+        file.nlink === 1 &&
+        (!process.getuid || file.uid === process.getuid()),
+      isMissingPathError,
+    );
+}
 
 export function gitReleaseForwardingEntry(launcher: string): string {
   return `#!/usr/bin/env node\n// Starts the OpenClaw Git release that ${launcher} selects.\nawait import(${JSON.stringify(pathToFileURL(launcher).href)});\n`;
@@ -58,10 +73,14 @@ export function gitReleaseSlot(prefix: string): string {
   return path.join(prefix, "openclaw");
 }
 
-export function servingGitReleaseSlot(prefix: string): string {
+export function servingGitReleaseSlot(prefix: string, checkDeadline?: () => void): string {
   const slot = gitReleaseSlot(prefix);
+  if (readPackageReleaseSlotSync(slot, checkDeadline)) {
+    return slot;
+  }
+  checkDeadline?.();
   const legacy = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
-  return !readPackageReleaseSlotSync(slot) && readPackageReleaseSlotSync(legacy) ? legacy : slot;
+  return readPackageReleaseSlotSync(legacy, checkDeadline) ? legacy : slot;
 }
 
 export function resolveServingGitReleasePrefix(root: string): string | null {
@@ -90,13 +109,19 @@ export function resolveGitReleaseLauncherForEntrypoint(entrypoint: string): stri
   return prefix ? path.join(prefix, GIT_RELEASE_LAUNCHER) : null;
 }
 
-export function resolveGitReleaseEntrypointForLauncher(entrypoint: string): string | null {
+export function resolveGitReleaseEntrypointForLauncher(
+  entrypoint: string,
+  checkDeadline?: () => void,
+): string | null {
   return path.basename(entrypoint) === GIT_RELEASE_LAUNCHER
-    ? path.join(servingGitReleaseSlot(path.dirname(entrypoint)), "dist", "index.js")
+    ? path.join(servingGitReleaseSlot(path.dirname(entrypoint), checkDeadline), "dist", "index.js")
     : null;
 }
 
-export function resolveGitReleaseEntrypointForForwardingTree(entrypoint: string): string | null {
+export function resolveGitReleaseEntrypointForForwardingTree(
+  entrypoint: string,
+  checkDeadline?: () => void,
+): string | null {
   const resolved = path.resolve(entrypoint);
   const tree =
     path.basename(resolved) === "openclaw.mjs"
@@ -113,6 +138,7 @@ export function resolveGitReleaseEntrypointForForwardingTree(entrypoint: string)
   } catch {
     return null;
   }
+  checkDeadline?.();
   if (!fs.existsSync(path.join(root, "release-launcher-forward.mjs"))) {
     return null;
   }
@@ -120,19 +146,23 @@ export function resolveGitReleaseEntrypointForForwardingTree(entrypoint: string)
     path.join(root, ".openclaw-launcher"),
     path.join(root, ".git", "openclaw-launcher"),
   ]) {
+    checkDeadline?.();
     let launcher: string;
     try {
       launcher = fs.readFileSync(marker, "utf8").trim();
     } catch {
       continue;
     }
+    checkDeadline?.();
     if (!launcher || !fs.existsSync(launcher)) {
       continue;
     }
     if (root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
       return null;
     }
-    const release = resolveGitReleaseEntrypointForLauncher(launcher);
+    checkDeadline?.();
+    const release = resolveGitReleaseEntrypointForLauncher(launcher, checkDeadline);
+    checkDeadline?.();
     return release && fs.existsSync(release) ? release : null;
   }
   return null;

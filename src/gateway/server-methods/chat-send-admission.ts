@@ -25,7 +25,7 @@ import {
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import {
   isProgressCardRefreshInputProvenance,
-  progressCardRefreshRunProjection,
+  internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import {
   beginSessionEffect,
@@ -674,7 +674,7 @@ export async function admitChatSend(
     sessionKey,
     sessionId: admittedSessionId,
     lifecycleGeneration,
-    ...progressCardRefreshRunProjection(request.systemInputProvenance),
+    ...internalTurnRunProjection(request.systemInputProvenance),
   });
 
   return {

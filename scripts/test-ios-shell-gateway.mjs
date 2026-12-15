@@ -157,6 +157,7 @@ const attachmentMessage = attachmentMode
 const documentBytes = Buffer.from("name,value\nproof,1\n");
 const document = attachmentMessage?.content.at(-1).attachment;
 let documentDenied = false;
+let documentFailOnce = false;
 let documentDownloads = 0;
 const requests = [];
 const guestModelPolicy = process.argv.includes("--guest-model-policy");
@@ -489,6 +490,12 @@ const server = createServer((req, res) => {
     notifyAttachmentReadyWaiters();
     return;
   } else if (attachmentMode && url.pathname === document.url) {
+    if (documentFailOnce) {
+      documentFailOnce = false;
+      res.writeHead(503);
+      res.end();
+      return;
+    }
     if (documentDenied || url.searchParams.get("mediaTicket") !== "synthetic-document-ticket") {
       res.writeHead(410);
       res.end(JSON.stringify({ error: "Synthetic document expired" }));
@@ -501,6 +508,11 @@ const server = createServer((req, res) => {
       "content-disposition": 'attachment; filename="report.csv"',
     });
     res.end(documentBytes);
+    return;
+  }
+  if (attachmentMode && url.pathname === "/attachment-fail-once") {
+    documentFailOnce = true;
+    res.end();
     return;
   }
   if (attachmentMode && url.pathname === "/attachment-denied") {

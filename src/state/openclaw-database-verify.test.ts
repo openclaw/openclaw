@@ -24,6 +24,14 @@ import { assertAgentDatabaseAdmitted } from "./agent-database-admission.js";
 import { prepareAgentDatabaseStartupVerification as prepareStartupVerification } from "./agent-database-startup-integrity.js";
 import { verifyAgentDatabaseStartupIntegrity } from "./agent-database-startup-verification.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
+import {
+  readAgentDatabaseLeases,
+  releaseExitedOpenClawAgentDatabaseLeaseInDatabase,
+} from "./openclaw-agent-db-lease-rows.js";
+import {
+  claimOpenClawAgentDatabaseLease,
+  releaseOpenClawAgentDatabaseLease,
+} from "./openclaw-agent-db-lease.js";
 import { recordOpenClawAgentDatabaseOpenFailure } from "./openclaw-agent-db-lifecycle.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
 import {
@@ -49,6 +57,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
   repairOpenClawStateDatabaseSchema,
+  runOpenClawStateWriteTransaction,
 } from "./openclaw-state-db.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
@@ -560,6 +569,67 @@ it.each(["healthy", "inconclusive", "corrupt"] as const)(
         }
       } finally {
         checking.resolve();
+        await owner.stop();
+      }
+    });
+  },
+);
+
+it.each(["exited-owner", "unhealthy-close"] as const)(
+  "keeps completed full verification across a lease release only for an exited owner (%s)",
+  async (release) => {
+    const env = { OPENCLAW_STATE_DIR: fs.realpathSync(tempDirs.make("lease-verification-")) };
+    vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+    const scope = { agentId: "main", env, sessionKey: "agent:main:retained" };
+    await replaceSessionEntry(scope, { sessionId: "retained", updatedAt: 1 });
+    const pathname = openOpenClawAgentDatabase(scope).path;
+    await closeOpenClawAgentDatabasesAsync();
+    closeOpenClawAgentDatabasesForTest();
+    revokeSqliteDatabaseAdmissionsForPath(pathname);
+    await withAgentDatabaseStartupAdmission(async (admission) => {
+      const owner = admission.adopt();
+      admission.activate({
+        isCurrent: () => true,
+        preparationReady: Promise.resolve(),
+        openAgent: async () => {},
+        migrateAgent: async () => {},
+        publishAgent: async () => {},
+        verifyIntegrity: verifyAgentDatabaseStartupIntegrity,
+      });
+      try {
+        await replaceSessionEntry(scope, { sessionId: "retained", updatedAt: 2 });
+        await admission.pendingPreparation;
+        const verified = readSqliteDatabaseIntegrityVerification(pathname);
+        expect(verified?.verifiedAt).toEqual(expect.any(Number));
+
+        const leaseId = claimOpenClawAgentDatabaseLease({ ...scope, path: pathname }, "peer");
+        if (release === "exited-owner") {
+          runOpenClawStateWriteTransaction(
+            ({ db }) => {
+              const row = readAgentDatabaseLeases(db, leaseId)[0]!;
+              releaseExitedOpenClawAgentDatabaseLeaseInDatabase(
+                db,
+                {
+                  leaseId,
+                  agentId: row.agent_id,
+                  path: row.path,
+                  ownerPid: row.owner_pid,
+                  ownerStartTime: row.owner_start_time,
+                },
+                "unknown",
+              );
+            },
+            { env },
+          );
+        } else {
+          releaseOpenClawAgentDatabaseLease(leaseId, { env });
+        }
+
+        expect(readSqliteDatabaseIntegrityVerification(pathname)).toEqual(
+          release === "exited-owner" ? verified : undefined,
+        );
+      } finally {
         await owner.stop();
       }
     });

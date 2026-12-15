@@ -122,16 +122,6 @@ describe("applyMistralModelCompat", () => {
     });
   });
 
-  it.each(["zai-glm-5-4", "deepseek-v4-1-flash-1017"])(
-    "sends no effort for %s until its accepted efforts are confirmed",
-    (id) => {
-      expect(normalizedModel({ id, reasoning: true }).compat).toEqual({
-        ...transportCompat,
-        supportsReasoningEffort: false,
-      });
-    },
-  );
-
   it("keeps a configured supportsReasoningEffort opt-in", () => {
     const normalized = normalizedModel({
       id: "mistral-large-2512",
@@ -441,6 +431,20 @@ describe("mistral reasoning_effort request shape", () => {
     expect(mistralRequestParams(model, "off")).toMatchObject({ reasoning_effort: "none" });
   });
 
+  it.each([MISTRAL_SMALL_LATEST_ID, MISTRAL_MEDIUM_3_5_ID, "deepseek-v4-1-flash-1017"])(
+    "keeps High available when only Off is mapped on %s",
+    (id) => {
+      const model = { id, reasoning: true, compat: { reasoningEffortMap: { off: "none" } } };
+      expect(mistralRequestParams(model, "off")).toMatchObject({ reasoning_effort: "none" });
+      expect(mistralRequestParams(model, "high")).toMatchObject({ reasoning_effort: "high" });
+    },
+  );
+
+  it("sends a row-level Medium override on GLM 5.4", () => {
+    const model = { id: "zai-glm-5-4", reasoning: true, thinkingLevelMap: { medium: "max" } };
+    expect(mistralRequestParams(model, "medium")).toMatchObject({ reasoning_effort: "max" });
+  });
+
   it("omits the parameter for a reasoning row without effort metadata", () => {
     expect(
       mistralRequestParams({ id: "mistral-future-reasoner", reasoning: true }, "high"),
@@ -455,7 +459,54 @@ describe("mistral reasoning_effort request shape", () => {
 });
 
 describe("Mistral thinking controls", () => {
-  const context = { provider: "mistral", modelId: "zai-glm-5-4", agentRuntime: "openclaw" };
+  const context = { provider: "mistral", modelId: "unmapped", agentRuntime: "openclaw" };
+
+  it.each([
+    ["zai-glm-5-4", ["low", "high", "max"]],
+    ["deepseek-v4-1-flash-1017", ["off", "low", "high", "xhigh", "max"]],
+  ] as const)("sends the advertised efforts for %s", (modelId, levels) => {
+    const profile = resolveThinkingProfile({ ...context, modelId });
+    expect(profile?.defaultLevel).toBe("high");
+    expect(profile?.levels.map(({ id }) => id)).toEqual(levels);
+    for (const level of levels) {
+      expect(mistralRequestParams({ id: modelId, reasoning: true }, level)).toMatchObject({
+        reasoning_effort: level === "off" ? "none" : level,
+      });
+    }
+  });
+
+  it.each(["zai-glm-5-3", "zai-glm-5-4", "deepseek-v4-1-flash-1017"])(
+    "offers explicitly mapped Medium on %s without exposing fallback levels",
+    (modelId) => {
+      const compat = {
+        reasoningEffortMap: { medium: "max" },
+        supportedReasoningEfforts: ["low", "high", "max"],
+      };
+      const profile = resolveThinkingProfile({ ...context, modelId, compat });
+      expect(profile?.levels.map(({ id }) => id)).toEqual(["low", "medium", "high", "max"]);
+      expect(
+        mistralRequestParams({ id: modelId, reasoning: true, compat }, "medium"),
+      ).toMatchObject({
+        reasoning_effort: "max",
+      });
+    },
+  );
+
+  it("respects effort restrictions and explicit exclusions on mapped levels", () => {
+    const row = {
+      ...context,
+      modelId: "zai-glm-5-4",
+      compat: { reasoningEffortMap: { medium: "max" }, supportedReasoningEfforts: ["high"] },
+    };
+    expect(resolveThinkingProfile(row)?.levels).toEqual([{ id: "high" }]);
+    expect(
+      resolveThinkingProfile({
+        ...row,
+        compat: { reasoningEffortMap: { medium: "max" } },
+        thinkingLevelMap: { medium: null },
+      })?.levels,
+    ).not.toContainEqual({ id: "medium" });
+  });
 
   it("hides effort choices without a usable mapping on the direct route", () => {
     const off = { levels: [{ id: "off" }], defaultLevel: "off" };
@@ -467,9 +518,6 @@ describe("Mistral thinking controls", () => {
         compat: { supportedReasoningEfforts: [] },
       }),
     ).toEqual(off);
-    expect(resolveThinkingProfile({ ...context, modelId: "deepseek-v4-1-flash-1017" })).toEqual(
-      off,
-    );
     expect(
       resolveThinkingProfile({
         ...context,
