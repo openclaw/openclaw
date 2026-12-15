@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { globSync, readFileSync, writeFileSync } from "node:fs";
 import { posix } from "node:path";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import JSON5 from "json5";
@@ -11,7 +11,7 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 
 // Keep the inventory explicit. Adding a YAML file alone must not publish a
 // default or expose a new built-in profile.
-const profileSources = [
+const profileSources = /** @type {const} */ ([
   ["GPT5", "src/agents/model-profiles/gpt-5.yml"],
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
@@ -31,7 +31,7 @@ const profileSources = [
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
-];
+]);
 
 async function formatDefaultTable(path, moduleSource) {
   const formatted = await format(new URL(path, root).pathname, moduleSource, formatOptions);
@@ -140,7 +140,17 @@ export async function generateModelProfileModules(sources = profileSources) {
 
 if (import.meta.main) {
   const check = process.argv.includes("--check");
-  for (const [path, content] of await generateModelProfileModules()) {
+  const outputs = await generateModelProfileModules();
+  // A renamed resource can leave its old module imported by the host.
+  // Report obsolete outputs without deleting a contributor's files.
+  const patterns = [`${profileDir}/*.generated.ts`, "extensions/*/model-profiles/*.generated.ts"];
+  for (const path of globSync(patterns, { cwd: root })) {
+    if (!outputs.has(path.replaceAll("\\", "/"))) {
+      console.error(`Obsolete model profile module: ${path}`);
+      process.exitCode = 1;
+    }
+  }
+  for (const [path, content] of outputs) {
     const target = new URL(path, root);
     if (!check) {
       writeFileSync(target, content);

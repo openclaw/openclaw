@@ -11,7 +11,7 @@ it("reproduces every checked-in profile and defaults module byte for byte", asyn
     [
       "src/agents/model-profiles/*.generated.ts",
       "src/plugins/provider-manifest-defaults.generated.ts",
-      "extensions/*/model-profiles/defaults.generated.ts",
+      "extensions/*/model-profiles/*.generated.ts",
     ],
     { cwd: root },
   );
