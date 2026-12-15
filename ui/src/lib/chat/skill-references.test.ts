@@ -25,7 +25,15 @@ const commands: SlashCommandDef[] = [
   skill("bundle_review", "Bundle Review", { skillReferenceable: false }),
   { key: "new", name: "new", description: "New session", source: "native" },
   { key: "model", name: "model", description: "Model", source: "native", args: "<model>" },
-  { key: "canvas", name: "canvas", description: "Canvas", source: "plugin" },
+  {
+    key: "canvas",
+    name: "canvas",
+    aliases: ["canvas_show"],
+    description: "Canvas",
+    source: "plugin",
+  },
+  { key: "status", name: "status", description: "Show status", source: "native" },
+  { key: "loop", name: "loop", description: "Run a loop", source: "native" },
 ];
 
 const spans = (value: string, editingAt?: number) =>
@@ -40,7 +48,6 @@ describe("readLeadingSkillCommand", () => {
     ["/review-pr", "/review-pr", 0],
     ["  /review-pr\nmore", "/review-pr", 2],
     ["/REVIEW-PR now", "/REVIEW-PR", 0],
-    ["/rpr alias", "/rpr", 0],
     ["/technical_documentation", "/technical_documentation", 0],
     ["/bundle_review", "/bundle_review", 0],
   ])("pills the leading skill token in %j", (value, literal, invocation) => {
@@ -53,7 +60,8 @@ describe("readLeadingSkillCommand", () => {
     ["/skill review-pr x", "review-pr", "Review PR"],
     ["/skill review_pr", "review_pr", "Review PR"],
     ["/SKILL\ttechnical-documentation please", "technical-documentation", "Technical Docs"],
-    ["/skill rpr", "rpr", "Review PR"],
+    ["/skill\nreview-pr", "review-pr", "Review PR"],
+    ["/skill \n review-pr", "review-pr", "Review PR"],
   ])("pills only the skill name of %j", (value, literal, label) => {
     const reference = readLeadingSkillCommand(value, commands);
     expect(reference && value.slice(reference.start, reference.end)).toBe(literal);
@@ -71,6 +79,8 @@ describe("readLeadingSkillCommand", () => {
     "fix /review-pr",
     "x\n/review-pr",
     "/unknown",
+    "/rpr",
+    "/rpr alias",
     "/new",
     "/model gpt",
     "/canvas",
@@ -80,7 +90,7 @@ describe("readLeadingSkillCommand", () => {
     "/skill ",
     "/skill unknown",
     "/skill new",
-    "/skill\nreview-pr",
+    "/skill rpr",
     "/skill /review-pr",
     "\\/review-pr",
     "`/review-pr`",
@@ -90,12 +100,22 @@ describe("readLeadingSkillCommand", () => {
 });
 
 describe("readComposerSkillReferences", () => {
+  it.each([
+    ["/status", "/status"],
+    ["/loop debug and fix all", "/loop"],
+    ["/canvas show", "/canvas"],
+    ["/canvas_show details", "/canvas_show"],
+  ])("pills only the leading registered slash command in %j", (value, token) => {
+    expect(spans(value)).toEqual([[token, token]]);
+    expect(transcriptSkillReferences(value, commands)).toEqual([[token, token]]);
+  });
+
   it("returns the leading slash pill and keeps $ references in command arguments literal", () => {
     expect(spans("/review-pr fix $technical_documentation")).toEqual([["/review-pr", "Review PR"]]);
     expect(spans("/skill review-pr with $technical_documentation")).toEqual([
       ["review-pr", "Review PR"],
     ]);
-    expect(spans("/new $technical_documentation")).toEqual([]);
+    expect(spans("/new $technical_documentation")).toEqual([["/new", "/new"]]);
     expect(spans("/usr/local/bin $technical_documentation")).toEqual([]);
   });
 
@@ -144,7 +164,7 @@ describe("transcriptSkillReferences", () => {
     expect(transcriptSkillReferences("Use $review-pr", commands)).toEqual([
       ["$review-pr", "Review PR"],
     ]);
-    expect(transcriptSkillReferences("/new $review-pr", commands)).toEqual([]);
+    expect(transcriptSkillReferences("/new $review-pr", commands)).toEqual([["/new", "/new"]]);
     expect(transcriptSkillReferences("/review-pr", undefined)).toBeUndefined();
   });
 });
