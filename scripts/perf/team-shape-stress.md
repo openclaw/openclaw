@@ -519,6 +519,24 @@ node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
   --output /absolute/new-report-directory
 ```
 
+Add `--audit-health` to retain bounded, read-only audit observations beside
+the existing restart evidence. This explicitly enables execution identity,
+message auditing, and the Prometheus exporter **only in the disposable fixture**.
+Before and after restart legs, `report.json.auditSnapshots` records a health-RPC
+duration, a public activity page (limit 200, preserve its pagination metadata),
+up to eight recent acknowledged-run inspections, and audit/diagnostic-export
+metric lines. These are samples, not an exhaustive ledger inventory or a p99
+latency study. Empty audit metric lines are expected when comparing an older
+build without audit-health instrumentation; they do not prove healthy auditing.
+Sampling errors remain in the report and make the campaign fail.
+
+Use the same tooling, flags, and synthetic workload on both built revisions.
+Compare the samples with retained `isolated-state/` database rows and existing
+input/effect receipts. A process restart resets health totals; do not subtract
+counters across different processes. The existing controller's invariant verdicts
+are unchanged. The separate `--sre-targets` timing campaign remains the owner of
+steady-state responsiveness targets.
+
 For an approved live campaign replace `--dry` with
 `--live-model openai/<approved-model> --key-file /secure/staged-key`.
 There is deliberately no live-model default. The private regular key file must

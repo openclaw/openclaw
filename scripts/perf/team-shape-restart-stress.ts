@@ -29,6 +29,7 @@ export async function runRestartStress(argv: string[]) {
     args: argv,
     options: {
       "restart-chaos": { type: "boolean" },
+      "audit-health": { type: "boolean" },
       dry: { type: "boolean" },
       output: { type: "string" },
       candidate: { type: "string", default: process.cwd() },
@@ -178,10 +179,19 @@ export async function runRestartStress(argv: string[]) {
           auth: { mode: "token", token: "synthetic-restart-stress-token" },
         },
         cron: { enabled: false },
+        ...(values["audit-health"]
+          ? {
+              diagnostics: { enabled: true },
+              logging: {
+                audit: { enabled: true, executionIdentity: true, messages: "all" as const },
+              },
+            }
+          : {}),
         plugins: {
           enabled: true,
           entries: {
             browser: { enabled: false },
+            ...(values["audit-health"] ? { "diagnostics-prometheus": { enabled: true } } : {}),
             "memory-core": { config: { dreaming: { enabled: false } } },
           },
         },
@@ -242,6 +252,54 @@ export async function runRestartStress(argv: string[]) {
   }
   let client: Awaited<ReturnType<typeof connectRestartClient>> | undefined;
   const logs: string[] = [];
+  const auditSnapshots: Array<{
+    stage: string;
+    at: number;
+    healthMs?: number;
+    activity?: unknown;
+    executions?: unknown[];
+    metrics?: string[];
+    error?: string;
+  }> = [];
+  const captureAudit = async (stage: string) => {
+    if (!values["audit-health"] || !client) {
+      return;
+    }
+    const sample: (typeof auditSnapshots)[number] = { stage, at: Date.now() };
+    auditSnapshots.push(sample);
+    try {
+      const began = performance.now();
+      await client.request("health", {});
+      sample.healthMs = performance.now() - began;
+      sample.activity = await client.request("audit.activity.list", { limit: 200 });
+      const runIds = [
+        ...new Set(
+          inputs.flatMap(({ ack }) =>
+            isRecord(ack) && typeof ack.runId === "string" ? [ack.runId] : [],
+          ),
+        ),
+      ].slice(-8);
+      sample.executions = [];
+      for (const runId of runIds) {
+        sample.executions.push(await client.request("audit.run.inspect", { runId }));
+      }
+      const response = await fetch(`http://127.0.0.1:${instance.port}/api/diagnostics/prometheus`, {
+        headers: { authorization: "Bearer synthetic-restart-stress-token" },
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]),
+      });
+      if (!response.ok) {
+        throw new Error(`Audit metrics scrape returned HTTP ${response.status}`);
+      }
+      sample.metrics = (await response.text())
+        .split("\n")
+        .filter((line) =>
+          /^openclaw_(audit_|diagnostic_async_queue_|telemetry_exporter_)/u.test(line),
+        );
+    } catch (error) {
+      sample.error = error instanceof Error ? error.message : String(error);
+      errors.push(`audit evidence ${stage}: ${sample.error}`);
+    }
+  };
   const tracked = new Set<object>();
   const trackProcess = () => {
     const child = instance.child;
@@ -380,6 +438,7 @@ export async function runRestartStress(argv: string[]) {
         "Warmup did not complete an assistant turn and become idle; chaos was not started",
       );
     }
+    await captureAudit("warmup");
     for (const [leg, kind] of ["managed", "sigterm", "sigkill"].entries()) {
       abort.signal.throwIfAborted();
       console.log(`LEG ${kind}: ${concurrency} concurrent sessions`);
@@ -448,6 +507,7 @@ export async function runRestartStress(argv: string[]) {
           active.push(key);
         }
       }
+      await captureAudit(`before-${kind}`);
       const record: RestartRecord = { kind, at: Date.now(), active, idle: [idle] };
       restarts.push(record);
       const child = instance.child;
@@ -501,6 +561,7 @@ export async function runRestartStress(argv: string[]) {
       trackProcess();
       await connect();
       record.returnedAt = Date.now();
+      await captureAudit(`after-${kind}`);
       await send(
         keys[0]!,
         `${kind}-returned`,
@@ -581,6 +642,7 @@ export async function runRestartStress(argv: string[]) {
     );
     settlement.finishedAt = Date.now();
     settlement.timedOut = !settled;
+    await captureAudit("settled");
     if (!settled) {
       console.log("SETTLE deadline: unresolved accepted inputs are explicitly timed out");
     }
@@ -647,6 +709,7 @@ export async function runRestartStress(argv: string[]) {
           dry: values.dry ?? false,
           concurrency,
           ...report,
+          ...(values["audit-health"] ? { auditSnapshots } : {}),
           raw: { inputs, events, restarts, histories, effects, provider: provider.requests },
         },
         null,

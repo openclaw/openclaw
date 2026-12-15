@@ -21,6 +21,7 @@ import {
   createPrometheusMetricStore,
   type PrometheusMetricStore,
 } from "./prometheus-metric-store.js";
+import { recordAuditHealth } from "./service-audit.js";
 import {
   createGatewayWsMetricsRecorder,
   recordGatewayWsConnections,
@@ -70,6 +71,11 @@ function recordDiagnosticEvent(
   }
 
   switch (evt.type) {
+    case "audit.health":
+      if (isInternalDiagnosticEventMetadata(metadata)) {
+        recordAuditHealth(store, evt);
+      }
+      return;
     case "gateway.ws.connections":
       if (metadata.trusted) {
         recordGatewayWsConnections(store, evt.operators);

@@ -7,6 +7,7 @@ import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import type { TalkBrain, TalkEventType, TalkMode, TalkTransport } from "../talk/talk-events.js";
+import type { DiagnosticAuditHealthFields } from "./diagnostic-audit-types.js";
 import {
   hasInternalDiagnosticEventInterest,
   isInternalDiagnosticEventInterested,
@@ -649,6 +650,7 @@ type DiagnosticTelemetryExporterEvent = DiagnosticBaseEvent & {
 };
 
 export type DiagnosticEventPayload =
+  | (DiagnosticBaseEvent & DiagnosticAuditHealthFields)
   | (DiagnosticBaseEvent & DiagnosticGatewayFields)
   | (DiagnosticBaseEvent & DiagnosticRuntimeMeasurementFields)
   | (DiagnosticBaseEvent & DiagnosticWorkerRequestFields)

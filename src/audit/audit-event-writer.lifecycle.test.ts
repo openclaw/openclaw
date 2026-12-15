@@ -17,6 +17,7 @@ import { createAuditEventWriter } from "./audit-event-writer.js";
 import { input, messageEvent } from "./audit-event-writer.test-support.js";
 import type { AuditWriterResult } from "./audit-event-writer.types.js";
 import type { AuditWriterOperations } from "./audit-event-writer.worker.js";
+import { observeAuditHealth } from "./audit-health.test-support.js";
 import { createAuditEventRecorder } from "./audit-recorder.js";
 
 type AuditExecutor = (
@@ -163,6 +164,7 @@ describe("audit writer async settlement", () => {
   });
 
   it("counts both run records against the pending budget and releases them after settlement", async () => {
+    const health = observeAuditHealth();
     const requests = mockEventRequests(async () => ({ status: "settled" }));
     const errors: string[] = [];
     const writer = startWriter({
@@ -172,6 +174,7 @@ describe("audit writer async settlement", () => {
     try {
       await advanceDispatch();
       await writer.ready;
+      const before = health.events[0]!;
       const start = event("pair");
       expect(
         writer.recordRun(start, {
@@ -188,7 +191,15 @@ describe("audit writer async settlement", () => {
       await advanceDispatch();
       expect(requests).toEqual(["pair", "after"]);
       expect(errors).toEqual(["audit event queue is full (2); dropping metadata"]);
+      const after = health.events.at(-1)!;
+      expect(after.rows.accepted - before.rows.accepted).toBe(3);
+      expect(after.rows.acknowledged - before.rows.acknowledged).toBe(3);
+      expect(after.rows.rejected_full - before.rows.rejected_full).toBe(1);
+      expect(
+        health.events.some((event) => event.pendingRequests === 1 && event.pendingRows === 2),
+      ).toBe(true);
     } finally {
+      health.stop();
       await stopWriter(writer);
     }
   });
@@ -286,6 +297,7 @@ describe("audit writer async settlement", () => {
   });
 
   it("retains in-flight capacity and joins submission after the shutdown deadline", async () => {
+    const health = observeAuditHealth();
     const submitted = createDeferred();
     const finish = createDeferred<AuditWriterResult>();
     const requests = mockEventRequests(async () => {
@@ -300,6 +312,7 @@ describe("audit writer async settlement", () => {
     try {
       await advanceDispatch();
       await writer.ready;
+      const before = health.events[0]!;
       expect(writer.record(event("submitted"))).toBe(true);
       await advanceDispatch();
       await submitted.promise;
@@ -324,14 +337,29 @@ describe("audit writer async settlement", () => {
         "audit event writer shutdown timed out; pending metadata may be lost",
       ]);
 
+      const during = await health.waitFor(
+        (event) => event.rows.shutdown - before.rows.shutdown === 1 && event.inFlightRows === 1,
+      );
+      expect(during.rows.shutdown - before.rows.shutdown).toBe(1);
+      expect(during.rows.acknowledged - before.rows.acknowledged).toBe(0);
+      expect(during.inFlightRows).toBe(1);
+      expect(during.pendingRows).toBe(1);
       finish.resolve({ status: "settled" });
       await stopping;
+      await advanceDispatch();
+      const after = health.events.at(-1)!;
+      expect(after.rows.accepted - before.rows.accepted).toBe(2);
+      expect(after.rows.acknowledged - before.rows.acknowledged).toBe(1);
+      expect(after.rows.shutdown - before.rows.shutdown).toBe(1);
+      expect(after.rows.rejected_stopped - before.rows.rejected_stopped).toBe(1);
+      expect(after.pendingRows).toBe(0);
       expect(stopped).toBe(true);
       await vi.advanceTimersByTimeAsync(60 * 60_000);
       expect(requests).toEqual(["submitted"]);
       expect(execute).toHaveBeenCalledTimes(callsBeforeStop);
       expect(errors).toHaveLength(2);
     } finally {
+      health.stop();
       finish.resolve({ status: "settled" });
       await stopWriter(writer);
     }
@@ -363,57 +391,80 @@ describe("audit writer async settlement", () => {
     }
   });
 
-  it("replays a cleanup-wrapped unknown outcome before newer queued events", async () => {
-    let failed = false;
-    const unknown = new SqliteWorkerError("Audit write outcome is unknown", "outcome-unknown");
-    const failure = withSqliteWorkerCleanupFailure(unknown, new Error("Synthetic cleanup failure"));
-    const requests = mockEventRequests(async (sourceId) => {
-      if (sourceId === "unknown-outcome" && !failed) {
-        failed = true;
-        throw failure;
-      }
-      return { status: "settled" };
-    });
-    const errors: string[] = [];
-    const writer = startWriter({ onError: (error) => errors.push(error) });
-    try {
-      await advanceDispatch();
-      await writer.ready;
-      const start = event("unknown-outcome");
-      expect(
-        writer.recordRun(start, {
-          ...start,
-          sourceId: "unknown-outcome:end",
-          sourceSequence: 2,
-          action: "agent.run.finished",
-          status: "succeeded",
-        }),
-      ).toBe(true);
-      expect(writer.record(event("tail"))).toBe(true);
-      await advanceDispatch();
-      expect(requests).toEqual(["unknown-outcome"]);
-      expect(writer.record(event("newer"))).toBe(true);
-      await vi.advanceTimersByTimeAsync(25);
-      await advanceDispatch();
-      expect(requests).toEqual(["unknown-outcome", "unknown-outcome", "tail", "newer"]);
-      const batches = execute.mock.calls.flatMap(([command]) =>
-        command.type === "audit.writer.process" ? [command.input] : [],
+  it.each([false, true])(
+    "replays a cleanup-wrapped unknown outcome before newer queued events (retry error: %s)",
+    async (failRetry) => {
+      const health = observeAuditHealth();
+      let failed = false;
+      const unknown = new SqliteWorkerError("Audit write outcome is unknown", "outcome-unknown");
+      const failure = withSqliteWorkerCleanupFailure(
+        unknown,
+        new Error("Synthetic cleanup failure"),
       );
-      expect(batches[0]?.[0]).toMatchObject({ eventIds: [expect.any(String), expect.any(String)] });
-      expect(batches[1]).toEqual(batches[0]);
-      expect(errors).toEqual([failure.message]);
-    } finally {
-      await stopWriter(writer);
-    }
-  });
+      const requests = mockEventRequests(async (sourceId) => {
+        if (sourceId === "unknown-outcome" && !failed) {
+          failed = true;
+          throw failure;
+        }
+        return failRetry && sourceId === "unknown-outcome"
+          ? { status: "settled", error: "synthetic retry rejection" }
+          : { status: "settled" };
+      });
+      const errors: string[] = [];
+      const writer = startWriter({ onError: (error) => errors.push(error) });
+      try {
+        await advanceDispatch();
+        await writer.ready;
+        const before = health.events[0]!;
+        const start = event("unknown-outcome");
+        expect(
+          writer.recordRun(start, {
+            ...start,
+            sourceId: "unknown-outcome:end",
+            sourceSequence: 2,
+            action: "agent.run.finished",
+            status: "succeeded",
+          }),
+        ).toBe(true);
+        expect(writer.record(event("tail"))).toBe(true);
+        await advanceDispatch();
+        expect(requests).toEqual(["unknown-outcome"]);
+        expect(writer.record(event("newer"))).toBe(true);
+        await vi.advanceTimersByTimeAsync(25);
+        await advanceDispatch();
+        expect(requests).toEqual(["unknown-outcome", "unknown-outcome", "tail", "newer"]);
+        const batches = execute.mock.calls.flatMap(([command]) =>
+          command.type === "audit.writer.process" ? [command.input] : [],
+        );
+        expect(batches[0]?.[0]).toMatchObject({
+          eventIds: [expect.any(String), expect.any(String)],
+        });
+        expect(batches[1]).toEqual(batches[0]);
+        expect(errors).toEqual([
+          failure.message,
+          ...(failRetry ? ["synthetic retry rejection"] : []),
+        ]);
+        const after = health.events.at(-1)!;
+        expect(after.rows.accepted - before.rows.accepted).toBe(4);
+        expect(after.rows.acknowledged - before.rows.acknowledged).toBe(failRetry ? 2 : 4);
+        expect(after.rows.unconfirmed - before.rows.unconfirmed).toBe(failRetry ? 2 : 0);
+        expect(after.rows.failed - before.rows.failed).toBe(0);
+        health.stop();
+      } finally {
+        await stopWriter(writer);
+      }
+    },
+  );
 
   it("settles an absent-database batch once without rescheduling", async () => {
+    const health = observeAuditHealth();
     execute.mockResolvedValue(undefined);
     const writer = startWriter();
     try {
       await advanceDispatch();
       await writer.ready;
       execute.mockClear();
+      const before = health.events[0]!;
       expect(writer.record(event("first"))).toBe(true);
       expect(writer.record(event("second"))).toBe(true);
       await advanceDispatch();
@@ -421,6 +472,11 @@ describe("audit writer async settlement", () => {
       expect(attempts).toBe(2);
       await vi.advanceTimersByTimeAsync(100);
       expect(execute).toHaveBeenCalledTimes(attempts);
+      const after = health.events.at(-1)!;
+      expect(after.rows.accepted - before.rows.accepted).toBe(2);
+      expect(after.rows.acknowledged - before.rows.acknowledged).toBe(0);
+      expect(after.rows.unconfirmed - before.rows.unconfirmed).toBe(2);
+      health.stop();
     } finally {
       await stopWriter(writer);
     }
