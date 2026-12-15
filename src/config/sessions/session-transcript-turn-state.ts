@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isHeartbeatOkResponse } from "../../auto-reply/heartbeat-filter.js";
+import { stripEnvelopeFromMessage } from "../../chat/display-envelope.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   projectAssistantDisplayContent,
@@ -24,7 +25,10 @@ import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 function prepareTranscriptActivityDisplay(message: Record<string, unknown>) {
   const projected = projectAssistantDisplayContent(message);
-  return asOptionalRecord(prepareAssistantHistoryMessage(projected)) ?? projected;
+  return (
+    asOptionalRecord(stripEnvelopeFromMessage(prepareAssistantHistoryMessage(projected))) ??
+    projected
+  );
 }
 
 export function buildSessionTranscriptTurnExpectedState(

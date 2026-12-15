@@ -320,24 +320,8 @@ export function createSessionActorMemoryTranscript(options: {
           throw new Error(error ?? opts.acceptedResultGuard.errorMessage);
         }
       }
-      const previousTranscriptMessageEvent = opts.messages.some((message) =>
-        isAcpDeliveryRepostCandidate(message.message),
-      )
-        ? findLastSessionTranscriptTreePathNode(
-            tree(),
-            tree().leafId,
-            ({ entry: event }) =>
-              isRecord(event) &&
-              ((event.type === "message" &&
-                isRecord(event.message) &&
-                !isDroppedAssistantHistoryMessage(event.message)) ||
-                isVisibleHistoryNonMessageEvent(event)),
-          )?.entry
-        : undefined;
-      const previousTranscriptMessage =
-        isRecord(previousTranscriptMessageEvent) && isRecord(previousTranscriptMessageEvent.message)
-          ? previousTranscriptMessageEvent.message
-          : undefined;
+      let activityPredecessorRead = false;
+      let previousTranscriptMessage: Record<string, unknown> | undefined;
       const transactionVersion = version();
       let custody: SessionPendingInputWorkerReceipt | undefined;
       const appendedMessages: TranscriptMessageAppendResult<unknown>[] = [];
@@ -378,7 +362,7 @@ export function createSessionActorMemoryTranscript(options: {
           custody: input.custody
             ? { facts: input.custody, relocation: input.relocation }
             : undefined,
-          fresh: () => {
+          fresh: (message: unknown) => {
             if (
               (append.preparedMessage && !append.preparedMessage.prepared) ||
               (append.preparationVersion &&
@@ -392,6 +376,27 @@ export function createSessionActorMemoryTranscript(options: {
                 throw new SessionTranscriptWriterClaimReboundError();
               }
               admit("transaction", { kind: "session-turn-fresh", index, sourceValidation });
+            }
+            if (
+              opts.touchSessionEntry &&
+              !activityPredecessorRead &&
+              isAcpDeliveryRepostCandidate(message)
+            ) {
+              activityPredecessorRead = true;
+              const history = tree();
+              const predecessor = findLastSessionTranscriptTreePathNode(
+                history,
+                history.leafId,
+                ({ entry: event }) =>
+                  isRecord(event) &&
+                  ((event.type === "message" &&
+                    isRecord(event.message) &&
+                    !isDroppedAssistantHistoryMessage(event.message)) ||
+                    isVisibleHistoryNonMessageEvent(event)),
+              )?.entry;
+              if (isRecord(predecessor) && isRecord(predecessor.message)) {
+                previousTranscriptMessage = predecessor.message;
+              }
             }
           },
         };

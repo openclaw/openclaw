@@ -199,12 +199,7 @@ it.each([
         idempotencyKey: `${fixture.sessionId}:activity`,
       });
       expect(appended).toMatchObject({ ok: true });
-      const entry = loadSessionEntry({
-        agentId: fixture.agentId,
-        sessionKey: fixture.sessionKey,
-        storePath: fixture.storePath,
-        readConsistency: "latest",
-      });
+      const entry = loadSessionEntry({ ...fixture, readConsistency: "latest" });
       expect(entry?.updatedAt).toBeGreaterThan(settled);
       if (heartbeat) {
         expect(entry?.lastActivityAt).toBe(settled);
@@ -220,7 +215,7 @@ it.each([
 
 it.each([
   {
-    label: "keeps an ACP delivery duplicate out of unread activity",
+    label: "keeps an ACP delivery duplicate with a timestamp envelope out of unread activity",
     boundary: "none",
     duplicate: true,
     advances: false,
@@ -232,7 +227,7 @@ it.each([
     advances: true,
   },
   {
-    label: "keeps a duplicate out of unread activity after an ACP bookkeeping entry",
+    label: "keeps a prepared notification duplicate out of unread activity after ACP bookkeeping",
     boundary: "bookkeeping",
     duplicate: true,
     advances: false,
@@ -324,13 +319,15 @@ it.each([
         lastActivityAt: settled,
       });
       const reply = "Report received";
+      const acpReply =
+        boundary === "none" && !message ? "[Tue 2026-12-15 10:00 UTC] " + reply : reply;
       await appendTranscriptMessage(fixture, {
         eventId: "acp-reply",
         message: {
           role: "assistant",
           provider: "openclaw",
           model: "acp-runtime",
-          content: [{ type: "text", text: reply }],
+          content: [{ type: "text", text: acpReply }],
           timestamp: settled,
         },
       });
@@ -389,14 +386,10 @@ it.each([
           content: [{ type: "text", text }],
           config: {},
           idempotencyKey: `${fixture.sessionId}:acp-${duplicate}`,
+          ...(boundary === "bookkeeping" && duplicate ? { notificationHash: "notice" } : {}),
         }),
       ).toMatchObject({ ok: true });
-      const entry = loadSessionEntry({
-        agentId: fixture.agentId,
-        sessionKey: fixture.sessionKey,
-        storePath: fixture.storePath,
-        readConsistency: "latest",
-      });
+      const entry = loadSessionEntry({ ...fixture, readConsistency: "latest" });
       expect(entry?.updatedAt).toBeGreaterThan(settled);
       if (advances) {
         expect(entry?.lastActivityAt).toBeGreaterThan(settled);

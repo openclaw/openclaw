@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { sparseAssistant } from "../agents/test-helpers/sparse-transcript.test-support.js";
-import { stripEnvelopeFromMessages } from "./chat-sanitize.js";
+import { stripEnvelopeFromMessages } from "../chat/display-envelope.js";
 
 describe("stripEnvelopeFromMessages", () => {
   test.each(["text"])("projects stored subagent instructions out of user %s blocks", (type) => {

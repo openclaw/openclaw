@@ -128,14 +128,16 @@ export function createSessionTranscriptTurnKernel(
           return { result: resultForTarget(result) };
         }
         assertSessionTurnAcceptedResult(resolved.sessionKey, currentEntry, options);
-        const previousMessageForActivity =
+        const readActivityPredecessor = () =>
+          readTranscriptEventMessage(
+            findLatestTranscriptHistoryEventInDatabase(transactionDb, resolved.sessionId)?.event,
+          );
+        let activityPredecessorRead =
           options.touchSessionEntry === true &&
-          messages.some((append) => isAcpDeliveryRepostCandidate(append.message))
-            ? readTranscriptEventMessage(
-                findLatestTranscriptHistoryEventInDatabase(transactionDb, resolved.sessionId)
-                  ?.event,
-              )
-            : undefined;
+          messages.some((append) => isAcpDeliveryRepostCandidate(append.message));
+        let previousMessageForActivity = activityPredecessorRead
+          ? readActivityPredecessor()
+          : undefined;
         const actor = initialEntry
           ? readSessionActorTransactionState(transactionDb, { sessionKey: resolved.sessionKey })
           : undefined;
@@ -190,12 +192,27 @@ export function createSessionTranscriptTurnKernel(
             predicateSkipped = true;
             continue;
           }
+          const prepare =
+            append.workerPreparation?.prepareMessageAfterIdempotencyCheck ??
+            appendOptions.prepareMessageAfterIdempotencyCheck;
           const appended = appendTranscriptMessageInTransaction(
             transactionDb,
             resolved,
             {
               ...appendOptions,
               ...append.workerPreparation,
+              ...(options.touchSessionEntry && prepare
+                ? {
+                    prepareMessageAfterIdempotencyCheck(message: unknown) {
+                      const prepared = prepare(message);
+                      if (!activityPredecessorRead && isAcpDeliveryRepostCandidate(prepared)) {
+                        previousMessageForActivity = readActivityPredecessor();
+                        activityPredecessorRead = true;
+                      }
+                      return prepared;
+                    },
+                  }
+                : {}),
               ...((append.cwd ?? options.cwd) ? { cwd: append.cwd ?? options.cwd } : {}),
               ...((append.config ?? options.config)
                 ? { config: append.config ?? options.config }

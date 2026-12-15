@@ -1,5 +1,6 @@
 import { constants as zlibConstants, deflateRawSync } from "node:zlib";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { mapChatDisplayMessages } from "../chat/display-map.js";
 import { composeTranscriptDisplay } from "../chat/transcript-display-position.js";
 import { readLegacyCompactionMetrics } from "../config/sessions/legacy-compaction-history.js";
 import type {
@@ -10,7 +11,6 @@ import type {
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { isTranscriptOnlyOpenClawAssistantModel } from "../shared/transcript-only-openclaw-assistant.js";
 import { isNormalizedMessageChannel } from "../utils/message-channel-core.js";
-import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import {
   CHAT_HISTORY_ACTIVITY_FRAMING_BYTES,
   CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES,

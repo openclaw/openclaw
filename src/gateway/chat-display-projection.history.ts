@@ -5,6 +5,7 @@ import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/rec
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
+import { mapChatDisplayMessages } from "../chat/display-map.js";
 import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
 import {
   isSubagentCoordinationInputProvenance,
@@ -38,7 +39,6 @@ import {
   userMessageStartsDisplayTurn,
   type RoleContentMessage,
 } from "./chat-display-projection.helpers.js";
-import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 
 type TtsSupplementMarker = { textSha256?: string; spokenText?: string };

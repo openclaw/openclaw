@@ -2,8 +2,8 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-text-sanitize.js";
 import { extractInboundSenderLabel } from "../auto-reply/reply/strip-inbound-meta.js";
 import { stripUserEnvelopeForDisplay } from "../auto-reply/reply/user-envelope-display.js";
-import { projectChatWorkContextForDisplay } from "../chat/work-context.js";
-import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
+import { mapChatDisplayMessages } from "./display-map.js";
+import { projectChatWorkContextForDisplay } from "./work-context.js";
 
 function extractMessageSenderLabel(entry: Record<string, unknown>): string | null {
   if (typeof entry.senderLabel === "string" && entry.senderLabel.trim()) {
@@ -54,7 +54,7 @@ function stripEnvelopeFromContentWithRole(content: unknown[], role: string): unk
   });
 }
 
-function stripEnvelopeFromMessage(message: unknown): unknown {
+export function stripEnvelopeFromMessage(message: unknown): unknown {
   if (!message || typeof message !== "object") {
     return message;
   }

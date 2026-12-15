@@ -6,6 +6,8 @@ import {
   renderAssistantRequestFailureCopy,
   renderRecordedAssistantFailureCopy,
 } from "../agents/failover/assistant-request-failure-copy.js";
+import { stripEnvelopeFromMessages } from "../chat/display-envelope.js";
+import { mapChatDisplayMessages } from "../chat/display-map.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { projectPreservedCatalogMessageForDisplay } from "../chat/session-catalog-display.js";
 import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
@@ -56,7 +58,6 @@ import {
   projectPluginSteeringMessage,
   toProjectedMessages,
 } from "./chat-display-projection.history.js";
-import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import {
   prepareAssistantHistoryMessage,
   sanitizeChatHistoryContentBlock,
@@ -64,7 +65,6 @@ import {
   sanitizeChatHistoryMessages,
   shouldDropAssistantHistoryMessage,
 } from "./chat-display-projection.sanitize.js";
-import { stripEnvelopeFromMessages } from "./chat-sanitize.js";
 import type {
   CurrentUserProfileDisplay,
   CurrentUserProfileDisplayResolver,
