@@ -373,6 +373,7 @@ export async function deliverOutboundPayloadsCore(
     let textOnly: RoutedDeliveryEvidence["textOnly"];
     let caption: "missing" | "rejected" | undefined;
     let captionRemainder: string | undefined;
+    let pendingCaptionData: RoutedDeliveryEvidence["pendingCaptionData"];
     let captionPlan: RoutedDeliveryEvidence["captionPlan"];
     let embeddedCaption: RoutedDeliveryEvidence["embeddedCaption"];
     let captionPages: RoutedDeliveryEvidence["captionPages"];
@@ -395,6 +396,7 @@ export async function deliverOutboundPayloadsCore(
           textOnly,
           caption,
           captionRemainder,
+          pendingCaptionData,
           captionPlan,
           captionPages,
           embeddedCaption,
@@ -806,6 +808,13 @@ export async function deliverOutboundPayloadsCore(
                 caption = "rejected";
               } else if (content === "") {
                 caption = "missing";
+              }
+              if (
+                !permanent &&
+                caption === "missing" &&
+                mediaProgress.captionPages?.at(-1)?.accepted === false
+              ) {
+                pendingCaptionData = mediaProgress.pendingCaptionData;
               }
               acceptedByReceipt = true;
               mediaResults = resolved.media;

@@ -155,6 +155,9 @@ export function createSessionEventReplyDelivery(params: {
           remaining = {
             text: caption,
             mediaUrls: files,
+            ...(caption && outcome.pendingCaptionData
+              ? { channelData: outcome.pendingCaptionData }
+              : {}),
             replyToId: deliveryPayload.replyToId,
             ...(files.length && deliveryPayload.audioAsVoice ? { audioAsVoice: true } : {}),
           };
@@ -165,12 +168,7 @@ export function createSessionEventReplyDelivery(params: {
         kind !== "tool" &&
         Boolean(deliveryPayload.mediaUrl || deliveryPayload.mediaUrls?.length);
       let result = await send(deliveryPayload, recover ? observe : undefined);
-      if (
-        remaining &&
-        !result.ok &&
-        !result.ambiguous &&
-        (result.delivered || result.queueCustody !== "held")
-      ) {
+      if (remaining && !result.ambiguous && (result.delivered || result.queueCustody !== "held")) {
         assertDeliveryCurrent();
         state.delivered ||= result.delivered;
         result = await send(remaining);

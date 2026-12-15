@@ -14,6 +14,7 @@ type ChannelPartialDeliveryEnvelope = {
       attempted: number;
       replaced?: number;
       captionPages?: readonly { length: number; accepted: boolean }[];
+      pendingCaptionData?: Record<string, unknown>;
     };
   };
 };

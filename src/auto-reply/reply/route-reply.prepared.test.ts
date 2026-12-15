@@ -494,6 +494,7 @@ describe("prepared reply routing", () => {
   );
 
   it.each<[string, string, string[], number[], string | undefined, string?]>([
+    ["unknown final page", "ABC", ["A", "B", "C"], [], "C"],
     ["uncertain D", "ABCD", ["A", "B", "D"], [1], "BCD", "ABD"],
     ["repeat gap", "ABB", ["file", "A", "B"], [], "B", "AB"],
     ["mixed gap", "ABC", ["file", "A", "C"], [2], "BC", "AC"],
@@ -515,7 +516,9 @@ describe("prepared reply routing", () => {
       const success = mode === "group" || mode === "success";
       const results = chunks.map((content, i) => ({
         ...message(String(i + 1), misplaced.includes(i) ? otherRoom : room.to),
-        ...(mode === "uncertain D" && i === 2 ? { roomId: undefined } : {}),
+        ...((mode === "unknown final page" || mode === "uncertain D") && i === 2
+          ? { roomId: undefined }
+          : {}),
         content,
       }));
       const receipt = createMessageReceiptFromOutboundResults({ results, kind: "text" });
@@ -576,6 +579,20 @@ describe("prepared reply routing", () => {
     },
   );
 
+  function sessionDelivery() {
+    const scope = { sessionKey: "agent:main:matrix:direct:report", agentId: "main" };
+    return createSessionEventReplyDelivery({
+      ...scope,
+      options: { ...scope, source: "session", deliveryContext: room },
+      signal: new AbortController().signal,
+      target: () => undefined,
+      route: () => room,
+      prepareCurrent: async () => {},
+      assertCurrent: () => {},
+      assertEffectCurrent: () => {},
+      sourceReplyDelivered: () => false,
+    });
+  }
   it.each([
     "refused",
     "leading space",
@@ -603,9 +620,12 @@ describe("prepared reply routing", () => {
     fixtures.register({
       deliveryMode: "direct",
       textChunkLimit: 6,
-      chunker: () => chunks,
+      chunker: (value) => (value === text ? chunks : [value]),
       sendText: async ({ text: page }) => {
         sent.push(page);
+        if (sent.length > chunks.length) {
+          return message("recovered");
+        }
         if (
           mode !== "split success" &&
           (mode === "gap" ? page !== chunks[1] : page === (middle ? chunks[1] : chunks.at(-1)))
@@ -625,6 +645,16 @@ describe("prepared reply routing", () => {
         );
       },
     });
+    if (mode === "split success" || mode === "all declined") {
+      setRuntimeConfigSnapshot({});
+      try {
+        await sessionDelivery().deliver({ text, mediaUrls: [one] }, "final");
+        expect(sent).toEqual([...chunks, mode === "split success" ? "beta" : "alpha"]);
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+      return;
+    }
     const { delivery } = await routeFiles(text, ["https://example.invalid/report.pdf"]);
     expect(sent).toEqual(chunks);
     expect(delivery).toMatchObject({
@@ -644,115 +674,123 @@ describe("prepared reply routing", () => {
     });
   });
 
-  it.each(["block", "final", "group", "declined file", "ambiguous", "refused"] as const)(
-    "recovers missing parts through the session-event caller (%s)",
-    async (mode) => {
-      const group = mode === "group";
-      const declined = mode === "declined file";
-      const calls: { to: string; text: string; files: string[] }[] = [];
-      const finish = async (
-        onDeliveryResult: Parameters<
-          NonNullable<ChannelOutboundAdapter["sendMedia"]>
-        >[0]["onDeliveryResult"],
-      ) => {
-        if (calls.length > 1) {
-          return message("retry");
-        }
-        const results = [
-          message("file"),
-          { ...message("first"), content: "A" },
-          { ...message("last"), content: "C" },
-        ];
-        const receipt = createMessageReceiptFromOutboundResults({ results, kind: "text" });
-        receipt.parts[0]!.kind = "media";
-        for (const r of results) {
-          await onDeliveryResult?.(r);
-        }
-        throw createChannelPartialDeliveryError(
-          mode === "ambiguous" ? new Error("outcome unknown") : refused(mode !== "refused"),
-          {
-            visibleReplySent: true,
-            receipt,
-            content: "AC",
-            mediaProgress: {
-              accepted: 1,
-              attempted: group ? 2 : 1,
-              captionPages: [true, false, true].map((sent) => ({ length: 1, accepted: sent })),
-            },
-          },
-        );
-      };
-      fixtures.register({
-        deliveryMode: "direct",
-        sendPayloadGroupsMedia: true,
-        deliveryCapabilities: { durableFinal: { payload: true } },
-        sendText: async ({ text, to }) => {
-          calls.push({ to, text, files: [] });
-          return message("retry");
-        },
-        sendMedia: async ({ text, to, mediaUrl, onDeliveryResult }) => {
-          calls.push({ to, text, files: mediaUrl ? [mediaUrl] : [] });
-          if (declined) {
-            if (mediaUrl === two) {
-              return { channel: "matrix", messageId: "", outcome: "not_sent" };
-            }
-            if (calls.length === 3) {
-              throw refused();
-            }
-            return message(String(calls.length));
-          }
-          return finish(onDeliveryResult);
-        },
-        sendPayload: declined
-          ? undefined
-          : async ({ payload, to, onDeliveryResult }) => {
-              calls.push({
-                to,
-                text: payload.text ?? "",
-                files: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
-              });
-              return finish(onDeliveryResult);
-            },
-      });
-      const scope = { sessionKey: "agent:main:matrix:direct:report", agentId: "main" };
-      setRuntimeConfigSnapshot({});
-      try {
-        const delivery = createSessionEventReplyDelivery({
-          ...scope,
-          options: { ...scope, source: "session", deliveryContext: room },
-          signal: new AbortController().signal,
-          target: () => undefined,
-          route: () => room,
-          prepareCurrent: async () => {},
-          assertCurrent: () => {},
-          assertEffectCurrent: () => {},
-          sourceReplyDelivered: () => false,
-        });
-        const mediaUrls = declined ? [one, two, three] : group ? [one, two] : [one];
-        const sent = delivery.deliver(
-          { text: "ABC", mediaUrls },
-          mode === "block" ? "block" : "final",
-        );
-        const retry = mode !== "ambiguous" && mode !== "refused";
-        const failed = await sent.then(
-          () => false,
-          () => true,
-        );
-        if (declined) {
-          expect(calls.flatMap((call) => call.files)).toEqual([one, two, three, three]);
-          expect(failed).toBe(false);
-          return;
-        }
-        expect(calls).toEqual([
-          { to: room.to, text: "ABC", files: mediaUrls },
-          ...(retry ? [{ to: room.to, text: "B", files: group ? [two] : [] }] : []),
-        ]);
-        expect(failed).toBe(!retry);
-      } finally {
-        clearRuntimeConfigSnapshot();
+  it.each([
+    "block",
+    "final",
+    "returned success",
+    "group",
+    "declined file",
+    "ambiguous",
+    "refused",
+  ] as const)("recovers missing parts through the session-event caller (%s)", async (mode) => {
+    const group = mode === "group";
+    const declined = mode === "declined file";
+    const calls: { to: string; text: string; files: string[] }[] = [];
+    const finish = async (
+      onDeliveryResult: Parameters<
+        NonNullable<ChannelOutboundAdapter["sendMedia"]>
+      >[0]["onDeliveryResult"],
+    ) => {
+      if (calls.length > 1) {
+        return message("retry");
       }
-    },
-  );
+      if (mode === "returned success") {
+        const sent = [
+          message("photo"),
+          { ...message("1"), content: "A" },
+          { ...message("2", otherRoom), content: "B" },
+          { ...message("3"), content: "C" },
+        ];
+        for (const item of sent) {
+          await onDeliveryResult?.(item);
+        }
+        const receipt = createMessageReceiptFromOutboundResults({ results: sent, kind: "text" });
+        receipt.parts[0]!.kind = "media";
+        return { ...sent[0]!, receipt };
+      }
+      const results = [
+        message("file"),
+        { ...message("first"), content: "A" },
+        { ...message("last"), content: "C" },
+      ];
+      const receipt = createMessageReceiptFromOutboundResults({ results, kind: "text" });
+      receipt.parts[0]!.kind = "media";
+      for (const r of results) {
+        await onDeliveryResult?.(r);
+      }
+      throw createChannelPartialDeliveryError(
+        mode === "ambiguous" ? new Error("outcome unknown") : refused(mode !== "refused"),
+        {
+          visibleReplySent: true,
+          receipt,
+          content: "AC",
+          mediaProgress: {
+            accepted: 1,
+            attempted: group ? 2 : 1,
+            captionPages: [true, false, true].map((sent) => ({ length: 1, accepted: sent })),
+          },
+        },
+      );
+    };
+    fixtures.register({
+      deliveryMode: "direct",
+      sendPayloadGroupsMedia: true,
+      deliveryCapabilities: { durableFinal: { payload: true } },
+      sendText: async ({ text, to }) => {
+        calls.push({ to, text, files: [] });
+        return message("retry");
+      },
+      sendMedia: async ({ text, to, mediaUrl, onDeliveryResult }) => {
+        calls.push({ to, text, files: mediaUrl ? [mediaUrl] : [] });
+        if (declined) {
+          if (mediaUrl === two) {
+            return { channel: "matrix", messageId: "", outcome: "not_sent" };
+          }
+          if (calls.length === 3) {
+            throw refused();
+          }
+          return message(String(calls.length));
+        }
+        return finish(onDeliveryResult);
+      },
+      sendPayload: declined
+        ? undefined
+        : async ({ payload, to, onDeliveryResult }) => {
+            calls.push({
+              to,
+              text: payload.text ?? "",
+              files: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
+            });
+            return finish(onDeliveryResult);
+          },
+    });
+    setRuntimeConfigSnapshot({});
+    try {
+      const delivery = sessionDelivery();
+      const mediaUrls = declined ? [one, two, three] : group ? [one, two] : [one];
+      const sent = delivery.deliver(
+        { text: "ABC", mediaUrls },
+        mode === "block" ? "block" : "final",
+      );
+      const retry = mode !== "ambiguous" && mode !== "refused";
+      const failed = await sent.then(
+        () => false,
+        () => true,
+      );
+      if (declined) {
+        expect(calls.flatMap((call) => call.files)).toEqual([one, two, three, three]);
+        expect(failed).toBe(false);
+        return;
+      }
+      expect(calls).toEqual([
+        { to: room.to, text: "ABC", files: mediaUrls },
+        ...(retry ? [{ to: room.to, text: "B", files: group ? [two] : [] }] : []),
+      ]);
+      expect(failed).toBe(!retry);
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
 
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({

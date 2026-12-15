@@ -288,6 +288,14 @@ export function createTelegramTextSender(config: {
         pages.map((page) => page.plainText).join("") === rawText
       ) {
         options.mediaProgress.captionPages = captionPages;
+        if (
+          replyMarkup &&
+          opts.buttons &&
+          captionPages.at(-1)?.accepted === false &&
+          !sender.parts.slice(start).some((part) => part.hasInlineKeyboard)
+        ) {
+          options.mediaProgress.pendingCaptionData = { telegram: { buttons: opts.buttons } };
+        }
       }
       return sender.fail(error, start, partialDeliveryResult());
     }

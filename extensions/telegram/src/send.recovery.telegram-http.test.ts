@@ -831,13 +831,24 @@ describe("Telegram send recovery conformance over HTTP", () => {
     });
     const error = await sendMessageTelegram("123", text, {
       ...photoOptions(),
+      buttons,
       textLimit: rich ? 32768 : 4000,
       cfg: configWith({ richMessages: rich }),
       retry: { attempts: 1 },
     }).catch((e: unknown) => e);
     expect(attempts).toEqual(pages);
+    expect(fieldValues("reply_markup", rich ? 2 : 1).filter(Boolean)).toEqual(
+      rich ? [] : [{ inline_keyboard: buttons }],
+    );
     expectMethods("sendPhoto", ...(rich ? ["sendRichMessage"] : []), "sendMessage", "sendMessage");
     expect(fieldValues("text", rich ? 2 : 1)).toEqual([pages[0], pages[2]]);
+    if (rich) {
+      expect(error).toHaveProperty("deliveryResult.mediaProgress.pendingCaptionData", {
+        telegram: { buttons },
+      });
+    } else {
+      expect(error).not.toHaveProperty("deliveryResult.mediaProgress.pendingCaptionData");
+    }
     expect(error).toMatchObject({
       deliveryResult: {
         visibleReplySent: true,

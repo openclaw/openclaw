@@ -432,11 +432,7 @@ async function routeReplyOperation(
         }
       } else if (embedded && pageHere && !complete && evidence.caption !== "rejected") {
         const tail = evidence.captionRemainder ?? "";
-        if (
-          embedded.pages &&
-          !pages?.includes("unknown") &&
-          embedded.pages.join("") === embedded.rest
-        ) {
+        if (embedded.pages && embedded.pages.join("") === embedded.rest) {
           ({ captionRemainder: remainder, captionRanges } = missingCaption(
             [embedded.prefix, ...embedded.pages, tail],
             [prefixHere, ...pageHere],
@@ -451,6 +447,7 @@ async function routeReplyOperation(
         status: remainder ? "pending" : status,
         route: evidence.caption === "rejected" ? "rejected" : complete ? captionRoute : undefined,
         mediaRoutes,
+        ...(evidence.pendingCaptionData ? { pendingCaptionData: evidence.pendingCaptionData } : {}),
         ...(remainder
           ? { captionRemainder: remainder, ...(captionRanges ? { captionRanges } : {}) }
           : {}),
