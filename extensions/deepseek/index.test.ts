@@ -68,6 +68,7 @@ it("keeps standalone and onboarding defaults plain while captured values own cat
       "DeepSeek manifest model",
     );
     expect(row).toMatchObject(raw);
+    expect(row.compat).toStrictEqual(raw.compat);
   }
 
   expect(standalone.models.map((model) => model.compat?.defaultThinkingLevel)).toEqual([
