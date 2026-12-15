@@ -25,6 +25,20 @@ describe("cron stagger helpers", () => {
     expect(resolveCronStaggerMs({ kind: "cron", expr: "15 * * * *" })).toBe(0);
   });
 
+  it.each(["00 * * * *", "00 0 */2 * * *", "0 00 */2 * * *", "00 00 */2 * * *"])(
+    "staggers recurring top-of-hour schedules with padded zeros: %s",
+    (expr) => {
+      expect(resolveCronStaggerMs({ kind: "cron", expr })).toBe(DEFAULT_TOP_OF_HOUR_STAGGER_MS);
+    },
+  );
+
+  it.each(["01 * * * *", "01 00 */2 * * *", "00 01 */2 * * *", "00 7 * * *"])(
+    "keeps other padded schedules exact: %s",
+    (expr) => {
+      expect(resolveCronStaggerMs({ kind: "cron", expr })).toBe(0);
+    },
+  );
+
   it("rejects malformed hour fields that merely contain a wildcard", () => {
     expect(resolveCronStaggerMs({ kind: "cron", expr: "0 5* * * *" })).toBe(0);
     expect(resolveCronStaggerMs({ kind: "cron", expr: "0 *5 * * *" })).toBe(0);

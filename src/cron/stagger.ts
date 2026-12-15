@@ -22,20 +22,24 @@ function hasRecurringWildcardHour(field: string): boolean {
   );
 }
 
+function isZeroCronField(field: string | undefined): boolean {
+  return field === "0" || field === "00";
+}
+
 function isRecurringTopOfHourCronExpr(expr: string) {
   const fields = parseCronFields(expr);
   if (fields.length === 5) {
     const [minuteField, hourField] = fields;
     return (
-      minuteField === "0" &&
+      isZeroCronField(minuteField) &&
       hasRecurringWildcardHour(expectDefined(hourField, "stagger hour field"))
     );
   }
   if (fields.length === 6) {
     const [secondField, minuteField, hourField] = fields;
     return (
-      secondField === "0" &&
-      minuteField === "0" &&
+      isZeroCronField(secondField) &&
+      isZeroCronField(minuteField) &&
       hasRecurringWildcardHour(expectDefined(hourField, "stagger hour field"))
     );
   }
