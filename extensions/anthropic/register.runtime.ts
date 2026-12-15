@@ -561,6 +561,8 @@ export function buildAnthropicProvider(): ProviderPlugin {
   };
 }
 
+const fastModeUnsupportedModelIds = new Set<string>();
+
 export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
   const version = createClaudeCodeVersionProbe(api);
   const identity = createClaudeCodeVersionRequirement({
@@ -571,6 +573,7 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
   });
   api.registerCliBackend(buildAnthropicCliBackend(version));
   const fastModeUnsupported = createFastModeUnsupportedModels({
+    known: fastModeUnsupportedModelIds,
     openStore: () =>
       api.runtime.state.openKeyedStoreV2({ namespace: "fast-mode-unsupported", maxEntries: 256 }),
     warn: (message) => api.logger.warn?.(message),
@@ -588,8 +591,6 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
       return async (...args) => {
         const stream = await loadStream();
         if (args[0].provider === PROVIDER_ID) {
-          // A later load, such as a prepared model runtime, may have installed its record and
-          // been retired since; the registration serving this request reinstalls its own.
           setLearnedFastModeUnsupported(fastModeUnsupported);
           await fastModeUnsupported.ready();
         }

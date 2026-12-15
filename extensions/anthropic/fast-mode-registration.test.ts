@@ -31,7 +31,9 @@ function register(storedUnsupported: string[]) {
     }
     return {
       entries: async () => storedUnsupported.map((key) => ({ key })),
-      register: async () => {},
+      register: async (key: string) => {
+        storedUnsupported.push(key);
+      },
     };
   };
   registerAnthropicPlugin(
@@ -53,25 +55,44 @@ function register(storedUnsupported: string[]) {
   };
 }
 
+/** Sends one fast-mode request through a registration; Anthropic rejects `speed` when asked to. */
+async function send(provider: ProviderPlugin, modelId: string, rejectSpeed = false) {
+  const payload: Record<string, unknown> = {};
+  const base: StreamFn = (model, _context, options) => {
+    options?.onPayload?.(payload as never, model);
+    if (rejectSpeed && payload.speed === "fast") {
+      (options as { onFastModeUnsupported?: (modelId: string) => void })?.onFastModeUnsupported?.(
+        model.id,
+      );
+    }
+    return {} as never;
+  };
+  const stream = provider.wrapStreamFn!({
+    provider: "anthropic",
+    modelId,
+    streamFn: base,
+    extraParams: { fastMode: true },
+  } as never)!;
+  await stream(makeModel(modelId), {} as never, { apiKey: "sk-ant-api03-test-key" });
+  return payload;
+}
+
 it("reads stored fast-mode answers through the registration serving the request", async () => {
   // The Gateway's registration stays live; a prepared model runtime registers again and is retired.
   const live = register(["claude-opus-5"]);
   const prepared = register([]);
   prepared.retire();
 
-  const payload: Record<string, unknown> = {};
-  const base: StreamFn = (model, _context, options) => {
-    options?.onPayload?.(payload as never, model);
-    return {} as never;
-  };
-  const stream = live.provider.wrapStreamFn!({
-    provider: "anthropic",
-    modelId: "claude-opus-5",
-    streamFn: base,
-    extraParams: { fastMode: true },
-  } as never)!;
-  await stream(makeModel("claude-opus-5"), {} as never, { apiKey: "sk-ant-api03-test-key" });
-
-  expect(payload).not.toHaveProperty("speed");
+  expect(await send(live.provider, "claude-opus-5")).not.toHaveProperty("speed");
   expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
+});
+
+it("keeps an answer one live registration learned for requests through another", async () => {
+  const stored: string[] = [];
+  const first = register(stored);
+  const second = register(stored);
+
+  expect(await send(first.provider, "claude-fable-5-2")).toHaveProperty("speed", "fast");
+  expect(await send(second.provider, "claude-fable-5-2", true)).toHaveProperty("speed", "fast");
+  expect(await send(first.provider, "claude-fable-5-2")).not.toHaveProperty("speed");
 });

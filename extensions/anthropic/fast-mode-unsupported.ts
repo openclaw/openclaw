@@ -4,10 +4,11 @@ export type FastModeUnsupportedStore = {
 };
 
 export function createFastModeUnsupportedModels(params: {
+  known: Set<string>;
   openStore: () => FastModeUnsupportedStore;
   warn: (message: string) => void;
 }) {
-  const known = new Set<string>();
+  const { known } = params;
   let store: FastModeUnsupportedStore | undefined;
   const open = () => (store ??= params.openStore());
   const warn = (error: unknown) =>
