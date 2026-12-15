@@ -194,7 +194,7 @@ it.each([
       seq: 3,
     });
     const reply = nativeMessage("assistant", "Reply", 4, { runId: "run", seq: 4 });
-    const next = nativeMessage("user", "Next", 5, { idempotencyKey: "next:user", seq: 5 });
+    const next = nativeMessage("user", "Next", 6, { idempotencyKey: "next:user", seq: 6 });
     let runId = "";
     const unknown = initial === "unknown target";
     const turn = [...(unknown ? [older] : []), ...(paged ? [] : [prompt]), earlier, reply];
@@ -232,8 +232,9 @@ it.each([
     }
     expect(runId).toBeTruthy();
     const edits = [{ content: [{ text: "Change" }] }];
+    const later = [next];
     const checkOrder = () => {
-      const expected = [...turn, ...edits, next];
+      const expected = [...turn, ...edits, ...later];
       if (!unknown || edits.length > 1) {
         expect(host.chatMessages).toMatchObject(expected);
       }
@@ -241,6 +242,11 @@ it.each([
       expect(messagesOf(groupsOf(items))).toMatchObject(expected);
     };
     checkOrder();
+    if (paged) {
+      later.unshift(nativeMessage("user", "Middle", 5, { idempotencyKey: "middle:user", seq: 5 }));
+      reduceChatSessionProjection(host, { type: "snapshotLoaded", messages: [...turn, ...later] });
+      checkOrder();
+    }
     if (second) {
       host.chatMessage = "/steer Second";
       await handleSendChat(host);

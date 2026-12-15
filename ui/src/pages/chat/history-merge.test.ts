@@ -319,15 +319,20 @@ function sendPendingCorrections(owner: Parameters<typeof reduceChat>[0]) {
   });
 }
 
-it("keeps visible corrections in order before a later turn first seen in a full refresh", () => {
-  const owner = emptyPane();
-  const prompt = message("user", "Prompt", { idempotencyKey: "original:user", seq: 1 });
-  const next = message("user", "Next", { idempotencyKey: "next:user", seq: 4 });
-  snapshot(owner, [prompt]);
-  const edits = sendPendingCorrections(owner);
-  snapshot(owner, [prompt, next]);
-  expect(owner.chatMessages).toEqual([prompt, ...edits, next]);
-});
+it.each(["prompt", "reply"])(
+  "keeps visible corrections in order when only the %s remains in history",
+  (anchor) => {
+    const owner = emptyPane();
+    const prompt = message("user", "Prompt", { idempotencyKey: "original:user", seq: 1 });
+    const reply = message("assistant", "Reply", { runId: "original", id: "answer", seq: 2 });
+    const next = message("user", "Next", { idempotencyKey: "next:user", seq: 4 });
+    snapshot(owner, [prompt]);
+    const edits = sendPendingCorrections(owner);
+    const retained = anchor === "prompt" ? prompt : reply;
+    snapshot(owner, [retained, next]);
+    expect(owner.chatMessages).toEqual([retained, ...edits, next]);
+  },
+);
 
 it("preserves the order of corrections when a snapshot confirms the later one first", () => {
   const owner = emptyPane();

@@ -190,20 +190,26 @@ export function chatInputSuccessors<T extends object>(
       tailStart = added.length;
     }
     const identity = identityFor(item);
-    if (identity?.role !== "user" || identity.isImported) {
+    if (!identity || identity.isImported) {
       continue;
     }
     const index = inputPositions.size;
-    inputPositions.set(key, index);
-    if (identity.runId) {
+    if (identity.role === "assistant" && identity.runId && !runPositions.has(identity.runId)) {
       runPositions.set(identity.runId, index);
     }
+    if (identity.role !== "user") {
+      continue;
+    }
+    inputPositions.set(key, index);
+    if (identity.runId) {
+      runPositions.set(identity.runId, index + 1);
+    }
     const saved = identity.id !== null || identity.sequence !== null;
+    const targetRunId = saved && "message" in item ? steerTargetRunId(item.message) : undefined;
+    if (targetRunId && !runPositions.has(targetRunId)) {
+      runPositions.set(targetRunId, index);
+    }
     if (!observed.has(key) && (saved || identity.sendId)) {
-      const targetRunId = saved && "message" in item ? steerTargetRunId(item.message) : undefined;
-      if (targetRunId && !runPositions.has(targetRunId)) {
-        runPositions.set(targetRunId, index);
-      }
       added.push({ key, index, saved, targetRunId });
     }
   }
@@ -212,11 +218,11 @@ export function chatInputSuccessors<T extends object>(
     if (position < 0) {
       return undefined;
     }
-    const target = targetRunId ? (runPositions.get(targetRunId) ?? -1) : -1;
+    const target = targetRunId ? runPositions.get(targetRunId) : undefined;
     const next = order
       .slice(position + 1)
-      .find((candidate) => (inputPositions.get(candidate) ?? -1) > target);
-    if (next && (target < 0 || isPending(next))) {
+      .find((candidate) => (inputPositions.get(candidate) ?? -1) >= (target ?? 0));
+    if (next && (target === undefined || isPending(next))) {
       return next;
     }
     const handoff = !current.has(key);
@@ -227,8 +233,8 @@ export function chatInputSuccessors<T extends object>(
         if (targetRunId && candidate.targetRunId === targetRunId) {
           return false;
         }
-        if (target >= 0) {
-          return candidate.index > target && (limit === undefined || candidate.index < limit);
+        if (target !== undefined) {
+          return candidate.index >= target && (limit === undefined || candidate.index < limit);
         }
         return index >= tailStart && (anchored || (handoff && (onlyPending || !candidate.saved)));
       })?.key ?? next
