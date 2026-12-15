@@ -1263,7 +1263,7 @@ const enSettings = {
       missing: "A credential needs attention",
       apiKey: registerModelProviderAuthEnglish.catalog.modelProviders.status.apiKey,
       denied: "Can’t access the provider’s model list",
-      signInExpired: "Sign-in expired",
+      signInExpired: "Access unconfirmed",
       refreshing: "Refreshing",
       managedExternally: "Managed externally",
       configured: "Account added",
