@@ -20,6 +20,7 @@ import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
 import {
   claimOpenAIResponsesHttpContinuation,
   readOpenAIResponsesHttpContinuation,
+  replayResponsesHistory,
   type ResponsesContinuationRequest,
 } from "./openai-responses-continuation.js";
 import {
@@ -301,7 +302,6 @@ function createResponsesTransportExecutor(config: {
               itemRecovery.applied,
             ),
           );
-        const buildItemConflictRequest = () => itemRecovery.retry(buildRequest);
         let params = await buildRequest();
         const asyncTools =
           asyncToolExecutionEligible &&
@@ -388,17 +388,13 @@ function createResponsesTransportExecutor(config: {
         let dispatchedPreviousResponseId: string | undefined;
         let requestedTier: unknown;
         let responseHeaders: Headers | undefined;
-        const buildFullHistoryRequest = async () => {
-          const rebuilt = await buildRequest();
-          if (!fullHistory?.input) {
-            return rebuilt;
-          }
-          return {
-            ...rebuilt,
-            input: fullHistory.input,
-            reasoning: fullHistory.reasoning,
-          } as typeof rebuilt;
+        const buildFullHistoryRequest = async (mode?: OpenAIResponsesReplayMode) => {
+          const rebuilt = await buildRequest(mode);
+          return fullHistory
+            ? (replayResponsesHistory(fullHistory, rebuilt, 0) as typeof rebuilt)
+            : rebuilt;
         };
+        const buildItemConflictRequest = () => itemRecovery.retry(buildFullHistoryRequest);
         const createSseStream = async (
           initialRequest = (persistentClaim?.request ??
             continuationClaim?.request ??

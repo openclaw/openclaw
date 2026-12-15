@@ -488,11 +488,14 @@ export function responsesTranscriptInput(input: ContinuationInput): Continuation
   return transcript ?? input;
 }
 
-function replayRuntimeFacts(
+export function replayResponsesHistory(
   previous: ResponsesContinuationRequest,
-  request: ResponsesContinuationRequest,
-  baselineLength: number,
+  rebuilt: ResponsesContinuationRequest,
+  outputLength: number,
+  steering?: ResponsesSteeringContinuationMode,
 ) {
+  const request = replayResponsesReasoningUpdates(previous, rebuilt, outputLength, steering);
+  const baselineLength = (previous.input?.length ?? 0) + outputLength;
   const current = request.input;
   if (!current || !previous.input || current.length < baselineLength) {
     return request;
@@ -551,13 +554,12 @@ export function resolveResponsesContinuationRequest(
   }
   const previousInput: readonly unknown[] = continuation.lastRequest.input ?? [];
   const baselineLength = previousInput.length + continuation.lastResponseItems.length;
-  const reasoning = replayResponsesReasoningUpdates(
+  const prepared = replayResponsesHistory(
     continuation.lastRequest,
     request,
     continuation.lastResponseItems.length,
     steering,
   );
-  const prepared = replayRuntimeFacts(continuation.lastRequest, reasoning, baselineLength);
   if (
     steering !== "required-input" &&
     !jsonValuesEqual(requestWithoutInput(prepared), requestWithoutInput(continuation.lastRequest))

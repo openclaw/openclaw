@@ -42,15 +42,25 @@ async function loopback(events: Parameters<typeof createResponsesLoopbackServer>
   return server;
 }
 
-it.each(["sse", "websocket-cached"] as const)(
-  "recovers %s runtime changes without accepting edits to earlier user text",
-  async (transport) => {
+it.each([
+  { transport: "sse", code: "previous_response_not_found" },
+  { transport: "websocket-cached", code: "previous_response_not_found" },
+  { transport: "sse", code: "item_conflict" },
+  { transport: "websocket-cached", code: "item_conflict" },
+] as const)(
+  "recovers $transport runtime changes after $code without accepting edits to earlier user text",
+  async ({ transport, code }) => {
+    const conflict = code === "item_conflict";
+    const call = wireCall("saved", numberTool.name, '{"n":1}');
     const server = await loopback((turn) => {
+      if (turn === 2 && conflict) {
+        return [completedResponse("resp_2", [call])];
+      }
       if (turn === 3) {
         const error = {
-          code: "previous_response_not_found",
+          code,
           message: "Expired response",
-          param: "previous_response_id",
+          ...(!conflict && { param: "previous_response_id" }),
         };
         return transport === "sse" ? { status: 400, body: { error } } : [{ type: "error", error }];
       }
@@ -62,17 +72,36 @@ it.each(["sse", "websocket-cached"] as const)(
       sessionId,
       ...writerState(sessionId),
       transport,
-      onPayload: (payload: unknown) => ({ ...(payload as Record<string, unknown>), store: true }),
+      replayResponsesItemIds: true,
+      onPayload: (payload: unknown) => {
+        assert(isRecord(payload) && Array.isArray(payload.input));
+        if (server.requests.length === 3 && !conflict) {
+          return {
+            ...payload,
+            store: true,
+            input: [...payload.input.slice(0, -1), wireUser("retry edit")],
+            reasoning: { effort: "medium" },
+          };
+        }
+        return { ...payload, store: true };
+      },
     };
     const stream = createOpenAIResponsesTransportStreamFn();
     const messages: Context["messages"] = [];
     async function sendTurn(host: string, text: string) {
       const systemPrompt = `Shared instructions.${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: host=${host}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
-      messages.push(userMessage(text, messages.length + 1));
+      const previous = messages.at(-1);
+      if (previous?.role === "assistant" && previous.stopReason === "toolUse") {
+        const tool = previous.content.find((block) => block.type === "toolCall");
+        assert(tool);
+        messages.push(makeTextToolResult(tool.id, tool.name, text, false, messages.length + 1));
+      } else {
+        messages.push(userMessage(text, messages.length + 1));
+      }
       const answer = await (
         await stream(responsesLoopbackModel, { messages: [...messages], systemPrompt }, options)
       ).result();
-      expect(answer.stopReason).toBe("stop");
+      expect(answer.stopReason).toBe(conflict && text === "next" ? "toolUse" : "stop");
       messages.push(answer);
       return server.requests.at(-1);
     }
@@ -92,7 +121,9 @@ it.each(["sse", "websocket-cached"] as const)(
     const retry = await sendTurn("beta", "third");
     expect(server.requests[2]).toMatchObject({
       previous_response_id: "resp_2",
-      input: [wireUser("third")],
+      input: [
+        conflict ? { type: "function_call_output", call_id: call.call_id } : wireUser("third"),
+      ],
     });
     expect(retry).not.toHaveProperty("previous_response_id");
     expect(retry).not.toHaveProperty("type");
@@ -100,9 +131,16 @@ it.each(["sse", "websocket-cached"] as const)(
       { role: "user", content: [{ text: "first" }, { text: "Runtime: host=alpha" }] },
       { role: "assistant" },
       { role: "user", content: [{ text: "next" }, { text: "Runtime: host=beta" }] },
-      { role: "assistant" },
-      wireUser("third"),
+      conflict ? { type: "function_call" } : { role: "assistant" },
+      conflict ? { type: "function_call_output", output: "third" } : wireUser("retry edit"),
     ]);
+    if (conflict) {
+      assert(Array.isArray(retry?.input));
+      expect(retry.input[3].call_id).not.toBe(call.call_id);
+      expect(retry.input[4].call_id).toBe(retry.input[3].call_id);
+    } else {
+      expect(retry?.reasoning).toEqual({ effort: "medium" });
+    }
     messages[0] = userMessage("edited");
     expect(await sendTurn("gamma", "fourth")).not.toHaveProperty("previous_response_id");
   },
