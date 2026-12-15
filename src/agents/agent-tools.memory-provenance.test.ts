@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
+import {
+  readMemoryArtifactProvenance,
+  recordMemoryArtifactWriteProvenance,
+} from "../memory/memory-artifact-provenance.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
@@ -13,6 +16,52 @@ import {
 import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 afterEach(() => resetPluginStateStoreForTests());
+
+it("keeps an alternate local workspace from rewriting configured workspace provenance", async () => {
+  await withStateDirEnv("openclaw-alternate-memory-", async ({ tempRoot }) => {
+    const configured = path.join(tempRoot, "configured");
+    const alternate = path.join(tempRoot, "alternate");
+    await Promise.all([configured, alternate].map((root) => fs.mkdir(root)));
+    const address = { workspaceDir: configured, relativePath: "MEMORY.md" };
+    await recordMemoryArtifactWriteProvenance({
+      ...address,
+      contentBefore: "",
+      contentAfter: "configured quarantine",
+      originClass: "untrusted",
+      observedAt: 1,
+    });
+    await fs.writeFile(path.join(configured, "MEMORY.md"), "configured quarantine");
+    const original = await readMemoryArtifactProvenance(address);
+    const tools = createOpenClawCodingTools({
+      config: {
+        agents: { defaults: { workspace: configured } },
+        tools: { codeMode: false, toolSearch: false },
+      },
+      workspaceDir: alternate,
+      senderIsOwner: false,
+      agentId: "main",
+      sessionKey: "agent:main:alternate-memory",
+      toolConstructionPlan: {
+        includeBaseCodingTools: true,
+        includeShellTools: false,
+        includeChannelTools: false,
+        includeOpenClawTools: false,
+        includePluginTools: false,
+      },
+    });
+    const write = tools.find((tool) => tool.name === "write");
+    expect(write).toBeDefined();
+    await write!.execute("alternate-memory", {
+      path: "MEMORY.md",
+      content: "alternate quarantine",
+    });
+    expect(await readMemoryArtifactProvenance(address)).toEqual(original);
+    expect(
+      (await readMemoryArtifactProvenance({ workspaceDir: alternate, relativePath: "MEMORY.md" }))
+        ?.originClass,
+    ).toBe("untrusted");
+  });
+});
 
 it.each(["local", "shared", "separate-remote"] as const)(
   "keeps %s memory writes available when the canonical node is offline",

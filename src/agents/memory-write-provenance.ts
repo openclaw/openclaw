@@ -111,6 +111,7 @@ function resolveMemoryRelativePath(root: string, absolutePath: string): string |
 export function createMemoryWriteProvenanceObserver(params: {
   mutationRoot: string;
   workspaceDir: string;
+  canonicalWorkspaceDir?: string;
   resolveHostPath?: (filePath: string) => string | undefined | Promise<string | undefined>;
   resolveMemoryResource?: (
     filePath: string,
@@ -159,17 +160,21 @@ export function createMemoryWriteProvenanceObserver(params: {
     if (!identified || identified.version !== 1) return targets;
     const relativePath = normalizeMemoryArtifactRelativePath(identified.relativePath);
     if (!relativePath) return targets;
-    const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir, identified.id);
+    const canonicalWorkspaceDir = params.canonicalWorkspaceDir ?? params.workspaceDir;
+    const resource = await prepareAgentWorkspaceMemoryResource(
+      canonicalWorkspaceDir,
+      identified.id,
+    );
     if (!resource || resource.resourceId !== identified.id) return targets;
     targets.push({
       relativePath,
-      workspaceDir: params.workspaceDir,
+      workspaceDir: canonicalWorkspaceDir,
       resourceId: resource.resourceId,
       readContent: async () => {
         try {
           const maintenance = resource.access.memoryFiles?.maintenance;
           return maintenance
-            ? await maintenance.readFile(path.join(params.workspaceDir, relativePath))
+            ? await maintenance.readFile(path.join(canonicalWorkspaceDir, relativePath))
             : await resource.access.bridge.readFile({ filePath: relativePath });
         } catch (error) {
           if (!isMissingPathError(error) && !isMissingPathError(readErrorCause(error))) {
