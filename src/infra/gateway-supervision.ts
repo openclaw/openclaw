@@ -6,8 +6,7 @@ import {
 import {
   GATEWAY_SERVICE_KIND,
   resolveGatewayNativeServiceIdentityConflict,
-  resolveGatewaySystemdServiceNameCandidates,
-  resolveNodeSystemdServiceName,
+  resolveLegacyGatewayProfileUnit,
 } from "../daemon/constants.js";
 
 const GATEWAY_SUPERVISOR_MODE_ENV = "OPENCLAW_SUPERVISOR_MODE";
@@ -54,8 +53,8 @@ export function resolveGatewayServiceInspectionIdentity(env: NodeJS.ProcessEnv):
   if (process.platform !== "linux" || !unit || !isNamedProfile(env)) {
     return env;
   }
-  const [, legacy] = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
-  return legacy && (unit === legacy || unit === `${legacy}.service`)
+  const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
+  return legacy && (unit === legacy || `${unit}.service` === legacy)
     ? { ...env, OPENCLAW_SYSTEMD_UNIT: undefined }
     : env;
 }
@@ -96,8 +95,7 @@ export function assertGatewayServiceMutationAllowed(
       );
     }
     const kind = env.OPENCLAW_SERVICE_KIND?.trim();
-    const ambiguous = name.startsWith(`${resolveNodeSystemdServiceName()}-`);
-    if (kind === GATEWAY_SERVICE_KIND || (!kind && !ambiguous)) {
+    if (!kind || kind === GATEWAY_SERVICE_KIND) {
       identityEnv = resolveGatewayServiceInspectionIdentity(env);
     }
   }
