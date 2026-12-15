@@ -305,6 +305,80 @@ describe("scripts/test-group-report", () => {
     });
   });
 
+  it.each([
+    { configs: ["repeat.config.ts", "repeat.config.ts", "repeat-1.config.ts"] },
+    { configs: ["a/b.config.ts", "a-b.config.ts"] },
+    { configs: [`${"a".repeat(180)}-first.config.ts`, `${"a".repeat(180)}-second.config.ts`] },
+  ])("retains independent reports for colliding config names $configs", async ({ configs }) => {
+    const root = makeTempDir(tempDirs, "openclaw-test-group-report-");
+    const args = parseTestGroupReportArgs([
+      ...configs.flatMap((config) => ["--config", config]),
+      "--no-rss",
+    ]);
+    let index = 0;
+    const result = await runReportPlans({
+      args,
+      runPlans: resolveRunPlans(args),
+      reportDir: path.join(root, "reports"),
+      logDir: path.join(root, "logs"),
+      async runVitestJsonReport(params) {
+        const duration = ++index * 100;
+        writeJson(params.reportPath, {
+          testResults: [testResult("src/example.test.ts", [0, duration], [["fixture", duration]])],
+        });
+        fs.mkdirSync(path.dirname(params.logPath), { recursive: true });
+        fs.writeFileSync(params.logPath, String(duration));
+        return { ...reportRun(params, 0), elapsedMs: duration };
+      },
+    });
+    const expected = configs.map((_, runIndex) => (runIndex + 1) * 100);
+    const report = buildGroupedTestReport({
+      groupBy: "area",
+      reports: result.runEntries.map((entry) => ({
+        config: entry.config,
+        report: JSON.parse(fs.readFileSync(entry.reportPath, "utf8")),
+      })),
+    });
+    expect(report.topFiles.map((file) => file.durationMs).toSorted((a, b) => a - b)).toEqual(
+      expected,
+    );
+    expect(result.runs.map((run) => Number(fs.readFileSync(run.logPath, "utf8")))).toEqual(
+      expected,
+    );
+    const comparison = buildGroupedTestComparison({
+      before: { ...report, runs: result.runs },
+      after: { ...report, runs: result.runs },
+    });
+    expect(comparison.files).toHaveLength(configs.length);
+    expect(comparison.runs).toHaveLength(configs.length);
+  });
+
+  it.each(["unit.json", "unit.config.ts.json"])(
+    "retains colliding imported report %s in grouped comparisons",
+    (secondName) => {
+      const root = makeTempDir(tempDirs, "openclaw-test-group-report-");
+      const inputs = ["first", "second"].map((directory, index) => {
+        const file = path.join(root, directory, index === 0 ? "unit.json" : secondName);
+        writeJson(file, {
+          testResults: [
+            testResult("src/example.test.ts", [0, (index + 1) * 100], [["fixture", 1]]),
+          ],
+        });
+        return file;
+      });
+      const output = path.join(root, "output.json");
+      const result = runReportCli([
+        ...inputs.flatMap((input) => ["--report", input]),
+        "--output",
+        output,
+      ]);
+      expect(result.status, result.stderr).toBe(0);
+      const report = JSON.parse(fs.readFileSync(output, "utf8"));
+      expect(report.configs).toHaveLength(2);
+      expect(buildGroupedTestComparison({ before: report, after: report }).files).toHaveLength(2);
+    },
+  );
+
   it("aggregates file durations by group and config", () => {
     const report = buildGroupedTestReport({
       groupBy: "area",

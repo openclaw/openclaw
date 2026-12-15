@@ -42,6 +42,7 @@ import {
   TOOL_SEARCH_RAW_TOOL_NAME,
   type ToolSearchCatalogToolExecutor,
 } from "../../tool-search.js";
+import { selectAlwaysLoadedPluginToolNames } from "../../tool-surface-plan.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { log } from "../logger.js";
 import { indexSessionTools, type SessionToolDefinition } from "../session-tool-definition.js";
@@ -462,32 +463,42 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         const entries = catalogRef.current.entries;
         const previous = catalogRef.sessionPinnedToolNames;
         const { codeModeControlsEnabledForRun, toolSearchConfig } = input.preparedToolBase;
-        const firstMcp =
-          !restored.names &&
-          !previous &&
+        let next = restored.names ?? previous;
+        if (
+          !next &&
           !codeModeControlsEnabledForRun &&
-          toolSearchConfig.mode === "tools" &&
           !toolSearchConfig.include &&
           !toolSearchConfig.exclude &&
           entries.some((entry) => entry.source === "mcp")
-            ? selectDirectMcpToolNames(tools, undefined)
-            : undefined;
-        if (firstMcp && legacyRefusalAliases) {
-          for (const name of legacyRefusalAliases) {
-            firstMcp.delete(name);
+        ) {
+          const admitted = entries.map((entry) => entry.tool);
+          const first =
+            toolSearchConfig.mode === "tools"
+              ? selectDirectMcpToolNames(admitted, undefined)
+              : new Set<string>();
+          for (const name of legacyRefusalAliases ?? []) {
+            first.delete(name);
           }
+          const eligible = legacyRefusalAliases?.size
+            ? admitted.filter((tool) => !legacyRefusalAliases?.has(tool.name))
+            : admitted;
+          for (const name of selectAlwaysLoadedPluginToolNames(eligible, first)) {
+            first.add(name);
+          }
+          next = first;
         }
-        const next = restored.names ?? previous ?? firstMcp;
         catalogRef.sessionPinnedToolNames = next;
         if (!catalogChanged) {
-          const pinnedMcp =
-            firstMcp ?? (next && selectDirectMcpToolNames(tools, next, toolSearchConfig));
+          const pinnedMcp = next && selectDirectMcpToolNames(tools, next, toolSearchConfig);
           catalogChanged = entries.some((entry) =>
             entry.source === "mcp"
               ? Boolean(entry.directVisible) !== (pinnedMcp?.has(entry.name) === true)
-              : next?.has(entry.name) === true &&
-                !entry.directVisible &&
-                !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(entry.name),
+              : next !== undefined &&
+                !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(entry.name) &&
+                (next.has(entry.name)
+                  ? !entry.directVisible
+                  : entry.directVisible &&
+                    getPluginToolMeta(entry.tool)?.alwaysLoadedRank !== undefined),
           );
         }
       }

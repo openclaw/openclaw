@@ -27,14 +27,13 @@ import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
   "/update",
   async (params) => {
-    const details = () =>
-      resolveUpdateNoticeDetails(
-        params.cfg,
-        isInternalMessageChannel(params.command.channel ?? params.ctx.Provider)
-          ? "internal"
-          : "channel",
-      );
+    const channel = params.command.channel ?? params.ctx.Provider;
+    const internal = isInternalMessageChannel(channel);
+    const details = () => resolveUpdateNoticeDetails(params.cfg, internal ? "internal" : "channel");
     try {
+      if (internal) {
+        await params.opts?.userTurnTranscriptRecorder?.persistApproved();
+      }
       const gatewayOptions = {
         resolveGatewayContext:
           readChannelContextGatewayContextResolver(params.ctx) ?? getInProcessGatewayToolContext,
@@ -48,7 +47,7 @@ export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
             sessionKey: params.sessionKey,
             note: "/update",
             requester: {
-              channel: params.command.channel ?? params.ctx.Provider,
+              channel,
               accountId: params.ctx.AccountId,
               senderId: params.command.senderId,
             },

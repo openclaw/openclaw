@@ -23,6 +23,7 @@ import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
   canRetainCronRecipientSource,
+  cronOwnerDeviceSource,
   resolveCronOperatorExecutionRevision,
   resolveCronScriptCopyEditRevision,
 } from "../../cron/service/jobs-tool-policy.js";
@@ -34,12 +35,14 @@ import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-au
 import type { CronDeliveryPreview, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import {
   getCronManagementAuthority,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
-import { retainCronControlSource } from "../cron-operator-source.js";
+import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
+import { AutomationEditError } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -55,6 +58,7 @@ import {
   resolveCronRequesterProvenanceForJob,
   resolveCronScheduledToolPolicyForCaller,
 } from "./cron-caller-scope.js";
+import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import { cronHistoryHandler } from "./cron-history.js";
@@ -125,12 +129,19 @@ export const cronHandlers: GatewayRequestHandlers = {
     const { assertCurrent: sessionMutationCommitGuard } =
       readGatewayRequestMutationAuthority(request);
     sessionMutationCommitGuard();
+    const respondUpdateError = (error: unknown) => {
+      if (error instanceof AutomationEditError) {
+        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, error.message));
+        return;
+      }
+      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(error));
+    };
     let candidate: unknown;
     let normalizedPatch: CronJobPatch | null;
     try {
       ({ candidate, normalizedPatch } = normalizeCronUpdateRequest(params));
     } catch (err) {
-      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
+      respondUpdateError(err);
       return;
     }
     if (!assertValidParams(candidate, validateCronUpdateParams, "cron.update", respond)) {
@@ -201,7 +212,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     let needsOwnerConsent = false;
     let keepExecutionSource = false;
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
-    const expectedRevision =
+    let expectedRevision =
       candidate.expectedConfigRevision ??
       (personalEdit || accountOnly ? resolveCronJobConfigRevision(currentJob) : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
@@ -213,7 +224,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         acceptingOwner,
       );
     } catch (error) {
-      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(error));
+      respondUpdateError(error);
       return;
     }
     let offerOwnerProfileId: string | null | undefined;
@@ -258,8 +269,10 @@ export const cronHandlers: GatewayRequestHandlers = {
           assertOperatorSourceCurrent?: () => void;
         })
       | undefined;
+    let sourceConversation: CronStoredJob["sourceConversation"];
     let processSource: CronStoredJob["streamOperatorSource"];
     let operatorSourceExecutionRevision: string | undefined;
+    let ownerDeviceAction: "control" | "replace" | undefined;
     let streamExecPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
     const requiresStreamExec = cronUpdateRequiresStreamExecAuthority(patch, currentJob);
     let captureNativeStreamSource: boolean;
@@ -413,6 +426,8 @@ export const cronHandlers: GatewayRequestHandlers = {
         };
       }
       const nextJob = await validateUpdate(currentJob);
+      const agentTurnRenamed =
+        nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name;
       const scriptExecutionChanged = () =>
         resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
         resolveCronOperatorExecutionRevision(currentJob);
@@ -420,7 +435,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         const changesExecution =
           accountOnly ||
           (currentJob.ownerTransferPending === true && patch.enabled === true) ||
-          (nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name) ||
+          agentTurnRenamed ||
           scriptExecutionChanged();
         const savesPendingTransfer =
           !transferredCreator &&
@@ -438,6 +453,46 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       const sealed = currentJob.operatorSource;
+      const ownerDevice = !changingOwner && cronOwnerDeviceSource(currentJob);
+      if (ownerDevice && !agentTurnRenamed && !scriptExecutionChanged()) {
+        ownerDeviceAction = "control";
+        if (ownerDevice.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
+          if (!singleField || patch.enabled !== false) {
+            throw new AutomationEditError("changed");
+          }
+          keepExecutionSource = true;
+        }
+        expectedRevision ??= resolveCronJobConfigRevision(currentJob);
+        const canReviewHere =
+          isDirectGatewayUserClient(client) &&
+          client?.internal?.authenticatedControlUi === true &&
+          client.internal.openclawIdPrincipal?.authority &&
+          currentJob.ownerProfileId === client.authenticatedUserProfile?.profileId;
+        const reviewed =
+          !nextJob.enabled &&
+          !currentJob.pendingOwnerProfileId &&
+          canReviewHere &&
+          patch.payload?.kind === "agentTurn" &&
+          patch.payload.message !== undefined &&
+          candidate.expectedConfigRevision === resolveCronJobConfigRevision(nextJob);
+        if (!currentJob.enabled && (nextJob.enabled || reviewed)) {
+          const removed = await cronDeviceSignInEnded({
+            snapshot: ownerDevice.source.snapshot,
+            context,
+            assertCurrent: sessionMutationCommitGuard,
+          });
+          if (removed && !reviewed) {
+            if (currentJob.pendingOwnerProfileId) {
+              throw new AutomationEditError("transfer");
+            }
+            throw new AutomationEditError(canReviewHere ? "reviewHere" : "askOwner");
+          }
+          if (removed) {
+            ownerDeviceAction = "replace";
+            keepExecutionSource = false;
+          }
+        }
+      }
       const sourceBound = Boolean(
         client?.internal?.openclawIdPrincipal ||
         sealed?.source.kind === "gateway" ||
@@ -446,6 +501,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.streamOperatorSource,
       );
       const captureSource =
+        ownerDeviceAction === "replace" ||
         requiresStreamExec ||
         takingOwnership ||
         (currentJob.requiresOperatorSource
@@ -505,15 +561,18 @@ export const cronHandlers: GatewayRequestHandlers = {
           operatorCapture = retainCronControlSource({
             job: currentJob,
             patch,
+            ownerDeviceAction,
             capture: operatorCapture,
             context,
           });
         }
         if (
+          !ownerDeviceAction &&
           (operatorCapture.operatorSource || creatorScope) &&
           operatorCapture.sourceConversation
         ) {
-          nextJob.sourceConversation = operatorCapture.sourceConversation;
+          sourceConversation = operatorCapture.sourceConversation;
+          nextJob.sourceConversation = sourceConversation;
           operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
         }
       }
@@ -523,7 +582,10 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
-      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
+      if (isOperatorAuthorityUnavailable(err)) {
+        throw err;
+      }
+      respondUpdateError(err);
       return;
     }
     const commitGuard = resolveCronMutationCommitGuard(
@@ -551,9 +613,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       ...(needsOwnerConsent ? { requireOwnerReauthorization: true } : {}),
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
       ...(operatorSource ? { operatorSource, operatorSourceExecutionRevision } : {}),
-      ...((operatorSource || creatorScope) && operatorCapture?.sourceConversation
-        ? { sourceConversation: operatorCapture.sourceConversation }
-        : {}),
+      ...(sourceConversation ? { sourceConversation } : {}),
       ...(operatorSourceCaptured ? { operatorSourceCaptured: true } : {}),
       ...toolOptions,
       ...(accountOnly ? { inferenceBinding: null } : {}),
@@ -640,6 +700,9 @@ export const cronHandlers: GatewayRequestHandlers = {
                   );
                 }
               }
+              if (ownerDeviceAction === "replace" && lockedJob.pendingOwnerProfileId) {
+                throw new AutomationEditError("transfer");
+              }
               const lockedRequiresStreamExec = cronUpdateRequiresStreamExecAuthority(
                 patch,
                 lockedJob,
@@ -688,7 +751,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       ) {
         throw err;
       }
-      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
+      respondUpdateError(err);
       return;
     } finally {
       operatorCapture?.disposeOperatorSource?.();
