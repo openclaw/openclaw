@@ -129,8 +129,9 @@ Quick start follows this path:
    regular agent model ID or enter another ID from the same provider. This also
    works for a sign-in detected when you started setup. The default model
    changes only after a reply passes verification.
-4. Choose **More…** for additional provider groups, including installable official
-   plugins. Each provider's regions, plans, and supported browser, device, API-key,
+4. Choose **More…** to search every available provider group, including the
+   featured ones and installable official plugins. Each provider's regions, plans,
+   and supported browser, device, API-key,
    or token methods appear in a second menu. Plugin installation requires its
    capability review before the selected provider's setup continues.
    For an unlisted endpoint, choose **Custom Provider** (under **More…** when shown) and enter
