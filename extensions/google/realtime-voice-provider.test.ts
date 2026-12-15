@@ -564,9 +564,17 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       const alternate = defaultVoice !== "Kore";
       if (alternate) {
         vi.resetModules();
-        vi.doMock("./model-profiles/realtime-conversation.generated.js", () => ({
-          GOOGLE_REALTIME_CONVERSATION_DEFAULTS: { voice: defaultVoice },
-        }));
+        vi.doMock("./model-profiles/realtime-conversation.generated.js", async (importOriginal) => {
+          type ProfileModule = typeof import("./model-profiles/realtime-conversation.generated.js");
+          const actual = await importOriginal<ProfileModule>();
+          return {
+            ...actual,
+            GOOGLE_REALTIME_CONVERSATION_DEFAULTS: {
+              ...actual.GOOGLE_REALTIME_CONVERSATION_DEFAULTS,
+              voice: defaultVoice,
+            },
+          };
+        });
       }
       try {
         const provider = alternate
