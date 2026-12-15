@@ -1264,6 +1264,7 @@ const enSettings = {
       apiKey: registerModelProviderAuthEnglish.catalog.modelProviders.status.apiKey,
       denied: "Can’t access the provider’s model list",
       signInExpired: "Sign-in expired",
+      accessUnconfirmed: "Access unconfirmed",
       refreshing: "Refreshing",
       managedExternally: "Managed externally",
       configured: "Account added",
