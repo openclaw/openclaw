@@ -205,7 +205,6 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
         previous.start < deletedEnd &&
         value === previous.value.slice(0, caret) + previous.value.slice(deletedEnd)
       ) {
-        // Removing the rejected trigger must not reopen the picker on earlier draft text.
         close(draft);
         return;
       }

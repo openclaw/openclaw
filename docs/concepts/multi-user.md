@@ -225,9 +225,16 @@ without hiding the people you can already select. Switching sessions, profiles,
 or connections clears that cache. Results older than 30 minutes are discarded.
 The picker shows placeholders for uncached searches, an empty message when nobody
 matches, and **Retry** if a search without usable cached results fails temporarily.
-Permission, profile-verification, and unsupported-conversation rejections clear
-cached people and show guidance instead of Retry. Follow that guidance to restore
-your access or choose a supported conversation.
+Permission and profile-verification rejections clear cached people and show
+guidance instead of **Retry**. If you don’t have access, sign in or ask an admin.
+If OpenClaw can’t verify your profile, reconnect or ask an admin. If the
+conversation mode doesn’t support human mentions, use a supported Control UI chat.
+
+If the picker says **People search rejected. Remove the @.**, delete only the
+`@` that opened that search, not an earlier `@` or a selected mention. This
+closes the picker and leaves the rest of the draft intact. It doesn’t restore
+search.
+
 **Notify or invite** reuses the selected person's photo, with initials while it loads or
 when the photo is unavailable.
 
