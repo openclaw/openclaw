@@ -290,6 +290,7 @@ export function getGenericCurrentConversationBindingCapabilities(
     bindSupported: true,
     unbindSupported: true,
     placements: ["current"],
+    durable: true,
   };
 }
 

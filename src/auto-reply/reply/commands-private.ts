@@ -5,6 +5,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import type {
   ConversationRef,
+  SessionBindingCapabilities,
   SessionBindingRecord,
 } from "../../infra/outbound/session-binding.types.js";
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
@@ -66,7 +67,7 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
     const bindings = getSessionBindingService();
     if (
       !conversation ||
-      (mode === "on" && !bindings.getCapabilities(conversation).placements.includes("current"))
+      (mode === "on" && !canKeepPrivateRoute(bindings.getCapabilities(conversation)))
     ) {
       return commandReply("/private is unavailable in this conversation.");
     }
@@ -126,6 +127,20 @@ async function closePrivateSession(
   const bindings = getSessionBindingService();
   const bound = await bindings.resolveByConversationAsync(conversation);
   const returnBinding = readReturnBinding(bound?.metadata?.[RETURN_BINDING]);
+  const returnSessionKey = bound?.metadata?.[RETURN_SESSION_KEY];
+  if (!returnBinding && typeof returnSessionKey === "string") {
+    const { performGatewaySessionReset } = await import("../../gateway/session-reset-service.js");
+    const reset = await performGatewaySessionReset({
+      key: returnSessionKey,
+      agentId: params.agentId,
+      operatorRoleActor: { kind: "system" },
+      reason: "new",
+      commandSource: `${conversation.channel}:private-off`,
+    });
+    if (!reset.ok) {
+      return failedSwitch("off", reset.error.message, "This session is still private.");
+    }
+  }
   try {
     if (returnBinding) {
       await restoreBinding(conversation, returnBinding);
@@ -141,22 +156,8 @@ async function closePrivateSession(
   } catch (error) {
     return failedSwitch("off", formatErrorMessage(error), "This session is still private.");
   }
-  const returnSessionKey = bound?.metadata?.[RETURN_SESSION_KEY];
-  if (typeof returnSessionKey !== "string") {
-    return commandReply(PRIVATE_OFF_REPLY);
-  }
-  const { performGatewaySessionReset } = await import("../../gateway/session-reset-service.js");
-  const reset = await performGatewaySessionReset({
-    key: returnSessionKey,
-    agentId: params.agentId,
-    operatorRoleActor: { kind: "system" },
-    reason: "new",
-    commandSource: `${conversation.channel}:private-off`,
-  });
   return commandReply(
-    reset.ok
-      ? PRIVATE_OFF_FRESH_REPLY
-      : `${PRIVATE_OFF_REPLY} A fresh normal session could not be started (${reset.error.message}); send /new to start one.`,
+    typeof returnSessionKey === "string" ? PRIVATE_OFF_FRESH_REPLY : PRIVATE_OFF_REPLY,
   );
 }
 
@@ -185,6 +186,10 @@ function readReturnBinding(value: unknown): ReturnBinding | undefined {
 
 async function restoreBinding(conversation: ConversationRef, binding: ReturnBinding) {
   await getSessionBindingService().bind({ ...binding, placement: "current", conversation });
+}
+
+function canKeepPrivateRoute(capabilities: SessionBindingCapabilities): boolean {
+  return capabilities.durable === true && capabilities.placements.includes("current");
 }
 
 function failedSwitch(mode: "on" | "off", reason: string, state: string): CommandHandlerResult {

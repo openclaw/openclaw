@@ -156,7 +156,12 @@ export function createMatrixSessionBindingAdapter(
     assertCurrent: assertManagerCurrent,
     channel: "matrix",
     accountId: params.accountId,
-    capabilities: { placements: ["current", "child"], bindSupported: true, unbindSupported: true },
+    capabilities: {
+      placements: ["current", "child"],
+      bindSupported: true,
+      unbindSupported: true,
+      durable: true,
+    },
     bind: async (input) => {
       assertAcceptingMutation();
       input.assertCurrent?.();

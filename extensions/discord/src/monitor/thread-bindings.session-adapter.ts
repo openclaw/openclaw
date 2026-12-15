@@ -66,6 +66,7 @@ export function createThreadBindingSessionAdapter(params: {
     accountId: params.accountId,
     capabilities: {
       placements: ["current", "child"],
+      durable: true,
     },
     bind: async (input) => {
       const assertCurrent = input.assertCurrent;

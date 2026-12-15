@@ -33,7 +33,7 @@ beforeEach(() => {
     version: 2,
     channel: "telegram",
     accountId: "default",
-    capabilities: { placements: ["current"] },
+    capabilities: { placements: ["current"], durable: true },
     assertCurrent() {},
     listBySession: (key) => records.filter((r) => r.targetSessionKey === key),
     listBySessionAsync: async (key) => records.filter((r) => r.targetSessionKey === key),

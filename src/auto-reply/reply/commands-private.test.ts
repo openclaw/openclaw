@@ -42,12 +42,14 @@ const dmKey = "agent:main:telegram:direct:user-1";
 const isolatedDms = { session: { dmScope: "per-channel-peer" } } as OpenClawConfig;
 const records: SessionBindingRecord[] = [];
 let bindFailure: string | undefined;
+let bindingsDurable = true;
 let previousRegistry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
 beforeEach(() => {
   previousRegistry = captureActivePluginRegistrySnapshot();
   records.length = 0;
   bindFailure = undefined;
+  bindingsDurable = true;
   resetMock.mockClear();
   testing.resetSessionBindingAdaptersForTests();
   setActivePluginRegistry(
@@ -70,7 +72,12 @@ beforeEach(() => {
     version: 2,
     channel,
     accountId: "default",
-    capabilities: { placements: ["current"] },
+    capabilities: {
+      placements: ["current"],
+      get durable() {
+        return bindingsDurable ? (true as const) : undefined;
+      },
+    },
     assertCurrent() {},
     listBySession: (key) => records.filter((r) => r.targetSessionKey === key),
     listBySessionAsync: async (key) => records.filter((r) => r.targetSessionKey === key),
@@ -226,6 +233,33 @@ it("returns a DM that was bound to another session to that session on /private o
       }),
     ]);
     expect(resetMock).not.toHaveBeenCalled();
+  });
+});
+
+it("refuses /private on where the DM's binding would not survive a restart", async () => {
+  bindingsDurable = false;
+  const result = await handlePrivateCommand(params("/private on", isolatedDms), true);
+  expect(result?.reply?.text).toBe("/private is unavailable in this conversation.");
+  expect(records).toEqual([]);
+});
+
+it("stays private when the normal session cannot be reset on /private off", async () => {
+  await withOpenClawTestState({ label: "private-command-off-reset" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    await handlePrivateCommand(params("/private on", cfg), true);
+    const privateKey = records[0]!.targetSessionKey;
+    resetMock.mockResolvedValueOnce({
+      ok: false,
+      error: { message: "the session is locked" },
+    } as never);
+    const off = params("/private off", cfg, { SessionKey: privateKey });
+    off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
+      "Could not complete /private off: the session is locked. This session is still private.",
+    );
+    expect(records.map((record) => record.targetSessionKey)).toEqual([privateKey]);
   });
 });
 
