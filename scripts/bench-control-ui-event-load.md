@@ -211,8 +211,10 @@ browser counts.
 Read `moves.jsonl` even on failure. Times are browser milliseconds except for the observer’s separate monotonic clock (`movedGap`). Subtract
 `drop` from `dispatch`, `received`, `ack` (delivery), `first` (first correct
 visible placement) and `settled` (two matching post-ack orders). Both require
-intact neighbors in their original order in both groups. Invalid or changed
-orders reset settlement. Compare
+the full fixture order in both groups. Use newest-created first so live
+activity cannot swap S0 and S1. Planning starts and ends with S1, S0;
+Ready starts with S4, S3, S2 and receives the moved row last. Invalid
+or changed orders reset settlement. Compare
 `running`, leases and mounted rows. Receipt counts cover press through drop
 including 600 ms dwell. Only background counts include narration and may be
 zero even with active producers.
