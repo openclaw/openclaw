@@ -266,7 +266,6 @@ async function readPlan(
     idleEnabled &&
     model?.provider === held.route.provider &&
     model.model === held.route.model &&
-    model.authProfileId === held.route.authProfileId &&
     matchesIdleCompactionHistory(
       held,
       scope.storePath === held.source.storePath

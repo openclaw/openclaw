@@ -36,7 +36,6 @@ import {
   isIdleReturnViewDisabled,
   isIdleSummaryDisabled,
   readsForeignIdleSummary,
-  servesIdleSummaryRoute,
 } from "../../prompt-cache-idle-compaction.js";
 import { restoreHeldIdleSummary } from "../../prompt-cache-idle-summary-store.js";
 import {
@@ -402,15 +401,11 @@ export async function prepareEmbeddedAttemptHistory(
           viewTarget,
         ));
       // A cold return of a large session that its own idle summary cannot compact gets a view.
-      // The route and auth profile the request boundary commits a held summary for.
       const ownHeld =
         held &&
         !held.pendingAppend &&
-        servesIdleSummaryRoute(held, {
-          provider: attempt.provider,
-          model: attempt.modelId,
-          authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
-        })
+        held.route.provider === attempt.provider &&
+        held.route.model === attempt.modelId
           ? held
           : undefined;
       const idleReturn =

@@ -17,7 +17,6 @@ import {
   matchesIdleCompactionHistory,
   readsForeignIdleSummary,
   resolveIdleCompactionSource,
-  servesIdleSummaryRoute,
 } from "../../prompt-cache-idle-compaction.js";
 import {
   promptCacheKeepWarmCandidateKey,
@@ -366,14 +365,8 @@ export function createRequestBoundaryCompaction(params: {
       }
       const otherModel = model.provider !== idle.route.provider || model.id !== idle.route.model;
       const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
-      const ineligible =
-        !servesIdleSummaryRoute(idle, {
-          provider: model.provider,
-          model: model.id,
-          authProfileId: params.authProfileId,
-        }) ||
-        disabled ||
-        params.isToolBoundarySafe?.() !== true;
+      // The summary is plain text: any auth profile on the same model can apply it.
+      const ineligible = otherModel || disabled || params.isToolBoundarySafe?.() !== true;
       if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
         await readSourceAndCheckRequest();
       }
