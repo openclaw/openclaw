@@ -238,6 +238,7 @@ export async function runExecProcess({
   deadlineSource?: "default" | "explicit";
   processContinuationAvailable?: boolean;
   independentService?: boolean;
+  runWaitsForExit?: boolean;
   accessLossOwners?: readonly ExecRequestOwner[];
   startupSignal?: AbortSignal;
   onUpdate?: (partialResult: AgentToolResult<ExecToolDetails>) => void;
@@ -320,6 +321,7 @@ export async function runExecProcess({
         truncated: false,
         backgrounded: false,
         ...(opts.independentService ? { independentService: true as const } : {}),
+        ...(opts.runWaitsForExit ? { runWaitsForExit: true as const } : {}),
         accessLossOwners: opts.accessLossOwners,
         cursorKeyMode: opts.usePty ? "unknown" : "normal",
         bracketedPasteEnabled: opts.usePty ? false : undefined,
