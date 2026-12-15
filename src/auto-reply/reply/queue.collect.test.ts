@@ -746,7 +746,6 @@ describe("followup queue collect routing", () => {
 
   function expectSplitSurvivor(calls: FollowupRun[], secondRoute: "direct" | "channel") {
     expect(calls[1]?.prompt).toBe("source B");
-    expect(calls[1]?.prompt).not.toContain("source A");
     expect(calls[1]?.originatingChatType).toBe(secondRoute);
     expect(calls[2]?.prompt).toContain("surviving C");
     expect(calls[2]?.prompt).not.toContain("source A");
@@ -879,9 +878,6 @@ describe("followup queue collect routing", () => {
     await q.drain();
     expect(q.calls).toHaveLength(3);
     const retryCall = q.calls.find((call) => call.prompt === retryPrompt);
-    expect(retryCall).toBeDefined();
-    expect(retryCall?.prompt).not.toContain("[Queued messages while agent was busy]");
-    expect(retryCall?.prompt).not.toContain("Queued #");
     expect(retryCall?.summaryLine).toBe(strandedReplyRetryMarker);
     for (const call of q.calls) {
       if (call.prompt.includes(retryPrompt)) {
