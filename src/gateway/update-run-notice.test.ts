@@ -50,16 +50,20 @@ describe("host-owned update notices", () => {
     });
 
   it.each([
-    ["succeeded", "verifying", ""],
-    ["failed", "requested", "before the update started"],
-    ["failed", "staging", "while preparing the update"],
-    ["failed", "validating", "while validating the update"],
-    ["failed", "repairing", "while repairing the installation"],
-    ["failed", "activating", "while activating"],
-    ["recovered", "activating", "while activating"],
-    ["failed", "restarting", "while restarting the Gateway"],
-    ["failed", "verifying", "while checking Gateway readiness"],
-  ] as const)("delivers %s outcome in %s", async (kind, phase, description) => {
+    ["succeeded", "verifying", "OpenClaw updated."],
+    ["failed", "requested", "OpenClaw couldn’t finish the update."],
+    ["failed", "staging", "The update failed while preparing the update."],
+    ["failed", "validating", "The update failed while validating the update."],
+    ["failed", "repairing", "OpenClaw couldn’t finish the repair."],
+    ["failed", "activating", "The update failed while activating."],
+    [
+      "recovered",
+      "activating",
+      "The update failed while activating. The previous version (2026.10.4) is still running.",
+    ],
+    ["failed", "restarting", "The update failed while restarting the Gateway."],
+    ["failed", "verifying", "The update failed while checking Gateway readiness."],
+  ] as const)("delivers only the %s outcome in %s", async (kind, phase, outcome) => {
     const recovered = kind === "recovered";
     const status = kind === "succeeded" ? "succeeded" : "failed";
     const version = "2026.10.4";
@@ -86,23 +90,9 @@ describe("host-owned update notices", () => {
 
     const notify = await createUpdateRunNotifier(initial, () => ({}), {});
     expect(await notify(finished, "finished")).toEqual({ delivered: true, owned: true });
-    const headline =
-      status === "succeeded"
-        ? "✅ OpenClaw updated."
-        : phase === "repairing"
-          ? "⚠️ OpenClaw repair failed: restart-unhealthy."
-          : "⚠️ OpenClaw couldn't finish updating.";
-    const operation = phase === "repairing" ? "Repair" : "Update";
     expect(await messages()).toMatchObject([
       assistantMessage(
-        status === "failed"
-          ? [
-              headline,
-              ...(recovered ? ["The previous version (2026.10.4) is still serving."] : []),
-              `${operation} failed ${description} (restart-unhealthy). Failing check update (restart-unhealthy) Failed step: ${phase}.`,
-              `Next: ${advice}`,
-            ].join("\n")
-          : `${headline}\nNext: ${advice}`,
+        status === "failed" ? `${outcome}\n\n[Open Updates](/settings/updates)` : outcome,
       ),
     ]);
     expect(getUpdateRun(initial.runId)).toMatchObject({
@@ -206,7 +196,7 @@ describe("host-owned update notices", () => {
     expect(await messages()).toHaveLength(1);
   });
 
-  it.each(["legacy", "recovered", "kept-serving", "pending"] as const)(
+  it.each(["legacy", "recovered", "kept-serving", "short", "pending"] as const)(
     "reconciles only a previously admitted terminal completion (%s)",
     async (kind) => {
       const terminal = kind !== "pending";
@@ -222,11 +212,13 @@ describe("host-owned update notices", () => {
       const previousText =
         kind === "recovered"
           ? "⚠️ OpenClaw couldn't finish updating.\nThe previous version (2026.10.4) is still serving.\nUpdate failed while activating (managed-service-stop-failed).\nNext: Retry openclaw update."
-          : kind === "kept-serving"
-            ? "⚠️ OpenClaw couldn't finish updating.\nThe current version (2026.10.4) is still running.\nUpdate failed before the update started (managed-service-handoff-failed).\nNext: Retry openclaw update."
-            : terminal
-              ? "⚠️ OpenClaw couldn't finish updating.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal."
-              : "🔁 Checking that OpenClaw is ready…";
+          : kind === "short"
+            ? "The update failed while activating. The previous version (2026.10.4) is still running.\n\n[Open Updates](/old/settings/updates)"
+            : kind === "kept-serving"
+              ? "⚠️ OpenClaw couldn't finish updating.\nThe current version (2026.10.4) is still running.\nUpdate failed before the update started (managed-service-handoff-failed).\nNext: Retry openclaw update."
+              : terminal
+                ? "⚠️ OpenClaw couldn't finish updating.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal."
+                : "🔁 Checking that OpenClaw is ready…";
       expect(
         await appendAssistantMessageToSessionTranscript({
           ...target(),

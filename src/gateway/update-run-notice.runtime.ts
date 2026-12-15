@@ -24,6 +24,7 @@ import {
   recordUpdateRunVerificationAsync as recordUpdateRunVerification,
 } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { resolveUpdateNoticeDetailsUrl } from "./control-ui-shared.js";
 import { sendGatewayLifecycleNotice } from "./server-restart-sentinel-notice.js";
 import {
   authorizeUpdateRunNoticeTarget,
@@ -105,12 +106,21 @@ export async function createUpdateRunNotifier(
           },
           { env },
         );
-      const message = renderUpdateRunNotice(run, kind);
+      const cfg = getConfig();
+      const currentTarget = authorizeUpdateRunNoticeTarget(cfg, noticeTarget);
+      const message = renderUpdateRunNotice(
+        run,
+        kind,
+        kind === "finished" && currentTarget.kind !== "none"
+          ? resolveUpdateNoticeDetailsUrl(
+              cfg,
+              currentTarget.kind === "internal" ? "internal" : "channel",
+            )
+          : undefined,
+      );
       if (!message) {
         return { delivered: false, owned: false };
       }
-      const cfg = getConfig();
-      const currentTarget = authorizeUpdateRunNoticeTarget(cfg, noticeTarget);
       const deliveryIntentId = `update-run-${milestone}:${run.runId}`;
       if (kind === "finished") {
         const custody = await findDeliveryIntentOwner(deliveryIntentId, undefined, context);

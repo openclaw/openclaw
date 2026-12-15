@@ -180,9 +180,7 @@ it("acknowledges an accepted OCM webchat update without waiting for readback", a
     }),
   );
 
-  await expectStopped(
-    "⬆️ OpenClaw is updating.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
-  );
+  await expectStopped("OpenClaw is updating.");
   expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
@@ -203,7 +201,7 @@ it.each([true, false])(
   },
 );
 
-it("reports skipped with the exact manual command", async () => {
+it("reports a recorded no-op without the manual shell command", async () => {
   const command = "openclaw update --channel stable";
   const reason = "managed-service-handoff-unavailable";
   dispatch.mockResolvedValue({
@@ -220,16 +218,12 @@ it("reports skipped with the exact manual command", async () => {
     },
   });
 
-  await expectStopped(
-    `ℹ️ OpenClaw wasn't updated.\nOpen Settings → Updates in the OpenClaw app for details. To continue, run \`${command}\` in your terminal.`,
-  );
+  await expectStopped("OpenClaw wasn’t updated.");
   expect(dispatch.mock.calls[1]?.slice(0, 2)).toEqual(["update.runs.get", { runId }]);
 });
 
 it("turns a gateway transport error into a visible failure reply", async () => {
   dispatch.mockRejectedValueOnce(new Error("gateway connection refused"));
 
-  await expectStopped(
-    "⚠️ Couldn't confirm the update. Open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
-  );
+  await expectStopped("Couldn’t confirm the outcome of the update request.");
 });

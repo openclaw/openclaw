@@ -133,19 +133,8 @@ export function renderUpdateRunSummary(
       : run.status === "failed"
         ? `Run \`openclaw triage\` to diagnose and repair the failed update. ${UPDATE_RUN_DETAILS}`
         : UPDATE_RUN_DETAILS;
-  const selected = selectUpdateFailureReportSteps(
-    run.steps?.filter(
-      (step) =>
-        step.status === "failed" || step.step === "outcome" || step.step === "diagnostic:startup",
-    ) ?? [],
-  );
-  const failedStep =
-    selected.findLast(
-      (step) =>
-        step.status === "failed" &&
-        step.step !== "outcome" &&
-        !UPDATE_RUN_PHASES.some((phase) => phase === step.step),
-    ) ?? selected.findLast((step) => step.status === "failed");
+  const selected = updateFailureReportSteps(run.steps);
+  const failedStep = lastFailedReportStep(selected);
   const diagnostics = new Set<string>();
   for (const step of selected) {
     if (step.step === "plugins") {
@@ -185,29 +174,8 @@ export function renderUpdateRunSummary(
     ].join("\n");
   }
   if ((run.status === "failed" || run.status === "rolled-back") && run.steps) {
-    const phase =
-      run.steps.findLast(
-        (step) =>
-          step.status === "failed" &&
-          UPDATE_RUN_PHASES.some(
-            (candidate) => candidate !== "finished" && candidate === step.step,
-          ),
-      )?.step ?? "unknown";
+    const { phase, keptServing, serving } = updateRunFailureObservation(run);
     const reason = run.reason ?? (repairRun ? "repair-failed" : "update-failed");
-    const observation = run.steps.findLast((step) => step.step === "gateway recovery verification");
-    const recovery = run.verification?.recovery;
-    const keptServing =
-      phase === "requested" &&
-      !run.steps.some((step) => ["activating", "restarting", "verifying"].includes(step.step));
-    const serving =
-      run.verification &&
-      (observation
-        ? resolveUpdateRunVerifiedServingVersion(run.verification, observation)
-        : recovery?.serviceRestartSafe && recovery.service === "healthy"
-          ? recovery.version
-          : keptServing && run.verification.serviceRunning
-            ? run.verification.runningVersion
-            : undefined);
     const sharedGatewayBlocker = formatSharedInstallGatewayFailure(run);
     const stepName = failedStep ? ` Failed step: ${failedStep.step}.` : "";
     return [
@@ -240,7 +208,159 @@ export function renderUpdateRunSummary(
   ].join("\n");
 }
 
+const CONVERSATION_FAILED = "OpenClaw couldn’t finish the update.";
+const CONVERSATION_REPAIR_FAILED = "OpenClaw couldn’t finish the repair.";
+const CONVERSATION_ROLLBACK = "The update failed. OpenClaw returned to the previous version.";
+const CONVERSATION_ABANDONED = "OpenClaw reconciled an abandoned update.";
+const CONVERSATION_NOT_UPDATED = "OpenClaw wasn’t updated.";
+const CONVERSATION_PLUGIN_FAILURE = ", but plugin maintenance didn’t finish.";
+const CONVERSATION_PARTIAL = ", but some update work didn’t finish.";
+const VERSION_TOKEN = "[a-zA-Z0-9][a-zA-Z0-9.+-]{0,127}";
+const DISPLAY_VERSION = new RegExp(`^${VERSION_TOKEN}$`, "u");
+
+function updateRunFailureObservation(run: NoticeRun) {
+  const phase =
+    run.steps?.findLast(
+      (step) =>
+        step.status === "failed" &&
+        UPDATE_RUN_PHASES.some((candidate) => candidate !== "finished" && candidate === step.step),
+    )?.step ?? "unknown";
+  const observation = run.steps?.findLast((step) => step.step === "gateway recovery verification");
+  const recovery = run.verification?.recovery;
+  const keptServing =
+    phase === "requested" &&
+    !run.steps?.some((step) => ["activating", "restarting", "verifying"].includes(step.step));
+  const serving =
+    run.verification &&
+    (observation
+      ? resolveUpdateRunVerifiedServingVersion(run.verification, observation)
+      : recovery?.serviceRestartSafe && recovery.service === "healthy"
+        ? recovery.version
+        : keptServing && run.verification.serviceRunning
+          ? run.verification.runningVersion
+          : undefined);
+  return { phase, keptServing, serving };
+}
+
+function updateFailureReportSteps(steps: NoticeRun["steps"]) {
+  return selectUpdateFailureReportSteps(
+    steps?.filter(
+      (step) =>
+        step.status === "failed" || step.step === "outcome" || step.step === "diagnostic:startup",
+    ) ?? [],
+  );
+}
+
+function lastFailedReportStep(steps: Readonly<NonNullable<NoticeRun["steps"]>>) {
+  return (
+    steps.findLast(
+      (step) =>
+        step.status === "failed" &&
+        step.step !== "outcome" &&
+        !UPDATE_RUN_PHASES.some((phase) => phase === step.step),
+    ) ?? steps.findLast((step) => step.status === "failed")
+  );
+}
+
+const CONVERSATION_SKIPPED = new Map<string, string>([
+  ["already-current", "OpenClaw is already up to date."],
+  ["still-starting", "OpenClaw is installed and still starting."],
+  [
+    "gateway-readiness-unverified",
+    "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.",
+  ],
+  ["managed-service-handoff-already-running", "A previous update still holds this installation."],
+  [
+    "managed-service-handoff-started",
+    "The update was handed off, but the result isn’t confirmed yet.",
+  ],
+  ["restart-health-pending", "OpenClaw hasn’t confirmed that the Gateway is ready yet."],
+]);
+
+function renderUpdateRunConversationOutcome(run: NoticeRun, detailsUrl?: string): string | null {
+  const withDetails = (text: string) =>
+    detailsUrl ? `${text}\n\n[Open Updates](${detailsUrl})` : text;
+  if (run.status === "running") {
+    return null;
+  }
+  if (run.steps && isAcknowledgedAbandonedUpdateRun({ ...run, steps: run.steps })) {
+    return CONVERSATION_ABANDONED;
+  }
+  const repair = run.steps ? isUpdateRepairRun({ steps: run.steps }) : false;
+  if (run.status === "failed" || run.status === "rolled-back") {
+    const { phase, keptServing, serving } = updateRunFailureObservation(run);
+    const description = FAILED_PHASE_DESCRIPTIONS.get(phase);
+    const outcome =
+      run.status === "rolled-back"
+        ? CONVERSATION_ROLLBACK
+        : repair
+          ? CONVERSATION_REPAIR_FAILED
+          : phase !== "requested" && description
+            ? `The update failed ${description}.`
+            : CONVERSATION_FAILED;
+    return withDetails(
+      serving && serving === run.before?.version && DISPLAY_VERSION.test(serving)
+        ? `${outcome} The ${keptServing ? "current" : "previous"} version (${serving}) is still running.`
+        : outcome,
+    );
+  }
+  const finalVersion = run.after?.version;
+  const version = finalVersion && DISPLAY_VERSION.test(finalVersion) ? finalVersion : undefined;
+  const outcome =
+    run.status === "succeeded"
+      ? repair
+        ? `OpenClaw completed the repair${version ? ` for ${version}` : ""}.`
+        : `OpenClaw updated${version ? ` to ${version}` : ""}.`
+      : (CONVERSATION_SKIPPED.get(run.reason ?? "") ?? CONVERSATION_NOT_UPDATED);
+  const failed = lastFailedReportStep(updateFailureReportSteps(run.steps));
+  return failed
+    ? withDetails(
+        `${outcome.slice(0, -1)}${failed.step === "plugins" ? CONVERSATION_PLUGIN_FAILURE : CONVERSATION_PARTIAL}`,
+      )
+    : outcome;
+}
+
+const CONVERSATION_FAILURE_HEADLINES = new Set([
+  CONVERSATION_FAILED,
+  CONVERSATION_REPAIR_FAILED,
+  CONVERSATION_ROLLBACK,
+  ...[...FAILED_PHASE_DESCRIPTIONS.values()].map(
+    (description) => `The update failed ${description}.`,
+  ),
+]);
+const CONVERSATION_SERVING = new RegExp(
+  ` The (?:current|previous) version \\(${VERSION_TOKEN}\\) is still running\\.$`,
+  "u",
+);
+const CONVERSATION_SUCCESS = new RegExp(
+  `^OpenClaw (?:updated(?: to ${VERSION_TOKEN})?|completed the repair(?: for ${VERSION_TOKEN})?)\\.$`,
+  "u",
+);
+
+function isUpdateRunConversationOutcome(text: string): boolean {
+  if (CONVERSATION_FAILURE_HEADLINES.has(text.replace(CONVERSATION_SERVING, ""))) {
+    return true;
+  }
+  const partial = [CONVERSATION_PLUGIN_FAILURE, CONVERSATION_PARTIAL].find((ending) =>
+    text.endsWith(ending),
+  );
+  const outcome = partial ? `${text.slice(0, -partial.length)}.` : text;
+  return (
+    CONVERSATION_SUCCESS.test(outcome) ||
+    [...CONVERSATION_SKIPPED.values()].includes(outcome) ||
+    outcome === CONVERSATION_NOT_UPDATED ||
+    (!partial && outcome === CONVERSATION_ABANDONED)
+  );
+}
+
 export function isUpdateRunTerminalNoticeText(text: string): boolean {
+  const outcome = text.replace(
+    /\n\n\[Open Updates\]\((?:https:\/\/[^\s/()]+)?\/[^\s()]*settings\/updates\)$/u,
+    "",
+  );
+  if (isUpdateRunConversationOutcome(outcome)) {
+    return true;
+  }
   const currentText = text.replace(
     "\nFor details, open Settings → Updates in the Control UI or run `openclaw update status` in your terminal.",
     "\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
@@ -317,9 +437,10 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
 export function renderUpdateRunNotice(
   run: NoticeRun & Pick<UpdateRunRecord, "phase">,
   kind: UpdateRunNoticeKind,
+  detailsUrl?: string,
 ): string | null {
   if (kind === "finished") {
-    return run.status === "running" ? null : renderUpdateRunSummary(run);
+    return renderUpdateRunConversationOutcome(run, detailsUrl);
   }
   const noticePhase = kind === "ack" || kind === "parking" ? "requested" : kind;
   if (run.status !== "running" || run.phase !== noticePhase) {

@@ -4,14 +4,16 @@ import {
   getInProcessGatewayToolContext,
 } from "../../agents/tools/in-process-gateway.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
+import { resolveUpdateNoticeDetailsUrl } from "../../gateway/control-ui-shared.js";
 import {
   DEFAULT_UPDATE_TIMEOUT_MS,
   summarizeUpdateRunResponse,
 } from "../../gateway/update-run-summary.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
+import { renderUpdateRunNotice } from "../../infra/update-run-notice.js";
 import type { UpdateRunRecord } from "../../infra/update-run-record.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { commandReply, defineGatewayControlCommand } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
@@ -53,7 +55,7 @@ export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
         return commandReply(summary.acknowledgement);
       }
       if (summary.ok && summary.handoff?.status === "started") {
-        return commandReply(renderUpdateRunSummary({ status: "running", reason: null }));
+        return commandReply("OpenClaw is updating.");
       }
       const run = summary.runId
         ? (
@@ -71,16 +73,18 @@ export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
             "Update run unavailable; run openclaw update status to inspect the outcome.",
         );
       }
+      const detailsUrl = resolveUpdateNoticeDetailsUrl(
+        params.cfg,
+        isInternalMessageChannel(params.command.channel ?? params.ctx.Provider)
+          ? "internal"
+          : "channel",
+      );
       return commandReply(
-        renderUpdateRunSummary(run, {
-          manualCommand: summary.ok ? undefined : summary.handoff?.command,
-        }),
+        renderUpdateRunNotice(run, "finished", detailsUrl) ?? "OpenClaw is updating.",
       );
     } catch (err) {
       logVerbose(`Update request failed: ${formatErrorMessage(err)}`);
-      return commandReply(
-        "⚠️ Couldn't confirm the update. Open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
-      );
+      return commandReply("Couldn’t confirm the outcome of the update request.");
     }
   },
 );

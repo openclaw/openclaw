@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveControlUiWebPushUrl, resolveNotificationLinkUrl } from "./control-ui-shared.js";
+import {
+  resolveControlUiWebPushUrl,
+  resolveNotificationLinkUrl,
+  resolveUpdateNoticeDetailsUrl,
+} from "./control-ui-shared.js";
 import { setOpenClawIdLinkOriginResolver } from "./openclaw-id/claw-origin.js";
 
 const PATHS = [
@@ -44,6 +48,33 @@ describe("notification link origin", () => {
 
   it("has no link without either origin", () => {
     expect(resolveNotificationLinkUrl({} as OpenClawConfig, "ask/q1")).toBeUndefined();
+  });
+
+  it("uses the deployed app path and only shares a usable external address", () => {
+    const cfg: OpenClawConfig = {
+      gateway: { publicOrigin: "https://gateway.example", controlUi: { basePath: "/operator/" } },
+    };
+    expect(resolveUpdateNoticeDetailsUrl(cfg, "internal")).toBe("/operator/settings/updates");
+    expect(resolveUpdateNoticeDetailsUrl(cfg, "channel")).toBe(
+      "https://gateway.example/operator/settings/updates",
+    );
+    expect(resolveUpdateNoticeDetailsUrl({}, "channel")).toBeUndefined();
+    for (const unavailableOrigin of [
+      "http://127.0.0.1:18789",
+      "https://[::1]",
+      "https://localhost",
+    ]) {
+      expect(
+        resolveUpdateNoticeDetailsUrl({ gateway: { publicOrigin: unavailableOrigin } }, "channel"),
+      ).toBeUndefined();
+    }
+    setOpenClawIdLinkOriginResolver(() => "https://studio.claws.example");
+    expect(resolveUpdateNoticeDetailsUrl(cfg, "channel")).toBe(
+      "https://studio.claws.example/operator/settings/updates",
+    );
+    const disabled = { gateway: { controlUi: { enabled: false } } };
+    expect(resolveUpdateNoticeDetailsUrl(disabled, "internal")).toBeUndefined();
+    expect(resolveUpdateNoticeDetailsUrl(disabled, "channel")).toBeUndefined();
   });
 
   it("opens Web Push in the subscribing browser; loader browsers get no Gateway handoff", () => {

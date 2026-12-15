@@ -32,7 +32,6 @@ describe("update conversation notices", () => {
   it.each(cases)("explains %s (%s) with its outcome", (status, reason, headline) => {
     const record = { status, phase: "finished" as const, reason };
     const text = renderUpdateRunSummary(record);
-    expect(renderUpdateRunNotice(record, "finished")).toBe(status === "running" ? null : text);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(status !== "running");
     expect(
       isUpdateRunTerminalNoticeText(text.replace("in the OpenClaw app", "in the Control UI")),
@@ -61,11 +60,34 @@ describe("update conversation notices", () => {
       };
       const text = renderUpdateRunSummary(record);
       expect(text).toBe(`${expectedHeadline}\nFailed step: plugins.\nNext: ${action}`);
-      expect(renderUpdateRunNotice(record, "finished")).toBe(text);
+      const core =
+        status === "succeeded"
+          ? "OpenClaw updated to 2026.9.2"
+          : expectedHeadline.slice(expectedHeadline.indexOf(" ") + 1, -1);
+      expect(renderUpdateRunNotice(record, "finished")).toBe(
+        `${core}, but plugin maintenance didn’t finish.`,
+      );
       expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
       expect(record.status).toBe(status);
     },
   );
+
+  it.each([
+    [
+      "rolled-back",
+      "restart-unhealthy",
+      "The update failed. OpenClaw returned to the previous version.",
+    ],
+    ["skipped", "already-current", "OpenClaw is already up to date."],
+    [
+      "skipped",
+      "gateway-readiness-unverified",
+      "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.",
+    ],
+  ] as const)("keeps %s (%s) distinct in a short notice", (status, reason, text) => {
+    expect(renderUpdateRunNotice({ status, reason, phase: "finished" }, "finished")).toBe(text);
+    expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+  });
 
   it("does not promote plugin diagnostics to retry guidance", () => {
     const text = renderUpdateRunSummary({
@@ -136,7 +158,7 @@ describe("update conversation notices", () => {
     };
     const text = renderUpdateRunSummary(run);
     expect(text).toContain("(build-failed). Disk is full Free space");
-    expect(renderUpdateRunNotice(run, "finished")).toBe(text);
+    expect(renderUpdateRunNotice(run, "finished")).toBe("OpenClaw couldn’t finish the update.");
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });
 
