@@ -9220,7 +9220,9 @@ describe("frozen CI compatibility contracts", () => {
       "[skip] ${partId} is not declared by this checkout's legacy smoke plan",
     );
     expect(source).not.toContain('"control-ui-chat-flow-playwright",');
-    expect(source).toContain("if (!source.includes(marker)) process.exit(0);");
+    expect(readTrackedText("scripts/ci-check-shard.sh")).toContain(
+      "if (!source.includes(marker)) process.exit(0);",
+    );
   });
 });
 
