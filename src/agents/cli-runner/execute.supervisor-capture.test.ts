@@ -49,6 +49,10 @@ import { createSessionControllerWatchdog } from "../../sessions/session-controll
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { hashCliImageTurnEntryId } from "../cli-image-turn-correlation.js";
+import {
+  observeCandidateGoalUsage,
+  type RunEntryGoalUsage,
+} from "../embedded-agent-runner/run-entry-goal-usage.js";
 import { findCliTerminalStopError } from "../failover-error.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
 import { buildCliDeliveredFailure, buildCliRunResult } from "./cli-run-settlement.js";
@@ -833,6 +837,68 @@ it.each([0, 1])("keeps delivery when saving a fork fails after CLI exit %i", asy
     messagingToolSentTexts: ["sent once"],
   });
 });
+
+it.each([45, 0])(
+  "meters %i terminal tokens without accepting a failed CLI reply",
+  async (tokens) => {
+    const context = buildPreparedCliRunContext({ output: "jsonl", provider: "google-gemini-cli" });
+    context.preparedBackend.backend.jsonlDialect = "gemini-stream-json";
+    mockOutput(
+      [jsonl({ type: "result", status: "success", stats: { total_tokens: tokens } })],
+      { exitCode: 17, stderr: "failed after terminal usage" },
+      true,
+      true,
+    );
+    const error = await executePreparedCliRun(context).catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ name: "FailoverError", message: "failed after terminal usage" });
+    expect(getCliMessagingDeliveryEvidence(error)).toBeUndefined();
+    const usage: RunEntryGoalUsage = {};
+    observeCandidateGoalUsage(usage, {
+      runtime: "fixture",
+      cli: true,
+      meteredWorkStarted: true,
+      error,
+    });
+    expect(usage).toEqual({ goalTokens: tokens });
+  },
+);
+
+it.each(["child receipt", "foreground Agent"] as const)(
+  "does not settle parent-only terminal tokens for an unmeasured %s on CLI failure",
+  async (child) => {
+    mockOutput(
+      [
+        ...(child === "foreground Agent"
+          ? [assistant({ type: "tool_use", name: "Agent", id: "child-1", input: {} })]
+          : []),
+        jsonl({
+          type: "result",
+          subtype: "success",
+          result: "Done.",
+          usage: { total_tokens: 45 },
+          ...(child === "child receipt"
+            ? { openclaw_child_runs: { runs: [["session", "agent"]] } }
+            : {}),
+        }),
+      ],
+      { exitCode: 17, stderr: "failed after child work" },
+      true,
+      true,
+    );
+    const error = await executePreparedCliRun(claudeJsonlContext()).catch(
+      (failure: unknown) => failure,
+    );
+    expect(error).toMatchObject({ name: "FailoverError", message: "failed after child work" });
+    const usage: RunEntryGoalUsage = {};
+    observeCandidateGoalUsage(usage, {
+      runtime: "fixture",
+      cli: true,
+      meteredWorkStarted: true,
+      error,
+    });
+    expect(usage).toEqual({ goalUsageUnavailable: true });
+  },
+);
 
 it("preserves the terminal failure through fork persistence errors", async () => {
   const stdout = jsonl({

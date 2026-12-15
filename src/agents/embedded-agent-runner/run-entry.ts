@@ -548,7 +548,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 },
               })
               .catch((error: unknown) => {
-                observeCandidateGoalUsage(goalUsage, { ...candidate, meteredWorkStarted });
+                observeCandidateGoalUsage(goalUsage, { ...candidate, meteredWorkStarted, error });
                 throw error;
               });
             observeCandidateGoalUsage(goalUsage, {

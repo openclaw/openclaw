@@ -1,5 +1,6 @@
 import { resolveSettledSessionGoalTokens } from "../../config/sessions/goals-transitions.js";
 import { classifyAgentRunTerminalOutcome } from "../agent-run-terminal-outcome.js";
+import { readCliExitUsage } from "../cli-runner/exit-usage.js";
 import { resolveRunEntryTerminalOutcome } from "./run-entry-terminal.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
@@ -12,6 +13,7 @@ export function observeCandidateGoalUsage(
     cli: boolean;
     meta?: EmbeddedAgentRunResult["meta"];
     meteredWorkStarted?: boolean;
+    error?: unknown;
   },
 ) {
   if (target.goalUsageUnavailable || (!candidate.cli && candidate.runtime !== "openclaw")) {
@@ -19,7 +21,9 @@ export function observeCandidateGoalUsage(
   }
   const meta = candidate.meta;
   const tokens = resolveSettledSessionGoalTokens(
-    candidate.cli ? meta?.agentMeta?.diagnosticUsage : meta?.agentMeta?.usage,
+    candidate.cli
+      ? (meta?.agentMeta?.diagnosticUsage ?? readCliExitUsage(candidate.error))
+      : meta?.agentMeta?.usage,
   );
   if (tokens !== undefined) {
     target.goalTokens = (target.goalTokens ?? 0) + tokens;

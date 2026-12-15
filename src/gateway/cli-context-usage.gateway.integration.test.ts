@@ -652,7 +652,16 @@ it.each(["gemini-json", "codex-jsonl", "codex-plugin"] as const)(
   },
 );
 
-it.for(["preflight", "launch", "submitted", "started", "reasoning", "reasoning-tokens"] as const)(
+it.for([
+  "preflight",
+  "launch",
+  "submitted",
+  "started",
+  "reasoning",
+  "reasoning-tokens",
+  "terminal-positive",
+  "terminal-zero",
+] as const)(
   "settles rejected CLI chat work without metering preflight: %s",
   { timeout: 120_000 },
   async (failure, { signal }) => {
@@ -668,11 +677,16 @@ it.for(["preflight", "launch", "submitted", "started", "reasoning", "reasoning-t
         let firstTurn = true;
         const reasoning = failure === "reasoning" || failure === "reasoning-tokens";
         const metered = reasoning || failure === "submitted" || failure === "started";
+        const measured =
+          failure === "terminal-positive" ? 45 : failure === "terminal-zero" ? 0 : undefined;
+        const cliEvent =
+          measured !== undefined
+            ? { type: "result", status: "success", stats: { total_tokens: measured } }
+            : { type: "message", role: "assistant", content: "Working." };
+        const stdout = failure === "submitted" ? "" : JSON.stringify(cliEvent) + "\n";
         await fs.writeFile(
           script,
-          failure === "submitted"
-            ? 'require("node:fs").writeFileSync(process.argv[2], "started"); process.stdin.resume(); process.stdin.on("end", () => process.exit(17));'
-            : 'require("node:fs").writeFileSync(process.argv[2], "started"); process.stdin.resume(); process.stdin.on("end", () => { process.stdout.write(JSON.stringify({type:"message",role:"assistant",content:"Working."})+"\\n", () => process.exit(17)); });',
+          `require("node:fs").writeFileSync(process.argv[2], "started"); process.stdin.resume(); process.stdin.on("end", () => process.stdout.write(${JSON.stringify(stdout)}, () => process.exit(17)));`,
         );
         cliBackends.setDepsForTest({
           resolvePluginSetupCliBackend: () => undefined,
@@ -780,9 +794,14 @@ it.for(["preflight", "launch", "submitted", "started", "reasoning", "reasoning-t
             storePath,
             sessionKey: key,
             objective: "Track rejected work",
-            tokenBudget: 100,
+            tokenBudget: measured === undefined ? 100 : 40,
             fallbackEntry: { sessionId: randomUUID(), updatedAt: Date.now() },
           });
+          const expectedGoal = {
+            id: goal.id,
+            status: metered ? "usage_limited" : measured === 45 ? "budget_limited" : "active",
+            tokensUsed: measured ?? 0,
+          };
           const chat = async () => {
             const runId = randomUUID();
             const terminal = createDeferredCore();
@@ -808,23 +827,19 @@ it.for(["preflight", "launch", "submitted", "started", "reasoning", "reasoning-t
               () => true,
               () => false,
             ),
-          ).toBe(failure === "started" || failure === "submitted");
-          expect(loadSessionEntry({ storePath, sessionKey: key })?.goal).toMatchObject({
-            id: goal.id,
-            status: metered ? "usage_limited" : "active",
-            tokensUsed: 0,
-          });
+          ).toBe(measured !== undefined || failure === "started" || failure === "submitted");
+          expect(loadSessionEntry({ storePath, sessionKey: key })?.goal).toMatchObject(
+            expectedGoal,
+          );
           firstTurn = false;
           await fs.writeFile(
             script,
             'process.stdin.resume(); process.stdin.on("end", () => { process.stdout.write(JSON.stringify({type:"message",role:"assistant",content:"Done."})+"\\n"+JSON.stringify({type:"result",status:"success",stats:{total_tokens:0}})+"\\n"); });',
           );
           await chat();
-          expect(loadSessionEntry({ storePath, sessionKey: key })?.goal).toMatchObject({
-            id: goal.id,
-            status: metered ? "usage_limited" : "active",
-            tokensUsed: 0,
-          });
+          expect(loadSessionEntry({ storePath, sessionKey: key })?.goal).toMatchObject(
+            expectedGoal,
+          );
         } finally {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close({ reason: "Rejected CLI proof complete" });
