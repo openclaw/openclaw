@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -31,6 +31,7 @@ import {
   summarizeIOSBuildTiming,
 } from "./ios-release-e2e-diagnostics.js";
 import { prepareIOSReleaseGateway } from "./ios-release-gateway.js";
+import { IOS_SIMULATOR_CAPABILITY_TESTS } from "./ios-simulator-capabilities.js";
 import { waitForIOSSimulatorHeadroom } from "./ios-simulator-headroom.js";
 import { hasUnjoinedWork, runManagedCommand } from "./managed-child-process.mjs";
 
@@ -56,6 +57,7 @@ export async function createNativeDependencies(options: {
   gatewaySelectionDir?: string;
   buildOnly?: boolean;
   gatewayOnly?: boolean;
+  capabilitySuite?: true;
   onProgress?: () => Promise<void>;
 }): Promise<{
   dependencies: TrialDependencies;
@@ -95,7 +97,7 @@ export async function createNativeDependencies(options: {
   }[] = [];
   options.proof.phases = phases;
   let currentTrial: number | undefined;
-  let currentTest: "live-chat" | "reader" | undefined;
+  let currentTest: "live-chat" | "reader" | "capabilities" | undefined;
   const phase = async <T>(operation: Operation, action: () => Promise<T>): Promise<T> => {
     const entry: (typeof phases)[number] = {
       operation,
@@ -403,7 +405,7 @@ export async function createNativeDependencies(options: {
       "-project",
       "apps/ios/OpenClaw.xcodeproj",
       "-scheme",
-      "OpenClawUITests",
+      options.capabilitySuite ? "OpenClaw" : "OpenClawUITests",
       "-configuration",
       "Debug",
       "-showBuildTimingSummary",
@@ -419,7 +421,34 @@ export async function createNativeDependencies(options: {
     ];
     let derivedDataPath = "";
     let xctestrunPath = "";
-    if (!options.gatewayOnly) {
+    if (options.capabilitySuite) {
+      derivedDataPath = path.join(root, "capability-build");
+      await assertCurrentSource();
+      await command("native-generate", "pnpm", ["ios:gen"], { cwd: clientRoot });
+      await command(
+        "native-build",
+        "xcodebuild",
+        [
+          ...buildArgs,
+          "-derivedDataPath",
+          derivedDataPath,
+          "-destination",
+          "generic/platform=iOS Simulator",
+          ...IOS_SIMULATOR_CAPABILITY_TESTS.map((test) => `-only-testing:${test}`),
+          "build-for-testing",
+        ],
+        { cwd: clientRoot, timeoutMs: 1_800_000 },
+      );
+      const products = path.join(derivedDataPath, "Build", "Products");
+      const testRuns = (await readdir(products)).filter((file) => file.endsWith(".xctestrun"));
+      if (testRuns.length !== 1) {
+        throw new OperationError("native-build", "failed");
+      }
+      xctestrunPath = path.join(products, testRuns[0]!);
+      await assertCurrentSource();
+      options.proof.nativeBuildKind = "uncached-capabilities";
+      options.proof.nativeBuildMs = performance.now() - nativeStarted;
+    } else if (!options.gatewayOnly) {
       const { prepareIOSReleaseNativeBuild } = await import("./ios-release-e2e-build.js");
       const sdkVersion = await command("xcode-version", "xcrun", [
         "--sdk",
@@ -491,6 +520,7 @@ export async function createNativeDependencies(options: {
           let udid: string | undefined;
           let instance: OpenClawTestInstance | undefined;
           let setupCode = "";
+          let mockHealthUrl = "";
           const mockAbort = new AbortController();
           let mockDone: Promise<void> | undefined;
           let mockFailed = false;
@@ -681,6 +711,7 @@ export async function createNativeDependencies(options: {
               } finally {
                 readinessAbort.abort();
               }
+              mockHealthUrl = `http://127.0.0.1:${port}/health`;
               const config = { gateway: { controlUi: { enabled: false } } };
               applyMockOpenAiModelConfig(config, {
                 mockPort: port,
@@ -919,6 +950,53 @@ export async function createNativeDependencies(options: {
               if (!setupCode.trim()) {
                 throw new OperationError("setup-code", "failed");
               }
+            },
+            async testCapabilities() {
+              if (!options.capabilitySuite || !udid || !mockHealthUrl) {
+                throw new Error("capability-trial-not-prepared");
+              }
+              currentTest = "capabilities";
+              requireLiveFixture();
+              const resultBundle = path.join(root, `trial-${index}-capabilities.xcresult`);
+              await command(
+                "native-test",
+                "xcodebuild",
+                [
+                  "-xctestrun",
+                  xctestrunPath,
+                  "-parallel-testing-enabled",
+                  "NO",
+                  "-destination",
+                  `platform=iOS Simulator,id=${udid}`,
+                  "-resultBundlePath",
+                  resultBundle,
+                  "-collect-test-diagnostics",
+                  "never",
+                  ...IOS_SIMULATOR_CAPABILITY_TESTS.map((test) => `-only-testing:${test}`),
+                  "test-without-building",
+                ],
+                {
+                  cwd: clientRoot,
+                  env: {
+                    TEST_RUNNER_OPENCLAW_SIMULATOR_FIDELITY: "1",
+                    TEST_RUNNER_OPENCLAW_FIDELITY_LOOPBACK_URL: mockHealthUrl,
+                  },
+                  timeoutMs: 600_000,
+                  signal: fixtureSignal,
+                },
+              );
+              requireLiveFixture();
+              return JSON.parse(
+                await command("test-results", "xcrun", [
+                  "xcresulttool",
+                  "get",
+                  "test-results",
+                  "tests",
+                  "--path",
+                  resultBundle,
+                  "--compact",
+                ]),
+              );
             },
             async test(test) {
               currentTest = test === IOS_RELEASE_TESTS[0] ? "live-chat" : "reader";

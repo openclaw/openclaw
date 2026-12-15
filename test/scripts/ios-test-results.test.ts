@@ -61,6 +61,25 @@ describe("exact XCTest results", () => {
     ]);
   });
 
+  it("requires the explicitly selected unit bundle for capability proof", () => {
+    const identifier = "OpenClawTests/SimulatorCapabilityFidelityTests/networkPathAndLoopback";
+    const tree = result([testCase(identifier)], {
+      nodeType: "Unit test bundle",
+      name: "OpenClawTests",
+    });
+    expect(() => requireExactTestResults(tree, [identifier])).toThrow("test-identity-or-result");
+    expect(requireExactTestResults(tree, [identifier], "Unit test bundle")).toEqual([
+      { testIdentifier: identifier, testResult: "Passed" },
+    ]);
+    expect(() =>
+      requireExactTestResults(
+        result([testCase(identifier)], { name: "OpenClawTests" }),
+        [identifier],
+        "Unit test bundle",
+      ),
+    ).toThrow("test-identity-or-result");
+  });
+
   it.each([
     ["basename", { nodeIdentifier: "testReleaseAgentScreenshot" }, "test-identity-or-result"],
     ["skipped", { result: "Skipped" }, "test-skipped"],

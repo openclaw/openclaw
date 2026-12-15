@@ -778,6 +778,12 @@ describe("release qualification workflow authority", () => {
     ["manual arbitrary target", { target: "b".repeat(40) }, false],
     ["invalid SHA", { target: "main" }, false],
     ["invalid mode", { mode: "unknown" }, false],
+    ["functional pair", { capabilities: true, mode: "compare" }, true],
+    [
+      "functional pair with a stable client",
+      { capabilities: true, mode: "compare", client: "b".repeat(40) },
+      false,
+    ],
   ])("checks %s before checkout", (_name, options, admitted) => {
     const root = tempDirs.make("ios-e2e-workflow-authority-");
     const output = path.join(root, "outputs");
@@ -800,9 +806,10 @@ describe("release qualification workflow authority", () => {
         GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/ios-release-e2e.yml@${ref}`,
         GITHUB_EVENT_NAME: "workflow_dispatch",
         TARGET_SHA: target,
-        CLIENT_SHA: "",
-        CLIENT_RELEASE_TAG: "",
+        CLIENT_SHA: "client" in options ? options.client : "",
+        CLIENT_RELEASE_TAG: "client" in options ? "v2026.12.1" : "",
         E2E_MODE: "mode" in options ? options.mode : "stock",
+        CAPABILITY_FIDELITY: "capabilities" in options && options.capabilities ? "1" : "0",
       },
     });
     expect(execution.status === 0).toBe(admitted);
@@ -877,18 +884,19 @@ describe("release qualification workflow authority", () => {
       "${{ runner.temp }}/ios-resource-timeline.jsonl",
     ]);
     expect(upload.with.name).toBe(
-      "ios-release-e2e-${{ inputs.mode }}-${{ github.run_id }}-${{ github.run_attempt }}",
+      "${{ inputs.capability_fidelity && 'ios-simulator-capabilities' || format('ios-release-e2e-{0}', inputs.mode) }}-${{ github.run_id }}-${{ github.run_attempt }}",
     );
   });
   it.each([
     { flow: "qualification", enabled: true },
     { flow: "qualification", enabled: false },
+    { flow: "qualification", enabled: false, capabilities: true },
     { flow: "screenshots", enabled: true },
     { flow: "screenshots", enabled: false },
     { flow: "screenshots", enabled: false, startupProbe: true },
   ])(
     "runs $flow with optional resource diagnostics=$enabled without masking failure",
-    ({ flow, enabled, startupProbe = false }) => {
+    ({ flow, enabled, startupProbe = false, capabilities = false }) => {
       const diagnostics = enabled || startupProbe;
       const selected = flow === "qualification" ? workflow : release;
       expect(selected.on.workflow_dispatch.inputs.resource_diagnostics).toMatchObject({
@@ -902,7 +910,7 @@ describe("release qualification workflow authority", () => {
       const step = requiredWorkflowStep(
         flow === "qualification" ? workflow.jobs.qualify.steps : release.jobs.screenshots.steps,
         flow === "qualification"
-          ? "Qualify native pairing and chat"
+          ? "Run native qualification"
           : "Capture iPhone, iPad, and Watch screenshots",
       );
       const root = tempDirs.make("ios-workflow-resource-diagnostics-");
@@ -915,7 +923,10 @@ describe("release qualification workflow authority", () => {
         readFileSync("scripts/ios-resource-timeline.mjs"),
       );
       writeFileSync(path.join(scripts, "tsx.mjs"), "export {};\n");
-      const workload = path.join(scripts, "ios-release-e2e.ts");
+      const workload = path.join(
+        scripts,
+        capabilities ? "ios-simulator-capabilities.ts" : "ios-release-e2e.ts",
+      );
       writeFileSync(
         workload,
         `
@@ -968,26 +979,31 @@ process.exitCode = 23;
           GATEWAY_SELECTION_DIR: gateway,
           TARGET_SHA: target,
           E2E_MODE: "stock",
+          CAPABILITY_FIDELITY: capabilities ? "1" : "0",
         },
       });
       expect(execution.status, execution.stderr).toBe(23);
       const observed = JSON.parse(readFileSync(record, "utf8"));
       expect(observed.diagnostics).toBe(diagnostics ? "1" : "0");
-      expect(Boolean(observed.phasePath)).toBe(diagnostics);
-      expect(readdirSync(root).includes("ios-resource-timeline.jsonl")).toBe(diagnostics);
+      expect(Boolean(observed.phasePath)).toBe(capabilities ? false : diagnostics);
+      expect(readdirSync(root).includes("ios-resource-timeline.jsonl")).toBe(
+        capabilities ? false : diagnostics,
+      );
       expect(observed.args).toEqual(
-        flow === "qualification"
-          ? [
-              "--mode",
-              "stock",
-              "--target-sha",
-              target,
-              "--output",
-              proof,
-              "--gateway-selection",
-              gateway,
-            ]
-          : ["ios:screenshots"],
+        capabilities
+          ? ["--target-sha", target, "--output", proof, "--gateway-selection", gateway]
+          : flow === "qualification"
+            ? [
+                "--mode",
+                "stock",
+                "--target-sha",
+                target,
+                "--output",
+                proof,
+                "--gateway-selection",
+                gateway,
+              ]
+            : ["ios:screenshots"],
       );
       if (flow === "screenshots") {
         const hostPreparation = requiredWorkflowStep(

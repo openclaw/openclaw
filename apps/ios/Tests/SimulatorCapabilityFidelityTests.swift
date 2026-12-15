@@ -1,0 +1,110 @@
+import Foundation
+import OpenClawKit
+import Testing
+@preconcurrency import UserNotifications
+@testable import OpenClaw
+
+#if targetEnvironment(simulator)
+@Suite(
+    .enabled(
+        if: ProcessInfo.processInfo.environment["OPENCLAW_SIMULATOR_FIDELITY"] == "1",
+        "Requires a fresh task-owned simulator and the fidelity harness."),
+    .serialized)
+@MainActor
+struct SimulatorCapabilityFidelityTests {
+    @Test func `network path and loopback`() async throws {
+        let rawURL = try #require(ProcessInfo.processInfo.environment["OPENCLAW_FIDELITY_LOOPBACK_URL"])
+        let url = try #require(URL(string: rawURL))
+        try #require(url.scheme == "http" && url.host == "127.0.0.1" && url.path == "/health")
+        let status = try await NetworkStatusService().currentStatus()
+        #expect(status.status == .satisfied)
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 5
+        configuration.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await session.data(from: url)
+        let http = try #require(response as? HTTPURLResponse)
+        #expect(http.statusCode == 200)
+        let payload = try JSONDecoder().decode(HealthResponse.self, from: data)
+        #expect(payload.ok)
+    }
+
+    @Test func `notification center delivery and removal`() async throws {
+        let center = UNUserNotificationCenter.current()
+        let adapter = LiveNotificationCenter(center: center)
+        let authorization = await NotificationOperationRunner.run(timeoutSeconds: 10) {
+            await PermissionRequestBridge.awaitRequest { completion in
+                center.requestAuthorization(
+                    options: [.provisional, .alert, .badge, .sound],
+                    completionHandler: { @Sendable granted, _ in completion(granted) })
+            }
+        }
+        try #require(authorization.get())
+        let status = await adapter.authorizationStatus()
+        guard case .provisional = status else {
+            Issue.record("Expected provisional authorization on the fresh simulator; received \(status)")
+            return
+        }
+
+        let deliveredID = "openclaw-fidelity-delivered-\(UUID().uuidString)"
+        let pendingID = "openclaw-fidelity-pending-\(UUID().uuidString)"
+        let identifiers = [deliveredID, pendingID]
+        defer {
+            center.removePendingNotificationRequests(withIdentifiers: identifiers)
+            center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        }
+        try await adapter.add(self.request(identifier: pendingID, delay: 3600))
+        try await adapter.add(self.request(identifier: deliveredID, delay: 1))
+        try await waitForCapability {
+            await adapter.deliveredNotifications().contains { $0.identifier == deliveredID }
+        }
+        await adapter.removePendingNotificationRequests(withIdentifiers: [deliveredID])
+        await adapter.removeDeliveredNotifications(withIdentifiers: [deliveredID])
+        try await waitForCapability {
+            let delivered = await adapter.deliveredNotifications()
+            let pending = await center.pendingNotificationRequests()
+            return !delivered.contains { $0.identifier == deliveredID }
+                && !pending.contains { $0.identifier == deliveredID }
+                && pending.contains { $0.identifier == pendingID }
+        }
+        await adapter.removePendingNotificationRequests(withIdentifiers: [pendingID])
+        try await waitForCapability {
+            await center.pendingNotificationRequests().allSatisfy { !identifiers.contains($0.identifier) }
+        }
+    }
+
+    private struct HealthResponse: Decodable {
+        let ok: Bool
+    }
+
+    private func request(identifier: String, delay: TimeInterval) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = "OpenClaw simulator fidelity"
+        content.body = "Synthetic notification delivery probe"
+        content.userInfo = [
+            "openclaw": [
+                "kind": ApprovalNotificationBridge.exec.requestedKind,
+                "approvalId": UUID().uuidString,
+                "gatewayDeviceId": UUID().uuidString,
+            ],
+        ]
+        return UNNotificationRequest(
+            identifier: identifier,
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false))
+    }
+}
+
+private func waitForCapability(_ condition: @escaping @Sendable () async -> Bool) async throws {
+    try await AsyncTimeout.withTimeout(
+        seconds: 10,
+        onTimeout: { URLError(.timedOut) },
+        operation: {
+            while await !condition() {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        })
+}
+#endif

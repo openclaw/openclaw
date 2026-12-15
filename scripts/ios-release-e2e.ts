@@ -234,6 +234,7 @@ export function testRunnerEnv(setupCode: string): NodeJS.ProcessEnv {
 type TrialResources = {
   prepare: () => Promise<void>;
   test: (test: TestIdentity) => Promise<unknown>;
+  testCapabilities?: () => Promise<unknown>;
   measure: () => Promise<unknown>;
   cleanup: () => Promise<void>;
 };

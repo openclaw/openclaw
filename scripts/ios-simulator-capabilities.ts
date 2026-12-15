@@ -1,0 +1,92 @@
+import { mkdir, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+import { operationError } from "./ios-release-e2e.js";
+import { createNativeDependencies } from "./lib/ios-release-e2e-native.js";
+import { runSimulatorCapabilities } from "./lib/ios-simulator-capabilities.js";
+
+async function main() {
+  const { values } = parseArgs({
+    options: {
+      "target-sha": { type: "string" },
+      output: { type: "string" },
+      "gateway-selection": { type: "string" },
+    },
+  });
+  const targetSha = values["target-sha"];
+  if (!targetSha || !/^[a-f0-9]{40}$/u.test(targetSha) || !values.output) {
+    throw new Error(
+      "usage: --target-sha <full-sha> --output <proof.json> [--gateway-selection <dir>]",
+    );
+  }
+  const output = path.resolve(values.output);
+  const abort = new AbortController();
+  const cancel = () => abort.abort();
+  const deadline = setTimeout(cancel, 75 * 60_000);
+  deadline.unref();
+  process.on("SIGINT", cancel);
+  process.on("SIGTERM", cancel);
+  const proof: Record<string, unknown> = {
+    schema: 1,
+    kind: "simulator-capabilities",
+    targetSha,
+    status: "failed",
+    capabilities: ["network-path-and-loopback", "notification-center-provisional-delivery-removal"],
+    limitations: [
+      "no-alert-or-sound-parity",
+      "no-health-storekit-or-paired-watch-proof",
+      "no-performance-comparison",
+    ],
+    trials: [],
+    errors: [],
+  };
+  await mkdir(path.dirname(output), { recursive: true });
+  let pendingWrite = Promise.resolve();
+  const writeProof = () => {
+    const bytes = `${JSON.stringify(proof, null, 2)}\n`;
+    pendingWrite = pendingWrite.then(async () => {
+      await writeFile(`${output}.tmp`, bytes, { mode: 0o600 });
+      await rename(`${output}.tmp`, output);
+    });
+    return pendingWrite;
+  };
+  let cleanup: (() => Promise<void>) | undefined;
+  try {
+    const native = await createNativeDependencies({
+      mode: "compare",
+      targetSha,
+      signal: abort.signal,
+      proof,
+      capabilitySuite: true,
+      gatewaySelectionDir: path.resolve(values["gateway-selection"] ?? `${output}.gateway`),
+      onProgress: writeProof,
+    });
+    cleanup = native.cleanup;
+    const result = await runSimulatorCapabilities(native.dependencies);
+    Object.assign(proof, result);
+    await native.assertCurrentSource();
+    proof.status = result.complete ? "passed" : "failed";
+  } catch (error) {
+    (proof.errors as string[]).push(operationError("native-test", error).message);
+  } finally {
+    try {
+      await cleanup?.();
+    } catch (error) {
+      proof.status = "failed";
+      (proof.errors as string[]).push(operationError("cleanup", error).message);
+    }
+    clearTimeout(deadline);
+    process.removeListener("SIGINT", cancel);
+    process.removeListener("SIGTERM", cancel);
+    await writeProof();
+  }
+  process.exitCode = proof.status === "passed" ? 0 : 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  void main().catch(() => {
+    console.error("Simulator capability proof failed before its receipt could be written.");
+    process.exitCode = 1;
+  });
+}

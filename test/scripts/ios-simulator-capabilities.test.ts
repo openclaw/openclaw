@@ -1,0 +1,109 @@
+import { describe, expect, it, vi } from "vitest";
+import type { TrialDependencies } from "../../scripts/ios-release-e2e.js";
+import {
+  IOS_SIMULATOR_CAPABILITY_TESTS,
+  runSimulatorCapabilities,
+} from "../../scripts/lib/ios-simulator-capabilities.js";
+
+function passingResults() {
+  return {
+    testNodes: [
+      {
+        nodeType: "Unit test bundle",
+        name: "OpenClawTests",
+        children: IOS_SIMULATOR_CAPABILITY_TESTS.map((test) => ({
+          nodeType: "Test Case",
+          nodeIdentifier: `${test.split("/").slice(1).join("/")}()`,
+          result: "Passed",
+        })),
+      },
+    ],
+  };
+}
+
+function fixture(failure?: "test" | "cleanup") {
+  const events: string[] = [];
+  const measure = vi.fn();
+  const dependencies: TrialDependencies = {
+    signal: new AbortController().signal,
+    measure: true,
+    now: () => 0,
+    wait: async () => {},
+    create: async (arm) => ({
+      prepare: async () => {
+        events.push(`${arm}:prepare`);
+      },
+      test: async () => {
+        throw new Error("release UI tests must not run");
+      },
+      testCapabilities: async () => {
+        events.push(`${arm}:test`);
+        if (failure === "test") {
+          throw new Error("native test failed");
+        }
+        return passingResults();
+      },
+      measure,
+      cleanup: async () => {
+        events.push(`${arm}:cleanup`);
+        if (failure === "cleanup") {
+          throw new Error("cleanup uncertain");
+        }
+      },
+    }),
+  };
+  return { dependencies, events, measure };
+}
+
+describe("simulator capability pair", () => {
+  it("finishes stock cleanup before creating the slim trial without collecting measurements", async () => {
+    const { dependencies, events, measure } = fixture();
+    const result = await runSimulatorCapabilities(dependencies);
+    expect(result.complete).toBe(true);
+    expect(result.trials.map((trial) => trial.tests)).toEqual([
+      IOS_SIMULATOR_CAPABILITY_TESTS.map((testIdentifier) => ({
+        testIdentifier,
+        testResult: "Passed",
+      })),
+      IOS_SIMULATOR_CAPABILITY_TESTS.map((testIdentifier) => ({
+        testIdentifier,
+        testResult: "Passed",
+      })),
+    ]);
+    expect(events).toEqual([
+      "stock:prepare",
+      "stock:test",
+      "stock:cleanup",
+      "simslim:prepare",
+      "simslim:test",
+      "simslim:cleanup",
+    ]);
+    expect(measure).not.toHaveBeenCalled();
+  });
+
+  it.each(["test", "cleanup"] as const)(
+    "stops the pair after a stock %s failure",
+    async (failure) => {
+      const { dependencies, events } = fixture(failure);
+      const result = await runSimulatorCapabilities(dependencies);
+      expect(result.complete).toBe(false);
+      expect(result.trials).toHaveLength(1);
+      expect(result.trials[0]?.status).toBe("failed");
+      expect(events).toEqual(["stock:prepare", "stock:test", "stock:cleanup"]);
+    },
+  );
+
+  it("does not call a skipped capability case a passing pair", async () => {
+    const { dependencies } = fixture();
+    const create = dependencies.create;
+    dependencies.create = async (...args) => ({
+      ...(await create(...args)),
+      testCapabilities: async () => {
+        const result = passingResults();
+        result.testNodes[0]!.children[0]!.result = "Skipped";
+        return result;
+      },
+    });
+    expect((await runSimulatorCapabilities(dependencies)).complete).toBe(false);
+  });
+});

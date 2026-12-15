@@ -126,6 +126,15 @@ fails the run. `OpenClawUITests` selectors run through their own scheme. Set
 failures and counts; the full log and `.xcresult` stay in
 `apps/ios/build/TestResults`.
 
+The **iOS Release E2E** workflow's `capability_fidelity` option runs one fresh
+stock/SimSlim pair through `OpenClawTests/SimulatorCapabilityFidelityTests`.
+It checks a satisfied network path and an owned loopback response, then actual
+Notification Center delivery and exact-request removal. Notification permission
+is provisional, so this does not qualify alerts, sounds, Health, StoreKit, or
+paired Watch behavior. The workflow owns and deletes both simulators; do not run
+the opt-in suite against a daily-use simulator. Its proof is functional evidence,
+not a performance comparison or release UI qualification.
+
 Run `OpenClawWatchTests` through the `OpenClawWatchApp` scheme for configuration,
 call lifecycle, and native codec coverage. These tests and signed simulator
 builds do not prove a real Watch microphone/speaker route, background audio,
