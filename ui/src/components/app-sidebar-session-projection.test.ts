@@ -52,8 +52,6 @@ const parentRow = (...childSessionKeys: string[]) => sessionRow("parent", { chil
 const subtitleEnvironment = (sidebarLiveActivity = true): ProjectionInput["subtitle"] => ({
   sidebarLiveActivity,
   showPreview: true,
-  narrationLines: new Map(),
-  observerDigests: new Map(),
 });
 
 function sessionRow(
@@ -116,7 +114,10 @@ it("uses the displayed project-group order without counting a collapsed slice as
 
 const narrate = (session: SidebarRecentSession, line: string) =>
   project([session], {
-    subtitle: { ...subtitleEnvironment(), narrationLines: new Map([[session.key, line]]) },
+    subtitle: {
+      ...subtitleEnvironment(),
+      activity: { lines: new Map([[session.key, line]]), observerDigests: new Map() },
+    },
   });
 
 function subtitle(
@@ -352,6 +353,35 @@ it.each([
     }
   },
 );
+
+it("keeps independent deadlines for unmounted runs and retires removed lines", () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+  const first = runningRow();
+  const second = runningRow({ key: "second" });
+  project([first, second]);
+  const update = (a: string, b?: string) => {
+    const lines = new Map([[first.key, a]]);
+    if (b) {
+      lines.set(second.key, b);
+    }
+    projection.refreshSubtitles({ lines, observerDigests: new Map() });
+  };
+  update("First");
+  clock.mockReturnValue(500);
+  update("Next", "Other");
+  clock.mockReturnValue(900);
+  update("Latest", "Updated");
+  expect(projection.subtitleDeadline).toBe(2000);
+  expect(subtitle(first).subtitle).toBe("First");
+  clock.mockReturnValue(2000);
+  update("Latest", "Updated");
+  expect(subtitle(first).subtitle).toBe("Latest");
+  expect(subtitle(second).subtitle).toBe("Other");
+  expect(projection.subtitleDeadline).toBe(2500);
+  project([first]);
+  expect(projection.subtitleDeadline).toBe(Infinity);
+  expect(subtitle(second).subtitle).toBeUndefined();
+});
 
 it("clears held narration when the user disables live activity", () => {
   const running = runningRow();

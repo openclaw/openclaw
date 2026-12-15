@@ -1,6 +1,7 @@
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isCriticalObserverHealth, pickFreshestObserverDigest } from "../lib/observer-digest.ts";
 import type { CatalogBackingSessionDisplay } from "./app-sidebar-session-catalogs.ts";
+import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
 import type { SidebarRecentSession, SidebarToolActivity } from "./app-sidebar-session-types.ts";
 import { sessionAttentionSubtitle } from "./session-attention-presentation.ts";
 
@@ -25,33 +26,30 @@ export function sidebarSessionRowSubtitleParams(
   host: {
     readonly sidebarAgentsMode?: "chip" | "roster";
     readonly sessionsShowPreview: boolean;
+    readonly narration: Pick<SidebarNarration, "read"> | null;
     readonly sidebarLiveActivity: boolean;
-    readonly sidebarTools: ReadonlyMap<string, SidebarToolActivity>;
     readonly sessionProjection: { resolveSubtitle: typeof resolveSidebarSessionSubtitle };
-    readonly sidebarNarrationLines: ReadonlyMap<string, string>;
-    readonly sidebarObserverDigests: ReadonlyMap<string, SessionObserverDigest>;
   },
   session: SidebarRecentSession,
   display?: CatalogBackingSessionDisplay,
 ) {
-  if (host.sidebarAgentsMode !== "roster" && !host.sessionsShowPreview) {
+  const { sessionsShowPreview: showPreview, sidebarLiveActivity, sidebarAgentsMode } = host;
+  if (sidebarAgentsMode !== "roster" && !showPreview) {
     return null;
   }
+  const activity = host.narration?.read();
   const toolActivity =
-    host.sidebarAgentsMode !== "roster" &&
-    host.sessionsShowPreview &&
-    session.hasActiveRun &&
-    host.sidebarLiveActivity
-      ? host.sidebarTools.get(session.key)
+    sidebarAgentsMode !== "roster" && session.hasActiveRun && sidebarLiveActivity
+      ? activity?.tools.get(session.key)
       : undefined;
   return {
     session,
     hasDisplay: display !== undefined,
-    sidebarLiveActivity: host.sidebarLiveActivity,
-    showPreview: host.sessionsShowPreview,
-    narrationLine: host.sidebarNarrationLines.get(session.key),
+    sidebarLiveActivity,
+    showPreview,
+    narrationLine: activity?.lines.get(session.key),
     toolActivity,
-    observerDigest: host.sidebarObserverDigests.get(session.key) ?? null,
+    observerDigest: activity?.observerDigests.get(session.key) ?? null,
   };
 }
 

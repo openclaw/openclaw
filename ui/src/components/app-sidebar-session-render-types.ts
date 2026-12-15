@@ -1,6 +1,5 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import type { SessionCatalogProfileRelation } from "../../../packages/gateway-protocol/src/index.ts";
-import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { NavigationRouteId, SidebarZoneEntry } from "../app-navigation.ts";
 import type { ApplicationContext, ApplicationNavigationOptions } from "../app/context.ts";
@@ -17,6 +16,7 @@ import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { NewSessionTarget } from "../pages/new-session/location.ts";
 import type { ContributionsElement } from "../plugins/control-ui-contributions.solid.tsx";
 import type { SidebarSessionCatalog } from "./app-sidebar-session-catalogs.ts";
+import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
 import type { SessionPullRequestIndicators } from "./app-sidebar-session-pr-indicators.ts";
 import type {
   SidebarSessionProjection,
@@ -26,7 +26,6 @@ import "./menu-surface.ts";
 import type {
   SidebarSavedPinTime,
   SidebarRecentSession,
-  SidebarToolActivity,
   SidebarSessionSortMode,
   SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
@@ -54,13 +53,11 @@ export interface SessionListHost {
   readonly gatewayPinTime?: number;
   readonly gatewayPinWindow?: SessionsListResult | null;
   readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
+  readonly narration: Pick<SidebarNarration, "read"> | null;
   readonly sidebarLiveActivity: boolean;
   readonly sessionsShowCron: boolean;
   readonly sessionsShowPreview: boolean;
   readonly sessionsShowSystem: boolean;
-  readonly sidebarNarrationLines: ReadonlyMap<string, string>;
-  readonly sidebarTools: ReadonlyMap<string, SidebarToolActivity>;
-  readonly sidebarObserverDigests: ReadonlyMap<string, SessionObserverDigest>;
   readonly sessionProjection: Pick<
     SidebarSessionProjection,
     "resolveSubtitle" | "heldSubtitle" | "mountCatalogRow"
