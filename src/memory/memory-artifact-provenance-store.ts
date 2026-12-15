@@ -54,13 +54,21 @@ export async function initializeMemoryArtifactResource(params: {
     tails: resourceInitializations,
     key: workspaceKey,
     task: async () => {
+      const sourceKey = params.sourceWorkspaceKey;
+      const sources = createCorePluginStateKeyedStore<{ version: 1; resourceId: string }>({
+        ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
+        namespace: "workspace-legacy-resources",
+        maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
+        overflowPolicy: "reject-new",
+      });
+      await sources.registerIfAbsent(sourceKey, { version: 1, resourceId: params.resourceId });
+      if ((await sources.lookup(sourceKey))?.resourceId !== params.resourceId) return;
       const initialized = createCorePluginStateKeyedStore<{ version: 1 }>({
         ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
         namespace: "workspace-resources",
         maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
         overflowPolicy: "reject-new",
       });
-      const sourceKey = params.sourceWorkspaceKey;
       const markerKey = `${workspaceKey}:${sourceKey}`;
       if (await initialized.lookup(markerKey)) {
         return;

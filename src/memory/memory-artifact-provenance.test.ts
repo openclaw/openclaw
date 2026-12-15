@@ -36,6 +36,42 @@ afterEach(() => {
   resetPluginStateStoreForTests();
 });
 
+test("does not import later host-only quarantine into a different remote resource", async ({
+  tempRoot,
+}) => {
+  const address = { workspaceDir: tempRoot, relativePath: "memory/daily.md" };
+  await mkdir(path.join(tempRoot, "memory"));
+  await write(address, "", "legacy daily", 1, "untrusted");
+  await writeFile(path.join(tempRoot, address.relativePath), "legacy daily");
+  const bind = (id: string, content: string) =>
+    registerAgentWorkspaceAccess(tempRoot, {
+      memoryResource: { version: 1, id },
+      bridge: {
+        readFile: async () => Buffer.from(content),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+  const releaseFirst = bind("test-node:legacy-first", "legacy daily");
+  await expectOrigin(address, "untrusted", 1);
+  releaseFirst();
+  await write(
+    { ...address, resourceId: null },
+    "legacy daily",
+    "host-only quarantine",
+    2,
+    "untrusted",
+  );
+  await writeFile(path.join(tempRoot, address.relativePath), "host-only quarantine");
+  const releaseSecond = bind("test-node:legacy-second", "unrelated owner daily");
+  try {
+    expect(await read(address)).toBeUndefined();
+    expect((await read({ ...address, resourceId: null }))?.originClass).toBe("untrusted");
+  } finally {
+    releaseSecond();
+  }
+});
+
 test("inherits quarantine before a declared remote workspace loses its local copy", async ({
   address,
   tempRoot,

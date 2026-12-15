@@ -77,6 +77,7 @@ type WorkspaceBinding = {
   legacyWorkspaceKeys: readonly string[];
 };
 const bindings = new Map<string, WorkspaceBinding>();
+const memoryHostRoots = new Map<string, string | undefined>();
 const memoryResourcePreparations = new WeakMap<WorkspaceBinding, Promise<void>>();
 
 function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
@@ -138,16 +139,26 @@ function createMemoryBinding(
 ): Pick<WorkspaceBinding, "memoryResource" | "legacyWorkspaceKeys"> {
   const memoryResource = resource;
   const previous = bindings.get(key);
-  return {
-    memoryResource,
-    legacyWorkspaceKeys: [
-      ...new Set([
-        ...(previous?.memoryResource.id === resource.id ? previous.legacyWorkspaceKeys : []),
-        resourceWorkspaceKey(key, null),
-        ...(memoryResource.hostRoot ? [resourceWorkspaceKey(memoryResource.hostRoot, null)] : []),
-      ]),
-    ],
-  };
+  const activeRoots = [...bindings].flatMap(([workspace, binding]) =>
+    workspace !== key &&
+    binding.active &&
+    binding.memoryResource.id === resource.id &&
+    binding.memoryResource.hostRoot
+      ? [binding.memoryResource.hostRoot]
+      : [],
+  );
+  if (resource.hostRoot && activeRoots.some((root) => root !== resource.hostRoot)) {
+    throw new Error("Conflicting physical host mappings for workspace memory resource");
+  }
+  const legacyWorkspaceKeys = [
+    ...new Set([
+      ...(previous?.memoryResource.id === resource.id ? previous.legacyWorkspaceKeys : []),
+      resourceWorkspaceKey(key, null),
+      ...(memoryResource.hostRoot ? [resourceWorkspaceKey(memoryResource.hostRoot, null)] : []),
+    ]),
+  ];
+  memoryHostRoots.set(resource.id, resource.hostRoot ?? activeRoots[0]);
+  return { memoryResource, legacyWorkspaceKeys };
 }
 
 function prepareMemoryBinding(binding: WorkspaceBinding): Promise<void> {
@@ -221,6 +232,16 @@ export async function prepareAgentWorkspaceMemoryResourceIdentity(
   return expectedResourceId;
 }
 
+export async function prepareAgentWorkspaceMemoryResourceById(resourceId: string) {
+  const matches = [...bindings].filter(([, binding]) => binding.memoryResource.id === resourceId);
+  const selected = matches.find(([, binding]) => binding.active) ?? matches[0];
+  if (!selected) return undefined;
+  const [workspaceDir] = selected;
+  if (!(await prepareAgentWorkspaceMemoryResourceIdentity(workspaceDir, resourceId)))
+    return undefined;
+  return { workspaceDir, resourceId };
+}
+
 export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
   const targets: Array<{
     workspaceDir: string;
@@ -231,7 +252,7 @@ export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
   const seen = new Set<string>();
   for (const [workspaceDir, binding] of bindings) {
     const { hostRoot, id } = binding.memoryResource;
-    if (!hostRoot) continue;
+    if (!hostRoot || memoryHostRoots.get(id) !== hostRoot) continue;
     const relative = path.relative(hostRoot, hostPath);
     if (path.isAbsolute(relative)) continue;
     const relativePath = normalizeMemoryArtifactRelativePath(relative.split(path.sep).join("/"));

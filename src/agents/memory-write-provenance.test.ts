@@ -21,6 +21,58 @@ import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 afterEach(() => resetPluginStateStoreForTests());
 
+it("retires a disconnected host mapping when the same resource moves", async () => {
+  await withStateDirEnv("openclaw-memory-moved-host-", async ({ tempRoot }) => {
+    const oldRoot = path.join(tempRoot, "old");
+    const newRoot = path.join(tempRoot, "new");
+    await Promise.all([oldRoot, newRoot].map((root) => fs.mkdir(root)));
+    const id = "test-node:moved-host";
+    const bind = (root: string) =>
+      registerAgentWorkspaceAccess(root, {
+        memoryResource: { version: 1, id, hostRoot: root },
+        bridge: {
+          readFile: ({ filePath }) => fs.readFile(path.join(root, filePath)),
+          writeFile: async () => {},
+          stat: async () => null,
+        },
+      });
+    const mutate = (root: string, content: string) =>
+      createMemoryWriteProvenanceObserver({
+        mutationRoot: root,
+        workspaceDir: root,
+        resolveOriginClass: () => "untrusted",
+      }).write({
+        absolutePath: path.join(root, "MEMORY.md"),
+        contentBefore: "",
+        contentAfter: content,
+        commit: () => fs.writeFile(path.join(root, "MEMORY.md"), content),
+      });
+    const releaseOld = bind(oldRoot);
+    await mutate(oldRoot, "live quarantine");
+    releaseOld();
+    await fs.copyFile(path.join(oldRoot, "MEMORY.md"), path.join(newRoot, "MEMORY.md"));
+    const releaseNew = bind(newRoot);
+    try {
+      const address = { workspaceDir: newRoot, relativePath: "MEMORY.md" };
+      const original = await readMemoryArtifactProvenance(address);
+      expect(original?.originClass).toBe("untrusted");
+      await mutate(oldRoot, "retired copy changed");
+      expect(await readMemoryArtifactProvenance(address)).toEqual(original);
+      expect(
+        (
+          await readMemoryArtifactProvenance({
+            workspaceDir: oldRoot,
+            relativePath: "MEMORY.md",
+            resourceId: null,
+          })
+        )?.originClass,
+      ).toBe("untrusted");
+    } finally {
+      releaseNew();
+    }
+  });
+});
+
 it("clears a partial untrusted publication before trusted local recreation", async () => {
   await withStateDirEnv("openclaw-memory-partial-delete-", async ({ tempRoot }) => {
     const relativePath = "memory/daily.md";

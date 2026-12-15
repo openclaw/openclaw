@@ -148,16 +148,18 @@ must survive reconnects and Gateway restarts, and must change when the binding
 selects a different resource. File Transfer uses the paired node ID and normalized
 remote root. Older adapters may omit it; their compatibility identity follows
 the configured Gateway workspace path and cannot distinguish later remote-root
-rebindings. Memory provenance remains Gateway-owned. A new resource inherits the
-workspace's existing provenance before local mutation can replace it, then its
-writes and deletions are tracked independently of Gateway-local files.
+rebindings. Memory provenance remains Gateway-owned. The first canonical resource
+claims each legacy workspace's existing provenance before local mutation can
+replace it. Later rebindings to different resources do not import newer host-only
+records. Writes and deletions are then tracked independently of Gateway-local files.
 
 When the resource is physically shared with the Gateway, include an absolute
 `hostRoot` in that same descriptor. The provider owns this assertion: it must
 identify the physical host directory serving the resource, not a local copy or
 a path that merely has the same spelling. Gateway canonicalizes and retains the
 mapping while the binding is disconnected, so ordinary local writes update both
-ledgers. Replacing the binding replaces its mapping. Providers must declare it
+ledgers. Moving that resource retires its old physical mapping; simultaneously
+active bindings cannot claim different physical roots for the same ID. Providers must declare it
 again on startup; omitted mappings never trigger filesystem-identity guesses.
 
 A sandbox that can mutate that canonical resource implements
@@ -170,7 +172,8 @@ Disposable sandbox copies omit the callback. OpenShell
 verifies the configured canonical workspace against the node identity inside the
 selected sandbox before returning the File Transfer resource ID. Equal paths on
 different transports do not establish that they are the same resource.
-The observer reads and settles identified mutations through that sandbox's own
+The observer resolves an identified resource against all registered workspaces,
+including a destination owned by another agent. It reads and settles mutations through that sandbox's own
 authorized transport, so a disconnected workspace-reading transport does not
 block a reachable sandbox. OpenShell canonicalizes the configured root in the
 selected sandbox while retaining the configured root in its durable resource ID.

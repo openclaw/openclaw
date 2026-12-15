@@ -147,7 +147,11 @@ it.runIf(process.platform !== "win32")(
       const remote = path.join(tempRoot, "remote");
       const taskWorkspace = path.join(tempRoot, "task");
       const other = path.join(tempRoot, "other");
-      await Promise.all([host, remote, other, taskWorkspace].map((root) => fs.mkdir(root)));
+      const cross = path.join(tempRoot, "cross");
+      const crossHost = path.join(tempRoot, "cross-host");
+      await Promise.all(
+        [host, remote, other, taskWorkspace, cross, crossHost].map((root) => fs.mkdir(root)),
+      );
       const address = { workspaceDir: host, relativePath: "MEMORY.md" };
       await recordMemoryArtifactWriteProvenance({
         ...address,
@@ -174,7 +178,7 @@ it.runIf(process.platform !== "win32")(
             remoteAgentWorkspaceDir: remoteRoot,
             resolveMemoryResource: (remotePath) => ({
               version: 1,
-              id: remoteRoot === remote ? "test-node:remote" : "test-node:other",
+              id: `test-node:${path.basename(remoteRoot)}`,
               relativePath: path.relative(remoteRoot, remotePath).split(path.sep).join("/"),
             }),
             runRemoteShellScript: createLocalRemoteShellScriptRunner(),
@@ -234,6 +238,38 @@ it.runIf(process.platform !== "win32")(
         expect(await readMemoryArtifactProvenance({ ...address, resourceId: null })).toEqual(
           original,
         );
+        await fs.writeFile(path.join(cross, "MEMORY.md"), "cross owner note");
+        const crossBridge = bridgeFor(cross);
+        const releaseCross = registerAgentWorkspaceAccess(crossHost, {
+          memoryResource: { version: 1, id: "test-node:cross" },
+          bridge: crossBridge,
+        });
+        try {
+          await call(
+            false,
+            "write",
+            { path: "MEMORY.md", content: "cross quarantine" },
+            crossBridge,
+          );
+          expect(
+            (
+              await readMemoryArtifactProvenance({
+                workspaceDir: crossHost,
+                relativePath: "MEMORY.md",
+              })
+            )?.originClass,
+          ).toBe("untrusted");
+          const crossContext = await resolveBootstrapContextForRun({
+            workspaceDir: crossHost,
+            config: { agents: { defaults: { workspace: crossHost } } },
+            agentId: "main",
+          });
+          expect(
+            crossContext.contextFiles.filter((file) => file.path.endsWith("MEMORY.md")),
+          ).toEqual([]);
+        } finally {
+          releaseCross();
+        }
         release();
         release = registerAgentWorkspaceAccess(host, {
           memoryResource: { version: 1, id: "test-node:remote" },

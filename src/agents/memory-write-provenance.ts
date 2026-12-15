@@ -12,7 +12,7 @@ import {
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import {
   prepareAgentWorkspaceMemoryHostTargets,
-  prepareAgentWorkspaceMemoryResourceIdentity,
+  prepareAgentWorkspaceMemoryResourceById,
 } from "./workspace-access.js";
 
 export type MemoryWriteProvenanceObserver = {
@@ -114,7 +114,6 @@ function resolveMemoryRelativePath(root: string, absolutePath: string): string |
 export function createMemoryWriteProvenanceObserver(params: {
   mutationRoot: string;
   workspaceDir: string;
-  canonicalWorkspaceDir?: string;
   resolveHostPath?: (filePath: string) => string | undefined | Promise<string | undefined>;
   resolveMemoryResource?: (
     filePath: string,
@@ -189,12 +188,9 @@ export function createMemoryWriteProvenanceObserver(params: {
     if (!identified || identified.version !== 1) return targets;
     const relativePath = normalizeMemoryArtifactRelativePath(identified.relativePath);
     if (!relativePath) return targets;
-    const canonicalWorkspaceDir = params.canonicalWorkspaceDir ?? params.workspaceDir;
-    const resourceId = await prepareAgentWorkspaceMemoryResourceIdentity(
-      canonicalWorkspaceDir,
-      identified.id,
-    );
-    if (!resourceId) return targets;
+    const resource = await prepareAgentWorkspaceMemoryResourceById(identified.id);
+    if (!resource) return targets;
+    const { resourceId, workspaceDir } = resource;
     if (
       targets.some(
         (target) => target.resourceId === resourceId && target.relativePath === relativePath,
@@ -205,7 +201,7 @@ export function createMemoryWriteProvenanceObserver(params: {
     if (!readMutationContent) throw new Error("Memory resource mutation reader is unavailable");
     targets.push({
       relativePath,
-      workspaceDir: canonicalWorkspaceDir,
+      workspaceDir,
       resourceId,
       readContent: async () => {
         try {
