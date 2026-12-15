@@ -416,15 +416,18 @@ reuse, dispatch, and execution-plan jobs, always use `ubuntu-24.04`. Reusable
 live/E2E source admission and candidate evidence binding use the same label.
 Full Release Validation honors `OPENCLAW_RELEASE_RUNNER_GROUP`; the reusable
 workflow honors its `runner_group` input. Release Decision, Diagnostic Drain,
-and the nightly watcher keep their 720-minute budgets. The current reusable
-release watcher uses `blacksmith-2vcpu-ubuntu-2404` independently of backend and
-runner-group settings; it retains the `runner_label` input for caller compatibility.
-Both release callers pin the merged Blacksmith watcher definition and run
-without Boat provisioning or cleanup jobs. Historical immutable watcher pins
-retain their original routing. The nightly watcher is unchanged: when
-`OPENCLAW_CI_RUNNER_BACKEND=boat`, a short hosted job provisions its Boat VM
-and registers an ephemeral organization runner. Native Boat CI has a six-hour
-limit, so the nightly watcher uses a regular VM instead.
+and the nightly watcher keep their 720-minute budgets. The new reusable release
+watcher provisions a regular Boat VM, registers one ephemeral organization runner
+for its decision or drain job, and removes both after the job finishes or fails.
+It retains the `runner_label` input for caller compatibility. Native Boat CI has
+a six-hour limit, so these watchers use regular VMs instead.
+
+Both release callers still pin the earlier Blacksmith watcher definition and run
+without Boat provisioning or cleanup jobs. Activation requires advancing both
+caller pins together and passing the two Boat secrets to the reusable workflow
+after qualification. Historical immutable watcher pins retain their original
+routing. The nightly watcher is unchanged: when `OPENCLAW_CI_RUNNER_BACKEND=boat`,
+a short hosted job provisions its Boat VM and registers an ephemeral runner.
 
 This route requires the repository secrets `BOAT_API_KEY` and
 `BOAT_RUNNER_APP_PRIVATE_KEY`, plus the variables `BOAT_ORG`,
@@ -433,10 +436,9 @@ GitHub App with organization self-hosted runner write access and a dedicated
 runner group. `OPENCLAW_RELEASE_RUNNER_GROUP` continues to select the existing
 hosted runners. App token creation must succeed before a VM is provisioned;
 a missing app ID or private key stops provisioning.
-The Boat runner group must admit the nightly workflow on `main`; Release
-Decision and Diagnostic Drain no longer use that group. Full Release Validation
-pins the reviewed Blacksmith watcher definition from its immutable `release-ci/`
-refs; the watcher checks out the caller's pinned tooling and admitted verifier.
+The Boat runner group must admit the nightly workflow on `main` and, before
+activating the new watcher, Full Release Validation on its immutable `release-ci/`
+refs. The watcher checks out the caller's pinned tooling and admitted verifier.
 When changing the watcher definition, update both caller pins together. Install
 a Crabbox release supporting
 `actions register --receipt` and `actions unregister --receipt` before enabling

@@ -32,6 +32,7 @@ it.each([
         eventName,
         workflowRef: repository + "/.github/workflows/full-release-validation.yml@" + ref,
         inputs: { mode },
+        additionalNeeds: { provision: { result: "success", outputs: {} } },
       }),
     ).toBe(allowed);
   },

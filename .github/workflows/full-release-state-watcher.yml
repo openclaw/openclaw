@@ -37,6 +37,11 @@ on:
       docker_preparation_result:
         type: string
         required: true
+    secrets:
+      BOAT_API_KEY:
+        required: true
+      BOAT_RUNNER_APP_PRIVATE_KEY:
+        required: true
     outputs:
       state:
         value: ${{ jobs.watch.outputs.state }}
@@ -67,15 +72,60 @@ env:
   FULL_RELEASE_SOURCE_ADMISSION_CONTRACT: "1"
 
 jobs:
+  provision:
+    name: Provision Boat watcher
+    if: >-
+      !cancelled() && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
+      (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
+      startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
+      (inputs.mode == 'decision' || inputs.mode == 'drain')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      vm: ${{ steps.runner.outputs.vm }}
+      runner: ${{ steps.runner.outputs.runner }}
+      label: ${{ steps.runner.outputs.label }}
+    steps:
+      - name: Checkout Boat runner tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+      - name: Setup Boat
+        uses: ./.github/actions/setup-boat
+      - name: Setup Crabbox
+        run: node --import ./scripts/tsx.mjs scripts/crabbox-setup.mts
+      - name: Provision Boat watcher
+        id: runner
+        uses: ./.github/actions/boat-release-runner
+        with:
+          operation: provision
+          role: ${{ inputs.mode }}
+          api-key: ${{ secrets.BOAT_API_KEY }}
+          boat-org: ${{ vars.BOAT_ORG }}
+          runner-group: ${{ vars.BOAT_RELEASE_RUNNER_GROUP }}
+          app-id: ${{ vars.BOAT_RUNNER_APP_ID }}
+          app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
+
   watch:
     name: Watch
     if: >-
       always() && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
       (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
       startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
-      (inputs.mode == 'decision' || inputs.mode == 'drain')
-    # Release-only routing: normal CI and nightly keep their existing backend.
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+      (inputs.mode == 'decision' || inputs.mode == 'drain') &&
+      needs.provision.result == 'success'
+    needs: [provision]
+    runs-on: >-
+      ${{ fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.BOAT_RELEASE_RUNNER_GROUP),
+      toJSON(needs.provision.outputs.label))) }}
     timeout-minutes: 720
     env:
       OPENCLAW_RELEASE_WAIVERS_PATH: ${{ github.workspace }}/scripts/lib/release-validation-waivers.json
@@ -213,3 +263,44 @@ jobs:
           fi
           echo "::error::Release ${RELEASE_STATE_MODE} ended in ${RELEASE_STATE:-orchestration_error}."
           exit 1
+
+  cleanup:
+    name: Remove Boat watcher
+    needs: [provision, watch]
+    if: >-
+      always() && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' &&
+      (github.workflow_ref == 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main' ||
+      startsWith(github.workflow_ref, 'openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/release-ci/')) &&
+      (inputs.mode == 'decision' || inputs.mode == 'drain')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Boat runner tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+      - name: Setup Boat
+        uses: ./.github/actions/setup-boat
+      - name: Setup Crabbox
+        run: node --import ./scripts/tsx.mjs scripts/crabbox-setup.mts
+      - name: Remove Boat watcher
+        if: always()
+        uses: ./.github/actions/boat-release-runner
+        with:
+          operation: cleanup
+          role: ${{ inputs.mode }}
+          api-key: ${{ secrets.BOAT_API_KEY }}
+          boat-org: ${{ vars.BOAT_ORG }}
+          runner-group: ${{ vars.BOAT_RELEASE_RUNNER_GROUP }}
+          app-id: ${{ vars.BOAT_RUNNER_APP_ID }}
+          app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
+          vm: ${{ needs.provision.outputs.vm }}
+          runner: ${{ needs.provision.outputs.runner }}

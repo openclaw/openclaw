@@ -3075,16 +3075,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     }
   });
 
-  it("keeps release decision and drain on Blacksmith independently of global CI routing", () => {
-    const watcher = readWorkflow(".github/workflows/full-release-state-watcher.yml");
-    expect(watcher.jobs.watch["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
-    expect(watcher.jobs.watch["timeout-minutes"]).toBe(720);
-    expect(watcher.on.workflow_call.inputs.runner_label).toEqual({
-      type: "string",
-      required: true,
-    });
-  });
-
   it.each(["release/2026.9.1"])(
     "honors trusted dispatch runner selection for check shards with context %j",
     (targetContextRef) => {
