@@ -92,15 +92,19 @@ export function renderTelegramMiniAppPage(params: {
           if (target.protocol !== "https:" || target.origin === location.origin || target.username || target.password) {
             throw new Error("Portal unavailable");
           }
-          const direct = document.getElementById("direct");
-          direct.querySelector("button").addEventListener("click", () => location.replace(target.href));
-          direct.hidden = false;
           const frame = document.createElement("iframe");
           frame.title = "Portal";
           frame.referrerPolicy = "no-referrer";
           frame.setAttribute("sandbox", "allow-forms allow-same-origin allow-scripts");
           frame.src = target.href;
           document.querySelector("main").replaceWith(frame);
+          const direct = document.getElementById("direct");
+          direct.querySelector("button").addEventListener("click", () => {
+            // Release the pending frame's cache entry before navigating to the same URL.
+            frame.remove();
+            location.replace(target.href);
+          });
+          direct.hidden = false;
           setTimeout(() => {
             document.querySelector("summary").textContent = "If the Portal is blank, tap here for help";
           }, ${PORTAL_HELP_DELAY_MS});
