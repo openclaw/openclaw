@@ -11,7 +11,6 @@ import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-ru
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import {
   appendFailoverErrorDetail,
-  stripSharedErrorDetail,
   renderContextOverflowReplyCopy,
   renderSpecificProviderAccessFailureCopy,
   SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
@@ -50,6 +49,7 @@ import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
+  appendAudienceFailureDetail,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
@@ -166,8 +166,9 @@ export async function handleAgentExecutionError(params: {
     },
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
+    const copy = payload.text;
     if (!summaryAsTitle) {
-      payload.text = appendFailoverErrorDetail(payload.text, err);
+      payload.text = appendFailoverErrorDetail(copy, err);
     }
     takePendingLifecycleTerminal().emit("error", err, {
       ...(!isGenericRunnerFailure && {
@@ -179,8 +180,8 @@ export async function handleAgentExecutionError(params: {
       }),
       ...terminalMetadata,
     });
-    if (isNonDirectConversationContext(turn.sessionCtx)) {
-      payload.text = stripSharedErrorDetail(payload.text);
+    if (!summaryAsTitle) {
+      payload.text = appendAudienceFailureDetail(copy, err, turn.sessionCtx, params.runtimeConfig);
     }
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();

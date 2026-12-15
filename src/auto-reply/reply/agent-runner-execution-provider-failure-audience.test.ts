@@ -226,7 +226,9 @@ describe("provider failures in configured shared rooms", () => {
       expect(notice).toBe(terminal);
       expect(getReplyPayloadMetadata(terminal)).toBe(metadata);
       if (ctx === room || ctx === dm) {
-        expect(notice?.text).toBe(originalText);
+        expect(notice?.text).toBe(
+          ctx === dm ? originalText : originalText?.split("\n\nError details: ")[0],
+        );
         return;
       }
       expect(notice?.text).toMatch(
@@ -235,7 +237,7 @@ describe("provider failures in configured shared rooms", () => {
       expect(notice?.text).toMatch(/check the conversation for completed work/iu);
       const [copy, detail] = notice?.text?.split("\n\nError details: ") ?? [];
       expect(copy).not.toMatch(privateLabels);
-      expect(detail).toBe(overloaded ? "Service Unavailable" : "private-account upstream failure");
+      expect(detail).toBeUndefined();
       if (ctx === owner) {
         expect(notice?.text).toMatch(/Gateway owner.*Models/u);
       } else {

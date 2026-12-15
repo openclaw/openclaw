@@ -324,46 +324,6 @@ const PROVIDER_DETAIL_REASONS = new Set<FailoverReason | undefined>([
   "route_unavailable",
 ]);
 
-export function appendProviderErrorDetail(
-  copy: string,
-  raw: unknown,
-  reason?: FailoverReason | null,
-  code?: string,
-): string {
-  if (
-    typeof raw !== "string" ||
-    !PROVIDER_DETAIL_REASONS.has(reason ?? undefined) ||
-    renderAssistantRequestFailureCopy({ code }) ||
-    classifySpecificProviderAccessFailure({
-      message: raw,
-      code,
-      status: extractErrorHttpStatus(raw)?.code,
-    }) ||
-    copy.includes(ERROR_DETAILS_SEPARATOR) ||
-    formatTransportErrorCopy(raw)
-  ) {
-    return copy;
-  }
-  const message = readProviderErrorMessage(raw, false);
-  const detail = /^[{[<]/u.test(message) ? "" : sanitizeProviderErrorMessage(message);
-  return !detail || copy.includes(detail) || copy.includes(escapeMarkdownText(detail))
-    ? copy
-    : `${copy}${ERROR_DETAILS_SEPARATOR}${detail}`;
-}
-
-export function appendFailoverErrorDetail(text: string, error: unknown): string {
-  if (!isFailoverError(error) || error.providerAuthoredUserMessage) {
-    return text;
-  }
-  const { requested, attempts } = error;
-  const attempt = requested
-    ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
-    : undefined;
-  return attempt?.errorIsProviderDiagnostic && attempt.reason === error.reason
-    ? appendProviderErrorDetail(text, attempt.error, attempt.reason, attempt.code)
-    : appendProviderErrorDetail(text, error.rawError, error.reason, error.code);
-}
-
 const SHARED_DETAIL_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/```[\s\S]*?(?:```|$)|`[^`]*`|"[^"]{24,}"|'[^']{24,}'|[{[][^{}[\]]*[}\]]/gu, "[output]"],
   [/\b[a-z][\w+.-]*:\/\/\S+/giu, "[url]"],
@@ -380,17 +340,61 @@ const SHARED_DETAIL_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   ],
 ];
 
-export function stripSharedErrorDetail(text: string): string {
-  const at = text.indexOf(ERROR_DETAILS_SEPARATOR);
-  if (at < 0) {
-    return text;
-  }
+function sanitizeSharedErrorMessage(message: string): string {
+  const sentence = sanitizeProviderErrorMessage(message.split(/\r?\n/u)[0] ?? "").split(
+    /(?<=[.!?])\s/u,
+  )[0];
   const detail = SHARED_DETAIL_PATTERNS.reduce(
     (value, [pattern, label]) => value.replace(pattern, label),
-    text.slice(at + ERROR_DETAILS_SEPARATOR.length),
+    sentence ?? "",
   );
-  const bounded = detail.length > 300 ? `${truncateUtf16Safe(detail, 300)}…` : detail;
-  return `${text.slice(0, at)}${ERROR_DETAILS_SEPARATOR}${bounded}`;
+  return detail.length > 200 ? `${truncateUtf16Safe(detail, 200)}…` : detail;
+}
+
+export function appendProviderErrorDetail(
+  copy: string,
+  raw: unknown,
+  reason?: FailoverReason | null,
+  code?: string,
+  shared = false,
+): string {
+  if (
+    typeof raw !== "string" ||
+    !PROVIDER_DETAIL_REASONS.has(reason ?? undefined) ||
+    renderAssistantRequestFailureCopy({ code }) ||
+    classifySpecificProviderAccessFailure({
+      message: raw,
+      code,
+      status: extractErrorHttpStatus(raw)?.code,
+    }) ||
+    copy.includes(ERROR_DETAILS_SEPARATOR) ||
+    formatTransportErrorCopy(raw)
+  ) {
+    return copy;
+  }
+  const message = shared ? parseApiErrorInfo(raw)?.message : readProviderErrorMessage(raw, false);
+  const detail =
+    !message || /^[{[<]|\{"/u.test(message)
+      ? ""
+      : shared
+        ? sanitizeSharedErrorMessage(message)
+        : sanitizeProviderErrorMessage(message);
+  return !detail || copy.includes(detail) || copy.includes(escapeMarkdownText(detail))
+    ? copy
+    : `${copy}${ERROR_DETAILS_SEPARATOR}${detail}`;
+}
+
+export function appendFailoverErrorDetail(text: string, error: unknown, shared = false): string {
+  if (!isFailoverError(error) || error.providerAuthoredUserMessage) {
+    return text;
+  }
+  const { requested, attempts } = error;
+  const attempt = requested
+    ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
+    : undefined;
+  return attempt?.errorIsProviderDiagnostic && attempt.reason === error.reason
+    ? appendProviderErrorDetail(text, attempt.error, attempt.reason, attempt.code, shared)
+    : appendProviderErrorDetail(text, error.rawError, error.reason, error.code, shared);
 }
 
 export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {

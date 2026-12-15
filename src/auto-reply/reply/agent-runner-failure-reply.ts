@@ -23,8 +23,6 @@ import {
   isNonProviderRuntimeCoordinationError,
 } from "../../agents/failover-error.js";
 import {
-  appendFailoverErrorDetail,
-  stripSharedErrorDetail,
   renderAssistantRequestFailureCopy,
   renderRuntimeCoordinationFailureCopy,
   renderSandboxMountTimeoutCopy,
@@ -79,6 +77,7 @@ import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import {
+  appendAudienceFailureDetail,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
   type ReplyFailureAudience,
@@ -584,9 +583,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   const failoverFacts = resolveReplyFailoverFacts(params.err, message, params.config);
   const attempts = readFallbackAttempts(params.err);
   const withDetail = (text: string) =>
-    isNonDirectConversationContext(params.sessionCtx)
-      ? stripSharedErrorDetail(appendFailoverErrorDetail(text, params.err))
-      : appendFailoverErrorDetail(text, params.err);
+    appendAudienceFailureDetail(text, params.err, params.sessionCtx, params.config);
   const sharedText = resolveSharedProviderFailureText({
     ...params,
     attempts,

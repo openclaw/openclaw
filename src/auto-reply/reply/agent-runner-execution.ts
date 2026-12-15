@@ -12,10 +12,7 @@ import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execu
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { FailoverError } from "../../agents/failover-error.js";
-import {
-  appendProviderErrorDetail,
-  stripSharedErrorDetail,
-} from "../../agents/failover/assistant-request-failure-copy.js";
+import { appendProviderErrorDetail } from "../../agents/failover/assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy.js";
@@ -44,6 +41,7 @@ import {
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
+import { ERROR_DETAILS_SEPARATOR } from "../../shared/provider-run-failure-presentation.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
@@ -539,16 +537,21 @@ async function executeAgentTurnInternalLoop(
         config: runtimeConfig,
       });
       if (text) {
-        payload.text = appendProviderErrorDetail(text, raw, failure.reason);
+        payload.text = text;
         sharedFailureRendered = true;
         break;
       }
     }
   }
   if (isNonDirectConversationContext(params.sessionCtx)) {
+    const showDetail = runtimeConfig?.messages?.groupChat?.providerErrorDetails === true;
     for (const payload of runResult.payloads ?? []) {
-      if (payload.isError && payload.text) {
-        payload.text = stripSharedErrorDetail(payload.text);
+      const failure = getReplyPayloadMetadata(payload)?.providerFailure;
+      const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
+      if (payload.isError && copy && (failure || copy !== payload.text)) {
+        payload.text = showDetail
+          ? appendProviderErrorDetail(copy, failure?.rawError, failure?.reason, undefined, true)
+          : copy;
       }
     }
   }

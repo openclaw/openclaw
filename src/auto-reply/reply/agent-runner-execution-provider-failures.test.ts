@@ -379,9 +379,11 @@ describe("executeAgentTurn: provider failures", () => {
     );
     expect(payload).toMatchObject({
       isError: true,
-      text: `${PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE}\n\nError details: Unauthorized: Missing bearer or basic authentication in header, url: [url]`,
+      text: PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE,
       failure: { provider: "openai", model: "gpt-5.5", failoverReason: "auth" },
     });
+    expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
+    expect(payload.text).not.toContain(rawError);
   });
 
   it.each(["channel", "control UI"] as const)(
@@ -1117,67 +1119,81 @@ describe("executeAgentTurn: provider failures", () => {
     expect(payload.text).not.toContain("Something exploded");
   });
 
-  it("tells direct and group chats the provider's reason for a failed reply", async () => {
-    const rawError =
-      '502 {"error":{"message":"Upstream provider openai returned 429: Rate limit reached","type":"upstream_error"}}';
-    const error = () =>
-      new FailoverError("LLM request failed.", {
-        reason: "server_error",
-        provider: "openai",
-        model: "gpt-5.4",
-        status: 502,
-        rawError,
-      });
-    const detail = "\n\nError details: Upstream provider openai returned 429: Rate limit reached";
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
-    expect(finalPayload(await executeTestTurn()).text).toBe(
-      `⚠️ The AI service is having trouble. Please try again in a moment.${detail}`,
-    );
-    const followupRun = createFollowupRun({});
+  const groupDetailConfig = { messages: { groupChat: { providerErrorDetails: true } } };
+  const groupTurn = async (error: unknown, enabled: boolean) => {
+    const followupRun = createFollowupRun(enabled ? { config: groupDetailConfig } : {});
     followupRun.providerFailureAudience = "member";
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
-    const group = finalPayload(
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
+    return finalPayload(
       await executeTestTurn({
         sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
         followupRun,
       }),
-    );
-    expect(group.text).toBe(
-      `⚠️ This assistant’s AI service couldn’t complete the request. Try again later.${detail}`,
-    );
-  });
+    ).text;
+  };
+  const directTurn = async (error: unknown) => {
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
+    return finalPayload(await executeTestTurn()).text;
+  };
 
-  it("strips personal details from the provider's reason in group replies", async () => {
-    const rawError =
-      '502 {"error":{"message":"Upstream openai failed for org-abc12345 user ops@example.com at https://gw.example.com/v1 host api.example.net ip 10.1.2.3 file /srv/app/key.txt id 123456789012 echo `cat notes`"}}';
+  it("tells direct chats the provider's reason and keeps groups generic by default", async () => {
     const error = () =>
       new FailoverError("LLM request failed.", {
         reason: "server_error",
         provider: "openai",
         status: 502,
-        rawError,
+        rawError:
+          '502 {"error":{"message":"Upstream provider openai returned 429: Rate limit reached","type":"upstream_error"}}',
       });
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
-    expect(finalPayload(await executeTestTurn()).text).toContain(
-      "Error details: Upstream openai failed for org-abc12345 user ops@example.com",
+    const detail = "\n\nError details: Upstream provider openai returned 429: Rate limit reached";
+    expect(await directTurn(error())).toBe(
+      `⚠️ The AI service is having trouble. Please try again in a moment.${detail}`,
     );
-    for (const audience of ["member", "owner"] as const) {
-      const followupRun = createFollowupRun({});
-      followupRun.providerFailureAudience = audience;
-      state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
-      const group = finalPayload(
-        await executeTestTurn({
-          sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
-          followupRun,
-        }),
-      );
-      expect(group.text?.split("\n\nError details: ")[1]).toBe(
-        "Upstream openai failed for [id] user [email] at [url] host [host] ip [ip] file [path] id [id] echo [output]",
-      );
-    }
+    const generic =
+      "⚠️ This assistant’s AI service couldn’t complete the request. Try again later.";
+    expect(await groupTurn(error(), false)).toBe(generic);
+    expect(await groupTurn(error(), true)).toBe(`${generic}${detail}`);
   });
 
-  it("adds the provider's reason to rate-limit replies in direct and group chats", async () => {
+  it("strips personal details from the opted-in group reason", async () => {
+    const error = () =>
+      new FailoverError("LLM request failed.", {
+        reason: "server_error",
+        provider: "openai",
+        status: 502,
+        rawError:
+          '502 {"error":{"message":"Upstream openai failed for org-abc12345 user ops@example.com at https://gw.example.com/v1 host api.example.net ip 10.1.2.3 file /srv/app/key.txt id 123456789012 echo `cat notes`"}}',
+      });
+    expect(await directTurn(error())).toContain(
+      "Error details: Upstream openai failed for org-abc12345 user ops@example.com",
+    );
+    expect((await groupTurn(error(), true))?.split("\n\nError details: ")[1]).toBe(
+      "Upstream openai failed for [id] user [email] at [url] host [host] ip [ip] file [path] id [id] echo [output]",
+    );
+  });
+
+  it("never sends echoed tool output to groups", async () => {
+    const error = (rawError: string) =>
+      new FailoverError("LLM request failed.", { reason: "server_error", rawError });
+    const echo = "Upstream failed synthetic-private-tool-output x-api-key: abc123";
+    expect(await directTurn(error(echo))).toContain(
+      "Error details: Upstream failed synthetic-private-tool-output",
+    );
+    for (const enabled of [false, true]) {
+      const text = await groupTurn(error(echo), enabled);
+      expect(text).not.toContain("Error details:");
+      expect(text).not.toContain("synthetic-private-tool-output");
+    }
+    const enveloped = await groupTurn(
+      error(
+        '500 {"error":{"message":"Upstream failed. Tool said: synthetic-private-tool-output\\nmore"}}',
+      ),
+      true,
+    );
+    expect(enveloped?.split("\n\nError details: ")[1]).toBe("Upstream failed.");
+  });
+
+  it("adds the provider's reason to rate-limit replies", async () => {
     const error = () =>
       new FailoverError(
         "⚠️ The AI service needs a short break. Please try again in a few minutes.",
@@ -1189,19 +1205,12 @@ describe("executeAgentTurn: provider failures", () => {
             '429 {"error":{"type":"rate_limit_error","message":"Rate limit reached for requests"}}',
         },
       );
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
-    expect(finalPayload(await executeTestTurn()).text).toBe(
+    expect(await directTurn(error())).toBe(
       "⚠️ The AI service needs a short break. Please try again in a few minutes.\n\nError details: Rate limit reached for requests",
     );
-    const followupRun = createFollowupRun({});
-    followupRun.providerFailureAudience = "member";
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
-    const group = finalPayload(
-      await executeTestTurn({
-        sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
-        followupRun,
-      }),
+    expect(await groupTurn(error(), false)).not.toContain("Error details:");
+    expect(await groupTurn(error(), true)).toMatch(
+      /\n\nError details: Rate limit reached for requests$/u,
     );
-    expect(group.text).toMatch(/\n\nError details: Rate limit reached for requests$/u);
   });
 });
