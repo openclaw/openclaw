@@ -494,6 +494,7 @@ async function startAndWaitForLocalService(params: {
   const launchArgs =
     (await resolveDirectBundledProviderPolicySurface(provider)?.resolveLocalServiceArgs?.({
       baseUrl: params.baseUrl,
+      configuredBaseUrls: service.configuredBaseUrls,
       healthUrl: service.healthUrl?.trim() ?? "",
       command: service.command,
       args,

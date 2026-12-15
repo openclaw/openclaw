@@ -10,7 +10,10 @@ export type ProviderLocalServiceTarget = {
   providerId: string;
   baseUrl: string;
   headers?: HeadersInit;
-  service?: ModelProviderLocalServiceConfig & { providerName?: string };
+  service?: ModelProviderLocalServiceConfig & {
+    providerName?: string;
+    configuredBaseUrls?: string[];
+  };
   reconcile?: ProviderLocalServiceReconciler | undefined;
   onReadinessWait?: (waiting: boolean) => void;
 };
@@ -20,9 +23,24 @@ export type ConfiguredProviderLocalServiceTarget = Omit<ProviderLocalServiceTarg
 export type ProviderLocalServiceLease = { release: () => void };
 
 export function configuredLocalService(
-  provider: Pick<ModelProviderConfig, "localService" | "name">,
+  provider: Pick<ModelProviderConfig, "localService" | "name"> &
+    Partial<Pick<ModelProviderConfig, "baseUrl" | "models">>,
 ): ProviderLocalServiceTarget["service"] {
   const service = provider.localService;
+  if (service && provider.models?.some((model) => model.baseUrl)) {
+    const configuredBaseUrls = [
+      ...new Set(
+        [provider.baseUrl, ...provider.models.map((model) => model.baseUrl)].filter(
+          (url): url is string => Boolean(url),
+        ),
+      ),
+    ].toSorted();
+    return {
+      ...service,
+      ...(provider.name ? { providerName: provider.name } : {}),
+      configuredBaseUrls,
+    };
+  }
   return service && provider.name ? { ...service, providerName: provider.name } : service;
 }
 

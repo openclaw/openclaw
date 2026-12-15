@@ -360,28 +360,53 @@ describe("llama.cpp managed setup", () => {
     });
   });
 
-  it("does not offer to reuse the retired managed runtime instead of upgrading it", async () => {
-    const cfg = await installedConfig();
-    const provider = providerFor(cfg);
-    provider.models[0] = makeModel("custom", { params: { modelPath } });
-    vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot);
-    const { command, installDir } = resolveManagedLlamaServerPaths();
-    const legacyDirectory = path.resolve(
-      installDir,
-      "..",
-      "..",
-      "b10809",
-      path.basename(installDir),
-    );
-    const legacyCommand = path.join(legacyDirectory, path.basename(command));
-    await fs.mkdir(legacyDirectory, { recursive: true });
-    await fs.writeFile(legacyCommand, "legacy fixture");
-    provider.localService = { ...localService(), command: legacyCommand };
-    expect(
-      await prepareLlamaCppSetup({ config: cfg, env: {}, modelRef: "llama-cpp/custom" }),
-    ).toBeNull();
-    expectNoDownload();
-  });
+  it.each(["http://proxy.internal:29433/ready", undefined])(
+    "refreshes the retired managed runtime preserving health URL %s",
+    async (healthUrl) => {
+      const cfg = await installedConfig();
+      const provider = providerFor(cfg);
+      provider.models[0] = makeModel("custom", { params: { modelPath } });
+      vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot);
+      const { command, installDir } = resolveManagedLlamaServerPaths();
+      const legacyDirectory = path.resolve(
+        installDir,
+        "..",
+        "..",
+        "b10809",
+        path.basename(installDir),
+      );
+      const legacyCommand = path.join(legacyDirectory, path.basename(command));
+      await fs.mkdir(legacyDirectory, { recursive: true });
+      await fs.writeFile(legacyCommand, "legacy fixture");
+      provider.baseUrl = "http://127.0.0.1:29432/v1";
+      provider.localService = {
+        ...localService(),
+        command: legacyCommand,
+        healthUrl,
+        args: [...localService().args, "--port", "29432", "--threads", "4"],
+        env: { FLAG: "saved" },
+      };
+      expect(
+        await prepareLlamaCppSetup({ config: cfg, env: {}, modelRef: "llama-cpp/custom" }),
+      ).toBeNull();
+      expectNoDownload();
+      const ctx = authContext(true);
+      const result = await runLlamaCppSetup({ ...ctx, config: cfg });
+      const refreshed = result.configPatch?.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
+      expect(refreshed?.baseUrl).toBe(provider.baseUrl);
+      expect(refreshed?.localService).toMatchObject({
+        healthUrl: provider.localService.healthUrl,
+        env: { FLAG: "saved" },
+      });
+      expect(refreshed?.localService?.command).not.toBe(legacyCommand);
+      expect(refreshed?.localService?.args?.slice(-4)).toEqual([
+        "--port",
+        "29432",
+        "--threads",
+        "4",
+      ]);
+    },
+  );
 
   it("does not detect chat from a cached model when the managed inventory is empty", async () => {
     const cfg = await installedConfig();

@@ -174,7 +174,7 @@ export function buildLlamaCppProviderConfig(
       baseUrl: string;
       command: string;
       args: string[];
-      healthUrl: string;
+      healthUrl?: string;
     };
     modelInventory?: ModelDefinitionConfig[];
   } = {},

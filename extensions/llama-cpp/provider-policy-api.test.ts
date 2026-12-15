@@ -130,7 +130,7 @@ describe("saved managed server launch policy", () => {
       expect(await launch(candidate)).toBe(candidate.args);
     }
   });
-  it("admits only verified same-port native authorities without HTTP browser grants", async () => {
+  it("admits verified native authorities without HTTP browser grants", async () => {
     const service = managed();
     const ctx = {
       ...service,
@@ -167,7 +167,7 @@ describe("saved managed server launch policy", () => {
       ).at(-1),
     ).toBe("openclaw-native://inference.internal:19432,openclaw-native://probe.internal:19432");
   });
-  it("admits only the configured loopback proxy authority on a separate port", async () => {
+  it("supports configured health and inference proxies on a separate port", async () => {
     const ctx = {
       ...managed(),
       getEnv: () => undefined,
@@ -176,10 +176,10 @@ describe("saved managed server launch policy", () => {
       resolveHost: async () => [{ address: "127.0.0.2" }],
     };
     expect((await resolveLocalServiceArgs(ctx)).at(-1)).toBe(
-      "openclaw-native://proxy.internal:19433",
+      "openclaw-native://other.internal:19433,openclaw-native://proxy.internal:19433",
     );
     expect((await resolveLocalServiceArgs({ ...ctx, healthUrl: undefined })).at(-1)).toBe(
-      "localhost",
+      "openclaw-native://other.internal:19433",
     );
     expect(
       (
@@ -201,5 +201,21 @@ describe("saved managed server launch policy", () => {
     expect((await resolveLocalServiceArgs(ctx)).at(-1)).toBe(
       "openclaw-native://inference.internal:19432",
     );
+  });
+  it("admits both configured aliases regardless of which model starts the service", async () => {
+    const configuredBaseUrls = ["http://a.internal:19432/v1", "http://b.internal:19432/v1"];
+    for (const baseUrl of configuredBaseUrls) {
+      const result = await resolveLocalServiceArgs({
+        ...managed(),
+        baseUrl,
+        configuredBaseUrls,
+        healthUrl: "http://127.0.0.1:19432/health",
+        getEnv: () => undefined,
+        resolveHost: async () => [{ address: "127.0.0.1" }],
+      });
+      expect(result.at(-1)).toBe(
+        "openclaw-native://a.internal:19432,openclaw-native://b.internal:19432",
+      );
+    }
   });
 });

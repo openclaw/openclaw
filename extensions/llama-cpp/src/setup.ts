@@ -196,6 +196,29 @@ function buildSetupResult(params: {
 }): ProviderAuthResult {
   const existing = params.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
   const switchingFromExternal = Boolean(existing && !existing.localService);
+  const saved = existing?.localService;
+  let managed: Omit<ManagedLlamaServer, "healthUrl"> & { healthUrl?: string } = params.managed;
+  if (saved && existing && isLegacyManagedLlamaServerCommand(saved.command)) {
+    const preset = resolveLlamaCppPresetPath(params.managed);
+    const args = [...(saved.args ?? [])];
+    if (preset) {
+      const inline = args.findIndex((arg) => arg.startsWith("--models-preset="));
+      const separate = args.indexOf("--models-preset");
+      if (inline >= 0) {
+        args[inline] = "--models-preset=" + preset;
+      } else if (separate >= 0) {
+        args[separate + 1] = preset;
+      } else {
+        args.push("--models-preset", preset);
+      }
+    }
+    managed = {
+      ...params.managed,
+      baseUrl: existing.baseUrl,
+      healthUrl: saved.healthUrl,
+      args,
+    };
+  }
   const compatible = preserveLlamaCppEmbeddingModel(params.config);
   const selected =
     params.plan === "chat" && params.embeddingModel && shouldEnableLocalMemory(params.config)
@@ -216,7 +239,7 @@ function buildSetupResult(params: {
         providers: {
           [LLAMA_CPP_PROVIDER_ID]: buildLlamaCppProviderConfig({
             existing: switchingFromExternal ? undefined : existing,
-            managed: params.managed,
+            managed,
             modelInventory:
               params.plan === "embedding-only"
                 ? (existing?.models ?? [])

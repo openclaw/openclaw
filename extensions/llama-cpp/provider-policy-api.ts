@@ -48,6 +48,7 @@ type LaunchContext = {
   baseUrl?: string;
   healthUrl?: string;
   resolveHost?: (hostname: string) => Promise<readonly { address: string }[]>;
+  configuredBaseUrls?: readonly string[];
   getEnv: (name: string) => string | undefined;
 };
 
@@ -166,7 +167,7 @@ async function nativeAliasPolicy(ctx: LaunchContext, hosts: string[], port: numb
   const entries = new Set<string>();
   const listenerAddresses = new Set(hosts.map(canonicalAddress));
   const resolve = ctx.resolveHost ?? ((name: string) => lookup(name, { all: true }));
-  for (const raw of new Set([ctx.baseUrl, ctx.healthUrl])) {
+  for (const raw of new Set([...(ctx.configuredBaseUrls ?? []), ctx.baseUrl, ctx.healthUrl])) {
     // An explicitly configured loopback proxy may forward its original Host.
     // Do not infer that permission from a synthesized health URL.
     const healthProxy = raw === ctx.healthUrl;
@@ -176,7 +177,6 @@ async function nativeAliasPolicy(ctx: LaunchContext, hosts: string[], port: numb
       !["http:", "https:"].includes(url.protocol) ||
       url.username ||
       url.password ||
-      (!healthProxy && Number(url.port || (url.protocol === "https:" ? 443 : 80)) !== port) ||
       url.hostname === "localhost" ||
       isIP(url.hostname) ||
       !/^[a-z0-9._-]+$/iu.test(url.hostname)
@@ -188,6 +188,7 @@ async function nativeAliasPolicy(ctx: LaunchContext, hosts: string[], port: numb
       addresses.length &&
       addresses.every(({ address }) => isLoopbackHost(address)) &&
       (healthProxy ||
+        Number(url.port || (url.protocol === "https:" ? 443 : 80)) !== port ||
         addresses.some(
           ({ address }) =>
             listenerAddresses.has(canonicalAddress(address)) || listenerAddresses.has("localhost"),

@@ -85,6 +85,7 @@ export type BundledProviderPolicySurface = ProviderPolicySurface & {
   resolveLocalServiceArgs?: (ctx: {
     command: string;
     args: string[];
+    configuredBaseUrls?: readonly string[];
     getEnv: (name: string) => string | undefined;
     baseUrl: string;
     healthUrl: string;
