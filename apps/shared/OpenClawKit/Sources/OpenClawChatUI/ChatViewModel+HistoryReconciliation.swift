@@ -240,9 +240,9 @@ extension OpenClawChatViewModel {
         in incoming: [OpenClawChatMessageContent],
         from existing: [OpenClawChatMessageContent]) -> [OpenClawChatMessageContent]
     {
-        var previous = existing.lazy.filter { $0.mimeType?.hasPrefix("audio/") == true }.makeIterator()
+        var previous = existing.lazy.filter { $0.mediaKind == .audio }.makeIterator()
         var result = incoming
-        for index in incoming.indices where incoming[index].mimeType?.hasPrefix("audio/") == true {
+        for index in incoming.indices where incoming[index].mediaKind == .audio {
             guard let audio = previous.next() else { break }
             if incoming[index].durationSeconds == nil, let duration = audio.durationSeconds {
                 result[index].durationSeconds = duration
@@ -725,8 +725,17 @@ extension OpenClawChatViewModel {
     }
 
     static func dedupeMessages(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
-        var seen = Set<String>()
-        return messages.filter { Self.isFirstOccurrence($0, seen: &seen) }
+        var seen = Set<String>(minimumCapacity: messages.count)
+        var kept: [OpenClawChatMessage] = []
+        var start = messages.startIndex
+        for index in messages.indices {
+            guard !Self.isFirstOccurrence(messages[index], seen: &seen) else { continue }
+            kept.append(contentsOf: messages[start..<index])
+            start = index + 1
+        }
+        guard start != messages.startIndex else { return messages }
+        kept.append(contentsOf: messages[start...])
+        return kept
     }
 
     private nonisolated static func isFirstOccurrence(
@@ -810,6 +819,10 @@ extension OpenClawChatViewModel {
         self.historyDeltaCursor = nil
         if replacingCanonicalHistory { self.historyRouteLocalUserEchoIDs = [] }
         self.historyRequiresCanonicalReplacement = self.historyRequiresCanonicalReplacement || replacingCanonicalHistory
+        #if os(iOS)
+        self.pendingRewind?.historyRevision = nil
+        self.appliedRewindRevision = nil
+        #endif
         self.historyCursorGeneration &+= 1
     }
 
@@ -818,6 +831,9 @@ extension OpenClawChatViewModel {
         self.pendingCachedSelection = nil
         self.cancelHistoryInvalidationRefresh()
         self.cancelTranscriptCacheRead()
+        #if os(iOS)
+        self.pendingRewind = nil
+        #endif
         self.sessionGeneration &+= 1
         self.invalidateHistoryCursor()
     }
@@ -945,6 +961,9 @@ extension OpenClawChatViewModel {
             }
             self.historyDeltaCursor = payload.deltaCursor
         }
+        #if os(iOS)
+        if replacingCanonicalHistory { self.pendingRewind?.historyRevision = payload.sessionRow?.lifecycleRevision }
+        #endif
         self.historyRequiresCanonicalReplacement = false
         self.historyDeltaMessageIDs = (isDelta || retainsAnsweredTurn ? self.historyDeltaMessageIDs : [])
             .union(canonical.map(\.id)).intersection(nextMessages.map(\.id))
@@ -1011,7 +1030,8 @@ extension OpenClawChatViewModel {
             // locally retained outbox bubbles until history proves their keys.
             persistTranscriptToCache(
                 session: request.session,
-                messages: nextMessages,
+                messages: self.provisionalOlderHistoryIDs.isEmpty
+                    ? nextMessages : nextMessages.filter { !self.isProvisionalHistoryRow($0.id) },
                 canonicalMessageIdempotencyKeys: isDelta
                     ? self.canonicalDeltaKeys(in: nextMessages)
                     : Set(incoming.compactMap(\.idempotencyKey)))

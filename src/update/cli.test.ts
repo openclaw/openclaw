@@ -10,6 +10,7 @@ import type * as ConfigMutate from "../config/mutate.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import * as installStatus from "../infra/update-install-status.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
@@ -51,7 +52,7 @@ beforeEach(async () => {
 
 const sent = vi.hoisted(() => [] as unknown[]);
 const missingCredentials = vi.hoisted(() => ({ enabled: false }));
-const install = vi.hoisted(() => ({ kind: "git" }));
+const install = vi.hoisted(() => ({ kind: "git", untrackedBranch: "" }));
 const localRun = vi.hoisted((): Pick<UpdateRunRecord, "status" | "phase" | "origin"> => ({
   status: "skipped",
   phase: "finished",
@@ -92,7 +93,9 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
       root: "/tmp/openclaw-checkout",
       installKind: install.kind,
       packageManager: "pnpm",
-      git: { upstream: "origin/main", tag: "v2026.11.6", branch: null },
+      git: install.untrackedBranch
+        ? { sha: "b".repeat(40), branch: install.untrackedBranch, upstream: null }
+        : { upstream: "origin/main", tag: "v2026.11.6", branch: null },
     },
     installReceipt: null,
   }),
@@ -191,6 +194,7 @@ afterEach(async () => {
   await home.restore();
   capabilities.length = 0;
   install.kind = "git";
+  install.untrackedBranch = "";
   missingCredentials.enabled = false;
   localRun.status = "skipped";
   localRun.phase = "finished";
@@ -209,8 +213,16 @@ afterEach(async () => {
   process.exitCode = undefined;
 });
 
+it("prepares a pinned commit locally from main without a tracking branch", async () => {
+  const sha = "a".repeat(40);
+  install.untrackedBranch = "main";
+  await runReleaseUpdateCli({ json: true, yes: true, restart: false, runningRoot: root, sha });
+  expect(prepared).toEqual([expect.objectContaining({ sha })]);
+});
+
 it("sends a pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {
   const sha = "a".repeat(40);
+  const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
   await expect(
     runReleaseUpdateCli({
       json: true,
@@ -220,6 +232,7 @@ it("sends a pinned commit and the --timeout budget that the Gateway protocol acc
       timeoutMs: 5_000,
     }),
   ).rejects.toThrow("refused for the test");
+  expect(discovery).toHaveBeenCalledOnce();
   expect(sent).toEqual([
     {
       target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha },
@@ -832,6 +845,34 @@ it.each([{ restart: false }, { restart: true, tag: "beta" }])(
     expect(createRun).not.toHaveBeenCalled();
   },
 );
+
+it.each([false, true])("shows the next-start state check estimate (JSON: %s)", async (json) => {
+  install.kind = "package";
+  localRun.status = "running";
+  localRun.phase = "activating";
+  const warning = {
+    code: "startup-state-database-check",
+    message: "The next Gateway start will run a full check of the state database (8.6 GB).",
+  };
+  localRun.origin.releaseAdmission = {
+    owner: "candidate",
+    candidateVersion: VERSION,
+    verdict: "admit",
+    warnings: [warning],
+  };
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  prepareReply.mockResolvedValueOnce({ status: "pending" });
+  await runReleaseUpdateCli({ json, restart: false, runningRoot: root, yes: true, tag: VERSION });
+  expect(sent).toEqual([]);
+  if (json) {
+    expect(writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({ origin: { releaseAdmission: localRun.origin.releaseAdmission } }),
+    );
+  } else {
+    expect(log).toHaveBeenCalledWith(warning.message);
+  }
+});
 
 it("restarts the local Gateway after preparing an explicit package tag and follows its outcome", async () => {
   install.kind = "package";

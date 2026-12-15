@@ -57,8 +57,6 @@ export function SessionsView(props: SessionsProps) {
   );
   const [pinnedCollapsed, setPinnedCollapsed] = createSignal(false);
   const [selecting, setSelecting] = createSignal(false);
-  const rows = createMemo(() => props.result?.sessions ?? []);
-  const archivedCount = createMemo(() => rows().filter((row) => row.archived === true).length);
   const receipt = createMemo(() => ({ promise: props.roster }), {
     equals: (previous, next) => previous.promise === next.promise,
   });
@@ -136,7 +134,7 @@ export function SessionsView(props: SessionsProps) {
               <SessionsControls
                 {...props}
                 phoneLayout={phoneLayout()}
-                archivedCount={archivedCount()}
+                archivedCount={props.statusFilter === "archived" ? projection().rootKeys.length : 0}
                 onSelect={() => setSelecting(true)}
               />
             }
@@ -441,14 +439,16 @@ function SessionsListArea(
     onTogglePinned: () => void;
   },
 ) {
+  const hasMore = () =>
+    props.projection.hiddenCount > 0 || (props.result?.hasMore && props.result.nextOffset != null);
   const empty = () =>
+    !hasMore() &&
     props.projection.groups.every((group) => !group.collapsed && group.rows.length === 0);
   const emptyBecauseFiltered = () =>
-    (props.result?.sessions.length ?? 0) === 0 &&
-    (normalizeLowercaseStringOrEmpty(props.searchQuery).length > 0 ||
-      parseStrictPositiveInteger(props.activeMinutes) !== undefined ||
-      !props.includeGlobal ||
-      countActiveSessionFilters(props) > 0);
+    normalizeLowercaseStringOrEmpty(props.searchQuery).length > 0 ||
+    parseStrictPositiveInteger(props.activeMinutes) !== undefined ||
+    !props.includeGlobal ||
+    countActiveSessionFilters(props) > 0;
   const emptyStateMessage = () =>
     t(
       emptyBecauseFiltered()
@@ -488,12 +488,7 @@ function SessionsListArea(
         <ListStatus />
       </Loading>
       <SessionList {...props} />
-      <Show
-        when={
-          props.projection.hiddenCount > 0 ||
-          (props.result?.hasMore && props.result.nextOffset != null)
-        }
-      >
+      <Show when={hasMore()}>
         <SessionsLoadMore
           page={
             props.projection.hiddenCount > 0

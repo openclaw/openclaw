@@ -170,7 +170,7 @@ function TranscriptRows(props: {
                     style={{
                       "min-height":
                         active() || preparing()
-                          ? `${props.snapshot.layout.rowMinimum(index())}px`
+                          ? `var(--chat-virtual-row-minimum, ${props.snapshot.layout.rowMinimum(index())}px)`
                           : "0",
                       height: active() || preparing() ? undefined : "0",
                       position: active() ? undefined : "absolute",

@@ -27,6 +27,13 @@ it("decodes only the window's sessions, and only the fields the overview reads",
         sessionId: scope.sessionId,
         updatedAt: now - 60_000,
         label: `${unread}${index}`,
+        ...(index === 1 ? { visibility: "draft" } : {}),
+        ...(index === 2
+          ? {
+              visibility: "draft",
+              createdActor: { type: "human", source: "profile", id: "fixture-viewer" },
+            }
+          : {}),
       });
       await writeUsage(scope, state.workspaceDir, 100, now - 60_000 - index * 1_000);
     }
@@ -49,6 +56,16 @@ it("decodes only the window's sessions, and only the fields the overview reads",
 
     const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
     const parse = vi.spyOn(sessionEntryJson, "admitCanonicalSessionEntry");
+    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+    const original = db.prepare.bind(db);
+    const visibilityColumns: string[] = [];
+    const prepare = vi.spyOn(db, "prepare").mockImplementation((query: string) => {
+      const statement = original(query);
+      if (query.includes(" AS member")) {
+        visibilityColumns.push(...statement.columns().map(({ name }) => name));
+      }
+      return statement;
+    });
     try {
       const result = await readUsageOverviewSqlInWorker({
         operation: {
@@ -58,14 +75,17 @@ it("decodes only the window's sessions, and only the fields the overview reads",
           dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
           grouping: "family",
           page: { size: 50, sort: "recent", ascending: false, selected: [] },
+          viewer: { creatorIds: ["fixture-viewer"], sessionCap: "view" },
         },
         agentId: "main",
         listFiles: async () => [],
         sessionFileOf: (sessionId) => sessionId,
-        readCache: async (read) => read(openOpenClawAgentDatabase({ agentId: "main" }).db),
+        readCache: async (read) => read(db),
         isCacheStore: () => true,
       });
-      expect("report" in result && result.report.population).toBe(3);
+      expect("report" in result && result.report.population).toBe(2);
+      expect("report" in result && result.report.tableTotals.tokens).toBe(200);
+      expect(visibilityColumns).toEqual(["session_key", "shared", "member"]);
       const decoded = parse.mock.calls.map(([record]) => JSON.stringify(record));
       expect(decoded.length).toBeGreaterThan(0);
       for (const json of decoded) {
@@ -73,6 +93,7 @@ it("decodes only the window's sessions, and only the fields the overview reads",
         expect(json).not.toMatch(/idle-/u);
       }
     } finally {
+      prepare.mockRestore();
       parse.mockRestore();
     }
   });

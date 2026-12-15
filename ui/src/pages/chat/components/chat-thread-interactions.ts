@@ -1,6 +1,7 @@
 import type { MessageReactionSummary } from "../../../../../packages/gateway-protocol/src/index.js";
 import type { ChatPendingInputsPage } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { ThemeBranding } from "../../../../../packages/gateway-protocol/src/theme.ts";
+import type { RunFailureNotice } from "../../../../../src/shared/run-failure-notice.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type {
   GatewaySessionRow,
@@ -30,6 +31,7 @@ import type {
 } from "../../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import type { ModelProviderSettingsAction } from "../../model-providers/settings-action.ts";
 import type { InlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 import type { ChatToolMessageSource } from "../chat-run-presentation.ts";
 import type { SubagentRoster } from "../chat-spawned-subagent.ts";
@@ -189,8 +191,16 @@ export type ChatThreadProps = Omit<
       schedule: (runId: string, resetAt: number, retry: () => void) => void;
       cancel: () => void;
     };
-    onStartNewSession?: (runId: string, summary: string) => void;
+    onChooseRunFailureModel?: (runId: string) => void;
+    providerFailureContinue?: (notice: RunFailureNotice) => (() => void) | undefined;
+    onStartNewSession?: (runId: string, harnessUpdateSummary?: string) => void;
+    runFailureModelsAction?: (
+      runId: string,
+      provider: string,
+    ) => ModelProviderSettingsAction | undefined;
+    onRefreshRunFailure?: (runId: string) => void;
     failureActionsRunId?: string;
+    failureRetirement?: (runId: string) => "inline" | "hidden" | undefined;
     onDismissPendingInput?: (inputId: string) => void;
     waitingApproval?: boolean;
     questionPrompts?: readonly QuestionPrompt[];

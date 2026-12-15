@@ -12,7 +12,7 @@ import {
 import { refreshControlUiServiceWorker } from "./app/sw-refresh.ts";
 import { webPushReadChecks } from "./app/web-push-delivery.ts";
 import { CONTROL_UI_BUILD_INFO, controlUiWorkerActivationRetires } from "./build-info.ts";
-import { isIosBrowserPlatform } from "./lib/browser-platform.ts";
+import { needsIpadKeyboardAccessoryClearance } from "./lib/browser-platform.ts";
 import { installKeyboardHints } from "./lib/keyboard-hints.ts";
 import { listen } from "./lib/reactive/listener.ts";
 import kbdStyles from "./components/kbd.css?inline";
@@ -38,7 +38,7 @@ export async function startControlUi(
   }
   document.documentElement.toggleAttribute(
     "data-ipad-browser",
-    isIosBrowserPlatform() && !/iPhone|iPod/u.test(navigator.userAgent),
+    needsIpadKeyboardAccessoryClearance(),
   );
   installKeyboardHints();
   const root = document.getElementsByTagName("openclaw-app").item(0);

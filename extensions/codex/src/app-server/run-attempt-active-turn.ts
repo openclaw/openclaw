@@ -383,7 +383,11 @@ export function activateCodexAttemptTurn(
       return {
         attachmentNote: attachment?.required ? undefined : attachment?.text,
         buildInput: () => {
-          const currentText = prependCurrentInboundContext(text, options.currentInboundContext);
+          const inboundContext = options.currentInboundContext;
+          const currentText = prependCurrentInboundContext(
+            text,
+            inboundContext?.consumeForSubmission?.() ?? inboundContext,
+          );
           return buildCodexUserInput(
             attachment?.required ? `${currentText}\n\n${attachment.text}` : currentText,
             result.images,
@@ -541,6 +545,7 @@ export function activateCodexAttemptTurn(
   };
   const messageInjection = {
     version: 2 as const,
+    supportsDeferredContext: true,
     isAvailable: isSteeringAvailable,
     queueMessage,
     claimPendingUserInputAnswer,

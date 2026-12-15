@@ -50,7 +50,7 @@ import {
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
-import { resolveTarget, resolveTargetKind } from "./target.js";
+import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
@@ -335,8 +335,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     }
   }
   const { channel } = opts;
+  let discovery: ReturnType<typeof resolveStartupInstallStatus> | undefined;
+  const installStatus = () =>
+    (discovery ??= resolveStartupInstallStatus(false, new AbortController().signal));
   if (!opts.yes && !opts.firstDevSwitch && !opts.gitTag) {
-    const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
+    const { status } = await installStatus();
     if (status.installKind === "package" || switchingToPackage) {
       const selected = await resolveTarget({
         kind: "package",
@@ -372,10 +375,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   }
-  const upstreamRef = opts.sha
-    ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
-    : undefined;
-  if (opts.sha && !upstreamRef) {
+  const needsUpstream = opts.sha && !localGitCommit(opts);
+  const upstreamRef = needsUpstream ? (await installStatus()).status.git?.upstream : undefined;
+  if (needsUpstream && !upstreamRef) {
     throw new Error(
       "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
     );
@@ -404,7 +406,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     let restartConnection: RestartConnection | null | undefined;
     const result = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
-      : await updateWithoutGateway(opts, deadline, async () => {
+      : await updateWithoutGateway(opts, deadline, installStatus, async () => {
           if (opts.restart) {
             restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
           }
@@ -461,6 +463,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   ) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
+    for (const warning of record.origin.releaseAdmission?.warnings ?? []) {
+      if (warning.code === "startup-state-database-check") {
+        defaultRuntime.log(warning.message);
+      }
+    }
     const overrideWarning = record.steps.find(
       (step) => step.step === "local-overrides" && step.status === "failed",
     )?.detail;
@@ -705,6 +712,7 @@ async function followRun(
 async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
+  installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
   beforeFirstSwitch: () => Promise<void>,
 ) {
   requireUpdateBudget(deadline);
@@ -712,9 +720,10 @@ async function updateWithoutGateway(
     opts.firstDevSwitch.assertOptions?.();
     await beforeFirstSwitch();
   }
+  const pin = opts.gitTag ?? localGitCommit(opts);
   const { runId } = await createUpdateRunAsync({
     trigger: "cli",
-    before: opts.gitTag ? {} : { version: VERSION },
+    before: pin ? {} : { version: VERSION },
   });
   if (!opts.json) {
     defaultRuntime.log(`Update run: ${runId}`);
@@ -724,7 +733,7 @@ async function updateWithoutGateway(
     opts.storedChannel ??
     resolveEffectiveUpdateChannel({
       currentVersion: VERSION,
-      ...(await resolveStartupInstallStatus(false, new AbortController().signal)).status,
+      ...(await installStatus()).status,
     }).channel;
   const outcome = await prepareUpdate({
     runId,
@@ -735,11 +744,12 @@ async function updateWithoutGateway(
     requestedChannel: opts.channel,
     sha: opts.sha,
     tag: opts.tag,
-    gitPin: opts.gitTag
-      ? { tag: opts.gitTag, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
+    gitPin: pin
+      ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
       : undefined,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
+    forecastStateCheck: !opts.restart,
   });
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;

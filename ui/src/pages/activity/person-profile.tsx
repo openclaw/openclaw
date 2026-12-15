@@ -1,15 +1,25 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Loading,
+  onCleanup,
+  Repeat,
+  Show,
+} from "solid-js";
+import type { ActivityUsageResult } from "../../../../src/shared/usage-types.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { IpLocation } from "../../components/ip-location.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
 import { Popover } from "../../components/solid/popover.tsx";
+import { translateActive } from "../../i18n/lib/translate.ts";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { formatCompactTokenCount, formatTimeAgo } from "../../lib/format.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
-import { resolveIdentityHue } from "../../lib/identity-avatar.ts";
 import { projectPresenceConnections } from "../../lib/presence-connections.ts";
 import {
   presenceViewerActivity,
@@ -21,10 +31,11 @@ import { profileDirectory } from "../../lib/profile-directory.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../../lib/reactive/layout-measurement.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { sharedProfileDirectoryProjection } from "../../lib/reactive/shared-application-projections.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
-import { requestSessionUsage } from "../../lib/sessions/usage.ts";
+import { buildSessionUsageDateParams, requestSessionUsage } from "../../lib/sessions/usage.ts";
 import { accessPageHref } from "../access/access-location.ts";
 import { roleName } from "../access/people-format.ts";
 import {
@@ -45,20 +56,62 @@ import {
 
 registerEnglishCatalog(registerActivityEnglish);
 
-/** The person's identity hue, shared with their avatar initials. */
-export function personHue(person: PresenceViewer): number {
-  return resolveIdentityHue({
-    identity: person.identity,
-    id: person.id,
-    name: person.name,
-    username: person.email,
+export function useActivityProfileViewer(
+  reference: () => string | null,
+  online: () => ReadonlyMap<string, PresenceViewer>,
+) {
+  const context = useApplication();
+  const directory = sharedProfileDirectoryProjection(profileDirectory(context.gateway));
+  return createMemo(() => {
+    const ref = reference();
+    if (!ref) {
+      return undefined;
+    }
+    const profiles = directory.read();
+    let id = ref;
+    if (/^[0-9a-f]{8,32}$/.test(ref) && !online().has(ref) && !profiles.get(ref)) {
+      const matches = new Set<string>();
+      const consider = (candidate: string) => {
+        if (candidate.replaceAll("-", "").toLowerCase().startsWith(ref)) {
+          matches.add(profiles.get(candidate)?.id ?? candidate);
+        }
+      };
+      online().forEach((_, key) => consider(key));
+      profiles.result?.profiles?.forEach((profile) => consider(profile.id));
+      const match = matches.values().next().value;
+      if (matches.size !== 1 || !match) {
+        return undefined;
+      }
+      id = match;
+    }
+    const profile = profiles.get(id);
+    return online().get(profile?.id ?? id) ?? (profile && profilePresenceViewer(profile));
   });
 }
 
-function usePersonProfile(personId: () => string) {
+function usePersonProfile(personId: () => string | undefined) {
   const context = useApplication();
   const directory = sharedProfileDirectoryProjection(profileDirectory(context.gateway));
-  return createMemo(() => directory.read().get(personId()));
+  return createMemo(() => {
+    const id = personId();
+    return id ? directory.read().get(id) : undefined;
+  });
+}
+
+export function PersonProfileSkeleton() {
+  return (
+    <header class="activity-profile__header" aria-hidden="true">
+      <span class="activity-profile__avatar skeleton" />
+      <div class="activity-profile__identity">
+        <div class="activity-profile__name">
+          <span class="skeleton" />
+        </div>
+        <div class="activity-profile__presence">
+          <span class="skeleton skeleton-line" />
+        </div>
+      </div>
+    </header>
+  );
 }
 
 function Presence(props: { person: PresenceViewer; presentationRevision?: number }) {
@@ -190,6 +243,7 @@ export function PersonProfileHeader(props: {
     const current = profile();
     return props.person.name || !current ? props.person : profilePresenceViewer(current);
   };
+  const label = () => presenceViewerLabel(shown());
   const canManage = () =>
     context.config.current.openclawIdEnabled === true &&
     hasOperatorAdminAccess(gateway.read().snapshot.hello?.auth ?? null);
@@ -206,7 +260,9 @@ export function PersonProfileHeader(props: {
       <div class="activity-profile__identity">
         <div class="activity-profile__name-line">
           <h1 class="activity-profile__name">
-            {presenceViewerLabel(shown())}
+            <span class="activity-profile__label" title={label()}>
+              {label()}
+            </span>
             <Show when={role()}>
               {(current) => (
                 <span class="activity-profile__role" data-role={current()}>
@@ -241,7 +297,7 @@ function formatDate(date: string, options: Intl.DateTimeFormatOptions): string {
 function axisLabels(dates: readonly string[], phone: boolean) {
   getLocale();
   const count = dates.length;
-  const x = (index: number) => (count === 1 ? 0.5 : index / (count - 1));
+  const x = (index: number) => index / (count - 1);
   const today = { x: 1, text: t("activityFeed.today") };
   const short = (index: number) => formatDate(dates[index]!, { month: "short", day: "numeric" });
   if (count <= 7) {
@@ -268,7 +324,7 @@ function axisLabels(dates: readonly string[], phone: boolean) {
   return labels;
 }
 
-function UsageSummary(props: { usage: PersonUsage; days: number }) {
+function UsageSummary(props: { usage: PersonUsage; days: number; collapsed: boolean }) {
   const parts = createMemo(() => {
     getLocale();
     const tokens = t("activity.profile.tokens", {
@@ -278,14 +334,14 @@ function UsageSummary(props: { usage: PersonUsage; days: number }) {
       props.usage.sessions === 1 ? "activity.profile.sessionOne" : "activity.profile.sessions",
       { count: props.usage.sessions.toLocaleString(getLocale()) },
     );
-    const joined = props.usage.joinedIndex;
+    const joined = props.collapsed ? props.usage.joinedDate : null;
     const text =
       joined === null
         ? t("activity.profile.usageInPeriod", { tokens, sessions, days: String(props.days) })
         : t("activity.profile.usageSince", {
             tokens,
             sessions,
-            date: formatDate(props.usage.days[joined]!.date, { month: "short", day: "numeric" }),
+            date: formatDate(joined, { month: "short", day: "numeric" }),
           });
     // Emphasize both numbers within the translated sentence, whatever its word order.
     const nodes: JSX.Element[] = [];
@@ -304,35 +360,96 @@ function UsageSummary(props: { usage: PersonUsage; days: number }) {
   return <span class="activity-profile__usage-summary">{parts()}</span>;
 }
 
-function UsagePlot(props: { usage: PersonUsage; phone: boolean; hue: number }) {
+function UsageAxis(props: { usage: PersonUsage; phone: boolean }) {
+  let axis!: HTMLDivElement;
+  const labels = createMemo(() => {
+    const dates = props.usage.days.map((day) => day.date);
+    const ticks = axisLabels(dates, props.phone).toSorted((a, b) => a.x - b.x);
+    const joined = props.usage.joinedDate;
+    if (joined === null) {
+      return ticks;
+    }
+    const date = formatDate(joined, { month: "short", day: "numeric" });
+    const text = translateActive("activity.profile.joinedAxis")
+      ? t("activity.profile.joinedAxis", { date })
+      : t("activity.profile.joined", { date });
+    const start = { x: 0, text };
+    return dates.length === 1 ? [start] : [start, ...ticks.filter((tick) => tick.x > 0)];
+  });
+  const [positions, setPositions] = createSignal<Array<number | null>>([]);
+  createLayoutMeasurement(
+    labels,
+    (ticks) => {
+      const width = axis.getBoundingClientRect().width;
+      if (!ticks?.length || !width) {
+        return undefined;
+      }
+      const bounds = ticks.map(({ x }, index) => {
+        const size = axis.children[index]!.getBoundingClientRect().width;
+        const left = Math.max(0, Math.min(width - size, x * width - size / 2));
+        return { left, right: left + size };
+      });
+      const gap = 8;
+      const next: Array<number | null> = [bounds[0]!.left / width];
+      let end = width;
+      for (let index = bounds.length - 1; index > 0; index--) {
+        const { left, right } = bounds[index]!;
+        if (left < bounds[0]!.right + gap || right > end) {
+          next[index] = null;
+        } else {
+          next[index] = left / width;
+          end = left - gap;
+        }
+      }
+      return () => setPositions(next);
+    },
+    { targets: () => [axis], fonts: true, changeTiming: "sync" },
+  );
+  return (
+    <div
+      class="activity-profile__axis"
+      ref={(element) => {
+        axis = element;
+      }}
+    >
+      <For each={labels()} keyed={false}>
+        {(label, index) => {
+          const joined = () => index === 0 && props.usage.joinedDate !== null;
+          const position = () => positions()[index];
+          return (
+            <span
+              class={{ "activity-profile__joined": joined() }}
+              aria-hidden={joined() ? undefined : "true"}
+              style={{
+                left: `${(position() ?? 0) * 100}%`,
+                visibility: position() == null ? "hidden" : undefined,
+              }}
+            >
+              {label().text}
+            </span>
+          );
+        }}
+      </For>
+    </div>
+  );
+}
+
+function UsagePlot(props: { usage: PersonUsage; phone: boolean }) {
   const height = () => (props.phone ? 32 : 40);
   const curve = createMemo(() => usageCurve(props.usage.days, height()));
   const [hover, setHover] = createSignal<number | null>(null);
-  const joinedX = () =>
-    props.usage.joinedIndex === null ? null : (curve().points[props.usage.joinedIndex]?.x ?? null);
-  const labels = createMemo(() => {
-    const joined = joinedX();
-    const gap = props.phone ? 0.12 : 0.05;
-    return axisLabels(
-      props.usage.days.map((day) => day.date),
-      props.phone,
-    ).filter((label) => joined === null || label.x >= joined + gap);
-  });
   const hovered = createMemo(() => {
     const index = hover();
     const day = index === null ? undefined : props.usage.days[index];
     const point = index === null ? undefined : curve().points[index];
-    return day && point && point.y !== null && !day.absent ? { day, point } : undefined;
+    return day && point ? { day, point } : undefined;
   });
-  const gradientId = createMemo(() => `activity-profile-usage-${props.hue}-${height()}`);
+  const gradientId = `activity-profile-usage-${createUniqueId()}`;
   return (
     <>
       <div
-        class={["activity-profile__plot", { "activity-profile__plot--joined": joinedX() !== null }]}
-        style={{
-          "--activity-profile-plot-height": `${height()}px`,
-          "--activity-profile-joined": `${(joinedX() ?? 0) * 100}%`,
-        }}
+        class="activity-profile__plot"
+        style={{ "--activity-profile-plot-height": `${height()}px` }}
         onPointerMove={(event) => {
           const rect = event.currentTarget.getBoundingClientRect();
           const count = props.usage.days.length;
@@ -348,7 +465,7 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean; hue: number }) {
           aria-hidden="true"
         >
           <defs>
-            <linearGradient id={gradientId()} x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" class="activity-profile__curve-stop-top" />
               <stop offset="0.6" class="activity-profile__curve-stop-middle" />
               <stop offset="1" class="activity-profile__curve-stop-bottom" />
@@ -358,21 +475,11 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean; hue: number }) {
             <path
               class="activity-profile__curve-area"
               d={curve().area}
-              fill={`url(#${gradientId()})`}
+              fill={`url(#${gradientId})`}
             />
             <path class="activity-profile__curve-line" d={curve().line} />
           </Show>
         </svg>
-        <Show when={props.usage.joinedIndex !== null && joinedX() !== null}>
-          <span class="activity-profile__joined" style={{ left: `${joinedX()! * 100}%` }}>
-            {t("activity.profile.joined", {
-              date: formatDate(props.usage.days[props.usage.joinedIndex!]!.date, {
-                month: "short",
-                day: "numeric",
-              }),
-            })}
-          </span>
-        </Show>
         <Show when={hovered()}>
           {(current) => (
             <>
@@ -384,7 +491,7 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean; hue: number }) {
                 class="activity-profile__hover-dot"
                 style={{
                   left: `${current().point.x * 100}%`,
-                  top: `${current().point.y! * 100}%`,
+                  top: `${current().point.y * 100}%`,
                 }}
               />
               <span
@@ -425,32 +532,21 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean; hue: number }) {
           )}
         </Show>
       </div>
-      <div class="activity-profile__axis" aria-hidden="true">
-        <For each={labels()} keyed={false}>
-          {(label) => (
-            <span
-              data-edge={label().x >= 0.999 ? "end" : label().x <= 0.001 ? "start" : undefined}
-              style={{ left: `${label().x * 100}%` }}
-            >
-              {label().text}
-            </span>
-          )}
-        </For>
-      </div>
+      <UsageAxis usage={props.usage} phone={props.phone} />
     </>
   );
 }
 
 /** Tokens per day for one person; decorative, so hovering shows numbers and never filters. */
 export function PersonUsageBlock(props: {
-  person: PresenceViewer;
+  person: PresenceViewer | null;
   time: ActivityTimeFilter;
-  hue: number;
 }) {
   const context = useApplication();
   const gateway = projectGateway(context.gateway);
   const phone = createMediaQuery(ACTIVITY_PHONE_QUERY);
-  const profile = usePersonProfile(() => props.person.id);
+  const personId = createMemo(() => props.person?.id);
+  const profile = usePersonProfile(personId);
   const [collapsed, setCollapsed] = createSignal(
     loadSettings().activityProfileUsageCollapsed === true,
   );
@@ -467,30 +563,49 @@ export function PersonUsageBlock(props: {
   // One report covers every period; switching periods only slices it.
   const reportDates = periodDates(PERSON_USAGE_REPORT_DAYS, Date.now());
   const [attempt, setAttempt] = createSignal(0);
-  const personId = createMemo(() => props.person.id);
   const report = createMemo(async () => {
     const initialClient = client();
     const id = personId();
     attempt();
-    if (!initialClient) {
+    if (!initialClient || !id) {
       return undefined;
     }
-    const read = (creatorKey?: string) =>
-      requestSessionUsage(
+    let active = true;
+    onCleanup(() => {
+      active = false;
+    });
+    try {
+      const creatorKey = JSON.stringify(["profile", id]);
+      const startDate = reportDates[0]!;
+      const endDate = reportDates.at(-1)!;
+      const result = await initialClient.request<ActivityUsageResult>("sessions.usage", {
+        projection: "activity",
+        creatorKey,
+        agentScope: "all",
+        groupBy: "instance",
+        startDate,
+        endDate,
+        ...buildSessionUsageDateParams("local"),
+      });
+      if (!active) {
+        return undefined;
+      }
+      const usage = findPersonUsage(result, id, reportDates);
+      if (usage) {
+        return usage;
+      }
+      const retry = await requestSessionUsage(
         initialClient,
         {
-          startDate: reportDates[0]!,
-          endDate: reportDates.at(-1)!,
+          startDate,
+          endDate,
           scope: "instance",
           timeZone: "local",
           creatorKey,
         },
         { projection: "overview", limit: 1 },
       );
-    try {
-      const result = await read();
-      const usage = findPersonUsage(result, id, reportDates);
-      return usage ?? findPersonUsage(await read(JSON.stringify(["profile", id])), id, reportDates);
+      return findPersonUsage(retry, id, reportDates);
     } catch {
       return null;
     }
@@ -508,21 +623,47 @@ export function PersonUsageBlock(props: {
     setCollapsed(next);
     patchSettings({ activityProfileUsageCollapsed: next });
   }
-  const reserved = () => (
+  const summaryPlaceholder = () => (
+    <span
+      class="activity-profile__usage-summary activity-profile__usage-placeholder"
+      aria-hidden="true"
+    >
+      <Repeat count={3}>{() => <span class="skeleton skeleton-line" />}</Repeat>
+    </span>
+  );
+  const reserved = (loading: boolean) => (
     <>
       <div
         class="activity-profile__plot"
         style={{ "--activity-profile-plot-height": `${phone() ? 32 : 40}px` }}
-      />
-      <div class="activity-profile__axis" />
+        aria-hidden="true"
+      >
+        <Show when={loading}>
+          <svg
+            class="activity-profile__plot-placeholder"
+            viewBox="0 0 400 40"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M0 28 Q40 28 60 18 T120 20 T180 18 T240 16 T300 14 T360 17 Q380 24 400 18"
+              vector-effect="non-scaling-stroke"
+            />
+          </svg>
+        </Show>
+      </div>
+      <div class="activity-profile__axis activity-profile__axis-placeholder" aria-hidden="true">
+        <Show when={loading}>
+          <Repeat count={4}>{() => <div class="skeleton" />}</Repeat>
+        </Show>
+      </div>
     </>
   );
   return (
-    <Show when={client()}>
+    <Show when={client() || gateway.read().snapshot.phase === "connecting"}>
       <section
         class={["activity-profile__usage", { "activity-profile__usage--collapsed": collapsed() }]}
         aria-label={t("activity.profile.usage")}
-        style={{ "--activity-profile-hue": String(props.hue) }}
       >
         <div class="activity-profile__usage-head">
           <button
@@ -534,11 +675,11 @@ export function PersonUsageBlock(props: {
             {t("activity.profile.usage")}
             <Icon name="chevronDown" />
           </button>
-          <Loading on={personId()} fallback={<span class="activity-profile__usage-summary" />}>
+          <Loading on={personId()} fallback={summaryPlaceholder()}>
             <Show
               when={usage()}
               fallback={
-                <Show when={failed()}>
+                <Show when={failed()} fallback={summaryPlaceholder()}>
                   <span class="activity-profile__usage-summary activity-profile__usage-failed">
                     <span>{t("activity.profile.usageUnavailable")}</span>
                     <button
@@ -552,14 +693,16 @@ export function PersonUsageBlock(props: {
                 </Show>
               }
             >
-              {(current) => <UsageSummary usage={current()} days={days()} />}
+              {(current) => (
+                <UsageSummary usage={current()} days={days()} collapsed={collapsed()} />
+              )}
             </Show>
           </Loading>
         </div>
         <Show when={!collapsed()}>
-          <Loading on={personId()} fallback={reserved()}>
-            <Show when={usage()} fallback={reserved()}>
-              {(current) => <UsagePlot usage={current()} phone={phone()} hue={props.hue} />}
+          <Loading on={personId()} fallback={reserved(true)}>
+            <Show when={usage()} fallback={reserved(!failed())}>
+              {(current) => <UsagePlot usage={current()} phone={phone()} />}
             </Show>
           </Loading>
         </Show>

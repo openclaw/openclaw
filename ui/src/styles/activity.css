@@ -1,19 +1,22 @@
 main.content--activity-page {
-  --activity-inset: max(
-    calc(var(--content-inline-padding) + var(--space-4)),
-    calc((100% - 1088px) / 2)
-  );
+  --activity-gutter: calc(var(--content-inline-padding) + var(--space-4));
+  --activity-inset: max(var(--activity-gutter), calc((100% - 1088px) / 2));
 
   padding-inline: 0;
   overflow: hidden;
 
   > openclaw-router-outlet {
+    height: 100%;
     margin-top: 0;
   }
 
   .content-header {
     flex: 0 0 auto;
     padding-inline: var(--activity-inset);
+
+    .page-subtitle {
+      display: none;
+    }
   }
 }
 
@@ -22,8 +25,26 @@ main.content--activity-page > openclaw-router-outlet,
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: 100%;
   min-height: 0;
+}
+
+.activity-feed-header,
+.activity-feed {
+  --activity-inset: max(var(--activity-gutter), calc((100% - 840px) / 2));
+}
+
+.activity-feed {
+  flex: 1 1 auto;
+}
+
+@media (min-width: 769px) and (min-height: 501px), (min-width: 933px) {
+  main.content--activity-page {
+    padding-bottom: 0;
+  }
+
+  #activity-mode-panel > .run-inspector {
+    margin-bottom: var(--space-7);
+  }
 }
 
 openclaw-activity-page {
@@ -167,23 +188,10 @@ openclaw-activity-page {
   font-size: var(--control-ui-text-xs);
 }
 
-.activity-feed__loading {
+.activity-feed__loading,
+.activity-profile__header,
+.activity-profile__usage {
   --skeleton-base: var(--skeleton-base-raised);
-}
-
-.activity-feed__day + .activity-feed__day {
-  margin-top: var(--space-6);
-}
-
-.activity-feed__day > h3 {
-  margin: 0 0 var(--space-2);
-}
-
-.activity-feed__sessions {
-  overflow: hidden;
-  background: var(--card);
-  border: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
-  border-radius: var(--radius-lg);
 }
 
 .activity-feed__session {
@@ -191,26 +199,20 @@ openclaw-activity-page {
   grid-template-columns: 32px minmax(0, 1fr) auto;
   gap: var(--space-3);
   align-items: center;
-  min-height: var(--list-row-min-height);
-  padding: var(--list-row-padding);
   color: var(--text);
 }
 
 .activity-feed__session-row {
+  --session-row-surface: transparent;
   position: relative;
 }
 
 .activity-feed__recap {
   min-width: 0;
-  padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + 28px + var(--space-3));
-  color: var(--text);
-  font-size: var(--control-ui-text-sm);
-  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .activity-feed__recap-text {
-  max-width: 88ch;
   margin: 0;
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
@@ -362,21 +364,6 @@ openclaw-activity-page {
   color: var(--warn);
 }
 
-.activity-feed__automation-group {
-  width: 100%;
-  border: 0;
-  color: var(--muted);
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  cursor: var(--cursor-action);
-}
-
-.activity-feed__automation-group:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-
 .activity-feed__session-title {
   color: inherit;
   text-decoration: none;
@@ -386,74 +373,6 @@ openclaw-activity-page {
   border-radius: var(--radius-sm);
   outline: 2px solid var(--focus);
   outline-offset: 2px;
-}
-
-.activity-feed__automation-group-icon,
-.activity-feed__automation-group-chevron {
-  display: inline-flex;
-}
-
-.activity-feed__automation-group-icon svg {
-  width: 20px;
-  height: 20px;
-}
-
-.activity-feed__automation-group-chevron svg {
-  width: 18px;
-  height: 18px;
-  transition: transform var(--duration-fast) ease;
-}
-
-.activity-feed__automation-group[aria-expanded="true"]
-  .activity-feed__automation-group-chevron
-  svg {
-  transform: rotate(90deg);
-}
-
-.activity-feed__session-row--link:hover,
-.activity-feed__session-row:focus-within {
-  background: var(--surface-hover);
-}
-
-.activity-feed__session-row:has(.activity-feed__inspect-run) .activity-feed__session {
-  padding-right: 118px;
-}
-
-.activity-feed__inspect-run {
-  position: absolute;
-  top: 50%;
-  right: var(--space-4);
-  z-index: 1;
-  padding: 4px 7px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  opacity: 0;
-  color: var(--muted);
-  background: var(--bg-elevated);
-  font-size: var(--control-ui-text-xs);
-  line-height: 1;
-  pointer-events: none;
-  translate: 0 -50%;
-  transition: opacity var(--duration-fast) ease;
-}
-
-.activity-feed__session-row:hover .activity-feed__inspect-run,
-.activity-feed__session-row:focus-within .activity-feed__inspect-run {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.activity-feed__inspect-run:hover,
-.activity-feed__inspect-run:focus-visible {
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-
-.activity-feed__lead .session-owner-chip .viewer-avatar {
-  width: 100%;
-  height: 100%;
-  border: 0;
-  font-size: 9px;
 }
 
 .activity-feed__session-source {
@@ -527,10 +446,6 @@ openclaw-activity-page {
 }
 
 @media (max-width: 768px) {
-  .activity-feed {
-    height: auto;
-  }
-
   .activity-feed__search {
     flex-basis: 100%;
     order: -1;
@@ -539,21 +454,6 @@ openclaw-activity-page {
   .activity-feed__main {
     overflow: visible;
     padding-block: var(--space-4);
-  }
-
-  .activity-feed__session {
-    grid-template-columns: 32px minmax(0, 1fr) auto;
-  }
-
-  .activity-feed__automation-group {
-    grid-template-columns: 28px minmax(0, 1fr) auto;
-  }
-}
-
-@media (pointer: coarse) {
-  .activity-feed__inspect-run {
-    opacity: 1;
-    pointer-events: auto;
   }
 }
 
@@ -571,7 +471,7 @@ openclaw-activity-page {
 
 @media (max-width: 640px) {
   main.content--activity-page {
-    --activity-inset: 0px;
+    --activity-gutter: 0px;
   }
 
   .activity-feed__people-row {
@@ -615,14 +515,6 @@ openclaw-activity-page {
     align-items: start;
   }
 
-  .activity-feed__automation-group {
-    align-items: center;
-  }
-
-  .activity-feed__session-row:has(.activity-feed__inspect-run) .activity-feed__session {
-    padding-right: var(--space-4);
-  }
-
   .activity-feed__session-headline {
     color: var(--muted);
     font-size: var(--control-ui-text-sm);
@@ -639,15 +531,6 @@ openclaw-activity-page {
   .activity-feed__recap-text {
     min-width: 0;
   }
-
-  .activity-feed__inspect-run {
-    position: static;
-    flex: none;
-    margin-inline-start: auto;
-    opacity: 1;
-    pointer-events: auto;
-    translate: none;
-  }
 }
 
 /* Person profile: a detail page whose header, usage and list scroll together.
@@ -657,20 +540,18 @@ openclaw-activity-page {
 }
 
 .activity-feed__main.activity-profile {
-  --activity-profile-color: hsl(var(--activity-profile-hue, 0) 62% 68%);
+  --activity-profile-color: hsl(var(--activity-profile-hue) 62% 68%);
 
   position: relative;
   padding-top: var(--space-4);
 }
 
 :root[data-theme-mode="light"] .activity-profile {
-  --activity-profile-color: hsl(var(--activity-profile-hue, 0) 52% 42%);
+  --activity-profile-color: hsl(var(--activity-profile-hue) 52% 42%);
 }
 
 .activity-profile > :not(.activity-profile__wash) {
   position: relative;
-  max-width: 840px;
-  margin-inline: auto;
 }
 
 /* The person's color washes the top of the page and fades into it. */
@@ -682,10 +563,10 @@ openclaw-activity-page {
   background:
     radial-gradient(
       90% 120% at 18% 0%,
-      hsl(var(--activity-profile-hue, 0) 52% 62% / 0.28),
+      hsl(var(--activity-profile-hue) 52% 62% / 0.28),
       transparent 72%
     ),
-    linear-gradient(180deg, hsl(var(--activity-profile-hue, 0) 44% 52% / 0.16), transparent 86%);
+    linear-gradient(180deg, hsl(var(--activity-profile-hue) 44% 52% / 0.16), transparent 86%);
   mask-image: linear-gradient(180deg, rgb(0 0 0) 30%, transparent);
 }
 
@@ -693,10 +574,10 @@ openclaw-activity-page {
   background:
     radial-gradient(
       90% 120% at 18% 0%,
-      hsl(var(--activity-profile-hue, 0) 58% 80% / 0.5),
+      hsl(var(--activity-profile-hue) 58% 80% / 0.5),
       transparent 72%
     ),
-    linear-gradient(180deg, hsl(var(--activity-profile-hue, 0) 50% 84% / 0.4), transparent 86%);
+    linear-gradient(180deg, hsl(var(--activity-profile-hue) 50% 84% / 0.4), transparent 86%);
 }
 
 .activity-profile__crumb a,
@@ -742,6 +623,62 @@ openclaw-activity-page {
   height: 88px;
 }
 
+.activity-profile__avatar.skeleton {
+  border-radius: 50%;
+}
+
+.activity-profile__name > .skeleton {
+  width: min(6em, 75%);
+  height: 0.8em;
+}
+
+.activity-profile__presence > .skeleton {
+  width: min(15em, 85%);
+}
+
+.activity-profile__loading-heading {
+  display: flex;
+  align-items: center;
+  height: 18px;
+  margin-bottom: 12px;
+}
+
+.activity-profile__loading-heading > .skeleton {
+  width: 54px;
+}
+
+.activity-profile__usage-placeholder {
+  display: grid;
+  grid-template-columns: minmax(0, 72px) minmax(0, 88px) minmax(0, 64px);
+  gap: 8px;
+  width: 240px;
+  align-items: center;
+}
+
+.activity-profile__usage-placeholder > .skeleton {
+  height: 10px;
+}
+
+.activity-profile__plot-placeholder {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: var(--skeleton-base);
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+
+.activity-profile__axis-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.activity-profile__axis-placeholder > .skeleton {
+  width: 32px;
+  height: 8px;
+}
+
 .activity-profile__avatar .viewer-avatar--profile {
   width: 100%;
   height: 100%;
@@ -767,7 +704,10 @@ openclaw-activity-page {
 }
 
 .activity-profile__name {
+  display: flex;
   flex: 1;
+  align-items: center;
+  min-height: 1lh;
   min-width: 0;
   margin: 0;
   color: var(--text-strong);
@@ -775,13 +715,17 @@ openclaw-activity-page {
   font-weight: 600;
   line-height: 38px;
   letter-spacing: -0.02em;
-  overflow-wrap: anywhere;
+}
+
+.activity-profile__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .activity-profile__role {
-  position: relative;
-  top: -4px;
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
   height: 22px;
@@ -795,7 +739,6 @@ openclaw-activity-page {
   line-height: 16px;
   letter-spacing: 0.01em;
   text-transform: capitalize;
-  vertical-align: middle;
 }
 
 .activity-profile__role svg {
@@ -989,19 +932,10 @@ openclaw-activity-page {
   margin-top: 14px;
 }
 
-.activity-profile__plot--joined .activity-profile__curve {
-  mask-image: linear-gradient(
-    to right,
-    transparent var(--activity-profile-joined),
-    rgb(0 0 0) calc(var(--activity-profile-joined) + 20px)
-  );
-}
-
 .activity-profile__curve {
   display: block;
   width: 100%;
   height: 100%;
-  overflow: visible;
 }
 
 .activity-profile__curve-line {
@@ -1037,18 +971,6 @@ openclaw-activity-page {
 
 :root[data-theme-mode="light"] .activity-profile__curve-stop-middle {
   stop-opacity: 0.04;
-}
-
-.activity-profile__joined {
-  position: absolute;
-  top: 50%;
-  padding-right: 10px;
-  transform: translate(-100%, -50%);
-  color: var(--muted);
-  font-size: 10.5px;
-  line-height: 14px;
-  white-space: nowrap;
-  pointer-events: none;
 }
 
 .activity-profile__hover-line {
@@ -1121,16 +1043,7 @@ openclaw-activity-page {
 .activity-profile__axis span {
   position: absolute;
   top: 0;
-  transform: translateX(-50%);
   white-space: nowrap;
-}
-
-.activity-profile__axis span[data-edge="start"] {
-  transform: none;
-}
-
-.activity-profile__axis span[data-edge="end"] {
-  transform: translateX(-100%);
 }
 
 .activity-profile__toolbar {
@@ -1174,13 +1087,6 @@ openclaw-activity-page {
 
 /* Activity rows follow the Sessions list: flat rows with hairlines, and a hover that covers
    the whole row, hides its neighboring hairlines and opens the session anywhere in it. */
-.activity-feed .activity-feed__sessions {
-  overflow: visible;
-  border: 0;
-  border-radius: 0;
-  background: none;
-}
-
 .activity-feed .activity-feed__session-row {
   padding: 16px 0 20px;
   isolation: isolate;
@@ -1196,16 +1102,12 @@ openclaw-activity-page {
   z-index: -1;
   inset: 0 -12px;
   border-radius: var(--radius-md);
+  background: var(--session-row-surface);
 }
 
 .activity-feed .activity-feed__session-row--link:hover,
 .activity-feed .activity-feed__session-row:focus-within {
-  background: none;
-}
-
-.activity-feed .activity-feed__session-row--link:hover::before,
-.activity-feed .activity-feed__session-row:focus-within::before {
-  background: var(--surface-hover);
+  --session-row-surface: var(--surface-hover);
 }
 
 .activity-feed .activity-feed__session-row + .activity-feed__session-row::after {
@@ -1230,9 +1132,7 @@ openclaw-activity-page {
   padding: 0;
 }
 
-.activity-feed .activity-feed__recap,
-.activity-feed .activity-feed__git,
-.activity-feed .activity-feed__thumbs {
+.activity-feed .activity-feed__git {
   padding-inline: calc(32px + var(--space-3)) 0;
 }
 
@@ -1251,7 +1151,6 @@ openclaw-activity-page {
 .activity-feed__thumbs {
   display: flex;
   gap: 6px;
-  padding: 0 0 var(--space-3);
 }
 
 .activity-feed__thumb {
@@ -1285,10 +1184,6 @@ openclaw-activity-page {
     width: 64px;
     height: 44px;
   }
-}
-
-.activity-feed .activity-feed__inspect-run {
-  right: 0;
 }
 
 .activity-feed__session-viewing {
@@ -1340,7 +1235,6 @@ openclaw-activity-page {
   }
 
   .activity-profile__role {
-    top: -2px;
     margin-left: 8px;
   }
 
@@ -1382,6 +1276,7 @@ openclaw-activity-page {
   }
 
   .activity-profile__usage-summary {
+    min-height: 16px;
     flex-basis: 100%;
   }
 
@@ -1404,10 +1299,6 @@ openclaw-activity-page {
   .activity-feed .activity-feed__day > h3 {
     font-size: 14px;
   }
-}
-
-.activity-hub-header .page-subtitle {
-  display: none;
 }
 
 .activity-feed__session-main {
@@ -1493,40 +1384,10 @@ openclaw-activity-page {
   height: 16px;
 }
 
-.activity-feed__lead {
-  position: relative;
-  z-index: 1;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  pointer-events: none;
-}
-
-.activity-feed__lead > :is(openclaw-session-owner-chip, .activity-feed__unknown-avatar) {
-  position: absolute;
-  inset-inline-end: -4px;
-  inset-block-end: -4px;
-}
-
-.activity-feed__lead .session-owner-chip,
 .activity-feed__lead > .activity-feed__unknown-avatar {
-  width: 16px;
-  height: 16px;
+  width: 100%;
+  height: 100%;
   border: 0;
-  box-shadow: 0 0 0 2px var(--bg);
-  font-size: 9px;
-}
-
-.activity-feed__lead > .activity-feed__unknown-avatar svg {
-  width: 10px;
-  height: 10px;
-}
-
-.activity-feed__session-row:is(:hover, :focus-within) .activity-feed__lead .session-owner-chip,
-.activity-feed__session-row:is(:hover, :focus-within)
-  .activity-feed__lead
-  > .activity-feed__unknown-avatar {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) var(--surface-hover-amount), var(--bg));
 }
 
 .activity-feed .activity-feed__session-main {

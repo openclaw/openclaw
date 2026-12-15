@@ -1,10 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
-import {
-  projectChatErrorDetail,
-  type ChatEvent,
-} from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { isAgentLifecycleYieldedWaiting } from "../agents/agent-lifecycle-parent-state.js";
 import { readAgentRunTerminalMessageId } from "../agents/agent-run-terminal-message.js";
 import {
@@ -46,7 +43,11 @@ import type {
   GatewayBroadcastToConnIdsFn,
 } from "./server-broadcast-types.js";
 import { createAgentTextDelivery, type LivePayloadOptions } from "./server-chat-agent-text.js";
-import { readChatErrorKind, resolveChatErrorKindFromError } from "./server-chat-error-kind.js";
+import {
+  projectLifecycleChatErrorDetail,
+  readChatErrorKind,
+  resolveChatErrorKindFromError,
+} from "./server-chat-error-kind.js";
 import {
   createAgentEventAdmission,
   shouldMirrorAgentEventToHiddenSessionMessages,
@@ -79,7 +80,10 @@ import type { ToolEventRecipientRegistry } from "./server-chat-tool-recipients.j
 import { createChatTranscriptPublication } from "./server-chat-transcript-publication.js";
 import { roundedChatSendTimingMs } from "./server-methods/chat-server-timing.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
-import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-agent.js";
+import {
+  tryResolveRunLookupAgentId,
+  tryResolveSessionCompatibilityOwnerAgentId,
+} from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSubscriptionKeys } from "./session-subscription-keys.js";
 import { formatForLog } from "./ws-log.js";
@@ -215,14 +219,29 @@ export function createAgentEventHandler({
     const chatLink = evt.contextClaimId ? undefined : chatRunState.registry.peek(evt.runId);
     const runContext = getAgentRunContext(evt.runId);
     const sessionAgentId = chatLink?.agentId ?? evt.agentId;
-    const sessionKey =
+    let sessionKey =
       chatLink?.sessionKey ??
       evt.deliverySessionKey ??
       (typeof evt.sessionKey === "string" && evt.sessionKey.trim() ? evt.sessionKey : undefined) ??
-      runContext?.sessionKey ??
-      resolveSessionKeyForRun(evt.runId, sessionAgentId ? { agentId: sessionAgentId } : undefined);
+      runContext?.sessionKey;
+    const unownedStatus =
+      evt.stream === "run_status" &&
+      sessionKey === undefined &&
+      !sessionAgentId?.trim() &&
+      !runContext &&
+      !tryResolveRunLookupAgentId(getRuntimeConfig());
+    if (sessionKey === undefined && !unownedStatus) {
+      sessionKey = resolveSessionKeyForRun(
+        evt.runId,
+        sessionAgentId ? { agentId: sessionAgentId } : undefined,
+      );
+    }
     const clientRunId = chatLink?.clientRunId ?? evt.runId;
-    const isControlUiVisible = evt.controlUiVisible ?? runContext?.isControlUiVisible ?? true;
+    const isControlUiVisible =
+      (evt.controlUiVisible ?? runContext?.isControlUiVisible ?? true) ||
+      (runContext?.projectNodePermissionNotices === true &&
+        evt.stream === "notice" &&
+        evt.data.kind === "permission_missing");
     const chatDelivery = sessionKey
       ? {
           sessionKey,
@@ -241,6 +260,7 @@ export function createAgentEventHandler({
       clientRunId,
       chatDelivery,
       isControlUiVisible,
+      unownedStatus,
       projectSessionLifecycle:
         evt.projectSessionLifecycle ?? runContext?.projectSessionLifecycle ?? true,
       projectSessionMessages:
@@ -422,7 +442,6 @@ export function createAgentEventHandler({
           const terminalAbortErrorMessage = readToolValidationErrorSummary(
             evt.data.toolErrorSummary,
           );
-          const terminalErrorObservation = evt.data.errorObservation;
           const terminalSuppressErrorNotice = evt.data.suppressErrorNotice === true;
           const terminalAssistantTranscriptIdempotencyKey = readStringValue(
             evt.data.assistantTranscriptIdempotencyKey,
@@ -435,6 +454,25 @@ export function createAgentEventHandler({
           const terminalReply = normalizeAgentRunTerminalReplySnapshot(evt.data.terminalReply);
           const terminalIsCurrent = () =>
             shouldProcessOwnedEvent(evt.runId, evt.contextClaimId, evt.lifecycleGeneration);
+
+          const earlySenderConnId =
+            terminalState === "error" &&
+            terminalPersistence &&
+            isControlUiVisible &&
+            chatLink?.chatSend &&
+            evt.data.executionSettled === true &&
+            !evt.replayAdmissionConflict &&
+            !opts.failureNotice &&
+            !terminalSuppressErrorNotice
+              ? chatLink.senderConnId
+              : undefined;
+          const publishAfterPersistence = (publish: () => void) => {
+            void terminalPersistence?.then(publish, publish).catch((publicationError: unknown) => {
+              logError(
+                `gateway: terminal chat publication failed: ${formatErrorMessage(publicationError)}`,
+              );
+            });
+          };
 
           const readBuffer = chatRunState.captureFinalBuffer(terminalRunId);
           const run = chatRunState.runs.get(terminalRunId);
@@ -449,7 +487,7 @@ export function createAgentEventHandler({
             getSessionRowProjection,
           );
           broadcastBufferedChatDelta(terminalDelivery);
-          const publishTerminal = () => {
+          const publishTerminal = (targetConnIds?: ReadonlySet<string>) => {
             const terminalBuffer = readBuffer();
             const text = terminalBuffer.text;
             const shouldSuppressSilent = terminalReply?.disposition === "silent";
@@ -500,13 +538,7 @@ export function createAgentEventHandler({
               return;
             }
             const publicNotice = resolvePublicLifecycleErrorNotice(evt.data);
-            const errorDetail =
-              publicNotice?.source === "policy"
-                ? undefined
-                : projectChatErrorDetail(terminalErrorObservation);
-            if (publicNotice?.source === "host" && errorDetail) {
-              delete errorDetail.providerErrorMessagePreview;
-            }
+            const errorDetail = projectLifecycleChatErrorDetail(evt.data, publicNotice);
             const errorMessage =
               publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
             const payload = {
@@ -529,6 +561,28 @@ export function createAgentEventHandler({
             };
             const failureNotice = opts.failureNotice;
             if (!failureNotice) {
+              if (targetConnIds) {
+                sendLivePayload(
+                  "agent",
+                  terminalSessionKey,
+                  {
+                    ...terminalPayload,
+                    ts: timestamp,
+                    stream: "notice",
+                    data: {
+                      phase: "chat_error",
+                      message: payload.errorMessage,
+                      error: {
+                        errorKind: payload.errorKind,
+                        errorDetail: payload.errorDetail,
+                        stopReason: payload.stopReason,
+                      },
+                    },
+                  },
+                  { ...terminalDelivery, targetConnIds },
+                );
+                return;
+              }
               sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
               return;
             }
@@ -558,11 +612,10 @@ export function createAgentEventHandler({
             !opts.failureNotice &&
             !terminalSuppressErrorNotice;
           if (terminalState === "error" && terminalPersistence && !publishReplayConflictEarly) {
-            void terminalPersistence.then(publish, publish).catch((publicationError: unknown) => {
-              logError(
-                `gateway: terminal chat publication failed: ${formatErrorMessage(publicationError)}`,
-              );
-            });
+            if (earlySenderConnId) {
+              publishTerminal(new Set([earlySenderConnId]));
+            }
+            publishAfterPersistence(publish);
           } else {
             publish();
           }
@@ -758,6 +811,10 @@ export function createAgentEventHandler({
       ...(opts?.notificationRun ? { notificationRun: opts.notificationRun } : {}),
       liveText: liveText && settle ? { ...liveText, settle: true } : liveText,
     };
+    if (opts?.targetConnIds) {
+      broadcastToConnIds(event, payload, opts.targetConnIds, broadcastOpts);
+      return;
+    }
     if (visible) {
       broadcast(event, payload, broadcastOpts);
       if (deliverySessionKeys?.[0]) {
@@ -856,6 +913,7 @@ export function createAgentEventHandler({
       projectSessionLifecycle,
       projectSessionMessages,
       isAborted,
+      unownedStatus,
     } = resolveEventSession(evt);
     const generation = lifecyclePhase !== null && resolveActiveLifecycleGenerationForRun(evt.runId);
     transcriptPublication.observeAgentEvent(evt, clientRunId, isCurrent);
@@ -872,7 +930,7 @@ export function createAgentEventHandler({
       clearPendingTerminalLifecycleError(evt.runId);
     }
     const publishLifecycle = evt.admitLifecyclePublication?.() ?? true;
-    const last = agentRunSeq.get(evt.runId) ?? 0;
+    const last = unownedStatus ? 0 : (agentRunSeq.get(evt.runId) ?? 0);
     const hasSequenceGap = publishLifecycle && last > 0 && evt.seq !== last + 1;
     const isToolEvent = evt.stream === "tool";
     const isItemEvent = evt.stream === "item";
@@ -928,7 +986,9 @@ export function createAgentEventHandler({
         run.liveTextEpoch = {};
       }
     }
-    agentRunSeq.set(evt.runId, evt.seq);
+    if (!unownedStatus) {
+      agentRunSeq.set(evt.runId, evt.seq);
+    }
     if (evt.stream === "assistant") {
       updateRunToolErrorSummary?.({ runId: evt.runId, clientRunId, summary: undefined });
     }
