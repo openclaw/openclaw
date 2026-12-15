@@ -7,7 +7,7 @@ import {
   hasPendingInternalDiagnosticEvent,
   onInternalDiagnosticEvent,
   waitForDiagnosticEventsDrained,
-  type DiagnosticEventPayload,
+  type InternalDiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
@@ -110,7 +110,7 @@ function fakeClock() {
 }
 
 function observeDiagnostics() {
-  const events: DiagnosticEventPayload[] = [];
+  const events: InternalDiagnosticEventPayload[] = [];
   onTestFinished(onInternalDiagnosticEvent((event) => events.push(event)));
   return events;
 }
@@ -408,7 +408,7 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
 
   it("emits one eager audit lifecycle when runtime normalization clones a wrapped tool", async () => {
     const events = observeDiagnostics();
-    const isStart = (event: DiagnosticEventPayload) =>
+    const isStart = (event: InternalDiagnosticEventPayload) =>
       event.type === "tool.execution.started" && event.toolCallId === "call-echo-audit";
     let hasStarted = false;
     const tool = createRuntimeDynamicTool("echo");

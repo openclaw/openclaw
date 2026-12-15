@@ -1,6 +1,7 @@
 export type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
+  InternalDiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 export { isInternalDiagnosticEventMetadata } from "openclaw/plugin-sdk/diagnostic-runtime";
 export {

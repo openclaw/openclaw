@@ -10,6 +10,7 @@ import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
+  InternalDiagnosticEventPayload,
   OpenClawPluginHttpRouteHandler,
   OpenClawPluginService,
   OpenClawPluginServiceContext,
@@ -63,7 +64,7 @@ function webhookLabels(
 
 function recordDiagnosticEvent(
   store: PrometheusMetricStore,
-  evt: DiagnosticEventPayload,
+  evt: InternalDiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
 ): void {
   if (!metadata.trusted && !isInternalDiagnosticEventMetadata(metadata)) {

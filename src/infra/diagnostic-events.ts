@@ -649,8 +649,7 @@ type DiagnosticTelemetryExporterEvent = DiagnosticBaseEvent & {
   errorCategory?: string;
 };
 
-export type DiagnosticEventPayload =
-  | (DiagnosticBaseEvent & DiagnosticAuditHealthFields)
+export type PublicDiagnosticEventPayload =
   | (DiagnosticBaseEvent & DiagnosticGatewayFields)
   | (DiagnosticBaseEvent & DiagnosticRuntimeMeasurementFields)
   | (DiagnosticBaseEvent & DiagnosticWorkerRequestFields)
@@ -722,7 +721,14 @@ export type DiagnosticEventPayload =
   | (DiagnosticBaseEvent & DiagnosticAsyncQueueDroppedFields)
   | DiagnosticFailoverEvent;
 
-type DiagnosticNonSecurityEventPayload = Exclude<DiagnosticEventPayload, DiagnosticSecurityEvent>;
+export type DiagnosticEventPayload =
+  | PublicDiagnosticEventPayload
+  | (DiagnosticBaseEvent & DiagnosticAuditHealthFields);
+
+type DiagnosticNonSecurityEventPayload = Exclude<
+  PublicDiagnosticEventPayload,
+  DiagnosticSecurityEvent
+>;
 
 export type DiagnosticEventInput = DiagnosticNonSecurityEventPayload extends infer Event
   ? Event extends DiagnosticEventPayload
@@ -736,7 +742,11 @@ type TrustedToolExecutionEventInput = Extract<
 >;
 type TrustedSkillUsedEventInput = Extract<DiagnosticEventInput, { type: "skill.used" }>;
 
-type DiagnosticDispatchInput = DiagnosticEventInput | Omit<DiagnosticSecurityEvent, "seq" | "ts">;
+type InternalDiagnosticEventInput = DiagnosticEventInput | DiagnosticAuditHealthFields;
+
+type DiagnosticDispatchInput =
+  | InternalDiagnosticEventInput
+  | Omit<DiagnosticSecurityEvent, "seq" | "ts">;
 
 type InternalDiagnosticEventMetadata = DiagnosticEventMetadata &
   Readonly<{
@@ -1205,7 +1215,7 @@ export function emitDiagnosticEventWithTrustedTraceContext(event: DiagnosticEven
 }
 
 export function emitInternalDiagnosticEvent(
-  event: DiagnosticEventInput,
+  event: InternalDiagnosticEventInput,
   privateData?: DiagnosticEventPrivateData,
 ): void {
   emitDiagnosticEventWithTrust(event, false, { internal: true, privateData });
@@ -1413,11 +1423,17 @@ export function hasPendingInternalDiagnosticEvent(
   return false;
 }
 
-export function onDiagnosticEvent(listener: (evt: DiagnosticEventPayload) => void): () => void {
-  return onInternalDiagnosticEvent((event) => listener(event), {
-    includeTrusted: [],
-    exclude: PUBLIC_EXCLUDED_DIAGNOSTIC_EVENT_NAMES,
-  });
+export function onDiagnosticEvent(
+  listener: (evt: PublicDiagnosticEventPayload) => void,
+): () => void {
+  return onInternalDiagnosticEvent(
+    (event) => {
+      if (event.type !== "audit.health") {
+        listener(event);
+      }
+    },
+    { includeTrusted: [], exclude: PUBLIC_EXCLUDED_DIAGNOSTIC_EVENT_NAMES },
+  );
 }
 
 export function resetDiagnosticEventsForTest(): void {

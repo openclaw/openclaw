@@ -569,11 +569,11 @@ prove a healthy writer.
   unknown worker outcome for that queued request.
 - `unconfirmed`: row units removed without a confirmed result, including
   exhausted unknown-outcome retries, an absent worker result, or a returned
-  error after an earlier unknown attempt.
+  error or shutdown abandonment after an earlier unknown attempt.
 - `shutdown`: row units abandoned at shutdown without awaiting another
-  attempt. This is a queue disposition, not proof that no earlier attempt
-  committed. Submitted operations remain joined and are accounted from their
-  actual result; they are not counted as discarded waiting work.
+  attempt and without a preceding unknown outcome. Submitted operations remain
+  joined and are accounted from their actual result; they are not counted as
+  discarded waiting work.
 
 One row unit is one request except a paired run, which costs two. These are
 the writer's 4,096-unit capacity units, not physical rows across audit companion

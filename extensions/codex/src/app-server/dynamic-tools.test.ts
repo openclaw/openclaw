@@ -18,7 +18,7 @@ import type { DecisionOutcome } from "openclaw/plugin-sdk/decisions";
 import {
   onInternalDiagnosticEvent,
   waitForDiagnosticEventsDrained,
-  type DiagnosticEventPayload,
+  type InternalDiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { RemoteWorkspaceFileReader } from "openclaw/plugin-sdk/file-access-runtime";
@@ -570,7 +570,7 @@ describe("createCodexDynamicToolBridge", () => {
 
   it("quarantines dynamic tools with unsupported input schemas", async () => {
     vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
-    const diagnosticEvents: DiagnosticEventPayload[] = [];
+    const diagnosticEvents: InternalDiagnosticEventPayload[] = [];
     const hookContext = {
       agentId: "agent-quarantine",
       runId: "run-1",

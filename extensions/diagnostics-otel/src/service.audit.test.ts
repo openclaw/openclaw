@@ -1,10 +1,12 @@
 import {
+  type DiagnosticEventPayload,
+  onDiagnosticEvent,
   emitDiagnosticEvent,
   emitTrustedDiagnosticEventWithPrivateData,
   waitForDiagnosticEventsDrained,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { emitInternalDiagnosticEventForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { expect, test } from "vitest";
+import { expect, expectTypeOf, test } from "vitest";
 import {
   collectTestMetrics,
   installRealOtelSdkTestHarness,
@@ -43,6 +45,10 @@ function sample(accepted: number) {
 }
 
 test("exports internal audit snapshots without recounting replay or same-meter service restart", async () => {
+  expectTypeOf<Extract<DiagnosticEventPayload, { type: "audit.health" }>>().toBeNever();
+  expectTypeOf<
+    Parameters<Parameters<typeof onDiagnosticEvent>[0]>[0]
+  >().toEqualTypeOf<DiagnosticEventPayload>();
   const first = installTestMeter();
   const start = (prefix = "openclaw.") =>
     startOtelService({
@@ -54,8 +60,8 @@ test("exports internal audit snapshots without recounting replay or same-meter s
     });
 
   await start();
-  emitDiagnosticEvent(sample(900));
-  emitTrustedDiagnosticEventWithPrivateData(sample(900), {});
+  Reflect.apply(emitDiagnosticEvent, undefined, [sample(900)]);
+  Reflect.apply(emitTrustedDiagnosticEventWithPrivateData, undefined, [sample(900), {}]);
   await waitForDiagnosticEventsDrained();
   expect(await collectTestMetrics(first.reader, "openclaw.audit.")).toEqual([]);
 

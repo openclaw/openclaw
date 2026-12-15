@@ -415,7 +415,10 @@ export function createAuditEventWriter(options: {
           shutdownExpired = true;
           maintenancePending = false;
           for (const request of queue.slice(activeBatch.length)) {
-            recordAuditHealthRows("shutdown", requestRows(request));
+            recordAuditHealthRows(
+              uncertainRequests.has(request) ? "unconfirmed" : "shutdown",
+              requestRows(request),
+            );
           }
           queue.length = 0;
           pendingRows = 0;

@@ -3,7 +3,7 @@ import type { NativeHookRelayRegistrationHandle } from "openclaw/plugin-sdk/agen
 import {
   onInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
-  type DiagnosticEventPayload,
+  type InternalDiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -787,7 +787,7 @@ describe("Codex native hook relay config", () => {
     async ({ reason, terminalReason }) => {
       const controller = new AbortController();
       controller.abort(reason);
-      const events: DiagnosticEventPayload[] = [];
+      const events: InternalDiagnosticEventPayload[] = [];
       const unsubscribe = onInternalDiagnosticEvent((event) => events.push(event));
       try {
         emitCodexNativePreToolUseFailureDiagnostic({

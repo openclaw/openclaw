@@ -503,9 +503,16 @@ do not consume this jitter allowance; sustained sender under-rate invalidates th
 This opt-in scenario extends the same controller with real Gateway processes,
 throwaway Git workspaces, input receipts, metadata churn, and three restart legs
 (managed intent plus SIGTERM, raw SIGTERM, and deliberately injected SIGKILL).
-It is never run automatically by CI. The source controller binds the selected\ncandidate\'s built native process owner for the campaign and releases that binding\non exit; it does not run a source-loader hook inside the native ownership process.
+It is never run automatically by CI. The source controller binds the selected
+candidate's built native process owner for the campaign and releases that binding
+on exit; it does not run a source-loader hook inside the native ownership process.
 
-History reads use the existing client helper: a server-marked retryable refusal\nwith a retry delay gets one fresh read, honoring the campaign abort signal. A\nsecond refusal or a non-retryable error still fails the campaign; the Gateway log\nretains the original refused read. No action or input is replayed by this helper.\n\nEvery workload session is created through `sessions.create`; the controller waits
+History reads use the existing client helper: a server-marked retryable refusal
+with a retry delay gets one fresh read, honoring the campaign abort signal. A
+second refusal or a non-retryable error still fails the campaign; the Gateway log
+retains the original refused read. No action or input is replayed by this helper.
+
+Every workload session is created through `sessions.create`; the controller waits
 for the returned key before sending turns or starting metadata churn, matching the
 Control UI. Read-marker and label patches still run concurrently with `chat.send`
 admission on those published sessions. Racing patches against an absent key tests

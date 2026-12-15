@@ -1,6 +1,6 @@
 import type {
   DiagnosticEventMetadata,
-  DiagnosticEventPayload,
+  InternalDiagnosticEventPayload,
   DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { formatError } from "./service-exporter.js";
@@ -11,11 +11,11 @@ type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
     hostPluginId?: string;
   }>;
 
-type DiagnosticEvent<K extends DiagnosticEventPayload["type"]> = {
-  [Type in K]: Extract<DiagnosticEventPayload, { type: Type }>;
+type DiagnosticEvent<K extends InternalDiagnosticEventPayload["type"]> = {
+  [Type in K]: Extract<InternalDiagnosticEventPayload, { type: Type }>;
 }[K];
 export type DiagnosticHandlers = {
-  [Type in DiagnosticEventPayload["type"]]?: (
+  [Type in InternalDiagnosticEventPayload["type"]]?: (
     evt: DiagnosticEvent<Type>,
     metadata: DiagnosticEventMetadata,
     privateData: OtelDiagnosticEventPrivateData,
@@ -27,7 +27,7 @@ export function createDiagnosticsEventHandler(params: {
   recorders: DiagnosticHandlers;
 }) {
   const { logger, recorders } = params;
-  return <K extends DiagnosticEventPayload["type"]>(
+  return <K extends InternalDiagnosticEventPayload["type"]>(
     evt: DiagnosticEvent<K>,
     metadata: DiagnosticEventMetadata,
     privateData: OtelDiagnosticEventPrivateData,

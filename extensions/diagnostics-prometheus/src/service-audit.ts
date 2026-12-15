@@ -1,11 +1,11 @@
 import { asNonNegativeFiniteNumber as numericValue } from "openclaw/plugin-sdk/number-runtime";
-import type { DiagnosticEventPayload } from "../api.js";
+import type { InternalDiagnosticEventPayload } from "../api.js";
 import { seconds } from "./prometheus-format.js";
 import type { PrometheusMetricStore } from "./prometheus-metric-store.js";
 
 export function recordAuditHealth(
   store: PrometheusMetricStore,
-  event: Extract<DiagnosticEventPayload, { type: "audit.health" }>,
+  event: Extract<InternalDiagnosticEventPayload, { type: "audit.health" }>,
 ): void {
   for (const outcome of [
     "accepted",

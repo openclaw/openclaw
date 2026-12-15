@@ -10,7 +10,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   onInternalDiagnosticEvent,
-  type DiagnosticEventPayload,
+  type InternalDiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
@@ -227,7 +227,7 @@ function elicitationRequest(id: string) {
 }
 
 function captureDiagnostics() {
-  const events: DiagnosticEventPayload[] = [];
+  const events: InternalDiagnosticEventPayload[] = [];
   const stop = onInternalDiagnosticEvent((event) => events.push(event));
   return { events, stop };
 }

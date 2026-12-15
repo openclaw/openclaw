@@ -456,6 +456,41 @@ describe("audit writer async settlement", () => {
     },
   );
 
+  it("preserves uncertainty for waiting retries abandoned at shutdown", async () => {
+    const health = observeAuditHealth();
+    const maintenance = createDeferred<AuditWriterResult[]>();
+    const writer = startWriter();
+    try {
+      await advanceDispatch();
+      await writer.ready;
+      const before = health.events[0]!;
+      execute.mockImplementation(async (command) => {
+        if (command.type === "audit.writer.prune") {
+          return maintenance.promise;
+        }
+        throw new SqliteWorkerError("Unknown committed result", "outcome-unknown");
+      });
+      expect(writer.record(event("uncertain"))).toBe(true);
+      await advanceDispatch();
+      await health.waitFor((sample) => sample.unknownOutcomes - before.unknownOutcomes === 1);
+      expect(writer.record(event("never-submitted"))).toBe(true);
+      const stopping = writer.stop();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await health.waitFor((sample) => sample.pendingRows === 0);
+      maintenance.resolve([]);
+      await stopping;
+      await advanceDispatch();
+      const after = health.events.at(-1)!;
+      expect(after.rows.accepted - before.rows.accepted).toBe(2);
+      expect(after.rows.unconfirmed - before.rows.unconfirmed).toBe(1);
+      expect(after.rows.shutdown - before.rows.shutdown).toBe(1);
+      expect(after.rows.acknowledged - before.rows.acknowledged).toBe(0);
+    } finally {
+      maintenance.resolve([]);
+      await stopWriter(writer);
+    }
+  });
+
   it("counts unknown maintenance attempts without assigning an activity-row disposition", async () => {
     const health = observeAuditHealth();
     mockEventRequests(async () => ({ status: "settled" }));

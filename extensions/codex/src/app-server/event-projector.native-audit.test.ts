@@ -16,7 +16,7 @@ import {
   requireRecord,
   requireArray,
   forCurrentTurn,
-  type DiagnosticEventPayload,
+  type InternalDiagnosticEventPayload,
   vi,
   TURN_ID,
   readAttemptTerminal,
@@ -66,7 +66,7 @@ function fileChange(id: string, changes: unknown[], status = "completed") {
 
 registerCodexEventProjectorTestLifecycle();
 
-const diagnosticEvents: DiagnosticEventPayload[] = [];
+const diagnosticEvents: InternalDiagnosticEventPayload[] = [];
 
 let unsubscribeDiagnostics: (() => void) | undefined;
 

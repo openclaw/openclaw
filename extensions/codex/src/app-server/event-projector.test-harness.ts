@@ -14,6 +14,7 @@ import {
   onInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
   type DiagnosticEventPayload,
+  type InternalDiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import {
   initializeGlobalHookRunner,
@@ -54,7 +55,7 @@ export {
   SessionManager,
   vi,
 };
-export type { EmbeddedRunAttemptParams, DiagnosticEventPayload };
+export type { EmbeddedRunAttemptParams, DiagnosticEventPayload, InternalDiagnosticEventPayload };
 
 export const THREAD_ID = "thread-1";
 export const TURN_ID = "turn-1";

@@ -1,7 +1,7 @@
 import {
   emitTrustedDiagnosticEvent,
   hasPendingInternalDiagnosticEvent,
-  type DiagnosticEventPayload,
+  type InternalDiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type { CodexDynamicToolRuntimeResponse } from "./dynamic-tool-response-state.js";
 import type { CodexDynamicToolCallParams } from "./protocol.js";
@@ -26,7 +26,7 @@ function diagnosticToolIdentity(params: DynamicToolDiagnosticContext) {
 }
 
 export function createCodexDynamicToolDiagnostics(params: DynamicToolDiagnosticContext) {
-  const matchesTerminal = (event: DiagnosticEventPayload): boolean => {
+  const matchesTerminal = (event: InternalDiagnosticEventPayload): boolean => {
     if (
       (event.type !== "tool.execution.completed" &&
         event.type !== "tool.execution.error" &&
