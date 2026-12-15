@@ -220,9 +220,11 @@ describe("unified approval handlers", () => {
     const live = await request("approval.get", { id: record.id, includeReviewEvidence: true });
     expect(live.result).toMatchObject({ approval: { status: "pending", presentation: redacted } });
     expect(live.result).not.toHaveProperty("reviewEvidence");
+    expect(live.result).toMatchObject({ canDecide: false });
     await managers.plugin.expire(record.id);
     const read = await request("approval.get", { id: record.id });
     expect(read.result).toMatchObject({ approval: { presentation: redacted } });
+    expect(read.result).not.toHaveProperty("canDecide");
     const history = await request("approval.history", {});
     expect(history.result).toMatchObject({
       items: [{ id: record.id, presentation: redacted }],
@@ -403,7 +405,7 @@ describe("unified approval handlers", () => {
       createProfileClient({ deviceId: "creator", profileId: creatorId, scopes: sessionScopes }),
     );
     expect(creator.ok).toBe(true);
-    expect(creator.result).toMatchObject({ reviewEvidence: full });
+    expect(creator.result).toMatchObject({ reviewEvidence: full, canDecide: true });
     for (const profileId of [participantId, reviewerId]) {
       const other = await review(
         createProfileClient({ deviceId: "creator", profileId, scopes: sessionScopes }),
@@ -420,6 +422,7 @@ describe("unified approval handlers", () => {
       },
     });
     expect(scopedReviewer.result).not.toHaveProperty("reviewEvidence");
+    expect(scopedReviewer.result).toMatchObject({ canDecide: false });
   });
 
   it("returns mapped terminal history with attribution and a next cursor", async () => {

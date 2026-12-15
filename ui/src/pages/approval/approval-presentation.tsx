@@ -21,6 +21,7 @@ type ApprovalPageView = {
   read: () => {
     resolutionOrigin: ResolutionOrigin;
     requestError: "access" | "connection" | "unavailable" | null;
+    canDecide: boolean;
     pluginReviewEvidence: string | null;
     systemAgentEvidence: string | null;
     systemAgentEvidenceUnavailable: boolean;
@@ -289,9 +290,11 @@ export function ApprovalContent(props: {
         <p>
           {pending()
             ? t(
-                props.page.hasApprovalGrantAccess()
-                  ? "approvalPage.pendingDescription"
-                  : "execApproval.reviewOnly",
+                !props.page.read().canDecide
+                  ? "approvalPage.creatorOnlyDecision"
+                  : props.page.hasApprovalGrantAccess()
+                    ? "approvalPage.pendingDescription"
+                    : "execApproval.reviewOnly",
               )
             : terminalDescription(props.approval, origin())}
         </p>
@@ -371,6 +374,7 @@ export function ApprovalContent(props: {
                   props.page.resolvingDecision() !== null ||
                   !props.page.hasGatewayConnection() ||
                   !props.page.hasApprovalGrantAccess() ||
+                  !props.page.read().canDecide ||
                   (decision() !== "deny" &&
                     presentation().kind === "system-agent" &&
                     props.page.read().systemAgentEvidence === null) ||

@@ -88,6 +88,7 @@ function createApprovalPage(
     connected: boolean;
     approvalsAccess: boolean;
     approvalGrantAccess: boolean;
+    canDecide: boolean;
     resolvingDecision: ApprovalDecision | null;
     requestError: ApprovalRequestError;
     resolutionOrigin: ResolutionOrigin;
@@ -99,6 +100,7 @@ function createApprovalPage(
     connected: false,
     approvalsAccess: true,
     approvalGrantAccess: false,
+    canDecide: true,
     resolvingDecision: null,
     requestError: null,
     resolutionOrigin: "observed",
@@ -305,6 +307,7 @@ function createApprovalPage(
         result.approval.presentation.kind === "system-agent" &&
         previousApproval.presentation.proposalHash === result.approval.presentation.proposalHash;
       state.requestError = null;
+      state.canDecide = result.canDecide !== false;
       state.approval = result.approval;
       if (!sameSystemAgentProposal) {
         state.systemAgentEvidence = null;
@@ -375,6 +378,7 @@ function createApprovalPage(
       !client ||
       !state.connected ||
       !hasApprovalGrantAccess() ||
+      !state.canDecide ||
       !id ||
       approval?.status !== "pending" ||
       (decision !== "deny" &&

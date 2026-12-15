@@ -696,6 +696,26 @@ it.each(["success", "failure"] as const)(
   },
 );
 
+it.each([false, true])(
+  "honors canDecide %s from the Gateway for a creator-only request",
+  async (canDecide) => {
+    const request = vi.fn<GatewayRequestHandler>((method) =>
+      Promise.resolve(method === "approval.get" ? { ...get(), canDecide } : allowed()),
+    );
+    const { page } = await createPage(request);
+    await waitForSolid(() => expect(decision(page).disabled).toBe(!canDecide));
+    expect(decision(page, "deny").disabled).toBe(!canDecide);
+    const creatorOnly = i18n.t("approvalPage.creatorOnlyDecision");
+    expect(page.textContent?.includes(creatorOnly)).toBe(!canDecide);
+    decision(page).disabled = false;
+    decision(page).click();
+    await settle(page);
+    expect(request.mock.calls.filter(([method]) => method === "approval.resolve")).toHaveLength(
+      canDecide ? 1 : 0,
+    );
+  },
+);
+
 it.each(["id", "connection", "grant"] as const)(
   "retires a held decision when its %s changes",
   async (change) => {

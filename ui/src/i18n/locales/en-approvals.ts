@@ -82,6 +82,7 @@ const enApprovals = {
       "This proposal did not save the change. It did not stop or change the existing watcher.",
     pending: "Waiting for your decision",
     pendingDescription: "Review the request carefully. Only the first recorded decision applies.",
+    creatorOnlyDecision: "Only the session creator can decide this request.",
     approvedHere: "Approved here",
     deniedHere: "Denied here",
     resolvedElsewhere: "Decision already recorded",

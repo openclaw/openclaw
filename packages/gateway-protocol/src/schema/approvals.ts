@@ -248,6 +248,7 @@ export const ApprovalGetParamsSchema = closedObject({
 export const ApprovalGetResultSchema = closedObject({
   approval: ApprovalSnapshotSchema,
   reviewEvidence: Type.Optional(Type.String()),
+  canDecide: Type.Optional(Type.Boolean()),
 });
 
 export const ApprovalHistoryParamsSchema = closedObject({

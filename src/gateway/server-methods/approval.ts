@@ -294,7 +294,13 @@ export function createApprovalHandlers(
           : undefined;
       respond(
         true,
-        { approval, ...(reviewEvidence !== undefined ? { reviewEvidence } : {}) },
+        {
+          approval,
+          ...(reviewEvidence !== undefined ? { reviewEvidence } : {}),
+          ...(live?.participation?.creatorOnly && approval.status === "pending"
+            ? { canDecide: creator === true }
+            : {}),
+        },
         undefined,
       );
     },
