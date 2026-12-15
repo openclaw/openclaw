@@ -199,6 +199,37 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
   },
 );
 
+it.each(["/steer Change", "Change"])(
+  "keeps a consumed %s after its visible prompt when the run ID arrives",
+  async (chatMessage) => {
+    const prompt = nativeMessage("user", "Prompt", 1, { idempotencyKey: "run:user", seq: 1 });
+    const host = makeChatHost({
+      sessionKey: "main",
+      chatMessages: [prompt],
+      chatMessage,
+      chatRunId: null,
+      sessionsResult: {
+        ...sessionsResult([row("main", { hasActiveRun: true, status: "running" })], 0),
+        path: "",
+      },
+      requestHandlers: {
+        "chat.send": ({ idempotencyKey }: { idempotencyKey: string }) => ({
+          runId: idempotencyKey,
+          status: "started",
+        }),
+      },
+    });
+    await handleSendChat(host, undefined, { followUpMode: "steer" });
+    const runId = String(findChatSendPayload(host).idempotencyKey);
+    reconcileChatInputCustody(host, undefined, [
+      { runId, state: "consumed", consumedByEventId: "saved" },
+    ]);
+    adoptStartedChatRun(host, "run", 1);
+    expect(host.chatMessages).toMatchObject([prompt, { content: [{ text: "Change" }] }]);
+    expect(readPendingSendStatus(host.chatMessages[1])).toBeNull();
+  },
+);
+
 it.each([
   { initial: "prompt", beforeAck: true },
   { initial: "prompt", beforeAck: false },
@@ -319,14 +350,19 @@ it.each([
 
 it.each([
   { second: "/steer Second", chatRunId: "original" },
+  { second: "/steer Second", chatRunId: "original", nextTurn: "live" },
+  { second: "/steer Second", chatRunId: null, nextTurn: "live" },
+  { second: "/steer Second", chatRunId: null, nextTurn: "snapshot" },
   { second: "Second", chatRunId: "original" },
   { second: "Second", chatRunId: null },
 ])(
-  "keeps submission order when $second is acknowledged first (run ID: $chatRunId)",
-  async ({ second, chatRunId }) => {
+  "keeps submission order when the second correction is acknowledged first %j",
+  async ({ second, chatRunId, nextTurn }) => {
+    const prompt = nativeMessage("user", "Prompt", 1, { idempotencyKey: "original:user", seq: 1 });
     const first = createDeferred<{ runId: string; status: "started" }>();
     const host = makeChatHost({
       chatRunId,
+      chatMessages: nextTurn ? [prompt] : [],
       chatMessage: "/steer First",
       requestHandlers: {
         "chat.send": ({ message, idempotencyKey }: { message: string; idempotencyKey: string }) =>
@@ -342,14 +378,33 @@ it.each([
     const send = handleSendChat(host);
     await vi.waitFor(() => expect(findChatSendPayload(host)).toBeDefined());
     const runId = String(findChatSendPayload(host).idempotencyKey);
+    const next = nativeMessage("user", "Next", Date.now(), { idempotencyKey: "next:user", seq: 3 });
+    if (nextTurn) {
+      reduceChatSessionProjection(
+        host,
+        nextTurn === "live"
+          ? { type: "messagePersisted", message: next }
+          : { type: "snapshotLoaded", messages: [prompt, next] },
+      );
+      adoptStartedChatRun(host, "next", 3);
+    }
     host.chatMessage = second;
     await handleSendChat(host, undefined, { followUpMode: "steer" });
     first.resolve({ runId, status: "started" });
     await send;
-    expect(host.chatMessages).toMatchObject([
+    const expected = [
+      ...(nextTurn ? [prompt] : []),
       { content: [{ text: "First" }] },
+      ...(nextTurn ? [next] : []),
       { content: [{ text: "Second" }] },
-    ]);
+    ];
+    expect(host.chatMessages).toMatchObject(expected);
+    if (nextTurn && !chatRunId) {
+      reduceChatSessionProjection(host, { type: "snapshotLoaded", messages: [prompt, next] });
+      expect(host.chatMessages).toMatchObject(expected);
+      const items = buildItems({ messages: host.chatMessages, runId: host.chatRunId });
+      expect(messagesOf(groupsOf(items))).toMatchObject(expected);
+    }
   },
 );
 

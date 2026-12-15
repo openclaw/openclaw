@@ -11,7 +11,7 @@ import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-valida
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
-import { readChatResetTargetAccess } from "./chat-commands.ts";
+import { readChatResetTargetAccess, reserveSteerOrder } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -272,7 +272,7 @@ export async function sendPreparedChatQueueItem(
             steerSubmission = host.chatSubmissions.retain({
               kind: "delivered",
               deliveryKey: chatOutboxDeliveryKey(host, scope, runId),
-              requestOrder: host.chatSubmissions.reserveOrder(null, steerTargetRunId),
+              requestOrder: reserveSteerOrder(host),
               owner: host.client!,
               sessionKey,
               agentId: prepared.agentId,

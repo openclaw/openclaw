@@ -221,7 +221,7 @@ export function chatInputSuccessors<T extends object>(
       return undefined;
     }
     let target = targetRunId ? runPositions.get(targetRunId) : undefined;
-    if (targetRunId && target === undefined && afterKey) {
+    if (target === undefined && afterKey) {
       const after = inputPositions.get(afterKey);
       if (after !== undefined) {
         target = after + 1;
@@ -230,8 +230,14 @@ export function chatInputSuccessors<T extends object>(
     const next = order
       .slice(position + 1)
       .find((candidate) => (inputPositions.get(candidate) ?? -1) >= (target ?? 0));
-    if (next && (target === undefined || isPending(next))) {
-      return next;
+    if (next) {
+      const pending = isPending(next) && current.get(next);
+      if (
+        target === undefined ||
+        (pending && "message" in pending && steerTargetRunId(pending.message) === targetRunId)
+      ) {
+        return next;
+      }
     }
     const handoff = !current.has(key);
     const anchored = tailStart >= 0 && (handoff || targetRunId !== undefined);
@@ -301,16 +307,36 @@ function retainChatInputOrder(
       continue;
     }
     const targetRunId = steerTargetRunId(entry.message);
-    let next = followingChatInput(
-      key,
-      targetRunId,
-      entry.pendingRunId === incomingId ? position?.afterKey : undefined,
-    );
-    if (!next && !targetRunId && submissions?.activeRunId && entry.pendingRunId) {
-      const retained = submissions.deliveredInScope(entry.pendingRunId);
-      if (retained?.pending && retained.message["__openclaw"].state === undefined) {
-        next = `send:${submissions.activeRunId}`;
+    const incoming = entry.pendingRunId === incomingId;
+    const retained =
+      !targetRunId && entry.pendingRunId
+        ? submissions?.deliveredInScope(entry.pendingRunId)
+        : undefined;
+    const afterKey = incoming ? position?.afterKey : retained?.requestOrder?.afterKey;
+    const after = afterKey && inputs.get(afterKey);
+    const active = submissions?.activeRunId ?? undefined;
+    let placement = targetRunId;
+    if (incoming && retained) {
+      const prompt = active ? inputs.get(`send:${active}`) : undefined;
+      const timestamp = asNullableRecord(prompt?.message)?.timestamp;
+      if (
+        !prompt?.live &&
+        typeof timestamp === "number" &&
+        timestamp < retained.message.timestamp
+      ) {
+        placement = active;
+      } else if (after) {
+        placement = steerTargetRunId(after.message) ?? after.identity?.runId ?? undefined;
       }
+    }
+    let next = followingChatInput(key, placement, incoming ? afterKey : undefined);
+    if (
+      !next &&
+      active &&
+      retained?.pending &&
+      retained.message["__openclaw"].state === undefined
+    ) {
+      next = `send:${active}`;
     }
     const anchor = next && inputs.get(next);
     if (!anchor) {
@@ -318,6 +344,9 @@ function retainChatInputOrder(
     }
     const current = entries ?? projection.entries;
     const before = current.indexOf(anchor);
+    if (!targetRunId && after && current.indexOf(after) >= before) {
+      continue;
+    }
     const from = current.indexOf(entry);
     if (from > before) {
       entries ??= projection.entries.slice();

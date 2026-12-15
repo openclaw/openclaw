@@ -155,6 +155,13 @@ export type ChatCommandAdmission = ReturnType<
   ReturnType<typeof chatOutboxOwner>["admissions"]["beginRequest"]
 >;
 
+export function reserveSteerOrder(host: ChatCommandHost) {
+  return host.chatSubmissions?.reserveOrder(
+    transcriptMessageSourceKey(host.chatMessages[lastUserMessageIndex(host.chatMessages)]),
+    host.chatRunId ?? undefined,
+  );
+}
+
 export async function dispatchChatSlashCommand(
   host: ChatCommandHost,
   name: string,
@@ -190,13 +197,7 @@ export async function dispatchChatSlashCommand(
           runId,
         )
       : undefined;
-  const requestOrder =
-    name === "steer"
-      ? host.chatSubmissions?.reserveOrder(
-          transcriptMessageSourceKey(host.chatMessages[lastUserMessageIndex(host.chatMessages)]),
-          host.chatRunId ?? undefined,
-        )
-      : undefined;
+  const requestOrder = name === "steer" ? reserveSteerOrder(host) : undefined;
   let runtimeOwnsRequest = false;
   try {
     const { dispatchCapturedChatSlashCommand } = await retryControlUiImport(
