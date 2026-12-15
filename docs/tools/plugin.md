@@ -126,13 +126,13 @@ bundled, official external, and source-only plugins, see
 | local path  | You are developing or testing a plugin on the same machine                     | `openclaw plugins install --link ./my-plugin`                  |
 | marketplace | You are installing a Claude-compatible marketplace plugin                      | `openclaw plugins install <plugin> --marketplace <source>`     |
 
-Bare plugin ids without a version or tag are shortcuts: an id that matches a
-bundled plugin uses that bundled source, and an official external plugin id uses
-the official package catalog. All package names, including `@openclaw/*`, and
-versioned or tagged specs install through ClawHub, with no automatic npm fallback.
+An unscoped bare name uses the local path if it exists. Otherwise, a bare
+bundled plugin id selects the bundled copy, and an official external plugin id
+uses the official package catalog. Other package specs, including scoped names
+like `@openclaw/discord`, install through ClawHub with no automatic npm fallback.
 Use `npm:@openclaw/<plugin>@<version>` to install directly from npm. Use `clawhub:`, `npm:`,
 `git:`, or `npm-pack:` to select the source explicitly. See
-[`openclaw plugins`](/cli/plugins#install) for the full command contract.
+[Sources and locators](/cli/plugins/install#sources-and-locators) for scoped package and local path examples.
 
 For npm installs, unpinned specs and `@latest` choose the newest stable
 package that advertises compatibility with this OpenClaw build. If npm's

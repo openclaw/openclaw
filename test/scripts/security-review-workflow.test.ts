@@ -51,6 +51,7 @@ const reviewPermissions = {
   contents: "read",
   "pull-requests": "write",
   actions: "read",
+  checks: "read",
   issues: "write",
   statuses: "write",
 };
@@ -635,6 +636,24 @@ describe("security review workflow trust boundaries", () => {
       "${{ steps.app-token.outputs.token || steps.app-token-fallback.outputs.token }}",
     );
     expect(commands[2]?.env).not.toHaveProperty("OPENCLAW_DEPENDENCY_GUARD_AUTOSCRUB_TOKEN");
+    const handoff = commands[2]?.env?.OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS;
+    expect(handoff).toBeDefined();
+    const snapshot = JSON.stringify({ head: "a".repeat(40), runs: [] });
+    for (const [outcome, ciObservations, expected] of [
+      ["failure", undefined, "unavailable"],
+      ["failure", "", "unavailable"],
+      ["success", undefined, "unavailable"],
+      ["success", snapshot, snapshot],
+      ["failure", snapshot, snapshot],
+      ["skipped", undefined, ""],
+      ["skipped", snapshot, ""],
+    ] as const) {
+      expect(
+        runInNewContext(handoff!.replace(/^\$\{\{|\}\}$/gu, ""), {
+          steps: { detect: { outcome, outputs: { ci_observations: ciObservations } } },
+        }),
+      ).toBe(expected);
+    }
     for (const completed of ["true", "false", ""]) {
       const command = commands[2]!.run!.replace("${{ steps.detect.outputs.completed }}", completed);
       const result = spawnSync("bash", ["-e", "-c", `node() { echo enforced; }\n${command}`], {

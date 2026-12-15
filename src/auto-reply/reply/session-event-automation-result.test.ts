@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import {
@@ -1299,8 +1300,10 @@ it.for([
           job.state = { runningAtMs: started, nextRunAtMs: due };
         }
         let automationRunId: string | undefined;
+        let modelAt = 0;
         model.mockReset().mockImplementation(async (params) => {
           await admitModelTurn(params);
+          modelAt = Date.now();
           automationRunId = expectDefined(params.runId, "automation run id");
           await params.onBlockReply?.({
             text: "Unsettled reasoning must stay private.",
@@ -1394,6 +1397,13 @@ it.for([
           expect(facts.map((fact) => fact?.content)).toEqual(
             progress && !nativeOnly ? [[{ type: "text", text: summary }]] : [],
           );
+          if (notificationDisabled) {
+            const automation = asOptionalRecord(facts[0]?.openclawAutomation);
+            const turn = asOptionalRecord(automation?.turn);
+            expect(automation?.jobId).toBe(job.id);
+            expect(turn?.startedAtMs).toBeLessThanOrEqual(modelAt);
+            expect(turn?.endedAtMs).toBeGreaterThanOrEqual(modelAt);
+          }
           if (progress) {
             expect(outcome).toMatchObject({
               summary,
