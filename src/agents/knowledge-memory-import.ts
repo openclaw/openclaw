@@ -17,6 +17,7 @@ import {
 } from "../plugins/plugin-setup-module.js";
 import { loadValidatedPublicSurfaceModule } from "../plugins/public-surface-loader.js";
 import { resolvePluginRootPublicSurfaceLocation } from "../plugins/public-surface-runtime.js";
+import { resolvePluginPath } from "../plugins/resolve-plugin-path.js";
 import { resolvePluginRootArtifactPath } from "../plugins/root-artifact-path.js";
 import { resolvePluginRuntimeRecord } from "../plugins/runtime-context.js";
 import { hasLanceDbImportSource } from "./knowledge-memory-scribe.js";
@@ -81,7 +82,7 @@ export async function readLanceDbImportPage(
                 cursor,
                 signal,
                 stateDir,
-                pluginRoot: plugin.rootDir,
+                resolvePath: (input: string) => resolvePluginPath(input, plugin.rootDir),
               })
             : { lanceDbStatus: "plugin-required" };
         const surfaceLabel = "saved memory reader";

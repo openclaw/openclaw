@@ -3,25 +3,26 @@ import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
-import { resolveConfiguredDbPath, resolveStorageOptions } from "./config.js";
+import { resolveMemoryDbPath, resolveStorageOptions } from "./config.js";
 import { isRecallableMemoryText } from "./memory-policy.js";
 import { readMemoryTable } from "./memory-stats.js";
 
 export async function readMemoryImportPage(params: {
   config: OpenClawConfig;
   stateDir: string;
-  pluginRoot: string;
+  resolvePath: (input: string) => string;
   agentId: string;
   cursor?: string;
   signal?: AbortSignal;
 }) {
+  const pluginConfig = asOptionalRecord(params.config.plugins?.entries?.["memory-lancedb"]?.config);
   const directory = await mkdtemp(
     path.join(resolvePreferredOpenClawTmpDir(), "openclaw-memory-read-"),
   );
   try {
     const result = await readMemoryTable(
       {
-        dbPath: resolveConfiguredDbPath(params),
+        dbPath: resolveMemoryDbPath(pluginConfig?.dbPath, params.resolvePath, params.stateDir),
         storageOptions: resolveStorageOptions(params.config),
       },
       params.agentId,

@@ -104,7 +104,7 @@ it.each(["active", "slot-disabled"] as const)(
       });
       await writeFile(
         path.join(plugin.dir, "api.cjs"),
-        'exports.readMemoryImportPage = () => ({lanceDbStatus:"migration-required"});',
+        'exports.readMemoryImportPage = ({resolvePath}) => ({lanceDbStatus:"migration-required", path:resolvePath("data/lancedb")});',
       );
       const config = pluginFixtureConfig(plugin, {
         enabled: true,
@@ -133,7 +133,10 @@ it.each(["active", "slot-disabled"] as const)(
                 { pluginRegistry: registry, isWebchatConnect: () => false },
                 () => readLanceDbImportPage(config, "main"),
               ),
-            ).resolves.toEqual({ lanceDbStatus: "migration-required" });
+            ).resolves.toEqual({
+              lanceDbStatus: "migration-required",
+              path: path.join(plugin.dir, "data", "lancedb"),
+            });
           } finally {
             await disposePluginRegistryInstances(registry);
           }

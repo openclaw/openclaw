@@ -1,4 +1,4 @@
-import { isAbsolute, join, resolve } from "node:path";
+import { join } from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   parseFiniteNumber,
@@ -6,7 +6,6 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { DEFAULT_CAPTURE_MAX_CHARS, DEFAULT_RECALL_MAX_CHARS } from "./memory-policy-data.js";
 
 type ProducedMemoryConfig = ReturnType<typeof memoryConfigSchema.parse>;
@@ -61,38 +60,12 @@ function configuredDbPath(value: unknown, stateDir?: string): string {
 }
 
 export function resolveMemoryDbPath(
-  dbPath: string,
-  pluginRoot: string | undefined,
+  value: unknown,
   resolvePath: (input: string) => string,
+  stateDir?: string,
 ): string {
-  if (dbPath.includes("://")) {
-    return dbPath;
-  }
-  const local = dbPath.trim();
-  return pluginRoot && local && !isAbsolute(local) && !local.startsWith("~")
-    ? resolve(pluginRoot, local)
-    : resolvePath(dbPath);
-}
-
-export function resolveConfiguredDbPath(
-  {
-    config,
-    pluginRoot,
-    stateDir,
-  }: { config: OpenClawConfig; pluginRoot: string; stateDir: string },
-  doctorHome?: () => string,
-): string {
-  const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
-  const raw = pluginConfig?.dbPath;
-  if (doctorHome) {
-    const configured = typeof raw === "string" ? raw.trim() : "";
-    return configured
-      ? resolveMemoryDbPath(configured, pluginRoot, (input) =>
-          resolve(input.replace(/^~(?=$|[\\/])/, doctorHome)),
-        )
-      : resolveDefaultDbPath(stateDir);
-  }
-  return resolveMemoryDbPath(configuredDbPath(raw, stateDir), pluginRoot, resolveUserPath);
+  const dbPath = configuredDbPath(value, stateDir);
+  return dbPath.includes("://") ? dbPath : resolvePath(dbPath);
 }
 
 export function resolveStorageOptions(

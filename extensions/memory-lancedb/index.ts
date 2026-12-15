@@ -137,7 +137,7 @@ export default definePluginEntry({
       });
       return;
     }
-    const resolvedDbPath = resolveMemoryDbPath(cfg.dbPath!, api.rootDir, api.resolvePath);
+    const resolvedDbPath = resolveMemoryDbPath(cfg.dbPath, api.resolvePath);
     const { model, dimensions } = cfg.embedding;
     const disabledHookCfg = { ...cfg, autoCapture: false, autoRecall: false };
 

@@ -5,10 +5,12 @@ import { pathToFileURL } from "node:url";
 import * as lancedb from "@lancedb/lancedb";
 import { expectDefined } from "@openclaw/normalization-core";
 import { listDirectoryTreeStrict } from "openclaw/plugin-sdk/file-access-runtime";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import type {
   PluginDoctorStateMigration,
   PluginDoctorStateMigrationContext,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
+import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readMemoryImportPage } from "./api.js";
 import {
@@ -16,6 +18,7 @@ import {
   resolveMemoryLanceDbPluginRoot,
   stateMigrations,
 } from "./doctor-contract-api.js";
+import memoryPlugin from "./index.js";
 import { MemoryDB } from "./lancedb-store.js";
 import { installTmpDirHarness } from "./test-helpers.js";
 
@@ -173,12 +176,38 @@ describe("MemoryDB agent isolation", () => {
     }
   });
 
+  test("uses the host path for both active registration and import", async () => {
+    const dbPath = "data/lancedb";
+    const resolvePath = vi.fn<(input: string) => string>(() => getDbPath());
+    const pluginConfig = { dbPath, embedding: { model: "text-embedding-3-small" } };
+    const config = { plugins: { entries: { "memory-lancedb": { config: pluginConfig } } } };
+    await db.store("alpha", entry("From the host table"));
+    memoryPlugin.register(
+      createTestPluginApi({ config, pluginConfig, rootDir: getTmpDir(), resolvePath }),
+    );
+    expect.soft(resolvePath).toHaveBeenCalledExactlyOnceWith(dbPath);
+    resolvePath.mockClear();
+    const page = await readMemoryImportPage({
+      config,
+      resolvePath,
+      stateDir: getTmpDir(),
+      agentId: "alpha",
+    });
+    expect.soft(resolvePath).toHaveBeenCalledExactlyOnceWith(dbPath);
+    expect(page).toMatchObject({ entries: [{ text: "From the host table" }] });
+  });
+
   test("imports the agent’s effective-home table without skipping rows deleted behind the cursor", async () => {
     vi.stubEnv("HOME", path.join(getTmpDir(), "other-home"));
     vi.stubEnv("OPENCLAW_HOME", getTmpDir());
     try {
       const config = migrationParams(undefined, "~/lancedb").config;
-      const source = { config, stateDir: getTmpDir(), pluginRoot: getTmpDir(), agentId: "alpha" };
+      const source = {
+        config,
+        stateDir: getTmpDir(),
+        resolvePath: resolveUserPath,
+        agentId: "alpha",
+      };
       const own = [];
       for (let i = 0; i < 5; i++) {
         own.push(
@@ -246,7 +275,7 @@ describe("MemoryDB agent isolation", () => {
   test("refuses an unscoped legacy table until doctor migrates it", async () => {
     await createLegacyTable();
     await expect(
-      readMemoryImportPage({ ...migrationParams(), pluginRoot: getTmpDir(), agentId: "main" }),
+      readMemoryImportPage({ ...migrationParams(), resolvePath: resolveUserPath, agentId: "main" }),
     ).resolves.toEqual({ lanceDbStatus: "migration-required" });
     for (let attempt = 0; attempt < 2; attempt++) {
       await expect(db.list("main")).rejects.toThrow(
@@ -391,7 +420,7 @@ test("does not read the default table for an explicitly blank runtime path", asy
   await fs.mkdir(dbPath, { recursive: true });
   await createLegacyTable(dbPath);
   await migrateAtPath(migrationParams(undefined, ""), dbPath);
-  const source = { stateDir, pluginRoot: stateDir, agentId: "main" };
+  const source = { stateDir, resolvePath: resolveUserPath, agentId: "main" };
   await expect(readMemoryImportPage({ ...source, config: {} })).resolves.toMatchObject({
     entries: [{ text: "legacy shared memory" }],
   });
@@ -427,7 +456,11 @@ test("resolves a relative database path from the plugin root", async () => {
   await migrateAtPath(params, absoluteDbPath, migration);
   vi.stubEnv("LANCEDB_TEST_REGION", "us-west-2");
   try {
-    const page = await readMemoryImportPage({ ...params, pluginRoot, agentId: "owner-agent" });
+    const page = await readMemoryImportPage({
+      ...params,
+      resolvePath: (input) => path.resolve(pluginRoot, input),
+      agentId: "owner-agent",
+    });
     expect(page).toMatchObject({ entries: [{ text: "legacy shared memory" }] });
   } finally {
     vi.unstubAllEnvs();
