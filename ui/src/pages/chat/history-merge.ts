@@ -182,13 +182,12 @@ export function chatInputSuccessors<T extends object>(
   const observed = new Set(order);
   const inputPositions = new Map<string, number>();
   const runPositions = new Map<string, number>();
-  const added: { key: string; saved: boolean; targetRunId?: string }[] = [];
+  const added: { key: string; index: number; saved: boolean; targetRunId?: string }[] = [];
   const onlyPending = order.every(isPending);
-  let followsHistory = false;
+  let tailStart = -1;
   for (const [key, item] of current) {
     if (observed.has(key) && !isPending(key)) {
-      followsHistory = true;
-      added.length = 0;
+      tailStart = added.length;
     }
     const identity = identityFor(item);
     if (identity?.role !== "user" || identity.isImported) {
@@ -203,6 +202,7 @@ export function chatInputSuccessors<T extends object>(
     if (!observed.has(key) && (saved || identity.sendId)) {
       added.push({
         key,
+        index,
         saved,
         targetRunId: saved && "message" in item ? steerTargetRunId(item.message) : undefined,
       });
@@ -214,17 +214,25 @@ export function chatInputSuccessors<T extends object>(
       return undefined;
     }
     const target = targetRunId ? (runPositions.get(targetRunId) ?? -1) : -1;
-    const follows = (candidate: string) => (inputPositions.get(candidate) ?? -1) > target;
+    const next = order
+      .slice(position + 1)
+      .find((candidate) => (inputPositions.get(candidate) ?? -1) > target);
+    if (next && target < 0) {
+      return next;
+    }
     const handoff = !current.has(key);
-    const anchored = target >= 0 || (followsHistory && (handoff || targetRunId !== undefined));
+    const anchored = tailStart >= 0 && (handoff || targetRunId !== undefined);
+    const limit = next ? inputPositions.get(next) : undefined;
     return (
-      order.slice(position + 1).find(follows) ??
-      added.find(
-        (candidate) =>
-          follows(candidate.key) &&
-          (!targetRunId || candidate.targetRunId !== targetRunId) &&
-          (anchored || (handoff && (onlyPending || !candidate.saved))),
-      )?.key
+      added.find((candidate, index) => {
+        if (targetRunId && candidate.targetRunId === targetRunId) {
+          return false;
+        }
+        if (target >= 0) {
+          return candidate.index > target && (limit === undefined || candidate.index < limit);
+        }
+        return index >= tailStart && (anchored || (handoff && (onlyPending || !candidate.saved)));
+      })?.key ?? next
     );
   };
 }
