@@ -107,6 +107,36 @@ it.each([
   expect(JSON.stringify(facts)).not.toMatch(/private|secret|https/u);
 });
 
+it("recognizes a wrapper download timeout without classifying progress as failure", () => {
+  const url = "https://services.gradle.org/distributions/gradle-9.8.2-bin.zip";
+  const args = ["scripts/run-android-gradle.mts", "--version"];
+  const progress = `Downloading from ${url}`;
+  expect(commandFacts("node", args, progress, "").buildResolutionStage).toBeUndefined();
+  const facts = commandFacts("node", args, progress, `${progress} failed: timeout (10000ms)`);
+  expect(facts).toMatchObject({
+    buildFailure: "dependency-resolution",
+    buildResolutionStage: "distribution",
+    buildResolutionCause: "timeout",
+  });
+  expect(facts.buildHttpStatus).toBeUndefined();
+  expect(JSON.stringify(facts)).not.toMatch(/gradle-9|https/u);
+});
+
+it.each([
+  ["private.jar", "artifact"],
+  ["other.pom", undefined],
+])("distinguishes repeated Gradle targets from competing downloads: %s", (target, stage) => {
+  const facts = commandFacts(
+    "node",
+    ["scripts/run-android-gradle.mts"],
+    "",
+    `Could not get resource 'https://private-host/private.jar'.\n> Could not GET 'https://private-host/${target}'.\n> Read timed out`,
+  );
+  expect(facts.buildResolutionStage).toBe(stage);
+  expect(facts.buildResolutionCause).toBe("timeout");
+  expect(JSON.stringify(facts)).not.toMatch(/private|https/u);
+});
+
 it("recognizes the wrapper's distribution HTTP failure, not a download progress line", () => {
   const url = "https://services.gradle.org/distributions/gradle-9.8.2-bin.zip";
   const args = ["scripts/run-android-gradle.mts", "--version"];

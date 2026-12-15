@@ -1,5 +1,30 @@
 import path from "node:path";
 
+function gradleResolutionStage(failure: string) {
+  const targets = failure.matchAll(
+    /(?:could not (?:download|get(?: resource)?|head)|server returned HTTP response code: \d{3} for URL:)[ \t]+['"]?([^\s'"]+)|downloading from (https?:\/\/\S+) failed: timeout\b/giu,
+  );
+  let target: string | undefined;
+  for (const match of targets) {
+    const current = match[1] ?? match[2];
+    if (target && target !== current) {
+      return undefined;
+    }
+    target = current;
+  }
+  if (!target) {
+    return undefined;
+  }
+  const resource = target.split(/[?#]/u, 1)[0] ?? "";
+  return (
+    [
+      ["distribution", /^https:\/\/(?:services|downloads)\.gradle\.org\/distributions\//iu],
+      ["metadata", /\.(?:pom|module|xml)$/iu],
+      ["artifact", /\.(?:aar|jar)$/iu],
+    ] as const
+  ).find(([, pattern]) => pattern.test(resource))?.[0];
+}
+
 export function androidReleaseCommandFacts(
   bin: string,
   args: string[],
@@ -18,12 +43,6 @@ export function androidReleaseCommandFacts(
         lineEnd < 0 ? undefined : lineEnd,
       )
     : output;
-  const targets = resolutionFailure.matchAll(
-    /(?:could not (?:download|get(?: resource)?|head)|server returned HTTP response code: \d{3} for URL:)[ \t]+['"]?([^\s'"?#]+)/giu,
-  );
-  const resolutionTarget = args.includes("scripts/run-android-gradle.mts")
-    ? targets.next().value?.[1]
-    : undefined;
   const basename = path.basename(bin);
   const tool = ["adb", "avdmanager", "emulator", "aapt2", "apksigner", "node", "git"].includes(
     basename,
@@ -41,22 +60,15 @@ export function androidReleaseCommandFacts(
   return {
     tool,
     operation,
-    buildResolutionStage:
-      resolutionTarget && targets.next().done
-        ? (
-            [
-              ["distribution", /^https:\/\/(?:services|downloads)\.gradle\.org\/distributions\//iu],
-              ["metadata", /\.(?:pom|module|xml)$/iu],
-              ["artifact", /\.(?:aar|jar)$/iu],
-            ] as const
-          ).find(([, pattern]) => pattern.test(resolutionTarget))?.[0]
-        : undefined,
+    buildResolutionStage: args.includes("scripts/run-android-gradle.mts")
+      ? gradleResolutionStage(resolutionFailure)
+      : undefined,
     buildFailure:
       (
         [
           [
             "dependency-resolution",
-            /could not resolve|could not download|could not get resource|could not (?:get|head) ['"]https?:|server returned HTTP response code: \d{3} for URL:/iu,
+            /could not resolve|could not download|could not get resource|could not (?:get|head) ['"]https?:|server returned HTTP response code: \d{3} for URL:|downloading from https?:\/\/\S+ failed: timeout\b/iu,
           ],
           ["daemon", /daemon disappeared|unable to start the daemon|daemon.*unexpectedly/iu],
           ["compilation", /compilation error|compilation failed|compile.*failed/iu],
@@ -76,7 +88,10 @@ export function androidReleaseCommandFacts(
             /UnknownHostException|unknown host|name or service not known|temporary failure in name resolution/iu,
           ],
           ["tls", /PKIX path building failed|SSLHandshakeException|peer not authenticated/iu],
-          ["timeout", /SocketTimeoutException|connect(?:ion)? timed out|read timed out/iu],
+          [
+            "timeout",
+            /SocketTimeoutException|connect(?:ion)? timed out|read timed out|downloading from https?:\/\/\S+ failed: timeout\b/iu,
+          ],
           ["connection-refused", /connection refused/iu],
           ["variant", /no matching variant|no matching toolchains/iu],
           ["missing-artifact", /could not find [^\r\n]+:[^\r\n]+/iu],
