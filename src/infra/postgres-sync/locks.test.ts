@@ -11,7 +11,13 @@ import { resolveRuntimeWorkerUrl } from "../runtime-worker-url.js";
 import {
   captureSqliteDatabaseAdmissions,
   readSqliteDatabaseWriteTokenForPath,
+  readSqliteDatabaseScopedWriteTokenForPath,
+  retainSqliteDatabaseWriteScopesForPath,
 } from "../sqlite-database-admission.js";
+import {
+  createSqliteWorkerOperationAdmission,
+  observeSqliteWorkerCommittedFacts,
+} from "../sqlite-worker-operation-admission.js";
 import { postgresLockTestEntrypoint } from "./locks-runtime.test-support.js";
 import type { PostgresLockWorkerInput } from "./locks-worker.test-support.js";
 import { usePostgresTestHarness } from "./postgres.test-support.js";
@@ -43,6 +49,15 @@ function launch(options: Omit<PostgresLockWorkerInput, "connection" | "gates">) 
     { ...options, connection, gates: gates.buffer },
     { connection: connection! },
   );
+  const admission =
+    options.mode === "receipt"
+      ? createSqliteWorkerOperationAdmission((_request, grant) => grant())
+      : undefined;
+  const publications: unknown[] = [];
+  if (admission) {
+    observeSqliteWorkerCommittedFacts(admission, ({ facts }) => publications.push(facts));
+    worker.postMessage({ receiptPort: admission.port }, [admission.port]);
+  }
   const fail = (error: Error) => Object.values(events).forEach((event) => event.reject(error));
   for (const event of Object.values(events)) {
     void event.promise.catch(() => {});
@@ -56,6 +71,12 @@ function launch(options: Omit<PostgresLockWorkerInput, "connection" | "gates">) 
   return {
     wait: (event: Event) => events[event].promise,
     exited,
+    finish: () => admission?.finish(),
+    receipts() {
+      admission?.service();
+      expect(admission?.failure).toBeUndefined();
+      return publications;
+    },
     release(index: number) {
       Atomics.store(gates, index, 1);
       Atomics.notify(gates, index);
@@ -76,6 +97,9 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
       }
     }
     await Promise.all(closing.map((worker) => worker.exited));
+    for (const worker of closing) {
+      await worker.finish();
+    }
     for (const anchor of anchors.splice(0)) {
       anchor.close();
     }
@@ -135,6 +159,82 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
       { id: "second" },
     ]);
   });
+
+  it.each([
+    { sameScope: false, rollback: false },
+    { sameScope: true, rollback: false },
+    { sameScope: false, rollback: true },
+    { sameScope: true, rollback: true },
+  ])(
+    "isolates out-of-order shared-writer receipts and cache tokens ($sameScope, $rollback)",
+    async ({ sameScope, rollback }) => {
+      const identity = await fixture();
+      const scopes = ["first", "second", "untouched"];
+      const releaseScopes = retainSqliteDatabaseWriteScopesForPath(identity.path, scopes);
+      assert(releaseScopes);
+      try {
+        identity.admissions = captureSqliteDatabaseAdmissions(undefined, {
+          location: identity.path,
+        });
+        const token = (scope: string) =>
+          readSqliteDatabaseScopedWriteTokenForPath(identity.path, scope);
+        const before = scopes.map(token);
+        expect(before).toEqual(scopes.map(() => expect.any(String)));
+        const first = launch({
+          ...identity,
+          mode: "receipt",
+          id: "first",
+          receiptScope: "first",
+          holdStatement: true,
+          rollback,
+          lockTimeoutMs: 1_000,
+        });
+        const second = launch({
+          ...identity,
+          mode: "receipt",
+          id: "second",
+          receiptScope: sameScope ? "first" : "second",
+          holdStatement: true,
+          lockTimeoutMs: 1_000,
+        });
+        workers.push(first, second);
+        await Promise.all([first.wait("ready"), second.wait("ready")]);
+        first.release(0);
+        await first.wait("read");
+        second.release(0);
+        await second.wait("read");
+        expect(first.receipts()).toEqual([]);
+        expect(second.receipts()).toEqual([]);
+        expect(scopes.map(token)).toEqual(before);
+        expect(await rows(`SELECT id FROM "${identity.schema}".events`)).toEqual([]);
+
+        second.release(2);
+        await second.wait("done");
+        expect(second.receipts()).toEqual([{ id: "second" }]);
+        expect(first.receipts()).toEqual([]);
+        const afterSecond = scopes.map(token);
+        expect(afterSecond[sameScope ? 0 : 1]).not.toBe(before[sameScope ? 0 : 1]);
+        expect(afterSecond[sameScope ? 1 : 0]).toBe(before[sameScope ? 1 : 0]);
+        expect(afterSecond[2]).toBe(before[2]);
+        expect(await rows(`SELECT id FROM "${identity.schema}".events`)).toEqual([
+          { id: "second" },
+        ]);
+
+        first.release(2);
+        await first.wait("done");
+        expect(first.receipts()).toEqual(rollback ? [] : [{ id: "first" }]);
+        expect(second.receipts()).toEqual([{ id: "second" }]);
+        expect(token("first")).not.toBe(afterSecond[0]);
+        expect(token("second")).toBe(afterSecond[1]);
+        expect(token("untouched")).toBe(before[2]);
+        expect(await rows(`SELECT id FROM "${identity.schema}".events ORDER BY id`)).toEqual(
+          rollback ? [{ id: "second" }] : [{ id: "first" }, { id: "second" }],
+        );
+      } finally {
+        releaseScopes();
+      }
+    },
+  );
 
   it("publishes a raw autocommit without participating in the managed store fence", async () => {
     const identity = await fixture();

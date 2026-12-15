@@ -1,10 +1,11 @@
-import { parentPort, workerData } from "node:worker_threads";
+import { parentPort, workerData, type MessagePort } from "node:worker_threads";
 import { runManagedStateTransaction } from "../../state/openclaw-state-db-transaction.js";
 import { createStateLeaseRenewalScheduler } from "../../state/openclaw-state-lease-renewal.worker.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import {
   installSqliteDatabaseAdmissions,
   readSqliteDatabaseWriteTokenForPath,
+  withSqliteDatabaseWriteScope,
   type SqliteDatabaseAdmissions,
 } from "../sqlite-database-admission.js";
 import {
@@ -12,6 +13,11 @@ import {
   runSqliteSingleStatementSync,
   runSqliteWorkerTransactionSync,
 } from "../sqlite-transaction.js";
+import {
+  deferSqliteWorkerCommitReceipt,
+  withSqliteWorkerOperationAdmission,
+} from "../sqlite-worker-operation-admission.js";
+import { settleSqliteWorkerOperationContext } from "../sqlite-worker-operation-settlement.js";
 import { PostgresSyncConnection } from "./connection.js";
 
 export type PostgresLockWorkerInput = Record<
@@ -29,7 +35,10 @@ export type PostgresLockWorkerInput = Record<
     | "renewal"
     | "managed"
     | "maintenance"
+    | "receipt"
     | "raw";
+  receiptScope?: string;
+  rollback?: boolean;
   lockTimeoutMs?: number;
   renewals?: Array<{ scope: string; key: string; owner: string; leaseMs: number }>;
   holdStatement?: boolean;
@@ -52,6 +61,14 @@ const token = () => readSqliteDatabaseWriteTokenForPath(input.path);
 const post = (event: string, fields: object = {}) => port.postMessage({ event, ...fields });
 
 try {
+  const receiptPort =
+    input.mode === "receipt"
+      ? await new Promise<MessagePort>((resolve) => {
+          port.once("message", (message: { receiptPort: MessagePort }) =>
+            resolve(message.receiptPort),
+          );
+        })
+      : undefined;
   installSqliteDatabaseAdmissions(input.admissions);
   using anchor = openNodeSqliteDatabase(input.path);
   const db = new PostgresSyncConnection(input.connection, input.schema, anchor, input.storeId);
@@ -119,6 +136,38 @@ try {
         ),
       );
       post("done", { before, after: token(), value: outcomes[0], outcomes, batchExecutions });
+    } else if (input.mode === "receipt") {
+      const receiptScope = input.receiptScope;
+      if (!receiptPort || !receiptScope) {
+        throw new Error("Receipt fixture requires its native admission and write scope");
+      }
+      const owner = { port: receiptPort };
+      const rollback = new Error("Roll back held writer");
+      try {
+        withSqliteWorkerOperationAdmission(owner, () =>
+          db.runTransaction(
+            () => {
+              withSqliteDatabaseWriteScope(db, [receiptScope], () =>
+                db.prepare("INSERT INTO events (id) VALUES (?)").run(input.id),
+              );
+              deferSqliteWorkerCommitReceipt(db, { id: input.id });
+              post("read");
+              wait(2);
+              if (input.rollback) {
+                throw rollback;
+              }
+            },
+            { concurrent: true },
+          ),
+        );
+      } catch (error) {
+        if (error !== rollback) {
+          throw error;
+        }
+      } finally {
+        settleSqliteWorkerOperationContext(owner, "completed");
+        receiptPort.close();
+      }
     } else if (input.mode === "raw") {
       statement();
     } else if (input.mode === "single") {
