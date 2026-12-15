@@ -63,7 +63,7 @@ function appHostEventStream(outcome: "complete" | "skipped" | "suite-only"): str
 function fixture(
   securityFailure = "",
   logicalCpu = "3",
-  eventReport: string | null = eventStream("runStarted", "runEnded"),
+  eventReport: string | null = appHostEventStream("complete"),
   waitForSignal: false | "swift" | "security" = false,
   cleanupFailure:
     | "none"
@@ -709,9 +709,12 @@ export async function runManagedCommand(options) {
     "isolates the %s profile and exports only captures",
     (mode) => {
       const f = fixture();
-      const result = f.run(`node scripts/test-macos-native.mts ${mode} --skip-build`);
+      const result = f.run(
+        `node scripts/test-macos-native.mts ${mode} --skip-build --require-swift-testing`,
+      );
       expect(result.status, result.stderr).toBe(0);
       const test = f.calls().find((call) => call.tool === "swift");
+      expect(test.args).not.toContain("--require-swift-testing");
       expect(Number(read(path.join(f.root, "bin/caffeinate.pid")))).toBe(test.pid);
       const ownedRoot = path.dirname(test.env.HOME);
       expect(test.env.OPENCLAW_PROFILE).toEqual(
@@ -773,10 +776,14 @@ export async function runManagedCommand(options) {
     },
   );
 
-  it("rejects zero exit with incomplete Swift Testing completion", () => {
-    const f = fixture("", "3", eventStream("runStarted"));
+  it.each([
+    ["unfinished run", eventStream("runStarted")],
+    ["skipped function", appHostEventStream("skipped")],
+    ["suite only", appHostEventStream("suite-only")],
+  ])("rejects zero exit without required Swift Testing coverage: %s", (_label, report) => {
+    const f = fixture("", "3", report);
     const result = f.run(
-      'node scripts/test-macos-native.mts named --package-path apps/macos --build-system native --enable-code-coverage --skip-build --experimental-maximum-parallelization-width 3 --filter "AppStateIsolationTests|ProfileChatPreferencesTests"',
+      'node scripts/test-macos-native.mts named --require-swift-testing --package-path apps/macos --build-system native --enable-code-coverage --skip-build --experimental-maximum-parallelization-width 3 --filter "AppStateIsolationTests|ProfileChatPreferencesTests"',
     );
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(1);
@@ -787,6 +794,43 @@ export async function runManagedCommand(options) {
     expect(calls.at(-1).args).toEqual(["delete-keychain", test.settings.default]);
     expect(fs.existsSync(path.dirname(test.env.HOME))).toBe(false);
   });
+
+  it("allows XCTest-only runs when Swift Testing coverage is not required", () => {
+    const f = fixture("", "3", eventStream("runStarted", "runEnded"));
+    const result = f.run(
+      "node scripts/test-macos-native.mts named --skip-build --filter CatalogInstallDeepLinkTests",
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const test = f.calls().find((call) => call.tool === "swift");
+    expect(test.args).toContain("CatalogInstallDeepLinkTests");
+    expect(fs.existsSync(path.dirname(test.env.HOME))).toBe(false);
+  });
+
+  it.each([false, true])(
+    "requires Swift Testing coverage only for supporting CI targets (older launcher: %s)",
+    (olderLauncher) => {
+      const f = fixture("", "3", eventStream("runStarted", "runEnded"));
+      if (olderLauncher) {
+        const scripts = path.join(f.workspace, "scripts");
+        fs.unlinkSync(scripts);
+        fs.mkdirSync(scripts);
+        fs.writeFileSync(
+          path.join(scripts, "test-macos-native.mts"),
+          `import { spawnSync } from "node:child_process";
+const result = spawnSync("swift", ["test", ...process.argv.slice(3)], { stdio: "inherit" });
+process.exit(result.status ?? 1);`,
+        );
+      }
+      const result = f.run(swiftStep);
+      expect(result.status, result.stdout + result.stderr).toBe(olderLauncher ? 0 : 1);
+      const tests = f.calls().filter((call) => call.tool === "swift" && call.args[0] === "test");
+      expect(tests).toHaveLength(4);
+      expect(tests.every((call) => !call.args.includes("--require-swift-testing"))).toBe(true);
+      if (!olderLauncher) {
+        expect(result.stdout).toContain("Swift Testing did not finish its run");
+      }
+    },
+  );
 
   it("rejects an invalid launch before starting Swift", () => {
     const f = fixture();

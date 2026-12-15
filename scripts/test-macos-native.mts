@@ -14,7 +14,13 @@ import {
 } from "./lib/managed-child-process.mts";
 import { NativeCiBudget } from "./lib/native-ci-budget.mts";
 
-function validateSwiftTestingCompletion(eventStreamPath: string, expectedFilter?: string): void {
+function validateSwiftTestingCompletion(
+  eventStreamPath: string,
+  {
+    expectedFilter,
+    requireCompletedTest = false,
+  }: { expectedFilter?: string; requireCompletedTest?: boolean } = {},
+): void {
   const functions = new Set<string>();
   const started = new Set<string>();
   const completed = new Set<string>();
@@ -43,8 +49,7 @@ function validateSwiftTestingCompletion(eventStreamPath: string, expectedFilter?
         record.payload.kind === "function" &&
         "id" in record.payload &&
         typeof record.payload.id === "string" &&
-        expectedFilter !== undefined &&
-        record.payload.id.includes(expectedFilter)
+        (expectedFilter === undefined || record.payload.id.includes(expectedFilter))
       ) {
         functions.add(record.payload.id);
       }
@@ -86,7 +91,10 @@ function validateSwiftTestingCompletion(eventStreamPath: string, expectedFilter?
       phase = "ended";
     }
   }
-  if (phase !== "ended" || (expectedFilter !== undefined && completed.size === 0)) {
+  if (
+    phase !== "ended" ||
+    ((expectedFilter !== undefined || requireCompletedTest) && completed.size === 0)
+  ) {
     throw new Error("Swift Testing did not finish its run");
   }
 }
@@ -106,6 +114,12 @@ await runWithFailedTrailer("macos-native", async () => {
     );
   }
   const [profileMode, ...args] = process.argv.slice(2);
+  const requireSwiftTesting =
+    (profileMode === "default" || profileMode === "named") &&
+    args.includes("--require-swift-testing");
+  if (requireSwiftTesting) {
+    args.splice(args.indexOf("--require-swift-testing"), 1);
+  }
   const appHost = profileMode === "app-host";
   const settingsUpgrade = profileMode === "settings-upgrade";
   let settings:
@@ -424,7 +438,7 @@ await runWithFailedTrailer("macos-native", async () => {
           if (code !== 0) {
             throw new Error(`Settings Swift stage ${filter} failed (exit ${code})`);
           }
-          validateSwiftTestingCompletion(eventStreamPath, filter);
+          validateSwiftTestingCompletion(eventStreamPath, { expectedFilter: filter });
         };
         await swift(settings.stable.sourceRoot, "MLXSettingsSeedProofTests");
         const stableWritten = hash(writtenPath);
@@ -524,7 +538,7 @@ await runWithFailedTrailer("macos-native", async () => {
           if (process.exitCode !== 0) {
             break;
           }
-          validateSwiftTestingCompletion(eventStreamPath, filter);
+          validateSwiftTestingCompletion(eventStreamPath, { expectedFilter: filter });
           await inspectService();
         }
       } else {
@@ -645,7 +659,9 @@ await runWithFailedTrailer("macos-native", async () => {
       }
       if (process.exitCode === 0) {
         try {
-          validateSwiftTestingCompletion(eventStreamPath);
+          validateSwiftTestingCompletion(eventStreamPath, {
+            requireCompletedTest: requireSwiftTesting,
+          });
         } catch (error) {
           process.exitCode = 1;
           console.error("[macos-native] Swift exited 0 without valid test completion", error);
@@ -686,7 +702,9 @@ await runWithFailedTrailer("macos-native", async () => {
             process.exitCode ||= code;
             console.error(`[macos-native] Settings Swift cleanup failed (exit ${code})`);
           } else {
-            validateSwiftTestingCompletion(cleanupEvents, "MLXSettingsCleanupProofTests");
+            validateSwiftTestingCompletion(cleanupEvents, {
+              expectedFilter: "MLXSettingsCleanupProofTests",
+            });
             settings.defaultsRemoved = true;
           }
         } catch (error) {
