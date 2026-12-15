@@ -24,7 +24,11 @@ function snapshot(label: string): SessionsUsageSnapshot {
 function createReads() {
   const config: OpenClawConfig = {};
   const reads: Array<{ label: string; signal?: AbortSignal; release: () => void }> = [];
-  const call = (params: { label: string; groupingMode?: "family" | "instance" }) => {
+  const call = (params: {
+    label: string;
+    groupingMode?: "family" | "instance";
+    fail?: boolean;
+  }) => {
     const client = new AbortController();
     const result = runWithUsageRequestBudget(client.signal, () =>
       loadSessionsUsageSnapshotCached({
@@ -43,6 +47,9 @@ function createReads() {
           const gate = createDeferred();
           reads.push({ label: params.label, signal: getAsyncWorkSignal(), release: gate.resolve });
           await gate.promise;
+          if (params.fail) {
+            throw new Error(`${params.label} failed`);
+          }
           return snapshot(params.label);
         },
       }),
@@ -99,11 +106,17 @@ describe("sessions usage snapshot reads", () => {
     expect((await first.result).sessions[0]?.key).toBe("before");
     expect((await joined.result).sessions[0]?.key).toBe("before");
 
-    const next = call({ label: "next" });
+    const failed = call({ label: "failed", fail: true });
     await nextEventLoopTurn();
-    expect(reads.map((read) => read.label)).toEqual(["before", "next"]);
+    expect(reads.map((read) => read.label)).toEqual(["before", "failed"]);
     reads[1]!.release();
-    expect((await next.result).sessions[0]?.key).toBe("next");
+    await expect(failed.result).rejects.toThrow("failed failed");
+
+    const retry = call({ label: "retry" });
+    await nextEventLoopTurn();
+    expect(reads.map((read) => read.label)).toEqual(["before", "failed", "retry"]);
+    reads[2]!.release();
+    expect((await retry.result).sessions[0]?.key).toBe("retry");
   });
 
   it("cancels the shared read only after every waiter disconnects", async () => {

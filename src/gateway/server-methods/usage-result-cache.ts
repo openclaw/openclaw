@@ -289,6 +289,7 @@ export async function loadSessionsUsageSnapshotCached(
             load: (signal) => runWithUsageRequestBudget(signal, loadOnce),
           }),
     canReuse: (result) =>
+      result.readRevision === revision &&
       !sessionsChangedSince(result.changeRevision, result.changeKeys) &&
       (result.summed !== undefined ||
         !params.visibilityIdentity ||
