@@ -27,6 +27,10 @@ const refusalCauses = {
     why: "The sign-in it was started with is no longer valid.",
     nextStep: "Reconnect to the Gateway, then send your message again.",
   },
+  "node-session-read-required": {
+    why: "This device has no connected operator that can read the session.",
+    nextStep: "Reconnect the companion app with session read access, then subscribe again.",
+  },
   "role-denies": {
     why: "Your role on this Gateway does not allow it.",
     nextStep: "Ask a Gateway admin to do it, or to add the permission to your role.",
@@ -34,6 +38,11 @@ const refusalCauses = {
   "owner-only": {
     why: "It needs the Gateway owner's authority, and this turn does not run with it.",
     nextStep: "Ask the Gateway owner to do it.",
+  },
+  "session-owner-required": {
+    why: "Only a trusted agent can do that when its owner asks directly.",
+    nextStep:
+      "If both conditions apply, omit the user field entirely, even if it is empty. Ask for a child session using normal delegation rules in all other cases.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
@@ -51,6 +60,10 @@ const refusalCauses = {
   "automation-host-sandbox-required": {
     why: "This automation runs on the computer running OpenClaw, but your role requires a sandbox.",
     nextStep: "Create an agent-turn automation in a sandboxed session.",
+  },
+  "managed-skill-read-only": {
+    why: "This run is read-only.",
+    nextStep: "Present the proposed skill change in your reply for later authorized application.",
   },
   "tool-policy-denies": {
     why: "This session's current tool policy does not allow it.",

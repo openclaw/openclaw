@@ -273,7 +273,6 @@ src/agents/bash-tools.exec-cron-grant.ts	2
 src/agents/bash-tools.exec-host-gateway.ts	1
 src/agents/bash-tools.exec-host-node-policy.ts	2
 src/agents/bash-tools.exec-host-shared.ts	3
-src/agents/btw-transcript.ts	6
 src/agents/cli-output-events.ts	4
 src/agents/cli-output-stream.ts	2
 src/agents/cli-runner.ts	1
@@ -362,7 +361,7 @@ src/agents/harness/node-execution-authority.ts	8
 src/agents/harness/selection.ts	1
 src/agents/harness/session-runtime-ownership.ts	6
 src/agents/harness/structured-input-execution.ts	1
-src/agents/harness/tool-authority.runtime.ts	13
+src/agents/harness/tool-authority.runtime.ts	12
 src/agents/internal-session-effects.ts	10
 src/agents/mcp-app-model-context.ts	1
 src/agents/mcp-http-transport.ts	2
@@ -468,7 +467,6 @@ src/agents/subagents/registry/subagent-registry-sweep-cleanup.ts	2
 src/agents/subagents/registry/subagent-registry-sweep-kill.ts	6
 src/agents/subagents/registry/subagent-registry-sweep-settle.ts	2
 src/agents/subagents/registry/subagent-registry-sweeper-retire.ts	7
-src/agents/subagents/registry/subagent-registry-typing.ts	1
 src/agents/subagents/registry/subagent-registry.mocks.shared.ts	1
 src/agents/subagents/registry/subagent-registry.ts	1
 src/agents/subagents/registry/subagent-requester-settle-identity.ts	6
@@ -502,7 +500,7 @@ src/agents/tools/message-tool-decision.ts	1
 src/agents/tools/message-tool-execution.ts	3
 src/agents/tools/message-tool-turn-authority.ts	1
 src/agents/tools/presence-tool-authority.ts	2
-src/agents/tools/scoped-session-access.ts	8
+src/agents/tools/scoped-session-access.ts	6
 src/agents/tools/session-portal-target.ts	13
 src/agents/tools/session-status-model.ts	2
 src/agents/tools/session-status-tool.ts	4
@@ -1405,7 +1403,7 @@ src/sessions/session-controller.queries.ts	2
 src/sessions/session-controller.rpc-sources.ts	8
 src/sessions/session-controller.session-reader.ts	4
 src/sessions/session-controller.stop-runtime.ts	1
-src/sessions/session-controller.tool-authority.ts	4
+src/sessions/session-controller.tool-authority.ts	3
 src/sessions/session-diff-baseline.ts	9
 src/sessions/session-diff.runtime.ts	2
 src/sessions/session-initialization.ts	4

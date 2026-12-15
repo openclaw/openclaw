@@ -160,10 +160,11 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     options: {
       continueFromTranscript: boolean;
       includeToolFailureInstruction?: boolean;
+      prompt?: string;
     },
   ): EmbeddedAgentRunResult {
     supersededRuntimeRetries += 1;
-    const basePrompt = continuationPrompt("reload");
+    const basePrompt = options.prompt ?? continuationPrompt("reload");
     return buildContinuation(input, assertActive, isTurnTainted, {
       continueFromTranscript: options.continueFromTranscript,
       prompt: options.includeToolFailureInstruction

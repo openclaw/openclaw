@@ -75,7 +75,6 @@ import {
   startSystemdService,
   stageSystemdService,
   stopSystemdService,
-  uninstallLegacySystemdUnits,
   uninstallSystemdService,
   isSystemUnitActiveAndEnabled,
   uninstallUserSystemdGatewayUnit,
@@ -1897,60 +1896,6 @@ describe("isSystemUnitActiveAndEnabled", () => {
       expect(execFileMock).toHaveBeenCalledTimes(active ? 1 : 2);
     },
   );
-});
-
-describe("uninstallLegacySystemdUnits", () => {
-  it.each([
-    ["", "EACCES"],
-    [".bak", "EIO"],
-  ])("reports legacy %s inspection failure %s before cleanup", async (suffix, code) => {
-    const env = { HOME: tempDirs.make("openclaw-legacy-inspection-") };
-    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
-    const inspectedPath = `${unitPath}${suffix}`;
-    const definition = "[Unit]\nDescription=Legacy inspection fixture\n";
-    await writeUnit(inspectedPath, definition);
-    const inspectionError = Object.assign(new Error("legacy inspection failed"), { code });
-    vi.spyOn(fs, "access").mockImplementation(async (pathname, mode) => {
-      if (pathLikeToString(pathname) === inspectedPath) {
-        throw inspectionError;
-      }
-      return access(pathname, mode);
-    });
-    execFileMock.mockImplementation(async (_command, args) =>
-      args[0] === "--version"
-        ? nativeExit("systemd 252")
-        : failure("disabled", { stdout: "disabled" }),
-    );
-    const { write, stdout } = captureOutput();
-
-    await expect(uninstallLegacySystemdUnits({ env, stdout })).rejects.toBe(inspectionError);
-    await expect(fs.readFile(inspectedPath, "utf8")).resolves.toBe(definition);
-    expect(write).not.toHaveBeenCalled();
-  });
-
-  it("discovers and removes an orphaned legacy backup", async () => {
-    const tempHomeRoot = tempDirs.make("openclaw-legacy-backup-");
-    const env = { HOME: path.join(tempHomeRoot, "home") };
-    const backupPath = path.join(
-      env.HOME,
-      ".config",
-      "systemd",
-      "user",
-      "clawdbot-gateway.service.bak",
-    );
-    await writeUnit(backupPath, "Environment=OPENCLAW_GATEWAY_TOKEN=legacy-token\n", 0o600);
-    execFileMock.mockImplementation(async (_command, args) =>
-      args[1] === "is-enabled" ? failure("disabled", { stdout: "disabled" }) : nativeExit(),
-    );
-
-    const units = await uninstallLegacySystemdUnits({
-      env,
-      stdout: captureOutput().stdout,
-    });
-
-    expect(units).toMatchObject([{ name: "clawdbot-gateway" }]);
-    await expectFiles({ [backupPath]: null });
-  });
 });
 
 it.each(["absent", "reload-failed"] as const)(

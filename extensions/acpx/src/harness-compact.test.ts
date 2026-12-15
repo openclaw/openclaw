@@ -108,6 +108,9 @@ function makeRuntime(
   return {
     ensureSession: vi.fn(async () => ({ sessionKey: "native" })),
     advertisesHttpMcp: vi.fn(async () => false),
+    advertisesAntigravity: vi.fn(async () => false),
+    advertisesSystemPromptAppend: vi.fn(async () => false),
+    getCapabilities: vi.fn(async () => ({ controls: [], steer: false })),
     findSession: vi.fn(async () => ({ sessionKey: "native" })),
     getStatus: vi.fn(async () => ({
       models: { currentModelId: "test-model" },
@@ -155,6 +158,7 @@ async function runTurn(runtime: CompleteAcpRuntime) {
       hasPersisted: () => true,
       isBlocked: () => false,
       getAdmissionReceipt: () => ({ entryId: "user-entry-2" }),
+      resolveMessage: async () => undefined,
       persistApproved: async () => {},
     },
     workspaceDir: testState.workspaceDir,

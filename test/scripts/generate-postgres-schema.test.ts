@@ -11,7 +11,6 @@ import {
 } from "../../scripts/generate-postgres-schema.mts";
 import { catalog as readCatalog, portTables } from "../../scripts/lib/postgres-schema-catalog.mts";
 import { generateSqliteSchemaCatalogs } from "../../scripts/lib/sqlite-schema-generation.mts";
-import type statePortMetadata from "../../src/state/postgres-schema.generated/state-port.json";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -38,17 +37,6 @@ function fixture(sql: string) {
 }
 
 describe("PostgreSQL schema generation", () => {
-  it("bounds state port metadata to compact allocation facts", async () => {
-    const { files } = await generatePostgresSchemas(root);
-    const metadata: typeof statePortMetadata = JSON.parse(files["state-port.json"]!);
-    const schemas = [metadata, ...metadata.fragments];
-    expect(Buffer.byteLength(files["state-port.json"]!)).toBeLessThan(60_000);
-    expect(schemas.some((schema) => "sqlite" in schema || "objects" in schema)).toBe(false);
-    expect(schemas.flatMap((schema) => schema.tables).some((table) => "columns" in table)).toBe(
-      false,
-    );
-  });
-
   it("emits null-safe agent triggers and pending search metadata", async () => {
     const { files, report } = await generatePostgresSchemas(root);
     expect(JSON.parse(files["manifest.json"]!).pendingCapabilities).toEqual(
@@ -75,6 +63,24 @@ describe("PostgreSQL schema generation", () => {
       expect(files["agent.postgres.sql"]).toContain(index?.sql);
       expect(files["agent-runtime.ts"]).toContain(name);
     }
+  });
+
+  it("keeps the same-version cold cleanup mark table SQLite-only", async () => {
+    const { files, report } = await generatePostgresSchemas(root);
+    const table = "session_transcript_cold_cleanup_marks";
+    const objects = report.catalogs.agent!.objects.filter((item) => item.table === table);
+    expect(objects.map(({ kind }) => kind)).toContain("table");
+    for (const item of objects) {
+      expect(item).toMatchObject({ sql: null, category: "same-version SQLite table" });
+    }
+    expect(report.catalogs.agent!.tables.map(({ name }) => name)).not.toContain(table);
+    expect(files["agent.postgres.sql"]).not.toContain(table);
+    expect(files["agent-runtime.ts"]).not.toContain(table);
+    const port = JSON.parse(files["agent-port.json"]!) as {
+      tables: { name: string }[];
+      sqliteTables: { name: string }[];
+    };
+    expect([...port.tables, ...port.sqliteTables].map(({ name }) => name)).not.toContain(table);
   });
 
   it("refuses unsupported agent objects and trigger bodies", async () => {

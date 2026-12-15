@@ -926,6 +926,8 @@ If **New session** reports `git worktree add failed`, read the termination reaso
 
 `timed out after 300 seconds` means a worktree checkout reached its five-minute limit. Other Git commands report `timed out after 120 seconds` at their two-minute limit. Check repository access and available disk space on the Gateway host. A signal or nonzero exit status alone does not establish a timeout; use any accompanying `fatal:` or `error:` detail to investigate. An output-limit error means the command exceeded its output capture limit.
 
+Automatic base selection gives remote discovery 30 seconds and fetch 60 seconds. If a fetch fails and its Git processes have stopped, OpenClaw can use the last-fetched remote default. A refresh that fails before checkout creation leaves the requested checkout slot available for retry.
+
 If allocation ownership is lost during creation, cleanup is best effort. Without cleanup authority, OpenClaw preserves the checkout and branch; manual cleanup or another worktree name may be required. Before another creation attempt after a cleanup failure, inspect `git -C <repo-root> worktree list` and `git -C <repo-root> branch --list 'openclaw/*'` for partial state. A failed creation does not guarantee that its checkout and branch were removed. Do not delete a checkout or branch without checking whether it contains work you need.
 
 If a checkout's `.git` link points to missing administrative files, OpenClaw preserves its files and refuses to reuse it. Restore the original repository metadata before using `git worktree repair` from that repository. A different clone with the same remote URL does not recover the missing index or unpushed history; do not replace the link or rebuild the index without verifying the original metadata.
@@ -1043,7 +1045,18 @@ Run-end cleanup records its outcome on the worktree record: lossless removal, re
 
 Ordinary forced checkout removal first renames the captured file tree, then lets Git remove the original registration. File deletion runs serially in the background, so cleanup can release the checkout name without waiting for every file to be unlinked. A deletion failure logs the retained directory. In the default state-owned worktree root, the Gateway’s startup and periodic garbage collection can resume deletion after a restart. If the retired directory still has a `.git` marker, GC resumes only when its name identifies an already-removed registry record in the same parent, the marker is a plain linked-worktree pointer to missing metadata in that record's verified repository, and Git lists neither path. GC preserves legacy retired directories that still have a marker and leaves unregistered directories in custom roots alone. Non-force lossless removal and explicit interrupted-removal recovery keep Git's final check and joined file deletion.
 
-Retired-tree deletion pauses for 100 ms between batches of at most 128 entries
+On Linux, the cleanup worker uses `btrfs subvolume delete` for a retired checkout
+that is a Btrfs subvolume when the command and filesystem permissions allow it.
+The checkout path disappears when the deletion succeeds. Btrfs reclaims its space
+asynchronously. This operation applies to the whole subvolume, including files
+with inode flags such as immutable. Managed worktree run leases protect active
+runs at removal admission. Linux cleanup checks visible process working directories,
+including bind-mounted paths, before deleting a retired checkout. It defers deletion
+when a process uses the checkout, or when a visible working directory on the same
+filesystem cannot be resolved to its backing path. Mounted filesystems in the
+retired checkout also defer deletion.
+
+Other checkouts use batched deletion, which pauses for 100 ms between batches of at most 128 entries
 or 8 MiB of apparent file bytes. An individual larger file occupies its own batch;
 file sizes do not measure physical space reclaimed from shared extents. Between
 batches, the existing host pressure probe checks sustained I/O stalls and current
@@ -1051,14 +1064,23 @@ or recent slow btrfs commits. On Linux, a current or newly observed commit takin
 at least 500 ms yields the pass even when PSI is low. Deletion also checks the retired
 root's btrfs metadata reservation counter: it pauses at 40 GiB and resumes below
 20 GiB, allowing delayed-reference work to drain even when commits remain fast.
-Missing or inaccessible counters leave ordinary pacing in place. Linux removal
-passes yield after 30 seconds or observed pressure. The serialized deletion owner
-then leaves the queue quiet for 30 seconds and resumes the remaining files behind
-already queued siblings. Resumed passes wait below the 20 GiB reservation watermark;
-completed historical commit samples do not repeatedly block them. Pending ownership
+Missing or inaccessible counters leave ordinary pacing in place. A Linux pass
+that reaches its 30-second time budget rejoins the back of the deletion queue.
+When a pass sees I/O pressure, the deletion queue waits 30 seconds before any
+checkout can resume. A resumed pass initially uses the 20 GiB reservation watermark.
+Each pass ignores completed commits from before its first sample. Pending ownership
 protects unfinished trees from orphan GC across passes. Each child retains a separate
 30-minute timeout for stalled operations; a single filesystem call can exceed the
 pass budget. Pacing bounds unlink bursts, but does not guarantee the latency of a filesystem transaction shared with other writers.
+
+The cleanup receipt and Gateway health log include a count of retired checkout
+directories under the default worktree root at the start of the sweep. The
+receipt's `retiredCheckoutBacklog` reports directory count and apparent file bytes.
+When directory enumeration reaches its budget or encounters unreadable repository
+directories, both totals are lower bounds and the receipt sets
+`directoriesComplete` and `bytesComplete` to false. A bounded or incomplete file
+scan sets `bytesComplete` to false. Shared file extents can keep some of those bytes
+allocated after deletion.
 
 Orphan cleanup shares the serialized, paced deletion worker and leaves queued or active background deletions with their owner. Interrupted deletion can be reclaimed by a later orphan sweep. Orphan cleanup retries permission-denied deletion once after restoring owner write permission on directories owned by the Gateway user. It never changes file permissions or follows symlink targets. If deletion still fails, cleanup reports the orphan and warns once while continuing with other orphans. Automatic passes skip that directory until the Gateway restarts, the directory is replaced, or you run `openclaw worktrees gc --retry-deferred` after repairing access. Spawn broker unavailability instead pauses orphan cleanup until the next sweep, which retries automatically. Gateway orphan deletion shares the removal rate limit and host I/O backoff with checkout and template cleanup.
 

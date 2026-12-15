@@ -27,6 +27,7 @@ import {
 } from "../config/sessions/session-restart-recovery.js";
 import {
   createLiveRestartResumeMarker,
+  isCompletedRequesterSettleTurn,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
   restartResumeSelectionOwnsRetainedRun,
@@ -54,6 +55,7 @@ import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-w
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
+import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
@@ -132,6 +134,7 @@ async function persistRunningSessions(
         session: SessionIdentity;
         sessionKey: string;
         sessionId: string;
+        marked?: true;
         notice?: RestartResumeNotice;
       };
       const replacement = {
@@ -169,7 +172,12 @@ async function persistRunningSessions(
               continue;
             }
             const savedSession = { session, sessionKey, sessionId: entry.sessionId };
-            if (!session.needsResume) {
+            const completedSettleWait =
+              session.parked &&
+              !session.interruptedOperation &&
+              !session.sourceRunId &&
+              isCompletedRequesterSettleTurn(entry);
+            if (!session.needsResume || completedSettleWait) {
               preserve.push(savedSession);
               summary.record(
                 session.agentId,
@@ -206,7 +214,7 @@ async function persistRunningSessions(
               selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"
                 ? getAgentRunContext(session.sourceRunId)?.onRestartResumeSaved
                 : undefined;
-            preserve.push({ ...savedSession, notice });
+            preserve.push({ ...savedSession, marked: true, notice });
           }
           const queued = preserve.length
             ? await captureSessionQueuedInputsForRestart(first, preserve)
@@ -227,8 +235,8 @@ async function persistRunningSessions(
         },
       );
       saved.queued?.preserve();
-      for (const { session, notice } of saved.sessions) {
-        if (session.needsResume) {
+      for (const { session, marked, notice } of saved.sessions) {
+        if (marked) {
           summary.record(session.agentId, session.sessionKey, "marked");
         }
         if (notice) {
@@ -628,6 +636,7 @@ async function resumeRestartStore(
           try {
             const memoryImport = marker.memoryImport;
             const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
+            const operatorSource = selectRestartResumeOperatorSource(entry, marker);
             authority = await prepareSessionSystemTurnAuthority({
               context,
               ...target,
@@ -635,7 +644,7 @@ async function resumeRestartStore(
               sessionKey,
               sessionId: entry.sessionId,
               preserveRecordedSource: true,
-              operatorSource: selectRestartResumeOperatorSource(entry, marker),
+              operatorSource,
               requiredQueuedStartScope,
               assertCurrent: () => signal.throwIfAborted(),
             });
@@ -687,6 +696,18 @@ async function resumeRestartStore(
             const unresolved = checked?.pendingShellCalls;
             const originalRoute =
               unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
+            const showProgress =
+              !childResume &&
+              !memoryImport &&
+              !parked &&
+              (operatorSource.kind === "channel" || operatorSource.kind === "channel-owner") &&
+              resolveSendPolicy({
+                cfg: context.getRuntimeConfig(),
+                entry,
+                sessionKey,
+                channel: originalRoute?.channel ?? captured.deliveryContext?.channel,
+                chatType: entry.chatType,
+              }) === "allow";
             admissionStage = "session-event";
             const receipt = withPluginRuntimeGatewayContextResolver(
               context.resolveGatewayContext,
@@ -697,6 +718,7 @@ async function resumeRestartStore(
                     agentId,
                     sessionKey,
                     source: "restart",
+                    restartProgress: showProgress ? context.lifecycleRuntime : undefined,
                     sourceRunId: marker.sourceRunId,
                     memoryImport,
                     assertAcceptanceCurrent: memoryImport ? authority?.assertCurrent : undefined,
