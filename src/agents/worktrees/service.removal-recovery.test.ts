@@ -18,6 +18,7 @@ import {
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
+import { gitlinkSnapshotPrefix } from "./snapshot-ref.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -128,12 +129,44 @@ describe("interrupted ordinary worktree removal recovery", () => {
     };
   };
   const pinsPreserved = async () => {
-    expect(await git(repo, "rev-parse", `refs/openclaw/snapshots/${record.id}`)).toBe(snapshot);
+    expect(
+      await git(repo, "rev-parse", record.snapshotRef ?? `refs/openclaw/snapshots/${record.id}`),
+    ).toBe(snapshot);
     expect(await git(repo, "rev-parse", `refs/openclaw/removals/${record.id}`)).toBe(snapshot);
     expect(getRegistryWorktree(env, record.id)?.removedAt).toBeUndefined();
   };
+  const prepareCleanGitlinkSnapshot = async () => {
+    const gitfile = path.join(record.path, ".git");
+    await fs.writeFile(gitfile, `gitdir: ${admin}\n`, { flag: "wx", mode: 0o600 });
+    const gitlinkPath = "projects/horizon-base";
+    await fs.writeFile(
+      path.join(record.path, ".gitmodules"),
+      `[submodule "horizon-base"]\n\tpath = ${gitlinkPath}\n\turl = https://example.invalid/horizon-base\n`,
+    );
+    await git(record.path, "add", ".gitmodules");
+    await git(
+      record.path,
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `160000,${fixtureHead},${gitlinkPath}`,
+    );
+    const tree = await git(record.path, "write-tree");
+    snapshot = await git(repo, "commit-tree", tree, "-p", head, "-m", "clean gitlink capture");
+    const cleanSnapshotRef = `refs/openclaw/snapshots/clean-v1/${record.id}`;
+    await git(repo, "update-ref", `refs/heads/${record.branch}`, snapshot);
+    head = snapshot;
+    await git(repo, "update-ref", "-d", `refs/openclaw/snapshots/${record.id}`);
+    await git(repo, "update-ref", cleanSnapshotRef, snapshot);
+    await git(repo, "update-ref", `refs/openclaw/removals/${record.id}`, snapshot);
+    record = { ...record, snapshotRef: cleanSnapshotRef };
+    await updateRegistryWorktree(env, record.id, { snapshotRef: cleanSnapshotRef });
+    expect(await git(repo, "ls-tree", snapshot, "--", gitlinkPath)).toMatch(/^160000 commit /);
+    await fs.rm(path.join(record.path, gitlinkPath), { recursive: true, force: true });
+    await fs.unlink(gitfile);
+  };
 
-  it.each(["capture", "head"])(
+  it.each(["capture", "head", "gitlink", "clean-gitlink"])(
     "reconstructs missing files without force and retains the original %s recovery point",
     async (kind) => {
       if (kind === "head") {
@@ -143,6 +176,14 @@ describe("interrupted ordinary worktree removal recovery", () => {
         await git(repo, "update-ref", record.snapshotRef!, snapshot);
         await git(repo, "update-ref", `refs/openclaw/removals/${record.id}`, snapshot);
         await updateRegistryWorktree(env, record.id, { snapshotRef: record.snapshotRef });
+      } else if (kind === "gitlink") {
+        await git(repo, "update-ref", "-d", `refs/openclaw/snapshots/${record.id}`);
+        record = { ...record, snapshotRef: `${gitlinkSnapshotPrefix}${record.id}` };
+        await git(repo, "update-ref", record.snapshotRef!, snapshot);
+        await git(repo, "update-ref", `refs/openclaw/removals/${record.id}`, snapshot);
+        await updateRegistryWorktree(env, record.id, { snapshotRef: record.snapshotRef });
+      } else if (kind === "clean-gitlink") {
+        await prepareCleanGitlinkSnapshot();
       }
       const sibling = path.join(root, "sibling");
       await git(repo, "worktree", "add", "--detach", sibling);
@@ -153,7 +194,11 @@ describe("interrupted ordinary worktree removal recovery", () => {
         if (argv.includes("worktree") && argv.includes("remove")) {
           expect(argv).not.toContain("--force");
         }
-        return await run(argv, options);
+        const result = await run(argv, options);
+        if (kind === "clean-gitlink" && argv.includes("checkout-index")) {
+          expect(await fs.readdir(path.join(record.path, "projects/horizon-base"))).toEqual([]);
+        }
+        return result;
       });
       await expect(recover()).resolves.toMatchObject({
         removed: true,
