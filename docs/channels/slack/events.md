@@ -12,7 +12,8 @@ Which Slack events OpenClaw observes, and what it does with them.
 
 ## Events and operational behavior
 
-- Edits and deletions create system events. When a queued direct message starts its own turn, OpenClaw waits up to three seconds for Slack to return the latest text. If the lookup fails or times out, OpenClaw uses the latest edit it received from the sender, or the original text if no edit arrived. The Slack client can still retry in the background and use API capacity. Late results and edits leave replies already in progress unchanged. This check skips slash commands and messages grouped into one reply.
+- Edits and deletions create system events. When a queued direct message starts its own turn, OpenClaw checks Slack only if it received a change to the sender's text while the message waited. If Slack misses or delays the edit notification, OpenClaw uses the original text without a lookup.
+- For changed messages, OpenClaw waits up to three seconds and uses the newest edit it received if the lookup fails or times out. Slack can still retry in the background and use API capacity. Late results and edits leave replies already in progress unchanged. This check skips slash commands and messages grouped into one reply.
 - Thread broadcasts ("Also send to channel" thread replies) are processed as normal user messages.
 - Reaction add/remove events are mapped into system events.
 - If the system-event queue is full, its warning counts the waiting notices by source (for example, `slack:reaction`) and names the source it refused. Unrecognized sources appear as `unknown`.

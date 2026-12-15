@@ -77,26 +77,27 @@ function slackQueuedMessage(
   if (!rawText || !rawText.startsWith(primary) || !agentText?.endsWith(rawText)) {
     return undefined;
   }
-  const rows: QueuedSlackMessage[] = [];
-  const queuedText = () =>
+  const rows: (QueuedSlackMessage & { original: string })[] = [];
+  const queuedText = (field: "original" | "text") =>
     rows
-      .map((row) => row.text)
+      .map((row) => row[field])
       .filter(Boolean)
       .join("\n")
       .trim()
       .replace(/\r\n?/g, "\n");
-  let originalText = "";
   return {
     onDeferred() {
       const pending = (ctx.queuedMessages ??= new Map());
       for (const { message } of entries) {
+        const text =
+          resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }) ?? "";
         rows.push({
           user: message.user,
           editedAt: Number(message.edited?.ts ?? message.ts ?? 0),
-          text: resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }) ?? "",
+          text,
+          original: text,
         });
       }
-      originalText = queuedText();
       for (const [key, index] of keys) {
         pending.set(key, rows[index]!);
       }
@@ -110,6 +111,9 @@ function slackQueuedMessage(
     },
     original: agentText,
     async read(signal: AbortSignal) {
+      if (rows.every((row) => row.text === row.original)) {
+        return undefined;
+      }
       const deadline = performance.now() + QUEUED_REFRESH_BUDGET_MS;
       const lookup = async <T>(read: () => Promise<T>) => {
         signal.throwIfAborted();
@@ -120,6 +124,10 @@ function slackQueuedMessage(
       };
       const { readSlackMessages } = await import("../actions.js");
       for (const [i, { message, opts }] of entries.entries()) {
+        const row = rows[i]!;
+        if (row.text === row.original) {
+          continue;
+        }
         const result = message.ts
           ? await lookup(() =>
               readSlackMessages(message.channel, {
@@ -132,7 +140,6 @@ function slackQueuedMessage(
             ).catch(() => undefined)
           : undefined;
         const current = result?.messages[0];
-        const row = rows[i]!;
         const editedAt = Number(current?.edited?.ts ?? current?.ts);
         if (current && current.user === row.user && editedAt >= row.editedAt) {
           row.text =
@@ -140,7 +147,8 @@ function slackQueuedMessage(
           row.editedAt = editedAt;
         }
       }
-      let latest = queuedText();
+      const originalText = queuedText("original");
+      let latest = queuedText("text");
       if (latest === originalText) {
         return undefined;
       }
@@ -157,7 +165,7 @@ function slackQueuedMessage(
       while (latest !== originalText) {
         signal.throwIfAborted();
         const resolved = await content.resolveSlackUserMentions([latest], resolveName, names);
-        const updated = queuedText();
+        const updated = queuedText("text");
         if (updated === latest) {
           const supplemental = rawText.slice(primary.length).replace(/^\n/, "");
           const body = [resolved.render(latest), supplemental].filter(Boolean).join("\n");
