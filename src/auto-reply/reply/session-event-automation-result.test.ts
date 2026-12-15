@@ -56,6 +56,7 @@ import {
 import { cronTestDeps, cronTestInput } from "../../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../../cron/service.js";
 import { writeCronStoreSnapshot } from "../../cron/service.test-harness.js";
+import { computeJobNextRunAtMs } from "../../cron/service/jobs-scheduling.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { markInterruptedStartupRun } from "../../cron/service/startup-run-repair.js";
 import {
@@ -63,7 +64,6 @@ import {
   type DeferredCronNotifications,
 } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
-import { resolveDeferredReceiverRunAt } from "../../cron/service/wake.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import { projectCronJobThroughStorageCodec } from "../../cron/store/row-codec.js";
 import type { CronStoredJob } from "../../cron/types.js";
@@ -419,6 +419,7 @@ it.for(noticeExposureCases)(
         nowMs: () => now,
       });
       const cron = new CronService(deps);
+      onTestFinished(resetSystemEventsForTest);
       onTestFinished(() => cron.stop());
       const schedule = terminalHook
         ? ({ kind: "every", everyMs: 60_000 } as const)
@@ -830,7 +831,7 @@ it.for(noticeExposureCases)(
       );
       let next: number | undefined;
       if (phase === "snapshot failure, next webhook during retry") {
-        next = resolveDeferredReceiverRunAt(retry, retry.state.runningAtMs);
+        next = computeJobNextRunAtMs(retry, retry.state.runningAtMs, { preserveEveryAnchor: true });
         await notices.markExposure!(notices.assertCurrent);
         expect(next).toBeGreaterThan(retry.state.runningAtMs);
         await restored.deferSessionEvent("Next import", retry, undefined, () => {}, next!);
