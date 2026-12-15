@@ -1456,12 +1456,16 @@ exec ${shellEscape(bash)} "$@"
     const record = f.readJson();
     const children = reconstructAdmissionEvaluations(record);
     expect(children).toHaveLength(3);
-    expect(children[1].contracts[0].files).toEqual(
-      expect.arrayContaining([
-        { source: "tooling", path: "scripts/e2e/lib/codex-on-demand/assertions.mjs" },
-        { source: "tooling", path: "scripts/e2e/lib/codex-on-demand/doctor-checks.mjs" },
-      ]),
-    );
+    expect(children[1]).toMatchObject({
+      contracts: [
+        {
+          files: expect.arrayContaining([
+            { source: "tooling", path: "scripts/e2e/lib/codex-on-demand/assertions.mjs" },
+            { source: "tooling", path: "scripts/e2e/lib/codex-on-demand/doctor-checks.mjs" },
+          ]),
+        },
+      ],
+    });
     const extra = "scripts/e2e/lib/codex-install-utils.mjs";
     for (const [index, child] of children.entries()) {
       const toolingPaths = child.sources.tooling.map(({ path }) => path);
