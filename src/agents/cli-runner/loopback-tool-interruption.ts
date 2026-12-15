@@ -8,10 +8,10 @@ export async function runLoopbackTool(
   tool: AnyAgentTool,
   runId: string | undefined,
   ...[toolCallId, args, signal]: Parameters<AnyAgentTool["execute"]>
-): ReturnType<AnyAgentTool["execute"]> {
+): Promise<{ result: Awaited<ReturnType<AnyAgentTool["execute"]>>; interrupted: boolean }> {
   const { interruptible } = tool;
   if (!runId || !(typeof interruptible === "function" ? interruptible(args) : interruptible)) {
-    return await tool.execute(toolCallId, args, signal);
+    return { result: await tool.execute(toolCallId, args, signal), interrupted: false };
   }
   const wait = { runId, interruptions: new ToolInterruptions() };
   const interruption = wait.interruptions.register(
@@ -25,10 +25,12 @@ export async function runLoopbackTool(
     const result = await interruption.run(() =>
       tool.execute(toolCallId, args, interruption.signal),
     );
-    return interruption.interrupted ? interruptedResult(result) : result;
+    return interruption.interrupted
+      ? { result: interruptedResult(result), interrupted: true }
+      : { result, interrupted: false };
   } catch (error) {
     if (interruption.interrupted && !signal?.aborted) {
-      return interruptedResult();
+      return { result: interruptedResult(), interrupted: true };
     }
     throw error;
   } finally {

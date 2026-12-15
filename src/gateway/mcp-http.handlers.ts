@@ -3,6 +3,7 @@ import type { ContentBlock } from "@modelcontextprotocol/client";
 import { ContentBlockSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
+import { USER_TOOL_INTERRUPTION_MESSAGE } from "../../packages/agent-core/src/tool-interruption.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
 import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption.js";
@@ -253,10 +254,10 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       return { message: "Tool call authorization expired" };
     }
     assertGatewayToolPolicy(finalizedToolArgs);
-    let result: Awaited<ReturnType<typeof tool.execute>>;
+    let execution: Awaited<ReturnType<typeof runLoopbackTool>>;
     try {
       const { authorizeToolCall } = params;
-      result = await runWithSessionMcpToolCallAuthority(
+      execution = await runWithSessionMcpToolCallAuthority(
         authorizeToolCall &&
           (() => {
             if (!authorizeToolCall()) {
@@ -276,6 +277,15 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       throw tool.resultContentSource === "network"
         ? protectNetworkToolExecutionError(error, "tool execution failed", params.signal)
         : error;
+    }
+    const { result, interrupted } = execution;
+    if (interrupted) {
+      reportToolCallResult(
+        { outcome: "cancelled", result },
+        result,
+        USER_TOOL_INTERRUPTION_MESSAGE,
+      );
+      return { value: params.present(result, false) };
     }
     const refusal = readToolExecutionRefusal(result);
     const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);

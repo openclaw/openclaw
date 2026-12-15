@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import type {
   CliBackendExecuteContext,
-  CliBackendInputImage,
+  CliBackendMessageInjection,
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionHandle,
   CliBackendToolPermissionResult,
@@ -244,9 +244,7 @@ async function injectInput(
   turn: ClaudeCliTurn,
   text: string,
   withCurrent: (submit: () => void) => Promise<void>,
-  options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
-    images?: readonly CliBackendInputImage[];
-  },
+  options?: Parameters<CliBackendMessageInjection["queueMessage"]>[2],
 ) {
   const uuid = randomUUID();
   const started = createDeferred<void>();
@@ -278,6 +276,7 @@ async function injectInput(
     turn.injectedInputs.delete(uuid);
     throw error;
   }
+  options?.onInputWritten?.();
   await started.promise;
   const { nativeSessionId: cliSessionId } = session;
   return cliSessionId ? { cliSessionId, externalId: uuid } : undefined;

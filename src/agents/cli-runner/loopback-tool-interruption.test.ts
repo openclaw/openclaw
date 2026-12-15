@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { expect, it } from "vitest";
 import { handleMcpJsonRpc } from "../../gateway/mcp-http.handlers.js";
+import type { McpLoopbackToolCallOutcome } from "../../gateway/mcp-http.loopback-runtime.js";
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { AnyAgentTool } from "../tools/common.js";
@@ -10,6 +11,7 @@ const RUN_ID = "cli-run";
 
 it("only a user message ends the current tool waits of a CLI run", async () => {
   const stop = new AbortController();
+  const outcomes: Record<string, McpLoopbackToolCallOutcome> = {};
   const waits: { signal?: AbortSignal; finish: () => void }[] = [];
   const tool: AnyAgentTool = {
     name: "process",
@@ -48,15 +50,25 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
       toolSchema: buildMcpToolSchema([tool]),
       hookContext: { runId },
       signal,
+      onToolCallResult: (result) => {
+        outcomes[action] = result;
+      },
     });
     return (response as { result: unknown }).result;
   };
   const acknowledged = createDeferredCore();
+  let write: "succeeds" | "fails" | "is not reported" = "succeeds";
   const injection = createSteeredCliMessageInjection({
     getInjection: () => ({
       isAvailable: () => true,
-      queueMessage: async (_text, withCurrent) => {
+      queueMessage: async (_text, withCurrent, options) => {
         await withCurrent(() => {});
+        if (write === "fails") {
+          throw new Error("write EPIPE");
+        }
+        if (write === "succeeds") {
+          options?.onInputWritten?.();
+        }
         await acknowledged.promise;
       },
     }),
@@ -77,6 +89,12 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
 
   const internal = steer({});
   await new Promise(setImmediate);
+  write = "fails";
+  await expect(steer({ isInboundUserMessage: true })).rejects.toThrow("write EPIPE");
+  write = "is not reported";
+  const unreported = steer({ isInboundUserMessage: true });
+  await new Promise(setImmediate);
+  write = "succeeds";
   expect(waits.filter(({ signal }) => signal?.aborted)).toEqual([]);
 
   const user = steer({ isInboundUserReply: true });
@@ -92,6 +110,11 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
     isError: false,
   });
 
+  expect(outcomes).toMatchObject({
+    poll: { outcome: "cancelled", result: { details: { status: "interrupted" } } },
+    sleep: { outcome: "cancelled", result: { details: { status: "interrupted" } } },
+  });
+
   stop.abort();
   await expect(stopped).resolves.toEqual({
     content: [{ type: "text", text: "Run stopped." }],
@@ -101,7 +124,7 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
   untouched.push(call("poll"));
   await expect.poll(() => waits.length).toBe(6);
   acknowledged.resolve();
-  await Promise.all([internal, user]);
+  await Promise.all([internal, unreported, user]);
   for (const { finish } of waits) {
     finish();
   }

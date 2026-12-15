@@ -26,6 +26,7 @@ import {
   waitForProcessExit,
   withClaudeCliTestDeadline,
 } from "./cli-runtime.test-support.js";
+import * as cliTransport from "./cli-transport.js";
 import { executeClaudeCli, type ClaudeCliExecuteContext } from "./cli.runtime.js";
 
 const harness = createCliTestHarness("openclaw-claude-protocol-");
@@ -902,6 +903,39 @@ describe("Claude native stdio boundary", () => {
       expectFinalResults(await running, 1);
     },
   );
+
+  it.each([true, false])("reports only written input (write succeeds: %s)", async (succeeds) => {
+    const create = cliTransport.createClaudeCliTransport;
+    let transport: Awaited<ReturnType<typeof create>> | undefined;
+    vi.spyOn(cliTransport, "createClaudeCliTransport").mockImplementation(async (params) => {
+      transport = await create(params);
+      return transport;
+    });
+    const { injection } = await startInjection("steer-refused");
+    const live = expectDefined(transport, "Claude CLI transport");
+    const send = live.send.bind(live);
+    const write = createDeferred<void>();
+    vi.spyOn(live, "send").mockImplementationOnce(async (message) => {
+      await write.promise;
+      await send(message);
+    });
+    const onInputWritten = vi.fn();
+    const receipt = injection.queueMessage("late input", async (submit) => submit(), {
+      onInputWritten,
+    });
+    void receipt.catch(() => {});
+    await new Promise(setImmediate);
+    expect(onInputWritten).not.toHaveBeenCalled();
+    if (succeeds) {
+      write.resolve();
+    } else {
+      write.reject(new Error("write EPIPE"));
+    }
+    await expect(receipt).rejects.toThrow(
+      succeeds ? "Claude CLI refused the injected input." : "write EPIPE",
+    );
+    expect(onInputWritten).toHaveBeenCalledTimes(succeeds ? 1 : 0);
+  });
 
   it("rejects injected input when authority fails at the write", async () => {
     const { context, injection } = await startInjection("steer-merged");
