@@ -377,16 +377,19 @@ function hasSensitiveConfigValue(
   path: string[],
   value: unknown,
   metadata: SystemAgentConfigRedactionMetadata,
+  contextualArgvEntry = false,
 ): boolean {
   const argvPath = contextualArgsConfigPathKind(path, metadata);
-  if (argvPath === "entry") {
+  if (argvPath === "entry" && !contextualArgvEntry) {
     return true;
   }
   if (argvPath === "array") {
     if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) {
       return true;
     }
-    return redactConfigArgv(value).some((entry, index) => entry !== value[index]);
+    if (redactConfigArgv(value).some((entry, index) => entry !== value[index])) {
+      return true;
+    }
   }
   const secretRef = isConfigRecordDestination(path, metadata) ? null : configObjectSecretRef(value);
   if (
@@ -414,7 +417,7 @@ function hasSensitiveConfigValue(
   }
   if (Array.isArray(value)) {
     return value.some((entry, index) =>
-      hasSensitiveConfigValue([...path, String(index)], entry, metadata),
+      hasSensitiveConfigValue([...path, String(index)], entry, metadata, argvPath === "array"),
     );
   }
   if (value && typeof value === "object") {

@@ -250,6 +250,53 @@ describe("configuration approval evidence", () => {
     }
   });
 
+  it.each(["workers.*.args", "workers.*.args.*"])(
+    "retains owner sensitivity at %s when argv is declared",
+    (sensitivePath) => {
+      const snapshot = createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "positional-proof",
+            origin: "config",
+            configSchema: {
+              type: "object",
+              properties: {
+                workers: {
+                  type: "object",
+                  additionalProperties: {
+                    type: "object",
+                    properties: {
+                      command: { type: "string" },
+                      args: { type: "array", items: { type: "string" } },
+                    },
+                  },
+                },
+              },
+            },
+            configUiHints: { [sensitivePath]: { sensitive: true } },
+            configContracts: { argvPaths: ["workers.*.args"] },
+          },
+        ],
+      });
+      const config: OpenClawConfig = {
+        plugins: { entries: { "positional-proof": { enabled: true } } },
+      };
+      withPluginMetadataSnapshotScope(
+        snapshot,
+        () => {
+          setRuntimeConfigSnapshot(config, config);
+          const path = "plugins.entries.positional-proof.config.workers.docs.args";
+          const args = ["synthetic-positional-credential"];
+          expect(isSystemAgentSensitiveConfigValueImpl(path, args)).toBe(true);
+          expect(configSet(path, args)).toEqual({
+            description: `set config ${path} to ["<redacted>"]`,
+          });
+        },
+        { config },
+      );
+    },
+  );
+
   it.each([
     "mcp.servers.docs",
     "nodeHost.mcp.servers.docs",
