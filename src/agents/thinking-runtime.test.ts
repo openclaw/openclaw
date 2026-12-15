@@ -8,6 +8,7 @@ import {
 import { restoreRegisteredAgentHarnesses } from "./harness/registry.test-support.js";
 import type { AgentHarness } from "./harness/types.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
+import { makeSingleProviderConfig } from "./test-helpers/provider-model-fixture.js";
 import {
   hasResolvedThinkingCatalogEntry,
   resolveCandidateThinkingLevel,
@@ -163,17 +164,11 @@ describe("resolveEffectiveAgentRuntime", () => {
     },
     {
       name: "explicit provider policy",
-      cfg: {
-        models: {
-          providers: {
-            openai: {
-              baseUrl: "https://api.openai.com/v1",
-              agentRuntime: { id: "codex" },
-              models: [],
-            },
-          },
-        },
-      },
+      cfg: makeSingleProviderConfig("openai", {
+        baseUrl: "https://api.openai.com/v1",
+        agentRuntime: { id: "codex" },
+        models: [],
+      }),
       expected: "codex",
     },
     {

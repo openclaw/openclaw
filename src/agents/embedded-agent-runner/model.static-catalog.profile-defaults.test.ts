@@ -16,6 +16,7 @@ import {
   buildThinkingCatalog,
   resolveThinkingDefaultCore,
 } from "../model-thinking-default-core.js";
+import { makeSingleProviderConfig } from "../test-helpers/provider-model-fixture.js";
 import { createBundledStaticCatalogModelResolver } from "./model.static-catalog.js";
 
 vi.mock("../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
@@ -139,28 +140,22 @@ describe("cold bundled profile defaults", () => {
     (level) => {
       const { env } = fixture();
       useProcessEnvironment(env);
-      const cfg: OpenClawConfig = {
-        models: {
-          providers: {
-            fixture: {
-              api: "openai-completions",
-              baseUrl: "https://models.example/v1",
-              models: [
-                {
-                  id: "model",
-                  name: "Authored model",
-                  reasoning: true,
-                  input: ["text"],
-                  contextWindow: 32_768,
-                  maxTokens: 8192,
-                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                  compat: { defaultThinkingLevel: level },
-                },
-              ],
-            },
+      const cfg: OpenClawConfig = makeSingleProviderConfig("fixture", {
+        api: "openai-completions",
+        baseUrl: "https://models.example/v1",
+        models: [
+          {
+            id: "model",
+            name: "Authored model",
+            reasoning: true,
+            input: ["text"],
+            contextWindow: 32_768,
+            maxTokens: 8192,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            compat: { defaultThinkingLevel: level },
           },
-        },
-      };
+        ],
+      });
       const catalog = buildThinkingCatalog({ cfg, provider: "fixture", model: "model" });
       expect(hasProfileDefaultOrigin(catalog[0]?.compat)).toBe(false);
       expect(resolveThinkingDefaultCore({ cfg, provider: "fixture", model: "model" })).toBe(level);

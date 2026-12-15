@@ -13,6 +13,7 @@ import {
   buildThinkingCatalog,
   resolveThinkingSelectionCore,
 } from "../model-thinking-default-core.js";
+import { makeSingleProviderConfig } from "../test-helpers/provider-model-fixture.js";
 import { createBundledStaticCatalogModelResolver } from "./model.static-catalog.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
@@ -98,28 +99,22 @@ it("selects the authored DeepSeek profile through real cold bundled admission", 
 });
 
 it.each(["low", "high"] as const)("lets explicit %s own the cold catalog default", (level) => {
-  const cfg: OpenClawConfig = {
-    models: {
-      providers: {
-        deepseek: {
-          api: "openai-completions",
-          baseUrl: "https://api.deepseek.com",
-          models: [
-            {
-              id: lookup.modelId,
-              name: "Configured Flash",
-              reasoning: true,
-              input: ["text", "image"],
-              contextWindow: 1_000_000,
-              maxTokens: 384_000,
-              cost: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
-              compat: { defaultThinkingLevel: level },
-            },
-          ],
-        },
+  const cfg: OpenClawConfig = makeSingleProviderConfig("deepseek", {
+    api: "openai-completions",
+    baseUrl: "https://api.deepseek.com",
+    models: [
+      {
+        id: lookup.modelId,
+        name: "Configured Flash",
+        reasoning: true,
+        input: ["text", "image"],
+        contextWindow: 1_000_000,
+        maxTokens: 384_000,
+        cost: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
+        compat: { defaultThinkingLevel: level },
       },
-    },
-  };
+    ],
+  });
   const catalog = buildThinkingCatalog({ cfg, provider: lookup.provider, model: lookup.modelId });
   expect(catalog[0]?.compat?.defaultThinkingLevel).toBe(level);
   expect(hasProfileDefaultOrigin(catalog[0]?.compat)).toBe(false);
