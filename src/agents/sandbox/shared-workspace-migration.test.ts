@@ -980,7 +980,7 @@ it.each(["docker", "podman"] as const)(
     owner.assertCurrent();
     config.agents!.defaults!.workspace = agentWorkspace;
     config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
-    await registerLegacy("agent:main:main", backend, true, {
+    await registerLegacy("agent:main:main", backend, false, {
       workspaceDir: agentWorkspace,
     });
     mounts[0]!.Source = agentWorkspace;
@@ -1074,9 +1074,8 @@ it("preserves an expressly configured legacy custom bind", async () => {
     workspaceDir: agentWorkspace,
   }).scopeKey;
   await fs.mkdir(generatedDirectory(), { recursive: true });
-  await registerLegacy(scopeKey, "docker", true, {
+  await registerLegacy(scopeKey, "docker", false, {
     workspaceDir: generatedDirectory(),
-    recoveryRoot: path.join(state.root, "previous-root"),
   });
   config.agents!.defaults!.sandbox!.docker = { binds: [`${root}:/intentional-share`] };
   mounts = [
@@ -1099,9 +1098,8 @@ it("reopens its own legacy workspace with protected skill submounts", async () =
   });
   await fs.mkdir(path.join(layout.workspaceDir, ".agents", "skills"), { recursive: true });
   await fs.mkdir(path.join(layout.workspaceDir, "skills"), { recursive: true });
-  await registerLegacy(layout.scopeKey, "docker", true, {
+  await registerLegacy(layout.scopeKey, "docker", false, {
     workspaceDir: layout.workspaceDir,
-    recoveryRoot: path.join(state.root, "previous-root"),
   });
   mounts = [
     { Type: "bind", Source: layout.workspaceDir, Destination: "/workspace", RW: true },
