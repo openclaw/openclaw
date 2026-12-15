@@ -341,7 +341,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
         }
       : undefined;
   const liveRequesterEntry = provedOriginTarget
-    ? await loadSessionEntryByKey(params.targetRequesterSessionKey, params.targetRequesterAgentId)
+    ? await params.loadEntry(params.targetRequesterSessionKey)
     : undefined;
   const liveRequesterMatchesOrigin = Boolean(
     provedOriginTarget &&

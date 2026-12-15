@@ -159,6 +159,9 @@ export async function settleContinuationResetRetentions(
       }
       postimages.set(runId, {
         ...entry,
+        ...(state === "adopted" && mark.toRevision && entry.completionRequesterLifecycleRevision
+          ? { completionRequesterLifecycleRevision: mark.toRevision }
+          : {}),
         continuationResetRetention: { ...mark, state, resolvedAt },
       });
     }
