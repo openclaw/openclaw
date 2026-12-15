@@ -18,6 +18,9 @@ import {
   prepareClawBinding,
   proveOwnership,
   randomBytes,
+  signGrantPublication,
+  verifyGrantPublication,
+  utf8,
   type BindingRequest,
   type Bytes,
 } from "../index.js";
@@ -27,6 +30,7 @@ async function gateway(byte: number) {
   const signer = await provider.derive(new Uint8Array(32).fill(byte));
   return {
     publicKey: bytesToBase64url(signer.publicKey),
+    signPublication: signer.sign,
     sign: async (message: Bytes) => bytesToBase64url(await signer.sign(message)),
   };
 }
@@ -237,6 +241,61 @@ describe("joint v2 binding", () => {
     expect(changed.recoveryGrant("acct-b")).toBeNull();
     const revised = await prepareClawBinding({ ...request, grantDigest: changed.grantDigest });
     expect(await revised.verify(text, nativeMlDsa87)).toBe(false);
+  });
+
+  it("publishes the same live membership across a verified joint key transition", async () => {
+    const { prior, host, plan, text } = await upgrade();
+    expect(await plan.verify(text, nativeMlDsa87)).toBe(true);
+    const initial = {
+      binding: prior.plan.binding,
+      bindingDigest: prior.plan.bindingDigest,
+      previous: null,
+    };
+    const first = {
+      membershipRevision: 1,
+      grantDigest: initial.binding.grantDigest,
+      issuedAtMs: 100,
+    };
+    const setupText = await signGrantPublication(initial, first, prior.host.signPublication);
+    const current = {
+      ...initial,
+      previous: await verifyGrantPublication(initial, setupText, nativeMlDsa87),
+    };
+    const member = {
+      membershipRevision: 2,
+      grantDigest: plan.binding.grantDigest,
+      issuedAtMs: 200,
+    };
+    const memberText = await signGrantPublication(current, member, prior.host.signPublication);
+    const previous = await verifyGrantPublication(current, memberText, nativeMlDsa87);
+    expect(previous).toMatchObject(member);
+    const successor = { binding: plan.binding, bindingDigest: plan.bindingDigest, previous };
+    const publication = await signGrantPublication(successor, member, host.signPublication);
+    expect(await verifyGrantPublication(successor, publication, nativeMlDsa87)).toMatchObject({
+      ...member,
+      bindingDigest: plan.bindingDigest,
+    });
+    expect(utf8(JSON.stringify({ binding: text, snapshot: publication })).length).toBeLessThan(
+      1024 * 1024,
+    );
+    const retired = await signGrantPublication(successor, member, prior.host.signPublication);
+    expect(await verifyGrantPublication(successor, retired, nativeMlDsa87)).toBeNull();
+    expect(
+      await verifyGrantPublication({ ...successor, previous: null }, publication, nativeMlDsa87),
+    ).toBeNull();
+    expect(
+      await verifyGrantPublication(
+        { ...successor, previous: current.previous },
+        publication,
+        nativeMlDsa87,
+      ),
+    ).toBeNull();
+    await expect(
+      signGrantPublication(successor, { ...member, membershipRevision: 3 }, host.signPublication),
+    ).rejects.toThrow();
+    await expect(
+      signGrantPublication(successor, { ...member, grantDigest: fresh() }, host.signPublication),
+    ).rejects.toThrow();
   });
 
   it("refuses reset, role changes, moves, stale grants and different predecessor or successor", async () => {

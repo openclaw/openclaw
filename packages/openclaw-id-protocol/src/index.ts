@@ -45,5 +45,11 @@ export {
   type OwnerContext,
   type OwnershipChallenge,
 } from "./v2/ownership.js";
-export * from "./v2/binding.js";
+export {
+  gatewayKeyId,
+  prepareClawBinding,
+  type BindingRequest,
+  type ClawBinding,
+} from "./v2/binding.js";
 export * from "./v2/grant-snapshot.js";
+export * from "./v2/grant-publication.js";

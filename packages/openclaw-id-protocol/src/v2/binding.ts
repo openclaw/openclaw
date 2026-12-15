@@ -41,7 +41,7 @@ export function gatewayKeyId(publicKey: string) {
   return signingKeyId("gateway", publicKey);
 }
 
-async function hashBinding(binding: ClawBinding) {
+export async function hashBinding(binding: ClawBinding) {
   return bytesToBase64url(await sha256(utf8(`openclaw/claw-binding/v2\0${canonicalize(binding)}`)));
 }
 
