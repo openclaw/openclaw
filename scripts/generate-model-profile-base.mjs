@@ -38,6 +38,11 @@ const profileSources = /** @type {const} */ ([
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
+  [
+    "INWORLD_SPEECH",
+    "extensions/inworld/model-profiles/speech.yml",
+    { provider: "inworld", task: "speech-synthesis" },
+  ],
   ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
 ]);
 
