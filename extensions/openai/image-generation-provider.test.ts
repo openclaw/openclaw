@@ -134,6 +134,15 @@ function mockCodexImageStream() {
   mockCodexEvents([done(), completed()]);
 }
 
+async function useStoredAuth(store: AuthProfileStore) {
+  const realAuth = await vi.importActual<
+    typeof import("openclaw/plugin-sdk/provider-auth-runtime")
+  >("openclaw/plugin-sdk/provider-auth-runtime");
+  resolveApiKeyForProviderMock.mockImplementation((params) =>
+    realAuth.resolveApiKeyForProvider({ ...params, provider: "openai", store }),
+  );
+}
+
 function mockCodexAuthOnly() {
   resolveApiKeyForProviderMock.mockImplementation(async (params?: { provider?: string }) =>
     params?.provider === "openai"
@@ -230,12 +239,7 @@ describe("openai image generation provider", () => {
               : {}),
         },
       };
-      const realAuth = await vi.importActual<
-        typeof import("openclaw/plugin-sdk/provider-auth-runtime")
-      >("openclaw/plugin-sdk/provider-auth-runtime");
-      resolveApiKeyForProviderMock.mockImplementation((params) =>
-        realAuth.resolveApiKeyForProvider({ ...params, provider: "openai", store }),
-      );
+      await useStoredAuth(store);
       if (additional !== "api-key") {
         mockCodexImageStream();
       }
@@ -397,14 +401,36 @@ describe("openai image generation provider", () => {
       );
     }
 
-    it("keeps the default Codex OAuth image model while the account accepts it", async () => {
+    it("keeps the default Codex host and skips the account rate-limited on that host", async () => {
+      const store: AuthProfileStore = {
+        version: 1,
+        profiles: {
+          "openai:limited": { type: "token", provider: "openai", token: "limited" },
+          ...createCodexTokenAuthStore().profiles,
+        },
+        usageStats: {
+          "openai:limited": {
+            cooldownReason: "rate_limit",
+            cooldownModel: "gpt-6-astra",
+            cooldownUntil: Date.now() + 60_000,
+          },
+        },
+      };
+      await useStoredAuth(store);
       const result = await generateOpenAIImage("Draw with the default model", {
-        authStore: { version: 1, profiles: {} },
-        cfg: configuredOpenAIFallback,
+        authStore: store,
+        cfg: {
+          ...configuredOpenAIFallback,
+          auth: { order: { openai: ["openai:limited", "openai:token"] } },
+        },
       });
 
       expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
-      expect((jsonRequestCall().body as Record<string, unknown>).model).toBe("gpt-6-astra");
+      expect(jsonRequestCall().headers?.get("authorization")).toBe("Bearer codex-token");
+      expect(jsonRequestCall().body).toMatchObject({
+        model: "gpt-6-astra",
+        tools: [expect.objectContaining({ model: "gpt-image-2" })],
+      });
       expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
     });
 
@@ -638,6 +664,7 @@ describe("openai image generation provider", () => {
 
   it("routes transparent PNG generation to the alpha-capable model without compression", async () => {
     const result = await generateOpenAIImage("Transparent sticker", {
+      authStore: createCodexApiKeyAuthStore(),
       outputFormat: "png",
       background: "transparent",
       providerOptions: { openai: { outputCompression: 60 } },
@@ -760,12 +787,7 @@ describe("openai image generation provider", () => {
     async (baseUrl, apiKey, header, expected) => {
       vi.stubEnv("OPENAI_API_KEY", "environment-key");
       const store = createCodexApiKeyAuthStore();
-      const realAuth = await vi.importActual<
-        typeof import("openclaw/plugin-sdk/provider-auth-runtime")
-      >("openclaw/plugin-sdk/provider-auth-runtime");
-      resolveApiKeyForProviderMock.mockImplementation((params) =>
-        realAuth.resolveApiKeyForProvider({ ...params, provider: "openai", store }),
-      );
+      await useStoredAuth(store);
       await generateOpenAIImage("Endpoint credentials", {
         cfg: openAIImageConfig({
           baseUrl,
