@@ -325,27 +325,30 @@ describe("dispatchAgentHook trust handling", () => {
     expect(runCronIsolatedAgentTurnMock).not.toHaveBeenCalled();
   });
 
-  it("refuses a disabled delivery channel before looking up its default account", async () => {
-    loadConfigMock.mockReturnValue({
-      ...mainRosterConfig(),
-      channels: { telegram: { enabled: false } },
-    });
-    const result = await dispatchAgentHook({
-      ...buildAgentPayload("Disabled channel"),
-      deliver: true,
-      channel: "telegram",
-      to: "123456",
-      delivery: { mode: "announce", channel: "telegram", to: "123456" },
-    });
+  it.each([undefined, "123456"])(
+    "refuses a disabled delivery channel before account lookup (to: %s)",
+    async (to) => {
+      loadConfigMock.mockReturnValue({
+        ...mainRosterConfig(),
+        channels: { telegram: { enabled: false } },
+      });
+      const result = await dispatchAgentHook({
+        ...buildAgentPayload("Disabled channel"),
+        deliver: true,
+        channel: "telegram",
+        to,
+        delivery: { mode: "announce", channel: "telegram", to },
+      });
 
-    expect(result).toMatchObject({
-      ok: false,
-      statusCode: 400,
-      error: "Channel telegram is disabled.",
-    });
-    expect(resolveOutboundChannelPluginMock).not.toHaveBeenCalled();
-    expect(runCronIsolatedAgentTurnMock).not.toHaveBeenCalled();
-  });
+      expect(result).toMatchObject({
+        ok: false,
+        statusCode: 400,
+        error: "Channel telegram is disabled.",
+      });
+      expect(resolveOutboundChannelPluginMock).not.toHaveBeenCalled();
+      expect(runCronIsolatedAgentTurnMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("binds omitted delivery accounts to the channel default", async () => {
     runCronIsolatedAgentTurnMock.mockResolvedValueOnce({
