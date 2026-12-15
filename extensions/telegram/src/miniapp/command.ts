@@ -74,7 +74,7 @@ function isTelegramDirectCommand(ctx: PluginCommandContext): boolean {
   return /^telegram:\d+$/.test(from) || sessionKey.includes(":telegram:direct:");
 }
 
-export async function issueTelegramMiniAppUrl(params: {
+async function issueTelegramMiniAppUrl(params: {
   cfg: OpenClawConfig;
   issue: TelegramMiniAppLaunchTickets["issue"];
   accountId: string;

@@ -247,7 +247,10 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
 export async function loadSessionsUsageSnapshotCached(
   params: SessionsUsageCacheKeyParams & {
     shareRead: boolean;
-    load: (budget?: UsageRequestBudget) => Promise<SessionsUsageSnapshot>;
+    load: (
+      budget?: UsageRequestBudget,
+      beginStoreRead?: () => void,
+    ) => Promise<SessionsUsageSnapshot>;
   },
 ): Promise<SessionsUsageSnapshot> {
   const readRevision = () =>
@@ -255,11 +258,14 @@ export async function loadSessionsUsageSnapshotCached(
   const revision = readRevision();
   const cacheKey = sessionsUsageCacheKey(params);
   const loadOnce = async (budget?: UsageRequestBudget): Promise<SessionsUsageCacheValue> => {
-    const changeRevision = trackUsageSessionChanges();
+    let changeRevision = trackUsageSessionChanges();
     const accessRevision = readGatewayAccessRevision();
     const startRevision = readRevision();
+    const snapshot = await params.load(budget, () => {
+      changeRevision = trackUsageSessionChanges();
+    });
     return {
-      ...(await params.load(budget)),
+      ...snapshot,
       changeRevision,
       accessRevision,
       readRevision: startRevision,
