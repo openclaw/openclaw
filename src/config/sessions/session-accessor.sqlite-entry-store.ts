@@ -3,14 +3,17 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   retireSqliteDatabaseWriteScopes,
   sqliteSessionIdWriteScope,
   withoutSqliteDatabaseWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { removeTrajectoryLog } from "../../trajectory/runtime-log.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import { conversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
 import { commitSqliteSessionDeletion } from "./session-accessor.sqlite-deletion.js";
@@ -168,6 +171,13 @@ export function deleteSessionEntryRows(
           database.db,
           db.deleteFrom("session_nodes").where("session_key", "=", sessionKey),
         );
+        if (ownedSessionIds.length && !isPostgresSqlConnection(database.db)) {
+          deferSqlitePostCommitPublication(database.db, () => {
+            for (const id of ownedSessionIds) {
+              removeTrajectoryLog(database.path, id);
+            }
+          });
+        }
         conversationPublication.stageRows(database, {
           removedNodes: [sessionKey],
           removedWindows: ownedSessionIds,

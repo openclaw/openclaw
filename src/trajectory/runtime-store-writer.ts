@@ -32,12 +32,16 @@ import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import type { AgentDatabaseRequestExecutionSource } from "../state/openclaw-agent-execution-admission-contract.js";
+import { toAgentExecutionConstraints } from "../state/openclaw-agent-execution-scope.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
 import {
   runOpenClawAgentWorkerWrite,
   runOpenClawAgentWriteAdmission,
 } from "../state/openclaw-agent-write-admission.js";
+import { appendTrajectoryLog } from "./runtime-log-store.js";
+import { trajectoryLogPath, trajectoryLogQueue } from "./runtime-log.js";
 import type { TrajectoryRuntimeRetentionPolicy } from "./runtime-retention.contract.js";
 import { scheduleSqliteTrajectoryRuntimeRetention } from "./runtime-retention.js";
 import { createMemoryTrajectoryRuntimeSink } from "./runtime-store-memory.js";
@@ -244,6 +248,13 @@ function buildSqliteTrajectoryRuntimeSink(
       discardPrevious = true;
     }
   };
+  const serialize = (task: () => Promise<void>) =>
+    postgres
+      ? runOpenClawAgentWriteAdmission(databaseOptions, task, true)
+      : trajectoryLogQueue.enqueue(
+          trajectoryLogPath(resolveOpenClawAgentSqlitePath(databaseOptions), marker.sessionId),
+          task,
+        );
   const flushPending = async () => {
     if (unsettledAppend) {
       throw unsettledAppend;
@@ -251,60 +262,95 @@ function buildSqliteTrajectoryRuntimeSink(
     if (pendingEvents.size === 0 && !inFlight) {
       return;
     }
-    await runOpenClawAgentWriteAdmission(
-      databaseOptions,
-      async () => {
-        if (unsettledAppend) {
-          throw unsettledAppend;
-        }
-        if (pendingEvents.size === 0) {
+    await serialize(async () => {
+      if (unsettledAppend) {
+        throw unsettledAppend;
+      }
+      if (pendingEvents.size === 0) {
+        return;
+      }
+      const batch = { events: pendingEvents, bytes: queuedBytes, discardPrevious };
+      inFlight = batch;
+      pendingEvents = new Map();
+      queuedBytes = 0;
+      discardPrevious = false;
+      const events = [...batch.events.keys()];
+      try {
+        const input = {
+          events,
+          discardPrevious: batch.discardPrevious,
+          maxRuntimeBytes: params.maxRuntimeFileBytes,
+          sessionId: marker.sessionId,
+        };
+        if (!postgres) {
+          const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);
+          try {
+            const assertCurrent = () => {
+              execution.assertCurrent();
+              params.assertCommitAllowed?.();
+            };
+            assertCurrent();
+
+            const identity =
+              execution.fileIdentity ??
+              toAgentExecutionConstraints(execution.capturedIdentity).expectedIdentity;
+            const windowFacts = identity
+              ? takeTrajectoryRuntimeWindowFacts(identity, input.sessionId)
+              : undefined;
+            const committed = await appendTrajectoryLog(
+              databaseOptions,
+              { ...input, windowFacts },
+              readRetentionPolicy,
+              assertCurrent,
+            );
+            inFlight = undefined;
+            if (identity) {
+              publishTrajectoryRuntimeWindowFacts(identity, input.sessionId, committed);
+              void scheduleSqliteTrajectoryRuntimeRetention({
+                identity,
+                options: databaseOptions,
+                sessionId: input.sessionId,
+                readRetentionPolicy,
+                assertCurrent: params.assertCommitAllowed,
+                logs: true,
+              });
+            }
+          } finally {
+            await execution.release();
+          }
           return;
         }
-        const batch = { events: pendingEvents, bytes: queuedBytes, discardPrevious };
-        inFlight = batch;
-        pendingEvents = new Map();
-        queuedBytes = 0;
-        discardPrevious = false;
-        const events = [...batch.events.keys()];
-        try {
-          await appendSqliteTrajectoryRuntimeEventsInWorker(
-            databaseOptions,
-            {
-              events,
-              discardPrevious: batch.discardPrevious,
-              maxRuntimeBytes: params.maxRuntimeFileBytes,
-              sessionId: marker.sessionId,
-            },
-            readRetentionPolicy,
-            params.assertCommitAllowed,
-            (outcome) => {
-              if (outcome === "committed") {
-                inFlight = undefined;
-              } else {
-                unsettledAppend = new SqliteWorkerError(
-                  "Trajectory append outcome is unknown; pending events cannot be replayed",
-                  "outcome-unknown",
-                );
-              }
-            },
-          );
-        } finally {
-          if (inFlight === batch && !unsettledAppend) {
-            inFlight = undefined;
-            if (!discardPrevious) {
-              for (const [event, bytes] of pendingEvents) {
-                batch.events.set(event, bytes);
-              }
-              pendingEvents = batch.events;
-              queuedBytes += batch.bytes;
-              discardPrevious = batch.discardPrevious;
-              trimPending();
+        await appendSqliteTrajectoryRuntimeEventsInWorker(
+          databaseOptions,
+          input,
+          readRetentionPolicy,
+          params.assertCommitAllowed,
+          (outcome) => {
+            if (outcome === "committed") {
+              inFlight = undefined;
+            } else {
+              unsettledAppend = new SqliteWorkerError(
+                "Trajectory append outcome is unknown; pending events cannot be replayed",
+                "outcome-unknown",
+              );
             }
+          },
+        );
+      } finally {
+        if (inFlight === batch && !unsettledAppend) {
+          inFlight = undefined;
+          if (!discardPrevious) {
+            for (const [event, bytes] of pendingEvents) {
+              batch.events.set(event, bytes);
+            }
+            pendingEvents = batch.events;
+            queuedBytes += batch.bytes;
+            discardPrevious = batch.discardPrevious;
+            trimPending();
           }
         }
-      },
-      true,
-    );
+      }
+    });
   };
   let backgroundFlush: Promise<void> | undefined;
   let backgroundFailed = false;
@@ -329,7 +375,7 @@ function buildSqliteTrajectoryRuntimeSink(
   return {
     describeFlushState: () =>
       pendingEvents.size > 0 || inFlight
-        ? `pendingRows=${pendingEvents.size + (inFlight?.events.size ?? 0)} queuedBytes=${queuedBytes + (inFlight?.bytes ?? 0)} activeOperation=sqlite-append`
+        ? `pendingRows=${pendingEvents.size + (inFlight?.events.size ?? 0)} queuedBytes=${queuedBytes + (inFlight?.bytes ?? 0)} activeOperation=${postgres ? "sqlite-append" : "log-append"}`
         : undefined,
     flush: async () => {
       await backgroundFlush;

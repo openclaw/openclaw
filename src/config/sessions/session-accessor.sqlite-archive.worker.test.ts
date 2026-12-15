@@ -21,6 +21,7 @@ import {
   appendSqliteTrajectoryRuntimeEvents,
   createTrajectoryEvent,
 } from "../../trajectory/runtime-store.test-support.js";
+import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { measureSessionPhysicalDiskUsage } from "./disk-budget.js";
 import {
   applySessionEntryLifecycleMutation,
@@ -495,6 +496,7 @@ describe("SQLite transcript archive worker", () => {
     "window metadata",
     "non-archive append",
     "trajectory",
+    "trajectory log",
     "ACP parent-stream",
   ] as const)("keeps rows when %s changes after deletion planning", async (kind) => {
     const target = await seed("stale-snapshot", undefined, false);
@@ -536,6 +538,15 @@ describe("SQLite transcript archive worker", () => {
           touchTranscriptMutationInTransaction(transaction, sessionId);
         }),
       trajectory: () => appendSqliteTrajectoryRuntimeEvents(target, [trajectory(sessionId)]),
+      "trajectory log": async () => {
+        const recorder = await createTrajectoryRuntimeRecorder({
+          ...target,
+          sessionTarget: { ...target, agentId: "main" },
+        });
+        assert.ok(recorder);
+        recorder.recordEvent("session.started");
+        await recorder.flush();
+      },
       "ACP parent-stream": () => acp(target, "concurrent", "run-1"),
     };
     await mutations[kind]();

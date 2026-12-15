@@ -236,8 +236,21 @@ async function loadAgentTrajectoryOperations() {
   const kernel = await import("../trajectory/runtime-store.sqlite.js");
   const retention = await import("../trajectory/runtime-retention.sqlite.js");
   const archive = await import("../trajectory/runtime-archive.sqlite.js");
+  const { retireTrajectoryLogSource } = await import("../trajectory/runtime-log-source.worker.js");
   return {
-    "trajectory.archive.advance": (input: { now: number }, { writeTransaction, admit }) =>
+    "trajectory.log.retire": (
+      input: { sessionId: string; through: number },
+      { writeTransaction, admit },
+    ) =>
+      writeTransaction("trajectory.log.retire", "Trajectory upgrade", ({ db }) => {
+        retireTrajectoryLogSource(db, input.sessionId, input.through);
+        admit("commit");
+        return true;
+      }),
+    "trajectory.archive.advance": (
+      input: { now: number; logRuns?: number },
+      { writeTransaction, admit },
+    ) =>
       writeTransaction(
         "trajectory.archive.advance",
         "Trajectory archive registration",
@@ -245,21 +258,26 @@ async function loadAgentTrajectoryOperations() {
           if (isPostgresSqlConnection(db)) {
             throw new Error("Trajectory archive registration requires SQLite.");
           }
-          const result = archive.advanceTrajectoryArchive(db, input.now);
+          const result = archive.advanceTrajectoryArchive(db, input.now, input.logRuns);
           const status = archive.readTrajectoryArchiveStatusInDatabase(db, input.now);
           admit("commit");
           return { ...status, ...result };
         },
       ),
     "trajectory.archive.ack": (
-      input: { cursor: number; now: number },
+      input: { cursor: number; now: number; logged?: boolean },
       { writeTransaction, admit },
     ) =>
       writeTransaction("trajectory.archive.ack", "Trajectory archive acknowledgement", ({ db }) => {
         if (isPostgresSqlConnection(db)) {
           throw new Error("Trajectory archive acknowledgement requires SQLite.");
         }
-        const result = archive.acknowledgeTrajectoryArchive(db, input.cursor, input.now);
+        const result = archive.acknowledgeTrajectoryArchive(
+          db,
+          input.cursor,
+          input.now,
+          input.logged,
+        );
         admit("commit");
         return result;
       }),
@@ -588,6 +606,7 @@ export function createAgentWorkerOperationLoaders(
     "session.nativeBindings.delete": loadAgentNativeBindingOperations,
     "session.messageCut.commit": loadAgentMessageCutOperations,
     "session.messageCut.preflight": loadAgentMessageCutOperations,
+    "trajectory.log.retire": loadAgentTrajectoryOperations,
     "trajectory.events.append": loadAgentTrajectoryOperations,
     "trajectory.archive.advance": loadAgentTrajectoryOperations,
     "trajectory.archive.ack": loadAgentTrajectoryOperations,

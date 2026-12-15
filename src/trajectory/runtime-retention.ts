@@ -17,6 +17,7 @@ import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admis
 import { registerOpenClawStateDatabaseAsyncResource } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateReadContext } from "../state/openclaw-state-worker-context.js";
+import { maintainTrajectoryLogs } from "./runtime-log-store.js";
 import type {
   TrajectoryRuntimeRetentionInput,
   TrajectoryRuntimeRetentionPlan,
@@ -49,6 +50,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   identity: AgentDatabaseExecutionFileIdentity;
   options: OpenClawAgentDatabaseOptions;
   sessionId: string;
+  logs?: boolean;
   readRetentionPolicy: () => TrajectoryRuntimeRetentionPolicy;
   assertCurrent?(this: void): void;
 }): Promise<void> | undefined {
@@ -129,7 +131,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
       admission: root.admission,
       close,
     });
-    if (scanDue) {
+    if (scanDue && !params.logs) {
       reader = retainSessionHistoryWorkerDatabase(options, sessionStoreLane);
     }
   } catch (error) {
@@ -200,6 +202,32 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
         }
         return result;
       };
+      if (params.logs) {
+        const result = await maintainTrajectoryLogs(
+          options,
+          execute,
+          () => {
+            assertCurrent();
+            assertPolicyCurrent();
+          },
+          now,
+          policy,
+          {
+            sessionId: params.sessionId,
+            invalidate: () => invalidateTrajectoryRuntimeWindowFacts(identity),
+          },
+        );
+        deleted = result.deleted;
+        deletedBytes = result.deletedBytes;
+        archiveLagMs = result.status.oldestUnacknowledgedAgeMs;
+        archiveBackfillComplete = result.status.backfillComplete;
+        headroom = policy.trajectoryArchiveGuard ? result.headroom : undefined;
+        state.sweptAcknowledgedThrough = result.status.acknowledgedThrough;
+        state.retryAt = result.status.more ? Date.now() + CONFLICT_RETRY_MS : undefined;
+        state.archiveRetryAt = undefined;
+        outcome = result.status.more ? "backfill only" : "complete";
+        return;
+      }
       if (policy.trajectoryArchiveGuard) {
         for (let index = 0; index < MAX_ARCHIVE_BATCHES_PER_SWEEP; index++) {
           const progress = await execute((worker) =>

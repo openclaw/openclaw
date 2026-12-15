@@ -119,6 +119,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "agent-tool-usage-import", ...input }),
     (value) => value.scan,
   ),
+  readTrajectoryLogSource: reader(
+    (input) => ({ kind: "trajectory-log-source", ...input }),
+    (value) => value.source,
+  ),
   readTrajectoryEvents: reader(
     (input) => ({ kind: "trajectory-events", ...input }),
     (value) => value.events,

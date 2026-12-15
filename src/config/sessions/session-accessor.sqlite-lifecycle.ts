@@ -519,6 +519,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
                 ({ snapshot }) =>
                   snapshot.lastSeq === null &&
                   snapshot.trajectoryLastSeq === null &&
+                  snapshot.trajectoryLogRevision === undefined &&
                   snapshot.acpParentStreamEventCount === 0,
               )
                 ? await deleteSessionEntryInWorker(

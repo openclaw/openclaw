@@ -29,6 +29,7 @@ import {
   readTrajectoryArchiveAcknowledgedThrough,
   recordTrajectoryArchiveActivity,
 } from "./runtime-archive.sqlite.js";
+import { readTrajectoryLogRows } from "./runtime-log.js";
 import {
   prepareTrajectoryPayload,
   readTrajectoryPayload,
@@ -296,6 +297,12 @@ export function loadSqliteTrajectoryRuntimeEventRowsSync(
   }
   const read = withOpenClawAgentDatabaseReadOnly(
     (database) => {
+      if (!isPostgresSqlConnection(database.db)) {
+        const logged = readTrajectoryLogRows(database.path, scope);
+        if (logged) {
+          return logged;
+        }
+      }
       const db = getTrajectoryKysely(database.db);
       const tailEvents =
         scope.tailEvents !== undefined && Number.isFinite(scope.tailEvents)

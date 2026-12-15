@@ -1,0 +1,392 @@
+import { unlink } from "node:fs/promises";
+import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
+import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
+import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import type { AgentDatabaseExecutionScope } from "../state/openclaw-agent-execution-contract.js";
+import { MIGRATION_SESSION_BATCH } from "./paths.js";
+import { TRAJECTORY_SETTLE_MS } from "./runtime-archive.sqlite.js";
+import {
+  appendLogBatch,
+  encodeLogRecord,
+  publishTrajectoryLog,
+  readTrajectoryLog,
+  trajectoryLogFiles,
+  trajectoryLogPath,
+  trajectoryLogQueue,
+  type LogRecord,
+  type TrajectoryLog,
+} from "./runtime-log.js";
+import type { TrajectoryRuntimeRetentionPolicy } from "./runtime-retention.contract.js";
+import { GLOBAL_MAX_BYTES, RETENTION_MAX_AGE_MS } from "./runtime-retention.sqlite.js";
+import type { SqliteTrajectoryRuntimeAppend } from "./runtime-store.contract.js";
+
+type Run = {
+  sessionId: string;
+  sessionKey: string | null;
+  runId: string | null;
+  firstSeq: number;
+  lastSeq: number;
+  firstEventAtMs: number;
+  lastEventAtMs: number;
+  newest: number;
+  logicalBytes: number;
+  completedAtMs?: number;
+  readyAt: number;
+  cursor?: number;
+};
+
+export function trajectoryLogRuns(log: TrajectoryLog) {
+  const runs = new Map<string | null, Run>();
+  for (const record of log.records) {
+    let run = runs.get(record.runId);
+    if (!run) {
+      run = {
+        sessionId: log.sessionId,
+        sessionKey: log.sessionKey,
+        runId: record.runId,
+        firstSeq: record.seq,
+        lastSeq: record.seq,
+        firstEventAtMs: record.at,
+        lastEventAtMs: record.at,
+        newest: record.at,
+        logicalBytes: 0,
+        readyAt: 0,
+      };
+      runs.set(record.runId, run);
+    }
+    run.lastSeq = record.seq;
+    run.lastEventAtMs = record.at;
+    run.newest = Math.max(run.newest, record.at);
+    run.logicalBytes += record.bytes;
+    run.readyAt = record.observed + TRAJECTORY_SETTLE_MS;
+    run.cursor = record.cursor;
+    if (record.marker) {
+      run.completedAtMs = record.marker === "session.ended" ? record.at : undefined;
+    }
+  }
+  return [...runs.values()];
+}
+
+export async function scanTrajectoryLogs(database: string) {
+  const runs: Run[] = [];
+  for (const file of await trajectoryLogFiles(database)) {
+    const log = await readTrajectoryLog(file);
+    if (log) {
+      runs.push(...trajectoryLogRuns(log));
+    }
+  }
+  return runs;
+}
+
+function readSource(options: OpenClawAgentDatabaseOptions, sessionId?: string) {
+  return withSessionHistoryWorkerDatabase(options, (reader) =>
+    reader.readTrajectoryLogSource({
+      sessionId,
+      env: options.env ?? process.env,
+    }),
+  );
+}
+
+function trimPrefix(records: LogRecord[], limit: number, runId?: string) {
+  let bytes = 0;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const row = records[i]!;
+    if (runId !== undefined && row.runId !== runId) {
+      continue;
+    }
+    bytes += row.bytes;
+    if (bytes > limit) {
+      return runId === undefined
+        ? records.slice(i + 1)
+        : records.filter((entry, index) => index > i || entry.runId !== runId);
+    }
+  }
+  return records;
+}
+
+function roll(
+  log: TrajectoryLog,
+  limit: number,
+  acknowledged: number | undefined,
+  active: Set<string | null>,
+) {
+  const records = log.records;
+  let total = records.reduce((sum, row) => sum + row.bytes, 0);
+  if (total <= limit) {
+    return;
+  }
+  if (acknowledged === undefined) {
+    log.records = trimPrefix(records, limit);
+    return;
+  }
+  const runs = trajectoryLogRuns(log);
+  const disposable = runs
+    .filter((run) => run.runId === null || (run.cursor !== undefined && run.cursor <= acknowledged))
+    .toSorted((a, b) => (a.runId === null ? -1 : b.runId === null ? 1 : a.lastSeq - b.lastSeq));
+  const remove = new Set<string | null>();
+  for (const run of disposable) {
+    if (total <= limit) {
+      break;
+    }
+    remove.add(run.runId);
+    total -= run.logicalBytes;
+  }
+  log.records = records.filter((row) => !remove.has(row.runId));
+  for (const run of runs) {
+    if (run.runId !== null && active.has(run.runId) && run.logicalBytes > limit) {
+      log.records = trimPrefix(log.records, limit, run.runId);
+    }
+  }
+}
+
+export async function appendTrajectoryLog(
+  options: OpenClawAgentDatabaseOptions,
+  input: SqliteTrajectoryRuntimeAppend & { maxRuntimeBytes: number },
+  readPolicy: () => TrajectoryRuntimeRetentionPolicy,
+  assertCurrent: () => void,
+) {
+  const file = trajectoryLogPath(resolveOpenClawAgentSqlitePath(options), input.sessionId);
+  const limit = input.maxRuntimeBytes;
+  const known = input.windowFacts;
+  const now = Date.now();
+  if (known && !input.discardPrevious) {
+    const retainedBytes =
+      known.retainedBytes +
+      input.events.reduce((sum, event) => sum + Buffer.byteLength(event.line) + 1, 0);
+    if (retainedBytes <= limit) {
+      const additions = await Promise.all(
+        input.events.map((event, index) => encodeLogRecord(event, known.nextSeq + index, now)),
+      );
+      await appendLogBatch(file, additions, assertCurrent);
+      return { nextSeq: known.nextSeq + additions.length, retainedBytes };
+    }
+  }
+  let log = await readTrajectoryLog(file);
+  if (!log) {
+    const source = await readSource(options, input.sessionId);
+    if (source.kind !== "session") {
+      throw new Error("Trajectory session disappeared before append");
+    }
+    log = source.log;
+  }
+  const seq = (log.records.at(-1)?.seq ?? -1) + 1;
+  const additions = await Promise.all(
+    input.events.map((event, index) => encodeLogRecord(event, seq + index, now)),
+  );
+  const guard = Boolean(readPolicy().trajectoryArchiveGuard);
+  if (input.discardPrevious && !guard) {
+    log.records = [];
+  }
+  log.records.push(...additions);
+  let acknowledged: number | undefined;
+  if (guard && log.records.reduce((sum, row) => sum + row.bytes, 0) > limit) {
+    const status = await readSource(options);
+    if (status.kind !== "inventory") {
+      throw new Error("Missing archive watermark");
+    }
+    acknowledged = status.acknowledgedThrough;
+  }
+  roll(log, limit, acknowledged, new Set(additions.map((row) => row.runId)));
+  await publishTrajectoryLog(file, log, () => {
+    assertCurrent();
+    if (Boolean(readPolicy().trajectoryArchiveGuard) !== guard) {
+      throw new Error("Trajectory archive policy changed during append");
+    }
+  });
+  return {
+    nextSeq: (log.records.at(-1)?.seq ?? -1) + 1,
+    retainedBytes: log.records.reduce((sum, row) => sum + row.bytes, 0),
+  };
+}
+
+type Execute = <T>(operation: (worker: AgentDatabaseExecutionScope) => Promise<T>) => Promise<T>;
+
+export async function maintainTrajectoryLogs(
+  options: OpenClawAgentDatabaseOptions,
+  execute: Execute,
+  assertCurrent: () => void,
+  now: number,
+  policy: TrajectoryRuntimeRetentionPolicy,
+  cleanup?: { sessionId: string; invalidate: () => void },
+) {
+  const database = resolveOpenClawAgentSqlitePath(options);
+  const source = await readSource(options);
+  if (source.kind !== "inventory") {
+    throw new Error("Missing trajectory inventory");
+  }
+  for (const id of source.sessions.slice(0, MIGRATION_SESSION_BATCH)) {
+    assertCurrent();
+    const file = trajectoryLogPath(database, id);
+    await trajectoryLogQueue.enqueue(file, async () => {
+      const legacy = await readSource(options, id);
+      if (legacy.kind !== "session" || !legacy.log.records.length) {
+        return;
+      }
+      const through = legacy.log.records.at(-1)!.seq;
+      const existing = await readTrajectoryLog(file);
+      if (existing && existing.importedThrough !== through) {
+        throw new Error("Existing trajectory log does not cover the database history");
+      }
+      if (!existing) {
+        await publishTrajectoryLog(file, legacy.log, assertCurrent);
+      }
+      requireDirectorySync(
+        await syncDirectory(database + ".trajectories"),
+        "Trajectory log upgrade",
+      );
+      await execute((worker) =>
+        worker.execute({ type: "trajectory.log.retire", input: { sessionId: id, through } }),
+      );
+    });
+  }
+  if (source.sessions.length > MIGRATION_SESSION_BATCH) {
+    return {
+      deleted: 0,
+      deletedBytes: 0,
+      headroom: undefined,
+      status: {
+        registeredThrough: source.registeredThrough,
+        acknowledgedThrough: source.acknowledgedThrough,
+        backfillComplete: false,
+        more: true,
+        oldestUnacknowledgedAgeMs: source.oldestUnacknowledgedAgeMs,
+      },
+    };
+  }
+  const runs = await scanTrajectoryLogs(database);
+  const acknowledged = source.acknowledgedThrough;
+  let registeredThrough = source.registeredThrough;
+  if (policy.trajectoryArchiveGuard) {
+    const ready = runs
+      .filter(
+        (run) =>
+          run.runId !== null &&
+          run.cursor === undefined &&
+          run.completedAtMs !== undefined &&
+          run.readyAt <= now,
+      )
+      .toSorted(
+        (a, b) =>
+          a.readyAt - b.readyAt ||
+          a.completedAtMs! - b.completedAtMs! ||
+          a.sessionId.localeCompare(b.sessionId) ||
+          a.runId!.localeCompare(b.runId!),
+      );
+    if (ready.length || !source.backfillComplete) {
+      const status = await execute((worker) =>
+        worker.execute({
+          type: "trajectory.archive.advance",
+          input: { now, logRuns: ready.length },
+        }),
+      );
+      registeredThrough = status.registeredThrough;
+      let cursor = registeredThrough - ready.length;
+      const assignments = new Map<string, Map<string | null, { run: Run; cursor: number }>>();
+      for (const run of ready) {
+        const batch =
+          assignments.get(run.sessionId) ?? new Map<string | null, { run: Run; cursor: number }>();
+        batch.set(run.runId, { run, cursor: ++cursor });
+        assignments.set(run.sessionId, batch);
+      }
+      for (const [id, batch] of assignments) {
+        const file = trajectoryLogPath(database, id);
+        await trajectoryLogQueue.enqueue(file, async () => {
+          const log = await readTrajectoryLog(file);
+          if (!log) {
+            return;
+          }
+          let changed = false;
+          for (const row of log.records.toReversed()) {
+            const assignment = batch.get(row.runId);
+            if (!assignment) {
+              continue;
+            }
+            batch.delete(row.runId);
+            if (row.seq !== assignment.run.lastSeq || row.cursor !== undefined) {
+              continue;
+            }
+            row.cursor = assignment.cursor;
+            assignment.run.cursor = assignment.cursor;
+            changed = true;
+          }
+          if (changed) {
+            await publishTrajectoryLog(file, log, assertCurrent);
+          }
+        });
+      }
+    }
+  }
+  let totalBytes = runs.reduce((sum, run) => sum + run.logicalBytes, 0);
+  const maxBytes = Math.max(1, Math.floor(policy.maxGlobalRuntimeBytes ?? GLOBAL_MAX_BYTES));
+  let deleted = 0;
+  let deletedBytes = 0;
+  if (cleanup) {
+    const expired = new Map<string, Map<string | null, number>>();
+    for (const run of runs.toSorted(
+      (a, b) =>
+        a.newest - b.newest ||
+        a.sessionId.localeCompare(b.sessionId) ||
+        (a.runId ?? "").localeCompare(b.runId ?? ""),
+    )) {
+      if (run.newest >= now - RETENTION_MAX_AGE_MS && totalBytes <= maxBytes) {
+        break;
+      }
+      if (
+        run.sessionId === cleanup.sessionId ||
+        (policy.trajectoryArchiveGuard &&
+          run.runId !== null &&
+          (run.cursor ?? Infinity) > acknowledged)
+      ) {
+        continue;
+      }
+      const group = expired.get(run.sessionId) ?? new Map<string | null, number>();
+      group.set(run.runId, run.lastSeq);
+      expired.set(run.sessionId, group);
+      totalBytes -= run.logicalBytes;
+    }
+    for (const [id, selected] of expired) {
+      const file = trajectoryLogPath(database, id);
+      await trajectoryLogQueue.enqueue(file, async () => {
+        const log = await readTrajectoryLog(file);
+        if (!log) {
+          return;
+        }
+        for (const run of trajectoryLogRuns(log)) {
+          if (selected.get(run.runId) !== run.lastSeq) {
+            selected.delete(run.runId);
+          } else {
+            deletedBytes += run.logicalBytes;
+          }
+        }
+        if (!selected.size) {
+          return;
+        }
+        log.records = log.records.filter((row) => !selected.has(row.runId));
+        cleanup.invalidate();
+        if (log.records.length) {
+          await publishTrajectoryLog(file, log, assertCurrent);
+        } else {
+          assertCurrent();
+          await unlink(file);
+        }
+        deleted += selected.size;
+      });
+    }
+  }
+  const oldest = runs
+    .filter((run) => run.cursor !== undefined && run.cursor > acknowledged)
+    .toSorted((a, b) => a.cursor! - b.cursor!)[0]?.completedAtMs;
+  return {
+    deleted,
+    deletedBytes,
+    headroom: maxBytes - totalBytes,
+    status: {
+      registeredThrough,
+      acknowledgedThrough: acknowledged,
+      backfillComplete: true,
+      more: false,
+      oldestUnacknowledgedAgeMs: oldest === undefined ? null : Math.max(0, now - oldest),
+    },
+  };
+}

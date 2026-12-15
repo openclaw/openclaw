@@ -3,15 +3,18 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   retireSqliteDatabaseWriteScopes,
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
 import type {
   OpenClawAgentDatabase,
   OpenClawAgentDatabaseOptions,
 } from "../../state/openclaw-agent-db.js";
+import { removeTrajectoryLog } from "../../trajectory/runtime-log.js";
 import { persistSessionTranscriptArchive } from "./session-accessor.sqlite-archive-store-kernel.js";
 import type {
   MaterializedSessionStateDeletePlan,
@@ -430,6 +433,11 @@ export function deleteSqliteSessionStateRows(
     ),
   );
   retireSqliteDatabaseWriteScopes(database.db, [sqliteSessionIdWriteScope(sessionId)]);
+  if (!isPostgresSqlConnection(database.db)) {
+    deferSqlitePostCommitPublication(database.db, () =>
+      removeTrajectoryLog(database.path, sessionId),
+    );
+  }
   conversationPublication.stageRows(database, { removedWindows: [sessionId] });
 }
 

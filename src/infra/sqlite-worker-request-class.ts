@@ -305,6 +305,7 @@ const coreCommands = new Set([
   "session.rowTranscript.backfill",
   "session.turn.commit",
   "session.turn.prepare",
+  "trajectory.log.retire",
   "trajectory.events.append",
   "trajectory.archive.advance",
   "trajectory.archive.ack",

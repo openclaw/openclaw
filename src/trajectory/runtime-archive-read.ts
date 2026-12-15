@@ -9,8 +9,11 @@ import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { TRAJECTORY_RUNTIME_FILE_MAX_BYTES } from "./paths.js";
 import { readTrajectoryArchiveStatusInDatabase } from "./runtime-archive.sqlite.js";
+import { scanTrajectoryLogs, trajectoryLogRuns } from "./runtime-log-store.js";
+import { readLogRecord, readTrajectoryLog, trajectoryLogPath } from "./runtime-log.js";
 import { readTrajectoryPayload } from "./runtime-payload.js";
 
 export type TrajectoryArchiveRun = {
@@ -154,15 +157,42 @@ export async function listTrajectoryArchiveRuns(
       "Trajectory archive database is unavailable; open or upgrade the agent database with its Gateway.",
     );
   }
-  return result.value;
+  const status = result.value;
+  if (!status.backfillComplete) {
+    return status;
+  }
+  const logged = await scanTrajectoryLogs(resolveOpenClawAgentSqlitePath(input));
+  const runs = new Map(status.runs.map((run) => [run.cursor, run]));
+  for (const row of logged) {
+    const { runId, cursor, completedAtMs } = row;
+    if (
+      runId !== null &&
+      cursor !== undefined &&
+      cursor > Math.max(after, status.acknowledgedThrough) &&
+      completedAtMs !== undefined
+    ) {
+      runs.set(cursor, { ...row, runId, cursor, completedAtMs, agentId: input.agentId });
+    }
+  }
+  return {
+    ...status,
+    runs: [...runs.values()].toSorted((a, b) => a.cursor - b.cursor).slice(0, limit),
+  };
 }
 
 export async function readTrajectoryArchiveRun(
-  input: OpenClawAgentDatabaseOptions & { cursor: number },
+  input: OpenClawAgentDatabaseOptions & { cursor: number; sessionId?: string },
 ) {
   if (!Number.isSafeInteger(input.cursor) || input.cursor < 1) {
     throw new Error("Invalid trajectory archive cursor.");
   }
+  const candidate =
+    input.sessionId ??
+    (await listTrajectoryArchiveRuns({ ...input, after: input.cursor - 1, limit: 1 })).runs[0]
+      ?.sessionId;
+  const log = candidate
+    ? await readTrajectoryLog(trajectoryLogPath(resolveOpenClawAgentSqlitePath(input), candidate))
+    : undefined;
   const result = withOpenClawAgentDatabaseReadOnly(
     ({ db, path, agentId }) =>
       runSqliteReadSnapshotSync(
@@ -174,6 +204,26 @@ export async function readTrajectoryArchiveRun(
           const status = readTrajectoryArchiveStatusInDatabase(db, Date.now());
           if (!status.backfillComplete || input.cursor <= status.acknowledgedThrough) {
             return null;
+          }
+          if (log) {
+            const row = trajectoryLogRuns(log).find((item) => item.cursor === input.cursor);
+            if (!row || row.runId === null || row.completedAtMs === undefined) {
+              return null;
+            }
+            if (row.logicalBytes - 1 > TRAJECTORY_RUNTIME_FILE_MAX_BYTES) {
+              throw new Error("Trajectory archive run is too large to export");
+            }
+            const run: TrajectoryArchiveRun = {
+              ...row,
+              agentId: input.agentId,
+              runId: row.runId,
+              cursor: input.cursor,
+              completedAtMs: row.completedAtMs,
+            };
+            return {
+              run,
+              lines: log.records.filter((record) => record.runId === run.runId).map(readLogRecord),
+            };
           }
           const row = executeSqliteQueryTakeFirstSync(
             db,

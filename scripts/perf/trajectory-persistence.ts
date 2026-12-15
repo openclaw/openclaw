@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
+import { loadavg } from "node:os";
 import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import type { DB } from "../../src/state/openclaw-agent-db.generated.js";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
@@ -22,7 +23,7 @@ const { values } = parseArgs({
 });
 assert(global.gc, "Use --expose-gc");
 assert(values["state-dir"], "Use a new isolated --state-dir");
-assert(["timing", "allocation"].includes(values.mode));
+assert(["timing", "allocation", "contention"].includes(values.mode));
 const turns = parseStrictIntegerOption({
   raw: values.turns,
   fallback: 30,
@@ -56,15 +57,13 @@ Object.assign(process.env, {
   OPENCLAW_TRAJECTORY: "1",
   TMPDIR: path.join(root, "tmp"),
 });
-const { replaceSessionEntry } = await import("../../src/config/sessions/session-accessor.js");
+const { replaceSessionEntry, patchSessionEntryCore } =
+  await import("../../src/config/sessions/session-accessor.js");
 const { createTrajectoryRuntimeRecorder } = await import("../../src/trajectory/runtime.js");
 const { closeOpenClawAgentDatabasesAsync } = await import("../../src/state/openclaw-agent-db.js");
 const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
-const { withOpenClawAgentDatabaseReadOnly } =
-  await import("../../src/state/openclaw-agent-db-readonly.js");
-const { getNodeSqliteKysely, executeSqliteQuerySync } =
-  await import("../../src/infra/kysely-sync.js");
-const { readTrajectoryPayload } = await import("../../src/trajectory/runtime-payload.js");
+const { loadSqliteTrajectoryRuntimeEventRowsSync } =
+  await import("../../src/trajectory/runtime-store.sqlite.js");
 
 type EventInput = { type: string; data: Record<string, unknown> };
 function fixture(index: number): EventInput[] {
@@ -189,7 +188,7 @@ async function prepare(index: number) {
     workspaceDir: "/synthetic/trajectory-workspace",
   });
   assert(recorder);
-  return { recorder, events: fixture(index) };
+  return { recorder, events: fixture(index), target };
 }
 const rows: Array<{
   captureWallMs: number;
@@ -226,6 +225,25 @@ try {
   }
   const memoryBefore = process.memoryUsage();
   observer.observe({ entryTypes: ["gc"] });
+  const holds: Record<string, { calls: number; holdMs: number; waitMs: number }> = {};
+  const diagnostic = channel("openclaw.agent-database.reservation");
+  const sessionWrites = channel("openclaw.session.write");
+  const observe = (message: unknown) => {
+    const { operation, workerOperations, writerExecutionMs, queueWaitMs } = message as {
+      operation: string;
+      workerOperations?: string[];
+      writerExecutionMs: number;
+      queueWaitMs: number;
+    };
+    const key = workerOperations?.join(",") || operation;
+    const total = (holds[key] ??= { calls: 0, holdMs: 0, waitMs: 0 });
+    total.calls++;
+    total.holdMs += writerExecutionMs;
+    total.waitMs += queueWaitMs;
+  };
+  diagnostic.subscribe(observe);
+  sessionWrites.subscribe(observe);
+  const load = loadavg();
   const workStarted = performance.now();
   for (const { recorder, events } of work) {
     const captureCpu = process.threadCpuUsage();
@@ -238,7 +256,17 @@ try {
     const flushCpu = process.threadCpuUsage();
     const flushProcess = process.cpuUsage();
     const flushAt = performance.now();
-    await recorder.flush();
+    if (values.mode === "contention") {
+      const [, patched] = await Promise.all([
+        recorder.flush(),
+        patchSessionEntryCore(warm.target, () => ({ label: "work-" + rows.length }), {
+          workerGuard: {},
+        }),
+      ]);
+      assert.equal(patched?.label, "work-" + rows.length);
+    } else {
+      await recorder.flush();
+    }
     const flushWallMs = performance.now() - flushAt;
     const flushDelta = process.threadCpuUsage(flushCpu);
     const processDelta = process.cpuUsage(flushProcess);
@@ -252,6 +280,15 @@ try {
     });
   }
   const workEnded = performance.now();
+  diagnostic.unsubscribe(observe);
+  sessionWrites.unsubscribe(observe);
+  if (values.mode === "contention") {
+    assert.equal(
+      holds["session-entry.patch"]?.calls,
+      turns,
+      "Each competing session write must be timed",
+    );
+  }
   const memoryAfter = process.memoryUsage();
   await nextTurn();
   await nextTurn();
@@ -278,35 +315,12 @@ try {
     };
   }
   await closeOpenClawAgentDatabasesAsync();
-  const persisted = withOpenClawAgentDatabaseReadOnly(
-    (database) => {
-      const db = getNodeSqliteKysely<DB>(database.db);
-      return executeSqliteQuerySync(
-        database.db,
-        db
-          .selectFrom("trajectory_runtime_events")
-          .select([
-            "run_id",
-            "seq",
-            "event_json",
-            "event_payload",
-            "event_codec",
-            "event_utf8_bytes",
-          ])
-          .where("run_id", "!=", "synthetic-run--1")
-          .orderBy("session_id")
-          .orderBy("seq"),
-      ).rows;
-    },
-    { agentId: "main" },
-  );
-  assert(persisted.found);
-  assert.equal(persisted.value.length, turns * 10, "Every phase must reach SQLite");
+  const persisted = work.flatMap(({ target }) => loadSqliteTrajectoryRuntimeEventRowsSync(target));
+  assert.equal(persisted.length, turns * 10, "Every phase must reach the persisted trajectory");
   const normalized =
-    persisted.value
-      .map((row) => {
-        const line = readTrajectoryPayload(row);
-        const event = JSON.parse(line);
+    persisted
+      .map(({ event }) => {
+        const line = JSON.stringify(event);
         assert.equal(typeof event.ts, "string");
         assert(Number.isFinite(Date.parse(event.ts)));
         return line.replace(`"ts":${JSON.stringify(event.ts)}`, '"ts":"<timestamp>"');
@@ -340,7 +354,9 @@ try {
     runtimeSource,
     runtimeSourceSha256,
     turns,
-    persistedEvents: persisted.value.length,
+    persistedEvents: persisted.length,
+    holds,
+    load,
     goldenPath,
     goldenHash: createHash("sha256").update(normalized).digest("hex"),
     goldenCompared: Boolean(values["compare-golden"]),

@@ -334,6 +334,12 @@ export type SessionHistoryWorkerInput =
   | AgentToolUsageImportReadInput
   | SessionRetirementReadWorkerInput
   | TrajectoryRetentionWorkerInput
+  | {
+      kind: "trajectory-log-source";
+      database: { agentId: string; path: string };
+      sessionId?: string;
+      env: NodeJS.ProcessEnv;
+    }
   | TrajectoryEventsWorkerInput
   | SessionCleanupReadInput
   | BoardSnapshotWorkerInput
@@ -451,6 +457,12 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "session-retirement-read": {
       kind: "session-retirement-read";
       result: SessionRetirementReadResult;
+    };
+    "trajectory-log-source": {
+      kind: "trajectory-log-source";
+      source: ReturnType<
+        typeof import("../../trajectory/runtime-log-source.worker.js").readTrajectoryLogSource
+      >;
     };
     "trajectory-events": { kind: "trajectory-events"; events: TrajectoryEvent[] };
     "trajectory-retention": {
@@ -641,6 +653,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     probeTranscriptFacts: CancellableSessionHistoryReader<"transcript-facts-probe", "result">;
     readAgentToolUsageImport: SessionHistoryReader<"agent-tool-usage-import", "scan">;
     readRetirement: CancellableSessionHistoryReader<"session-retirement-read", "result">;
+    readTrajectoryLogSource: CancellableSessionHistoryReader<"trajectory-log-source", "source">;
     readTrajectoryEvents: CancellableSessionHistoryReader<"trajectory-events", "events">;
     readTrajectoryRetention: (
       input: Omit<TrajectoryRetentionWorkerInput, "kind" | "database">,

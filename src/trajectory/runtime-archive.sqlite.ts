@@ -7,7 +7,7 @@ import type { EngineConnection } from "../infra/sql-connection.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { readTrajectoryPayload } from "./runtime-payload.js";
 
-const SETTLE_MS = 2 * 60 * 60 * 1000;
+export const TRAJECTORY_SETTLE_MS = 2 * 60 * 60 * 1000;
 const BACKFILL_BATCH = 32;
 const REGISTER_BATCH = 128;
 
@@ -41,7 +41,7 @@ export function recordTrajectoryArchiveActivity(
   const changes = {
     tail_seq: row.seq,
     archive_cursor: null,
-    ready_at: observedAt + SETTLE_MS,
+    ready_at: observedAt + TRAJECTORY_SETTLE_MS,
   };
   const completedAt = type === "session.ended" ? row.created_at : null;
   executeSqliteQuerySync(
@@ -81,7 +81,7 @@ export function recordTrajectoryArchiveActivity(
   );
 }
 
-export function advanceTrajectoryArchive(database: EngineConnection, now: number) {
+export function advanceTrajectoryArchive(database: EngineConnection, now: number, logRuns = 0) {
   const db = archiveDb(database);
   const state = archiveState(database);
   if (!state) {
@@ -167,7 +167,7 @@ export function advanceTrajectoryArchive(database: EngineConnection, now: number
       .orderBy("run_id")
       .limit(REGISTER_BATCH),
   ).rows;
-  let through = state?.registered_through ?? 0;
+  let through = (state?.registered_through ?? 0) + logRuns;
   for (const run of ready) {
     executeSqliteQuerySync(
       database,
@@ -178,7 +178,7 @@ export function advanceTrajectoryArchive(database: EngineConnection, now: number
         .where("run_id", "=", run.run_id),
     );
   }
-  if (ready.length > 0) {
+  if (ready.length > 0 || logRuns > 0) {
     executeSqliteQuerySync(
       database,
       db
@@ -215,6 +215,7 @@ export function acknowledgeTrajectoryArchive(
   database: EngineConnection,
   cursor: number,
   now: number,
+  logged = false,
 ) {
   const status = readTrajectoryArchiveStatusInDatabase(database, now);
   if (cursor <= status.acknowledgedThrough) {
@@ -228,7 +229,7 @@ export function acknowledgeTrajectoryArchive(
       .select("archive_cursor")
       .where("archive_cursor", "=", cursor),
   );
-  if (!status.backfillComplete || !current) {
+  if (!status.backfillComplete || cursor > status.registeredThrough || (!logged && !current)) {
     throw new Error(
       "Trajectory archive cursor is not current; relist and archive the current completed runs before acknowledging.",
     );

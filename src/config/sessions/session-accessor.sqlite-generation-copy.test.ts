@@ -7,6 +7,11 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
+  publishTrajectoryLog,
+  trajectoryLogPath,
+  readTrajectoryLogSync,
+} from "../../trajectory/runtime-log.js";
+import {
   prepareTrajectoryPayload,
   readTrajectoryPayload,
 } from "../../trajectory/runtime-payload.js";
@@ -107,5 +112,38 @@ it.each(["self", "UTF-8", "UTF-16le"])(
         return readComparison(database, window).contentFingerprint;
       };
       expect(fingerprint(destination)).toBe(fingerprint(source));
+      if (encoding === "UTF-8") {
+        const beforeLog = fingerprint(source);
+        await publishTrajectoryLog(
+          trajectoryLogPath(source.path, sessionId),
+          {
+            sessionId,
+            sessionKey: "agent:main:copy",
+            records: [
+              {
+                seq: 2,
+                runId: "run",
+                at: 3,
+                observed: 3,
+                bytes: Buffer.byteLength(legacyJson) + 1,
+                payload: legacyJson,
+                cursor: 9,
+              },
+            ],
+          },
+          () => {},
+        );
+        expect(fingerprint(source)).not.toBe(beforeLog);
+        write(
+          (target) =>
+            copyRows({ destination: target, source, sessionId, sourceWindowPresent: true }),
+          destinationOptions,
+        );
+        expect(fingerprint(destination)).toBe(fingerprint(source));
+        const copiedLog = readTrajectoryLogSync(destination.path, sessionId);
+        expect(copiedLog?.sessionKey).toBe("agent:destination:copy");
+        expect(copiedLog?.records[0]?.cursor).toBeUndefined();
+        expect(readRows(destination)).toEqual([]);
+      }
     }),
 );

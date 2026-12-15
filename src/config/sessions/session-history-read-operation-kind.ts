@@ -5,6 +5,7 @@ const historyReadKinds = [
   "transcript-facts-probe",
   "agent-tool-usage",
   "agent-tool-usage-import",
+  "trajectory-log-source",
   "trajectory-events",
   "trajectory-retention",
   "board-snapshot",

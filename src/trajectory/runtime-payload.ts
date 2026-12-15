@@ -6,6 +6,13 @@ import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-con
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 
 const MAX_COMPRESSED_TRAJECTORY_EVENT_BYTES = 256 * 1024;
+export const trajectoryCompressionOptions = {
+  params: {
+    [constants.BROTLI_PARAM_QUALITY]: 3,
+    [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
+    [constants.BROTLI_PARAM_LGWIN]: 18,
+  },
+};
 const MIN_COMPRESS_BYTES = 1024;
 const BROTLI_CODEC = "br";
 const DECODE_FUNCTION = "openclaw_trajectory_payload_decode";
@@ -52,13 +59,7 @@ export function prepareTrajectoryPayload(
   ) {
     return raw;
   }
-  const payload = brotliCompressSync(eventJson, {
-    params: {
-      [constants.BROTLI_PARAM_QUALITY]: 3,
-      [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
-      [constants.BROTLI_PARAM_LGWIN]: 18,
-    },
-  });
+  const payload = brotliCompressSync(eventJson, trajectoryCompressionOptions);
   if (payload.byteLength > rawBytes - Math.max(64, Math.ceil(rawBytes / 10))) {
     return raw;
   }
