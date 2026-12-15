@@ -387,12 +387,14 @@ describe("worker turn launcher failure recovery", () => {
     expectUncalled(runLocal);
     workspaceQueue.finish.resolve();
     await expect(attempt).rejects.toThrow("workspace recovery could not complete");
-    expectPlacement({ state: "active", turnClaim: { runId: "run-blocked-journal" } });
+    expectPlacement({
+      state: "failed",
+      turnClaim: null,
+      terminalReason: expect.stringContaining("workspace recovery could not complete"),
+    });
     expect(await fx.placements.listWorkspaceReconciliationOwners()).toEqual([owner]);
     expect(reconcileActivePlacement).toHaveBeenCalledExactlyOnceWith(fx.ENVIRONMENT_ID);
-    expect(await fx.placements.listPendingWorkspaceResultsAsync()).toMatchObject([
-      { runId: "run-blocked-journal", recoveryRequestedAtMs: expect.any(Number) },
-    ]);
+    expect(await fx.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
     expect(environments.startTunnel).toHaveBeenCalledOnce();
     expectUncalled(runLocal, environments.destroy);
   });
@@ -870,7 +872,7 @@ describe("worker turn launcher failure recovery", () => {
       const failedGatewayTurn = await gatewayTurn("main", mainSession);
       expect(failedGatewayTurn.status).toBe("error");
       expect(workerFailure).toBeInstanceOf(WorkerRunnerUnavailableError);
-      expect(reconcileActivePlacement).not.toHaveBeenCalled();
+      expect(reconcileActivePlacement).toHaveBeenCalledExactlyOnceWith(fx.ENVIRONMENT_ID);
       const dispatchStarted = (workerFailure as Error & { providerDispatchStarted?: boolean })
         .providerDispatchStarted;
       expect(dispatchStarted).toBe(expectRetry ? false : undefined);

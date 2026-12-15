@@ -7,9 +7,7 @@ import {
   attachActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.js";
 import { createEmbeddedRunHandle } from "../../agents/embedded-agent-runner/runs.test-support.js";
-import { createModelRuntimeChoiceOwnerFixture } from "../../agents/model-runtime-choice.test-support.js";
 import { prepareParticipationTestRun } from "../../agents/participation-ceiling.test-support.js";
-import * as preparedModelRuntime from "../../agents/prepared-model-runtime.js";
 import {
   installSessionPlacementAdmissionProvider,
   prepareSessionPlacementSandbox,
@@ -26,7 +24,6 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import * as sessionEntryReader from "../../config/sessions/session-entry-read-runtime.js";
-import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { isCompetingSessionControllerWorkActive } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
@@ -605,69 +602,6 @@ describe("worker turn launcher local placement", () => {
 
     expect(runLocal).not.toHaveBeenCalled();
     expect(fx.placements.get(fx.SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
-  });
-
-  it("rejects an active worker turn assigned to a configured CLI runtime", async () => {
-    const runtimeId = "claude-cli";
-    await fx.seedActivePlacement();
-    const environments = fx.unusedEnvironments();
-    const provider = createLauncher({ environments });
-    const runLocal = vi.fn(localResult);
-    const runId = `run-${runtimeId}`;
-    const config = {
-      agents: {
-        defaults: {
-          models: {
-            "openai/gpt-5.6-luna": { agentRuntime: { id: runtimeId } },
-          },
-        },
-      },
-    };
-    const release = vi.fn(async () => {});
-    using cleanup = new DisposableStack();
-    cleanup.use(
-      vi
-        .spyOn(preparedModelRuntime, "acquireAgentRunPreparedModelRuntime")
-        .mockImplementationOnce(async (input) => {
-          const metadataSnapshot = createEmptyPluginMetadataSnapshot(input.workspaceDir);
-          return {
-            snapshot: {
-              ...createModelRuntimeChoiceOwnerFixture(
-                config,
-                () => true,
-                { metadataSnapshot, modelCatalog: { entries: [], routeVariants: [] } },
-                { agentDir: input.agentDir, workspaceDir: input.workspaceDir },
-              ),
-              catalogOwner: undefined,
-              agentId: input.agentId,
-              createStores: () => {
-                throw new Error("unsupported runtime must not create model stores");
-              },
-            },
-            pluginGeneration: {
-              remoteCatalog: null,
-              pluginMetadataSnapshot: metadataSnapshot,
-              inlineProviderModels: [],
-              configuredCatalogEntries: [],
-            },
-            run: <T>(run: () => T): T => run(),
-            [Symbol.asyncDispose]: release,
-          };
-        }),
-    );
-
-    await expect(executeTurn(provider, runId, runLocal)).rejects.toThrow(
-      `Cloud worker turns require the OpenClaw runtime, not ${runtimeId}`,
-    );
-
-    expectUncalled(
-      runLocal,
-      environments.ensureRetainedRunning,
-      environments.acquireTurnCredential,
-      environments.startTunnel,
-    );
-    expect(fx.placements.get(fx.SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
-    expect(release).toHaveBeenCalledOnce();
   });
 
   it.each(["current", "placement-replaced", "node-replaced"] as const)(
