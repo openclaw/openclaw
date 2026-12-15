@@ -508,8 +508,14 @@ export default defineSingleProviderPluginEntry({
         return baseUrl !== providerConfig.baseUrl ? { ...providerConfig, baseUrl } : undefined;
       },
       normalizeResolvedModel: ({ model }) => normalizeClawRouterResolvedModel(model),
-      resolveRequestOutputTokens: (model, options) =>
-        model.api === "bedrock-converse-stream" && !model.reasoning ? options.maxTokens : undefined,
+      resolveRequestOutputTokens: (model, options, transportLimit) => {
+        if (model.api === "openai-completions") {
+          return transportLimit;
+        }
+        return model.api === "bedrock-converse-stream" && !model.reasoning
+          ? options.maxTokens
+          : undefined;
+      },
       createStreamFn: (ctx) =>
         ctx.model.api === "bedrock-converse-stream"
           ? loadBundledEntryExportSync<typeof createClawRouterConverseStream>(import.meta.url, {

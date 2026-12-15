@@ -320,7 +320,7 @@ async function outputResolver(selected: Model, provider?: string | null) {
     name: provider,
   });
   const owner = requireRegisteredProvider(providers, provider);
-  return owner.wrapStreamFn && !owner.createStreamFn
+  return owner.wrapStreamFn
     ? resolveWrappedOutputReservation(
         createBoundaryAwareStreamFnForModel(selected)?.resolveOutputTokens,
         owner.resolveRequestOutputTokens,
@@ -657,6 +657,17 @@ describe("warm text compaction at the request boundary", () => {
       expect(compact).toHaveBeenCalledTimes(count);
     },
   );
+
+  it("rejects a prompt above the native window even below the runner threshold", async () => {
+    const f = await fixture({
+      history: SessionManager.inMemory(),
+      model: { ...model, provider: "ollama", api: "ollama", params: { num_ctx: 8_000 } },
+      outputProvider: "ollama",
+      contextTokenBudget: 32_000,
+      systemPrompt: "Read a record. ".repeat(2_400),
+    });
+    await expect(f.prepareRequest()).rejects.toThrow(CONTEXT_OVERFLOW_ERROR_MESSAGE);
+  });
 
   async function oversizedHistory() {
     const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
@@ -1010,6 +1021,7 @@ describe("warm text compaction at the request boundary", () => {
     ],
     wrappedChat("deepseek", "deepseek-v4-pro", 384_000),
     wrappedChat("groq", "openai/gpt-oss-120b", 65_536),
+    wrappedChat("clawrouter", "openai/gpt-oss-120b", 32_768),
     [google, explicitReply, true, false, "google"],
     [{ ...google, api: "google-vertex" }, explicitReply, true, false, "google"],
     [

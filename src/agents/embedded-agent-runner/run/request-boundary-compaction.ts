@@ -168,9 +168,25 @@ export function createRequestBoundaryCompaction(params: {
       params.assertActive();
     };
     assertActive();
+    const requestedMaxTokens = options?.maxTokens ?? params.maxOutputTokens;
+    const limit = await params.resolveOutputTokens?.(model, {
+      maxTokens: requestedMaxTokens,
+      reasoning: options?.reasoning,
+      thinkingBudgets: options?.thinkingBudgets,
+    });
+    assertActive();
+    const { maxTokens: reservation, contextWindow } =
+      limit !== null && typeof limit === "object"
+        ? limit
+        : { maxTokens: limit, contextWindow: undefined };
+    const window = Math.min(
+      model.contextWindow ?? params.contextTokenBudget,
+      contextWindow ?? Number.POSITIVE_INFINITY,
+    );
+    const contextTokens = Math.min(params.contextTokenBudget, window);
     const budget = {
       fixedTokenPressure,
-      contextTokenBudget: params.contextTokenBudget,
+      contextTokenBudget: contextTokens,
       reserveTokens: params.reserveTokens,
       model,
     };
@@ -197,10 +213,6 @@ export function createRequestBoundaryCompaction(params: {
               : estimateToolSchemaTokenPressure(context.tools),
           });
     const maintenance = preflight ?? outgoing;
-    const contextTokens = Math.min(
-      params.contextTokenBudget,
-      model.contextWindow ?? params.contextTokenBudget,
-    );
     const softTriggerTokens = Math.min(
       outgoing.promptBudgetBeforeReserve,
       Math.max(
@@ -406,29 +418,13 @@ export function createRequestBoundaryCompaction(params: {
     const afterToolResult =
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
       "toolResult";
-    const requestedMaxTokens = options?.maxTokens ?? params.maxOutputTokens;
-    const limit = await params.resolveOutputTokens?.(model, {
-      maxTokens: requestedMaxTokens,
-      reasoning: options?.reasoning,
-      thinkingBudgets: options?.thinkingBudgets,
-    });
-    assertActive();
-    const { maxTokens: reservation, contextWindow } =
-      limit !== null && typeof limit === "object"
-        ? limit
-        : { maxTokens: limit, contextWindow: undefined };
-    const window = Math.min(
-      model.contextWindow ?? params.contextTokenBudget,
-      contextWindow ?? Number.POSITIVE_INFINITY,
-    );
-    const requestBudget = Math.min(contextTokens, window);
     const bounded =
       typeof reservation === "number" && Number.isFinite(reservation) && reservation > 0;
     if (
       !afterToolResult &&
       !requestAnchor &&
       bounded &&
-      outgoing.estimatedPromptTokens + reservation <= requestBudget &&
+      outgoing.estimatedPromptTokens + reservation <= contextTokens &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
         messages: [],
         prompt: "",
@@ -452,7 +448,7 @@ export function createRequestBoundaryCompaction(params: {
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true &&
       maxOutputTokens > 0 &&
-      conservativeInputTokens + maxOutputTokens <= requestBudget &&
+      conservativeInputTokens + maxOutputTokens <= contextTokens &&
       deferBoundaryMaintenanceOnce(params.runId)
     ) {
       return undefined;
