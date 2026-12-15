@@ -4,7 +4,11 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { resolveWorkflowBash } from "../helpers/workflow-bash.js";
-import { readAndroidToolchainAction, requiredWorkflowStep } from "./ci-workflow.test-support.js";
+import {
+  readAndroidToolchainAction,
+  readWorkflow,
+  requiredWorkflowStep,
+} from "./ci-workflow.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const install = requiredWorkflowStep(
@@ -113,3 +117,17 @@ it.skipIf(process.platform === "win32").each([
     expect(sleeps).toHaveLength(attempts - 1);
   },
 );
+
+it("runs the iroh Android consumer when its toolchain action changes", () => {
+  const workflow = readWorkflow(".github/workflows/iroh-ffi.yml");
+  for (const event of ["push", "pull_request"]) {
+    const patterns = workflow.on[event].paths as string[];
+    for (const file of ["action.yml", "install-packages.sh"]) {
+      expect(
+        patterns.some((pattern) =>
+          path.matchesGlob(`.github/actions/setup-android-toolchain/${file}`, pattern),
+        ),
+      ).toBe(true);
+    }
+  }
+});
