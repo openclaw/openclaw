@@ -6,9 +6,7 @@ import {
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { classifyOAuthRefreshFailure } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveUserTimezone } from "../../agents/date-time.js";
-import { classifySpecificProviderAccessFailure } from "../../agents/failover/assistant-request-failure-copy.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
 import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-recovery.js";
@@ -19,15 +17,16 @@ import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
-import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
 import {
   resolveCronDeliveryDefaultsScope,
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
+import { resolveCronAuthRecovery } from "../run-error-reason.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
+  CronAuthRecovery,
   CronCompletionStatus,
   CronDeliveryTrace,
   CronFailureNotificationDelivery,
@@ -278,21 +277,12 @@ function isSignInFailure(reason: FailoverReason | undefined): boolean {
   return reason === "auth" || reason === "auth_permanent";
 }
 
-function resolveFailureAlertLoginRecovery(error?: string) {
-  const oauthRefreshFailure = error ? classifyOAuthRefreshFailure(error) : null;
-  return buildProviderLoginRecovery({
-    provider: normalizeOptionalString(oauthRefreshFailure?.provider),
-    oauthReason: oauthRefreshFailure?.reason,
-  });
-}
-
-function resolveRejectedApiKeyHint(error?: string): string | undefined {
-  if (!error) {
-    return undefined;
-  }
-  const status = extractErrorHttpStatus(error)?.code;
-  return classifySpecificProviderAccessFailure({ message: error, status }) === "api_key_rejected"
-    ? REJECTED_API_KEY_HINT
+function resolveFailureAlertLoginRecovery(recovery?: CronAuthRecovery) {
+  return recovery?.kind === "oauth"
+    ? buildProviderLoginRecovery({
+        provider: normalizeOptionalString(recovery.provider),
+        oauthReason: recovery.reason,
+      })
     : undefined;
 }
 
@@ -330,7 +320,7 @@ function buildFailureAlertPayload(params: {
   job: CronJob;
   error?: string;
   errorReason?: FailoverReason;
-  providerApiKeyRejected?: true;
+  terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
   consecutiveErrors: number;
   delivery?: CronDeliveryTrace;
@@ -386,10 +376,11 @@ function buildFailureAlertPayload(params: {
       : []),
   ].join("\n");
   const signInFailure = params.status === "error" && isSignInFailure(errorReason);
-  const providerLoginRecovery =
-    signInFailure && (!params.providerApiKeyRejected || params.route.mode === "webhook")
-      ? resolveFailureAlertLoginRecovery(params.error)
-      : undefined;
+  const recovery = signInFailure
+    ? ((params.route.mode === "webhook" ? undefined : params.terminalAuthRecovery) ??
+      resolveCronAuthRecovery(params.error))
+    : undefined;
+  const providerLoginRecovery = resolveFailureAlertLoginRecovery(recovery);
   const accessHint =
     signInFailure &&
     (errorReason === "auth" || providerLoginRecovery || params.route.mode === "webhook")
@@ -402,10 +393,8 @@ function buildFailureAlertPayload(params: {
             ? ["OpenClaw will check again on a later scheduled run."]
             : []),
         ].join("\n")
-      : errorReason === "auth_permanent"
-        ? params.providerApiKeyRejected
-          ? REJECTED_API_KEY_HINT
-          : resolveRejectedApiKeyHint(params.error)
+      : errorReason === "auth_permanent" && recovery?.kind === "api-key-rejected"
+        ? REJECTED_API_KEY_HINT
         : undefined;
   const payload: ReplyPayload = {
     text: accessHint ? `${text}\n${accessHint}` : text,
@@ -507,7 +496,7 @@ function maybeEmitFailureAlert(
     status: "error" | "skipped";
     error?: string;
     errorReason?: FailoverReason;
-    providerApiKeyRejected?: true;
+    terminalAuthRecovery?: CronAuthRecovery;
     failureNotificationDetail?: CronFailureNotificationDetail;
     runAtMs: number;
     consecutiveCount: number;
@@ -550,13 +539,14 @@ function maybeEmitFailureAlert(
       } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
         return;
       }
-      const accessHint =
+      const recovery =
         params.errorReason === "auth_permanent"
-          ? params.providerApiKeyRejected
-            ? REJECTED_API_KEY_HINT
-            : (resolveFailureAlertLoginRecovery(params.error)?.hint ??
-              resolveRejectedApiKeyHint(params.error))
+          ? (params.terminalAuthRecovery ?? resolveCronAuthRecovery(params.error))
           : undefined;
+      const accessHint =
+        recovery?.kind === "api-key-rejected"
+          ? REJECTED_API_KEY_HINT
+          : resolveFailureAlertLoginRecovery(recovery)?.hint;
       params.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
@@ -636,7 +626,7 @@ function maybeEmitFailureAlert(
       job: params.job,
       error: params.error,
       errorReason: params.errorReason,
-      providerApiKeyRejected: params.providerApiKeyRejected,
+      terminalAuthRecovery: params.terminalAuthRecovery,
       failureNotificationDetail: params.failureNotificationDetail,
       consecutiveErrors: params.consecutiveCount,
       delivery: params.delivery,
@@ -695,7 +685,7 @@ export function finalizeCronFailureNotifications(
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
-      providerApiKeyRejected?: true;
+      terminalAuthRecovery?: CronAuthRecovery;
       delivery?: CronDeliveryTrace;
       startedAt: number;
     };
@@ -728,7 +718,7 @@ export function finalizeCronFailureNotifications(
       status: params.result.status,
       error: params.result.error,
       errorReason: params.job.state.lastErrorReason,
-      providerApiKeyRejected: params.result.providerApiKeyRejected,
+      terminalAuthRecovery: params.result.terminalAuthRecovery,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,

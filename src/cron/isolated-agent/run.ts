@@ -3,7 +3,6 @@ import { retireSessionMcpRuntime } from "../../agents/agent-bundle-mcp-tools.js"
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { readAgentTerminalSnapshot } from "../../agents/agent-terminal-snapshot.js";
 import { resolveDiagnosticModelResponse } from "../../agents/diagnostic-model-response.js";
-import { classifySpecificProviderAccessFailure } from "../../agents/failover/assistant-request-failure-copy.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import {
   createPreparedModelRuntimeSnapshotBorrow,
@@ -60,6 +59,7 @@ import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../r
 import {
   resolveCronAgentErrorClassification,
   resolveCronAgentTerminalOutcome,
+  resolveCronAuthRecovery,
 } from "../run-error-reason.js";
 import { createCronScriptEvidenceCollector, scriptEvidenceDefinition } from "../script-offer.js";
 import {
@@ -616,19 +616,18 @@ async function runCronIsolatedAgentTurnInTrace(
                     : interruptedByRestart || lifecycleAbortController.signal.aborted
                       ? { kind: "aborted" }
                       : resolveCronAgentErrorClassification(terminalOutcome, failover?.reason);
-              const finalAttempt = failover?.attempts?.at(-1);
-              const providerApiKeyRejected =
-                !isCronLaneTimeout &&
-                !recoveryClassification?.trim() &&
-                terminalOutcome.stopReason !== "auth-revoked" &&
+              const terminalAuthRecovery =
                 errorClassification?.kind === "reason" &&
-                errorClassification.reason === "auth_permanent" &&
-                finalAttempt?.errorIsProviderDiagnostic &&
-                classifySpecificProviderAccessFailure({
-                  message: finalAttempt.error,
-                  code: finalAttempt.code,
-                  status: finalAttempt.status,
-                }) === "api_key_rejected";
+                (errorClassification.reason === "auth" ||
+                  errorClassification.reason === "auth_permanent")
+                  ? resolveCronAuthRecovery(
+                      !isCronLaneTimeout &&
+                        !recoveryClassification?.trim() &&
+                        terminalOutcome.stopReason !== "auth-revoked"
+                        ? failover
+                        : undefined,
+                    )
+                  : undefined;
               return prepared.context.withRunSession({
                 status: "error",
                 error,
@@ -645,7 +644,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 interruptedByRestart,
                 rateLimitResetAt: resolveCronRateLimitResetAt(err),
                 errorClassification,
-                ...(providerApiKeyRejected ? { providerApiKeyRejected: true as const } : {}),
+                ...(terminalAuthRecovery ? { terminalAuthRecovery } : {}),
                 executionStarted,
                 usage,
                 ...(admissionDisposition ? { admissionDisposition } : {}),

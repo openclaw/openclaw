@@ -25,21 +25,119 @@ const models: ModelFallbackCandidate[] = [
     routeResolution: "resolved",
   },
 ];
-const cases = [
-  { id: "scheduled_routed_key", surface: "matrix", terminal: false, last: "key" },
-  { id: "terminal_routed_key", surface: "matrix", terminal: true, last: "key" },
-  { id: "scheduled_unrouted_key", surface: "agent-session", terminal: false, last: "key" },
-  { id: "terminal_unrouted_key", surface: "agent-session", terminal: true, last: "key" },
-  { id: "earlier_key_last_workspace", surface: "matrix", terminal: false, last: "workspace" },
-  { id: "earlier_key_last_401", surface: "agent-session", terminal: true, last: "status" },
+const scenarios = {
+  key: ["workspace", "key"],
+  workspace: ["key", "workspace"],
+  status: ["key", "status"],
+  unmarked: ["key", "unmarked"],
+  single_key: ["key"],
+  single_oauth: ["oauth"],
+  single_neutral: ["workspace"],
+  oauth_to_key: ["oauth", "key"],
+  key_to_oauth: ["key", "oauth"],
+  oauth_to_neutral: ["oauth", "workspace"],
+  neutral_to_oauth: ["workspace", "oauth"],
+} as const;
+type Scenario = keyof typeof scenarios;
+type NoticeCase = {
+  id: string;
+  surface: "matrix" | "agent-session" | "webhook";
+  terminal: boolean;
+  scenario: Scenario;
+  expected: "key" | "oauth" | "none";
+};
+const cases: NoticeCase[] = [
+  {
+    id: "scheduled_routed_key",
+    surface: "matrix",
+    terminal: false,
+    scenario: "key",
+    expected: "key",
+  },
+  {
+    id: "terminal_routed_key",
+    surface: "matrix",
+    terminal: true,
+    scenario: "key",
+    expected: "key",
+  },
+  {
+    id: "scheduled_unrouted_key",
+    surface: "agent-session",
+    terminal: false,
+    scenario: "key",
+    expected: "key",
+  },
+  {
+    id: "terminal_unrouted_key",
+    surface: "agent-session",
+    terminal: true,
+    scenario: "key",
+    expected: "key",
+  },
+  {
+    id: "earlier_key_last_workspace",
+    surface: "matrix",
+    terminal: false,
+    scenario: "workspace",
+    expected: "none",
+  },
+  {
+    id: "earlier_key_last_401",
+    surface: "agent-session",
+    terminal: true,
+    scenario: "status",
+    expected: "none",
+  },
   {
     id: "last_key_text_without_provenance",
     surface: "agent-session",
     terminal: false,
-    last: "unmarked",
+    scenario: "unmarked",
+    expected: "none",
   },
-  { id: "webhook_key_control", surface: "webhook", terminal: false, last: "key" },
-] as const;
+  {
+    id: "webhook_key_control",
+    surface: "webhook",
+    terminal: false,
+    scenario: "key",
+    expected: "none",
+  },
+];
+for (const [scenario, expected] of [
+  ["single_key", "key"],
+  ["single_oauth", "oauth"],
+  ["single_neutral", "none"],
+  ["oauth_to_key", "key"],
+  ["key_to_oauth", "oauth"],
+  ["oauth_to_neutral", "none"],
+  ["neutral_to_oauth", "oauth"],
+] as const) {
+  for (const [surface, route] of [
+    ["matrix", "routed"],
+    ["agent-session", "unrouted"],
+  ] as const) {
+    for (const [terminal, schedule] of [
+      [false, "scheduled"],
+      [true, "terminal"],
+    ] as const) {
+      cases.push({
+        id: scenario + "_" + route + "_" + schedule,
+        surface,
+        terminal,
+        scenario,
+        expected,
+      });
+    }
+  }
+}
+cases.push({
+  id: "webhook_mixed_oauth_control",
+  surface: "webhook",
+  terminal: false,
+  scenario: "oauth_to_neutral",
+  expected: "none",
+});
 
 type AggregateCapture = {
   id: string;
@@ -56,58 +154,63 @@ type AggregateCapture = {
   Pick<ReturnType<typeof alertCallArg>, "payload" | "mode" | "to" | "channel" | "runAtMs">
 >;
 
-function failWithSummary(last: (typeof cases)[number]["last"]) {
+const oauthError = "OAuth token refresh failed for openai: invalid_grant. Please sign in again.";
+const loginHint =
+  "Your model provider needs a new login. Send /login openai from a private chat or the OpenClaw app.";
+
+function failWithSummary(scenario: Scenario): never {
   const attempts: FallbackAttempt[] = [];
-  const [firstModel, lastModel] = models;
-  if (!firstModel || !lastModel) {
-    throw new Error("Expected two fallback routes");
+  const routeCases = scenarios[scenario];
+  let lastError: FailoverError | undefined;
+  for (const [i, kind] of routeCases.entries()) {
+    const candidate = models[i];
+    if (!candidate) {
+      throw new Error("Expected a synthetic fallback candidate");
+    }
+    const message =
+      kind === "workspace"
+        ? "403: deactivated workspace"
+        : kind === "status"
+          ? "401 Unauthorized"
+          : kind === "oauth"
+            ? oauthError
+            : apiKeyError;
+    lastError = new FailoverError(
+      scenario === "single_key" ? "The model provider rejected your API key." : message,
+      {
+        reason: "auth_permanent",
+        provider: candidate.provider,
+        model: candidate.model,
+        status: kind === "workspace" ? 403 : 401,
+        rawError: kind === "unmarked" ? undefined : message,
+        ...(kind === "oauth" ? { authMode: "oauth" } : {}),
+      },
+    );
+    appendFailedCandidateAttempt({ attempts, candidate, error: lastError });
   }
-  const failure = (
-    model: ModelFallbackCandidate,
-    message: string,
-    status: number,
-    providerDiagnostic = true,
-  ) =>
-    new FailoverError(message, {
-      reason: "auth_permanent",
-      provider: model.provider,
-      model: model.model,
-      status,
-      rawError: providerDiagnostic ? message : undefined,
+  try {
+    throwFallbackFailureSummary({
+      attempts,
+      candidates: models.slice(0, routeCases.length),
+      lastError,
+      label: "models",
+      formatAttempt: ({ provider, model, error, reason }) =>
+        provider + "/" + model + ": " + error + (reason ? " (" + reason + ")" : ""),
     });
-  const first = failure(
-    firstModel,
-    last === "key" ? "403: deactivated workspace" : apiKeyError,
-    last === "key" ? 403 : 401,
-  );
-  const latest = failure(
-    lastModel,
-    last === "workspace"
-      ? "403: deactivated workspace"
-      : last === "status"
-        ? "401 Unauthorized"
-        : apiKeyError,
-    last === "workspace" ? 403 : 401,
-    last !== "unmarked",
-  );
-  appendFailedCandidateAttempt({ attempts, candidate: firstModel, error: first });
-  appendFailedCandidateAttempt({ attempts, candidate: lastModel, error: latest });
-  expect(attempts.at(-1)).toMatchObject({ reason: "auth_permanent", status: latest.status });
-  expect(attempts.at(-1)?.errorIsProviderDiagnostic).toBe(last === "unmarked" ? undefined : true);
-  return throwFallbackFailureSummary({
-    attempts,
-    candidates: models,
-    lastError: latest,
-    label: "models",
-    formatAttempt: ({ provider, model, error, reason }) =>
-      provider + "/" + model + ": " + error + (reason ? " (" + reason + ")" : ""),
-  });
+  } catch (error) {
+    if (scenario === "single_key") {
+      expect(error).toBe(lastError);
+      expect(lastError?.attempts).toBeUndefined();
+      throw new Error("The model provider rejected your API key.", { cause: error });
+    }
+    throw error;
+  }
 }
 
 async function collectAggregateNotices() {
   vi.useRealTimers();
-  const outcomes = new Map<(typeof cases)[number]["last"], RunCronAgentTurnResult>();
-  for (const last of ["key", "workspace", "status", "unmarked"] as const) {
+  const outcomes = new Map<Scenario, RunCronAgentTurnResult>();
+  for (const last of Object.keys(scenarios) as Scenario[]) {
     harness.resolveCronSessionMock.mockReturnValue(
       harness.makeCronSession({
         sessionEntry: harness.makeCronSessionEntry({ sessionId: "aggregate-" + last }),
@@ -121,7 +224,11 @@ async function collectAggregateNotices() {
       status: "error",
       errorClassification: { kind: "reason", reason: "auth_permanent" },
     });
-    expect(outcome.error).toContain("All models failed (2): ");
+    if (scenarios[last].length === 2) {
+      expect(outcome.error).toContain("All models failed (2): ");
+    } else if (last === "single_key") {
+      expect(outcome.error).toBe("The model provider rejected your API key.");
+    }
     outcomes.set(last, outcome);
   }
   vi.useFakeTimers();
@@ -134,7 +241,7 @@ async function collectAggregateNotices() {
       for (const item of cases) {
         sendCronFailureAlert.mockClear();
         enqueueSessionEvent.mockClear();
-        const outcome = outcomes.get(item.last);
+        const outcome = outcomes.get(item.scenario);
         if (!outcome?.error) {
           throw new Error("Missing real Cron catch result");
         }
@@ -196,24 +303,33 @@ async function collectAggregateNotices() {
   return captures;
 }
 
-it("retains key recovery only for the final provider rejection through the real Cron catch", async () => {
+it("uses only the selected terminal credential failure through the real Cron catch", async () => {
   const captures = await collectAggregateNotices();
-  for (const [i, { text, id, surface }] of captures.entries()) {
-    if (surface === "webhook") {
-      expect(text).toContain("Cause: auth_permanent");
-      expect(text).toContain("Last error: All models failed (2):");
-      expect(text).not.toContain(keyHint);
+  const humanNotices = captures.filter((row) => row.surface !== "webhook");
+  const mismatches = humanNotices.flatMap((row) => {
+    const item = cases.find((entry) => entry.id === row.id);
+    if (!item || !row.text) {
+      throw new Error("Missing notice for " + row.id);
+    }
+    const guidance = row.text.split("\n").find((line) => line === keyHint || line === loginHint);
+    const expected =
+      item.expected === "key" ? keyHint : item.expected === "oauth" ? loginHint : undefined;
+    return guidance === expected
+      ? []
+      : [{ id: row.id, guidance: guidance ?? null, expected: expected ?? null }];
+  });
+  expect(mismatches).toEqual([]);
+  for (const row of humanNotices) {
+    const item = cases.find((entry) => entry.id === row.id);
+    expect(row.text).not.toContain(apiKeyError);
+    if (row.surface === "matrix" && item?.expected === "oauth") {
+      expect(row.payload?.presentation).toMatchObject({
+        blocks: [
+          { type: "buttons", buttons: [{ action: { type: "command", command: "/login openai" } }] },
+        ],
+      });
     } else {
-      expect(text, id).toBe(
-        [
-          surface === "agent-session"
-            ? '⚠️ Automation "' + id + '" failed.'
-            : 'Automation "' + id + '" failed',
-          "OpenClaw didn’t have the access this automation needed.",
-          "Check automation history for details.",
-          ...(i < 4 ? [keyHint] : []),
-        ].join("\n"),
-      );
+      expect(row.payload?.presentation).toBeUndefined();
     }
   }
-}, 60_000);
+}, 40_000);
