@@ -8,6 +8,10 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { notifyPairingApproved } from "../../channels/plugins/pairing.js";
 import type { ChannelOutboundAdapter, ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { pinRuntimePaths } from "../../config/paths.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { GatewayTransportError } from "../../gateway/transport-error.js";
 import {
   initializeGlobalHookRunner,
@@ -37,7 +41,9 @@ function registerPlugin(
 
 const callGatewayMock = vi.fn();
 // mock-isolation: Captures Gateway RPCs; the real transport-error guard classifies timeouts.
-vi.mock("../../gateway/call.js", async () => ({
+vi.mock("../../gateway/call.js", async (importOriginal) => ({
+  isImplicitLocalGatewayTarget: (await importOriginal<typeof import("../../gateway/call.js")>())
+    .isImplicitLocalGatewayTarget,
   callGateway: (...args: unknown[]) => callGatewayMock(...args),
   callGatewayLeastPrivilege: (...args: unknown[]) => callGatewayMock(...args),
   isGatewayTransportError: (await import("../../gateway/transport-error.js"))
@@ -338,12 +344,14 @@ it("preserves unrelated Gateway send failures", async () => {
   expect(callGatewayMock).toHaveBeenCalledTimes(1);
 });
 
-describe("sendPoll channel normalization", () => {
+describe("disabled channel delivery", () => {
   beforeEach(() => {
+    setRuntimeConfigSnapshot({});
     vi.stubEnv("OPENCLAW_GATEWAY_URL", undefined);
     vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
   });
   afterEach(() => {
+    clearRuntimeConfigSnapshot();
     vi.unstubAllEnvs();
   });
 
@@ -449,6 +457,26 @@ describe("sendPoll channel normalization", () => {
   );
 
   it.each(["send", "poll"] as const)(
+    "uses the runtime Gateway for %s unless connection options select local delivery",
+    async (method) => {
+      setDemoPollRegistry({ deliveryMode: "gateway" });
+      setRuntimeConfigSnapshot({
+        channels: { "demo-alias-channel": { enabled: false } },
+        gateway: { mode: "remote", remote: { url: "wss://gateway.example" } },
+      });
+      await expect(
+        dispatchDisabled(method, { config: { gateway: { mode: "local" } } }),
+      ).rejects.toThrow("Channel demo-alias-channel is disabled");
+      expect(callGatewayMock).not.toHaveBeenCalled();
+      callGatewayMock.mockResolvedValueOnce({ messageId: "remote" });
+      await expect(dispatchDisabled(method)).resolves.toMatchObject({
+        result: { messageId: "remote" },
+      });
+      expect(callGatewayMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method }));
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
     "honors environment-selected Gateways for %s and rejects ignored or invalid overrides",
     async (method) => {
       setDemoPollRegistry({ deliveryMode: "gateway" });
@@ -470,7 +498,9 @@ describe("sendPoll channel normalization", () => {
       expect(callGatewayMock).toHaveBeenCalledTimes(2);
     },
   );
+});
 
+describe("sendPoll channel normalization", () => {
   it.each(["send", "poll"] as const)(
     "keeps hosted %s delivery on its bound Gateway",
     async (method) => {

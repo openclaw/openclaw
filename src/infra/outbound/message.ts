@@ -287,14 +287,13 @@ async function resolveSendChannel(
   const channel = plugin?.id ?? normalizeMessageChannel(params.channel);
   const disabled = channel && channelDisabledReason(cfg, channel);
   if (channel && disabled) {
-    if (
-      !params.gatewayOwnedDelivery &&
-      !params.dryRun &&
-      hasExplicitMessageGateway(params.gateway)
-    ) {
+    if (!params.gatewayOwnedDelivery && !params.dryRun) {
       const adapter =
         plugin ?? resolveOutboundChannelPlugin({ channel, cfg, allowBootstrap: false });
-      if (adapter?.outbound?.deliveryMode === "gateway") {
+      if (
+        adapter?.outbound?.deliveryMode === "gateway" &&
+        (await hasExplicitMessageGateway(params.gateway))
+      ) {
         return { channel: adapter.id, plugin: adapter };
       }
     }

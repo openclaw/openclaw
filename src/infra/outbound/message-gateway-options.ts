@@ -64,22 +64,18 @@ export type OutboundMessageGatewayOptionsInput = Pick<
   resolveAgentRuntimeIdentityToken?: () => Promise<string | undefined>;
 };
 
-export function hasExplicitMessageGateway(gateway?: OutboundMessageGatewayOptionsInput): boolean {
-  if (gateway?.request) {
-    return true;
-  }
-  const options = resolveOutboundMessageGatewayOptions(gateway);
+export async function hasExplicitMessageGateway(
+  gateway?: OutboundMessageGatewayOptionsInput,
+): Promise<boolean> {
   if (
-    options.url?.trim() ||
-    options.localPortOverride !== undefined ||
-    (!options.ignoreEnvUrlOverride && process.env.OPENCLAW_GATEWAY_URL?.trim())
+    gateway?.request ||
+    gateway?.localPortOverride !== undefined ||
+    parseGatewayPortEnvValue(process.env.OPENCLAW_GATEWAY_PORT) !== null
   ) {
     return true;
   }
-  const configured = options.config?.gateway;
-  return configured?.mode === "remote"
-    ? Boolean(configured.remote?.url?.trim())
-    : parseGatewayPortEnvValue(process.env.OPENCLAW_GATEWAY_PORT) !== null;
+  const { isImplicitLocalGatewayTarget } = await loadMessageGatewayRuntime();
+  return !(await isImplicitLocalGatewayTarget(resolveOutboundMessageGatewayOptions(gateway)));
 }
 
 export function resolveOutboundMessageGatewayOptions(gateway?: OutboundMessageGatewayOptionsInput) {
