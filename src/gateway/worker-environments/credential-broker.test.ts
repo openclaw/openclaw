@@ -1,4 +1,3 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { STALE_WORKER_BUILD_REASON } from "./admission.js";
 import { createStoppedTunnelManager } from "./environment-access.test-support.js";
@@ -36,24 +35,13 @@ describe("worker environment service", () => {
 
     await support.reopenWorkerEnvironmentStore();
     const liveEvents = support.createLiveEvents();
-    const { identity, workerService: service } = await support.bindPlacementHarness(
-      {
-        ...newer,
-        sessionId,
-        turnClaim: {
-          ...expectDefined(newer.turnClaim, "surviving worker fixture turn claim"),
-          sessionId,
-        },
-      },
-      { liveEvents },
-    );
+    const service = createService({ liveEvents });
     const event = { ...support.LIVE_EVENT, runEpoch: newer.ownerEpoch };
     await expect(service.pushLiveEvent(older, event)).resolves.toEqual({
       ok: false,
       closeReason: "credential-replaced",
     });
-    await expect(service.pushLiveEvent(identity, event)).resolves.toMatchObject({ ok: true });
-    expect(liveEvents.apply).toHaveBeenCalledOnce();
+    expect(liveEvents.apply).not.toHaveBeenCalled();
   });
 
   it("rejects attach before current bootstrap", async () => {

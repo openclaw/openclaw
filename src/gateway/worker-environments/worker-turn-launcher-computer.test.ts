@@ -32,12 +32,6 @@ import * as fx from "./worker-turn-launcher.test-support.js";
 
 afterAll(closeStateDatabaseForTest);
 
-const readGitHubFact = vi.hoisted(() => vi.fn());
-// mock-isolation: Remote-exec turns consume facts without starting identity discovery.
-vi.mock("../github-publication-discovery.js", () => ({
-  readGitHubPublicationFact: readGitHubFact,
-}));
-
 const primaryModes = [
   "provider",
   "overload",
@@ -76,7 +70,6 @@ function environmentFor(
 describe("remote-exec computer and settlement", () => {
   beforeEach(async () => {
     await fx.setupWorkerTurnLauncherTest();
-    readGitHubFact.mockReset().mockReturnValue({ available: false });
   });
   afterEach(() => fx.cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
 

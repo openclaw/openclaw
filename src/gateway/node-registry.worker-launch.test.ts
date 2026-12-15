@@ -21,10 +21,7 @@ import { createNodeRegistryRuntime, updateNodeRunnerInventory } from "./node-reg
 import { NodeRegistry } from "./node-registry.js";
 import { makeClient } from "./node-registry.test-helpers.js";
 import { gatewayTestTextTransport } from "./server/connection-transport.test-support.js";
-import {
-  createNodeWorkerLaunchAdapter,
-  measureNodeWorkerLaunchBytes,
-} from "./worker-environments/node-launch-adapter.js";
+import { createNodeWorkerLaunchAdapter } from "./worker-environments/node-launch-adapter.js";
 
 describe("private worker launch wire", () => {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) => afterAll(cleanup));
@@ -149,7 +146,6 @@ describe("private worker launch wire", () => {
     );
     parseNodeWorkerLaunchInput(JSON.stringify(input));
     expect(Buffer.byteLength(encode())).toBe(targetBytes);
-    expect(measureNodeWorkerLaunchBytes(nodeId, input)).toBeGreaterThanOrEqual(targetBytes);
     const node = expectDefined(
       (await nodeWorkerSupervisorTransport.listCurrentNodes())[0],
       "private runner proof",

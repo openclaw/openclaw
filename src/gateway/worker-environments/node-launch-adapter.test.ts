@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
-import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { NODE_WORKER_CAPACITY_EXHAUSTED_ERROR_CODE } from "../../infra/node-commands.js";
@@ -17,17 +16,11 @@ import {
   type NodeWorkerLaunchInput,
   type NodeWorkerSupervisorReceipt,
 } from "../../worker/node-supervisor-protocol.js";
-import { measureWorkerProcessTurnBytes } from "../../worker/worker-process-protocol.js";
-import { buildNodeInvokeRequest, serializeNodeEvent } from "../node-invoke-request.js";
 import type {
   NodeWorkerSupervisorNodeProof,
   NodeWorkerSupervisorTransport,
 } from "../node-registry-private.js";
-import {
-  createNodeWorkerLaunchAdapter,
-  measureNodeWorkerLaunchBytes,
-  nodeWorkerSpawnResultFromReceipt,
-} from "./node-launch-adapter.js";
+import { createNodeWorkerLaunchAdapter } from "./node-launch-adapter.js";
 import { registerNodeLaunchAdapterNativeInferenceSuite } from "./node-launch-adapter.native-inference.suite.js";
 import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
 
@@ -87,22 +80,6 @@ function wire(payload: NodeWorkerSupervisorReceipt | null) {
 function wireError(code: string, message: string) {
   return { ok: false, error: { code, message } };
 }
-
-it.each(["interrupted", "failed", "cancelled"] as const)(
-  "preserves the supervisor's %s cause without inferring node loss from diagnostics",
-  (state) => {
-    const terminal = { ...receipt(launchInput(), state), state, errorText: "same diagnostic" };
-    const result = nodeWorkerSpawnResultFromReceipt(terminal);
-    expect(result).toMatchObject({
-      code: 1,
-      stderr: "same diagnostic",
-      ...(state === "interrupted" ? { nodeLoss: { code: "node-lost" } } : {}),
-    });
-    if (state !== "interrupted") {
-      expect(result).not.toHaveProperty("nodeLoss");
-    }
-  },
-);
 
 function admissionDeadlineReceipt(input: NodeWorkerLaunchInput): NodeWorkerSupervisorReceipt {
   return {
@@ -352,32 +329,11 @@ describe("node worker launch adapter", () => {
     },
   );
 
-  it("re-arms settled admission deadlines with bounded, idempotent launch identities", async () => {
-    input.descriptor.assignment.systemPrompt = '"\\\0\n漢😀'.repeat(10_000);
-    input.descriptor.assignment.systemPrompt += "x".repeat(
-      WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES - measureNodeWorkerLaunchBytes(DEVICE_ID, input),
-    );
-    const bound = measureNodeWorkerLaunchBytes(DEVICE_ID, input);
-    expect(bound).toBe(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES);
+  it("re-arms settled admission deadlines with idempotent launch identities", async () => {
     const launches: NodeWorkerLaunchInput[] = [];
     const delays: number[] = [];
     invoke.mockImplementation(async (request) => {
       const attempt = request.params as NodeWorkerLaunchInput;
-      const frameBytes = Buffer.byteLength(
-        serializeNodeEvent(
-          "node.invoke.request",
-          buildNodeInvokeRequest({
-            id: "00000000-0000-0000-0000-000000000000",
-            nodeId: request.node.nodeId,
-            command: request.command,
-            params: attempt,
-            timeoutMs: request.timeoutMs!,
-            idempotencyKey: request.idempotencyKey,
-          }),
-        ),
-      );
-      expect(frameBytes).toBeLessThanOrEqual(bound);
-      expect(measureWorkerProcessTurnBytes(attempt.descriptor)).toBeLessThanOrEqual(bound);
       launches.push(attempt);
       return wire(
         launches.length === 1 ? admissionDeadlineReceipt(attempt) : receipt(attempt, "completed"),

@@ -414,28 +414,3 @@ Delivery is best effort. A fetch still pending when the call ends has no
 attempt event. The worker can also drop observations on disconnect or when
 its queue fills. Use these events to diagnose retries. Provider receipts and
 billing require separate evidence.
-
-## Verification
-
-Focused compiled-process proof uses an isolated real Gateway service, SQLite
-transcripts, a spawned worker, and a loopback HTTP model fixture:
-
-```bash
-node scripts/run-vitest.mjs run src/worker/native-worker.integration.test.ts
-```
-
-It covers local provider calls and tools, transcript persistence, denial,
-cancellation, replacement, and the proxied sibling. This is not a paid-provider, external-custodian isolation,
-or live platform deployment test. The test runner compiles the source fixture
-through its owned runtime graph; it does not use an ad hoc TS loader in the child.
-To verify the actual deploy bundle, installer, and node supervisor:
-
-```bash
-pnpm build
-TEST_NATIVE_WORKER_BUNDLE=1 node scripts/run-vitest.mjs run src/worker/native-worker.bundle.integration.test.ts
-```
-
-The opt-in lane uses the supported prepackaged, SHA-addressed archive path and
-checks the real installer, prewarm, supervisor, and worker; it does not exercise
-archive acquisition over HTTP. It fails if matching build artifacts are missing. Follow normal [node and worker setup](/gateway/cloud-workers/setup-and-bundle-installation)
-for installation; this feature does not deploy or restart services automatically.

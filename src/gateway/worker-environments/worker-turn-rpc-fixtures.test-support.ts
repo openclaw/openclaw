@@ -1,13 +1,7 @@
 import path from "node:path";
 import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
-import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
-import {
-  claimAgentRunDelegatedAuthority,
-  releaseAgentRunDelegatedAuthority,
-} from "../../infra/agent-run-registry.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
-import { bindWorkerTurnOwner } from "./placement-turn-claim-events.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import * as support from "./service.test-support.js";
 import { claimWorkerPlacement } from "./worker-turn-rpc.test-support.js";
@@ -90,37 +84,4 @@ export function claimAdmission(
     rpcSetVersion: 1,
     handshake,
   };
-}
-
-type Bind = typeof bindWorkerTurnOwner;
-export async function bindClaimOwner(
-  store: Parameters<Bind>[0],
-  claim: WorkerSessionTurnClaim,
-  options: {
-    token?: Parameters<Bind>[2];
-    target?: Parameters<Bind>[4];
-    assertCurrent?: Parameters<Bind>[5];
-    prepare?: Parameters<Bind>[6];
-    beforeBind?: (authority: ReturnType<typeof claimAgentRunDelegatedAuthority>) => void;
-  } = {},
-) {
-  const instance = createOperationalRunInstanceRef(claim.runId);
-  const authority = claimAgentRunDelegatedAuthority(instance);
-  const release = () => releaseAgentRunDelegatedAuthority(authority);
-  try {
-    options.beforeBind?.(authority);
-    await bindWorkerTurnOwner(
-      store,
-      claim,
-      options.token,
-      instance,
-      options.target ?? claimTarget(claim.sessionId),
-      options.assertCurrent ?? (() => {}),
-      options.prepare,
-    );
-    return { release };
-  } catch (error) {
-    release();
-    throw error;
-  }
 }
