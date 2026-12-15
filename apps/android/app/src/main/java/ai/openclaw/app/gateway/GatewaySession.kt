@@ -237,6 +237,7 @@ data class GatewayHelloSummary(
   val methods: Set<String>? = null,
   val capabilities: Set<String>? = null,
   val profileActivityViewerId: String? = null,
+  val personalNode: Boolean = false,
 )
 
 internal data class GatewaySessionRouting(
@@ -2057,6 +2058,7 @@ class GatewaySession(
             methods = featureSet("methods"),
             capabilities = featureSet("capabilities"),
             profileActivityViewerId = authObj?.get("profileActivityViewerId").asJsonStringOrNull(),
+            personalNode = target.options.role == "node" && authObj?.get("personalNode").asBooleanOrNull() == true,
           ),
       )
     }

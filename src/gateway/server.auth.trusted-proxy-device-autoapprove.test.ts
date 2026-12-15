@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, assert, beforeEach, describe, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.js";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
@@ -36,7 +39,7 @@ import {
   requestDevicePairing,
 } from "../infra/device-pairing.js";
 import { onInternalDiagnosticEvent } from "../infra/diagnostic-events.js";
-import { listSystemPresence } from "../infra/system-presence.js";
+import { getSystemPresenceKey, listSystemPresence } from "../infra/system-presence.js";
 import { rawDataToString } from "../infra/ws.js";
 import { resetLogger, setLoggerOverride } from "../logging.js";
 import { loggingState } from "../logging/state.js";
@@ -1379,6 +1382,31 @@ test("publishes personal node presence and roster rows only to its owner and adm
           expect(await roster(owner)).toBe(true);
           expect(await roster(admin)).toBe(true);
           expect(await roster(other)).toBe(false);
+          const otherRows: unknown = (await rpcReq(other, "system-presence", {})).payload;
+          assert(Array.isArray(otherRows));
+          const personalRow = listSystemPresence().find(
+            (row) => row.deviceId === identity.deviceId && row.roles?.includes("node"),
+          );
+          expect(personalRow).toBeDefined();
+          expect(otherRows).not.toContainEqual({ ts: personalRow!.ts, text: "" });
+          const hiddenKey = getSystemPresenceKey(personalRow!);
+          const inventoryNodes = async (ws: WebSocket) => {
+            const inventory = await rpcReq(ws, "presence.query", {
+              include: ["devices", "network"],
+            });
+            expect(inventory.ok, JSON.stringify(inventory)).toBe(true);
+            const payload = inventory.payload as {
+              people: Array<{ devices?: Array<{ nodeId?: string }> }>;
+              devices?: Array<{ nodeId?: string }>;
+            };
+            return [
+              ...payload.people.flatMap((person) => person.devices ?? []),
+              ...(payload.devices ?? []),
+            ].flatMap((device) => (device.nodeId ? [device.nodeId] : []));
+          };
+          expect(await inventoryNodes(owner)).toContain(identity.deviceId);
+          expect(await inventoryNodes(admin)).toContain(identity.deviceId);
+          expect(await inventoryNodes(other)).not.toContain(identity.deviceId);
           await vi.waitFor(() => expect(seen.ownerRoster.some(rosterNode)).toBe(true));
           expect((await rpcReq(other, "system-presence", {})).ok).toBe(true);
           expect(seen.otherRoster.some(rosterNode)).toBe(false);
@@ -1388,11 +1416,22 @@ test("publishes personal node presence and roster rows only to its owner and adm
               client: native,
               scopes: READ_WRITE,
               deviceIdentityPath: deviceIdentityPath("presence-other-late"),
+              caps: [GATEWAY_CLIENT_CAPS.PRESENCE_DELTAS],
             });
             const snapshot = (hello.payload as { snapshot?: { presence?: unknown } } | undefined)
               ?.snapshot;
             expect(snapshot?.presence).toEqual(expect.any(Array));
             expect(rosterNode(snapshot?.presence)).toBe(false);
+            const reset = await rpcReq(late, "system-presence", { snapshot: true });
+            expect(reset.ok, JSON.stringify(reset)).toBe(true);
+            const resetPayload = reset.payload as {
+              reset: boolean;
+              keys: string[];
+              presence: unknown[];
+            };
+            expect(resetPayload.reset).toBe(true);
+            expect(resetPayload.keys).not.toContain(hiddenKey);
+            expect(resetPayload.keys).toHaveLength(resetPayload.presence.length);
           });
         });
         await vi.waitFor(() => {
@@ -2423,3 +2462,152 @@ test("tells only a personal node connection that it is personal", async () => {
   expect(helloAuth(sharedNode)).toMatchObject({ role: "node" });
   expect(helloAuth(sharedNode)).not.toHaveProperty("personalNode");
 });
+
+const nativeProofDirectory = process.env.OPENCLAW_NATIVE_PERSONAL_PROOF_DIR;
+
+test.skipIf(!nativeProofDirectory)(
+  "proves personal enrollment through a real native app",
+  async () => {
+    const directory = path.resolve(nativeProofDirectory!);
+    const platform = process.env.OPENCLAW_NATIVE_PERSONAL_PLATFORM;
+    expect(["android", "ios"]).toContain(platform);
+    const before = process.env.OPENCLAW_NATIVE_PERSONAL_EXPECT === "before";
+    await closeSharedProxyGateway();
+    const { identityPath, identity } = await prepareAutoApproval(READ_WRITE, {
+      allowUsers: ["operator@example.com", "other@example.com"],
+      roles: {
+        default: "member",
+        definitions: {
+          member: {
+            scopes: ["operator.read", "operator.write"],
+            agents: "*",
+            sessions: { others: "none" },
+          },
+        },
+      },
+    });
+    const port = await sharedProxyPort();
+    const headers = trustedProxyHeaders();
+    delete headers.origin;
+    await withBrowserWs(port, headers, async (owner) => {
+      expect(
+        (
+          await connectReq(owner, {
+            skipDefaultAuth: true,
+            client: NATIVE_UI_CLIENT,
+            scopes: READ_WRITE,
+            deviceIdentityPath: identityPath,
+          })
+        ).ok,
+      ).toBe(true);
+      const ownSession = await rpcReq<{ key: string }>(owner, "sessions.create", {
+        agentId: "main",
+        label: "Native personal proof",
+      });
+      expect(ownSession.ok).toBe(true);
+      await withBrowserWs(
+        port,
+        { ...headers, "x-forwarded-user": "other@example.com" },
+        async (other) => {
+          expect(
+            (
+              await connectReq(other, {
+                skipDefaultAuth: true,
+                client: NATIVE_UI_CLIENT,
+                scopes: READ_WRITE,
+                deviceIdentityPath: deviceIdentityPath("native-proof-other"),
+              })
+            ).ok,
+          ).toBe(true);
+          const otherSession = await rpcReq<{ key: string }>(other, "sessions.create", {
+            agentId: "main",
+            label: "Other person's native proof",
+          });
+          expect(otherSession.ok).toBe(true);
+          await mkdir(directory, { recursive: true });
+          await writeFile(
+            path.join(directory, "gateway.json"),
+            JSON.stringify({
+              port,
+              sessionKey: ownSession.payload!.key,
+              deniedSessionKey: otherSession.payload!.key,
+              platform,
+              expected: before ? "manual-pairing" : "personal-enrollment",
+            }),
+            { flag: "wx" },
+          );
+          await vi.waitFor(
+            async () => {
+              const result = asOptionalRecord(
+                JSON.parse(await readFile(path.join(directory, "native-result.json"), "utf8")),
+              );
+              expect(result?.outcome).toBe(before ? "manual-pairing" : "personal-enrollment");
+            },
+            { timeout: 480_000, interval: 250 },
+          );
+          const pairing = await listDevicePairing();
+          const personal = pairing.paired.filter((device) => device.tokens?.node?.person);
+          if (before) {
+            expect(personal).toEqual([]);
+            expect(
+              pairing.pending.some(
+                (request) => request.role === "node" || request.roles?.includes("node"),
+              ),
+            ).toBe(true);
+          } else {
+            expect(personal).toHaveLength(1);
+            const phone = personal[0]!;
+            const ownerProfile = (await getPairedDevice(identity.deviceId))?.tokens?.operator
+              ?.person?.profileId;
+            expect(ownerProfile).toEqual(expect.any(String));
+            expect(phone.tokens?.node?.person).toEqual({ profileId: ownerProfile });
+            expect(phone.tokens?.operator?.person?.profileId).toBe(ownerProfile);
+            expect(phone.tokens?.node?.scopes).toEqual([]);
+            expect(phone.tokens?.operator?.scopes).not.toContain("operator.admin");
+            expect(phone.tokens?.operator?.scopes).not.toContain("operator.pairing");
+            expect(
+              (await listNodePairing()).pending.some(
+                (request) => request.nodeId === phone.deviceId,
+              ),
+            ).toBe(true);
+            const inventory = await rpcReq<{ nodes: Array<{ nodeId: string }> }>(
+              other,
+              "node.list",
+              {},
+            );
+            expect(inventory.ok).toBe(true);
+            expect(inventory.payload!.nodes.map((node) => node.nodeId)).not.toContain(
+              phone.deviceId,
+            );
+            await vi.waitFor(
+              async () => {
+                const history = await rpcReq(owner, "chat.history", {
+                  sessionKey: ownSession.payload!.key,
+                });
+                expect(history.ok).toBe(true);
+                expect(JSON.stringify(history.payload)).toContain(`native-personal-${platform}`);
+              },
+              { timeout: 30_000, interval: 250 },
+            );
+            const deniedHistory = await rpcReq(other, "chat.history", {
+              sessionKey: otherSession.payload!.key,
+            });
+            expect(deniedHistory.ok).toBe(true);
+            expect(JSON.stringify(deniedHistory.payload)).not.toContain("native-personal-denied");
+          }
+          await writeFile(
+            path.join(directory, "gateway-result.json"),
+            JSON.stringify({
+              outcome: before ? "baseline-reproduced" : "verified",
+              platform,
+              accountBound: !before,
+              capabilityConsentPending: !before,
+            }),
+            { flag: "wx" },
+          );
+        },
+      );
+    });
+  },
+  540_000,
+);

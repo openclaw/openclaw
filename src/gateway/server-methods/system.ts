@@ -255,7 +255,7 @@ export const systemHandlers: GatewayRequestHandlers = {
     })(client);
     if (client && params.snapshot === true && acceptsPresenceDeltas(client)) {
       client.presenceSnapshot = undefined;
-      respond(true, createPresenceReset(source, presence, getPresenceVersion()), undefined);
+      respond(true, createPresenceReset(source, presence, getPresenceVersion(), client), undefined);
     } else {
       respond(true, presence, undefined);
     }

@@ -159,20 +159,19 @@ export function createPresenceRecipientProjection(params: {
     const signature = `${detail}:${indexes.join(",")}`;
     let view = views.get(signature);
     if (!view) {
-      view = params.presence.map((row, index) => {
-        if (hidden.has(index)) {
-          return { ts: row.ts, text: "" };
-        }
-        if (!fullDetail) {
-          return projectPersonPresence(row, visible);
-        }
-        if (!row.watchedSessions) {
-          return row;
-        }
-        const watchedSessions = row.watchedSessions.filter((key) => visible.has(key));
-        const { watchedSessions: _watchedSessions, ...person } = row;
-        return watchedSessions.length ? { ...person, watchedSessions } : person;
-      });
+      view = params.presence
+        .filter((_row, index) => !hidden.has(index))
+        .map((row) => {
+          if (!fullDetail) {
+            return projectPersonPresence(row, visible);
+          }
+          if (!row.watchedSessions) {
+            return row;
+          }
+          const watchedSessions = row.watchedSessions.filter((key) => visible.has(key));
+          const { watchedSessions: _watchedSessions, ...person } = row;
+          return watchedSessions.length ? Object.assign(person, { watchedSessions }) : person;
+        });
       views.set(signature, view);
     }
     if (audience !== undefined) {

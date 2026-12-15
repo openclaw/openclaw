@@ -314,6 +314,18 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
+  fun personalNodeCanEnterChatWithoutApprovingCommands() {
+    val pending = GatewayNodeCapabilityApproval.PendingApproval("capabilities")
+    assertTrue(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = pending, isPersonalNode = true))
+    assertFalse(canFinishOnboarding(isConnected = false, isNodeConnected = true, nodeCapabilityApproval = pending, isPersonalNode = true))
+    assertFalse(canFinishOnboarding(isConnected = true, isNodeConnected = false, nodeCapabilityApproval = pending, isPersonalNode = true))
+    assertTrue(nodeCapabilityApprovalNeedsUserAction(pending))
+    assertEquals(OnboardingStep.Permissions, gatewayPairingContinueDestination(ready = true, nodeCapabilityApproval = pending))
+    assertTrue(nodeApprovalShouldAutoContinue(step = OnboardingStep.NodeApproval, ready = true, nodeCapabilityApproval = pending, autoContinueEnabled = true, isPersonalNode = true))
+    assertFalse(permissionContinueNeedsNodeApproval(ready = true, requiresNodeApprovalAfterApply = true, nodeCapabilityApproval = pending, isPersonalNode = true))
+  }
+
+  @Test
   fun allowsFinishWhenOperatorNodeAndCapabilityApprovalAreReady() {
     assertTrue(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Approved))
   }

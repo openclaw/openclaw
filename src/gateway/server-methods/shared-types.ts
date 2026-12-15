@@ -277,7 +277,9 @@ type GatewayKernelContext = {
   logHealth: { error: (message: string) => void };
   logGateway: SubsystemLogger;
   publishPresence: () => void;
-  getPresenceSnapshot: () => import("../../../packages/gateway-protocol/src/schema/snapshot.js").PresenceEntry[];
+  getPresenceSnapshot: (
+    client?: GatewayClient | null,
+  ) => import("../../../packages/gateway-protocol/src/schema/snapshot.js").PresenceEntry[];
   approvalEvents?: GatewayApprovalEventPublisher;
   lifecycleRuntime?: GatewayLifecycleRuntime;
   sharedGatewaySessionGenerationState?: import("../server-shared-auth-generation.js").SharedGatewaySessionGenerationState;

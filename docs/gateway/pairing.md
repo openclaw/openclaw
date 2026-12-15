@@ -101,7 +101,10 @@ Personal enrollment is not capability consent:
   or administrator-sensitive host commands, even when those commands appear in
   a capability approval.
 - Other accounts without `operator.admin` cannot see the device in `node.list`
-  or `node.describe`, invoke it, or queue work on it.
+  or `node.describe`, invoke it, or queue work on it. Its personal-node connection
+  is also omitted from their live presence inventory, roster rows, and roster
+  delta keys. Separate signed-in operator connections retain the ordinary user
+  presence rules.
 - A pairing manager without `operator.admin` does not see another person's
   personal device in `node.pair.list` or `device.pair.list`, and cannot
   approve or reject its pending device or capability requests, rename it,
@@ -173,9 +176,19 @@ For real separation between people, run separate Gateways.
 
 ### Platform support
 
-The Gateway API is platform-neutral. Today only the iOS app enrolls itself as
-a personal device. The Android app still uses the older pairing methods. Apple
-Watch keeps the owner of a personal iPhone over its HTTP route but has no
+The iOS and Android apps can enroll themselves as personal devices after the
+operator connection signs in. Both apps approve only their own exact pending
+request through that connection. Older Gateways that do not advertise personal
+enrollment keep the existing manual pairing flow.
+
+A connected personal Android device can finish onboarding and enter chat while
+command capability approval is still pending. Completing onboarding does not
+approve those commands; the Devices screen continues to show their approval
+state. Administrator-managed shared nodes keep their existing onboarding gate.
+The personal-device signal comes from the current node connection and is cleared
+on disconnect or reconnect to a Gateway that does not provide it.
+
+Apple Watch keeps the owner of a personal iPhone over its HTTP route but has no
 personal onboarding of its own. The iOS share extension keeps its own identity
 and administrator-approved enrollment.
 

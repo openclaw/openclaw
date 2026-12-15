@@ -18,6 +18,7 @@ import { groupPresenceUsers, presenceUserKey } from "../../shared/presence-user.
 import { buildAuthenticatedPresenceUser } from "../authenticated-presence-user.js";
 import type { NodeSession } from "../node-session.types.js";
 import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
+import { canAccessPersonalNode } from "./nodes-policy.js";
 import { validatePresenceLocationResult } from "./presence-location-validator.generated.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayClient, GatewayRequestHandlers, GatewayRequestOptions } from "./types.js";
@@ -253,8 +254,12 @@ export const presenceHandlers: GatewayRequestHandlers = {
       query: typeof params,
       resolvedLocations?: ReadonlyMap<string, PresenceLocation>,
     ): PresenceQueryResult => {
-      const presence = context.getPresenceSnapshot();
-      const nodes = context.nodeRegistry.listCurrentConnectedSync();
+      const presence = context.getPresenceSnapshot(client);
+      const nodes = context.nodeRegistry
+        .listCurrentConnectedSync()
+        .filter((node) =>
+          canAccessPersonalNode(node.client.internal?.personalNodeOwnerProfileId, client),
+        );
       const requestingKey = requesterKey(client);
       const observedAt = Date.now();
       const include = query.include ?? [];

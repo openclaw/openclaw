@@ -14,6 +14,7 @@ import type { NodeSession } from "../node-session.types.js";
 import type { GatewayMethodDispatchResponse } from "../server-in-process-dispatch.types.js";
 import { createGatewayRequestContext } from "../server-request-context.js";
 import { makeContextParams } from "../server-request-context.test-support.js";
+import { snapshotClientPresence } from "../server/client-presence.js";
 import { presenceHandlers } from "./presence.js";
 import type { GatewayClient } from "./types.js";
 
@@ -110,6 +111,52 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("presence.query", () => {
+  it("does not expose a personal client before its node has registered", () => {
+    const personal = makeClient("personal-connection", "private-phone");
+    personal.presenceKey = "personal-connection";
+    personal.connect.role = "node";
+    personal.internal = { personalNodeOwnerProfileId: "alex" };
+    const clients = new Set([personal]);
+    expect(snapshotClientPresence(clients, now, caller("other"))).toEqual([]);
+    expect(snapshotClientPresence(clients, now, caller())).toHaveLength(1);
+    const admin = caller("admin");
+    admin.connect.scopes = ["operator.admin"];
+    expect(snapshotClientPresence(clients, now, admin)).toHaveLength(1);
+  });
+
+  it("filters personal node observations before network projection and location enrichment", async () => {
+    const privateNode = node("private-phone", {
+      remoteIp: "203.0.113.44",
+      displayName: "Private phone",
+    });
+    privateNode.client.internal = { personalNodeOwnerProfileId: "alex" };
+    const sharedNode = node("shared-node");
+    mocks.presence.mockReturnValue([
+      row(privateNode.connId, { roles: ["node"], ip: "203.0.113.44" }),
+    ]);
+    const other = caller("other");
+    const hidden = await query(
+      { include: ["devices", "network", "location"] },
+      { client: other, nodes: [privateNode, sharedNode] },
+    );
+    expect(mocks.presence).toHaveBeenCalledWith(other);
+    expect(JSON.stringify(hidden)).not.toMatch(/private-phone|Private phone|203\\.0\\.113\\.44/);
+    expect(hidden.devices?.map((device) => device.nodeId)).toEqual(["shared-node"]);
+    expect(mocks.lookup).not.toHaveBeenCalled();
+    const owned = await query(
+      { include: ["devices", "network"] },
+      { nodes: [privateNode, sharedNode] },
+    );
+    expect(JSON.stringify(owned)).toContain("private-phone");
+    const admin = caller("admin");
+    admin.connect.scopes = ["operator.admin"];
+    const administrated = await query(
+      { include: ["devices", "network"] },
+      { client: admin, nodes: [privateNode, sharedNode] },
+    );
+    expect(JSON.stringify(administrated)).toContain("private-phone");
+  });
+
   it("lists one person per qualified identity, without stale rows or private connection details", async () => {
     mocks.presence.mockReturnValue([
       row("tab-a", {

@@ -1140,6 +1140,8 @@ class NodeRuntime internal constructor(
   val desktopObserveAvailable: StateFlow<Boolean> = _desktopObserveAvailable.asStateFlow()
   private val _nodeConnected = MutableStateFlow(false)
   val nodeConnected: StateFlow<Boolean> = _nodeConnected.asStateFlow()
+  private val _nodeIsPersonal = MutableStateFlow(false)
+  val nodeIsPersonal: StateFlow<Boolean> = _nodeIsPersonal.asStateFlow()
   private val _nodeCapabilityApproval = MutableStateFlow<GatewayNodeCapabilityApproval>(GatewayNodeCapabilityApproval.Loading)
   val nodeCapabilityApproval: StateFlow<GatewayNodeCapabilityApproval> = _nodeCapabilityApproval.asStateFlow()
   private val nodeApproval = GatewayNodeApproval()
@@ -1461,6 +1463,7 @@ class NodeRuntime internal constructor(
           publishAgentDiscoveryUnavailable("Loading available agents…")
         }
         refreshAgents()
+        approvePersonalNodePairing()
       },
       onDisconnected = { message ->
         operatorAgentBootstrapJob?.cancel()
@@ -1878,11 +1881,12 @@ class NodeRuntime internal constructor(
       scope = scope,
       identityStore = identityStore,
       deviceAuthStore = deviceAuthStore,
-      onConnected = {
+      onConnected = { hello ->
         val connection = activeGatewayConnection
         recordConnectedGateway()
         updateStatus {
           nodeConnectionProblem = null
+          _nodeIsPersonal.value = hello.personalNode
           _nodeConnected.value = true
           nodeStatusText = "Connected"
         }
@@ -1904,6 +1908,7 @@ class NodeRuntime internal constructor(
         nodeHostStatsJob = null
         updateStatus {
           _nodeConnected.value = false
+          _nodeIsPersonal.value = false
           nodeConnectionProblem = gatewayProblemAfterDisconnect(nodeConnectionProblem, message)
           nodeStatusText = nodeConnectionProblem?.takeIf { it.isNetworkFailure }?.message ?: message
         }
@@ -1913,7 +1918,10 @@ class NodeRuntime internal constructor(
           nodeConnectionProblem = gatewayConnectionProblem(error, pauseReconnect)
           nodeStatusText = nodeConnectionProblem?.message ?: error.message
         }
-        if (nodeConnectFailureNeedsApprovalRefresh(error)) refreshNodesDevices()
+        if (nodeConnectFailureNeedsApprovalRefresh(error)) {
+          refreshNodesDevices()
+          approvePersonalNodePairing()
+        }
       },
       onEvent = ::handleNodeGatewayEvent,
       onInvoke = { req ->
@@ -1928,6 +1936,39 @@ class NodeRuntime internal constructor(
    * Each session keeps ownership of desired-connection, auth-pause, and readiness decisions.
    */
   private val networkMonitor = NetworkMonitor(appContext, ::retryGatewaySessionsAfterNetworkRestore)
+
+  private fun approvePersonalNodePairing() {
+    if (mode == NodeRuntimeMode.ScreenshotFixture) return
+    val problem = synchronized(gatewayStatusLock) { nodeConnectionProblem } ?: return
+    if (!problem.isPairingRequired) return
+    val requestId = normalizeGatewayApprovalRequestId(problem.requestId) ?: return
+    val endpoint = connectedEndpoint ?: return
+    val connection = activeGatewayConnection ?: return
+    val lease = operatorSession.captureRequestLease(endpoint.stableId) ?: return
+    if (!lease.supportsMethod("device.pair.approvePersonal")) return
+    scope.launch {
+      try {
+        lease.request(
+          "device.pair.approvePersonal",
+          buildJsonObject { put("requestId", JsonPrimitive(requestId)) }.toString(),
+          timeoutMs = 8_000,
+        )
+        launchGatewayLifecycle(
+          isCurrent = {
+            lease.isCurrent() &&
+              activeGatewayConnection === connection &&
+              synchronized(gatewayStatusLock) { nodeConnectionProblem?.requestId == requestId }
+          },
+        ) {
+          nodeSession.reconnect()
+        }
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        Log.w("OpenClawRuntime", "Personal node enrollment was not approved (${error::class.java.simpleName})")
+      }
+    }
+  }
 
   private fun retryGatewaySessionsAfterNetworkRestore() {
     launchGatewayLifecycle {
@@ -5515,6 +5556,7 @@ class NodeRuntime internal constructor(
     updateStatus {
       operatorConnected = false
       _nodeConnected.value = false
+      _nodeIsPersonal.value = false
       operatorStatusText = "Offline"
       nodeStatusText = "Offline"
       operatorConnectionProblem = null
