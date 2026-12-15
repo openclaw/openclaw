@@ -591,6 +591,48 @@ it.each([
   expect(runtime.registryStatus).toBe("complete");
 });
 
+it("keeps a personal view over activation defaults only while it remains available", async () => {
+  let revision = "initial";
+  const runtime = runtimeForRequest(async (method) =>
+    method === "plugins.controlUi.list" ? catalog([pluginDescriptor(revision)]) : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerReplacement({ ...view("standard"), surface: "composer" });
+    if (revision !== "withdrawn") {
+      host.ui.registerReplacement({ ...view("personal"), surface: "composer" });
+    }
+    host.ui.selectReplacement("composer", revision === "clear" ? null : "standard");
+    if (revision === "broken") {
+      throw new Error("Upgrade failed");
+    }
+  });
+  runtime.start();
+  const selected = () => runtime.selectedReplacement("composer");
+  await vi.waitFor(() => expect(selected()?.key).toBe("review/standard"));
+  runtime.selectReplacement("composer", "review/personal");
+  const original = selected()!;
+  revision = "broken";
+  await runtime.refresh();
+  expect(selected()?.signal).toBe(original.signal);
+  expect(runtime.errors).toContainEqual(diagnostic("Upgrade failed"));
+  for (const next of ["updated", "clear"]) {
+    revision = next;
+    await runtime.refresh();
+    expect(selected()?.key).toBe("review/personal");
+    expect(original.signal.aborted).toBe(true);
+  }
+  revision = "withdrawn";
+  await runtime.refresh();
+  expect(selected()?.key).toBe("review/standard");
+  revision = "restored";
+  await runtime.refresh();
+  selected()!.host.ui.selectReplacement("composer", "personal");
+  expect(selected()?.key).toBe("review/personal");
+  revision = "reloaded";
+  await runtime.refresh();
+  expect(selected()?.key).toBe("review/standard");
+});
+
 it.each(["plugins.changed", "plugins.controlUi.changed"] as const)(
   "reconciles native UI on %s without retiring the unchanged connection",
   async (event) => {

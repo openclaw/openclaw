@@ -103,8 +103,9 @@ it is not a persistent configuration setting.
 
 Customization controls are the first section in **Plugins → Advanced**. If a
 workspace replacement hides navigation, open
-`/settings/plugins?tab=advanced` under your Control UI base URL to choose Built-in; plugin settings
-always use the built-in workspace.
+`/settings/plugins?tab=advanced` under your Control UI base URL to choose Built-in.
+Plugin settings, first-run model setup, and Custodian onboarding always use the
+built-in workspace. Leaving setup restores the selected workspace.
 
 The project has three public SDK imports:
 
@@ -973,9 +974,11 @@ together after initialization succeeds. Disposing a registration before that
 point also cancels its pending selection. Invalid selections reject the new
 activation without retiring the preceding working UI.
 
-Selected replacements survive a successful revision when the contribution
-still exists for that surface. Unregistering the contribution, removing its
-plugin, or reconnecting clears the choice; reusing an ID does not restore it.
+If you choose a plugin view in **Customize UI**, reloading plugins keeps your
+choice as long as the view still exists for that surface. This applies even
+when a plugin selects a different view during activation. Unregistering the
+contribution, removing its plugin, or reconnecting clears the choice. Reusing
+an ID does not restore it.
 
 Custom element definitions belong to the browser document. If a plugin changes
 an existing custom element class, reload the browser tab as well, or use a new

@@ -77,7 +77,10 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private readonly inlineLabels = new Map<string, string>();
   private readonly owners = new Map<string, ControlUiPluginOwner>();
   private readonly preloads = new ControlUiPluginAssetPreloads();
-  private readonly selected = new Map<ControlUiSurface, { key: string; signal: AbortSignal }>();
+  private readonly selected = new Map<
+    ControlUiSurface,
+    { key: string; signal: AbortSignal; source: "user" | "plugin" }
+  >();
   private readonly listeners = new Set<() => void>();
   private publicationRevision = 0;
   private readonly loadingOwners = new Set<Omit<ControlUiPluginOwner, "host">>();
@@ -471,7 +474,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         }
         return [
           surface,
-          { key: `${descriptor.pluginId}/${id}`, signal: replacement.signal },
+          { key: `${descriptor.pluginId}/${id}`, signal: replacement.signal, source: "plugin" },
         ] as const;
       });
       const previous = this.owners.get(descriptor.pluginId);
@@ -488,13 +491,16 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
           }
           const replacement = complete.contributions.replacements.get(id);
           if (replacement?.value.surface === surface) {
-            this.selected.set(surface, { key: selection.key, signal: replacement.signal });
+            this.selected.set(surface, { ...selection, signal: replacement.signal });
           } else {
             this.selected.delete(surface);
           }
         }
       }
       for (const [surface, selection] of selections) {
+        if (this.selected.get(surface)?.source === "user") {
+          continue;
+        }
         if (selection === null) {
           this.selected.delete(surface);
         } else {
@@ -613,7 +619,11 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     );
   }
 
-  selectReplacement(surface: ControlUiSurface, key: string | null): void {
+  selectReplacement(
+    surface: ControlUiSurface,
+    key: string | null,
+    source: "user" | "plugin" = "user",
+  ): void {
     if (key === null) {
       this.selected.delete(surface);
     } else {
@@ -623,7 +633,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       if (!replacement) {
         throw new Error("The selected UI replacement is unavailable.");
       }
-      this.selected.set(surface, { key, signal: replacement.signal });
+      this.selected.set(surface, { key, signal: replacement.signal, source });
     }
     this.publish();
   }
