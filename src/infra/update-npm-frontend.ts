@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveBunGlobalInstallOwner } from "./detect-package-manager.js";
 import { ignoreMissingPath } from "./errno.js";
 import {
   GIT_RELEASE_LAUNCHER,
@@ -32,6 +33,19 @@ export async function resolveServingNpmFrontend(
     return undefined;
   }
   const frontend = path.join(layout.globalRoot, "openclaw");
+  return (await readPackageForwardingLauncher(frontend)) ===
+    path.join(slot.prefix, GIT_RELEASE_LAUNCHER)
+    ? frontend
+    : undefined;
+}
+
+export async function resolveServingBunFrontend(root: string) {
+  const slot = readPackageReleaseSlotSync(servingGitReleaseSlot(resolveGitReleasePrefix()));
+  if (!slot || slot.releaseRoot !== (await realpathOrResolve(root))) {
+    return undefined;
+  }
+  const bunOwner = resolveBunGlobalInstallOwner();
+  const frontend = path.join(bunOwner.globalRoot, "openclaw");
   return (await readPackageForwardingLauncher(frontend)) ===
     path.join(slot.prefix, GIT_RELEASE_LAUNCHER)
     ? frontend
