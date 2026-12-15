@@ -59,6 +59,10 @@ it("holds the release lease while a process started from a prepared release runs
   const release = path.join(prefix, "releases", "r1", "openclaw");
   fs.mkdirSync(path.dirname(release), { recursive: true });
   fs.renameSync(createBuiltRuntime(root), release);
+  // runCli lives in dist/cli; copy it so the module resolves inside the release, as installed.
+  const cli = path.join(release, "dist", "cli");
+  fs.rmSync(cli);
+  fs.cpSync(path.resolve("dist", "cli"), cli, { recursive: true });
   fs.symlinkSync(release, path.join(prefix, "openclaw"), "junction");
   const leases = path.join(prefix, "releases", ".leases", "r1");
   const seen = path.join(root, "leases-at-exit");
