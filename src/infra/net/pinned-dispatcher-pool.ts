@@ -71,20 +71,23 @@ export class PinnedDispatcherPool {
       return undefined;
     }
 
+    const dispatcher = params.createDispatcher();
+    const dispatch = dispatcher.dispatch.bind(dispatcher);
+    dispatcher.dispatch = (options, handler) => {
+      const transport = requestCreated.hasSubscribers ? getModelTransportContext() : undefined;
+      const identity = transport && {
+        requestId: transport.requestId,
+        runId: transport.runId,
+        sessionKey: transport.sessionKey,
+      };
+      const send = () => dispatch(options, handler);
+      return runInDetachedAsyncContext(() =>
+        identity ? withModelTransportContext(identity, send) : send(),
+      );
+    };
     const entry: PinnedDispatcherPoolEntry = {
       key: params.key,
-      dispatcher: params.createDispatcher().compose((dispatch) => (options, handler) => {
-        const transport = requestCreated.hasSubscribers ? getModelTransportContext() : undefined;
-        const identity = transport && {
-          requestId: transport.requestId,
-          runId: transport.runId,
-          sessionKey: transport.sessionKey,
-        };
-        const send = () => dispatch(options, handler);
-        return runInDetachedAsyncContext(() =>
-          identity ? withModelTransportContext(identity, send) : send(),
-        );
-      }),
+      dispatcher,
       activeLeases: 1,
     };
     this.entries.set(entry.key, entry);

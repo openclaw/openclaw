@@ -22,12 +22,11 @@ import {
 const TEST_UNDICI_RUNTIME_DEPS_KEY = "__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__";
 const { agentCtor, envHttpProxyAgentCtor, proxyAgentCtor, logWarnMock } = vi.hoisted(() => {
   function createMockDispatcher(
-    this: { options: unknown; dispatch: Dispatcher["dispatch"]; compose: () => unknown },
+    this: { options: unknown; dispatch: Dispatcher["dispatch"] },
     options: unknown,
   ) {
     this.options = options;
     this.dispatch = vi.fn(() => true);
-    this.compose = () => this;
   }
   return {
     agentCtor: vi.fn(createMockDispatcher),

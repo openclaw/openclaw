@@ -15,6 +15,8 @@ const homeOptions = {
 };
 
 class TestDispatcher {
+  dispatch = vi.fn();
+
   constructor(readonly options: unknown) {}
 }
 
