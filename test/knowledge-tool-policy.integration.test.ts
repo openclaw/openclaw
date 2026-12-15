@@ -214,6 +214,7 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     ["The gallery opened on 2025.04.01.", "2025", undefined],
     ["The studio opened on April 1st, 2025.", "2025", undefined],
     ["The committee meets at noon.", "12:00", undefined],
+    ["The gallery opened.", "2025-04-01", "2025-04-01"],
   ] as const;
   const due = "The annual report is due on 2026-12-16.";
   const start = "The permit has been valid since 2025-01-01T00:00:00Z.";
@@ -231,7 +232,12 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     { kind: "fact", text: filename },
   ];
   const passage = [...new Set(items.map((item) => item.text))].join(" ");
-  const excerpt = passage.replace(year, "\n# Year\n" + year);
+  const excerpt = passage
+    .replace(year, "\n# Year\n" + year)
+    .replace(
+      "The gallery opened.",
+      "\n- 2025-04-01 — The gallery" + " ".repeat(4100) + "opened.\n",
+    );
   const { f, file } = await openImport(excerpt);
   const batch = await f.tool(progress, { operation: "save", file, result: { excerpt, items } });
   expect(batch).toMatchObject({ saved: items.length - 1, alreadyKnown: 1, unresolvedDate: true });

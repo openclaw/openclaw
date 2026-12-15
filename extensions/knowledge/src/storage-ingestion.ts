@@ -23,6 +23,7 @@ import {
 } from "./memory-import-dates.js";
 import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { referenceIds } from "./merge.js";
+import { Evidence } from "./model.js";
 import {
   SavePage,
   ClaimInput,
@@ -770,7 +771,9 @@ export class StorageIngestion extends StorageLifecycle {
             input: claimPayload(
               input.items[n]!,
               plan[n]!,
-              importQuotes?.[n] ? { ...evidence, quote: importQuotes[n] } : evidence,
+              importQuotes?.[n] && Check(Evidence.properties.quote, importQuotes[n])
+                ? { ...evidence, quote: importQuotes[n] }
+                : evidence,
               attribution,
             ),
           })),
