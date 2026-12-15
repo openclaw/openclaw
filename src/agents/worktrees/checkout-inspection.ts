@@ -38,12 +38,13 @@ export async function hasMissingManagedWorktreeGitdir(
 
 export async function inspectManagedWorktreeCheckout(
   record: ManagedWorktreeRecord,
-  kind: "lossless" | "provisioned" | "nested-repository",
+  kind: "lossless" | "provisioned" | "nested-repository" | "custody",
   context: {
     env: NodeJS.ProcessEnv;
     getConfig: () => OpenClawConfig;
     signal?: AbortSignal;
     beforeRun?: () => void;
+    provisionedPaths?: readonly string[];
   },
 ) {
   const input =
@@ -52,7 +53,9 @@ export async function inspectManagedWorktreeCheckout(
       : {
           kind,
           checkoutPath: record.path,
-          provisionedPaths: await getRegistryWorktreeProvisionedPaths(context.env, record.id),
+          provisionedPaths:
+            context.provisionedPaths ??
+            (await getRegistryWorktreeProvisionedPaths(context.env, record.id)),
         };
   const guard = { signal: context.signal, assertCurrent: context.beforeRun };
   if (input.kind === "provisioned" && input.provisionedPaths !== undefined) {
