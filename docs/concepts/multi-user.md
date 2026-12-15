@@ -279,6 +279,10 @@ that can join sessions, then choose **Create invite link**. Only an owner browse
 (one holding this claw's owner key) can create the link. Copy the link and send it
 privately. Choose **Mention them** to put `@<email>` in the composer as a real
 mention with **Can send** access, or the most access the role allows.
+The dialog keeps **Mention them** for pending and approved recipients. If the
+person is no longer available after denial or expiry, it offers **Close** instead.
+The dialog removes the link and copying instructions once the invitation is used,
+denied or expired. An unused link shows its expiry date.
 
 The Gateway binds the invite to a placeholder profile named by that email, so the
 mention, session access and Inbox entry exist before the person joins. The picker
