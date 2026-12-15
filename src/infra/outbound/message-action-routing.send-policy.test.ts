@@ -853,6 +853,62 @@ describe("runMessageAction core send routing", () => {
     await expect(sticker).resolves.toMatchObject({ channel: "discord" });
   });
 
+  // Without a restriction that judges the thread, a canonical `threadId: null` keeps the send at the
+  // top level beside a legacy `thread_id`, which is dropped; with one, the pair is refused.
+  it.each([
+    { name: "sends at the top level without a restriction", crossContext: {} },
+    {
+      name: "is refused under confinement",
+      crossContext: { confineChatTypes: ["channel" as const] },
+      refused: true,
+    },
+    {
+      name: "is refused with allowWithinProvider false",
+      crossContext: { allowWithinProvider: false },
+      refused: true,
+    },
+  ])("a thread turn's threadId null beside thread_id $name", async ({ crossContext, refused }) => {
+    const sendText = vi.fn().mockResolvedValue({ channel: "testchat", messageId: "m1" });
+    const plugin: ChannelPlugin = {
+      ...createOutboundTestPlugin({
+        id: "testchat",
+        outbound: { deliveryMode: "direct", sendText },
+      }),
+      threading: { resolveAutoThreadId: ({ toolContext }) => toolContext?.currentThreadTs },
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "testchat", source: "test", plugin }]));
+    const send = runMessageAction({
+      cfg: {
+        channels: { testchat: { enabled: true } },
+        tools: { message: { crossContext } },
+      } as OpenClawConfig,
+      action: "send",
+      params: {
+        channel: "testchat",
+        target: "channel:C1",
+        message: "top-level probe",
+        threadId: null,
+        thread_id: "T9",
+      },
+      toolContext: {
+        currentChannelProvider: "testchat",
+        currentChannelId: "channel:C1",
+        currentThreadTs: "T1",
+        currentMessageId: "M1",
+        currentChatType: "channel",
+        skipCrossContextDecoration: true,
+      },
+      dryRun: false,
+    });
+    if (refused) {
+      await expect(send).rejects.toThrow("conflicting thread id values");
+      expect(sendText).not.toHaveBeenCalled();
+      return;
+    }
+    await expect(send).resolves.toMatchObject({ kind: "send", to: "channel:C1" });
+    expect(mockFirstRecordArg(sendText, "send text").threadId ?? null).toBeNull();
+  });
+
   // Telegram changes a message by chat and message id, whatever topic holds it. From a topic turn
   // its handler changes an earlier message only once a provider-observed binding puts it in that
   // topic (#112794), so a restriction leaves that check to the handler.

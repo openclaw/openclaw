@@ -44,15 +44,14 @@ describe("normalizeMessageActionInput", () => {
       to: "C2",
       threadId: "T2",
     });
-    // Conflicting thread spellings are rejected below; an agreeing alias still folds away.
     const canonical = normalize({
       target: "C1",
       channelId: "C2",
       channel_id: "C3",
-      threadId: "T3",
+      threadId: null,
       thread_id: "T3",
     });
-    expect(canonical).toMatchObject({ target: "C1", to: "C1", threadId: "T3" });
+    expect(canonical).toMatchObject({ target: "C1", to: "C1", threadId: null });
     expect(canonical).not.toHaveProperty("channelId");
     expect(canonical).not.toHaveProperty("channel_id");
     expect(canonical).not.toHaveProperty("thread_id");
@@ -212,14 +211,22 @@ describe("normalizeMessageActionInput", () => {
   });
 
   it.each<Record<string, unknown>>([
-    // The snake_case alias fold must not discard the contradicting spelling first.
     { threadId: "42", thread_id: "99" },
     { threadId: null, thread_id: "99" },
-  ])("rejects conflicting thread id spellings %j", (threadArgs) => {
-    expect(() =>
-      normalizeMessageActionInput(makeInput("send", { target: "channel:C1", ...threadArgs })),
-    ).toThrow(/conflicting thread id values/);
-  });
+  ])(
+    "rejects conflicting thread id spellings %j only where policy judges the thread",
+    (threadArgs) => {
+      const input = makeInput("send", { target: "channel:C1", ...threadArgs });
+      // The snake_case alias fold must not discard the contradicting spelling first.
+      expect(() =>
+        normalizeMessageActionInput({ ...input, rejectConflictingThreadIds: true }),
+      ).toThrow(/conflicting thread id values/);
+      // Elsewhere the canonical spelling wins, an explicit null included.
+      const normalized = normalizeMessageActionInput(input);
+      expect(normalized).toMatchObject({ threadId: threadArgs.threadId });
+      expect(normalized).not.toHaveProperty("thread_id");
+    },
+  );
 
   it("allows a trusted direct operator to use an opaque resource without a conversation", () => {
     expect(

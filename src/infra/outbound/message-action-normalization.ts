@@ -74,6 +74,8 @@ export function normalizeMessageActionInput(params: {
   toolContext?: ChannelThreadingToolContext;
   targetAliasSpec?: ActionDeliveryTargetAliasSpec | null;
   allowResourceOnly?: boolean;
+  /** Set when cross-context policy judges the thread this call reaches. */
+  rejectConflictingThreadIds?: boolean;
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
   const { action, toolContext } = params;
@@ -86,10 +88,16 @@ export function normalizeMessageActionInput(params: {
   );
   threadIds.delete(undefined);
   // An explicit null threadId opts out of threading, so any other spelling contradicts it.
-  if (threadIds.size > 1 || (threadIds.size === 1 && normalizedArgs.threadId === null)) {
+  const conflicting =
+    threadIds.size > 1 || (threadIds.size === 1 && normalizedArgs.threadId === null);
+  if (conflicting && params.rejectConflictingThreadIds) {
     throw new Error(`Action ${action} received conflicting thread id values.`);
   }
-  const [threadId] = threadIds;
+  // Without a thread restriction the canonical spelling wins, as it did before: an explicit null
+  // keeps the send at the top level and the fold drops the alias.
+  const [threadId] = conflicting
+    ? [readExactIdParam(action, "threadId", normalizedArgs.threadId)]
+    : threadIds;
   if (threadId && normalizedArgs.threadId !== threadId) {
     normalizedArgs.threadId = threadId;
   }

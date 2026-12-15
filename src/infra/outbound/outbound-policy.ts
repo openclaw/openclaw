@@ -417,20 +417,13 @@ export function enforceMessageActionAllowlist(params: {
   );
 }
 
-export function enforceCrossContextPolicy(params: {
-  channel: ChannelId;
-  action: ChannelMessageActionName;
-  args: Record<string, unknown>;
+/** Reads the cross-context restrictions that bind a call from its source conversation. */
+function resolveCrossContextRestriction(params: {
   toolContext?: InternalChannelThreadingToolContext;
   cfg: OpenClawConfig;
   agentId?: string | null;
-}): void {
-  if (!resolveChannelMessageActionFacts(params.action)?.crossContext) {
-    return;
-  }
-
+}) {
   const crossContext = resolveEffectiveMessageToolsConfig(params)?.crossContext;
-  const currentProvider = params.toolContext?.currentChannelProvider;
   // Confinement keys on the host-reported conversation kind; turns without one are not confined.
   // A header-bound call has no source kind, so it is routed by the kind its target reads as.
   const sourceChatType = params.toolContext?.currentChatType;
@@ -449,8 +442,53 @@ export function enforceCrossContextPolicy(params: {
     : confinedUnconfirmed
       ? ` tools.message.crossContext.confineChatTypes confines this call because the kind of the conversation its headers bind could not be confirmed (its target reads as ${chatType ?? "unknown"}).`
       : "";
-  const allowWithinProvider = !confined && crossContext?.allowWithinProvider !== false;
-  const allowAcrossProviders = !confined && crossContext?.allowAcrossProviders !== false;
+  return {
+    confinedReason,
+    allowWithinProvider: !confined && crossContext?.allowWithinProvider !== false,
+    allowAcrossProviders: !confined && crossContext?.allowAcrossProviders !== false,
+  };
+}
+
+function resolveCurrentTarget(toolContext: ChannelThreadingToolContext | undefined) {
+  return toolContext?.currentChannelId?.trim() ?? toolContext?.currentMessagingTarget?.trim();
+}
+
+/**
+ * Says whether the same-provider check judges the thread a call reaches: a guarded action from a
+ * bound conversation on the target's provider, under `allowWithinProvider: false` or a
+ * confinement that covers the turn.
+ */
+export function crossContextPolicyJudgesThread(params: {
+  channel: ChannelId;
+  action: ChannelMessageActionName;
+  toolContext?: InternalChannelThreadingToolContext;
+  cfg: OpenClawConfig;
+  agentId?: string | null;
+}): boolean {
+  const currentProvider = params.toolContext?.currentChannelProvider;
+  return (
+    Boolean(resolveChannelMessageActionFacts(params.action)?.crossContext) &&
+    (!currentProvider || currentProvider === params.channel) &&
+    !resolveCrossContextRestriction(params).allowWithinProvider &&
+    Boolean(resolveCurrentTarget(params.toolContext))
+  );
+}
+
+export function enforceCrossContextPolicy(params: {
+  channel: ChannelId;
+  action: ChannelMessageActionName;
+  args: Record<string, unknown>;
+  toolContext?: InternalChannelThreadingToolContext;
+  cfg: OpenClawConfig;
+  agentId?: string | null;
+}): void {
+  if (!resolveChannelMessageActionFacts(params.action)?.crossContext) {
+    return;
+  }
+
+  const currentProvider = params.toolContext?.currentChannelProvider;
+  const { confinedReason, allowWithinProvider, allowAcrossProviders } =
+    resolveCrossContextRestriction(params);
 
   if (currentProvider && currentProvider !== params.channel) {
     if (!allowAcrossProviders) {
@@ -467,9 +505,7 @@ export function enforceCrossContextPolicy(params: {
     return;
   }
 
-  const currentTarget =
-    params.toolContext?.currentChannelId?.trim() ??
-    params.toolContext?.currentMessagingTarget?.trim();
+  const currentTarget = resolveCurrentTarget(params.toolContext);
   if (!currentTarget) {
     return;
   }
