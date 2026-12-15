@@ -14,6 +14,7 @@ import {
   WhatsAppIngressPermanentError,
   type SerializedWhatsAppDurableInboundMessage,
 } from "./durable-payload.js";
+import { isJidGroup } from "./runtime-api.js";
 
 const WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION = 1;
 
@@ -160,7 +161,10 @@ export function createWhatsAppIngressMonitor(params: {
       let restored = claim.metadata;
       if (claim.id === lastNewId) {
         lastNewId = undefined;
-      } else if (restored?.groupHistoryIngressIds?.at(-1) !== claim.id) {
+      } else if (
+        isJidGroup(admission.message.key.remoteJid ?? "") &&
+        restored?.groupHistoryIngressIds?.at(-1) !== claim.id
+      ) {
         const waiting = params.queue.listUnsettled
           ? (await params.queue.listUnsettled({ laneKey: claim.laneKey })).pending
           : await params.queue.listPending({ limit: "all" });

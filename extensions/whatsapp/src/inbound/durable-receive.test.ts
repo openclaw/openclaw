@@ -126,6 +126,7 @@ describe("WhatsApp durable receive", () => {
     const ids = ["msg-4a", "msg-4b"] as const;
     await enqueue(ids[0], 1);
     await enqueue(ids[1], 2);
+    const reads = vi.spyOn(queue, "listUnsettled");
     const dispatched: string[] = [];
     const adoptions: Array<() => void | Promise<void>> = [];
     const active = monitor(async (inbound, lifecycle) => {
@@ -135,6 +136,7 @@ describe("WhatsApp durable receive", () => {
     });
     await active.waitForIdle();
     expect(dispatched).toEqual(ids);
+    expect(reads).not.toHaveBeenCalledWith(expect.objectContaining({ laneKey: JID }));
     expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual(
       ids.map(eventId).toSorted(),
     );
