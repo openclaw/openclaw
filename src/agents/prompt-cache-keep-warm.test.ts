@@ -19,7 +19,9 @@ import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
+import { restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
 import {
+  clearPromptCacheKeepWarmState,
   notePromptCacheKeepWarmChange,
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
@@ -1684,7 +1686,13 @@ describe("keep-warm eligibility", () => {
       pings: 2,
       slot: "summary",
     },
-    { name: "a large session after two pings", promptTokens: 160_000, pings: 2, slot: "summary" },
+    {
+      name: "a large session after two pings",
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+      persists: true,
+    },
     // The switch turn's runner opens the session by its logical store locator.
     {
       name: "a large session whose switch turn opens it by its store locator",
@@ -2278,6 +2286,28 @@ describe("keep-warm eligibility", () => {
           expect(runnerTarget.storePath).not.toBe(held.source.storePath);
           expect(promptCacheKeepWarmState.held.get(key, runnerTarget)).toBe(held);
           await expect(readsForeignIdleSummary(held, runner)).resolves.toBe(true);
+        }
+        if ("persists" in row) {
+          // The held summary is stored on the row, so a Gateway restart holds it again.
+          const held = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
+          const stored = await readSessionEntryReadOnlyInWorker(target);
+          expect(stored?.idleSummary?.source.entryId).toBe(held.source.entryId);
+          expect(stored?.idleSummary?.result.summary).toBe(held.result.summary);
+          clearPromptCacheKeepWarmState();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          const row = { agentId: "main", sessionKey, storePath: target.storePath };
+          const restored = expectDefined(
+            restoreHeldIdleSummary({ key, target, entry: stored, row, config: undefined }),
+            "restored",
+          );
+          expect(restored.source.entryId).toBe(held.source.entryId);
+          expect(restored.result.summary).toBe(held.result.summary);
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
+          // Discarding it leaves the row too.
+          promptCacheKeepWarmState.held.discard(key, restored);
+          await vi.waitFor(async () =>
+            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+          );
         }
         if ("heldOther" in row) {
           expect(promptCacheKeepWarmState.held.get(key, target)?.route.provider).toBe(
