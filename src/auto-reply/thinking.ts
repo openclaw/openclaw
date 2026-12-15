@@ -311,7 +311,7 @@ function resolveModelThinkingProfile(
     };
   }
 
-  const profile = rowLevels?.length
+  const profile: ResolvedThinkingProfile = rowLevels?.length
     ? {
         levels: rowLevels.map((id) => ({ id, label: id, rank: THINKING_LEVEL_RANKS[id] })),
         defaultLevel: undefined,
