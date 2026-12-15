@@ -8,7 +8,9 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 
 const RECENT_DISCONNECT_WARNING_WINDOW_MS = 15 * 60 * 1000;
 
-function readLastDisconnect(value: unknown): { at: number | null; error?: string } | null {
+function readLastDisconnect(
+  value: unknown,
+): { at: number | null; error?: string; status?: number } | null {
   if (typeof value === "string") {
     const error = normalizeOptionalString(value);
     return error ? { at: null, error } : null;
@@ -19,6 +21,7 @@ function readLastDisconnect(value: unknown): { at: number | null; error?: string
   return {
     at: typeof value.at === "number" ? value.at : null,
     error: normalizeOptionalString(value.error),
+    status: typeof value.status === "number" ? value.status : undefined,
   };
 }
 
@@ -51,7 +54,14 @@ export function collectWhatsAppStatusIssues(
         issues.push({ channel: "whatsapp", accountId, kind, message, fix });
       };
       const relink = `Run: ${formatCliCommand("openclaw channels login")} (scan QR on the gateway host).`;
-      const repair = `Run: ${formatCliCommand("openclaw doctor")} (or restart the gateway). If it persists, relink via channels login and check logs.`;
+      const repair =
+        linked &&
+        lastDisconnect?.status != null &&
+        lastDisconnect.status >= 500 &&
+        lastDisconnect.status < 600 &&
+        (healthState === "stopped" || healthState === "reconnecting")
+          ? "Check WhatsApp service availability. If the channel has stopped, restart it when service returns."
+          : `Run: ${formatCliCommand("openclaw doctor")} (or restart the gateway). If it persists, relink via channels login and check logs.`;
       const linkedRuntimePrefix = linked ? "Linked but " : "";
       const addRuntimeIssue = (label: string, includeReconnectAttempts = true) =>
         addIssue(

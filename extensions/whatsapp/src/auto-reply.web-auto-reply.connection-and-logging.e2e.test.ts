@@ -37,6 +37,7 @@ import { whatsappLog } from "./auto-reply/loggers.js";
 import type { WebChannelStatus } from "./auto-reply/types.js";
 import { createTestWebInboundMessage } from "./inbound/test-message.test-helper.js";
 import { waitForWaConnection } from "./session.js";
+import { collectWhatsAppStatusIssues } from "./status-issues.js";
 
 type DrainSelectionEntry = {
   channel: string;
@@ -330,6 +331,34 @@ it("retries opening-phase connection wait timeouts through the reconnect policy"
   expect(sleep).toHaveBeenCalled();
   expectErrorContaining(runtime.error, "status 408");
   expectErrorContaining(runtime.error, "Retry 1/2");
+});
+
+it("reports WhatsApp setup server failures without suggesting a new link", async () => {
+  const failure = Object.assign(new Error("Connection Failure"), {
+    output: { statusCode: 500 },
+    data: { reason: "500", message: "biz vname fetch error", location: "odn", extra: "private" },
+  });
+  vi.mocked(waitForWaConnection).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+  const { runtime, run, statuses } = startMonitor({
+    reconnect: { initialMs: 10, maxMs: 10, maxAttempts: 2, factor: 1.1 },
+  });
+  await run;
+  const status = statuses.at(-1);
+  expect(status?.lastDisconnect).toMatchObject({
+    status: 500,
+    error: expect.stringContaining("biz vname fetch error (odn)"),
+  });
+  const logs = mockStringMessages(runtime.error);
+  expect(logs).toHaveLength(2);
+  for (const log of logs) {
+    expect(log).toContain("biz vname fetch error (odn)");
+    expect(log).not.toMatch(/private|relink/i);
+  }
+  const [issue] = collectWhatsAppStatusIssues([
+    { ...status, accountId: "default", enabled: true, linked: true },
+  ]);
+  expect(issue?.message).toContain("biz vname fetch error (odn)");
+  expect(issue?.fix).not.toMatch(/relink/i);
 });
 
 it("marks an opening-phase remote logout as a terminal disconnect", async () => {
