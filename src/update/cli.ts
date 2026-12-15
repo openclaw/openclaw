@@ -698,7 +698,7 @@ async function followRun(
       const trial = lock?.dead ? await readTrial().catch(() => undefined) : undefined;
       if (trial === null || trial?.phase === "committed" || trial?.phase === "rolled-back") {
         throw new Error(
-          `The Gateway exited while preparing update ${runId}. Start the Gateway, then run ${formatCliCommand("openclaw update status")}.`,
+          `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
           { cause: error },
         );
       }
