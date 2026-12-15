@@ -239,8 +239,111 @@ describe("plugin config schema lookup", () => {
     expect(lookupConfigSchema(response, "account.port")?.schema).toEqual({
       type: "integer",
       minimum: 1,
-      allOf: [{ maximum: 65535 }],
+      maximum: 65535,
     });
+  });
+
+  it("applies sibling constraints to nested fields of a closed referenced object", () => {
+    const response = schemaResponse({
+      $defs: {
+        account: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            host: { type: "string" },
+            watch: {
+              type: "object",
+              properties: { pollSeconds: { type: "integer", minimum: 15 } },
+            },
+          },
+        },
+      },
+      properties: {
+        accounts: {
+          type: "object",
+          additionalProperties: {
+            $ref: "#/$defs/account",
+            properties: {
+              watch: { properties: { pollSeconds: { minimum: 60 } } },
+              user: { type: "string" },
+            },
+          },
+        },
+      },
+    });
+
+    expect(lookupConfigSchema(response, "accounts.main.watch.pollSeconds")?.schema).toEqual({
+      type: "integer",
+      minimum: 60,
+    });
+    expect(lookupConfigSchema(response, "accounts.main.user")?.schema).toEqual({
+      type: "string",
+      not: {},
+    });
+    expect(lookupConfigSchema(response, "accounts")?.schema).toEqual({
+      type: "object",
+      additionalProperties: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          host: { type: "string" },
+          watch: { type: "object", properties: { pollSeconds: { type: "integer", minimum: 15 } } },
+        },
+        allOf: [
+          {
+            properties: {
+              watch: { properties: { pollSeconds: { minimum: 60 } } },
+              user: { type: "string" },
+            },
+          },
+        ],
+      },
+    });
+  });
+
+  it("resolves a reference and its siblings in their own resources", () => {
+    const response = schemaResponse({
+      $defs: {
+        value: { type: "string" },
+        nested: {
+          $id: "https://example.test/nested.json",
+          $defs: { value: { type: "integer" } },
+          type: "object",
+          properties: { own: { $ref: "#/$defs/value" } },
+        },
+      },
+      properties: {
+        setting: { $ref: "#/$defs/nested", properties: { sibling: { $ref: "#/$defs/value" } } },
+      },
+    });
+
+    expect(lookupConfigSchema(response, "setting.sibling")?.schema).toEqual({ type: "string" });
+    expect(lookupConfigSchema(response, "setting.own")?.schema).toEqual({ type: "integer" });
+    expect(
+      lookupConfigSchema(response, "setting")?.children.map(({ key, type }) => [key, type]),
+    ).toEqual([
+      ["own", "integer"],
+      ["sibling", "string"],
+    ]);
+  });
+
+  it("keeps fields that reference boolean schemas", () => {
+    const response = schemaResponse({
+      $defs: { Any: true, Never: false },
+      properties: {
+        setting: { $ref: "#/$defs/Any", description: "Any value" },
+        blocked: { $ref: "#/$defs/Never" },
+        missing: { $ref: "#/$defs/Missing" },
+      },
+    });
+
+    expect(lookupConfigSchema(response, ".")?.children.map(({ key }) => key)).toEqual([
+      "setting",
+      "blocked",
+    ]);
+    expect(lookupConfigSchema(response, "setting")?.schema).toEqual({ description: "Any value" });
+    expect(lookupConfigSchema(response, "blocked")?.schema).toEqual({ not: {} });
+    expect(lookupConfigSchema(response, "missing")).toBeNull();
   });
 
   it("keeps conflicting sibling constraints instead of replacing the referenced ones", () => {
