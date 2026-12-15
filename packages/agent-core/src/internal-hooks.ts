@@ -114,6 +114,10 @@ export function setInternalSteeringPreparation(
   steeringPreparations.set(message, prepare);
 }
 
+export function hasInternalSteeringPreparation(message: AgentMessage): boolean {
+  return steeringPreparations.has(message);
+}
+
 export function prepareInternalSteeringMessage(message: AgentMessage, signal: AbortSignal) {
   const prepare = steeringPreparations.get(message);
   return prepare?.(signal).then((finish) => (accepted: boolean) => {

@@ -37,10 +37,7 @@ import type { CustomMessage } from "./messages.js";
 import { expandPromptTemplate } from "./prompt-templates.js";
 import type { ResourceLoader } from "./resource-loader.js";
 import { withSessionManagerAppend } from "./session-manager-append-admission.js";
-import {
-  reportSteeringMessagePersistenceFailure,
-  setSteeringMessageIdentity,
-} from "./steering-message-identity.js";
+import { setSteeringMessageIdentity } from "./steering-message-identity.js";
 
 type PostAgentRunAction = "continue" | "settled" | "handoff";
 type PromptAdmission = (onAdmitted: (commit?: () => void) => void) => Promise<void>;
@@ -476,11 +473,11 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
           }
           if (prepareQueuedMessage) {
             setInternalSteeringPreparation(message, async (signal) => {
+              const refresh = await prepareQueuedMessage(signal);
+              if (!refresh?.edited) {
+                return refresh?.finish;
+              }
               try {
-                const refresh = await prepareQueuedMessage(signal);
-                if (!refresh?.edited) {
-                  return refresh?.finish;
-                }
                 const original = message.content;
                 const prepared = await userTurnTranscriptRecorder?.resolveMessage();
                 signal.throwIfAborted();
@@ -500,7 +497,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
                   }
                 };
               } catch (error) {
-                reportSteeringMessagePersistenceFailure(message, error);
+                refresh.finish(false);
                 throw error;
               }
             });

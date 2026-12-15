@@ -582,6 +582,44 @@ it.each(["accepted", "declined", "stale"] as const)(
   },
 );
 
+it("withdraws a cancelled steer while its live edit lookup is pending", async () => {
+  const { session } = await createTestSession();
+  const held = holdInitialRequest("Unexpected reply");
+  const source = new AbortController();
+  const accepted = createDeferredCore<boolean>();
+  const reading = createDeferredCore();
+  const release = createDeferredCore();
+  let sent = false;
+  await withHeldPrompt(session, held, async () => {
+    const options = streamMocks.streamSimple.mock.calls[0]?.[2];
+    expect(options?.onActiveResponse).toBeDefined();
+    options?.onActiveResponse?.({
+      steer: async () => {
+        sent = true;
+        return true;
+      },
+    });
+    const delivery = steerActiveSessionWithOptionalDeliveryWait(session, "Withdraw this", {
+      abortSignal: source.signal,
+      onQueueAccepted: accepted.resolve,
+      waitForTranscriptCommit: true,
+      prepareQueuedMessage: async () => {
+        reading.resolve();
+        await release.promise;
+        return undefined;
+      },
+    });
+    expect(await accepted.promise).toBe(true);
+    await reading.promise;
+    source.abort();
+    release.resolve();
+    await expect(delivery).rejects.toThrow("cancelled before delivery");
+  });
+  expect(sent).toBe(false);
+  expect(held.requests).toHaveLength(1);
+  expect(session.getSteeringMessages()).toEqual([]);
+});
+
 it.each(["/rewrite", "/skill:rewrite"])(
   "keeps an accepted plain-text edit to %s literal",
   async (command) => {

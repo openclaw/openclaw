@@ -1,6 +1,7 @@
 import type { StreamOptions, UserMessage } from "@openclaw/llm-core";
 import {
   getInternalSteeringQueueObserver,
+  hasInternalSteeringPreparation,
   prepareInternalSteeringMessage,
 } from "./internal-hooks.js";
 import type { AgentLoopConfig } from "./types.js";
@@ -42,7 +43,8 @@ export function createStreamSteering(
         return;
       }
       submitted = true;
-      const release = observer.reserve(messages);
+      const pending = messages.filter(hasInternalSteeringPreparation);
+      let release = pending.length ? undefined : observer.reserve(messages);
       const preparations: Array<(accepted: boolean) => void> = [];
       let dispatched = false;
       forwarding = forwarding
@@ -50,11 +52,18 @@ export function createStreamSteering(
           if (!open || signal.aborted) {
             return;
           }
-          for (const message of messages) {
+          for (const message of pending) {
             const preparation = prepareInternalSteeringMessage(message, signal);
             if (preparation) {
               preparations.push(await preparation);
             }
+          }
+          if (!release) {
+            const current = observer.peek();
+            if (!open || signal.aborted || messages.some((message, i) => current[i] !== message)) {
+              return;
+            }
+            release = observer.reserve(messages);
           }
           const converted = await convertSteering([...messages]);
           const userMessages = converted.filter(
@@ -83,7 +92,7 @@ export function createStreamSteering(
             finish(dispatched && !failure);
           }
           if (!dispatched) {
-            release();
+            release?.();
           }
         });
     };
