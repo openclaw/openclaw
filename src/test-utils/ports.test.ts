@@ -159,6 +159,12 @@ it("uses the configured Windows range for primary and fallback blocks", async ()
   expect(host.rejectPort).not.toHaveBeenCalledWith(0);
 });
 
+it("uses remaining nonprivileged ports when the Windows dynamic range covers the preferred band", async () => {
+  host.platform.mockReturnValue("win32");
+  host.windowsRange = "Start : 20000\r\nCount : 45536\r\n";
+  expectBlock(await allocate(), defaultOffsets, [20000, 65535], [1024, 19999]);
+});
+
 it.each(["Start : 49152\r\nCount : 0", "Start : 65000\r\nCount : 1000", "invalid"])(
   "rejects invalid Windows range %s before probing",
   async (range) => {
