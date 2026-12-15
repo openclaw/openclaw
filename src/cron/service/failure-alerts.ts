@@ -521,47 +521,48 @@ function maybeEmitFailureAlert(
   recordUnresolvedFailure(params.job, params.failureNotificationDetail);
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
-  const alertConfig = params.alertConfig;
-  if (!alertConfig) {
-    if (
-      params.status === "error" &&
-      isSignInFailure(params.errorReason) &&
-      !params.hadPotentialSideEffects &&
-      (terminal || isJobEnabled(params.job)) &&
-      params.job.failureAlert !== false &&
-      resolveCronFailureAlertDefaults(
-        resolveCronDeliveryDefaultsScope(
-          state.deps.cronConfig,
-          params.job,
-          state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-        ),
-      )?.enabled !== false
-    ) {
-      const incident = failureIncident({ ...params, route: AGENT_SESSION_NOTICE });
-      if (terminal) {
-        startFailureAlertCycle(params.job, incident, state.deps.nowMs());
-      } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
-        return;
-      }
-      params.deferredNotifications.push({
-        kind: "auto-disabled",
-        skipRepairAfterPost: true,
-        job: cronNotificationJob(params.job),
-        text: [
-          `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
-          terminal
-            ? "This one-time run has ended; sign in, then run it again."
-            : "It stays scheduled and runs again by itself once an account is signed in.",
-          AUTH_INVALID_TOKEN_USER_TEXT,
-        ].join("\n"),
-      });
+  const sessionSignIn =
+    !params.alertConfig &&
+    params.status === "error" &&
+    isSignInFailure(params.errorReason) &&
+    (terminal || isJobEnabled(params.job)) &&
+    params.job.failureAlert !== false &&
+    resolveCronFailureAlertDefaults(
+      resolveCronDeliveryDefaultsScope(
+        state.deps.cronConfig,
+        params.job,
+        state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+      ),
+    )?.enabled !== false;
+  if (sessionSignIn && !params.hadPotentialSideEffects) {
+    const incident = failureIncident({ ...params, route: AGENT_SESSION_NOTICE });
+    if (terminal) {
+      startFailureAlertCycle(params.job, incident, state.deps.nowMs());
+    } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
+      return;
     }
+    params.deferredNotifications.push({
+      kind: "auto-disabled",
+      skipRepairAfterPost: true,
+      job: cronNotificationJob(params.job),
+      text: [
+        `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
+        terminal
+          ? "This one-time run has ended; sign in, then run it again."
+          : "It stays scheduled and runs again by itself once an account is signed in.",
+        AUTH_INVALID_TOKEN_USER_TEXT,
+      ].join("\n"),
+    });
+    return;
+  }
+  const alertConfig = params.alertConfig ?? (sessionSignIn ? AGENT_SESSION_NOTICE : null);
+  if (!alertConfig) {
     return;
   }
   if (!terminal && params.consecutiveCount < alertConfig.after) {
     return;
   }
-  if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
+  if (params.alertConfig && params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
   const hasJobFailureDestination = [
@@ -582,18 +583,24 @@ function maybeEmitFailureAlert(
     !hasJobFailureDestination &&
     (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
-    !plainOnly &&
+    params.failureNotificationDetail?.kind !== "human-owner-unavailable" &&
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job));
+  const ownerNotice =
+    params.hadPotentialSideEffects &&
+    (sessionSignIn ||
+      (ownerConversation && !alertConfig.alternateRoute && alertConfig.mode === "announce"));
+  const route = ownerNotice ? AGENT_SESSION_NOTICE : alertConfig;
   const repairPending =
     params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
   const repair =
     ownerConversation &&
+    !plainOnly &&
     !isSignInFailure(params.errorReason) &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
-    : failureIncident({ ...params, route: alertConfig });
+    : failureIncident({ ...params, route });
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {
@@ -612,7 +619,7 @@ function maybeEmitFailureAlert(
   const job = cronNotificationJob(params.job);
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
-    ...(plainOnly ? { plainOnly: true as const } : {}),
+    plainOnly: ownerNotice ? "owner" : plainOnly || undefined,
     job,
     payload: buildFailureAlertPayload({
       job: params.job,
@@ -621,14 +628,17 @@ function maybeEmitFailureAlert(
       failureNotificationDetail: params.failureNotificationDetail,
       consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
-      route: alertConfig,
+      route,
       status: params.status,
       localProviderUnavailable,
       userTimezone: state.deps.resolveUserTimezone?.(),
     }),
     runAtMs: params.runAtMs,
-    route: alertConfig,
+    route,
   };
+  if (params.hadPotentialSideEffects) {
+    alert.payload.text = `${alert.payload.text}\nThis run may have already made changes, so it was not retried. Check what changed before running it again.`;
+  }
   if (repair) {
     params.deferredNotifications.push({
       kind: "failure-repair",

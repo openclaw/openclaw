@@ -174,9 +174,37 @@ async function transportFailureAlert(
     await enqueueCronNotification(state, params, routing);
     return;
   }
+  let job = params.job;
+  if (params.plainOnly === "owner") {
+    const owner = resolveCronNotificationQueueOwner(job, "auto-disabled");
+    owner.agentId ??= routing.defaultAgentId;
+    try {
+      const target = state.deps.resolveSessionEventTarget?.(owner) ?? owner;
+      if (
+        !target.agentId ||
+        !target.sessionKey ||
+        (owner.agentId && target.agentId !== owner.agentId) ||
+        (owner.sessionKey && target.sessionKey !== owner.sessionKey)
+      ) {
+        throw new Error("Automation notice destination is unavailable.");
+      }
+      job = { ...job, agentId: target.agentId, noticeSessionKey: target.sessionKey };
+    } catch (error) {
+      await recordFailureAlertOutcome(
+        state,
+        { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
+        {
+          delivered: false,
+          status: "not-delivered",
+          error: formatErrorMessage(error),
+        },
+      );
+      return;
+    }
+  }
   void state.deps
     .sendCronFailureAlert({
-      job: params.job,
+      job,
       routing,
       payload: params.payload,
       runAtMs: params.runAtMs,

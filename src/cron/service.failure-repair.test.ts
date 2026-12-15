@@ -102,7 +102,7 @@ describe("CronService failure repair", () => {
     expect(deferredNotifications).toMatchObject([
       {
         kind: "failure-alert",
-        plainOnly: true,
+        plainOnly: "owner",
         payload: { text: expect.stringContaining("Cause: overloaded") },
       },
     ]);

@@ -27,6 +27,7 @@ export type CronNotificationJob = Pick<
   | "wakeMode"
   | "owner"
 > & {
+  noticeSessionKey?: string;
   state: Pick<
     CronJob["state"],
     "lastRunAtMs" | "lastFailureAlertAtMs" | "lastFailureNotificationId"
@@ -98,6 +99,15 @@ export function resolveCronFailureAlertSessionRoute(
   if (route.mode === "webhook" || hasExplicitCronDeliveryTarget(route)) {
     return { sessionKey };
   }
+  if (job.noticeSessionKey) {
+    const key = job.noticeSessionKey;
+    return {
+      sessionKey: key,
+      conversationKey: key,
+      sourceConversation:
+        job.sourceConversation?.sessionKey === key ? job.sourceConversation : undefined,
+    };
+  }
   const source = job.sourceConversation;
   const sourceKey = source?.sessionKey.trim();
   const sourceAgent = parseAgentSessionKey(sourceKey)?.agentId;
@@ -135,7 +145,7 @@ export type ResolvedFailureAlert = CronFailureAlertRoute & {
 
 type CronFailureAlertNotification = {
   kind: "failure-alert";
-  plainOnly?: true;
+  plainOnly?: true | "owner";
   job: CronNotificationJob;
   payload: ReplyPayload;
   runAtMs?: number;

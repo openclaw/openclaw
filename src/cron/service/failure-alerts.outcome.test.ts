@@ -21,6 +21,7 @@ import {
   finalizeAlertOutcome,
   type SendCronFailureAlert,
 } from "./failure-alerts.test-support.js";
+import { resolveCronFailureAlertSessionRoute } from "./notification-intents.js";
 import { applyJobResultAndDrainNotifications } from "./notification.test-helpers.js";
 import { start as startCronService, stop as stopCronService } from "./ops-lifecycle.js";
 import { finishCronRun } from "./run-history.js";
@@ -181,6 +182,60 @@ describe("cron failure alert outcome write-back", () => {
           }),
         );
       }
+    },
+  );
+
+  it.each([
+    { reason: "overloaded", destination: "agent:main:owner" },
+    { reason: "auth", destination: "agent:main:main" },
+  ] as const)(
+    "keeps the notice destination after a write and $reason",
+    async ({ reason, destination }) => {
+      const store = fixtures.makeStorePath();
+      const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
+      job.agentId = "main";
+      job.delivery = { mode: "none" };
+      job.schedule = { kind: "at", at: new Date(dueAt).toISOString() };
+      job.failureAlert = undefined;
+      job.sessionKey = undefined;
+      if (reason === "overloaded") {
+        job.sessionTarget = "session:agent:main:scheduled";
+        job.owner = { agentId: "main", sessionKey: destination };
+      }
+      const send = vi.fn<SendCronFailureAlert>(async () => {});
+      const state = createAlertState({
+        storePath: store.storePath,
+        nowMs: () => endedAt,
+        sendCronFailureAlert: send,
+      });
+      state.deps.cronConfig = undefined;
+      state.deps.resolveSessionEventTarget = ({
+        agentId,
+        sessionKey,
+      }: { agentId?: string; sessionKey?: string } = {}) => ({
+        agentId,
+        sessionKey: sessionKey ?? "agent:main:main",
+      });
+      state.deps.runCronFailureRepair = vi.fn();
+      await applyJobResultAndDrainNotifications(state, job, {
+        status: "error",
+        error: "Request failed",
+        errorClassification: { kind: "reason", reason },
+        hadPotentialSideEffects: true,
+        startedAt: dueAt,
+        endedAt,
+      });
+      expect(send).toHaveBeenCalledOnce();
+      const [alert] = send.mock.calls[0]!;
+      expect(resolveCronFailureAlertSessionRoute(alert.job, "main", alert).conversationKey).toBe(
+        destination,
+      );
+      expect(alert.payload.text).toContain("Check what changed");
+      if (reason === "auth") {
+        expect(alert.payload.text).toContain("sign in");
+      }
+      expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
+      expect(state.deps.runCronFailureRepair).not.toHaveBeenCalled();
     },
   );
 
