@@ -26,7 +26,6 @@ import {
   resolveConfigIncludeWriteBoundary,
   mutateConfigFile,
   replaceConfigFile,
-  replaceMaskedAuthoredConfigInclude,
   transformConfigFileWithRetry,
 } from "./mutate.js";
 import {
@@ -1351,53 +1350,6 @@ describe("config mutate helpers", () => {
 
     expect(observedSources[0]?.gateway?.auth?.token).toBe("${ROOT_LITERAL_TOKEN}");
   });
-
-  it.each([false, true])(
-    "settles masked include writes through their owner (concurrent edit: %s)",
-    async (concurrent) => {
-      const { configPath, file, configIO } = await configFixture("masked-includes", {
-        "openclaw.json": {
-          models: { $include: "models.json", mode: "replace" },
-          logging: { $include: "logging.json", level: "info" },
-        },
-        "models.json": { mode: "merge" },
-        "logging.json": { level: "debug" },
-      });
-      const models = file("models.json");
-      const logging = file("logging.json");
-      const originalRoot = await fs.readFile(configPath, "utf8");
-      const originalLogging = await fs.readFile(logging, "utf8");
-      const concurrentRaw = json({ level: "warn" });
-      await replaceMaskedAuthoredConfigInclude({
-        io: configIO,
-        includePath: models,
-        transform: () => ({ mode: "replace" }),
-      });
-      installRefreshHandler(
-        () => true,
-        async () => {
-          if (concurrent) {
-            await fs.writeFile(logging, concurrentRaw, "utf8");
-          }
-          throw new Error("injected second include refresh failure");
-        },
-      );
-      await expectPostCommitError(
-        replaceMaskedAuthoredConfigInclude({
-          io: configIO,
-          includePath: logging,
-          transform: () => ({ level: "info" }),
-        }),
-        {
-          configPath: logging,
-          rollbackStatus: concurrent ? "not-restored" : "restored",
-        },
-      );
-      expect(JSON.parse(await fs.readFile(models, "utf8"))).toEqual({ mode: "replace" });
-      expect(await fs.readFile(logging, "utf8")).toBe(concurrent ? concurrentRaw : originalLogging);
-      expect(await fs.readFile(configPath, "utf8")).toBe(originalRoot);
-    },
-  );
 
   it.each([false, true])(
     "preserves include rollback ownership after failed refresh (concurrent edit: %s)",

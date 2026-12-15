@@ -202,17 +202,12 @@ If you save a plan instead of applying during `configure`, apply that saved plan
 ## One-way safety policy
 
 <Warning>
-`secrets apply` removes migrated plaintext from the five managed config backups. Manual and dated copies stay untouched and may still contain plaintext. Check them with `secrets audit`. See [backup cleanup and failure behavior](/cli/secrets#why-no-rollback-backups).
+OpenClaw intentionally does not write rollback backups containing historical plaintext secret values.
 </Warning>
 
 Safety model:
 
 - Preflight must succeed before write mode.
-- Retired credentials in string-only `$include` files are preserved as SecretRefs
-  in their matching managed historical root. Existing canonical credentials and
-  distinct historical references are not overwritten. Apply refuses before
-  changing files if no matching root reaches the include or its recovery provider
-  cannot be preserved. String-only environment slots never receive SecretRef objects.
 - Runtime activation is validated before commit.
 - Apply updates files using atomic file replacement and best-effort restore on failure.
 

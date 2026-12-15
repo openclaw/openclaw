@@ -3,12 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { useConfigCliIntegrationHarness } from "../cli/config-cli.integration.test-harness.js";
-import {
-  createPreUpdateConfigSnapshot,
-  prepareConfigFileWrite,
-  rewriteConfigBackupSet,
-  runWithConfigBackupTransform,
-} from "./backup-rotation.js";
+import { createPreUpdateConfigSnapshot } from "./backup-rotation.js";
 import { withExecutor } from "./config-executor.test-support.js";
 import {
   expectPosixMode,
@@ -73,133 +68,6 @@ const createSnapshot = (
   });
 
 describe("config backup rotation", () => {
-  it.each([false, true])(
-    "rolls back a failed recovery set without overwriting concurrent edits (%s)",
-    async (concurrentEdit) => {
-      await withTempHome(async () => {
-        const root = resolveConfigPathFromTempState();
-        const include = `${root}.include`;
-        const rootBackup = `${root}.bak`;
-        const includeBackup = `${include}.bak`;
-        const originalRoot = '{"previous":"root"}\n';
-        const originalInclude = '{"previous":"include"}\n';
-        const externalRoot = '{"external":"edit"}\n';
-        await fs.writeFile(root, "{}");
-        await fs.writeFile(include, "{}");
-        await fs.writeFile(rootBackup, originalRoot);
-        await fs.writeFile(includeBackup, originalInclude);
-        const rename = fsNode.renameSync;
-        const failure = vi.spyOn(fsNode, "renameSync").mockImplementation((source, destination) => {
-          if (String(destination) === includeBackup) {
-            if (concurrentEdit) {
-              fsNode.writeFileSync(rootBackup, externalRoot);
-            }
-            throw Object.assign(new Error("injected recovery rename failure"), { code: "EIO" });
-          }
-          return rename.call(fsNode, source, destination);
-        });
-        try {
-          await expect(
-            rewriteConfigBackupSet({
-              configPaths: [root, include],
-              files: new Map([
-                [rootBackup, { raw: originalRoot, content: '{"restored":"root"}\n' }],
-                [includeBackup, { raw: originalInclude, content: "{}\n" }],
-              ]),
-              env: process.env,
-            }),
-          ).rejects.toThrow("injected recovery rename failure");
-        } finally {
-          failure.mockRestore();
-        }
-        await expectFile(rootBackup, concurrentEdit ? externalRoot : originalRoot);
-        await expectFile(includeBackup, originalInclude);
-      });
-    },
-  );
-
-  it("limits backup transforms to their paths and operation lifetime", async () => {
-    await withTempHome(async () => {
-      const selected = resolveConfigPathFromTempState();
-      const other = `${selected}.other`;
-      await fs.writeFile(selected, "selected-old");
-      await fs.writeFile(other, "other-old");
-      const write = async (configPath: string, content: string) => {
-        await using prepared = await prepareConfigFileWrite({
-          configPath,
-          content,
-          previousRaw: await fs.readFile(configPath, "utf8"),
-          fsModule: fsNode,
-        });
-        prepared.publish();
-      };
-      const release = Promise.withResolvers<void>();
-      const { late } = await runWithConfigBackupTransform(
-        [selected],
-        () => "scrubbed",
-        async () => {
-          const delayedWrite = release.promise.then(() => write(selected, "selected-late"));
-          await write(selected, "selected-new");
-          await write(other, "other-new");
-          return { late: delayedWrite };
-        },
-      );
-      await expectFile(`${selected}.bak`, "scrubbed", 0o600);
-      await expectFile(`${other}.bak`, "other-old", 0o600);
-      release.resolve();
-      await late;
-      await expectFile(`${selected}.bak`, "selected-new", 0o600);
-    });
-  });
-
-  it.skipIf(IS_WINDOWS)("preserves parent permissions when rewriting a backup", async () => {
-    await withTempHome(async () => {
-      const configPath = resolveConfigPathFromTempState();
-      const directory = path.dirname(configPath);
-      const backupPath = `${configPath}.bak`;
-      await fs.chmod(directory, 0o755);
-      await fs.writeFile(backupPath, "original", { mode: 0o600 });
-
-      await rewriteConfigBackupSet({
-        configPaths: [configPath],
-        files: new Map([[backupPath, { raw: "original", content: "scrubbed" }]]),
-        env: process.env,
-      });
-
-      await expectFile(backupPath, "scrubbed", 0o600);
-      expectPosixMode((await fs.stat(directory)).mode, 0o755);
-    });
-  });
-
-  it("preserves recovery history when the backup transform refuses staging", async () => {
-    await withTempHome(async () => {
-      const configPath = resolveConfigPathFromTempState();
-      const paths = ["", ".bak", ".bak.1", ".bak.2", ".bak.3", ".bak.4"].map(
-        (suffix) => `${configPath}${suffix}`,
-      );
-      for (const [index, file] of paths.entries()) {
-        await fs.writeFile(file, `recovery-${index}`);
-      }
-      const before = await Promise.all(paths.map((file) => fs.readFile(file, "utf8")));
-      await expect(
-        runWithConfigBackupTransform(
-          [configPath],
-          () => {
-            throw new Error("backup transform refused");
-          },
-          () =>
-            prepareConfigFileWrite({
-              configPath,
-              content: "next",
-              previousRaw: before[0]!,
-              fsModule: fsNode,
-            }),
-        ),
-      ).rejects.toThrow("backup transform refused");
-      expect(await Promise.all(paths.map((file) => fs.readFile(file, "utf8")))).toEqual(before);
-    });
-  });
-
   it("openclaw config set keeps five recovery points and preserves manual and pre-update backups", async () => {
     const original = '{"gateway":{"mode":"local","port":19000}}\n';
     await withConfig("openclaw-config-backup-ring-", original, async ({ configPath }) => {

@@ -19,18 +19,11 @@ import {
   restoreAuthProfileStorePersistenceSnapshot,
 } from "../agents/auth-profiles/store.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
-import { runWithConfigBackupTransform } from "../config/backup-rotation.js";
-import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
-import { captureConfigRootWriteTarget } from "../config/io.write-safety.js";
-import {
-  readRootBoundFileRawIfExists,
-  resolveExpectedRootBoundIncludeFile,
-} from "../config/mutate.include-io.js";
-import {
-  replaceMaskedAuthoredConfigInclude,
-  resolveIncludeOwnedWriteCandidate,
-} from "../config/mutate.js";
+import { isInternalIncludeWriteTarget } from "../config/includes.js";
+import { coerceConfig } from "../config/io.read-helpers.js";
+import { formatJsonFileValue } from "../config/mutate.include-io.js";
+import { resolveIncludeOwnedWriteCandidate } from "../config/mutate.js";
 import {
   collectEnvSecretRefIds,
   copyConfigResolutionFactsThroughRewrite,
@@ -40,6 +33,7 @@ import {
   resolveSecretInputRef,
   type SecretProviderConfig,
 } from "../config/types.secrets.js";
+import { visitConfigValueTree } from "../config/value-tree.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
 import {
@@ -48,18 +42,17 @@ import {
   normalizePluginConfigId,
 } from "../plugins/plugin-config-trust.js";
 import { resolveUserPath } from "../utils.js";
+import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { listAuthProfileStoreTargets, type AuthProfileStoreTarget } from "./auth-store-paths.js";
-import {
-  createSecretsAuthoredIncludeTransforms,
-  createSecretsConfigBackupTransform,
-  listSecretsConfigBackupSources,
-  prepareSecretsConfigBackupRecovery,
-  scrubSecretsConfigBackups,
-} from "./config-backups.js";
 import { createSecretsConfigIO, writeTextFileAtomic } from "./config-io.js";
 import { getSkippedExecRefStaticError } from "./exec-resolution-policy.js";
-import { deletePathStrict, getPath, setPathCreateStrict } from "./path-utils.js";
+import {
+  deletePathStrict,
+  getPath,
+  setPathCreateStrict,
+  setPathExistingStrict,
+} from "./path-utils.js";
 import {
   type SecretsApplyPlan,
   type SecretsPlanTarget,
@@ -237,6 +230,56 @@ function applyProviderPlanMutations(params: {
   return true;
 }
 
+function prepareSecretsBackup(
+  raw: string,
+  prefix: readonly string[],
+  targets: ResolvedPlanTargetEntry[],
+  plan: SecretsApplyPlan,
+): string {
+  const backup = { value: parseJsonWithJson5Fallback(raw) };
+  let changed = false;
+  for (const { target, resolved } of targets) {
+    if (
+      resolved.entry.configFile !== "openclaw.json" ||
+      !prefix.every((part, index) => resolved.pathSegments[index] === part)
+    ) {
+      continue;
+    }
+    const path = ["value", ...resolved.pathSegments.slice(prefix.length)];
+    const previous = getPath(backup, path);
+    const ref = coerceSecretRef(previous, coerceConfig(backup.value).secrets?.defaults);
+    if (
+      previous === undefined ||
+      previous === null ||
+      (ref && !plan.providerUpserts?.[ref.provider])
+    ) {
+      continue;
+    }
+    setPathExistingStrict(backup, path, target.ref);
+    const provider = plan.providerUpserts?.[target.ref.provider];
+    if (provider && !prefix.length) {
+      applyProviderPlanMutations({
+        config: coerceConfig(backup.value),
+        upserts: { [target.ref.provider]: provider },
+        deletes: undefined,
+      });
+    }
+    changed = true;
+  }
+  if (!changed) {
+    return raw;
+  }
+  visitConfigValueTree(backup.value, (item) => {
+    if (typeof item === "number" && Number.isInteger(item) && !Number.isSafeInteger(item)) {
+      throw new Error(
+        "The recovery copy would lose precision. Store large identifiers as strings.",
+      );
+    }
+    return true;
+  });
+  return formatJsonFileValue(backup.value);
+}
+
 async function projectPlanState(params: {
   plan: SecretsApplyPlan;
   env: NodeJS.ProcessEnv;
@@ -251,7 +294,6 @@ async function projectPlanState(params: {
 
   const options = normalizeSecretsPlanOptions(params.plan.options);
   const nextConfig = structuredClone(snapshot.config);
-  const credentialConfig = structuredClone(snapshot.config);
   const stateDir = resolveStateDir(params.env, os.homedir);
   const authStoreEnv = {
     ...params.env,
@@ -270,7 +312,6 @@ async function projectPlanState(params: {
     changedFiles.add(configPath);
   }
 
-  const providerOnlyConfig = providerConfigChanged ? structuredClone(nextConfig) : undefined;
   const authStores = new Map<string, ProjectedAuthStore>();
   const resolvedTargets = params.plan.targets.map((target) => ({
     target,
@@ -278,7 +319,6 @@ async function projectPlanState(params: {
   }));
   const scrubbedValues = new Set<string>();
   const providerTargets = new Set<string>();
-  const backupRefs = new Map<string, SecretsPlanTarget["ref"]>();
   let configChanged = false;
 
   for (const { target, resolved } of resolvedTargets) {
@@ -298,8 +338,6 @@ async function projectPlanState(params: {
       continue;
     }
 
-    backupRefs.set(JSON.stringify(resolved.pathSegments), target.ref);
-    applySecretRefTargetMutation(credentialConfig, target, resolved, scrubbedValues);
     if (applySecretRefTargetMutation(nextConfig, target, resolved, scrubbedValues)) {
       configChanged = true;
     }
@@ -314,6 +352,22 @@ async function projectPlanState(params: {
 
   if (configChanged) {
     changedFiles.add(configPath);
+    writeOptions.prepareBackup = (raw, boundary) =>
+      prepareSecretsBackup(raw, boundary, resolvedTargets, params.plan);
+    if (!params.write) {
+      const include = snapshot.includeProvenance?.length
+        ? resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })
+        : null;
+      if (
+        include &&
+        !isInternalIncludeWriteTarget({ configPath, includePath: include.includePath })
+      ) {
+        throw new Error("The included file is outside the config directory. Edit it directly.");
+      }
+      if (!include && snapshot.raw !== null) {
+        writeOptions.prepareBackup(snapshot.raw, []);
+      }
+    }
   }
 
   if (options.scrubAuthProfilesForProviderTargets && providerTargets.size > 0) {
@@ -433,83 +487,6 @@ async function projectPlanState(params: {
       }
     }
   }
-  const liveFilesChanged = changedFiles.size > 0;
-  const configBackups = prepareSecretsConfigBackupRecovery({
-    snapshot,
-    env: params.env,
-    sources: listSecretsConfigBackupSources(snapshot, {
-      env: params.env,
-      includeFileTargetsForWrite: writeOptions.includeFileTargetsForWrite,
-    }),
-    backupRefs,
-    nextConfig,
-    providerUpserts: params.plan.providerUpserts,
-    changedFiles,
-    warnings,
-    assertCurrent: () => {
-      writeOptions.assertCurrent?.();
-      writeOptions.assertConfigPathForWrite?.();
-    },
-  });
-  const needsProviderPreparation =
-    providerOnlyConfig &&
-    snapshot.includeProvenance?.length &&
-    resolveIncludeOwnedWriteCandidate({
-      snapshot,
-      nextConfig: credentialConfig,
-      writeOptions,
-      io,
-    }) &&
-    !resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io });
-  if (
-    needsProviderPreparation &&
-    ((params.plan.providerDeletes?.length ?? 0) > 0 ||
-      Object.keys(params.plan.providerUpserts ?? {}).some(
-        (alias) => snapshot.config.secrets?.providers?.[alias] !== undefined,
-      ) ||
-      !isDeepStrictEqual(providerOnlyConfig?.plugins, snapshot.config.plugins))
-  ) {
-    throw new Error(
-      "Cannot replace an existing provider while migrating an include-owned credential. Add a distinct provider first, then rerun this plan.",
-    );
-  }
-  const providerPreparation = needsProviderPreparation ? providerOnlyConfig : undefined;
-  const authoredIncludes = createSecretsAuthoredIncludeTransforms(configBackups);
-  if (backupRefs.size && snapshot.raw !== null) {
-    createSecretsConfigBackupTransform({ ...configBackups, changedFiles: new Set() })(
-      snapshot.raw,
-      configBackups.sources[0]!.path,
-    );
-  }
-  if (liveFilesChanged && backupRefs.size) {
-    const transform = createSecretsConfigBackupTransform(configBackups);
-    const include = snapshot.includeProvenance?.length
-      ? resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })
-      : null;
-    if (include) {
-      const expectedAbsolutePath = writeOptions.includeFileTargetsForWrite?.[include.includePath];
-      if (!expectedAbsolutePath) {
-        throw new Error("Cannot verify the config include for backup. Read the config again.");
-      }
-      const file = await resolveExpectedRootBoundIncludeFile({
-        configPath: snapshot.path,
-        includePath: include.includePath,
-        allowedRoots: [],
-        expectedAbsolutePath,
-      });
-      const raw = await readRootBoundFileRawIfExists(file);
-      if (raw !== null) {
-        transform(raw, file.absolutePath);
-      }
-    } else if (snapshot.raw !== null) {
-      transform(snapshot.raw, configBackups.sources[0]!.path);
-    }
-  }
-  await scrubSecretsConfigBackups(configBackups, false);
-  if (params.write && changedFiles.size > 0) {
-    assertConfigWriteAllowedInCurrentMode({ configPath, env: params.env });
-    captureConfigRootWriteTarget(snapshot.path, fs);
-  }
   const checkFullRuntime = params.write ? changedFiles.size > 0 : params.allowExecInDryRun;
   const { env, write, allowExecInDryRun } = params;
   const cache = {};
@@ -573,11 +550,9 @@ async function projectPlanState(params: {
   return {
     nextConfig,
     authStoreEnv,
+    configSnapshot: snapshot,
+    configPath,
     configWriteOptions: writeOptions,
-    configBackups,
-    authoredIncludes,
-    providerPreparation,
-    liveFilesChanged,
     authStores,
     envRawByPath,
     changedFiles,
@@ -765,9 +740,19 @@ export async function runSecretsApply(params: {
   if (!write || changedFiles.length === 0) {
     return result;
   }
+
   const io = createSecretsConfigIO({ env });
   const snapshots = new Map<string, FileSnapshot>();
   const authStoreSnapshots: AuthStoreSnapshot[] = [];
+  const capture = (pathname: string) => {
+    if (!snapshots.has(pathname)) {
+      snapshots.set(pathname, captureFileSnapshot(pathname));
+    }
+  };
+  capture(projected.configPath);
+  for (const pathname of projected.envRawByPath.keys()) {
+    capture(pathname);
+  }
   for (const { target, store, credentialsRaw, stateRaw } of projected.authStores.values()) {
     const persistence = captureAuthProfileStorePersistenceSnapshot(
       target.kind === "agent" ? target.agentDir : undefined,
@@ -785,9 +770,14 @@ export async function runSecretsApply(params: {
   }
 
   try {
-    await scrubSecretsConfigBackups(projected.configBackups, true);
+    await replaceConfigFile({
+      nextConfig: projected.nextConfig,
+      snapshot: projected.configSnapshot,
+      writeOptions: projected.configWriteOptions,
+      io,
+      afterWrite: { mode: "auto" },
+    });
     for (const [pathname, raw] of projected.envRawByPath.entries()) {
-      snapshots.set(pathname, captureFileSnapshot(pathname));
       writeTextFileAtomic(pathname, raw, 0o600, env);
     }
     for (const snapshot of authStoreSnapshots) {
@@ -806,60 +796,6 @@ export async function runSecretsApply(params: {
         }
       }
     }
-    if (projected.liveFilesChanged) {
-      await runWithConfigBackupTransform(
-        projected.configBackups.sources.map((source) => source.path),
-        createSecretsConfigBackupTransform(projected.configBackups),
-        async () => {
-          let snapshot = projected.configBackups.snapshot;
-          let writeOptions = projected.configWriteOptions;
-          let baseHash: string | undefined;
-          if (projected.providerPreparation) {
-            const prepared = await replaceConfigFile({
-              nextConfig: projected.providerPreparation,
-              snapshot,
-              writeOptions,
-              io,
-              afterWrite: { mode: "auto" },
-            });
-            if (!prepared.persistedHash) {
-              throw new Error(
-                "Cannot verify the committed recovery provider config. Read the config again.",
-              );
-            }
-            baseHash = prepared.persistedHash;
-            ({ snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite());
-          }
-          const sourceConfig = projected.providerPreparation
-            ? structuredClone(snapshot.sourceConfig)
-            : undefined;
-          if (sourceConfig) {
-            for (const target of params.plan.targets) {
-              const resolved = resolveTarget(target);
-              if (resolved.entry.configFile !== "auth-profile-store") {
-                applySecretRefTargetMutation(sourceConfig, target, resolved, new Set());
-              }
-            }
-          }
-          return await replaceConfigFile({
-            ...(sourceConfig ? { sourceConfig } : { nextConfig: projected.nextConfig }),
-            snapshot,
-            writeOptions,
-            io,
-            baseHash,
-            afterWrite: { mode: "auto" },
-          });
-        },
-      );
-    }
-    for (const [includePath, transform] of projected.authoredIncludes) {
-      await runWithConfigBackupTransform(
-        projected.configBackups.sources.map((source) => source.path),
-        createSecretsConfigBackupTransform(projected.configBackups),
-        () => replaceMaskedAuthoredConfigInclude({ includePath, transform, io }),
-      );
-    }
-    result.changedFiles = [...projected.changedFiles].toSorted();
   } catch (err) {
     for (const [pathname, snapshot] of snapshots.entries()) {
       try {

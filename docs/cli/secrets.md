@@ -257,27 +257,19 @@ openclaw secrets apply --from /tmp/openclaw-secrets-plan.json --json
 What `apply` may update:
 
 - `openclaw.json` (SecretRef targets + provider upserts/deletes)
-- authored credentials in active `$include` files, including values masked by root overrides
-- the five managed backups (`.bak` and `.bak.1` through `.bak.4`) of the config and active `$include` files
 - auth profile store (explicit targets and provider-target scrubbing of profiles with valid replacement refs)
 - legacy `auth.json` residues
 - `.env` files in the effective state and active-config directories, for known secret keys whose values were migrated
 
 Plan contract details (allowed target paths, validation rules, failure semantics): [Secrets Apply Plan Contract](/gateway/secrets-plan-contract).
 
-### Why no rollback backups
+<a id="why-no-rollback-backups" />
 
-OpenClaw keeps five recovery generations. `secrets apply` cleans the managed backups before saving the config and cleans the new backup before rotating it. At selected settings that accept a SecretRef, it replaces plaintext with the plan’s reference. It clears obsolete plaintext at retired locations without migrating unrelated settings. During recovery, the referenced secret must still be available.
+### Recovery after applying a plan
 
-Dry runs check the recovery copy that the next write would create. If a managed config backup lacks a required named provider, including one needed by a rewritten include it still references, apply copies its definition from the plan or the current config. Provider selection follows credentials present in that include or its managed recovery generations, not unrelated credentials selected in today's config. A partial include retains a recoverable legacy reference unless the historical contents themselves prove that a newer setting takes precedence. If that name already has a different definition, including one inherited from a managed recovery generation of an included file, apply stops before cleanup. Unrelated historical includes are not resolved merely to preserve a selected credential. Apply also refuses to copy an exec provider containing nonempty literal `env` values into a backup that lacks it. Use `passEnv` for inherited resolver credentials, choose a distinct provider name, or reconcile the settings before retrying.
+When `secrets apply` writes a config or included file, the new `.bak` recovery copy uses the plan’s references in place of the migrated plaintext. Restoring that copy requires access to the referenced secrets. If a later write fails, OpenClaw tries to restore the original files from memory.
 
-If one include supplies multiple config paths, apply stops before changing a shared backup. Give each path its own include before migrating them separately. Audit counts each stored field in the shared backup once.
-
-Reapplying the plan cleans authored includes and managed backups even when the effective config already uses references. Authored include writes use the config mutation owner and preserve its path, hash, containment, recovery, and runtime-publication checks. If cleanup fails, apply stops. Changes already made to backups stay in place. Changed JSON5 backups become JSON and lose comments and formatting. If a large integer would lose precision, apply refuses the rewrite. Use a lossless editor to convert the identifier to a string before retrying.
-
-`secrets audit` also checks manual and dated `.bak*` copies, which apply leaves untouched. Audit counts each stored credential once, even when Doctor recognizes it under a newer name. It skips historical reference resolution and uses only bundled plugins or plugins trusted by the live config. Apply honors explicit selections even when audit would skip a header name.
-
-Unreadable or malformed backups make the audit incomplete. Inspect preserved archives such as `openclaw.json.bak.tgz` separately. Apply warns about these archives and audit reports that it could not inspect them. Separate snapshots such as `.pre-update` and exported copies outside the backup directory are outside this cleanup.
+Older backups rotate normally and may still contain plaintext. Check them separately, along with manual copies and pre-update snapshots. `secrets audit` does not scan backups.
 
 <a id="example" />
 

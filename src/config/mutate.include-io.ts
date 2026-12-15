@@ -206,6 +206,7 @@ export async function writeRootBoundJsonFile(params: {
   expectedTargetPath: string;
   value: unknown;
   expectedRaw: string | null;
+  prepareBackup?: ConfigWriteOptions["prepareBackup"];
   includeGraph: { hashes: Record<string, string>; targets: Record<string, string> };
   assertIncludeGraphForWrite: (committedHash?: string) => Promise<void>;
   assertConfigPathForWrite: () => void;
@@ -291,7 +292,10 @@ export async function writeRootBoundJsonFile(params: {
   try {
     await using preparedFile = await prepareConfigFileWrite({
       configPath: targetAtCommit.absolutePath,
-      previousRaw: currentRaw,
+      previousRaw:
+        currentRaw === null
+          ? null
+          : (params.prepareBackup?.(currentRaw, params.includeBoundaryPath ?? []) ?? currentRaw),
       content,
       warn: (message) => {
         if (!params.skipOutputLogs) {
