@@ -1,3 +1,5 @@
+import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import {
   callInProcessGatewayTool,
@@ -12,6 +14,7 @@ import {
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
+  renderUpdateAdmissionRefusal,
   renderUpdateRequestRefusal,
   renderUpdateRunConversationOutcome,
 } from "../../infra/update-run-conversation-notice.js";
@@ -37,19 +40,31 @@ export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
           readChannelContextGatewayContextResolver(params.ctx) ?? getInProcessGatewayToolContext,
         timeoutMs: DEFAULT_UPDATE_TIMEOUT_MS,
       };
-      const response = await callInProcessGatewayTool(
-        "update.run",
-        {
-          sessionKey: params.sessionKey,
-          note: "/update",
-          requester: {
-            channel: params.command.channel ?? params.ctx.Provider,
-            accountId: params.ctx.AccountId,
-            senderId: params.command.senderId,
+      let response: Record<string, unknown>;
+      try {
+        response = await callInProcessGatewayTool(
+          "update.run",
+          {
+            sessionKey: params.sessionKey,
+            note: "/update",
+            requester: {
+              channel: params.command.channel ?? params.ctx.Provider,
+              accountId: params.ctx.AccountId,
+              senderId: params.command.senderId,
+            },
           },
-        },
-        gatewayOptions,
-      );
+          gatewayOptions,
+        );
+      } catch (err) {
+        // Only the initial RPC can confirm admission refused to create a run.
+        if (isGatewayProtocolResponseError(err) && err.code === "UNAVAILABLE" && !err.retryable) {
+          const refusal = renderUpdateAdmissionRefusal(asRecord(err.details).reason);
+          if (refusal) {
+            return commandReply(refusal);
+          }
+        }
+        throw err;
+      }
       const summary = summarizeUpdateRunResponse(response);
       if (summary.noticeInApp || summary.ackDelivered || summary.ackQueued) {
         const runState = resolveReplyOperationRunState(params.opts);

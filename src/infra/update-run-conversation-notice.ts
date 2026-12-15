@@ -32,6 +32,17 @@ const CONVERSATION_PARTIAL = ", but some update work didn’t finish.";
 const VERSION_TOKEN = "[a-zA-Z0-9][a-zA-Z0-9.+-]{0,127}";
 const DISPLAY_VERSION = new RegExp(`^${VERSION_TOKEN}$`, "u");
 
+export function renderUpdateAdmissionRefusal(reason: unknown): string | undefined {
+  switch (reason) {
+    case "host-owned-install":
+      return "The update didn’t start. Update OpenClaw through the app or deployment that manages this installation.";
+    case "immutable-native-updater-required":
+      return "The update didn’t start. Ask the installation owner to run `openclaw update` as root on the Gateway host, outside the Gateway service.";
+    default:
+      return undefined;
+  }
+}
+
 // A confirmed refusal has no update report to open. Use only the structured reason.
 export function renderUpdateRequestRefusal(reason: string): string {
   switch (reason) {

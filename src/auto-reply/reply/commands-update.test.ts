@@ -1,4 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
+import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import { unwrapGatewayMethodDispatchResponse } from "../../gateway/server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import type { UpdateRunRecord } from "../../infra/update-run-record.js";
 import type { HandleCommandsParams } from "./commands-types.js";
@@ -294,6 +297,82 @@ it.each([
     expect(dispatch).toHaveBeenCalledTimes(1);
   },
 );
+
+const admissionRefusal = (reason: string) => ({
+  code: "UNAVAILABLE",
+  message: "Internal diagnostic, not conversational copy: " + reason,
+  details: { reason },
+  retryable: false,
+});
+
+it.each([
+  [
+    "host-owned-install",
+    "The update didn’t start. Update OpenClaw through the app or deployment that manages this installation.",
+  ],
+  [
+    "immutable-native-updater-required",
+    "The update didn’t start. Ask the installation owner to run `openclaw update` as root on the Gateway host, outside the Gateway service.",
+  ],
+] as const)(
+  "explains the typed pre-run refusal %s without offering a report",
+  async (reason, text) => {
+    params.cfg.gateway = { publicOrigin: "https://gateway.example.test" };
+    dispatch.mockImplementationOnce(async (method: string) =>
+      unwrapGatewayMethodDispatchResponse(method, { ok: false, error: admissionRefusal(reason) }),
+    );
+    await expectStopped(text);
+    expect(dispatch.mock.calls.map(([method]) => method)).toEqual(["update.run"]);
+    expect(callGatewayTool).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { ...admissionRefusal("host-owned-install"), retryable: true },
+  { ...admissionRefusal("host-owned-install"), code: "INVALID_REQUEST" },
+  admissionRefusal("unclassified"),
+])("keeps an unrelated Gateway error uncertain (%j)", async (error) => {
+  dispatch.mockImplementationOnce(async (method: string) =>
+    unwrapGatewayMethodDispatchResponse(method, { ok: false, error }),
+  );
+  await expectStopped(unknownOutcome + " " + directions);
+  expect(dispatch.mock.calls.map(([method]) => method)).toEqual(["update.run"]);
+});
+
+it("does not treat a locally constructed request error as a Gateway refusal", async () => {
+  dispatch.mockRejectedValueOnce(
+    new GatewayClientRequestError(admissionRefusal("host-owned-install")),
+  );
+  await expectStopped(unknownOutcome + " " + directions);
+  expect(dispatch.mock.calls.map(([method]) => method)).toEqual(["update.run"]);
+});
+
+it("keeps a typed update.run timeout uncertain", async () => {
+  dispatch.mockRejectedValueOnce(
+    new GatewayProtocolRequestTimeoutError(
+      {
+        method: "update.run",
+        timeoutMs: 100,
+        requestSent: true,
+      },
+      "The sent update.run timed out without a response",
+    ),
+  );
+  await expectStopped(unknownOutcome + " " + directions);
+  expect(dispatch.mock.calls.map(([method]) => method)).toEqual(["update.run"]);
+});
+
+it("does not treat a typed error on update.runs.get as a pre-run refusal", async () => {
+  dispatch.mockResolvedValueOnce({ ok: false, runId, result: { status: "error" } });
+  dispatch.mockImplementationOnce(async (method: string) =>
+    unwrapGatewayMethodDispatchResponse(method, {
+      ok: false,
+      error: admissionRefusal("host-owned-install"),
+    }),
+  );
+  await expectStopped(unknownOutcome + " " + directions);
+  expect(dispatch.mock.calls.map(([method]) => method)).toEqual(["update.run", "update.runs.get"]);
+});
 
 it("does not infer a pre-run refusal from an ambiguous skipped response", async () => {
   dispatch.mockResolvedValueOnce({
