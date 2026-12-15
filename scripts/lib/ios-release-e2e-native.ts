@@ -60,8 +60,12 @@ export async function stableIOSPairingDriver(clientRoot: string, clientSha: stri
     .replace(
       apply,
       `${apply}
-        let connect = app.buttons["Connect"]
-        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+        // The frozen app exposes two Connect buttons and predates Onboarding.SetupLink.Connect.
+        // Only the staged endpoint places Connect immediately before Use Manual Setup.
+        XCTAssertTrue(app.buttons["Use Manual Setup"].waitForExistence(timeout: 5))
+        let buttons = app.buttons.allElementsBoundByIndex
+        let manual = try XCTUnwrap(buttons.firstIndex { $0.label == "Use Manual Setup" })
+        let connect = try XCTUnwrap(buttons.prefix(manual).last.flatMap { $0.label == "Connect" ? $0 : nil })
         connect.tap()`,
     )
     .replace(

@@ -2501,7 +2501,13 @@ describe("stable iOS pairing driver", () => {
     await expect(
       driver!.build(async () => {
         const built = readFileSync(file, "utf8");
-        expect(built).toContain('app.buttons["Connect"]');
+        expect(built).not.toContain('app.buttons["Connect"]');
+        expect(built).toContain('app.buttons["Use Manual Setup"].waitForExistence');
+        expect(built).toContain("app.buttons.allElementsBoundByIndex");
+        expect(built).toContain('buttons.firstIndex { $0.label == "Use Manual Setup" }');
+        expect(built).toContain(
+          'buttons.prefix(manual).last.flatMap { $0.label == "Connect" ? $0 : nil }',
+        );
         expect(built).toContain("connect.tap()");
         expect(built).toContain("\\.isHittable");
         expect(built).not.toContain("Go to Chat");
