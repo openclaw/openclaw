@@ -149,3 +149,80 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
     expect(continuation.counts.fallbackScan).toBeGreaterThan(0);
   });
 });
+
+it("skips NOT EXISTS off-path scans when active event sequences form a contiguous range", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "linear-off-path",
+      sessionKey: "agent:main:linear-off-path",
+      env: state.env,
+    };
+    const resolved = resolveSqliteTranscriptScope(scope);
+    const options = toDatabaseOptions(resolved);
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          for (let index = 0; index < 32; index++) {
+            const id = `linear-msg-${index}`;
+            append(messageEvent(id, parentId, `linear message ${index}`));
+            parentId = id;
+          }
+        },
+      },
+    ]);
+
+    const result = withOpenClawAgentDatabaseReadOnly((database) => {
+      const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+        const tracker = trackSqliteStatementExecutions(
+          requireNativeSqliteDatabase(database.db),
+          ["offPathNotExists", "offPathRangeScan"],
+          (sql) => {
+            if (sql.includes('not exists (select "active"."event_seq"')) {
+              return "offPathNotExists";
+            }
+            if (sql.includes('null as "message_position"')) {
+              return "offPathRangeScan";
+            }
+            return null;
+          },
+        );
+        try {
+          const page = readSessionTranscriptSourcePageFromProjection(projection, {
+            mode: "page",
+            includeOffPathMessages: true,
+          });
+          const exhausted = readSessionTranscriptSourcePageFromProjection(projection, {
+            mode: "page",
+            includeOffPathMessages: true,
+            cursor: {
+              kind: "off-path",
+              position: 0,
+              messageSeq: 32,
+              snapshot: page.snapshot,
+            },
+          });
+          return { page, exhausted, counts: { ...tracker.counts } };
+        } finally {
+          tracker.restore();
+        }
+      });
+      assert(snapshot.kind === "value");
+      return snapshot.value;
+    }, options);
+
+    assert(result.found);
+    expect(result.value.page.events.length).toBe(33);
+    expect(result.value.page.nextCursor).toBeUndefined();
+    expect(result.value.exhausted.events).toEqual([]);
+    expect(result.value.exhausted.nextCursor).toBeUndefined();
+    expect(result.value.counts.offPathNotExists).toBe(0);
+    // Only the initial off-path pass queries seq < minActiveSeq; the exhausted cursor skips SQL entirely.
+    expect(result.value.counts.offPathRangeScan).toBe(1);
+  });
+});
