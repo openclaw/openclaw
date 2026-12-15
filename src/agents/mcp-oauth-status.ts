@@ -5,12 +5,25 @@ function usableUntil(expiresAt: number): number {
   return expiresAt - 30_000;
 }
 
+/**
+ * Whether saved credentials name the authorization server that issued them. The MCP SDK
+ * stamps `issuer` on every credential it saves; unstamped ones predate that binding, and the
+ * SDK would stamp them with whichever server discovery resolves next. They require sign-in.
+ */
+export function hasMcpOAuthIssuer(credential: { issuer?: unknown } | undefined): boolean {
+  return typeof credential?.issuer === "string" && credential.issuer.length > 0;
+}
+
 export function isStoredMcpOAuthAccessTokenUsable(
   store: McpOAuthStore,
   params: { acceptUnknownExpiry?: boolean; rejectedAccessToken?: string } = {},
 ): boolean {
   const tokens = store.tokens;
-  if (!tokens?.access_token || params.rejectedAccessToken === tokens.access_token) {
+  if (
+    !tokens?.access_token ||
+    !hasMcpOAuthIssuer(tokens) ||
+    params.rejectedAccessToken === tokens.access_token
+  ) {
     return false;
   }
   return store.tokenExpiresAt === undefined
@@ -38,7 +51,10 @@ export function projectMcpOAuthCredentialsStatus(
     return { state: "requires-authorization" };
   }
   if (store.tokens) {
-    if (!store.tokens.refresh_token && !isStoredMcpOAuthAccessTokenUsable(store)) {
+    if (
+      !hasMcpOAuthIssuer(store.tokens) ||
+      (!store.tokens.refresh_token && !isStoredMcpOAuthAccessTokenUsable(store))
+    ) {
       return { state: "requires-authorization" };
     }
     return {

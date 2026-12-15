@@ -74,6 +74,7 @@ export async function saveMcpOAuthAccessTokenForTest(
   identity: McpOAuthIdentity,
   accessToken: string,
   expiresIn = 3600,
+  issuer = "https://auth.example.test",
 ): Promise<void> {
   await withMcpOAuthProviderForTest({ identity }, async (provider) => {
     await provider.saveTokens({
@@ -81,6 +82,7 @@ export async function saveMcpOAuthAccessTokenForTest(
       refresh_token: "test-auth-token",
       token_type: "Bearer",
       expires_in: expiresIn,
+      issuer,
     });
   });
 }
