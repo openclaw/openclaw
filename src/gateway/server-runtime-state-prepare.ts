@@ -510,6 +510,8 @@ export async function prepareGatewayKernelState(params: {
   const transportBridge = createGatewayTransportBridge();
   const openclawIdService = createOpenClawIdService({
     memberRolePresets: bootstrap.memberRolePresets,
+    scheduledWorkImpact: (lineage) =>
+      resolvePluginGatewayContext()?.cron.openClawIdResetImpact?.(lineage) ?? null,
     getConfig: () => getRuntimeConfig().gateway?.openclawId,
     getStateDir: () => resolveStateDir(),
     getGatewayServer: () => transportBridge.current()?.httpServer,

@@ -1,4 +1,5 @@
 import type { AuthorityState } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.js";
 import type { AuthorityRefusal } from "./authority-result.js";
 import type { StoredClaw } from "./claw-store.js";
 import { listOwnerAttention } from "./owner-attention.js";
@@ -13,7 +14,11 @@ export function remoteAccessCounts(state: AuthorityState) {
   };
 }
 
-export function resetImpact(record: StoredClaw | undefined, now: number) {
+export function resetImpact(
+  record: StoredClaw | undefined,
+  now: number,
+  scheduledWorkImpact?: ScheduledWorkImpact,
+) {
   if (!record?.authority || !record.binding || !record.hostname) {
     return {
       ok: false,
@@ -32,6 +37,7 @@ export function resetImpact(record: StoredClaw | undefined, now: number) {
     pendingApprovals: listOwnerAttention(record, now).filter(
       ({ kind }) => kind === "member-join" || kind === "node-join" || kind === "browser-request",
     ).length,
-    scheduledWork: null,
+    scheduledWork:
+      scheduledWorkImpact?.({ clawId: state.claw_id, rootPub: state.anchor.root_pub }) ?? null,
   };
 }

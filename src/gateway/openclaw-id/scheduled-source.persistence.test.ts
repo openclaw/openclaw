@@ -13,8 +13,13 @@ import { admitScheduledOccurrence } from "../../cron/execution-context-admission
 import { readScheduledSenderBit } from "../../cron/execution-context-registry.js";
 import { CronService } from "../../cron/service.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import { noteCronJobsStoreCommit } from "../../cron/store.js";
+import {
+  makeCronStreamOperatorSnapshot,
+  makeCronStreamSandboxTarget,
+} from "../../cron/stream-sandbox.test-support.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
-import type { CronSchedule } from "../../cron/types.js";
+import type { CronJobCreate, CronSchedule } from "../../cron/types.js";
 import { ensureDeviceToken, revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
@@ -40,6 +45,7 @@ import {
 } from "../server-plugin-in-process-dispatch.test-support.js";
 import { setDeviceTokenBindingOwner } from "./device-token-binding.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
+import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
 import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
@@ -732,3 +738,88 @@ it.each([
     });
   },
 );
+
+it("previews only jobs bound to the linked claw and root without starting the scheduler", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const claw = await linkedClaw();
+    const scheduler = createTestGatewayScheduler();
+    const cron = new CronService({
+      storePath: path.join(stateDir, "cron", "jobs.json"),
+      scheduler,
+      cronEnabled: false,
+      defaultAgentId: "main",
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+      enqueueSystemEvent() {},
+      runIsolatedAgentJob: async () => ({ status: "ok" }),
+    });
+    const { service } = serviceFor(claw.authority, undefined, undefined, {
+      scheduledWorkImpact: (lineage) => cron.openClawIdResetImpact(lineage),
+    });
+    const impact = () => service.resetImpact("local_operator");
+    const rootPub = claw.authority.current()!.authority!.anchor.root_pub;
+    const snapshot = (id: string, root: string) =>
+      makeCronStreamOperatorSnapshot({
+        grant: { pluginId: "policy", grantId: "same-grant" },
+        openclawIdPrincipal: {
+          kind: "owner",
+          peerKey: `iroh:${"ab".repeat(32)}`,
+          authority: { clawId: id, rootPub: root, listedSeq: 1 },
+        },
+      });
+    const current = snapshot(claw.clawId, rootPub);
+    const source = (value: typeof current) =>
+      ({
+        version: 1,
+        kind: "gateway",
+        agentId: "main",
+        sourceRunId: "run",
+        snapshot: value,
+      }) as const;
+    const timer: CronJobCreate = {
+      name: claw.clawId,
+      agentId: "main",
+      enabled: true,
+      schedule: { kind: "every", everyMs: 60000 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload: { kind: "agentTurn", message: "record" },
+      delivery: { mode: "none" },
+    };
+    const stream: CronJobCreate = { ...timer, schedule: { kind: "stream", command: ["echo"] } };
+    try {
+      expect(await impact()).toMatchObject({ scheduledWork: null });
+      expect(cron.getLoadedJobs()).toBeUndefined();
+      await cron.add(timer);
+      await cron.add(timer, { operatorSource: source(snapshot("other", rootPub)) });
+      await cron.add(timer, { operatorSource: source(snapshot(claw.clawId, "old-root")) });
+      expect(await impact()).toMatchObject({ scheduledWork: { enabled: 0, disabled: 0 } });
+      const affected = await cron.add(
+        { ...timer, name: "unrelated" },
+        { operatorSource: source(current) },
+      );
+      await cron.add({ ...stream, enabled: false }, { streamOperatorSource: current });
+      await cron.add(stream, {
+        streamSandbox: makeCronStreamSandboxTarget({
+          operatorSource: { kind: "gateway", snapshot: current },
+        }),
+      });
+      await cron.add(stream, { operatorSource: source(current), streamOperatorSource: current });
+      const before = structuredClone(cron.getLoadedJobs());
+      expect(await impact()).toMatchObject({ scheduledWork: { enabled: 3, disabled: 1 } });
+      expect(cron.getLoadedJobs()).toEqual(before);
+      await cron.update(affected.id, { enabled: false });
+      expect(await impact()).toMatchObject({ scheduledWork: { enabled: 2, disabled: 2 } });
+      noteCronJobsStoreCommit(cron.getStoreKey());
+      expect(await impact()).toMatchObject({ scheduledWork: null });
+      await cron.readJob(affected.id);
+      expect(await impact()).toMatchObject({ scheduledWork: { enabled: 2, disabled: 2 } });
+      await cron.add(stream, {
+        streamOperatorSource: { kind: "unavailable", reason: "no-source" },
+      });
+      expect(await impact()).toMatchObject({ scheduledWork: null });
+    } finally {
+      cron.stop();
+      await scheduler.stop();
+    }
+  });
+});

@@ -6,6 +6,7 @@ import type {
   IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
+import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.js";
 import type { OpenClawIdNodePairingProvenance } from "../../infra/device-pairing.types.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
@@ -82,6 +83,7 @@ export function createOpenClawIdService(params: {
   getGatewayServer: () => HttpServer | undefined;
   log: OpenClawIdLogger;
   memberRolePresets?: ReturnType<typeof createMemberRolePresetActivation>;
+  scheduledWorkImpact?: ScheduledWorkImpact;
   createAuthority?: () => Promise<OpenClawIdAuthority>;
   onOwnerAttention?: (item: OwnerAttention, isCurrent: () => boolean) => void;
 }) {
@@ -708,7 +710,7 @@ export function createOpenClawIdService(params: {
           "Reset preview only works on the computer that runs this claw",
         );
       }
-      return (await createdAuthority()).resetImpact();
+      return (await createdAuthority()).resetImpact(params.scheduledWorkImpact);
     },
 
     unlink: unlinkSteps,
