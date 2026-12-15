@@ -11,6 +11,7 @@ import { sessionsResult } from "../../lib/sessions/session-capability.test-suppo
 import { showToast } from "../../lib/toast.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { showDashboardDefaultSaveError } from "./chat-dashboard-default-notice.tsx";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
 import {
   createDashboardHarness,
@@ -641,6 +642,17 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     expect(retry!.disabled).toBe(false);
     expect(h.saved()).toEqual(before);
     expect(h.state.sessionsResult?.sessions[0]?.boardPresentation).toBe("split");
+  });
+
+  it("shows only the dashboard save title when there is no cause", () => {
+    const anchor = document.createElement("div");
+    showDashboardDefaultSaveError(anchor);
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: t("chat.sidePanel.defaultSaveError"),
+      description: undefined,
+      anchor,
+    });
   });
 
   it("uses the shared error toast lifetime when the dashboard save includes diagnostics", async () => {

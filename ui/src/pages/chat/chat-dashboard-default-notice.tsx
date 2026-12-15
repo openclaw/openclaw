@@ -9,7 +9,8 @@ import { showToast } from "../../lib/toast.ts";
 
 export function showDashboardDefaultSaveError(anchor: Element, error?: unknown): void {
   const title = t("chat.sidePanel.defaultSaveError");
-  const description = formatUiError(error).trim().split(/\r?\n/u)[0] || undefined;
+  const description =
+    error == null ? undefined : formatUiError(error).trim().split(/\r?\n/u)[0] || undefined;
   const diagnostic =
     error == null || (error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN")
       ? ""
