@@ -33,11 +33,11 @@ separately. The report lists the largest contributors by entry count and adds th
 totals to the GitHub step summary.
 
 Published 2026.9.3–2026.9.8 updaters freeze caps of **50,000 entries / 1 GiB**. The release budgets
-are **47,500 entries / 900 MiB**: the 2,500-entry reserve (5%) covers npm-version,
-hoisting, and per-platform optional-dependency variance and is larger than routine
-dependency bumps, so the check fails while every shipped updater can still install
-the candidate. Bytes are far from the cap but vary more with platform native
-prebuilds, so the byte budget keeps roughly 12% in reserve.
+are **47,737 entries / 900 MiB**. The entry budget includes the compatibility
+bridges that preserve imports used by shipped updaters. The remaining 2,263 entries
+cover npm-version, hoisting, and per-platform optional-dependency variance. Bytes
+vary more with platform native prebuilds, so the byte budget keeps roughly 12% in
+reserve.
 
 The CI published-driver update cell, which runs on scheduled main validation,
 applies the same budget to the tree its published driver installed. That driver
