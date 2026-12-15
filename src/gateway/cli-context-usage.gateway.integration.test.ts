@@ -351,8 +351,14 @@ it(
         const token = "synthetic-gemini-goal-token";
         const storePath = state.path("agent", "openclaw-agent.sqlite");
         let stats: Record<string, number> = { total_tokens: 0 };
+        let perCall: Record<string, number> | undefined;
         const execute: CliBackendExecute = async function* () {
-          yield { type: "message", role: "assistant", content: "Gemini done." };
+          yield {
+            type: "message",
+            role: "assistant",
+            content: "Gemini done.",
+            ...(perCall ? { usage: perCall } : {}),
+          };
           yield { type: "result", status: "success", stats };
         };
         cliBackends.setDepsForTest({
@@ -449,6 +455,37 @@ it(
             if (sample.resume) {
               expect(loadSessionEntry({ storePath, sessionKey: key })?.goal?.budgetWindow).toBe(1);
             }
+          }
+          for (const contextTokens of [42, 0]) {
+            await updateSessionGoalStatus({ storePath, sessionKey: key, status: "active" });
+            perCall = {
+              input_tokens: contextTokens,
+              output_tokens: 0,
+              total_tokens: contextTokens,
+            };
+            stats = { input_tokens: 70, output_tokens: 2, total_tokens: 72 };
+            const result = await gateway.client.request<{ status: string }>(
+              "agent",
+              {
+                sessionKey: key,
+                message: "Preserve context while accounting for the full turn.",
+                deliver: false,
+                idempotencyKey: randomUUID(),
+              },
+              { expectFinal: true, timeoutMs: 60_000 },
+            );
+            expect(result.status).toBe("ok");
+            const row = (
+              await gateway.client.request<SessionsListResult>("sessions.list", {
+                includeUnknown: true,
+              })
+            ).sessions.find((entry) => entry.key === key);
+            expect(row).toMatchObject({
+              totalTokens: contextTokens,
+              totalTokensFresh: true,
+              goal: { id: goal.id, tokensUsed: 72, status: "budget_limited" },
+            });
+            expect(row?.goal).not.toHaveProperty("budgetWindow");
           }
         } finally {
           await disconnectGatewayClient(gateway.client);

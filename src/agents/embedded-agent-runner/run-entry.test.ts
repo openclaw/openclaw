@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildReplyUsageState } from "../../auto-reply/reply/reply-usage-state.js";
 import { prepareSessionUsageUpdate } from "../../auto-reply/reply/session-usage.js";
 import * as runtimeConfig from "../../config/runtime-snapshot.js";
+import { resolveSettledSessionGoalTokens } from "../../config/sessions/goals-transitions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
 import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
@@ -533,6 +534,89 @@ describe("runEmbeddedAgentEntry", () => {
 });
 
 describe("fallback usage accounting", () => {
+  it.each([
+    {
+      name: "started missing report",
+      primaryCli: false,
+      fallbackCli: false,
+      started: true,
+      primary: undefined,
+      expected: undefined,
+    },
+    {
+      name: "explicit preflight",
+      primaryCli: false,
+      fallbackCli: false,
+      started: false,
+      primary: undefined,
+      expected: 12,
+    },
+    {
+      name: "CLI missing aggregate despite context",
+      primaryCli: true,
+      fallbackCli: false,
+      started: true,
+      primary: undefined,
+      expected: undefined,
+    },
+    {
+      name: "CLI then built-in",
+      primaryCli: true,
+      fallbackCli: false,
+      started: true,
+      primary: { input: 90, output: 10, total: 100 },
+      expected: 112,
+    },
+    {
+      name: "built-in then CLI",
+      primaryCli: false,
+      fallbackCli: true,
+      started: true,
+      primary: { input: 90, output: 10, total: 100 },
+      expected: 112,
+    },
+    {
+      name: "measured zero",
+      primaryCli: false,
+      fallbackCli: false,
+      started: true,
+      primary: { input: 0, output: 0, total: 0, usageReport: { state: "available" } },
+      expected: 12,
+    },
+  ] as const)("preserves complete candidate accounting for $name", async (sample) => {
+    if (sample.primaryCli) {
+      state.cliBackends.add(primaryRoute.provider);
+    }
+    if (sample.fallbackCli) {
+      state.cliBackends.add(fallbackRoute.provider);
+    }
+    const { result } = await runEntry({
+      runCandidate: async (provider, model, options) => {
+        const selected = options.isFallbackRetry
+          ? { input: 10, output: 2, total: 12 }
+          : sample.primary;
+        const cli = state.cliBackends.has(provider);
+        const candidate = makeResult({
+          provider,
+          model,
+          classification: options.isFallbackRetry ? undefined : "empty",
+        });
+        candidate.meta.providerStarted = options.isFallbackRetry ? true : sample.started;
+        candidate.meta.agentMeta = {
+          ...candidate.meta.agentMeta!,
+          usage: cli ? { input: 3, output: 1, total: 4 } : selected,
+          ...(cli ? { diagnosticUsage: selected } : {}),
+          lastCallUsage: { input: 3, output: 1, total: 4 },
+        };
+        return candidate;
+      },
+    });
+    const meta = result.meta.agentMeta!;
+    expect(resolveSettledSessionGoalTokens(meta.usage)).toBe(sample.expected);
+    expect(resolveSettledSessionGoalTokens(meta.diagnosticUsage)).toBe(sample.expected);
+    expect(meta.lastCallUsage).toEqual({ input: 3, output: 1, total: 4 });
+  });
+
   async function accounted(primary: NormalizedUsage | Error, fallback: NormalizedUsage) {
     const { result } = await runEntry({
       runCandidate: async (provider, model, options) => {

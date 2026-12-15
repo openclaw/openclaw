@@ -41,7 +41,11 @@ import {
   sessionPlacementUsesWorkerInference,
   withRequiredSessionPlacement,
 } from "../session-placement-admission.js";
-import { buildCompletedAgentUsageMeta, mergeCompletedAgentUsage } from "./completed-usage.js";
+import {
+  buildCompletedAgentUsageMeta,
+  mergeCompletedAgentUsage,
+  type CompletedAgentUsageMeta,
+} from "./completed-usage.js";
 import {
   didEmbeddedCyberFailoverTargetCommitWork,
   EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
@@ -249,7 +253,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   const assistantErrorTranscript = createAssistantErrorTranscript();
   let failed = true;
   let candidateIndex = 0;
-  const completedCandidates: Array<EmbeddedAgentMeta | undefined> = [];
+  const completedCandidates: CompletedAgentUsageMeta[] = [];
   const committedSideEffect =
     params.behavior.kind === "command-rpc" ? params.behavior.hasCommittedSideEffect : undefined;
   const readChannelDeliveryEvidence =
@@ -496,17 +500,18 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           try {
             const agentHarnessRuntimeOverride = resolveCandidateRuntime(provider, model);
             const plan = await planCandidate(provider, model, agentHarnessRuntimeOverride);
+            const route = resolveCandidateRoute(
+              provider,
+              model,
+              agentHarnessRuntimeOverride,
+              runOptions.forceFallbackRetry ? undefined : options.configuredFallbackProfileId,
+            );
             const result = await params.runCandidate(provider, model, {
               resolvedModelSelection,
               modelFallbacksOverride: selection.fallbacksOverride,
               agentHarnessRuntimeOverride,
               plan,
-              route: resolveCandidateRoute(
-                provider,
-                model,
-                agentHarnessRuntimeOverride,
-                runOptions.forceFallbackRetry ? undefined : options.configuredFallbackProfileId,
-              ),
+              route,
               assistantErrorTranscript,
               ...(runOptions.forceFallbackRetry
                 ? {
@@ -549,7 +554,20 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               }
             }
             attempted = result.meta.providerStarted === false ? undefined : result.meta.agentMeta;
-            completedCandidates.push(result.meta.agentMeta);
+            const settledUsage =
+              (route.kind === "cli"
+                ? result.meta.agentMeta?.diagnosticUsage
+                : result.meta.agentMeta?.usage) ??
+              (result.meta.providerStarted === false
+                ? { input: 0, output: 0, total: 0, usageReport: { state: "available" as const } }
+                : { usageReport: { state: "unavailable" as const } });
+            completedCandidates.push({
+              ...result.meta.agentMeta,
+              provider: result.meta.agentMeta?.provider ?? provider,
+              model: result.meta.agentMeta?.model ?? model,
+              usage: settledUsage,
+              diagnosticUsage: settledUsage,
+            });
             return {
               result,
               classification: classifyResult(result),

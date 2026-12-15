@@ -10,10 +10,15 @@ import {
   type UsageAccumulator,
 } from "./usage-accumulator.js";
 
+export type CompletedAgentUsageMeta = Pick<
+  EmbeddedAgentMeta,
+  "provider" | "model" | "usage" | "diagnosticUsage" | "assistantTurns" | "bridgeCalls"
+>;
+
 export async function mergeCompletedAgentUsage(params: {
   usage: UsageAccumulator;
   diagnosticUsage: UsageAccumulator;
-  agentMetas: readonly (EmbeddedAgentMeta | undefined)[];
+  agentMetas: readonly (CompletedAgentUsageMeta | undefined)[];
   config: OpenClawConfig;
   agentDir?: string;
 }) {

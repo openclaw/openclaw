@@ -251,13 +251,14 @@ function normalizeCliUsageRecord(raw: unknown): CliUsage | undefined {
   return Object.values(cliUsage).some((value) => (value ?? 0) > 0) ? cliUsage : undefined;
 }
 
-export function createClaudeTaskResultFilter(parentTools: ReadonlyMap<string, unknown>) {
+export function createClaudeTaskResultFilter() {
+  const parentTools = new Set<string>();
   type Task = { runId?: string; current: boolean; foreground: boolean };
   const started = new Map<string, Task>();
   const pending = new Map<string, Task>();
   let currentQuery = true;
   let replayedTaskId: string | undefined;
-  return (record: Record<string, unknown>): boolean => {
+  const admit = (record: Record<string, unknown>): boolean => {
     if (record.type === "system" && !isClaudeSubagentRecord(record)) {
       if (record.subtype === "background_tasks_changed" && Array.isArray(record.tasks)) {
         for (const entry of record.tasks) {
@@ -352,6 +353,34 @@ export function createClaudeTaskResultFilter(parentTools: ReadonlyMap<string, un
     if (!isClaudeSubagentRecord(record)) {
       replayedTaskId = undefined;
       currentQuery = true;
+    }
+    return accepted;
+  };
+  return (record: Record<string, unknown>): boolean => {
+    const accepted = admit(record);
+    if (accepted && !isClaudeSubagentRecord(record)) {
+      const event =
+        record.type === "stream_event" && isRecord(record.event) ? record.event : undefined;
+      const content =
+        record.type === "assistant" &&
+        isRecord(record.message) &&
+        Array.isArray(record.message.content)
+          ? record.message.content
+          : event?.type === "content_block_start"
+            ? [event.content_block]
+            : [];
+      for (const block of content) {
+        if (
+          isRecord(block) &&
+          isClaudeToolUseBlockType(block.type) &&
+          typeof block.id === "string" &&
+          block.id.trim() &&
+          typeof block.name === "string" &&
+          block.name.trim()
+        ) {
+          parentTools.add(block.id.trim());
+        }
+      }
     }
     return accepted;
   };

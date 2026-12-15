@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CliBackendConfig } from "../plugins/cli-backend.types.js";
 import type { CliOutput, CliUsage } from "./cli-output-contracts.js";
-import { createToolUseTracker, dispatchClaudeCliStreamingToolEvent } from "./cli-output-events.js";
 import {
   collectCliText,
   collectExplicitCliErrorText,
@@ -27,8 +26,7 @@ export function parseCliJson(
   const parsedRecords = decodeCliRecords(raw);
   const claudeDialect = isClaudeStreamJsonDialect({ backend, providerId: providerId ?? "" });
   const observation = createCliUsageObserver({ backend, providerId });
-  const tracker = claudeDialect ? createToolUseTracker() : undefined;
-  const accepts = tracker ? createClaudeTaskResultFilter(tracker.startedTools) : undefined;
+  const accepts = claudeDialect ? createClaudeTaskResultFilter() : undefined;
   const unwrapResultText = Boolean(providerId && isClaudeCliProvider(providerId));
   let sessionId: string | undefined;
   let usage: CliUsage | undefined;
@@ -36,11 +34,8 @@ export function parseCliJson(
   let text = "";
   let sawStructuredOutput = false;
   for (const parsed of parsedRecords) {
-    if (tracker) {
-      if (isClaudeSubagentRecord(parsed) || !accepts?.(parsed)) {
-        continue;
-      }
-      dispatchClaudeCliStreamingToolEvent({ backend, providerId, parsed, tracker });
+    if (accepts && (isClaudeSubagentRecord(parsed) || !accepts(parsed))) {
+      continue;
     }
     sessionId = pickCliSessionId(parsed, backend) ?? sessionId;
     const implicitResult =

@@ -142,6 +142,42 @@ describe("parseCliJsonl", () => {
     },
   );
 
+  it.each([0, 42])("preserves Gemini per-call context %s separately from turn totals", (total) => {
+    const output = parseCliJsonl(
+      joinJsonlFrames(
+        {
+          ...geminiMessage("done"),
+          usage: { input_tokens: total, output_tokens: 0, total_tokens: total },
+        },
+        geminiResult({ input_tokens: 70, output_tokens: 2, total_tokens: 72 }),
+      ),
+      createGeminiBackend(),
+      "google-gemini-cli",
+    );
+    expect(output.usage).toMatchObject({ input: total, total });
+    expect(output.usage?.output ?? 0).toBe(0);
+    expect(deriveSessionTotalTokens({ lastCallUsage: output.usage })).toBe(total);
+    expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(72);
+  });
+
+  it.each([false, true])("keeps Gemini context scoped to its query (new query=%s)", (nextQuery) => {
+    const output = parseCliJsonl(
+      joinJsonlFrames(
+        {
+          ...geminiMessage("first"),
+          usage: { input_tokens: 42, output_tokens: 0, total_tokens: 42 },
+        },
+        geminiResult({ total_tokens: 72 }),
+        ...(nextQuery ? [geminiMessage("second")] : []),
+        geminiResult({ input_tokens: 80, output_tokens: 4, total_tokens: 84 }),
+      ),
+      createGeminiBackend(),
+      "google-gemini-cli",
+    );
+    expect(deriveSessionTotalTokens({ lastCallUsage: output.usage })).toBe(nextQuery ? 84 : 42);
+    expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(84);
+  });
+
   it("retains settled JSON usage across trailing non-result log records", () => {
     const output = parseCliOutput({
       raw: joinJsonlFrames(
@@ -544,6 +580,82 @@ describe("parseCliJsonl", () => {
           ),
         );
         parser.finish();
+        expect(parser.hasTerminalResult()).toBe(true);
+        expect(parser.getOutput()?.text).toBe("owned answer");
+        expect(settled(parser.getOutput()!)).toBe(12);
+      },
+    );
+
+    it("rejects a foreign native result before whole-array custom projection", () => {
+      const offered: string[] = [];
+      const parser = createClaudeParser({
+        parseJsonlEvent: (line) => {
+          const records: unknown = JSON.parse(line);
+          if (!Array.isArray(records)) {
+            return null;
+          }
+          offered.push(line);
+          return {
+            kind: "result",
+            text: "foreign answer",
+            usage: { input: 40, output: 2, total: 42 },
+          };
+        },
+      });
+      parser.push(
+        JSON.stringify([
+          resultFrame("foreign answer", {
+            origin: { kind: "task-notification", runId: "foreign-run" },
+            usage: { input_tokens: 40, output_tokens: 2 },
+          }),
+        ]) + "\n",
+      );
+      expect(offered).toEqual([]);
+      expect(parser.hasTerminalResult()).toBe(false);
+      expect(parser.getOutput()?.text ?? "").not.toContain("foreign answer");
+      parser.push(joinJsonlFrames(resultFrame("parent answer", { usage: positive }), ""));
+      parser.finish();
+      expect(parser.getOutput()?.text).toBe("parent answer");
+      expect(settled(parser.getOutput()!)).toBe(12);
+    });
+
+    it.each([false, true])(
+      "admits ordered native task records in a custom array (handled=%s)",
+      (handled) => {
+        const offered: string[] = [];
+        const parser = createClaudeParser({
+          parseJsonlEvent: (line) => {
+            offered.push(line);
+            return handled
+              ? { kind: "result", text: "owned answer", usage: { input: 10, output: 2, total: 12 } }
+              : null;
+          },
+        });
+        const frame = JSON.stringify([
+          assistantRecord([{ type: "tool_use", id: "array-tool", name: "Agent", input: {} }]),
+          {
+            type: "system",
+            subtype: "task_started",
+            task_id: "array-task",
+            run_id: "array-run",
+            tool_use_id: "array-tool",
+            is_backgrounded: true,
+          },
+          {
+            type: "system",
+            subtype: "task_notification",
+            task_id: "array-task",
+            run_id: "array-run",
+            status: "completed",
+          },
+          resultFrame("owned answer", {
+            origin: { kind: "task-notification", runId: "array-run" },
+            usage: positive,
+          }),
+        ]);
+        parser.push(frame + "\n");
+        parser.finish();
+        expect(offered).toEqual([frame]);
         expect(parser.hasTerminalResult()).toBe(true);
         expect(parser.getOutput()?.text).toBe("owned answer");
         expect(settled(parser.getOutput()!)).toBe(12);

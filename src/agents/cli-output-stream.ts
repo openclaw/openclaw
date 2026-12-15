@@ -97,7 +97,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let terminalResultCount = 0;
   let sawClaudeSyntheticNoResponse = false;
   const toolTracker = createToolUseTracker();
-  const acceptsTaskResult = createClaudeTaskResultFilter(toolTracker.startedTools);
+  const acceptsTaskResult = createClaudeTaskResultFilter();
   const reportToolEvents = Boolean(params.onToolUseStart || params.onToolResult);
   const trackTools = claudeStreamJson || reportToolEvents || Boolean(params.onToolInputDelta);
   const outputLimits = CLI_STREAM_JSON_OUTPUT_LIMITS;
@@ -686,10 +686,24 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
     const customArrayFrame =
       claudeStreamJson && line.startsWith("[") && Array.isArray(safeParseJson(line));
-    if (customArrayFrame && handleCustomJsonlLine(line, rawLine)) {
+    const decodedRecords = claudeStreamJson ? decodeCliRecords(line) : undefined;
+    if (customArrayFrame && decodedRecords) {
+      const accepted = decodedRecords.filter(acceptsTaskResult);
+      if (accepted.length === decodedRecords.length && handleCustomJsonlLine(line, rawLine)) {
+        return;
+      }
+      const charge = chargeClaudeStreamJsonLine(undefined, rawLine);
+      if (!accountOutput(charge.chars + 1, charge.countsFrame)) {
+        return;
+      }
+      for (const parsed of accepted) {
+        if (parseErrorText) {
+          break;
+        }
+        handleParsedRecord(parsed);
+      }
       return;
     }
-    const decodedRecords = claudeStreamJson ? decodeCliRecords(line) : undefined;
     if (decodedRecords && decodedRecords.length > 1) {
       const charge = chargeClaudeStreamJsonLine(undefined, rawLine);
       if (!accountOutput(charge.chars + 1, charge.countsFrame)) {
@@ -703,7 +717,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           continue;
         }
         const fragment = JSON.stringify(parsed);
-        if (customArrayFrame || !handleCustomJsonlLine(fragment, fragment, false)) {
+        if (!handleCustomJsonlLine(fragment, fragment, false)) {
           handleParsedRecord(parsed);
         }
       }
@@ -711,7 +725,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
     const acceptedRecords = decodedRecords?.filter(acceptsTaskResult);
     if (
-      !customArrayFrame &&
       acceptedRecords?.length === decodedRecords?.length &&
       handleCustomJsonlLine(line, rawLine)
     ) {

@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CliJsonlStreamingParserOptions, CliUsage } from "./cli-output-contracts.js";
 import {
   isClaudeStreamJsonDialect,
+  isGeminiStreamJsonDialect,
   isClaudeSubagentRecord,
   readCliUsage,
   isCliTokenCount,
@@ -117,6 +118,7 @@ export function createCliUsageObserver(
   >,
 ) {
   const claude = isClaudeStreamJsonDialect(params);
+  const gemini = isGeminiStreamJsonDialect(params);
   let closed = createUsageAccumulator();
   const calls = new Map<string | undefined, CallMeasurement>();
   let streamId: string | undefined;
@@ -252,7 +254,9 @@ export function createCliUsageObserver(
       hasClosedQuery = true;
       calls.clear();
       streamId = undefined;
-      queryContext = undefined;
+      if (!gemini) {
+        queryContext = undefined;
+      }
       const observed = diagnosticUsage() ?? report;
       const observation = cumulativeQueries ? observed : readCliUsage(parsed);
       if (observation && emitUsage) {
@@ -260,11 +264,13 @@ export function createCliUsageObserver(
       }
       return nativeTurns
         ? usage
-        : !claude
-          ? (positive ?? usage)
-          : !usage && !awaitingFinal
-            ? positive
-            : usage;
+        : gemini && queryContext
+          ? queryContext
+          : !claude
+            ? (positive ?? usage)
+            : !usage && !awaitingFinal
+              ? positive
+              : usage;
     }
 
     const next = readCliUsage(parsed);
@@ -272,8 +278,11 @@ export function createCliUsageObserver(
       params.onUsage?.(next, false);
     }
     if (!claude) {
+      let fallbackContext = usage;
+      const measured = gemini ? readCliUsageMeasurement(parsed) : undefined;
+      const sample = next ?? (measured?.complete ? measured.known : undefined);
       if (
-        next ||
+        sample ||
         [
           "assistant",
           "message",
@@ -285,16 +294,23 @@ export function createCliUsageObserver(
           "item.completed",
         ].includes(String(parsed.type))
       ) {
+        if (gemini && hasClosedQuery) {
+          queryContext = undefined;
+          fallbackContext = undefined;
+        }
         awaitingFinal = true;
         nativeCompletion = undefined;
         if (!cumulativeQueries) {
           hasClosedQuery = false;
         }
-        if (next) {
-          calls.set(undefined, { known: next, final: false });
+        if (sample) {
+          calls.set(undefined, { known: sample, final: false });
+          if (gemini) {
+            queryContext = sample;
+          }
         }
       }
-      return parsed.type === "turn.started" ? undefined : (next ?? usage);
+      return parsed.type === "turn.started" ? undefined : (sample ?? fallbackContext);
     }
     const evt = parsed.type === "stream_event" && isRecord(parsed.event) ? parsed.event : undefined;
     const start = evt?.type === "message_start";
