@@ -86,7 +86,7 @@ export function createSystems(context: ApplicationContext) {
     screenOpen: false,
     desktopSetupError: null,
   };
-  const presentationScope = gatewayPresentationScope(context.gateway);
+  let presentationScope = gatewayPresentationScope(context.gateway);
   const lifecycle = createGatewayConnectionLifecycle(context.gateway.snapshot);
   const telemetry = new Map<string, readonly SystemsTelemetrySample[]>();
   const listeners = createChangeListeners();
@@ -105,6 +105,15 @@ export function createSystems(context: ApplicationContext) {
   let active = false;
   let refreshQueued: "automatic" | "manual" | undefined;
   const current = () => presentationScope === gatewayPresentationScope(context.gateway);
+  // The route outlives sign-in and Gateway switches: adopt the new scope instead of going dark.
+  const adoptPresentationScope = (): boolean => {
+    const next = gatewayPresentationScope(context.gateway);
+    if (next === presentationScope) {
+      return false;
+    }
+    presentationScope = next;
+    return true;
+  };
 
   const connected = () => current() && context.gateway.snapshot.phase === "connected";
 
@@ -550,9 +559,13 @@ export function createSystems(context: ApplicationContext) {
           }
         }),
         context.gateway.subscribe((snapshot) => {
+          const scopeChanged = adoptPresentationScope();
           const changed = lifecycle.transition(snapshot);
-          if (!current()) {
+          if (scopeChanged) {
             clear();
+            if (snapshot.phase === "connected") {
+              void refresh();
+            }
           } else if (changed) {
             cancelRefresh();
             resetDesktopSetup();
@@ -588,14 +601,13 @@ export function createSystems(context: ApplicationContext) {
           notify();
         }),
       ];
+      if (adoptPresentationScope()) {
+        clear();
+      }
       if (lifecycle.transition(context.gateway.snapshot)) {
         resetTelemetry();
       }
-      if (!current()) {
-        clear();
-      } else {
-        void refresh();
-      }
+      void refresh();
     },
     refresh,
     refreshTelemetry,

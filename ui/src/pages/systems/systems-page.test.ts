@@ -843,4 +843,22 @@ describe("Systems workspace", () => {
     expect(replacement.request.mock.calls).toHaveLength(initialCalls);
     expect(replacement.controller.state.selectedId).toBe("overview");
   });
+
+  it("reloads instead of going dark when sign-in replaces the Gateway scope", async () => {
+    const { controller, gateway, request } = harness();
+    controller.setPresented(true);
+    await waitForSolid(() => expect(controller.state.inventory).not.toBeNull());
+    const inventoryReads = () =>
+      request.mock.calls.filter(([method]) => method === "environments.list").length;
+    expect(inventoryReads()).toBe(1);
+
+    Object.defineProperty(gateway.gateway, "connectionRevision", { value: 1 });
+    gateway.publish({});
+    expect(controller.state.inventory).toBeNull();
+
+    await waitForSolid(() => expect(controller.state.inventory).not.toBeNull());
+    expect(inventoryReads()).toBe(2);
+    expect(controller.connected()).toBe(true);
+    controller.setPresented(false);
+  });
 });
