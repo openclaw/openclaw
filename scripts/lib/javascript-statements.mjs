@@ -23,6 +23,18 @@ class AppendOnlyScopeNames extends Array {
 const ArtifactParser = Parser.extend(
   (BaseParser) =>
     class extends BaseParser {
+      /** @type {(() => void) | undefined} */
+      visitCompletedStatements;
+
+      parseStatement(context, topLevel, exports) {
+        // Only parseTopLevel sets topLevel. Drain its previous statement without
+        // requesting an allocated Token and callback for every token consumed.
+        if (topLevel) {
+          this.visitCompletedStatements();
+        }
+        return super.parseStatement(context, topLevel, exports);
+      }
+
       enterScope(flags) {
         super.enterScope(flags);
         const scope = this.currentScope();
@@ -53,11 +65,8 @@ export function visitJavaScriptStatements(source, options, visit) {
       visit(program.body.splice(0));
     }
   };
-  ArtifactParser.parse(source, {
-    ecmaVersion: "latest",
-    ...options,
-    program,
-    onToken: visitCompletedStatements,
-  });
+  const parser = new ArtifactParser({ ecmaVersion: "latest", ...options, program }, source);
+  parser.visitCompletedStatements = visitCompletedStatements;
+  parser.parse();
   visitCompletedStatements();
 }
