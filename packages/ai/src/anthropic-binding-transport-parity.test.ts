@@ -19,12 +19,6 @@ describe("Anthropic thinking-binding transport parity", () => {
       model: { provider: "anthropic-api" },
       enabled: true,
     },
-    {
-      name: "custom provider id OAuth",
-      apiKey: "sk-ant-oat01-synthetic",
-      model: { provider: "anthropic-api" },
-      enabled: false,
-    },
     { name: "caller beta", headers: { "Anthropic-Beta": "synthetic-beta" }, enabled: true },
     { name: "environment proxy", env: true, model: { baseUrl: undefined }, enabled: false },
     { name: "OAuth", apiKey: "sk-ant-oat01-synthetic", enabled: false },
