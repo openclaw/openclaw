@@ -194,7 +194,7 @@ export async function startRestartStressProvider(options: {
             text: dry.task
               ? [dry.task.steer, dry.task.id]
                   .filter(Boolean)
-                  .map((id) => `DONE_${id}`)
+                  .map((markerId) => `DONE_${markerId}`)
                   .join("\n")
               : "Synthetic stress title",
             messageId: `msg_${randomUUID()}`,
