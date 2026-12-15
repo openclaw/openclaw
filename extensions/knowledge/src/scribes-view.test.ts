@@ -840,7 +840,11 @@ it.each([
     expect(view.querySelector(".scribe-chip-warn")?.textContent).toBe("Failing");
     expect(buttonNamed(view, "Repair")).toBeUndefined();
     buttonNamed(view, "Start again…").click();
-    buttonNamed(page.querySelector("dialog")!, "Copy to Knowledge").click();
+    const dialog = page.querySelector("dialog")!;
+    expect(dialog.querySelector<HTMLInputElement>("#scribe-memory-saved")?.checked).toBe(
+      second === "lancedb",
+    );
+    buttonNamed(dialog, "Copy to Knowledge").click();
     await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
     expect(create).not.toHaveBeenCalled();
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
