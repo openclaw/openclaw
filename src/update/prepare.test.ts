@@ -83,22 +83,42 @@ describe("Git prepared release iroh binding", () => {
 
 describe("release preparation", () => {
   it.each([
-    ["EIDLETIMEOUT", "package-download-timeout"],
-    ["EACCES", "package-install-failed"],
-  ])("reports npm pack %s without losing stderr", async (code, reason) => {
+    ["plain EIDLETIMEOUT", "package-download-timeout", "npm error code EIDLETIMEOUT"],
+    [
+      "colored EIDLETIMEOUT",
+      "package-download-timeout",
+      "\u001b[1mnpm\u001b[22m \u001b[31merror\u001b[39m \u001b[94mcode\u001b[39m EIDLETIMEOUT",
+    ],
+    [
+      "custom-heading EIDLETIMEOUT",
+      "package-download-timeout",
+      "custom heading error code EIDLETIMEOUT",
+    ],
+    ["npm ERR! EIDLETIMEOUT", "package-download-timeout", "npm ERR! code EIDLETIMEOUT"],
+    ["plain EACCES", "package-install-failed", "npm error code EACCES"],
+    [
+      "colored EACCES",
+      "package-install-failed",
+      "\u001b[1mcust\u001b[22m \u001b[31merror\u001b[39m \u001b[94mcode\u001b[39m EACCES",
+    ],
+  ])("reports npm pack %s without losing stderr", async (_label, reason, diagnostic) => {
     const result = await preparePackage({
       staging: process.cwd(),
       spec: "openclaw@latest",
       npm: [
         process.execPath,
         "-e",
-        `console.error("npm error code ${code}"); process.exit(1)`,
+        `console.error(${JSON.stringify(diagnostic)}); process.exit(1)`,
         "--",
       ],
       node: process.execPath,
       timeoutMs: 10_000,
     });
-    expect(result).toMatchObject({ ok: false, reason, stderrTail: expect.stringContaining(code) });
+    expect(result).toMatchObject({
+      ok: false,
+      reason,
+      stderrTail: expect.stringContaining(diagnostic),
+    });
   });
 
   it("advertises the running writer schema versions to update preflight", async () => {

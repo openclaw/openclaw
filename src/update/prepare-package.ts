@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { satisfies } from "semver";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -18,6 +19,12 @@ const PROJECT_ONLY_INSTALL_SCRIPTS = [
   "prepare",
   "postprepare",
 ] as const;
+
+function isNpmPackIdleTimeout(stderr: string): boolean {
+  return stripAnsi(stderr)
+    .split(/\r?\n/u)
+    .some((line) => /^(?:.*?\s)?(?:error|ERR!) code EIDLETIMEOUT\s*$/u.test(line));
+}
 
 export async function preparePackage(params: {
   spec: string;
@@ -55,10 +62,7 @@ export async function preparePackage(params: {
       killProcessTree: true,
     });
     if (result.code !== 0 || result.killed || result.signal) {
-      if (
-        argv[params.npm.length] === "pack" &&
-        /^npm (?:error|ERR!) code EIDLETIMEOUT\s*$/mu.test(result.stderr)
-      ) {
+      if (argv[params.npm.length] === "pack" && isNpmPackIdleTimeout(result.stderr)) {
         reason = "package-download-timeout";
       }
       throw new Error(result.stderr || result.stdout || `${argv[0]} exited ${result.code}`);
