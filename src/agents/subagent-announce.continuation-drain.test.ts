@@ -234,7 +234,10 @@ vi.mock("./subagents/announce/subagent-announce-delivery.js", () => ({
   loadSessionEntryByKey: (sessionKey: string) => {
     const store = loadSessionStoreMock("/tmp/sessions.json");
     const entry = store?.[sessionKey] as Record<string, unknown> | undefined;
-    return entry && typeof entry.sessionId === "string" && !entry.lifecycleRevision
+    return entry &&
+      typeof entry.sessionId === "string" &&
+      !entry.lifecycleRevision &&
+      entry.__preserveSparse !== true
       ? { ...entry, lifecycleRevision: `rev-${entry.sessionId}` }
       : entry;
   },
@@ -993,6 +996,55 @@ describe("subagent-announce continuation drain (F7)", () => {
     expect(childEntry.continuationChainCount).toBe(3);
     expect(childEntry.continuationChainStartedAt).toBe(1_700_000_000_000);
     expect(childEntry.continuationChainTokens).toBe(5_000);
+  });
+
+  it("refuses to persist advanced child chain state when initial entry lacks lifecycleRevision or revision changes under the same sessionId", async () => {
+    const { coordinateSubagentContinuation } =
+      await import("./subagent-announce.continuation.runtime.js");
+    const childEntry: Record<string, unknown> = {
+      sessionId: "session-child",
+      __preserveSparse: true,
+      updatedAt: Date.now(),
+      continuationChainCount: 0,
+      continuationChainTokens: 0,
+    };
+    const store: Record<string, Record<string, unknown>> = {
+      "agent:main:subagent:test": childEntry,
+    };
+    loadSessionStoreMock.mockImplementation(() => store as unknown as Record<string, unknown>);
+
+    dispatchToolDelegatesMock.mockImplementationOnce(async () => {
+      // Same sessionId acquires revision r2 before persistAdvancedChainState writes.
+      childEntry.lifecycleRevision = "r2";
+      return {
+        dispatched: 1,
+        rejected: 0,
+        chainState: {
+          currentChainCount: 2,
+          chainStartedAt: 1_700_000_000_000,
+          accumulatedChainTokens: 5_000,
+          chainId: "chain-stale-first-hop",
+        },
+      };
+    });
+
+    await coordinateSubagentContinuation({
+      cfg: mockConfig as never,
+      childSessionKey: "agent:main:subagent:test",
+      childAgentId: "main",
+      childRunId: "run-persist-sparse-refused",
+      targetRequesterSessionKey: "agent:main:main",
+      targetRequesterAgentId: "main",
+      task: "sparse persist refusal",
+      findings: "done",
+      skipAnnounceDelivery: false,
+      loadEntry: (key) => (key === "agent:main:subagent:test" ? (childEntry as never) : undefined),
+      invalidateSessionEntry: () => {},
+    });
+
+    expect(dispatchToolDelegatesMock).toHaveBeenCalledTimes(1);
+    expect(childEntry.continuationChainId).toBeUndefined();
+    expect(childEntry.continuationChainCount).toBe(0);
   });
 
   it("skips persist when no delegates dispatched", async () => {

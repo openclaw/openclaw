@@ -442,6 +442,23 @@ it("an owed interrupted notice from a pre-reset occurrence is never delivered to
     entry.text.includes("delegate-spawn-interrupted"),
   );
   expect(notices).toHaveLength(0);
+  // Row 1: obligation is preserved (not dropped) and inspectable via /continuations without content.
+  expect(await readRecord(delegate.recordId)).toMatchObject({
+    status: "failed",
+    terminalNoticePending: "delegate-spawn-interrupted",
+  });
+  const { handleContinuationsCommand } =
+    await import("../../../auto-reply/reply/commands-continuations.js");
+  const { baseCommandTestConfig, buildCommandTestParams } =
+    await import("../../../auto-reply/reply/commands.test-harness.js");
+  const cmdParams = buildCommandTestParams("/continuations", baseCommandTestConfig);
+  cmdParams.sessionKey = parentKey;
+  cmdParams.agentId = "main";
+  cmdParams.command.senderIsOwner = true;
+  const listing = (await handleContinuationsCommand(cmdParams, true))?.reply?.text ?? "";
+  expect(listing).toContain(delegate.recordId);
+  expect(listing).toContain("held: interrupted notice suppressed");
+  expect(listing).not.toContain(secretTask);
 });
 
 it("requeueing a pre-dispatch initialize failure clears stale claim occurrence so the next claim captures the fresh occurrence", async () => {

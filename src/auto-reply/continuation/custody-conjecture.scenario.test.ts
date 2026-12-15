@@ -918,8 +918,22 @@ describe("RFC §5.4.4 reset at any boundary", () => {
 
       await gateway.resetOwnerSession();
 
-      // Row 2: forgetting happens at /reset, not merely on a subsequent recovery.
+      // Row 2: forgetting happens immediately at /reset (active claim with attachment), leaving
+      // only the minimal non-content fencing record and zero canary bytes on disk.
       expect(durableFilesHolding(stateDir, canary)).toEqual([]);
+      const { listContinuationRecords } = await import("./custody/custody-store.js");
+      const afterResetRecords = await listContinuationRecords({
+        ownerSessionKey: OWNER,
+        kinds: ["delegate"],
+      });
+      expect(afterResetRecords).toHaveLength(1);
+      expect(afterResetRecords[0]).toMatchObject({
+        status: "running",
+        phase: "Held after session reset: payload released",
+      });
+      expect(afterResetRecords[0]?.attachmentId).toBeUndefined();
+      expect(afterResetRecords[0]?.stateJson).not.toContain("publish the release notes");
+      expect(afterResetRecords[0]?.stateJson).not.toContain(canary);
 
       let restarted = await restartGateway();
       await restarted.runStartupRecovery();
