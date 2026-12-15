@@ -523,6 +523,8 @@ export function spawnText(command: string, args: readonly string[], options: Spa
 async function runVitestJsonReport(params: RunVitestParams) {
   fs.mkdirSync(path.dirname(params.reportPath), { recursive: true });
   fs.mkdirSync(path.dirname(params.logPath), { recursive: true });
+  // Vitest writes JSON at run end; startup failures must not reuse a prior result.
+  fs.rmSync(params.reportPath, { force: true });
   const command: [string, ...string[]] = [
     process.execPath,
     "scripts/run-vitest.mjs",

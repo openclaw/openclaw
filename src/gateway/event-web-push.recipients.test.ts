@@ -294,7 +294,7 @@ it("escapes display labels but preserves the raw agent filter", async () => {
   await vi.waitFor(() => expect(mocks.send).toHaveBeenCalled());
   expect(mocks.send.mock.calls[0]?.[0].payload).toMatchObject({
     title: "agent\\u{A}\\u{202E}",
-    body: "Nightly failed and needs attention.",
+    body: "Nightly failed. Check Automations in OpenClaw.",
   });
 });
 
@@ -314,7 +314,7 @@ it("sends only failed cron terminal events", async () => {
   await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
   expect(mocks.send.mock.calls[0]?.[0].payload).toMatchObject({
     title: "Nightly\\u{2028}run",
-    body: "Failed and needs attention.",
+    body: "An automation run failed. Check Automations in OpenClaw.",
   });
 });
 

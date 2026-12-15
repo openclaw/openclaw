@@ -8,8 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   deserializeWhatsAppDurableInboundMessage,
   serializeWhatsAppDurableInboundMessage,
+  WhatsAppIngressPermanentError,
 } from "./durable-payload.js";
-import { createWhatsAppIngressMonitor, type WhatsAppIngressAdmission } from "./durable-receive.js";
+import {
+  createWhatsAppIngressMonitor,
+  type WhatsAppIngressAdmission,
+  type WhatsAppIngressMetadata,
+} from "./durable-receive.js";
 import { resolveWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
 import { createWhatsAppInboundMessageDebouncer } from "./message-debounce.js";
 import { createTestWebInboundMessage } from "./test-message.test-helper.js";
@@ -32,7 +37,7 @@ let currentTime: number | undefined;
 let queue: ReturnType<typeof createQueue>;
 const monitors: ReturnType<typeof createWhatsAppIngressMonitor>[] = [];
 function createQueue() {
-  return createChannelIngressQueueForTests<Payload>({
+  return createChannelIngressQueueForTests<Payload, WhatsAppIngressMetadata>({
     channelId: "whatsapp",
     accountId: "acct",
     stateDir,
@@ -98,10 +103,30 @@ describe("WhatsApp durable receive", () => {
       (await queue.listPending({ limit: "all" })).some((row) => row.id === eventId("msg-1")),
     ).toBe(true);
   });
+  it("removes saved context on permanent failure but keeps the receipt and diagnostics", async () => {
+    const id = eventId("ask");
+    const metadata = {
+      trace: "keep",
+      groupHistory: {
+        group: {
+          entries: [{ sender: "Alice", senderIds: ["alice"], parts: [{ body: "Thursday" }] }],
+        },
+      },
+      groupHistoryIngressIds: [id],
+    };
+    await queue.enqueue(id, payload("ask"), { laneKey: JID, metadata });
+    await monitor(() => {
+      throw new WhatsAppIngressPermanentError("invalid-payload", "bad event");
+    }).waitForIdle();
+    const [failed] = await queue.listFailed!();
+    expect(failed).toMatchObject({ id, payload: payload("ask"), reason: "invalid-payload" });
+    expect(failed?.metadata).toEqual({ trace: "keep" });
+  });
   it("retains individual same-lane claims until idempotent adoption", async () => {
     const ids = ["msg-4a", "msg-4b"] as const;
     await enqueue(ids[0], 1);
     await enqueue(ids[1], 2);
+    const reads = vi.spyOn(queue, "listUnsettled");
     const dispatched: string[] = [];
     const adoptions: Array<() => void | Promise<void>> = [];
     const active = monitor(async (inbound, lifecycle) => {
@@ -111,6 +136,7 @@ describe("WhatsApp durable receive", () => {
     });
     await active.waitForIdle();
     expect(dispatched).toEqual(ids);
+    expect(reads).not.toHaveBeenCalledWith(expect.objectContaining({ laneKey: JID }));
     expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual(
       ids.map(eventId).toSorted(),
     );

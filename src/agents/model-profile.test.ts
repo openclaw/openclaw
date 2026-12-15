@@ -360,11 +360,17 @@ describe("OpenClaw model profiles", () => {
         profileId: baseProfileId,
         inherited: true,
       });
+      const tokenPlan = { ...context, providerId: "qwen-token-plan" };
+      expect(resolveBuiltInModelProfile(tokenPlan).resolved.profileId).toBe(
+        variant === "flash" ? "openclaw/qwen-token-plan-qwen-3-8-flash" : baseProfileId,
+      );
       for (const other of [
         { ...context, canonicalModelId: "qwen4-max-preview" },
         { ...context, canonicalModelId: `qwen3.8-${variant}-preview` },
         { ...context, canonicalModelId: `QWEN3.8-${variant.toUpperCase()}` },
-        { ...context, providerId: "qwen-token-plan" },
+        { ...tokenPlan, canonicalModelId: `qwen3.8-${variant}-preview` },
+        { ...tokenPlan, canonicalModelId: `QWEN3.8-${variant.toUpperCase()}` },
+        { ...tokenPlan, providerId: "bailian-token-plan" },
         { ...context, providerId: "modelstudio" },
         { ...context, runtime: "codex" },
       ]) {

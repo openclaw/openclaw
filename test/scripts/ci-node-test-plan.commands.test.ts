@@ -39,6 +39,30 @@ const sole = <T>(items: T[]): T => {
 };
 afterEach(() => vi.restoreAllMocks());
 
+it("uses an intermediate capacity scale before stretching hosted jobs to the maximum", async () => {
+  const owners = ["agentic-commands-agent-channel", "agentic-commands-doctor-auth"];
+  const files = ["agent", "doctor-auth"].flatMap((prefix) =>
+    Array.from({ length: 12 }, (_, index) => commandFile(`${prefix}-fixture-${index}`)),
+  );
+  await withCommandInventory(
+    files,
+    [fixtureShard()],
+    () => Object.fromEntries(owners.map((owner) => [owner, 2000])),
+    async ({ createNodeTestShardBundles: create }) => {
+      const prerequisites = await import("../../scripts/lib/vitest-build-prerequisites.mts");
+      const mergeBuildModes = vi.spyOn(prerequisites, "mergeVitestPretestBuildModes");
+      const jobs = create({ ...planOptions, runnerBackend: "github", compactNodeJobCap: 5 });
+      expect(mergeBuildModes.mock.calls.length).toBeLessThan(400);
+      expect(jobs.length).toBeLessThanOrEqual(5);
+      expect(includedFiles(jobs.flatMap((job) => job.groups))).toEqual(files.toSorted());
+      expect(jobs.reduce((total, job) => total + job.predictedSeconds!, 0)).toBeGreaterThanOrEqual(
+        2000,
+      );
+      expect(Math.max(...jobs.map((job) => job.predictedSeconds!))).toBeLessThanOrEqual(600);
+    },
+  );
+});
+
 it("bounds stripe scans per plan and refreshes in-place observations", async () => {
   const owner = "agentic-commands-agent-channel";
   const files = ["agent-one", "agent-two", "agent-three", "agent-four"].map(commandFile);
