@@ -68,7 +68,7 @@ import type {
   ManagedServiceRootRedirect,
   PreManagedServiceStop,
 } from "./update-command-service-context-types.js";
-import type { resolveUpdateCommandTarget } from "./update-command-target.js";
+import { isGitToPackageSwitch, type resolveUpdateCommandTarget } from "./update-command-target.js";
 
 type UpdateDryRunFailure = {
   recoverySteps?: readonly UpdateRecoveryStep[];
@@ -78,12 +78,19 @@ type UpdateDryRunFailure = {
 };
 
 async function resolveDryRunGitPin(params: {
-  eligible: boolean;
+  dryRun?: boolean;
+  installKind: "git" | "package" | "unknown";
+  switchToGit?: boolean;
   requestedChannel?: UpdateChannel | null;
   shouldRestart: boolean;
   opts: Pick<UpdateCommandOptions, "tag" | "sha">;
 }) {
-  if (!params.eligible) {
+  if (
+    !params.dryRun ||
+    params.installKind !== "git" ||
+    params.switchToGit ||
+    isGitToPackageSwitch(params.installKind, params.requestedChannel)
+  ) {
     return {};
   }
   const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
@@ -120,12 +127,9 @@ async function externalSupervisorPreview(
   if (signal?.aborted) {
     return undefined;
   }
-  const switchToPackage =
-    installKind === "git" &&
-    prepared.requestedChannel !== null &&
-    prepared.requestedChannel !== "dev";
   const { gitPin } = await resolveDryRunGitPin({
-    eligible: installKind === "git" && !switchToPackage,
+    dryRun: opts.dryRun,
+    installKind,
     requestedChannel: prepared.requestedChannel,
     shouldRestart: prepared.shouldRestart,
     opts,
@@ -500,7 +504,9 @@ export async function preflightUpdateCommandSchemas(params: {
     refuseUpdate,
   } = params;
   const { releaseTag, sha, gitPin } = await resolveDryRunGitPin({
-    eligible: Boolean(opts.dryRun && updateInstallKind === "git" && !switchToGit),
+    dryRun: opts.dryRun,
+    installKind: updateInstallKind,
+    switchToGit,
     requestedChannel: params.requestedChannel,
     shouldRestart,
     opts,

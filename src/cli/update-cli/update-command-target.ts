@@ -11,6 +11,7 @@ import {
   channelToNpmTag,
   DEFAULT_GIT_CHANNEL,
   resolveEffectiveUpdateChannel,
+  type UpdateChannel,
 } from "../../infra/update-channels.js";
 import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
 import { resolveExtendedStablePackage, resolveNpmChannelTag } from "../../infra/update-check.js";
@@ -73,6 +74,13 @@ import {
 } from "./update-command-service-plan.js";
 import type { UpdateCommandRecoveryState } from "./update-command-service.js";
 import { checkUpdateTargetSnapshotSpace } from "./update-command-target-space.js";
+
+export function isGitToPackageSwitch(
+  installKind: "git" | "package" | "unknown",
+  requestedChannel?: UpdateChannel | null,
+): boolean {
+  return Boolean(requestedChannel && requestedChannel !== "dev" && installKind === "git");
+}
 
 export async function resolveUpdateCommandTarget(
   opts: UpdateCommandOptions,
@@ -262,8 +270,7 @@ export async function resolveUpdateCommandTarget(
       const switchToGit =
         installKind !== "git" &&
         (requestedChannel === "dev" || (channel === "dev" && explicitTag === null));
-      const switchToPackage =
-        requestedChannel !== null && requestedChannel !== "dev" && installKind === "git";
+      const switchToPackage = isGitToPackageSwitch(installKind, requestedChannel);
       updateInstallKind = switchToGit ? "git" : switchToPackage ? "package" : installKind;
       if (updateInstallKind !== "package") {
         root = discoveredRoot;
