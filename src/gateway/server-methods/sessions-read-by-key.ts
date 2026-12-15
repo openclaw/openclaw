@@ -25,7 +25,6 @@ import {
   createSessionListEntryFilter,
 } from "../session-sharing.js";
 import { readRecentSessionMessagesWithStatsAsync } from "../session-transcript-readers.js";
-import { projectSessionOutcome } from "./chat-history-session-read.js";
 import { createVisibleActiveSessionRunProjector } from "./session-active-runs.js";
 import { prepareSessionPinRead } from "./session-pin-requester.js";
 import { requireSessionKey } from "./sessions-shared.js";
@@ -352,23 +351,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         true,
         projectOperatorModelRead(
           { context, client, agentId: current.agentId },
-          {
-            messages: messages
-              .map((message) =>
-                projectSessionOutcome(
-                  read,
-                  client,
-                  {
-                    agentId: current.agentId,
-                    entry: current.entry,
-                    storePath: current.storeTarget.storePath,
-                  },
-                  message,
-                ),
-              )
-              .filter((message) => message !== undefined),
-            ...(inputReceipts ? { inputReceipts } : {}),
-          },
+          { messages, ...(inputReceipts ? { inputReceipts } : {}) },
         ),
         undefined,
       );

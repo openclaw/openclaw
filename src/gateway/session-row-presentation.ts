@@ -703,12 +703,8 @@ export function prepareProjectedSessionPresentation(
       (attached.endedAt === undefined || workflowDeliveryState(attached) === "pending")
         ? attached.runId
         : undefined;
-    const canReadOrigin =
-      parent &&
-      canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath);
     const destination =
       parent &&
-      canReadOrigin &&
       route &&
       (route.endedAt === undefined || hasOutstandingWorkflowResult(route)) &&
       isSameSessionOccurrence(
@@ -719,10 +715,15 @@ export function prepareProjectedSessionPresentation(
       isSameSessionOccurrence(route, record.entry)
         ? route
         : undefined;
-    const movedRunId = destination?.endedAt === undefined ? destination?.runId : undefined;
+    const movedRunId =
+      destination &&
+      destination.endedAt === undefined &&
+      parent &&
+      canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
+        ? destination.runId
+        : undefined;
     const unavailable =
-      Boolean(canReadOrigin && record.entry.$workflowResultUnavailable) ||
-      hasOutstandingWorkflowResult(destination);
+      Boolean(record.entry.$workflowResultUnavailable) || hasOutstandingWorkflowResult(destination);
     recipientFacts[12] = movedRunId;
     recipientFacts[13] = backgroundRunId;
     recipientFacts[14] = unavailable;

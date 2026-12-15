@@ -12,7 +12,6 @@ import {
   prepareAssistantTranscriptText,
 } from "../shared/chat-message-content.js";
 import { sanitizeAssistantVisibleTextWithProfile } from "../shared/text/assistant-visible-text.js";
-import { workflowResultMessage } from "../shared/transcript-only-openclaw-assistant.js";
 
 export function readPublicWidgetReceipt(message: unknown): Record<string, unknown> | undefined {
   return readNestedToolActivity(message) || publicSessionMessageEntry(message)
@@ -27,8 +26,7 @@ export function publicSessionMessageEntry(message: unknown): Record<string, unkn
     !["user", "assistant", "toolResult", "tool"].includes(String(entry.role)) ||
     entry.display === false ||
     entry.customType !== undefined ||
-    entry.senderSession !== undefined ||
-    workflowResultMessage(entry)
+    entry.senderSession !== undefined
   ) {
     return undefined;
   }

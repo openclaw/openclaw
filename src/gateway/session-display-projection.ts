@@ -8,7 +8,6 @@ import {
   extractAssistantPhaseText,
   isSilentAssistantTranscriptMessage,
 } from "../shared/chat-message-content.js";
-import { workflowResultMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   isHiddenChatMessage,
   stripAssistantMediaDirectivesForDisplay,
@@ -56,7 +55,7 @@ export function projectSessionDisplayMessage(
 } | null {
   const entry = readRecord(prepareAssistantHistoryMessage(message));
   const role = typeof entry?.role === "string" ? entry.role.toLowerCase() : "";
-  if (!entry || (role !== "user" && role !== "assistant") || workflowResultMessage(entry)) {
+  if (!entry || (role !== "user" && role !== "assistant")) {
     return null;
   }
   const display = options.view !== "model-context";

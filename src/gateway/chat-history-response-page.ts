@@ -8,10 +8,7 @@ import type {
   ChatHistoryResponsePage,
 } from "../config/sessions/session-history-types.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
-import {
-  workflowResultMessage,
-  isTranscriptOnlyOpenClawAssistantModel,
-} from "../shared/transcript-only-openclaw-assistant.js";
+import { isTranscriptOnlyOpenClawAssistantModel } from "../shared/transcript-only-openclaw-assistant.js";
 import { isNormalizedMessageChannel } from "../utils/message-channel-core.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import {
@@ -363,20 +360,11 @@ export function prepareChatHistoryResponsePage(
   };
 }
 
-export function workflowReplyReference(value: unknown) {
-  const metadata = asOptionalRecord(asOptionalRecord(value)?.["__openclaw"]);
-  return workflowResultMessage(asOptionalRecord(metadata?.replyToMessage)?.message);
-}
-
-function hasWorkflowResult(value: unknown) {
-  return workflowResultMessage(value) || workflowReplyReference(value);
-}
-
 export function encodeChatHistoryResponsePage(
   page: ChatHistoryPage,
   params: ChatHistoryPageParams,
 ): ChatHistoryPage {
-  if (!params.encodeResponse || page.messages.some(hasWorkflowResult)) {
+  if (!params.encodeResponse) {
     return page;
   }
   if (

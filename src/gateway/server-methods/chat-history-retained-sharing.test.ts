@@ -17,7 +17,6 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { chatHistoryHandlers } from "./chat-history-handler.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { identifiedClient } from "./sessions-read-cache.test-support.js";
-import { sessionReadHandlers } from "./sessions-read.js";
 import type { RespondFn } from "./types.js";
 
 describe("retained transcript sharing", () => {
@@ -55,18 +54,8 @@ describe("retained transcript sharing", () => {
             sessionKey: "agent:main:invited-history",
             sessionId: "invited-history",
           };
-          const source = { ...scope, sessionKey: "agent:main:original", sessionId: "original" };
-          await upsertSessionEntryCore(source, {
-            sessionId: source.sessionId,
-            updatedAt: 1,
-            visibility: "shared",
-            createdActor: { type: "human", source: "profile", id: "creator" },
-          });
           await upsertSessionEntryCore(scope, {
             sessionId: scope.sessionId,
-            forkSource: { sessionId: source.sessionId, sessionKey: source.sessionKey },
-            $workflowResultUnavailable: true,
-            parentSessionKey: source.sessionKey,
             updatedAt: 1,
             visibility: "shared",
             createdActor: { type: "human", source: "profile", id: "creator" },
@@ -80,13 +69,13 @@ describe("retained transcript sharing", () => {
             getRuntimeConfig: () => cfg,
             readChatStartupProjection: async () => undefined,
           });
-          const call = async (anchored = true) => {
+          const call = async () => {
             const respond = vi.fn<RespondFn>();
             await expectDefined(
               chatHistoryHandlers[method],
               "history handler",
             )({
-              params: anchored ? { ...scope, messageId } : { sessionKey: scope.sessionKey },
+              params: { ...scope, messageId },
               client,
               context,
               respond,
@@ -116,55 +105,6 @@ describe("retained transcript sharing", () => {
           await hidden();
           await upsertSessionEntryCore(scope, { visibility: "shared" });
           await visible("after restoring shared visibility");
-          if (!narrow) {
-            await appendTranscriptMessage(scope, {
-              message: {
-                role: "assistant",
-                content: [{ type: "text", text: "Workflow receipt" }],
-                api: "openclaw-transcript",
-                provider: "openclaw",
-                model: "automation-result",
-                timestamp: 2,
-                idempotencyKey: "workflow-result:fixture",
-                provenance: { kind: "inter_session", sourceSessionKey: source.sessionKey },
-                openclawAutomation: { kind: "session", sessionKey: source.sessionKey },
-              },
-            });
-            const transcript = async (shared = false) => {
-              const [ok, page, error] = await call(false);
-              expect(ok, JSON.stringify(error)).toBe(true);
-              expect(JSON.stringify(page)).toContain("Invitation-only message");
-              expect(JSON.stringify(page).includes("workflowResultUnavailable")).toBe(shared);
-              if (method === "chat.history") {
-                const respond = vi.fn<RespondFn>();
-                const get = "sessions.get";
-                await expectDefined(
-                  sessionReadHandlers[get],
-                  "recent history handler",
-                )({
-                  req: { type: "req", id: "recent", method: get },
-                  params: { key: scope.sessionKey },
-                  context,
-                  client,
-                  respond,
-                  isWebchatConnect: () => false,
-                });
-                const [success, recent] = respond.mock.calls[0]!;
-                expect(success).toBe(true);
-                expect(JSON.stringify(recent)).toContain("Invitation-only message");
-                expect(
-                  JSON.stringify(recent).includes("Workflow receipt"),
-                  "recent history follows the same audience",
-                ).toBe(JSON.stringify(page).includes("Workflow receipt"));
-              }
-              return JSON.stringify(page);
-            };
-            expect(await transcript(), "copy alone").not.toContain("Workflow receipt");
-            await addSessionMember(source, { identityId: viewer, addedBy: "creator" });
-            expect(await transcript(true), "both chats").toContain("Workflow receipt");
-            await removeSessionMember(source, viewer);
-            expect(await transcript(), "source access removed").not.toContain("Workflow receipt");
-          }
           await removeSessionMember(scope, viewer);
           await hidden();
         },

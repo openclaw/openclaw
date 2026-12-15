@@ -584,9 +584,13 @@ metadata:
   task with its existing tools and approvals.
 
 The copy shows live steps, elapsed time, output tokens when available, and
-**Stop**. A completed text result appears in both chats. If you stop the
-workflow, the copy shows the skill name and **Interrupted**. A Gateway
-restart can interrupt delivery. Check the original chat for its saved state.
+**Stop**. A completed text result appears in both chats. Anyone who can
+read the copy can read its result, including people with a public link if
+you publish the copy. Check who can read the copy before sharing it.
+
+If you stop the workflow, the copy shows the skill name and **Interrupted**.
+A Gateway restart can interrupt delivery. Check the original chat for its
+saved state.
 
 The action requires permission to fork the chat. It is unavailable in
 Incognito, the main chat, channel conversations and chats with a locked model.

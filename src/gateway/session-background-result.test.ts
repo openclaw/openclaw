@@ -17,7 +17,6 @@ import { readTranscriptEventMessage } from "../config/sessions/session-accessor.
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session-run-lifecycle-projection.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
-import { buildBackgroundResultMessage } from "../sessions/background-session-result.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { consumeRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
@@ -434,48 +433,18 @@ it.each([
           role: "assistant",
           model: "automation-result",
           openclawAutomation: { kind: "session", sessionKey },
-          provenance: { kind: "inter_session", sourceSessionKey: sessionKey },
           stopReason: status === "stopped" ? "aborted" : "stop",
           content: [{ type: "text", text: expected }],
         },
       },
     ]);
-    const delivered = result.map(readTranscriptEventMessage);
     if (status === "done") {
-      expect(
-        buildSessionPreviewItems(
-          [{ role: "user", content: "Local question" }, ...delivered],
-          5,
-          240,
-        ),
-        "shared preview excludes linked content",
-      ).toEqual([{ role: "user", text: "Local question" }]);
-    }
-    const visible = projectPublicSessionItems([
-      { role: "assistant", content: "Ordinary copy reply" },
-      ...delivered,
-      { ...delivered[0], openclawAutomation: undefined, idempotencyKey: undefined },
-      {
-        role: "assistant",
-        content: "Previous workflow result",
-        idempotencyKey: "workflow-result:previous",
-        openclawAutomation: { kind: "session", sessionKey },
-      },
-    ]);
-    expect(
-      visible.map((item) => item.sourceIndex),
-      "only locally authored replies are public",
-    ).toEqual([0]);
-    if (status === "done") {
-      const sent = buildBackgroundResultMessage({
-        ...target,
-        sessionId: entry.sessionId,
-        text: "Intended outbound reply",
-        idempotencyKey: "outbound:receipt",
-        provenance: { kind: "session", sessionKey },
-      });
-      expect(projectPublicSessionItems([sent])).toMatchObject([
-        { kind: "message", text: "Intended outbound reply" },
+      const delivered = result.map(readTranscriptEventMessage);
+      expect(buildSessionPreviewItems(delivered, 5, 240)).toEqual([
+        { role: "assistant", text: answer },
+      ]);
+      expect(projectPublicSessionItems(delivered)).toMatchObject([
+        { kind: "message", role: "assistant", text: answer },
       ]);
     }
     expect(await messages()).toEqual(result);
