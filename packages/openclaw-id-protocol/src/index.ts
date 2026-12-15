@@ -15,6 +15,22 @@ export * from "./enrollment/sas.js";
 export * from "./enrollment/owner-cert.js";
 export * from "./enrollment/rebind.js";
 export * from "./authority/index.js";
-export * from "./v2/browser-device.js";
+export {
+  browserDeviceSigningBytes,
+  createBrowserDevice,
+  nativeMlDsa87,
+  restoreBrowserDevice,
+  verifyBrowserDeviceProof,
+  type BrowserDeviceContext,
+  type BrowserDeviceHandles,
+  type BrowserDeviceKeys,
+  type MlDsa87Provider,
+  type MlDsa87Verifier,
+} from "./v2/browser-device.js";
 export * from "./v2/software-ml-dsa.js";
-export * from "./v2/recovery-kit.js";
+export {
+  issueClientRecoveryKit,
+  withClientRecoverySeed,
+  type ClientRecoveryContext,
+} from "./v2/recovery-kit.js";
+export * from "./v2/recovery-enrollment.js";

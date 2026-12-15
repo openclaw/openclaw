@@ -13,7 +13,13 @@ export type ClientRecoveryContext = {
 const DOMAIN = "openclaw/client-recovery/v2";
 const SECRET_BYTES = 32;
 
-function recoveryContext({ role, clawId, generation, rootPin, accountId }: ClientRecoveryContext) {
+export function recoveryContext({
+  role,
+  clawId,
+  generation,
+  rootPin,
+  accountId,
+}: ClientRecoveryContext) {
   if (
     (role !== "owner" && role !== "member") ||
     [clawId, generation, rootPin, accountId].some(

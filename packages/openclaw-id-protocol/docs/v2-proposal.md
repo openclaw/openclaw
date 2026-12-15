@@ -208,8 +208,51 @@ UTF-8 salt `openclaw/client-recovery/v2` and UTF-8 JCS of the context plus `v` a
 as info. The 32-byte output is cleared when the callback settles. Never send the artifact
 or seed to the Gateway. Strings and copies made by a consumer cannot be cleared by the codec.
 
-This is not a signer or an authorization check. Recovery proof profiles and pin encoding
-remain open. The original Gateway must verify a fresh client enrollment proof against the
-registered recovery key and current trust generation, subject and role, including current
-membership and its scope at commit. Invalidate old registrations on removal even after a
-rejoin. No kit authorizes signing as root, transferring the claw, resetting or opening a session.
+## Browser client recovery enrollment (local proposal)
+
+Register `clientRecoveryPublicKey(kit, expected, provider)` through an independently
+approved setup or replacement flow. Store the key against that exact identity and grant
+incarnation. It is the raw 2592-byte public key of pure ML-DSA-87 (FIPS 204, empty
+context, no prehash) with the codec's 32-byte output as the key generation seed. This
+key is only for client recovery. It is not the root, a host binding, a reset credential or
+a session opener. No active wire version changes.
+
+On the original pinned Gateway, authenticate the account, check the current grant and
+create a short-lived pending request for the new browser pair. Supply these eight
+`ClientRecoveryEnrollment` fields from trusted state, not the submitted proof:
+
+- The five kit identity fields and the registered `recoveryKey`.
+- `challenge`: a fresh, unpredictable, single-use 32-byte Gateway nonce.
+- `requestDigest`: SHA-256 of the exact approved enrollment request. Its canonical bytes
+  must commit to the original Gateway binding, operation ID, predecessor revision and
+  digest, subject and grant incarnation, scope, new device pair, challenge and expiry.
+  Request encoding and root pin format remain Gateway integration decisions. Both sides
+  must independently check those inputs and the digest before signing or accepting.
+
+Use unpadded base64url for binary fields. On the client call
+`proveClientRecoveryEnrollment(kit, expected, signer, provider)` with the new browser
+signer. Its ML-DSA key must differ from the recovery key. The returned object contains only `device` (both browser signatures) and
+`recovery` (4627-byte ML-DSA-87 signature). The browser transcript above uses `enroll`
+and the UTF-8 JCS payload `{kind: "client-recovery-enrollment", profile: "ML-DSA-87",
+accountId, rootPin, recoveryKey, challenge, requestDigest}`. The kit signs UTF-8
+`openclaw/client-recovery/enroll/v2`, one zero byte and that full browser transcript.
+
+`verifyClientRecoveryEnrollment(expected, pendingKeys, proof, verifier)` checks all three
+signatures. Reject duplicate JSON fields at decode. Verification is stateless: at commit,
+atomically recheck the unexpired pending request, account, original binding, generation,
+registration and current membership and scope, consume the challenge once and enroll only
+that pair. Invalidate registrations on removal even after rejoin. Notify owners on use.
+Require normal channel admission separately. No proof transfers the claw.
+
+`nativeRecoveryMlDsa87` requires WebCrypto ML-DSA-87 `raw-seed` import, non-extractable
+signing, `getPublicKey` and public JWK export. Tested on Node 26, not a browser support
+claim. Supply a trusted `RecoveryMlDsa87Provider` where needed; never retain the borrowed
+seed. The browser software key generator alone does not provide seeded derivation. Stop
+if unavailable; do not substitute random keys or weaker algorithms.
+
+`fixtures/v2/client-recovery.json` was built independently with Node HKDF, manually
+ordered JSON, WebCrypto ML-DSA key import and `node:crypto` signatures. Public test data
+only: member kit secret bytes 0 through 31, Ed25519 and device ML-DSA seeds and challenge
+respectively 32 copies of 0x02, 0x03 and 0x04. The synthetic request is the UTF-8 string
+`synthetic enrollment request`. Compare transcript SHA-256 values and verify signatures;
+randomized signatures need not reproduce byte for byte.

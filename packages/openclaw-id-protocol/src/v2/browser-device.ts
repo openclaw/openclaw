@@ -29,14 +29,18 @@ async function generatePair(name: string) {
   return pair;
 }
 
+export async function mlDsa87PublicKey(key: CryptoKey) {
+  const jwk = await crypto.subtle.exportKey("jwk", key);
+  if (!("pub" in jwk) || typeof jwk.pub !== "string") {
+    throw new Error("Missing ML-DSA-87 public key");
+  }
+  return base64urlToBytes(jwk.pub);
+}
+
 export const nativeMlDsa87: MlDsa87Provider<CryptoKey> = {
   async generate() {
     const pair = await generatePair(ML_DSA);
-    const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
-    if (!("pub" in jwk) || typeof jwk.pub !== "string") {
-      throw new Error("Missing ML-DSA-87 public key");
-    }
-    return { publicKey: base64urlToBytes(jwk.pub), handle: pair.privateKey };
+    return { publicKey: await mlDsa87PublicKey(pair.publicKey), handle: pair.privateKey };
   },
   async sign(handle, message) {
     return new Uint8Array(await crypto.subtle.sign(ML_DSA, handle, message));
