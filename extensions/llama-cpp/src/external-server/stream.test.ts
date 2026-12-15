@@ -34,12 +34,14 @@ function streamWithWait(
   streamFn: StreamFn,
   options: Parameters<StreamFn>[2],
   thinkingLevel?: ProviderWrapStreamFnContext["thinkingLevel"],
+  modelCallUrgency?: ProviderWrapStreamFnContext["modelCallUrgency"],
 ) {
   return wrapLlamaServerStream({
     provider: "llama-cpp",
     modelId: "local",
     streamFn,
     thinkingLevel,
+    modelCallUrgency,
   })({ provider: "llama-cpp" } as never, { messages: [] }, options);
 }
 
@@ -54,6 +56,7 @@ async function applyPayload(
   payload: unknown,
   thinkingLevel: ProviderWrapStreamFnContext["thinkingLevel"] = "off",
   options: Parameters<StreamFn>[2] = {},
+  urgency?: ProviderWrapStreamFnContext["modelCallUrgency"],
 ) {
   let result: unknown;
   await streamWithWait(
@@ -63,21 +66,24 @@ async function applyPayload(
     },
     options,
     thinkingLevel,
+    urgency,
   );
   return result;
 }
 
-it("maps thinking off to llama-server chat-template kwargs", async () => {
-  await expect(
-    applyPayload({
-      stream: true,
-      chat_template_kwargs: { preserve_thinking: true, enable_thinking: true },
-    }),
-  ).resolves.toEqual({
+it("requests prompt progress only for background streams and keeps thinking off", async () => {
+  const payload = () => ({
+    stream: true,
+    chat_template_kwargs: { preserve_thinking: true, enable_thinking: true },
+  });
+  await expect(applyPayload(payload(), "off", {}, "background")).resolves.toEqual({
     stream: true,
     return_progress: true,
     chat_template_kwargs: { preserve_thinking: true, enable_thinking: false },
   });
+  await expect(applyPayload(payload(), "off", {}, "foreground")).resolves.not.toHaveProperty(
+    "return_progress",
+  );
 });
 
 it("does not force thinking on when OpenClaw selected another level", async () => {

@@ -52,7 +52,7 @@ export function wrapLlamaServerStream(
         onPayload: async (payload, requestModel) => {
           const customized = (await onPayload?.(payload, requestModel)) ?? payload;
           if (isRecord(customized)) {
-            if (customized.stream === true) {
+            if (ctx.modelCallUrgency === "background" && customized.stream === true) {
               customized.return_progress ??= true;
             }
             if ((options?.reasoning ?? ctx.thinkingLevel) === "off") {
