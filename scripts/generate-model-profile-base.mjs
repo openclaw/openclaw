@@ -33,6 +33,11 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   ["OPENAI", "extensions/openai/model-profiles/openai.yml"],
+  [
+    "OPENAI_SPEECH",
+    "extensions/openai/model-profiles/speech.yml",
+    { provider: "openai", task: "speech-synthesis" },
+  ],
   ["ANTHROPIC_OPUS_55", "extensions/anthropic/model-profiles/opus-5-5.yml"],
   ["ANTHROPIC_SONNET_55", "extensions/anthropic/model-profiles/sonnet-5-5.yml"],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
