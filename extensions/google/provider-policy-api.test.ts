@@ -261,7 +261,7 @@ describe("Google Fast mode", () => {
 });
 
 describe("Google realtime voice public projection", () => {
-  it.each(["voice_stored_example", "voicekey_stateless_example"])(
+  it.each(["voice_stored_example", "voicekey_stateless_example", "voicekey_AbCd+Ef/Gh=="])(
     "keeps replicated voice ID %s out of public config",
     (voice) => {
       expect(

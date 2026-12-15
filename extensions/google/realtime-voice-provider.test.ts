@@ -263,7 +263,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     expect(connection().config).not.toHaveProperty("contextWindowCompression");
   });
 
-  it.each(["voice_replicated123", "voicekey_stateless123"])(
+  it.each(["voice_replicated123", "voicekey_stateless123", "voicekey_AbCd+Ef/Gh=="])(
     "sends %s custom voice IDs via voiceConfig.voice, not the preset slot",
     async (voiceId) => {
       const provider = buildGoogleRealtimeVoiceProvider();
@@ -288,26 +288,29 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     },
   );
 
-  it("omits replicated custom voice IDs for Gemini Live Translate", async () => {
-    const provider = buildGoogleRealtimeVoiceProvider();
-    const providerConfig = await provider.resolveConfigAsync?.({
-      cfg: { models: { providers: { google: { apiKey: "cfg-key" } } } } as never,
-      rawConfig: {
-        providers: {
-          google: {
-            model: "gemini-4-live-translate",
-            speakerVoice: "voice_replicated123",
+  it.each(["voice_replicated123", "voicekey_AbCd+Ef/Gh=="])(
+    "omits replicated custom voice ID %s for Gemini Live Translate",
+    async (voiceId) => {
+      const provider = buildGoogleRealtimeVoiceProvider();
+      const providerConfig = await provider.resolveConfigAsync?.({
+        cfg: { models: { providers: { google: { apiKey: "cfg-key" } } } } as never,
+        rawConfig: {
+          providers: {
+            google: {
+              model: "gemini-4-live-translate",
+              speakerVoice: voiceId,
+            },
           },
         },
-      },
-    });
-    await createBridge({ providerConfig, instructions: "Translate." }).connect();
-    expect(connection().config.speechConfig).toBeUndefined();
-    expect(connection().config.translationConfig).toEqual({
-      targetLanguageCode: "en",
-      echoTargetLanguage: false,
-    });
-  });
+      });
+      await createBridge({ providerConfig, instructions: "Translate." }).connect();
+      expect(connection().config.speechConfig).toBeUndefined();
+      expect(connection().config.translationConfig).toEqual({
+        targetLanguageCode: "en",
+        echoTargetLanguage: false,
+      });
+    },
+  );
 
   it("keeps preset voice names on the prebuilt slot", async () => {
     const provider = buildGoogleRealtimeVoiceProvider();
@@ -621,7 +624,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     });
   });
 
-  it.each(["voice_stored_example", "voicekey_stateless_example"])(
+  it.each(["voice_stored_example", "voicekey_stateless_example", "voicekey_AbCd+Ef/Gh=="])(
     "keeps replicated voice ID %s in the constrained token but out of browser session metadata",
     async (voice) => {
       const result = await buildGoogleRealtimeVoiceProvider().createBrowserSession?.({

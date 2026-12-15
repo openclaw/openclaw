@@ -12,7 +12,9 @@ import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
 export const GOOGLE_REALTIME_DEFAULT_MODEL = "gemini-3.1-flash-live-preview";
 const LIVE_4 = "gemini-4-live";
 const LIVE_TRANSLATE = "gemini-4-live-translate";
-const GOOGLE_REPLICATED_VOICE_ID_RE = /^(voice|voicekey)_[A-Za-z0-9_-]+$/;
+// Stored voice IDs use URL-safe base64, while stateless voice keys are larger
+// standard-base64 blobs and can contain "+", "/", and padding "=".
+const GOOGLE_REPLICATED_VOICE_ID_RE = /^(?:voice|voicekey)_[A-Za-z0-9_+/=-]+$/;
 
 export function isGemini4LiveModel(model: string): boolean {
   return model === LIVE_4 || model === `models/${LIVE_4}`;
