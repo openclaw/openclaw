@@ -484,7 +484,7 @@ describe.skipIf(process.platform === "win32")(
       },
     );
 
-    it.each(["cd '.'", "cd -P ."])(
+    it.each(["cd '.'", "cd -P .", "cd ./", "cd ././", "cd -P .//."])(
       "runs a directory no-op under the original grant: %s",
       async (cd) => {
         const result = await evaluateShellAllowlistWithAuthorization({

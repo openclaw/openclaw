@@ -304,13 +304,18 @@ describe("resolveSystemRunExecArgv", () => {
   );
 });
 
-it.skipIf(process.platform === "win32").each(["direct", "wrapper"])(
+it.skipIf(process.platform === "win32").each(["direct", "wrapper", "escaped"])(
   "pins an explicitly approved cd executable before reusing the request directory grant (%s)",
   async (mode) => {
     const cwd = makeExecApprovalsTempDir();
     const executable = makeExecutable(cwd, "cd");
     fs.writeFileSync(executable, "#!/bin/sh\necho pinned\n");
-    const shellCommand = mode === "wrapper" ? "sh -c 'cd . && true'" : "cd / && /bin/pwd";
+    const shellCommand =
+      mode === "escaped"
+        ? String.raw`sh -c "cd \".\" && true"`
+        : mode === "wrapper"
+          ? "sh -c 'cd . && true'"
+          : "cd / && /bin/pwd";
     const env = { PATH: cwd + ":/bin:/usr/bin" };
     const argv = ["/bin/sh", "-c", shellCommand];
     const approvals = resolveExecApprovalsFromFile({
@@ -362,7 +367,7 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapper"])(
     });
     expect(launched).toEqual({
       exitCode: 0,
-      stdout: mode === "wrapper" ? "pinned\n" : "pinned\n" + cwd + "\n",
+      stdout: mode !== "direct" ? "pinned\n" : "pinned\n" + cwd + "\n",
     });
   },
 );

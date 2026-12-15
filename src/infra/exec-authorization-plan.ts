@@ -523,7 +523,7 @@ function directoryEffect(
       return "unknown";
     }
     const literalNoOp =
-      step.argv.at(-1) === "." &&
+      /^\.(?:\/+\.)*\/*$/u.test(step.argv.at(-1) ?? "") &&
       (step.argv.length === 2 || (step.argv.length === 3 && step.argv[1] === "-P")) &&
       !/[$`]/u.test(step.text);
     if (literalNoOp) {

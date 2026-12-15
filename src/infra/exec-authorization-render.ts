@@ -1,4 +1,5 @@
 import { shellEscape as shellEscapeSingleArg } from "../shared/shell-quote.js";
+import { decodeShellText } from "./command-explainer/shell-text.js";
 import type { SourceSpan } from "./command-explainer/types.js";
 import type { ExecSegmentSatisfiedBy } from "./exec-approvals-allowlist.js";
 import { resolvePlannedSegmentArgv } from "./exec-approvals-analysis.js";
@@ -292,21 +293,35 @@ export function buildAuthorizedShellCommandFromPlan(params: {
       return { ok: false, reason: "wrapper payload span unavailable" };
     }
     const raw = original.slice(span.startIndex, span.endIndex);
-    if (raw !== "'" + payload + "'" && raw !== '"' + payload + '"') {
+    const offsets: number[] = [];
+    const single = raw === "'" + payload + "'";
+    if (
+      !single &&
+      (!/^"(?:[^"$`\\]|\\["\\])*"$/u.test(raw) ||
+        decodeShellText(raw, "double", offsets) !== payload)
+    ) {
       return { ok: false, reason: "wrapper payload is not a static quoted argument" };
     }
-    const offset = span.startIndex + 1;
-    if (replacements.some((r) => r.startIndex < offset || r.endIndex > offset + payload.length)) {
-      return { ok: false, reason: "replacement outside wrapper payload" };
+    // Spans refer to outer shell source. Only replace exact decoded boundaries.
+    const decoded = new Map(offsets.map((offset, index) => [offset, index]));
+    const localIndex = (index: number) =>
+      single ? index - span.startIndex - 1 : decoded.get(index - span.startIndex);
+    const nested: SourceReplacement[] = [];
+    for (const replacement of replacements) {
+      const startIndex = localIndex(replacement.startIndex);
+      const endIndex = localIndex(replacement.endIndex);
+      if (
+        startIndex === undefined ||
+        endIndex === undefined ||
+        startIndex < 0 ||
+        endIndex > payload.length ||
+        endIndex <= startIndex
+      ) {
+        return { ok: false, reason: "replacement outside wrapper payload" };
+      }
+      nested.push({ ...replacement, startIndex, endIndex });
     }
-    const inner = applyReplacements({
-      command: payload,
-      replacements: replacements.map((r) => ({
-        ...r,
-        startIndex: r.startIndex - offset,
-        endIndex: r.endIndex - offset,
-      })),
-    });
+    const inner = applyReplacements({ command: payload, replacements: nested });
     if (!inner.ok) {
       return inner;
     }
