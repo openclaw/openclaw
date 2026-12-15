@@ -21,7 +21,8 @@ import {
 } from "./audio.test-helpers.js";
 import {
   executeProviderRequest,
-  isMediaModelEntryAvailable,
+  hasProviderAuthAvailable,
+  isAudioModelEntryAvailable,
   resolveProviderExecutionAuth,
 } from "./provider-execution.js";
 
@@ -136,12 +137,19 @@ describe.each(["audio", "video"] as const)("Google %s execution authentication",
                 }),
               );
             };
-            expect(
-              await isMediaModelEntryAvailable({
-                ...params,
-                providerRegistry: new Map([["google", provider]]),
-              }),
-            ).toBe(available);
+            const ready =
+              capability === "audio"
+                ? await isAudioModelEntryAvailable({
+                    ...params,
+                    providerRegistry: new Map([["google", provider]]),
+                  })
+                : await hasProviderAuthAvailable({
+                    capability,
+                    cfg,
+                    agentDir,
+                    provider: params.providerId,
+                  });
+            expect(ready).toBe(available);
             if (!available) {
               await expect(execute()).rejects.toMatchObject({
                 code: "missing-provider-auth",

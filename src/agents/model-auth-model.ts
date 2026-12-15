@@ -157,6 +157,7 @@ function resolveModelAuthModeFromStore(
 
 export async function hasAvailableAuthForProvider(params: {
   provider: string;
+  capability?: string;
   cfg?: OpenClawConfig;
   preferredProfile?: string;
   store?: AuthProfileStore;
@@ -205,6 +206,7 @@ export async function hasAvailableAuthForProvider(params: {
   const allowsAuth = (mode: ResolvedProviderAuth["mode"], authFlow?: string) =>
     isAuthModeAllowedForModel({
       provider,
+      capability: params.capability,
       modelApi: params.modelApi,
       modelBaseUrl: params.modelBaseUrl,
       mode,
