@@ -291,6 +291,13 @@ describe("configuration approval evidence", () => {
           expect(configSet(path, args)).toEqual({
             description: `set config ${path} to ["<redacted>"]`,
           });
+          expect(
+            describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}[0]` }),
+          ).toEqual({ unavailable: true, retry: "arguments" });
+          expect(configSet(`${path}[0]`, "synthetic-positional-credential")).toEqual({
+            unavailable: true,
+            retry: "arguments",
+          });
         },
         { config },
       );

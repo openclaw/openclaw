@@ -841,6 +841,10 @@ function hasSensitiveConfigPathData(
               hasSensitiveSegmentPrefix(parsedPath, index, metadata)))) ||
         (index > 0 &&
           !isSensitiveConfigContainerKey(parsedPath, index) &&
+          !(
+            contextualArgsConfigPathKind(parsedPath.slice(0, index), metadata) === "array" &&
+            parseConfigPathArrayIndex(segment) !== undefined
+          ) &&
           classifyConfigPath(parsedPath.slice(0, index), metadata) !== undefined),
     )
   );
