@@ -12,6 +12,7 @@ import { attachRuntimePromptMediaFacts, type MediaFact } from "../../media/media
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
+import type { ReplyBackendQueueMessageOptions } from "../../sessions/session-controller.contracts.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { attachRuntimeUserTurnTranscriptContext } from "../../sessions/user-turn-transcript-runtime-context.js";
 import {
@@ -446,7 +447,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     currentInboundContext?: CurrentInboundPromptContext,
     prepareInjection?: () => Promise<void>,
     onAccepted?: () => void,
-    prepareQueuedMessage?: (signal: AbortSignal) => Promise<string | undefined>,
+    prepareQueuedMessage?: ReplyBackendQueueMessageOptions["prepareQueuedMessage"],
   ): Promise<void> {
     if (text.startsWith("/")) {
       this.throwIfExtensionCommand(text);
@@ -476,22 +477,28 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
           if (prepareQueuedMessage) {
             setInternalSteeringPreparation(message, async (signal) => {
               try {
-                const latest = await prepareQueuedMessage(signal);
-                if (latest === undefined) {
-                  return;
+                const refresh = await prepareQueuedMessage(signal);
+                if (!refresh?.edited) {
+                  return refresh?.finish;
                 }
+                const original = message.content;
                 const prepared = await userTurnTranscriptRecorder?.resolveMessage();
                 signal.throwIfAborted();
                 message.content = this.createUserMessage(
-                  annotateInterSessionPromptText(latest, prepared?.provenance),
+                  annotateInterSessionPromptText(refresh.edited.prompt, prepared?.provenance),
                   images,
                 ).content;
-                if (prepared && userTurnTranscriptRecorder) {
-                  attachRuntimeUserTurnTranscriptContext(message, {
-                    message: prepared,
-                    recorder: userTurnTranscriptRecorder,
-                  });
-                }
+                return (accepted: boolean) => {
+                  refresh.finish(accepted);
+                  if (!accepted) {
+                    message.content = original;
+                  } else if (prepared && userTurnTranscriptRecorder) {
+                    attachRuntimeUserTurnTranscriptContext(message, {
+                      message: prepared,
+                      recorder: userTurnTranscriptRecorder,
+                    });
+                  }
+                };
               } catch (error) {
                 reportSteeringMessagePersistenceFailure(message, error);
                 throw error;

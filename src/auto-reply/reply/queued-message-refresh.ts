@@ -54,6 +54,7 @@ export async function refreshQueuedFollowupMessage(
       await onAborted?.();
     }
     assertCurrent();
+    const originalContent = recorder?.message?.content;
     let edited: QueuedEdit | undefined;
     if (
       latest !== undefined &&
@@ -97,7 +98,9 @@ export async function refreshQueuedFollowupMessage(
           lifecycle.queuedMessage = undefined;
         } else if (edited) {
           recorder?.replaceTextBeforePersistence?.(
-            (transcript ?? queuedSource.prompt).slice(promptOffset).trim(),
+            typeof originalContent === "string"
+              ? originalContent
+              : (transcript ?? queuedSource.prompt).slice(promptOffset).trim(),
           );
         }
       },

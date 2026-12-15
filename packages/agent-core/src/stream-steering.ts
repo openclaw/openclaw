@@ -1,10 +1,13 @@
 import type { StreamOptions, UserMessage } from "@openclaw/llm-core";
-import { getInternalSteeringQueueObserver } from "./internal-hooks.js";
+import {
+  getInternalSteeringQueueObserver,
+  prepareInternalSteeringMessage,
+} from "./internal-hooks.js";
 import type { AgentLoopConfig } from "./types.js";
 
 export function createStreamSteering(
   config: AgentLoopConfig,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
   convertSteering: AgentLoopConfig["convertToLlm"],
 ) {
   const observer = getInternalSteeringQueueObserver(config.getSteeringMessages);
@@ -25,13 +28,13 @@ export function createStreamSteering(
     release?.();
   };
   const onActiveResponse: NonNullable<StreamOptions["onActiveResponse"]> = (control) => {
-    if (!open || signal?.aborted) {
+    if (!open || signal.aborted) {
       return undefined;
     }
     needsContinuation = control.needsContinuation;
     cleanup = config.onActiveResponse?.(control) ?? undefined;
     const forward = () => {
-      if (!open || signal?.aborted || failure || !observer || submitted) {
+      if (!open || signal.aborted || failure || !observer || submitted) {
         return;
       }
       const messages = observer.peek();
@@ -40,12 +43,18 @@ export function createStreamSteering(
       }
       submitted = true;
       const release = observer.reserve(messages);
+      const preparations: Array<(accepted: boolean) => void> = [];
       let dispatched = false;
       forwarding = forwarding
         .then(async () => {
-          if (!open || signal?.aborted) {
-            release();
+          if (!open || signal.aborted) {
             return;
+          }
+          for (const message of messages) {
+            const preparation = prepareInternalSteeringMessage(message, signal);
+            if (preparation) {
+              preparations.push(await preparation);
+            }
           }
           const converted = await convertSteering([...messages]);
           const userMessages = converted.filter(
@@ -53,25 +62,29 @@ export function createStreamSteering(
           );
           if (
             !open ||
-            signal?.aborted ||
+            signal.aborted ||
             userMessages.length !== converted.length ||
             userMessages.length === 0
           ) {
-            release();
             stop();
             return;
           }
           dispatched = true;
           if (!(await control.steer(userMessages))) {
-            release();
+            dispatched = false;
             stop();
           }
         })
         .catch((error: unknown) => {
+          failure ??= { error };
+        })
+        .finally(() => {
+          for (const finish of preparations) {
+            finish(dispatched);
+          }
           if (!dispatched) {
             release();
           }
-          failure ??= { error };
         });
     };
     if (observer) {

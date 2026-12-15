@@ -420,149 +420,159 @@ it.each(["sessions_send", "subagent_settle"] as const)(
   },
 );
 
-it.each(["captioned-file", "file-only", "media-only", "contextual-media"] as const)(
-  "consumes the latest queued steering text and replays only consumed bytes (%s)",
-  async (kind) => {
-    await withOpenClawTestState({ label: "steered-document-projection" }, async (state) => {
-      const target = {
-        agentId: "main",
-        sessionId: "steered-document",
-        sessionKey: "agent:main:steered-document",
-        storePath: join(state.agentDir("main"), "openclaw-agent.sqlite"),
-      };
-      await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-      const shown = kind === "captioned-file" ? "Summarize the OLD notes." : "";
-      const edited = "Summarize the NEW notes.";
-      let latest = shown;
-      const prefix = "[media attached: notes.txt (text/plain)]\n";
-      const file =
-        kind === "captioned-file" || kind === "file-only"
-          ? '<file name="notes.txt">steered document body</file>'
-          : "";
-      const body = [shown, file].filter(Boolean).join("\n\n");
-      const transcriptBody = kind === "file-only" ? body : shown || MEDIA_ONLY_USER_TEXT;
-      const expectedTranscript = kind === "file-only" ? `${edited}\n\n${file}` : edited;
-      const media = [{ path: "/tmp/notes.txt", contentType: "text/plain" }];
-      const steered =
-        kind === "contextual-media" ? prefix.trimEnd() : prefix + (body || MEDIA_ONLY_USER_TEXT);
-      const held = holdInitialRequest("Summary sent");
-      const { session } = await createTestSession({
-        sessionManager: await SessionManager.openAsync(target, state.workspaceDir),
+const attachments = ["captioned-file", "file-only", "media-only", "contextual-media"] as const;
+it.each(attachments)("replays the consumed steering revision for %s", async (kind) => {
+  await withOpenClawTestState({ label: "steered-document-projection" }, async (state) => {
+    const target = {
+      agentId: "main",
+      sessionId: "steered-document",
+      sessionKey: "agent:main:steered-document",
+      storePath: join(state.agentDir("main"), "openclaw-agent.sqlite"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const shown = kind === "captioned-file" ? "Summarize the OLD notes." : "";
+    const edited = "Summarize the NEW notes.";
+    let latest = shown;
+    const prefix = "[media attached: notes.txt (text/plain)]\n";
+    const file =
+      kind === "captioned-file" || kind === "file-only"
+        ? '<file name="notes.txt">steered document body</file>'
+        : "";
+    const body = [shown, file].filter(Boolean).join("\n\n");
+    const transcriptBody = kind === "file-only" ? body : shown || MEDIA_ONLY_USER_TEXT;
+    const expectedTranscript = kind === "file-only" ? `${edited}\n\n${file}` : edited;
+    const media = [{ path: "/tmp/notes.txt", contentType: "text/plain" }];
+    const steered =
+      kind === "contextual-media" ? prefix.trimEnd() : prefix + (body || MEDIA_ONLY_USER_TEXT);
+    const held = holdInitialRequest("Summary sent");
+    const { session } = await createTestSession({
+      sessionManager: await SessionManager.openAsync(target, state.workspaceDir),
+    });
+    const boundaryOptions = { sessionVersion: 4, timezone: "UTC" };
+    const contexts = installTranscriptBoundary(session, boundaryOptions);
+    installModelPromptProjection({
+      session,
+      transcriptPrompt: "",
+      shouldCapturePrompt: () => true,
+      getUserTranscriptContexts: () => contexts.list(),
+    });
+    const recorder = createUserTurnTranscriptRecorder({
+      input: {
+        text: kind === "file-only" ? body : shown,
+        media,
+        idempotencyKey: "steer-document:user",
+        timestamp: 1_700_000_000_000,
+      },
+      target: { ...target, sessionEntry: { sessionId: target.sessionId, updatedAt: 1 } },
+    });
+    const source = createQueueTestRun({
+      prompt: steered,
+      summaryLine: body,
+      transcriptPrompt: kind === "contextual-media" ? prefix.trimEnd() : prefix + transcriptBody,
+      userTurnTranscriptRecorder: recorder,
+      turnAdoptionLifecycle: {
+        admission: "exclusive",
+        onAdopted() {},
+        queuedMessage: { original: shown, read: async () => latest },
+      },
+    });
+    await withHeldPrompt(session, held, async (queue) => {
+      await queue(source.prompt, {
+        waitForTranscriptCommit: true,
+        userTurnTranscriptRecorder: recorder,
+        prepareQueuedMessage: (signal) =>
+          refreshQueuedFollowupMessage(source, signal, () => signal.throwIfAborted()),
       });
-      const boundaryOptions = { sessionVersion: 4, timezone: "UTC" };
-      const contexts = installTranscriptBoundary(session, boundaryOptions);
-      installModelPromptProjection({
-        session,
-        transcriptPrompt: "",
-        shouldCapturePrompt: () => true,
-        getUserTranscriptContexts: () => contexts.list(),
-      });
-      const recorder = createUserTurnTranscriptRecorder({
-        input: {
-          text: kind === "file-only" ? body : shown,
-          media,
+      latest = edited;
+    });
+    latest = "This edit arrived after consumption.";
+    expect(session.getLastAssistantText()).toBe("Summary sent");
+    expect(held.requests).toHaveLength(2);
+    const first = held.requests[1]!;
+    session.dispose();
+
+    const replayRequests = captureResponses();
+    const { session: reopened } = await createTestSession({
+      sessionManager: await SessionManager.openAsync(target, state.workspaceDir),
+    });
+    installBoundary(reopened, () => boundaryOptions);
+    await reopened.prompt("Continue.");
+    expect(replayRequests).toHaveLength(1);
+    const firstMessages = JSON.stringify(first.messages);
+    if (file) {
+      expect(firstMessages).toContain("steered document body");
+    }
+    expect(firstMessages).not.toContain(MEDIA_ONLY_USER_TEXT);
+    expect(firstMessages).toContain(edited);
+    if (shown) {
+      expect(firstMessages).not.toContain(shown);
+    }
+    expect(firstMessages).not.toContain(latest);
+    expect(
+      reopened.sessionManager
+        .getEntries()
+        .filter((entry) => entry.type === "message" && entry.message.role === "user"),
+    ).toMatchObject([
+      { message: { content: [textBlock("An unrelated discussion is active.")] } },
+      {
+        message: {
+          content: expectedTranscript,
+          __openclaw: { media },
           idempotencyKey: "steer-document:user",
           timestamp: 1_700_000_000_000,
         },
-        target: { ...target, sessionEntry: { sessionId: target.sessionId, updatedAt: 1 } },
-      });
+      },
+      { message: { content: [textBlock("Continue.")] } },
+    ]);
+    const replayed = JSON.stringify(replayRequests[0]!.messages);
+    expect(replayed.slice(0, firstMessages.length - 1)).toBe(firstMessages.slice(0, -1));
+  });
+});
+
+it.each([true, false])(
+  "freezes a live revision only on acceptance (accepted=%s)",
+  async (accepted) => {
+    const { session, sessionManager } = await createTestSession();
+    const held = holdInitialRequest("Done");
+    const submission = createDeferredCore<Context["messages"]>();
+    let latest = "South desk";
+    await withHeldPrompt(session, held, async (queue) => {
       const source = createQueueTestRun({
-        prompt: steered,
-        summaryLine: body,
-        transcriptPrompt: kind === "contextual-media" ? prefix.trimEnd() : prefix + transcriptBody,
-        userTurnTranscriptRecorder: recorder,
+        prompt: "North desk",
+        summaryLine: "North desk",
+        transcriptPrompt: "North desk",
         turnAdoptionLifecycle: {
           admission: "exclusive",
           onAdopted() {},
-          queuedMessage: { original: shown, read: async () => latest },
+          queuedMessage: { original: "North desk", read: async () => latest },
         },
       });
-      await withHeldPrompt(session, held, async (queue) => {
-        await queue(source.prompt, {
-          waitForTranscriptCommit: true,
-          userTurnTranscriptRecorder: recorder,
-          prepareQueuedMessage: async (signal) => {
-            const refreshed = await refreshQueuedFollowupMessage(source, signal, () =>
-              signal.throwIfAborted(),
-            );
-            refreshed?.finish(true);
-            return refreshed?.edited?.prompt;
-          },
-        });
-        latest = edited;
+      await queue(source.prompt, {
+        prepareQueuedMessage: (signal) =>
+          refreshQueuedFollowupMessage(source, signal, () => signal.throwIfAborted()),
       });
-      latest = "This edit arrived after consumption.";
-      expect(session.getLastAssistantText()).toBe("Summary sent");
-      expect(held.requests).toHaveLength(2);
-      const first = held.requests[1]!;
-      session.dispose();
-
-      const replayRequests = captureResponses();
-      const { session: reopened } = await createTestSession({
-        sessionManager: await SessionManager.openAsync(target, state.workspaceDir),
-      });
-      installBoundary(reopened, () => boundaryOptions);
-      await reopened.prompt("Continue.");
-      expect(replayRequests).toHaveLength(1);
-      const firstMessages = JSON.stringify(first.messages);
-      if (file) {
-        expect(firstMessages).toContain("steered document body");
-      }
-      expect(firstMessages).not.toContain(MEDIA_ONLY_USER_TEXT);
-      expect(firstMessages).toContain(edited);
-      if (shown) {
-        expect(firstMessages).not.toContain(shown);
-      }
-      expect(firstMessages).not.toContain(latest);
-      expect(
-        reopened.sessionManager
-          .getEntries()
-          .filter((entry) => entry.type === "message" && entry.message.role === "user"),
-      ).toMatchObject([
-        { message: { content: [textBlock("An unrelated discussion is active.")] } },
-        {
-          message: {
-            content: expectedTranscript,
-            __openclaw: { media },
-            idempotencyKey: "steer-document:user",
-            timestamp: 1_700_000_000_000,
-          },
+      const options = streamMocks.streamSimple.mock.calls[0]?.[2];
+      expect(options?.onActiveResponse).toBeDefined();
+      options?.onActiveResponse?.({
+        steer: async (messages) => {
+          submission.resolve(structuredClone([...messages]));
+          return accepted;
         },
-        { message: { content: [textBlock("Continue.")] } },
-      ]);
-      const replayed = JSON.stringify(replayRequests[0]!.messages);
-      expect(replayed.slice(0, firstMessages.length - 1)).toBe(firstMessages.slice(0, -1));
+        needsContinuation: () => accepted,
+      });
+      await submission.promise;
+      latest = "Later edit";
+    });
+    const submitted = await submission.promise;
+    expect(submitted).toMatchObject([{ content: [textBlock("South desk")] }]);
+    const expected = accepted ? "South desk" : "Later edit";
+    expect(held.requests[1]?.messages.at(-1)).toMatchObject({ content: [textBlock(expected)] });
+    expect(sessionManager.buildSessionContext().messages.at(-2)).toMatchObject({
+      role: "user",
+      content: [textBlock(expected)],
     });
   },
 );
-
-it("keeps the live provider, continuation and saved steer on the same revision", async () => {
-  const { session, sessionManager } = await createTestSession();
-  const held = holdInitialRequest("Done");
-  const accepted = createDeferredCore<Context["messages"]>();
-  let latest = "South desk";
-  await withHeldPrompt(session, held, async (queue) => {
-    await queue("North desk", { prepareQueuedMessage: async () => latest });
-    const options = streamMocks.streamSimple.mock.calls[0]?.[2];
-    expect(options?.onActiveResponse).toBeDefined();
-    options?.onActiveResponse?.({
-      steer: async (messages) => {
-        accepted.resolve(structuredClone([...messages]));
-        return true;
-      },
-      needsContinuation: () => true,
-    });
-    await accepted.promise;
-    latest = "Later edit";
-  });
-  const submitted = await accepted.promise;
-  expect(submitted).toMatchObject([{ content: [textBlock("South desk")] }]);
-  expect(held.requests[1]?.messages.at(-1)).toEqual(submitted[0]);
-  expect(sessionManager.buildSessionContext().messages.at(-2)).toMatchObject({
-    role: "user",
-    content: [textBlock("South desk")],
-  });
-});
 
 it.each(["/rewrite", "/skill:rewrite"])(
   "keeps an accepted plain-text edit to %s literal",
@@ -593,7 +603,9 @@ it.each(["/rewrite", "/skill:rewrite"])(
     const held = holdInitialRequest("Literal input consumed");
     let latest = "Please review these notes.";
     await withHeldPrompt(session, held, async (queue) => {
-      await queue(latest, { prepareQueuedMessage: async () => latest });
+      await queue(latest, {
+        prepareQueuedMessage: async () => ({ edited: { prompt: latest }, finish() {} }),
+      });
       latest = command;
     });
     expect(held.requests).toHaveLength(2);

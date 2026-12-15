@@ -20,6 +20,7 @@ import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { cancelSelfSnooze, isOriginalVisibleUserInput } from "./session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
@@ -604,7 +605,12 @@ export function createUserTurnTranscriptRecorder(
           }
           adopt(pendingInput);
           return pendingInput.state !== "consumed";
-        })();
+        })().catch((error: unknown) => {
+          if (!pendingInput && !hasSqliteWorkerOutcomeUnknown(error)) {
+            staging = undefined;
+          }
+          throw error;
+        });
         return staging;
       }),
     getPendingInputMessage: () => pendingInput?.message,
