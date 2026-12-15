@@ -67,12 +67,8 @@ export function copyToolGrant(
   if (isExactToolGrant(grant)) {
     return exactToolGrant([...grant.allow]);
   }
-  return copyToolAllowlist(grant);
-}
-
-export function copyToolAllowlist(names: readonly string[]): string[] {
-  const copy = [...names];
-  const restrictions = readToolAllowlistIntersection(names);
+  const copy = [...grant];
+  const restrictions = readToolAllowlistIntersection(grant);
   return restrictions
     ? attachToolAllowlistIntersection(
         copy,
