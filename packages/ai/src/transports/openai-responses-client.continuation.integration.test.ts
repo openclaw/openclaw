@@ -42,50 +42,71 @@ async function loopback(events: Parameters<typeof createResponsesLoopbackServer>
   return server;
 }
 
-it("continues across runtime changes without accepting edits to earlier user text", async () => {
-  const server = await loopback((turn) => [
-    completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, `answer ${turn}`)]),
-  ]);
-  const sessionId = "runtime-changes";
-  const options = {
-    apiKey: "synthetic-key",
-    sessionId,
-    ...writerState(sessionId),
-    transport: "sse" as const,
-    onPayload: (payload: unknown) => ({ ...(payload as Record<string, unknown>), store: true }),
-  };
-  const stream = createOpenAIResponsesTransportStreamFn();
-  const messages: Context["messages"] = [];
-  async function sendTurn(host: string, text: string) {
-    const systemPrompt = `Shared instructions.${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: host=${host}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
-    messages.push(userMessage(text, messages.length + 1));
-    const answer = await (
-      await stream(responsesLoopbackModel, { messages: [...messages], systemPrompt }, options)
-    ).result();
-    expect(answer.stopReason).toBe("stop");
-    messages.push(answer);
-    return server.requests.at(-1);
-  }
-  await sendTurn("alpha", "first");
-  expect(await sendTurn("beta", "next")).toMatchObject({
-    previous_response_id: "resp_1",
-    input: [
-      {
-        role: "user",
-        content: [
-          { type: "input_text", text: "next" },
-          { type: "input_text", text: "Runtime: host=beta" },
-        ],
-      },
-    ],
-  });
-  expect(await sendTurn("beta", "third")).toMatchObject({
-    previous_response_id: "resp_2",
-    input: [wireUser("third")],
-  });
-  messages[0] = userMessage("edited");
-  expect(await sendTurn("gamma", "fourth")).not.toHaveProperty("previous_response_id");
-});
+it.each(["sse", "websocket-cached"] as const)(
+  "recovers %s runtime changes without accepting edits to earlier user text",
+  async (transport) => {
+    const server = await loopback((turn) => {
+      if (turn === 3) {
+        const error = {
+          code: "previous_response_not_found",
+          message: "Expired response",
+          param: "previous_response_id",
+        };
+        return transport === "sse" ? { status: 400, body: { error } } : [{ type: "error", error }];
+      }
+      return [completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, `answer ${turn}`)])];
+    });
+    const sessionId = "runtime-changes";
+    const options = {
+      apiKey: "synthetic-key",
+      sessionId,
+      ...writerState(sessionId),
+      transport,
+      onPayload: (payload: unknown) => ({ ...(payload as Record<string, unknown>), store: true }),
+    };
+    const stream = createOpenAIResponsesTransportStreamFn();
+    const messages: Context["messages"] = [];
+    async function sendTurn(host: string, text: string) {
+      const systemPrompt = `Shared instructions.${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: host=${host}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
+      messages.push(userMessage(text, messages.length + 1));
+      const answer = await (
+        await stream(responsesLoopbackModel, { messages: [...messages], systemPrompt }, options)
+      ).result();
+      expect(answer.stopReason).toBe("stop");
+      messages.push(answer);
+      return server.requests.at(-1);
+    }
+    await sendTurn("alpha", "first");
+    expect(await sendTurn("beta", "next")).toMatchObject({
+      previous_response_id: "resp_1",
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: "next" },
+            { type: "input_text", text: "Runtime: host=beta" },
+          ],
+        },
+      ],
+    });
+    const retry = await sendTurn("beta", "third");
+    expect(server.requests[2]).toMatchObject({
+      previous_response_id: "resp_2",
+      input: [wireUser("third")],
+    });
+    expect(retry).not.toHaveProperty("previous_response_id");
+    expect(retry).not.toHaveProperty("type");
+    expect(retry?.input).toMatchObject([
+      { role: "user", content: [{ text: "first" }, { text: "Runtime: host=alpha" }] },
+      { role: "assistant" },
+      { role: "user", content: [{ text: "next" }, { text: "Runtime: host=beta" }] },
+      { role: "assistant" },
+      wireUser("third"),
+    ]);
+    messages[0] = userMessage("edited");
+    expect(await sendTurn("gamma", "fourth")).not.toHaveProperty("previous_response_id");
+  },
+);
 
 it("preserves the writer continuation when a scope-less caller shares its session affinity", async () => {
   const server = await loopback((turn) => [

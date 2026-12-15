@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   responsesContinuationPrefixFingerprint,
   responsesContinuationRequestFingerprint,
+  responsesTranscriptInput,
   type ResponsesContinuationRequest,
 } from "./openai-responses-continuation.js";
 import {
@@ -60,7 +61,10 @@ export function recordResponsesReasoningState(
     ),
     inputLength: request.input.length,
     outputLength: output.length,
-    prefixHash: responsesContinuationPrefixFingerprint(request.input, output),
+    prefixHash: responsesContinuationPrefixFingerprint(
+      responsesTranscriptInput(request.input),
+      output,
+    ),
     requestHash: responsesContinuationRequestFingerprint(request),
   };
   Object.assign(message, {

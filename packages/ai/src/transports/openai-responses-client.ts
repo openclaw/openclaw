@@ -322,6 +322,7 @@ function createResponsesTransportExecutor(config: {
           missingDeadline: responsesOptions?.missingCompactedDeadline,
           messages: context.messages,
         });
+        let fullHistory: ResponsesContinuationRequest | undefined;
         if (
           httpContinuationEligible &&
           (params.store === true || supportsResponsesReasoningUpdate(params)) &&
@@ -340,6 +341,7 @@ function createResponsesTransportExecutor(config: {
               request,
               restoreRequest,
             });
+            fullHistory = continuationClaim?.fullRequest;
             // SAFETY: Restoration preserves SDK parameters and adds validated reasoning input controls.
             params = (continuationClaim?.fullRequest ?? restoreRequest()) as typeof params;
           } else if (source) {
@@ -348,8 +350,9 @@ function createResponsesTransportExecutor(config: {
               sessionId: source,
               request,
             });
+            fullHistory = chained?.fullRequest;
             // SAFETY: Continuation keeps SDK parameters and replaces input with the validated delta.
-            params = (chained ?? params) as typeof params;
+            params = (chained?.request ?? params) as typeof params;
           }
         }
         const observePrompt = createResponsesPromptEgressObserver(responsesOptions, context);
@@ -385,6 +388,17 @@ function createResponsesTransportExecutor(config: {
         let dispatchedPreviousResponseId: string | undefined;
         let requestedTier: unknown;
         let responseHeaders: Headers | undefined;
+        const buildFullHistoryRequest = async () => {
+          const rebuilt = await buildRequest();
+          if (!fullHistory?.input) {
+            return rebuilt;
+          }
+          return {
+            ...rebuilt,
+            input: fullHistory.input,
+            reasoning: fullHistory.reasoning,
+          } as typeof rebuilt;
+        };
         const createSseStream = async (
           initialRequest = (persistentClaim?.request ??
             continuationClaim?.request ??
@@ -414,7 +428,7 @@ function createResponsesTransportExecutor(config: {
             observePrompt,
             initialAttemptKind,
             preserveReasoningChain: Boolean(persistentClaim),
-            buildFullHistoryRequest: () => buildRequest(),
+            buildFullHistoryRequest,
             buildItemConflictRequest,
             canRetryStream: () => !persistentClaim && output.content.length === 0,
             onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
@@ -454,7 +468,6 @@ function createResponsesTransportExecutor(config: {
         };
 
         let responseStream: AsyncIterable<unknown>;
-        let websocketBaseline: ResponsesContinuationRequest | undefined;
         let finishWebSocket: ((options?: { keep?: boolean }) => void) | undefined;
         let transport: "sse" | "websocket" = "sse";
         const logWebSocketFallback = (reason: string) =>
@@ -503,7 +516,7 @@ function createResponsesTransportExecutor(config: {
             });
             finishWebSocket = websocket.finish;
             requestedTier = websocket.request.service_tier;
-            websocketBaseline = websocket.fullRequest;
+            fullHistory = websocket.fullRequest;
             recordResponsesInputReplay(output, websocket.inputReplay);
             observePrompt?.(websocket.request, {
               egress: "responses-websocket",
@@ -532,7 +545,7 @@ function createResponsesTransportExecutor(config: {
               websocketSignal,
               options,
               output,
-              buildRequest,
+              buildRequest: buildFullHistoryRequest,
               buildItemConflictRequest,
               createSseStream,
               closeWebSocketForFallback,
@@ -566,7 +579,7 @@ function createResponsesTransportExecutor(config: {
             {
               canRetryIdentityConflict: () =>
                 hasOnlyResponsesFunctionTools(
-                  transport === "websocket" ? websocketBaseline : continuationBaseline,
+                  transport === "websocket" ? fullHistory : continuationBaseline,
                 ),
               ...config.pricingOptions?.(responsesOptions, model, client.baseURL),
               promptCacheTtl: params.prompt_cache_options?.ttl,
@@ -595,7 +608,7 @@ function createResponsesTransportExecutor(config: {
           if (output.stopReason === "aborted" || output.stopReason === "error") {
             throw new Error(output.errorMessage ?? "An unknown error occurred");
           }
-          const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
+          const admitted = transport === "websocket" ? fullHistory : continuationBaseline;
           if (terminal && admitted && nativeEndpoint) {
             recordResponsesReasoningState(
               output,

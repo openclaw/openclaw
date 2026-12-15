@@ -468,6 +468,26 @@ function runtimeFacts(item: ContinuationInput[number] | undefined) {
     : undefined;
 }
 
+export function responsesTranscriptInput(input: ContinuationInput): ContinuationInput {
+  const first = input.findIndex(isUserInput);
+  const user = input[first];
+  if (!isUserInput(user) || !runtimeFacts(user)) {
+    return input;
+  }
+  let transcript: ContinuationInput | undefined;
+  for (let i = first + 1; i < input.length; i++) {
+    const item = input[i];
+    const facts = runtimeFacts(item);
+    if (!facts || !isUserInput(item)) {
+      continue;
+    }
+    transcript ??= [...input];
+    transcript[i] = { ...item, content: item.content.slice(0, -1) };
+    transcript[first] = { ...user, content: [...user.content.slice(0, -1), facts] };
+  }
+  return transcript ?? input;
+}
+
 function replayRuntimeFacts(
   previous: ResponsesContinuationRequest,
   request: ResponsesContinuationRequest,
@@ -1004,7 +1024,7 @@ function continuationKey(sessionId: string, identity: HttpContinuationIdentity):
 
 export function readOpenAIResponsesHttpContinuation(
   params: HttpContinuationIdentity & { sessionId: string; request: ResponsesContinuationRequest },
-): ResponsesContinuationRequest | undefined {
+) {
   const entry = httpContinuationEntries.get(continuationKey(params.sessionId, params));
   if (
     entry?.kind !== "ready" ||
@@ -1018,7 +1038,7 @@ export function readOpenAIResponsesHttpContinuation(
     params.request,
     "required-input",
   );
-  return resolved.continuationStatus === "continued" ? resolved.request : undefined;
+  return resolved.continuationStatus === "continued" ? resolved : undefined;
 }
 
 export function claimOpenAIResponsesHttpContinuation(

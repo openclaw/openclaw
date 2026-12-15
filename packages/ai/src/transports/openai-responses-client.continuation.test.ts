@@ -30,6 +30,10 @@ import { createDeferred, withTestTimeout } from "../../../../test/helpers/promis
 import { Agent } from "../../../agent-core/src/agent.js";
 import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
+import {
+  SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
+  SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END,
+} from "../utils/system-prompt-cache-boundary.js";
 import { encodeTextSignatureV1 } from "../utils/text-signature.js";
 import { requestBody } from "./openai-responses-prompt-observer.test-support.js";
 import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
@@ -1559,6 +1563,53 @@ describe("native OpenAI Responses SSE continuation", () => {
 
     expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
     expect(sseState.requests[1]?.input).toHaveLength(3);
+  });
+
+  it("restores effort changes after a runtime update but rejects edited transcripts", async () => {
+    vi.useFakeTimers();
+    const messages: Context["messages"] = [];
+    async function send(host: string, reasoningEffort: "low" | "high" | "medium") {
+      const systemPrompt = `Shared instructions.${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: host=${host}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
+      sseState.outcomes.push(sdkCompletion(`resp_${messages.length}`, "answer"));
+      const transcript = JSON.stringify(messages);
+      const answer = await run(
+        { messages: JSON.parse(transcript), systemPrompt },
+        {
+          transport: "websocket-cached",
+          reasoningEffort,
+          onPayload: (payload) => ({ ...payload, store: false }),
+        },
+        astra,
+      );
+      expect(answer.stopReason).toBe("stop");
+      return answer;
+    }
+    messages.push(userMessage("first", 1));
+    messages.push(await send("alpha", "low"), userMessage("second", 2));
+    messages.push(await send("beta", "low"), userMessage("third", 3));
+    messages.push(await send("beta", "high"), userMessage("fourth", 4));
+    expect(sseState.requests[2]).toHaveProperty("previous_response_id", "resp_3");
+    vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+    await send("beta", "medium");
+    const restored = sseState.requests[3];
+    expect(restored).not.toHaveProperty("previous_response_id");
+    expect(restored?.reasoning).toMatchObject({ effort: "low" });
+    expect(restored?.input).toMatchObject([
+      { role: "user" },
+      { role: "assistant" },
+      { role: "user" },
+      { role: "assistant" },
+      { type: "configuration_update", reasoning: { effort: "high" } },
+      { role: "user" },
+      { role: "assistant" },
+      { type: "configuration_update", reasoning: { effort: "medium" } },
+      { role: "user" },
+    ]);
+    messages[0] = userMessage("edited", 1);
+    vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+    await send("beta", "medium");
+    expect(sseState.requests[4]?.reasoning).toMatchObject({ effort: "medium" });
+    expect(sseState.requests[4]?.input).toHaveLength(7);
   });
 
   it.each([{ transport: "websocket-cached", reset: "expiry" }] as const)(
