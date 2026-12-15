@@ -289,10 +289,8 @@ const ModelProviderLocalServiceSchema = z
   })
   .optional();
 
-/** Loading and unloading of every local model OpenClaw manages, per power source. */
 const LocalModelsConfigSchema = z
   .strictObject({
-    /** Milliseconds after the last reply before the model unloads; 0 never unloads. Default: 0. */
     unloadAfterMs: z
       .strictObject({
         pluggedIn: z.number().int().nonnegative().optional(),

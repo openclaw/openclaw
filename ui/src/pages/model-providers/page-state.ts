@@ -19,7 +19,6 @@ export type ModelProvidersState = {
   addProviderKey: string;
   addStartChat: AddedChatModel | null;
   defaultsDraft: DefaultsDraft | null;
-  /** The local-model setting being written and the connection it was sent on (see config-actions). */
   localModelChange: { change: LocalModelChange; scope: GatewayConnectionScope } | null;
   selectedAgentId: string;
   accountUsageRevision: number;

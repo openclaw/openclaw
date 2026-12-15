@@ -31,7 +31,6 @@ export const MODELS_SETTINGS = defineSettingsPage({
     "modelProviders.profileOrder.*": { label: "Account priority" },
     "providers.*": { label: "Provider" },
     "modelProviders.installedAgents.*": { label: "Installed agent" },
-    // Each row sets the plugged-in and on-battery value of its config object.
     "models.localModels.unloadAfterMs": { label: "Unload after" },
   },
 });

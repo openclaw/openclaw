@@ -1,34 +1,37 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** The power sources `models.localModels` keeps one value for, in column order. */
 export const LOCAL_MODEL_POWER_SOURCES = ["pluggedIn", "onBattery"] as const;
 export type LocalModelPowerSource = (typeof LOCAL_MODEL_POWER_SOURCES)[number];
 
-/** Unload choices in milliseconds, in menu order; 0 never unloads. */
-export const LOCAL_MODEL_UNLOAD_AFTER_MS = [300_000, 900_000, 1_800_000, 3_600_000, 0];
+/** Menu choices in ms; 0 never unloads. */
+export const LOCAL_MODEL_UNLOAD_AFTER_MS = [300_000, 600_000, 900_000, 1_800_000, 3_600_000, 0];
 
 export type LocalModelSettings = {
   unloadAfterMs: Record<LocalModelPowerSource, number>;
 };
 
-/** One value written from Settings; a row edits one power source at a time. */
 export type LocalModelChange = {
   field: "unloadAfterMs";
   source: LocalModelPowerSource;
   value: number;
 };
 
-/** Configured values, with the default for unset keys: never unload. */
+/** Matches DEFAULT_LOCAL_MODEL_UNLOAD_AFTER_MS in src/agents/local-model-policy.ts. */
+const DEFAULT_UNLOAD_AFTER_MS: Record<LocalModelPowerSource, number> = {
+  pluggedIn: 0,
+  onBattery: 600_000,
+};
+
 export function readLocalModelSettings(config: Record<string, unknown> | null): LocalModelSettings {
   const localModels = asNullableRecord(asNullableRecord(config?.models)?.localModels);
   const unload = asNullableRecord(localModels?.unloadAfterMs);
-  const delay = (value: unknown) => (typeof value === "number" ? value : 0);
-  return {
-    unloadAfterMs: { pluggedIn: delay(unload?.pluggedIn), onBattery: delay(unload?.onBattery) },
+  const delay = (source: LocalModelPowerSource) => {
+    const value = unload?.[source];
+    return typeof value === "number" ? value : DEFAULT_UNLOAD_AFTER_MS[source];
   };
+  return { unloadAfterMs: { pluggedIn: delay("pluggedIn"), onBattery: delay("onBattery") } };
 }
 
-/** The settings as they read once `change` is saved. */
 export function applyLocalModelChange(
   settings: LocalModelSettings,
   change: LocalModelChange | null,
@@ -38,15 +41,13 @@ export function applyLocalModelChange(
     : settings;
 }
 
-/** A merge patch that writes only the changed key. */
 export function localModelPatch(change: LocalModelChange): Record<string, unknown> {
   return { models: { localModels: { [change.field]: { [change.source]: change.value } } } };
 }
 
-/** A provider's own localService.idleStopMs; it replaces both Unload after times (0 = never). */
 export type ProviderUnloadOverride = { provider: string; unloadAfterMs: number };
 
-/** The providers that set localService.idleStopMs, in config order. */
+/** Providers whose localService.idleStopMs overrides these settings. */
 export function readProviderUnloadOverrides(
   config: Record<string, unknown> | null,
 ): ProviderUnloadOverride[] {

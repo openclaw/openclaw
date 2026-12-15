@@ -344,17 +344,12 @@ export function createModelProviderConfigActions(deps: {
     void saveDefaults(field);
   }
 
-  /**
-   * The one owner of the pending Local models write: it counts while the connection it was sent
-   * on is current. A reconnect, another Gateway, lost write access or the page closing ends that
-   * connection and retires the write; an agent switch does not (the setting is global).
-   */
+  // A pending write lapses with its connection; agent switches keep it (the setting is global).
   function pendingLocalModelChange(): LocalModelChange | null {
     const pending = state.localModelChange;
     return pending && gateway.isCurrent(pending.scope) ? pending.change : null;
   }
 
-  // One write at a time; its control shows the new value until the config owner settles it.
   async function changeLocalModel(change: LocalModelChange) {
     const scope = gateway.capture();
     if (!scope || pendingLocalModelChange()) {
@@ -362,7 +357,6 @@ export function createModelProviderConfigActions(deps: {
     }
     state.localModelChange = { change, scope };
     setMessage("localModels", null);
-    // The config mutation reports its own failure; it does not reject.
     await runModelProviderGlobalMutation(
       context,
       gateway,
@@ -374,13 +368,11 @@ export function createModelProviderConfigActions(deps: {
       },
       { raw: localModelPatch(change), note: t("modelProviders.notes.localModels") },
     );
-    // Saved, failed or refused: the control returns to the config owner's value.
     if (state.localModelChange?.change === change) {
       state.localModelChange = null;
     }
   }
 
-  /** The Local models section: editable on the same terms as the defaults. */
   function localModelsView(page: {
     defaultsMutationBlockedReason: string | null;
     configBusy: boolean;

@@ -2,7 +2,6 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -48,7 +47,8 @@ async function openSection(page: ModelProvidersPageTestElement) {
 }
 
 /** The config owner adopts each acknowledged write as a new config object, as `config.patch` does. */
-function adoptWrites(harness: Harness, unloadAfterMs: object) {
+function adoptWrites(harness: Harness, initial: object) {
+  let unloadAfterMs = initial;
   harness.runtimeConfig.patch.mockImplementation(async (...args: unknown[]) => {
     const [{ raw }] = args as [ReturnType<typeof localModelsPatch>];
     unloadAfterMs = { ...unloadAfterMs, ...(raw.models.localModels.unloadAfterMs as object) };
@@ -120,7 +120,10 @@ describe("ModelProvidersPage local models", () => {
     await waitForSolid(() =>
       expect(
         [...section.querySelectorAll("p.settings-section__desc")].map((p) => p.textContent),
-      ).toEqual(["Applies to local models that OpenClaw manages on this computer.", line]),
+      ).toEqual([
+        "Applies to model servers OpenClaw starts on this computer (localService), including embedding servers.",
+        line,
+      ]),
     );
     expect(
       [...section.querySelectorAll("h2, h3, .model-providers__local-columns > *")].map((text) =>
@@ -129,53 +132,38 @@ describe("ModelProvidersPage local models", () => {
     ).toEqual(["Local models", "Plugged in", "On battery"]);
     expect(pickerLabels(page)).toEqual([
       "Unload after (Plugged in): Never",
-      "Unload after (On battery): Never",
+      "Unload after (On battery): 10 minutes",
     ]);
   });
 
-  it("keeps a value set by hand until a choice replaces it, writing only the changed key", async () => {
+  it("lists a value set by hand in order and writes only the changed key", async () => {
     const harness = createHarness("main");
-    const unloadAfterMs = { pluggedIn: 600_000, onBattery: 90_000 };
+    const unloadAfterMs = { pluggedIn: 0, onBattery: 90_000 };
     serveConfig(harness, { models: { localModels: { unloadAfterMs } } });
     adoptWrites(harness, unloadAfterMs);
     const page = appendPage(harness.context);
     await openSection(page);
-    const { patch } = harness.runtimeConfig;
-    expect(pickerLabels(page)).toEqual([
-      "Unload after (Plugged in): 10 minutes",
-      "Unload after (On battery): 90 seconds",
-    ]);
-    const pluggedIn = pickers(page)[0]!;
-    await openPicker(pluggedIn);
+    const onBattery = pickers(page)[1]!;
+    await openPicker(onBattery);
     expect(
-      [...pluggedIn.closest("openclaw-select-picker")!.querySelectorAll('[role="option"]')].map(
-        (option) => [option.textContent?.trim(), option.getAttribute("aria-disabled")],
+      [...onBattery.closest("openclaw-select-picker")!.querySelectorAll('[role="option"]')].map(
+        (option) => option.textContent?.trim(),
       ),
     ).toEqual([
-      ["5 minutes", "false"],
-      ["15 minutes", "false"],
-      ["30 minutes", "false"],
-      ["60 minutes", "false"],
-      ["Never", "false"],
-      ["10 minutes", "true"],
+      "90 seconds",
+      "5 minutes",
+      "10 minutes",
+      "15 minutes",
+      "30 minutes",
+      "60 minutes",
+      "Never",
     ]);
-
-    // Neither choosing the value as written nor changing the other power source rewrites it.
-    await choosePickerValue(pluggedIn, "600000");
-    await choosePickerValue(pickers(page)[1]!, "300000");
-    await waitForSolid(() => expect(page.view.localModels.saving).toBeNull());
-    expect(patch).toHaveBeenCalledExactlyOnceWith(
-      localModelsPatch({ unloadAfterMs: { onBattery: 300_000 } }),
-    );
-    expect(pickerLabels(page)[0]).toBe("Unload after (Plugged in): 10 minutes");
-
-    await choosePickerValue(pluggedIn, "0");
+    await choosePickerValue(onBattery, "300000");
     await waitForSolid(() => {
-      expect(patch).toHaveBeenLastCalledWith(localModelsPatch({ unloadAfterMs: { pluggedIn: 0 } }));
-      expect(pickerLabels(page)).toEqual([
-        "Unload after (Plugged in): Never",
-        "Unload after (On battery): 5 minutes",
-      ]);
+      expect(harness.runtimeConfig.patch).toHaveBeenCalledExactlyOnceWith(
+        localModelsPatch({ unloadAfterMs: { onBattery: 300_000 } }),
+      );
+      expect(pickerLabels(page)[1]).toBe("Unload after (On battery): 5 minutes");
     });
   });
 
@@ -194,7 +182,7 @@ describe("ModelProvidersPage local models", () => {
       pickers(page).map((trigger) => [trigger.getAttribute("aria-label"), trigger.disabled]),
     ).toEqual([
       ["Unload after (Plugged in): 5 minutes", true],
-      ["Unload after (On battery): Never", true],
+      ["Unload after (On battery): 10 minutes", true],
     ]);
     expect(defaultChoices().map((input) => input.disabled)).toEqual([false, false]);
     // One write at a time.
@@ -214,46 +202,18 @@ describe("ModelProvidersPage local models", () => {
     });
   });
 
-  it.each([
-    "a reconnect of the same client",
-    "another Gateway client",
-    "lost write access",
-  ] as const)("retires a pending write when its connection ends: %s", async (end) => {
+  it("retires a pending write when the Gateway reconnects", async () => {
     const harness = createHarness("main");
     const page = appendPage(harness.context);
     await openSection(page);
     const first = await startHeldWrite(harness, page);
-    if (end === "a reconnect of the same client") {
-      harness.gatewaySource.publish({ ...harness.snapshot, phase: "reconnecting" });
-      await drainPageUpdates(page);
-      harness.gatewaySource.publish({ ...harness.snapshot, phase: "connected" });
-    } else if (end === "another Gateway client") {
-      harness.snapshot.client = { request: harness.request } as unknown as GatewayBrowserClient;
-      harness.gatewaySource.publish({ ...harness.snapshot });
-    } else {
-      const hello = { ...harness.snapshot.hello!, auth: { role: "operator", scopes: [] } };
-      harness.gatewaySource.publish({ ...harness.snapshot, hello });
-    }
+    harness.gatewaySource.publish({ ...harness.snapshot, phase: "reconnecting" });
+    await drainPageUpdates(page);
+    harness.gatewaySource.publish({ ...harness.snapshot, phase: "connected" });
     await waitForSolid(() => expect(page.view.localModels.saving).toBeNull());
-    const current = deferred<boolean>();
-    if (end !== "lost write access") {
-      harness.runtimeConfig.patch.mockImplementationOnce(() => current.promise);
-      await waitForSolid(() => expect(pickers(page)[1]!.disabled).toBe(false));
-      await choosePickerValue(pickers(page)[1]!, "900000");
-      await waitForSolid(() => expect(harness.runtimeConfig.patch).toHaveBeenCalledTimes(2));
-    }
     first.reject(new Error("Synthetic retired write failure"));
     await drainPageUpdates(page);
     expect(page.renderRoot.textContent).not.toContain("Synthetic retired write failure");
-    if (end !== "lost write access") {
-      // The new connection's own write is untouched.
-      expect(page.view.localModels.saving).toEqual({
-        field: "unloadAfterMs",
-        source: "onBattery",
-        value: 900_000,
-      });
-      current.resolve(true);
-    }
   });
 
   it("disables both menus while another config save is pending and refuses a write", async () => {

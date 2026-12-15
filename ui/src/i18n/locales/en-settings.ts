@@ -1514,7 +1514,7 @@ const enSettings = {
       unloadAfter: "Unload after",
       unloadAfterHelp: "Unload the model when this much time has passed since the last reply.",
       never: "Never",
-      note: "Applies to local models that OpenClaw manages on this computer.",
+      note: "Applies to model servers OpenClaw starts on this computer (localService), including embedding servers.",
       providerAfter: "{provider} unloads after {time}",
       providerNever: "{provider} never unloads",
       providerOverride:
