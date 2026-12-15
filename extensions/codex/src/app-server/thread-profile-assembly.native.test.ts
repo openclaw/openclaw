@@ -35,6 +35,7 @@ it.for([
   { profileId: "openclaw/base", nativeFile: false },
 ])(
   "assembles $profileId with native file=$nativeFile through start and cold resume",
+  { timeout: 75_000 },
   async ({ profileId, nativeFile }, context) => {
     const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
       context.onTestFinished(async () => {
@@ -235,5 +236,4 @@ it.for([
       }
     }
   },
-  75_000,
 );
