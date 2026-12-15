@@ -309,6 +309,42 @@ it.each([{ tag: "beta" }, { channel: "beta" }])(
   },
 );
 
+it("previews the same beta channel as apply when the override is openclaw@latest", async () => {
+  vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", "openclaw@latest");
+  native.metadata.mockImplementation(async ({ target }: { target: string }) => ({
+    version: target === "beta" ? "2026.12.12-beta.3" : "2026.12.11",
+    nodeEngine: native.engine,
+  }));
+  const actual = await vi.importActual<typeof targetModule>("./target.js");
+  const applied = await actual.resolveTarget({ kind: "package", channel: "beta" });
+  expect(applied).toMatchObject({ spec: "openclaw@2026.12.12-beta.3" });
+  await updateCommand({ dryRun: true, json: true, channel: "beta" });
+  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+    expect.objectContaining({ tag: "openclaw@2026.12.12-beta.3", targetVersion: applied.version }),
+  );
+  expect(native.install).not.toHaveBeenCalled();
+});
+
+it("rejects a system service invoking the global CLI link even when it belongs to the package", async () => {
+  const link = path.join(home.home, "prefix", "bin", "openclaw");
+  const entry = path.join(native.root, "openclaw.mjs");
+  await fs.mkdir(path.dirname(link), { recursive: true });
+  await fs.writeFile(entry, "");
+  await fs.symlink(entry, link);
+  const mismatch = serviceAccountMismatch();
+  mismatch.mismatch.programArguments = [link, "gateway", "run"];
+  native.command.mockRejectedValue(mismatch);
+  for (const dryRun of [true, false]) {
+    await expect(updateCommand({ dryRun, yes: true, tag: "2026.11.29" })).rejects.toThrow(
+      "not an absolute Node/Bun runtime",
+    );
+  }
+  expect(native.probe).not.toHaveBeenCalled();
+  expect(native.install).not.toHaveBeenCalled();
+  expect(native.restart).not.toHaveBeenCalled();
+  expect(defaultRuntime.log).not.toHaveBeenCalledWith(expect.stringContaining("Replace only"));
+});
+
 it("refuses the main shorthand before a system service preview can query npm", async () => {
   const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
   await expect(updateCommand({ dryRun: true, json: true, tag: "openclaw@MAIN" })).rejects.toEqual(

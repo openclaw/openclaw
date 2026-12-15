@@ -39,11 +39,9 @@ import { channelToNpmTag, resolveEffectiveUpdateChannel } from "../infra/update-
 import { fetchNpmPackageTargetStatus } from "../infra/update-check-package-target.js";
 import { resolveNpmChannelTag } from "../infra/update-check.js";
 import {
-  canResolveRegistryVersionForPackageTarget,
   createGlobalInstallEnv,
   detectGlobalInstallManagerForRoot,
   isMainPackageTarget,
-  resolveGlobalInstallSpec,
   resolveGlobalInstallTarget,
   resolveNpmLifecyclePolicyGate,
 } from "../infra/update-global.js";
@@ -54,7 +52,7 @@ import { UPDATE_GLOBAL_PERMISSION_REASON } from "../shared/update-outcome.js";
 import { VERSION } from "../version.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS } from "./run.js";
-import { resolveTarget } from "./target.js";
+import { resolvePackageTargetSelector, resolveTarget } from "./target.js";
 
 async function answersStarted(host: string, port: number): Promise<boolean> {
   for (const request of [httpRequest, httpsRequest]) {
@@ -252,16 +250,21 @@ export async function updateSystemServicePackage(
     timeoutMs: remaining(),
   });
   await assertGlobalUpdateOwner({ root, installKind: "package", timeoutMs: remaining() });
+  const executable = unit.programArguments[0] ?? "";
+  const bun = isBunRuntime(executable);
+  const nextStep = `Select a compatible runtime in ${unit.unitName}'s ExecStart and ensure it can run as ${unit.serviceUser}, then retry. The package was not changed.`;
+  if (!path.isAbsolute(executable) || (!bun && !isNodeRuntime(executable))) {
+    throw new Error(
+      `The recorded executable ${JSON.stringify(executable)} is not an absolute Node/Bun runtime. Use a direct runtime command, for example ExecStart=/usr/bin/node /usr/lib/node_modules/openclaw/openclaw.mjs gateway run (or an absolute compatible Bun path), not ExecStart=/usr/bin/openclaw gateway run. Preserve the unit's existing arguments and selectors. ${nextStep}`,
+    );
+  }
   if (opts.dryRun) {
     const lifecycle = resolveNpmLifecyclePolicyGate(installTarget);
     if (lifecycle.error) {
       return await refuse({ reason: "npm-lifecycle-policy-preflight", message: lifecycle.error });
     }
     // A preview must not pack artifacts or require the registry to confirm an exact version.
-    const selector = tag ?? channelToNpmTag(effectiveChannel);
-    const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: selector });
-    const registry =
-      canResolveRegistryVersionForPackageTarget(spec) && spec === `openclaw@${selector}`;
+    const { spec, registry } = resolvePackageTargetSelector(tag);
     const resolved = !registry
       ? null
       : tag
@@ -271,7 +274,9 @@ export async function updateSystemServicePackage(
     if (targetVersion && !isExactRegistryVersion(targetVersion)) {
       throw new Error(`The package registry returned an invalid version: ${targetVersion}.`);
     }
-    const selected = targetVersion ? `openclaw@${targetVersion}` : spec;
+    const selected = registry
+      ? `openclaw@${targetVersion ?? tag ?? channelToNpmTag(effectiveChannel)}`
+      : spec;
     const admission = await checkGlobalPackageUpdateAdmission(installTarget, "openclaw");
     const restart = opts.restart !== false;
     const actions = [
@@ -356,18 +361,10 @@ export async function updateSystemServicePackage(
       throw new Error("Downgrade not confirmed. Nothing changed.");
     }
   }
-  const executable = unit.programArguments[0] ?? "";
-  const bun = isBunRuntime(executable);
-  const nextStep = `Select a compatible runtime in ${unit.unitName}'s ExecStart and ensure it can run as ${unit.serviceUser}, then retry. The package was not changed.`;
   const runuser = await findRootOwnedRunuser();
   if (!runuser) {
     throw new Error(
       "No root-owned runuser was found. Install util-linux's runuser and retry. The package was not changed.",
-    );
-  }
-  if (!path.isAbsolute(executable) || (!bun && !isNodeRuntime(executable))) {
-    throw new Error(
-      `The recorded executable ${JSON.stringify(executable)} is not an absolute Node/Bun runtime. Use a direct runtime command, for example ExecStart=/usr/bin/node /usr/lib/node_modules/openclaw/openclaw.mjs gateway run (or an absolute compatible Bun path), not ExecStart=/usr/bin/openclaw gateway run. Preserve the unit's existing arguments and selectors. ${nextStep}`,
     );
   }
   const account = await resolveServiceAccountName(unit.serviceUser).catch((cause: unknown) => {
