@@ -16,7 +16,10 @@ import {
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { registerContextEngineInRegistry } from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
-import { resetGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
@@ -70,7 +73,9 @@ it.each(["direct", "outer"] as const)(
       fences.push(resolveSessionTranscriptReadFence(worker.sessionTarget));
       return { bootstrapped: true };
     });
-    const assemble = vi.fn<ContextEngine["assemble"]>(async () => {
+    let writeInitiallyAvailable = false;
+    const assemble = vi.fn<ContextEngine["assemble"]>(async ({ availableTools }) => {
+      writeInitiallyAvailable = availableTools?.has("write") === true;
       events.push("assemble");
       fences.push(resolveSessionTranscriptReadFence(worker.sessionTarget));
       return {
@@ -128,6 +133,13 @@ it.each(["direct", "outer"] as const)(
     expect(registerContextEngineInRegistry(registry, engineId, () => engine, "core")).toEqual({
       ok: true,
     });
+    registry.typedHooks.push({
+      pluginId: "policy",
+      hookName: "before_prompt_build",
+      handler: async () => ({ toolsAllow: ["read"] }),
+      source: "test",
+    });
+    initializeGlobalHookRunner(registry);
     const lease =
       owner === "outer"
         ? await withPluginRuntimeGenerationScope(runtime.snapshot, () =>
@@ -180,7 +192,7 @@ it.each(["direct", "outer"] as const)(
           config,
           pluginGeneration: runtime.pluginGeneration,
           contextTokenBudget: 32_768,
-          toolsAllow: ["read"],
+          toolsAllow: ["read", "write"],
           userTurnTranscriptRecorder: recorder,
           ...(lease
             ? { contextEngineLogicalTurnLease: lease, onContextEngineTurnCandidate: candidate }
@@ -203,6 +215,7 @@ it.each(["direct", "outer"] as const)(
         limits: { promptTokenBudget: 32_768 },
       });
       const assembly = assemble.mock.calls[0]?.[0];
+      expect(writeInitiallyAvailable).toBe(true);
       expect(assembly).toMatchObject({
         model: input.model,
         prompt: input.prompt,
@@ -212,7 +225,8 @@ it.each(["direct", "outer"] as const)(
       expect(assembly?.tokenBudget).toBeGreaterThan(0);
       expect(assembly?.tokenBudget).toBeLessThan(32_768);
       const assignment = launchTurn.mock.calls[0]?.[0].plan.assignment;
-      expect(assignment?.systemPrompt).toContain("Selected engine memory enrichment.");
+      expect(assignment?.toolAuthority.allowedToolNames).toEqual(["read"]);
+      expect(assignment?.systemPrompt?.split("Selected engine memory enrichment.")).toHaveLength(2);
       expect(JSON.stringify(assignment?.initialMessages)).toContain(history);
       expect(JSON.stringify(assignment?.initialMessages)).not.toContain("Unassembled history");
       expect(commitTurn).not.toHaveBeenCalled();
