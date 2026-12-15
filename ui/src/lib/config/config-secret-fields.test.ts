@@ -35,7 +35,6 @@ function fixture() {
       state: {
         configSnapshot: { hash: "h1", config: { gateway: { port: 1 } } },
         configForm: { gateway: { port: 2 } },
-        applySessionKey: "main",
       },
       refresh: vi.fn(async () => undefined),
       runExternalMutation,
@@ -61,13 +60,11 @@ describe("configSecretFields", () => {
     expect(context.runtimeConfig.state.configForm).toEqual({ gateway: { port: 2 } });
 
     await expect(fields.save(path, "abc")).resolves.toEqual({ ok: true });
-    expect(request).toHaveBeenCalledWith(
-      "config.patch",
-      expect.objectContaining({
-        baseHash: "h1",
-        raw: JSON.stringify({ gateway: { auth: { token: "abc" } } }),
-      }),
-    );
+    expect(request).toHaveBeenCalledWith("config.patch", {
+      baseHash: "h1",
+      raw: JSON.stringify({ gateway: { auth: { token: "abc" } } }),
+      note: "settings: update gateway.auth.token",
+    });
   });
 
   it("keeps array rows apart", () => {

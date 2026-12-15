@@ -158,7 +158,6 @@ export function createRuntimeConfigCapability(
     }
     state.client = snapshot.client;
     state.connected = snapshot.phase === "connected";
-    state.applySessionKey = snapshot.sessionKey;
     if (
       state.connected &&
       state.client &&
