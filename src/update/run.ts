@@ -694,7 +694,7 @@ export async function prepareUpdate(params: {
         }
         if (rollbackRoot && !layoutRebuilt) {
           layoutRebuilt = await selectsRollback(rollbackRoot).catch(
-            (e) => !hasErrnoCode(e, "ENOENT"),
+            (error: unknown) => !hasErrnoCode(error, "ENOENT"),
           );
           if (!layoutRebuilt) {
             await discardBuild(rollbackRoot);
