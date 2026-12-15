@@ -172,6 +172,7 @@ export default defineSingleProviderPluginEntry({
       family: "openai-compatible",
       dropReasoningFromHistory: false,
     }),
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: createBasetenThinkingWrapper,
     wrapSimpleCompletionStreamFn: createBasetenThinkingWrapper,
     resolveThinkingProfile: ({ modelId }) => {

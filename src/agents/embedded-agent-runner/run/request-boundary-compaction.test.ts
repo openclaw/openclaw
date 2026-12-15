@@ -1021,6 +1021,7 @@ describe("warm text compaction at the request boundary", () => {
       false,
       null,
     ],
+    wrappedChat("baseten", "zai-org/GLM-5.2", 262_000),
     wrappedChat("deepseek", "deepseek-v4-pro", 384_000),
     wrappedChat("zai", "glm-5.2", 131_072),
     [
