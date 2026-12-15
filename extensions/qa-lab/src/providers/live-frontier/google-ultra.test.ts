@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { proveGoogleUltraOAuthTurn, QA_GOOGLE_ULTRA_STATE_DIR } from "./google-ultra.js";
+import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  QA_GOOGLE_ULTRA_STATE_DIR,
+} from "../../google-ultra-admission.js";
+import { proveGoogleUltraOAuthTurn } from "./google-ultra.js";
 
 const { run, tmp } = vi.hoisted(() => ({ run: vi.fn(), tmp: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/process-runtime", () => ({ runUtf8CommandWithTimeout: run }));
@@ -26,7 +30,7 @@ async function setup() {
     [state, outputDir, tempRoot].map((folder) => fs.mkdir(folder, { mode: 0o700 })),
   );
   tmp.mockReturnValue(tempRoot);
-  vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, state);
+  vi.stubEnv(QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR, state);
   const env = {
     providerMode: "live-frontier",
     primaryModel: "google/gemini-3.5-flash-lite",
@@ -58,6 +62,17 @@ describe.skipIf(process.platform === "win32")("QA live Ultra worker boundary", (
     expect(await fs.readdir(tempRoot)).toEqual([]);
   });
 
+  it("does not use an ambient operator selector without a CLI handoff", async () => {
+    const { env, state } = await setup();
+    vi.stubEnv(QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR, undefined);
+    vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, state);
+    await expect(proveGoogleUltraOAuthTurn(env, new AbortController().signal)).rejects.toThrow(
+      "explicit local QA CLI",
+    );
+    expect(tmp).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("never treats worker output, timeout, or uncertain cleanup as proof", async () => {
     const { env } = await setup();
     for (const result of [
@@ -75,7 +90,7 @@ describe.skipIf(process.platform === "win32")("QA live Ultra worker boundary", (
   it("refuses state inside QA artifacts, mismatched mode/model and foreign source", async () => {
     const { env } = await setup();
     const signal = new AbortController().signal;
-    vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, env.outputDir);
+    vi.stubEnv(QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR, env.outputDir);
     await expect(proveGoogleUltraOAuthTurn(env, signal)).rejects.toThrow(
       "outside the checkout and QA artifacts",
     );

@@ -24,6 +24,10 @@ import {
   resolveQaEvidenceArtifactFile,
   resolveQaEvidenceProducerFile,
 } from "./evidence-gallery.js";
+import {
+  QA_GOOGLE_ULTRA_LOCAL_CLI_REQUIRED,
+  selectsGoogleUltraLiveQa,
+} from "./google-ultra-admission.js";
 import { createQaRunnerRuntime } from "./harness-runtime.js";
 import {
   createQaCaptureLifecycle,
@@ -636,6 +640,9 @@ export async function startQaLabServer(
               scenarioCatalog.scenarios,
               scorecardReport.profiles,
             );
+            if (selectsGoogleUltraLiveQa(selection.providerMode, selection.scenarioIds)) {
+              throw new Error(QA_GOOGLE_ULTRA_LOCAL_CLI_REQUIRED);
+            }
             adapterFactories =
               selection.channelDriver === "live"
                 ? (await import("./live-transports/cli.js")).listLiveTransportQaAdapterFactories()

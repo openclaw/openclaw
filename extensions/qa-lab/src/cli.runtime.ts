@@ -26,6 +26,7 @@ import {
   type QaGatewayChildCommand,
 } from "./gateway-child-command.js";
 import type { QaCliBackendAuthMode } from "./gateway-child.js";
+import { selectsGoogleUltraLiveQa } from "./google-ultra-admission.js";
 import {
   JSONL_REPLAY_NOT_RUN,
   inspectJsonlReplayFixtures,
@@ -80,7 +81,11 @@ import {
 } from "./scorecard-taxonomy.js";
 import { isQaSelfCheckSuccessful } from "./self-check.js";
 import { runQaSuiteWithInfraRetry } from "./suite-infra-retry.js";
-import { runQaFlowSuiteFromRuntime, runQaSuite } from "./suite-launch.runtime.js";
+import {
+  runQaFlowSuiteFromRuntime,
+  runQaSuite,
+  runQaSuiteFromLocalCli,
+} from "./suite-launch.runtime.js";
 import { resolveQaEfficiencyBenchmarkModels } from "./suite-model-selection.js";
 import {
   resolveQaSuiteScenarioChannel,
@@ -926,7 +931,7 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
     liveAdapterFactory?.isolatesInstances === true
       ? QA_CHANNEL_DEFAULT_SUITE_CONCURRENCY
       : undefined;
-  const runtimeResult = await runQaSuite({
+  const runParams: Parameters<typeof runQaSuite>[0] = {
     repoRoot,
     outputDir: resolveRepoRelativeOutputDir(repoRoot, opts.outputDir),
     evidenceMode: opts.evidenceMode,
@@ -976,7 +981,13 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
     ...(runtimePair ? { runtimePair } : {}),
     ...(opts.tokenEfficiency ? { runtimeSelection: "configured" } : {}),
     ...(sutOpenClawCommand ? { sutOpenClawCommand } : {}),
-  });
+  };
+  const runtimeResult = selectsGoogleUltraLiveQa(runParams.providerMode, runParams.scenarioIds)
+    ? await runQaSuiteFromLocalCli(
+        runParams,
+        opts.explicitScenarioSelection === false ? [] : (opts.scenarioIds ?? []),
+      )
+    : await runQaSuite(runParams);
   const result = runtimeResult.result;
   if (runtimeResult.executionKind === "flow") {
     process.stdout.write(`QA suite watch: ${runtimeResult.result.watchUrl}\n`);

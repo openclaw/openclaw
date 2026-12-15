@@ -3,11 +3,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  QA_GOOGLE_ULTRA_LIVE_MODEL,
+  QA_GOOGLE_ULTRA_LOCAL_CLI_REQUIRED,
+} from "../../google-ultra-admission.js";
 import { resolveQaNodeExecPath } from "../../node-exec.js";
 import type { QaGoogleUltraProof } from "../shared/google-ultra-proof.js";
-
-export const QA_GOOGLE_ULTRA_STATE_DIR = "OPENCLAW_QA_GOOGLE_ULTRA_STATE_DIR";
-export const QA_GOOGLE_ULTRA_LIVE_MODEL = "google/gemini-3.5-flash-lite";
 
 function within(root: string, target: string) {
   const relative = path.relative(root, target);
@@ -31,10 +33,13 @@ export async function proveGoogleUltraOAuthTurn(
       "Google AI Ultra proof requires the selected live source QA worker and exact Gemini model.",
     );
   }
+  const selected = process.env[QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR];
+  if (!selected) {
+    throw new Error(QA_GOOGLE_ULTRA_LOCAL_CLI_REQUIRED);
+  }
   const tempParent = resolvePreferredOpenClawTmpDir();
-  const selected = process.env[QA_GOOGLE_ULTRA_STATE_DIR];
   const state = await (async () => {
-    if (!selected || !path.isAbsolute(selected) || !process.getuid) {
+    if (!path.isAbsolute(selected) || !process.getuid) {
       return undefined;
     }
     try {

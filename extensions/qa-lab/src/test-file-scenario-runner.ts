@@ -19,6 +19,11 @@ import {
   type QaEvidenceSummaryV3Json,
   resolveQaEvidenceProfile,
 } from "./evidence-summary.js";
+import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  selectsGoogleUltraLiveQa,
+  stripGoogleUltraQaStateEnv,
+} from "./google-ultra-admission.js";
 import { sanitizeQaProgressValue } from "./progress-format.js";
 import type { QaProviderMode } from "./providers/index.js";
 import type { QaSeedScenarioWithSource, QaTestFileScenario } from "./scenario-catalog.js";
@@ -56,6 +61,7 @@ type QaTestFileScenarioRunParams = {
   env?: NodeJS.ProcessEnv;
   envMode?: "replace";
   failFast?: boolean;
+  googleUltraStateDir?: string;
   onCommandOutput?: QaScenarioCommandExecution["onOutput"];
   outputDir: string;
   primaryModel: string;
@@ -267,7 +273,9 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
     params.commandTimeoutMs,
     DEFAULT_QA_TEST_FILE_COMMAND_TIMEOUT_MS,
   );
-  const env = params.envMode === "replace" ? (params.env ?? {}) : { ...process.env, ...params.env };
+  const env = stripGoogleUltraQaStateEnv(
+    params.envMode === "replace" ? (params.env ?? {}) : { ...process.env, ...params.env },
+  );
   const launch =
     params.evidenceAnchors?.[0]?.launch ?? (await captureQaEvidenceLaunchIdentity(params.repoRoot));
   if (params.preparedDockerEvidence) {
@@ -537,7 +545,12 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
     await fs.mkdir(attemptDir);
     params.progress?.(`native ${kind} start scenario=${scenarioId} timeoutMs=${unit.timeoutMs}`);
     const result = await runQaTestFileScenario({
-      env,
+      env:
+        kind === "script" &&
+        params.googleUltraStateDir &&
+        selectsGoogleUltraLiveQa(params.providerMode, [unit.scenario.id])
+          ? { ...env, [QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR]: params.googleUltraStateDir }
+          : env,
       commandTimeoutMs,
       onCommandOutput: params.onCommandOutput,
       outputDir: attemptDir,

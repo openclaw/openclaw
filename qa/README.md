@@ -30,8 +30,9 @@ rerun just that scenario with the Crabline fixture:
 pnpm openclaw qa suite --provider-mode mock-openai --scenario google-ai-ultra-oauth
 ```
 
-Stable live proof uses the same scenario in live-frontier mode. Run it only on
-an approved source-backed QA worker, as the OS user who owns its dedicated
+Stable live proof uses the same scenario in live-frontier mode. The QA dashboard
+cannot launch it. Use the local CLI on an approved source-backed QA worker,
+as the OS user who owns its dedicated
 OpenClaw Google AI Ultra sign-in. Set `OPENCLAW_QA_GOOGLE_ULTRA_STATE_DIR` to the
 existing private (0700) state root outside the checkout and QA artifacts, and
 leave no Gateway running on that state.

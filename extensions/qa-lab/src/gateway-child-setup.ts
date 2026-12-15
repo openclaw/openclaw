@@ -25,6 +25,10 @@ import { createQaGatewayChildLogCollector } from "./gateway-child-process.js";
 import { createQaGatewayCliError, redactQaGatewayDebugText } from "./gateway-log-redaction.js";
 import { reserveQaGatewayPort } from "./gateway-port-reservation.js";
 import { createQaGatewayProcessBoundaryController } from "./gateway-process-boundary.js";
+import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  QA_GOOGLE_ULTRA_STATE_DIR,
+} from "./google-ultra-admission.js";
 import { splitQaModelRef, type QaProviderMode } from "./model-selection.js";
 import {
   normalizeQaProviderModeEnv,
@@ -103,7 +107,8 @@ export type QaGatewayChildParams = {
 const OPENCLAW_QA_CODEX_API_KEY_HANDOFF = "OPENCLAW_QA_CODEX_API_KEY_HANDOFF";
 
 const QA_GATEWAY_CHILD_BLOCKED_ENV_VARS: readonly string[] = [
-  "OPENCLAW_QA_GOOGLE_ULTRA_STATE_DIR",
+  QA_GOOGLE_ULTRA_STATE_DIR,
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
   ...SUPERVISOR_HINT_ENV_VARS,
   "VITEST",
   "VITEST_POOL_ID",

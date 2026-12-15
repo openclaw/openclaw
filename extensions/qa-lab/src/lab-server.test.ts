@@ -13,6 +13,12 @@ import {
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QaLabRunSelection, QaLabRunnerSnapshot } from "../runner-contract.js";
 import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  QA_GOOGLE_ULTRA_LIVE_MODEL,
+  QA_GOOGLE_ULTRA_SCENARIO_ID,
+  QA_GOOGLE_ULTRA_STATE_DIR,
+} from "./google-ultra-admission.js";
+import {
   observeQaLabSuiteSummary,
   writeQaLabSuiteResultFixture,
 } from "./lab-server-suite.test-support.js";
@@ -207,6 +213,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   while (cleanups.length > 0) {
     await cleanups.pop()?.();
   }
@@ -738,6 +745,28 @@ describe("qa-lab server", () => {
     }
     expect(stopped).toBe(true);
     await expect(fetch(`${lab.baseUrl}/healthz`)).rejects.toThrow();
+  });
+
+  it("denies the credentialed Google Ultra run before dashboard dispatch", async () => {
+    vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, "/synthetic/operator-profile");
+    vi.stubEnv(QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR, "/synthetic/inherited-admission");
+    const lab = await startLab();
+    const response = await postLabJson(lab.baseUrl, "/api/scenario/suite", {
+      profile: "all",
+      channelDriver: "qa-channel",
+      providerMode: "live-frontier",
+      primaryModel: QA_GOOGLE_ULTRA_LIVE_MODEL,
+      scenarioIds: [QA_GOOGLE_ULTRA_SCENARIO_ID],
+      googleUltraStateDir: "/synthetic/spoofed-admission",
+      explicitScenarioSelection: true,
+    });
+
+    expect(response.status).toBe(400);
+    const result = await response.json();
+    expect(result).toEqual({ error: expect.stringContaining("explicit local QA CLI") });
+    expect(JSON.stringify(result)).not.toContain("/synthetic/");
+    expect(suiteLaunchMock.runQaSuite).not.toHaveBeenCalled();
+    expect(liveTransportMock.listAdapterFactories).not.toHaveBeenCalled();
   });
 
   it("rejects empty and unknown explicit selections before dispatch", async () => {
