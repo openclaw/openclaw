@@ -592,17 +592,3 @@ it("accepts the displayed OS of a machine when the backend lists no OS choices",
   expect(resolveSelection).toHaveBeenCalledWith({ os: "linux", machine: "small" });
   expect(respond).toHaveBeenCalledWith(true, expect.anything(), undefined);
 });
-
-it("answers without suggestions when backend checks outlast the budget", async () => {
-  vi.useFakeTimers();
-  try {
-    vi.mocked(resolveSuggestedWorkerProfiles).mockReturnValue(new Promise(() => {}));
-    const { options, respond } = listAsOperator(["operator.admin"]);
-    const listing = environmentsHandlers["environments.list"]!(options);
-    await vi.advanceTimersByTimeAsync(3_000);
-    await listing;
-    expectRpcResult(respond, { environments: [] });
-  } finally {
-    vi.useRealTimers();
-  }
-});

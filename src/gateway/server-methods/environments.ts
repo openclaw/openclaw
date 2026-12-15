@@ -98,26 +98,6 @@ function summarizeSuggestedWorkerProfile(
 
 const MAX_SUGGESTED_WORKER_PROFILES = 64;
 const NO_SUGGESTED_WORKER_PROFILES: SuggestedWorkerProfiles = { suggestedProfiles: [] };
-const SUGGESTED_WORKER_PROFILES_BUDGET_MS = 3_000;
-
-async function withinSuggestionBudget(
-  suggestions: Promise<SuggestedWorkerProfiles>,
-): Promise<SuggestedWorkerProfiles> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const budget = new Promise<SuggestedWorkerProfiles>((resolve) => {
-    timer = setTimeout(
-      () => resolve(NO_SUGGESTED_WORKER_PROFILES),
-      SUGGESTED_WORKER_PROFILES_BUDGET_MS,
-    );
-    timer.unref?.();
-  });
-  try {
-    return await Promise.race([suggestions.catch(() => NO_SUGGESTED_WORKER_PROFILES), budget]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 function legacySuggestedWorkerProfile<T extends { unavailableReason?: string }>(
   suggestions: readonly T[],
   config: { cloudWorkers?: { profiles?: Record<string, unknown> } },
@@ -661,7 +641,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         params.includeProfiles === false ? [] : listWorkerProfilesWithMachines(context),
         params.includeProfiles === false || !isAdmin
           ? NO_SUGGESTED_WORKER_PROFILES
-          : withinSuggestionBudget(listSuggestedWorkerProfiles(context)),
+          : listSuggestedWorkerProfiles(context),
       ]);
       authority.assertCurrent();
       const dispatchableProfileIds = dispatchableWorkerProfileIds(profiles, options);

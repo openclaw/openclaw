@@ -34,9 +34,10 @@ export function draftCloudProfileSupportsExecutionMode(
 }
 
 export function defaultCloudOs(profile: DraftCloudProfile): string {
+  const enabled = profile.operatingSystems?.filter((os) => !os.disabledReason);
   return (
-    profile.operatingSystems?.find((os) => os.default)?.id ??
-    profile.operatingSystems?.[0]?.id ??
+    enabled?.find((os) => os.default)?.id ??
+    enabled?.[0]?.id ??
     profile.machines?.find((machine) => machine.os)?.os ??
     ""
   );

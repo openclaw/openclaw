@@ -350,7 +350,7 @@ it("advertises only operating systems that keep a size within the option limit",
       ? commandResult({
           stdout: JSON.stringify([
             backend("hetzner", {
-              targets: ["linux", "windows"],
+              targets: ["linux", "windows/normal"],
               classCatalog: {
                 disposition: "mapped",
                 profiles: [

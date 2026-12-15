@@ -86,24 +86,17 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
   const [suggestionOs, setSuggestionOs] = createSignal<{ id: string; os: string }>();
   const findSuggestion = (id: string) =>
     props.params.gateway.suggestedProfiles.find((entry) => entry.id === id);
-  const suggestionDefaultOs = (id: string) => {
-    const suggestion = findSuggestion(id);
-    const enabled = suggestion?.operatingSystems?.filter((option) => !option.disabledReason);
-    return enabled?.length
-      ? (enabled.find((option) => option.default) ?? enabled[0])!.id
-      : suggestion
-        ? defaultCloudOs(suggestion) || undefined
-        : undefined;
-  };
   const suggestionMachines = (id: string, os?: string) => {
     const suggestion = findSuggestion(id);
-    const effectiveOs = os ?? suggestionDefaultOs(id);
-    return suggestion && effectiveOs ? cloudMachinesForOs(suggestion, effectiveOs) : [];
+    return suggestion ? cloudMachinesForOs(suggestion, os || defaultCloudOs(suggestion)) : [];
   };
   const adoptSuggestedProfile = (id: string, chosenMachine?: string, chosenOs?: string) => {
     const pendingOs = suggestionOs();
+    const suggestion = findSuggestion(id);
     const os =
-      chosenOs ?? (pendingOs?.id === id ? pendingOs.os : undefined) ?? suggestionDefaultOs(id);
+      chosenOs ??
+      (pendingOs?.id === id ? pendingOs.os : undefined) ??
+      (suggestion ? defaultCloudOs(suggestion) || undefined : undefined);
     const machines = suggestionMachines(id, os);
     const machineId = chosenMachine ?? (machines.length === 1 ? machines[0]!.id : undefined);
     void props.params.place.suggestedCloudProfile.adopt(

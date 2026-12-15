@@ -182,6 +182,31 @@ describe("Where chip", () => {
     expect(onAdoptSuggestedProfile.mock.calls).toEqual([["aws", { os: "macos", machine: "mac" }]]);
   });
 
+  it("waits for a size choice when sizes have no operating system", async () => {
+    const onAdoptSuggestedProfile = vi.fn();
+    const container = await renderPicker(
+      true,
+      undefined,
+      { cloudProfiles: [] },
+      {
+        suggestedProfiles: [
+          {
+            id: "custom",
+            providerId: "crabbox",
+            providerDisplayId: "custom",
+            machines: [
+              { id: "tiny", label: "tiny" },
+              { id: "standard", label: "standard" },
+            ],
+          },
+        ],
+        onAdoptSuggestedProfile,
+      },
+    );
+    option(container, "suggested-cloud:custom")?.click();
+    expect(onAdoptSuggestedProfile).not.toHaveBeenCalled();
+  });
+
   it("tells same-provider suggestions apart by profile id", async () => {
     const container = await renderPicker(
       true,
