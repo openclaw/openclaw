@@ -519,10 +519,12 @@ export async function processGatewayAllowlist(
       : allowAlwaysPersistence;
   const approvalAllowedDecisions = resolveExecApprovalAllowedDecisions({
     ask: hostAsk,
+    allowAlways: evaluationPolicySnapshot.allowAlways,
     allowAlwaysPersistence: approvalAllowAlwaysPersistence,
   });
   const approvalUnavailableDecisions = resolveExecApprovalUnavailableDecisions({
     ask: hostAsk,
+    allowAlways: evaluationPolicySnapshot.allowAlways,
     allowAlwaysPersistence: approvalAllowAlwaysPersistence,
   });
   const unavailableDecisionRequestParams =
