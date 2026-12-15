@@ -63,7 +63,7 @@ it("releases a cancelled self-followup's turn context while its command is runni
   owner = SessionFollowupCompletion.bind({
     ...owner.request,
     targetSessionKey: owner.request.requesterSessionKey,
-    custody: { signal: controller.signal, assertCurrent: noop, release: noop },
+    custody: { ...owner.request.custody, signal: controller.signal, release: noop },
   });
   owner.markAccepted(owner.runId);
   const command = createProcessSessionFixture({ id: "self-followup-command", backgrounded: true });
