@@ -4,10 +4,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
   NODE_WORKER_WORKSPACE_EXEC_COMMAND,
 } from "../../infra/node-commands.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
+import {
+  parseNodeWorkerSandboxExecRequest,
+  type NodeWorkerSandboxExecRequest,
+} from "../../worker/node-sandbox-exec-protocol.js";
 import {
   NODE_WORKSPACE_DRAIN_COMMAND,
   NODE_WORKSPACE_VALIDATE_DEVICE_FOLDER_COMMAND,
@@ -15,14 +21,12 @@ import {
   type NodeWorkerWorkspaceExecInput,
 } from "../../worker/node-workspace-protocol.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
-import type { createDeviceWorkerRuntime } from "./device-provider.js";
 import { createNodeWorkerTunnelManager } from "./node-worker-tunnel.js";
 import {
   createManager,
   environment,
   startRequest,
   transport,
-  tunnelLaunchPlan,
 } from "./node-worker-tunnel.test-support.js";
 import type { NodeWorkerWorkspaceBinding } from "./node-worker-tunnel.types.js";
 
@@ -31,9 +35,8 @@ const nodeCommand = (source: string) => ({
   argv: [path.basename(process.execPath), "-e", source],
   transportRetry: "never" as const,
 });
-type LaunchNodeWorker = ReturnType<typeof createDeviceWorkerRuntime>["launchNodeWorker"];
 
-async function fixture(launchNodeWorker: LaunchNodeWorker = vi.fn()) {
+async function fixture() {
   const root = tempDirs.make("node-device-folder-tunnel-");
   const folder = path.join(root, "user-folder");
   const alias = path.join(root, "folder-alias");
@@ -68,10 +71,7 @@ async function fixture(launchNodeWorker: LaunchNodeWorker = vi.fn()) {
   record.profileSnapshot = { ...record.profileSnapshot, executionMode: "remote-exec" };
   const managers: ReturnType<typeof createNodeWorkerTunnelManager>[] = [];
   const manager = (binding?: NodeWorkerWorkspaceBinding) => {
-    const value = createManager(record, {
-      getTransport: () => nodeTransport,
-      launchNodeWorker,
-    });
+    const value = createManager(record, { getTransport: () => nodeTransport });
     if (binding) {
       value.bindWorkspaceBindingResolver(async () => binding);
     }
@@ -102,47 +102,87 @@ async function fixture(launchNodeWorker: LaunchNodeWorker = vi.fn()) {
 }
 
 describe("device-folder tunnel", () => {
-  it("carries the bound session into a hosted turn's folder acquisition", async () => {
-    const launchNodeWorker = vi.fn<LaunchNodeWorker>(async ({ input }) => {
-      const acquisition = await test.runtime.acquirePreparedWorkspace({
-        gatewayNamespace: input.gatewayNamespace,
-        environmentId: input.descriptor.admission.environmentId,
-        sessionId: input.descriptor.admission.sessionId,
-        ownerEpoch: input.descriptor.admission.ownerEpoch,
-        workspaceDir: input.descriptor.assignment.workspaceDir,
-        sessionKey: input.sessionKey,
-      });
-      expect(acquisition?.workspaceDir).toBe(test.folder);
-      acquisition?.release();
-      return {
-        launchId: input.launchId,
-        planHash: "b".repeat(64),
+  it("opens remote-exec sandbox processes in the bound folder for its bound session", async () => {
+    await using test = await fixture();
+    const sessionKey = "agent:main:folder-turn";
+    const manager = test.manager();
+    const handle = await manager.start(test.request);
+    await handle.syncWorkspace({ ...test.sync(), sessionKey });
+    let binding: NodeWorkerWorkspaceBinding = {
+      source: { kind: "device-folder", deviceId: "another-node", path: test.folder },
+      manifestRef: DEVICE_FOLDER_MANIFEST_REF,
+      remoteWorkspaceDir: test.folder,
+      sessionKey,
+    };
+    manager.bindWorkspaceBindingResolver(async () => binding);
+    const nodes = await test.nodeTransport.listCurrentNodes();
+    nodes[0]!.workerHost.sandboxExec = NODE_WORKER_SANDBOX_EXEC_VERSION;
+    const opened: NodeWorkerSandboxExecRequest[] = [];
+    const openDuplex = vi.fn<NonNullable<NodeWorkerSupervisorTransport["openDuplex"]>>(
+      async (request) => {
+        expect(request.command).toBe(NODE_WORKER_SANDBOX_EXEC_COMMAND);
+        expect(request.isDispatchAuthorized()).toBe(true);
+        const params = parseNodeWorkerSandboxExecRequest(JSON.stringify(request.params));
+        opened.push(params);
+        const acquisition = await test.runtime.acquireManagedWorkspaceAsync({
+          workspaceDir: params.workspaceDir,
+          environmentId: params.environmentId,
+          sessionId: params.sessionId,
+          ownerEpoch: params.ownerEpoch,
+          sessionKey: params.sessionKey,
+        });
+        expect(acquisition.workspaceDir).toBe(test.folder);
+        acquisition.release();
+        return {
+          send: async () => {},
+          onMessage: () => () => {},
+          closed: Promise.resolve(),
+          close: () => {},
+        };
+      },
+    );
+    test.nodeTransport.openDuplex = openDuplex;
+    const open = () =>
+      manager.openSandboxProcess(
+        {
+          environmentId: "environment-1",
+          ownerEpoch: 2,
+          sessionId: "session-1",
+          sessionKey,
+          workspaceDir: test.folder,
+        },
+        {
+          argv: ["pwd"],
+          cwd: test.folder,
+          env: {},
+          stdin: "pipe-closed",
+          pty: false,
+          signal: new AbortController().signal,
+          assertCurrent: () => {},
+        },
+      );
+
+    await expect(open()).rejects.toThrow("Attached environment node workspace is unavailable");
+    expect(openDuplex).not.toHaveBeenCalled();
+    binding = {
+      ...binding,
+      source: { kind: "device-folder", deviceId: "node-1", path: test.folder },
+    };
+    await open();
+    expect(opened).toEqual([
+      {
         environmentId: "environment-1",
         sessionId: "session-1",
+        sessionKey,
         ownerEpoch: 2,
-        placementGeneration: 1,
-        runId: "run-1",
-        state: "completed",
-        resultJson: "{}",
-      };
-    });
-    await using test = await fixture(launchNodeWorker);
-    const handle = await test.manager().start({ ...test.request, executionMode: "worker-turn" });
-    await handle.syncWorkspace({
-      ...test.sync(),
-      sessionKey: "agent:main:folder-turn",
-    });
-    await handle.launchTurn({
-      plan: tunnelLaunchPlan(test.folder),
-      turnClaim: {
-        sessionId: "session-1",
-        claimId: "claim-1",
-        runId: "run-1",
-        placementGeneration: 1,
-        owner: { kind: "worker", environmentId: "environment-1", ownerEpoch: 2 },
+        workspaceDir: test.folder,
+        cwd: test.folder,
+        argv: ["pwd"],
+        env: {},
+        stdin: "pipe-closed",
+        pty: false,
       },
-    });
-    expect(launchNodeWorker).toHaveBeenCalledOnce();
+    ]);
     expect(await fs.readdir(test.folder)).toEqual(["existing.txt"]);
   });
 
