@@ -11,7 +11,10 @@ import {
   type RpcSourceRef,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { sessionTargetOwnersMatch } from "../../../sessions/session-controller.target.js";
-import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
+import {
+  isDashboardSessionKey,
+  isOneShotRunSessionKey,
+} from "../../../sessions/session-key-utils.js";
 import {
   captureExecRequestCancellation,
   stopSessionExecProcesses,
@@ -160,7 +163,10 @@ function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
         !hasSubagentRunEnded(run) ||
         isYieldedSubagentRun(run) ||
         run.suppressAnnounceReason === "steer-restart" ||
-        run.spawnMode === "session",
+        run.spawnMode === "session" ||
+        (run.requesterSessionKey === childSessionKey &&
+          run.expectsCompletionMessage === false &&
+          !isOneShotRunSessionKey(childSessionKey)),
     )
   ) {
     return undefined;

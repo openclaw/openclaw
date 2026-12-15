@@ -27,6 +27,9 @@ import {
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
+import * as gateway from "../gateway/call.js";
+import { registerPluginSubagentRunFromGateway } from "../gateway/server-methods/agent-subagent-registration.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
@@ -46,7 +49,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { readAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
-import { getSession, waitForExecScope } from "./bash-process-registry.js";
+import { getFinishedSession, getSession, waitForExecScope } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import {
   awaitExecsForYield,
@@ -70,6 +73,10 @@ import {
   preparePluginToolExecutionCapabilities,
   type PluginToolExecutionCapabilities,
 } from "./plugin-tool-execution.js";
+import {
+  getSubagentRunByChildSessionKey,
+  resetSubagentRegistryForTests,
+} from "./subagents/registry/subagent-registry.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
@@ -639,6 +646,63 @@ function waitForRelease(release: string) {
   onTestFinished(() => fs.writeFile(release, "release").catch(() => {}));
   return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { watcher.close(); process.stdout.write("WAITER_DONE"); } }; const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, done); done();`;
 }
+
+test.for([
+  { sessionKey: "agent:main:main", result: "wakes the chat once", hidden: false },
+  { sessionKey: "agent:main:subagent:worker", result: "stops the worker command", hidden: true },
+])("$result after a requesterless plugin turn", async ({ sessionKey, hidden }, { signal }) => {
+  const runId = hidden ? "plugin-worker" : "plugin-chat";
+  const release = path.join(state.workspaceDir, runId);
+  await seedOrigin(sessionKey);
+  const entry = expectDefined(loadSessionEntry({ agentId: "main", sessionKey }), "plugin session");
+  vi.spyOn(gateway, "callGateway").mockReturnValueOnce(createDeferredCore<never>().promise);
+  await registerPluginSubagentRunFromGateway({
+    runId,
+    childAgentId: "main",
+    childSessionKey: sessionKey,
+    agentDir: state.agentDir(),
+    workspaceDir: state.workspaceDir,
+    task: "start a command",
+    pluginId: "workboard",
+    assertCurrent: () => entry,
+  });
+  try {
+    const exec = backgroundExec(sessionKey, { agentId: "main", runId });
+    const started = runningSession((await exec("plugin-exec", waitForRelease(release))).details);
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      sessionId: entry.sessionId,
+      stream: "lifecycle",
+      data: { phase: "end" },
+    });
+    await vi.waitFor(async () => {
+      expect((await getSubagentRunByChildSessionKey(sessionKey))?.cleanupCompletedAt).toBeDefined();
+    }, WAKE_WAIT);
+    if (hidden) {
+      await vi.waitFor(
+        () => expect(getFinishedSession(started.sessionId)?.exitReason).toBe("manual-cancel"),
+        WAKE_WAIT,
+      );
+      expect(receipts).toHaveLength(0);
+      return;
+    }
+    expect(started.followUp).toContain("Its exit wakes this conversation");
+    expect(getFinishedSession(started.sessionId)?.exitReason).toBeUndefined();
+    await fs.writeFile(release, "release");
+    await withinTest(waitForExecScope(sessionKey), signal);
+    await completion(signal);
+    expect(receipts).toHaveLength(1);
+    expect(model).toHaveBeenCalledOnce();
+    const [params] = expectDefined(model.mock.calls[0], "completion turn");
+    expect(params.sessionKey).toBe(sessionKey);
+    expect(params.prompt).toContain("WAITER_DONE");
+  } finally {
+    await fs.writeFile(release, "release");
+    await waitForExecScope(sessionKey);
+    await resetSubagentRegistryForTests({ persist: false });
+  }
+});
 
 test("tells a woken conversation to end its wait and names its other running commands", async ({
   signal,
