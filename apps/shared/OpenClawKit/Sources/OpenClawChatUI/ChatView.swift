@@ -7,7 +7,11 @@ import UIKit
 #endif
 
 private struct ChatMessageActionText: Identifiable {
-    let id: UUID
+    let message: OpenClawChatMessage
+    var id: UUID {
+        self.message.id
+    }
+
     let text: String
     let canReply: Bool
     let canListen: Bool
@@ -16,7 +20,7 @@ private struct ChatMessageActionText: Identifiable {
         let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let text = ChatMessageVisibleText.copyText(in: message)
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        self.id = message.id
+        self.message = message
         self.text = text
         self.canListen = role == "assistant" && hasText
         self.canReply = (role == "user" || role == "assistant") && hasText
@@ -69,6 +73,7 @@ public struct OpenClawChatView: View {
     #if os(iOS)
     @State private var completedMarkdown = ChatCompletedMarkdownCache()
     @State private var selectedText: ChatMessageActionText?
+    @State private var focusAfterTextSelection = false
     @State private var selectedWork: ChatToolSheetSelection?
     #else
     @State private var turnRecapResolver = ChatTurnRecapResolver()
@@ -225,8 +230,8 @@ public struct OpenClawChatView: View {
                 self.viewModel.switchSession(to: key)
             }
         }
-        .sheet(item: self.$selectedText) {
-            ChatSelectableTextSheet(text: $0.text)
+        .sheet(item: self.$selectedText, onDismiss: self.focusSelectedExcerpt) { content in
+            ChatSelectableTextSheet(text: content.text, onSelect: self.excerptAction(for: content.message))
         }
         #endif
         .environment(self.viewModel)
@@ -328,10 +333,12 @@ extension OpenClawChatView {
             #if !os(iOS)
             if self.showsComposer { self.turnRecapRow.chatColumn(column) }
             #endif
-            self.swarmProgress
-                .chatColumn(column)
-                .padding(.vertical, Layout.swarmPaddingVertical)
-                .padding(.top, Layout.stackSpacing)
+            if !ChatActivityDock.usesSwarmPills || !self.showsComposer {
+                self.swarmProgress
+                    .chatColumn(column)
+                    .padding(.vertical, Layout.swarmPaddingVertical)
+                    .padding(.top, Layout.stackSpacing)
+            }
             if self.showsComposer {
                 ChatActivityDock(self.viewModel, self.composerAccessory, column, self.$dismissedProgressCards)
                 #if os(iOS)
@@ -694,7 +701,6 @@ extension OpenClawChatView {
             guard self.hasPerformedInitialScroll, self.searchMessageID == nil else { return }
             self.scroll.releaseHistory()
             self.scroll.hasNewerContentBelow = false
-            // The sent message rests just above the composer until the reply outgrows the room under it.
             self.scroll.readingPosition.turnSent(
                 in: self.viewModel.transcriptMessages,
                 keyboardUp: self.isKeyboardVisible)
@@ -839,6 +845,7 @@ extension OpenClawChatView {
             hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
+        let queueContinues = ChatUserSendPresentation.queuedContinuations(in: cells, viewModel: self.viewModel)
         let ungroupedLiveCell = cells.last.flatMap { cell in
             cell.id == .live && cell.group.runID == nil ? cell : nil
         }
@@ -846,6 +853,7 @@ extension OpenClawChatView {
             ChatDeferredContent {
                 VStack(alignment: .leading, spacing: 0) {
                     self.transcriptListCell(cell, spacing: spacing, transcript: transcript, inputs: inputs)
+                        .environment(\.openClawQueueContinues, queueContinues.contains(cell.id))
                 }
             }
         }
@@ -927,6 +935,10 @@ extension OpenClawChatView {
         desktopActionGroup: ChatAssistantRunGroup?) -> some View
     {
         switch row {
+        #if os(iOS)
+        case let .message(message) where message.createdAutomations != nil:
+            if let jobs = message.createdAutomations { ChatCreatedAutomationsContent(jobs: jobs) }
+        #endif
         case let .message(message):
             self.messageRow(
                 for: message,
@@ -1258,7 +1270,6 @@ extension OpenClawChatView {
                let isPreparing = self.speechChipIsPreparing(speech, messageID: msg.id)
             {
                 ChatSpeechStatusChip(isPreparing: isPreparing) { speech.stop() }
-                    .padding(.leading, 8)
             }
             #if os(macOS)
             if self.isDesktopLayout, showsActions, isUser || self.isListenable(msg) {
@@ -1338,7 +1349,9 @@ extension OpenClawChatView {
                     self.reactionPickerMessage = actionMessage
                 }
                 return pill.content.map { AnyView($0) }
-            }, send: ChatUserSendPresentation(message: msg, viewModel: self.viewModel))
+            }, send: ChatUserSendPresentation(message: msg, viewModel: self.viewModel) {
+                self.composerFocusRequest += 1
+            })
         return bubble
         #else
         return bubble
@@ -1805,6 +1818,27 @@ extension OpenClawChatView {
     #endif
 
     #if os(iOS)
+    private func focusSelectedExcerpt() {
+        guard self.focusAfterTextSelection else { return }
+        self.focusAfterTextSelection = false
+        self.composerFocusRequest += 1
+    }
+
+    private func excerptAction(for message: OpenClawChatMessage) -> ((String, ChatExcerptDestination) -> Void)? {
+        guard self.showsComposer, self.isComposerEnabled, !self.interactionsDisabled,
+              !self.viewModel.usesSuggestionComposer else { return nil }
+        return { excerpt, destination in
+            let target = OpenClawChatReplyTarget(
+                messageID: message.id,
+                excerpt: excerpt,
+                senderLabel: self.viewModel.replySenderLabel(for: message, assistantName: self.assistantName))
+            if destination == .newChat, !self.viewModel.startNewChatDraft() { return }
+            self.selectedText = nil
+            self.viewModel.replyTarget = target
+            self.focusAfterTextSelection = true
+        }
+    }
+
     @ViewBuilder
     private func selectTextButton(for message: ChatMessageActionText) -> some View {
         if !message.text.isEmpty {

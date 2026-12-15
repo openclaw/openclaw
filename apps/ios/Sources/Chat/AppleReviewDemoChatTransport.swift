@@ -462,7 +462,10 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
         if let children = try await ActivityPillsFixture.childSessions(
             parentKey: parentKey,
             stoppedAt: self.store.stoppedChildAt) { return children }
-        guard ProcessInfo.processInfo.arguments.contains("--openclaw-swarm-chat-fixture") else {
+        let mainKey = "agent:\(self.fixture.defaultAgentID):\(self.fixture.sessionKey)"
+        guard ProcessInfo.processInfo.arguments.contains("--openclaw-swarm-chat-fixture"),
+              parentKey == self.fixture.sessionKey || parentKey == mainKey
+        else {
             return OpenClawChatChildSessionsResult(rows: [], isComplete: true)
         }
         let groupID = "swarm:\(parentKey):research"
@@ -1268,6 +1271,19 @@ actor LocalFixtureChatStore {
                 text: "Read external-fixture.txt. Sent from another client.",
                 timestamp: now,
                 transcriptMessageID: "fixture-external-user")]
+        }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-template-plugin-receipts-fixture") {
+            let data = Data(#"""
+            [
+              {"role":"user","content":"Set up the weekly report template."},
+              {"role":"assistant","content":[{"type":"template_plugin_install","pluginId":"calendar-notes",
+               "packageName":"@fixture/calendar-notes","displayName":"Calendar Notes","status":"installed"}]},
+              {"role":"assistant","content":[{"type":"template_plugin_install","pluginId":"report-export",
+               "packageName":"@fixture/report-export","displayName":"Report Export","status":"error",
+               "error":"Package version unavailable."}]}
+            ]
+            """#.utf8)
+            return (try? JSONDecoder().decode([OpenClawChatMessage].self, from: data)) ?? []
         }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-system-notices-fixture") {
             return [

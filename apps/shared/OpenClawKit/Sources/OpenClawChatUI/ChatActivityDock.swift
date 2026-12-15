@@ -19,6 +19,7 @@ struct ChatActivityDock: View {
     @Environment(\.openClawOpenChildChat) private var openChildChat
     @State private var pendingChild: (key: String, name: String)?
     @State private var sheet: ChatActivitySheet?
+    @State private var failedGoal: ChatGoalPillTarget?
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
     @AppStorage(OpenClawPullRequestPillFilter.defaultsKey)
     private var pullRequestPills = OpenClawPullRequestPillFilter.all
@@ -63,6 +64,14 @@ struct ChatActivityDock: View {
         return states
     }
 
+    static var usesSwarmPills: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
     /// The Mac keeps its progress card; the phone shows the pills instead.
     static func replacesProgressCard(showsComposer: Bool) -> Bool {
         #if os(iOS)
@@ -82,7 +91,8 @@ struct ChatActivityDock: View {
         let input = self.viewModel.activityInput(approvalPending: self.approvalShown, showsProgress: showsProgress)
         let scope = self.viewModel.prVisibilityScope
         let hidden = ChatPRVisibility.shared.hidden(in: scope)
-        let allPills = ChatActivityRules.pills(input)
+        let swarms = Self.usesSwarmPills ? self.viewModel.activeSwarmGroups : []
+        let allPills = swarms.map(\.pill) + ChatActivityRules.pills(input)
         let pills = Self.visiblePills(
             allPills,
             hidden: hidden,
@@ -115,11 +125,16 @@ struct ChatActivityDock: View {
             .onChange(of: Self.pullRequestStates(allPills), initial: true) { _, states in
                 self.knownPullRequestStates.merge(states) { _, new in new }
             }
+            .alert(Text(verbatim: self.viewModel.goalChangeFailure), isPresented: Binding(
+                get: { self.failedGoal?.matchesGoal(in: self.viewModel) == true },
+                set: { if !$0 { self.failedGoal = nil } })) {}
             .task(id: childRequest) {
                 if let childRequest { await self.viewModel.loadActivityChildren(childRequest) }
             }
         if !pills.isEmpty {
             ChatActivityPillRow(
+                viewModel: self.viewModel,
+                failedGoal: self.$failedGoal,
                 pills: pills,
                 sheetIsOpen: self.sheet != nil,
                 pullRequests: self.viewModel.linkedPullRequests,
@@ -127,7 +142,7 @@ struct ChatActivityDock: View {
                 progressMenu: { self.progressMenu(hide: hideProgress) },
                 onOpen: { kind in
                     switch kind {
-                    case .subagents:
+                    case .subagents, .swarm:
                         // A child can be pushed from this sheet. Don't restore the parent's keyboard
                         // over its activity row after the child pops; the draft stays in the composer.
                         UIApplication.shared.sendAction(
@@ -135,7 +150,7 @@ struct ChatActivityDock: View {
                             to: nil,
                             from: nil,
                             for: nil)
-                        self.sheet = .subagents
+                        if case let .swarm(id) = kind { self.sheet = .swarm(id) } else { self.sheet = .subagents }
                     case .goal: self.sheet = .goal
                     case .progress: self.sheet = .progress
                     case let .pullRequest(id):

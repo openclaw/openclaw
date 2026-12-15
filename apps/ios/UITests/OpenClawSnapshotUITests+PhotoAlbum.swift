@@ -10,7 +10,7 @@ extension OpenClawSnapshotUITests {
         let draft = app.textViews["chat-message-input"]
         draft.tap()
         draft.typeText("Keep this draft")
-        let album = app.buttons["5 images"]
+        let album = app.buttons["Study 1"]
         XCTAssertTrue(album.waitForExistence(timeout: 5))
         album.tap()
         let second = app.buttons["chat-image-viewer-thumbnail-1"]
@@ -40,6 +40,26 @@ extension OpenClawSnapshotUITests {
         app.buttons["Photo"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Study 2.png"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.buttons["chat-image-viewer-thumbnail-0"].exists)
+    }
+
+    func testConsecutiveAssistantImagesScrollHorizontallyInOrder() throws {
+        let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "assistant-images")
+        self.launchApp(for: target, appearance: "light", additionalArguments: [
+            "--openclaw-photo-album-fixture", "5", "--openclaw-photo-album-assistant",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let first = app.buttons["Study 1"]
+        let second = app.buttons["Study 2"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertEqual(first.frame.minY, second.frame.minY, accuracy: 1)
+        XCTAssertLessThan(first.frame.maxX, second.frame.minX)
+        let caption = app.staticTexts["Compare the first image with the last one."]
+        XCTAssertGreaterThan(caption.frame.minY, first.frame.maxY)
+        let x = second.frame.minX
+        first.swipeLeft()
+        XCTAssertLessThan(second.frame.minX, x)
+        XCTAssertTrue(app.buttons["Study 3"].waitForExistence(timeout: 5))
+        self.attachScreenshot(named: "assistant-images")
     }
 
     func testAssistantImagesStayBetweenTheirCaptions() throws {
@@ -76,15 +96,24 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.buttons["chat-image-viewer-close"].waitForExistence(timeout: 5))
     }
 
-    func testUserImagesStillAppearAsAnAlbum() throws {
+    func testSentPhotosShowFourTilesAndOpenTheSelectedPhoto() throws {
         let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "user-images")
         self.launchApp(for: target, appearance: "light", additionalArguments: ["--openclaw-photo-album-fixture", "5"])
         let app = try XCTUnwrap(self.app)
-        XCTAssertTrue(app.buttons["5 images"].waitForExistence(timeout: 5))
+        let tiles = (1...4).map { app.buttons["Study \($0)"] }
+        XCTAssertTrue(tiles[3].waitForExistence(timeout: 5))
+        XCTAssertEqual(tiles[3].value as? String, "5 images")
+        XCTAssertFalse(app.buttons["Study 5"].exists)
+        XCTAssertEqual(tiles[0].frame.minY, tiles[1].frame.minY, accuracy: 1)
+        XCTAssertEqual(tiles[0].frame.minX, tiles[2].frame.minX, accuracy: 1)
+        XCTAssertLessThan(tiles[0].frame.maxX, tiles[1].frame.minX)
+        XCTAssertLessThan(tiles[0].frame.maxY, tiles[2].frame.minY)
         self.attachScreenshot(named: "user-images")
+        tiles[3].tap()
+        XCTAssertTrue(app.staticTexts["Study 4.png"].waitForExistence(timeout: 5))
     }
 
-    func testPhotoStackRetriesFailedCoverThumbnail() throws {
+    func testPhotoGridRetriesFailedThumbnail() throws {
         let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "photo-album-retry")
         self.launchApp(for: target, appearance: "dark", additionalArguments: [
             "--openclaw-photo-album-fixture", "9", "--openclaw-photo-album-fail-cover-once",
@@ -94,22 +123,20 @@ extension OpenClawSnapshotUITests {
         let retry = app.buttons["Try again"]
         XCTAssertTrue(error.waitForExistence(timeout: 5))
         XCTAssertTrue(retry.isHittable)
-        XCTAssertTrue(app.buttons["9 images"].isHittable, "The gallery must remain available on failure")
-        self.attachScreenshot(named: "photo-stack-cover-failed")
+        XCTAssertTrue(app.buttons["Study 1"].isHittable, "The gallery must remain available on failure")
+        self.attachScreenshot(named: "photo-grid-tile-failed")
 
         retry.tap()
         XCTAssertTrue(error.waitForNonExistence(timeout: 5), "The image must load after retry")
         XCTAssertFalse(retry.exists)
-        self.attachScreenshot(named: "photo-stack-cover-recovered")
+        self.attachScreenshot(named: "photo-grid-tile-recovered")
     }
 
-    func testPhotoStackOpensAtFirstImageAndPagesThroughTheEntireMessage() throws {
+    func testPhotoGridOpensAtFirstImageAndPagesThroughTheEntireMessage() throws {
         let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "photo-album")
         self.launchApp(for: target, appearance: "dark", additionalArguments: ["--openclaw-photo-album-fixture", "9"])
         let app = try XCTUnwrap(self.app)
-        // On the base, tap the first tile instead: the actual viewer opens, but only has four pages.
-        let album = app.buttons["9 images"]
-        let opener = album.waitForExistence(timeout: 2) ? album : app.buttons["Study 1"]
+        let opener = app.buttons["Study 1"]
         XCTAssertTrue(opener.waitForExistence(timeout: 5))
         opener.tap()
         // The bar's combined element shares the position text's identifier; match by label.
