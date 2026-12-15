@@ -122,14 +122,19 @@ it("sends ready ingress to the prepared Gateway, not the Lab origin, and cleans 
   await adapter.waitReady({ gateway: { call } });
   expect(call).toHaveBeenCalledTimes(statuses.length);
   expect(inboundActivity).toBeUndefined();
-  await prepare(webhookUrl);
+  const { msteamsNativeMessageId } = (await prepare(webhookUrl)) as {
+    msteamsNativeMessageId: (busId: string) => string | undefined;
+  };
 
-  await adapter.sendInbound({
+  const inbound = await adapter.sendInbound({
     ...channelMessage,
     text: "@openclaw qa ingress",
     threadId: "thread-root",
     replyToId: "quoted-parent",
   });
+  expect(inboundActivity).toHaveProperty("id", msteamsNativeMessageId(inbound.id));
+  expect(msteamsNativeMessageId(inbound.id)).not.toBe(inbound.id);
+  expect(msteamsNativeMessageId("unknown-bus-message")).toBeUndefined();
   expect(inboundPath).toBe("/api/messages");
   expect(inboundAuthorization).toBe(`Bearer ${bootstrapConfig.botToken}`);
   const nativeThread = "19:qa-primary@thread.tacv2;messageid=thread-root";
@@ -162,6 +167,9 @@ it("sends ready ingress to the prepared Gateway, not the Lab origin, and cleans 
     },
   );
   expect(outboundResponse.status).toBe(200);
+  const outboundReceipt = (await outboundResponse.json()) as { id: string };
+  expect(msteamsNativeMessageId("bus-outbound-1")).toBe(outboundReceipt.id);
+  expect(outboundReceipt.id).not.toBe("bus-outbound-1");
   expect(addOutboundMessage).toHaveBeenCalledWith({
     accountId: "default",
     senderId: "qa-msteams-app",
@@ -183,6 +191,9 @@ it("sends ready ingress to the prepared Gateway, not the Lab origin, and cleans 
     expect(inboundActivity).toHaveProperty("channelData", { tenant: { id: "qa-msteams-tenant" } });
   }
   expect(lab).not.toHaveBeenCalled();
+  await adapter.resetTransport?.();
+  expect(msteamsNativeMessageId(inbound.id)).toBeUndefined();
+  expect(msteamsNativeMessageId("bus-outbound-1")).toBeUndefined();
   await cleanup();
   await expect(fs.access(bootstrapPath)).rejects.toThrow();
 });
