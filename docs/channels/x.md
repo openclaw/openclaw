@@ -129,6 +129,20 @@ it does not downgrade to a transport that loses the invocation's authority.
 Manual publication remains governed by the existing creator/administrator
 sharing controls. No X identity is promoted to a Team profile or administrator.
 
+### RoboClaw work-order previews
+
+For a RoboClaw account, set `channels.x.accounts.<accountId>.roboClawWorkOrders: true`
+alongside `autoPublishWorkSessions` to brand new public work-session links. This
+setting does not publish sessions on its own or change existing shares. Leave it
+off for the standard OpenClaw preview.
+
+The public preview credits the triggering post's public `@handle` and shows the
+last six digits of its ID as a short reference, not a unique or sequential ticket
+number. The share stores the handle and post ID until you revoke it. Missing or
+invalid attribution falls back to the standard preview. The status reflects the
+session or recorded pull request when the image was rendered. X may cache it;
+open the session for current progress.
+
 ## Work sessions and replies
 
 Visible work sessions started by verified X mentions retain the triggering post's
@@ -684,6 +698,7 @@ These fields work at `channels.x` and on individual account entries unless noted
 | `clientSecret`                      | Required                | Application secret; supports SecretRef.                                           |
 | `refreshToken`                      | Required                | Bot's user-context OAuth2 refresh token; supports SecretRef.                      |
 | `bearerToken`                       | Unset                   | App-only bearer for Activity and public-context verification; supports SecretRef. |
+| `roboClawWorkOrders`                | `false`                 | Show the RoboClaw work-order card on new automatically published links.           |
 | `autoPublishWorkSessions`           | `false`                 | Publish fresh visible work sessions for verified-public maintainer mentions.      |
 | `events.mode`                       | `auto`                  | `auto`, `stream`, or `poll`.                                                      |
 | `events.pollSeconds`                | `60`                    | Mentions polling interval, minimum 15 seconds.                                    |

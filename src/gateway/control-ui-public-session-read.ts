@@ -1,7 +1,10 @@
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentIds } from "../agents/agent-scope-config.js";
-import { resolveSessionPublicShare } from "../config/sessions/session-public-share.js";
+import {
+  resolveSessionPublicShare,
+  type SessionPublicShareGrant,
+} from "../config/sessions/session-public-share.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
 import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -40,6 +43,7 @@ type PublicSessionShareReadResult = {
   truncated: boolean;
   olderOffset?: number;
   cardFacts?: PublicSessionCardFacts;
+  workOrder?: SessionPublicShareGrant["workOrder"];
 };
 
 const PUBLIC_SESSION_MAX_MESSAGES = 100;
@@ -271,7 +275,7 @@ function readAuthorizedTarget(
     `file:${source.databaseIdentity}`,
     source.databaseBirthtime,
   );
-  return { target, source };
+  return { target, source, workOrder: share.workOrder };
 }
 
 export function isPublicSessionShareActive(
@@ -334,9 +338,16 @@ export async function readPublicSessionShare(
       current.target.entry.displayName ||
       "Shared session"
     ).trim();
+    const { workOrder } = current;
+    const prefix = workOrder && `x-${workOrder.postId}-`;
+    const slug =
+      prefix && title.startsWith(prefix)
+        ? title.slice(prefix.length).replaceAll("-", " ").trim()
+        : "";
     const record = options.card ? read.describe(queries()[0]!) : undefined;
     return {
-      title: title || "Shared session",
+      title: slug ? slug.charAt(0).toUpperCase() + slug.slice(1) : title || "Shared session",
+      ...(workOrder ? { workOrder } : {}),
       messages: history.messages,
       totalMessages: history.totalMessages,
       truncated: "truncated" in history ? history.truncated : history.omittedOversized === true,

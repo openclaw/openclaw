@@ -6,6 +6,7 @@ import {
 } from "../../auto-reply/requester-profile.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { buildInboundSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
+import { resolvePublicWorkOrder } from "../../config/sessions/session-public-share.js";
 import type { ChannelOperatorDenial } from "../../gateway/channel-operator-authority.js";
 import { decideChannelOwnerPrincipal } from "../../gateway/operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
@@ -135,6 +136,7 @@ export function createHostChannelInboundEventContextBuilder<
               }
             };
             const prepare = publication.prepare;
+            const workOrder = resolvePublicWorkOrder(publication.workOrder);
             bindChildSessionPublication(
               built,
               binding.sessionKey,
@@ -158,6 +160,9 @@ export function createHostChannelInboundEventContextBuilder<
                   }
                 : undefined,
               publication.audience === "public" && binding.inboundEventKind === "user_request",
+              owner.channelId === "x" && workOrder?.postId === binding.messageId
+                ? workOrder
+                : undefined,
             );
           }
           const principal = batch.at(-1)?.verifiedPrincipal;

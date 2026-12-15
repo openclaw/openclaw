@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Resvg } from "@resvg/resvg-js";
+import type { PublicWorkOrder } from "../config/sessions/types.js";
 import { escapeHtml } from "../shared/html-escape.js";
 
 export type PublicSessionCard = {
   title: string;
   quote?: string;
+  workOrder?: PublicWorkOrder;
   agentName?: string;
   messageCount: number;
   status?: "Done" | "Running" | "Failed";
@@ -346,6 +348,43 @@ function receipt(
   return svg;
 }
 
+let workOrderArt: string | undefined;
+
+function workOrderCard(card: PublicSessionCard, order: PublicWorkOrder): string {
+  const { regular, bold, mono } = cardFonts();
+  workOrderArt ??= readFileSync(
+    new URL("./assets/session-card/roboclaw.jpg", import.meta.url),
+  ).toString("base64");
+  const title = cappedText(card.title, 200);
+  const size = bold.measure(title, 86) <= 1080 ? 86 : 60;
+  const rows = lines(title, bold, size, 568, 3);
+  const white = { bold: true, color: "#ffffff" };
+  const state = card.worktree?.prState;
+  const status =
+    state === "Merged"
+      ? "Merged"
+      : card.status === "Failed"
+        ? "Failed"
+        : state
+          ? `PR ${state.toLowerCase()}`
+          : (card.status ?? "Picked up");
+  const width = bold.measure(status, 30) + 78;
+  const start = 296 - (rows.length - 1) * size * 0.51;
+  const requester = `@${order.authorHandle}`;
+  const bylineWidth = regular.measure("Requested by ", 33) + bold.measure(requester, 33);
+  const bylineSize = Math.min(33, Math.floor((568 * 33) / bylineWidth));
+  return `<image width="1200" height="630" xlink:href="data:image/jpeg;base64,${workOrderArt}"/>
+    ${textLine("RoboClaw", 64, 87, bold, 39, white)}
+    ${textLine(`#${order.postId.slice(-6)}`, 1136, 83, mono, 27, { anchor: "end", color: "#ffe1dd" })}
+    <path d="M64 122H1136" stroke="#fff" stroke-opacity=".32" stroke-width="2"/>
+    ${rows.map((line, index) => textLine(line, 62, start + index * size * 1.02, bold, size, white)).join(" ")}
+    ${textLine("Requested by", 65, 436, regular, bylineSize, { color: "#ffd3cd" })}
+    ${textLine(requester, 65 + regular.measure("Requested by ", bylineSize), 436, bold, bylineSize, white)}
+    <rect x="65" y="510" width="${width}" height="62" rx="31" fill="#fff3e7"/>
+    <circle cx="97" cy="541" r="8" fill="#892018"/>
+    ${textLine(status, 119, 551, bold, 30, { bold: true, color: "#892018" })}`;
+}
+
 function renderPublicSessionCardSvg(card: PublicSessionCard): string {
   const worktree = card.worktree;
   const hasChanges =
@@ -353,7 +392,12 @@ function renderPublicSessionCardSvg(card: PublicSessionCard): string {
     [worktree.additions, worktree.deletions, worktree.files].some(
       (value) => value !== undefined && value > 0,
     );
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630"><rect width="1200" height="630" fill="${COLORS.background}"/><g font-kerning="none">${hasChanges ? receipt(card, worktree) : headline(card)}</g></svg>`;
+  const content = card.workOrder
+    ? workOrderCard(card, card.workOrder)
+    : hasChanges
+      ? receipt(card, worktree)
+      : headline(card);
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="630" viewBox="0 0 1200 630"><rect width="1200" height="630" fill="${COLORS.background}"/><g font-kerning="none">${content}</g></svg>`;
 }
 
 export function renderPublicSessionCardPng(card: PublicSessionCard): Buffer {

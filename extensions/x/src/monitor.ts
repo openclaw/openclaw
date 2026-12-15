@@ -277,21 +277,34 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
         initialAuthorization.tier,
         post.id,
       );
+      const publicationConfig = resolveXAccount(cfg, account.accountId).config;
       const publicationSnapshot =
         initialAuthorization.tier === "maintainer" &&
-        resolveXAccount(cfg, account.accountId).config.autoPublishWorkSessions === true
+        publicationConfig.autoPublishWorkSessions === true
           ? await openXAllowlist(core).readSnapshot(
               account.accountId,
-              resolveXAccount(cfg, account.accountId).config.verifiedFromGitHub,
+              publicationConfig.verifiedFromGitHub,
             )
           : undefined;
+      let publicHandle: string | undefined;
       const publicThread =
         publicationSnapshot &&
-        (await verifyPublicXThread(api, thread.posts, lifecycle.abortSignal, post.conversation_id));
+        (await verifyPublicXThread(
+          api,
+          thread.posts,
+          lifecycle.abortSignal,
+          post.conversation_id,
+          (authors) => {
+            publicHandle = authors.get(post.author_id)?.username;
+          },
+        ));
       const publication =
         publicationSnapshot && publicThread
           ? {
               audience: "public" as const,
+              ...(publicationConfig.roboClawWorkOrders && publicHandle
+                ? { workOrder: { postId: post.id, authorHandle: publicHandle } }
+                : {}),
               prepare: createXPublicationPreparation({
                 accountId: account.accountId,
                 post,

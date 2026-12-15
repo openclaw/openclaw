@@ -49,10 +49,12 @@ const FALLBACK = Buffer.from(
   "base64",
 );
 
-it("serves real publication documents and PNGs once, and withholds closed publications", async ({
-  signal,
-}) => {
+it.for([false, true])("serves and revokes cards: work order %s", async (branded, ctx) => {
+  const { signal } = ctx;
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const workOrder = branded
+      ? { postId: "2119233044204929269", authorHandle: "requester" }
+      : undefined;
     const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(cfg);
     const targets = ["published", "private", "unpublished", "replaced", "pending"] as const;
@@ -69,11 +71,18 @@ it("serves real publication documents and PNGs once, and withholds closed public
         await upsertSessionEntryCore(locator, {
           sessionId: locator.sessionId,
           updatedAt: 1,
-          label: "Synthetic public card",
+          label: "x-2119233044204929269-boat-support",
           ...(name === "private" ? { incognito: true } : {}),
           ...(name === "unpublished"
             ? {}
-            : { publicShare: { id: shareId, sessionId: locator.sessionId, createdAt: 1 } }),
+            : {
+                publicShare: {
+                  id: shareId,
+                  sessionId: locator.sessionId,
+                  createdAt: 1,
+                  workOrder,
+                },
+              }),
         });
         await replaceTranscriptEvents(locator, [
           { type: "session", version: 3, id: locator.sessionId },
@@ -147,6 +156,8 @@ it("serves real publication documents and PNGs once, and withholds closed public
       expect(document.status).toBe(200);
       const html = await document.text();
       expect(html).toContain("The published response is visible.");
+      const expectedTitle = branded ? "Boat support" : "x-2119233044204929269-boat-support";
+      expect(html).toContain(`<meta property="og:title" content="${expectedTitle}">`);
       expect(html).toContain("/control/share/session/card.png?token=");
       const etag = document.headers.get("etag");
       if (!etag) {
@@ -163,6 +174,20 @@ it("serves real publication documents and PNGs once, and withholds closed public
       expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
       expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
       expect(png).not.toEqual(FALLBACK);
+      if (workOrder) {
+        const { renderPublicSessionCardPng } =
+          await import("./control-ui-public-session-card-render.js");
+        expect(
+          png.equals(
+            renderPublicSessionCardPng({
+              title: expectedTitle,
+              workOrder,
+              messageCount: 2,
+              host: "example.test",
+            }),
+          ),
+        ).toBe(true);
+      }
       const cached = await request(published.cardPath);
       expect(Buffer.from(await cached.arrayBuffer())).toEqual(png);
       expect(renderer.calls).toBe(1);

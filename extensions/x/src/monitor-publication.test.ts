@@ -77,6 +77,25 @@ describe("X work-session publication admission", () => {
     },
   );
 
+  it.each([true, false])(
+    "only credits the verified mention author for opted-in cards: %s",
+    async (enabled) => {
+      const cfg = structuredClone(config);
+      cfg.channels!.x!.roboClawWorkOrders = enabled;
+      cfg.channels!.x!.autoPublishWorkSessions = true;
+      const test = completedMonitor({ cfg, posts: [post("501", "10")] });
+      await test.run(async () => {
+        const admission = test.resolveStable.mock.calls.find(
+          ([input]) => input.contextBinding,
+        )?.[0];
+        expect(admission?.childSessionPublication).toBeDefined();
+        expect(admission?.childSessionPublication?.workOrder).toEqual(
+          enabled ? { postId: "501", authorHandle: "author" } : undefined,
+        );
+      });
+    },
+  );
+
   it.each(["allowlist", "configuration"])(
     "retires the captured publication intent after %s changes, not unrelated account writes",
     async (change) => {

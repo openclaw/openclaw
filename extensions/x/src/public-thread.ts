@@ -9,6 +9,7 @@ export async function verifyPublicXThread(
   posts: readonly XPost[],
   signal: AbortSignal,
   rootId: string,
+  onVerified?: (authors: ReadonlyMap<string, XUser>) => void,
 ): Promise<boolean> {
   if (!posts.some((post) => post.id === rootId)) {
     return false;
@@ -21,7 +22,7 @@ export async function verifyPublicXThread(
     signal.throwIfAborted();
     const publicPosts = new Map(page.data.map((post) => [post.id, post]));
     const authors = new Map(page.includes.users.map((user) => [user.id, user]));
-    return posts.every((post) => {
+    const verified = posts.every((post) => {
       const publicPost = publicPosts.get(post.id);
       return (
         publicPost !== undefined &&
@@ -32,6 +33,10 @@ export async function verifyPublicXThread(
         hasPublicXPostMetadata(publicPost, authors)
       );
     });
+    if (verified) {
+      onVerified?.(authors);
+    }
+    return verified;
   } catch {
     signal.throwIfAborted();
     return false;

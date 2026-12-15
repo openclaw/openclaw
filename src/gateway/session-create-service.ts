@@ -933,7 +933,11 @@ async function createGatewaySessionInScope(
             isNew: createdNewEntry,
             fork: params.fork,
           });
-          entry.publicShare = prepareSessionPublicShareGrant(entry, target.canonicalKey);
+          const { workOrder } = params.childSessionPublication;
+          entry.publicShare = {
+            ...prepareSessionPublicShareGrant(entry, target.canonicalKey),
+            ...(workOrder ? { workOrder } : {}),
+          };
         }
         if (params.fork !== true) {
           const prepared = withInitialSessionTranscript(patched, entry, params, {

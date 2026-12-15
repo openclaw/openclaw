@@ -101,6 +101,26 @@ describe("public session preview card", () => {
     expect(gap).toBeLessThan(80);
   });
 
+  it("renders a work order without quoting recovery text or inferring a merge from completion", () => {
+    const card = {
+      ...CARD,
+      title: "Boat support <preview>",
+      workOrder: { postId: "2119233044204929269", authorHandle: "requester" },
+    };
+    const { text, document } = render(card);
+    expect(text).toContain("Boat support <preview>");
+    expect(text).toContain("@requester");
+    expect(text).toContain("#929269");
+    expect(text).not.toMatch(/work order/i);
+    expect(text).toContain("Done");
+    expect(text).not.toContain("Merged");
+    expect(text).not.toContain(CARD.quote);
+    expect(document.querySelector("preview")).toBeNull();
+    expect(
+      render({ ...card, worktree: { branch: "feature", files: 3, prState: "Merged" } }).text,
+    ).toContain("Merged");
+  });
+
   it("renders bundled fonts into a 1200 by 630 PNG through the worker", async () => {
     const renderer = createPublicSessionCardRenderer();
     onTestFinished(() => renderer.dispose());

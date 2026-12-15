@@ -352,13 +352,20 @@ async function createHostedChildFixture({
     parent.close();
   };
   return {
-    enablePublicIngress: () => {
+    enablePublicIngress: (workOrder?: { postId: string; authorHandle: string }) => {
       const ingressContext = {};
-      bindChildSessionPublication(ingressContext, parentKey, () => {
-        if (!current.source || !current.host) {
-          throw new Error("public source revoked");
-        }
-      });
+      bindChildSessionPublication(
+        ingressContext,
+        parentKey,
+        () => {
+          if (!current.source || !current.host) {
+            throw new Error("public source revoked");
+          }
+        },
+        undefined,
+        true,
+        workOrder,
+      );
       admitChildSessionPublication(ingressContext, admitted.operationalRunInstance, () =>
         caller.receiptAuthority?.(),
       );
@@ -443,7 +450,8 @@ describe("hosted creation transfers accepted child input", () => {
     "initializes the immediate public child before its first turn with %s",
     async (_name, gateway, url) => {
       await using fixture = await createHostedChildFixture({ system: true });
-      fixture.enablePublicIngress();
+      const workOrder = { postId: "501", authorHandle: "requester" };
+      fixture.enablePublicIngress(workOrder);
       setRuntimeConfigSnapshot({ ...getRuntimeConfig(), gateway });
       const reportEntered = createDeferred();
       const releaseReport = createDeferred();
@@ -475,6 +483,9 @@ describe("hosted creation transfers accepted child input", () => {
           expect(child.entry).not.toHaveProperty("publicShare");
           expect(resolveSessionPublicShare(loadSessionEntry(fixture.scope()))?.sessionId).toBe(
             child.sessionId,
+          );
+          expect(resolveSessionPublicShare(loadSessionEntry(fixture.scope()))?.workOrder).toEqual(
+            workOrder,
           );
           expect(loadSessionEntry(fixture.parentScope)?.publicShare).toBeUndefined();
           await fixture.finish();
