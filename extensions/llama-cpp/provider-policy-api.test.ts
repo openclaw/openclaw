@@ -1,3 +1,5 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
@@ -44,6 +46,8 @@ describe("llama.cpp embedding setup policy", () => {
 });
 
 describe("saved managed server launch policy", () => {
+  const launch = (service: { command: string; args: string[]; env: NodeJS.ProcessEnv }) =>
+    resolveLocalServiceArgs({ ...service, getEnv: (name) => service.env[name] });
   const managed = () => ({
     command: resolveManagedLlamaServerPaths().command,
     args: ["--host", "127.0.0.1", "--port", "19432", "--models-preset", "/fixture/models.ini"],
@@ -59,27 +63,51 @@ describe("saved managed server launch policy", () => {
       localService: ReturnType<typeof managed>;
     };
     const service = row.localService;
-    expect(resolveLocalServiceArgs(service)).toEqual([
-      ...service.args,
-      "--cors-origins",
-      "localhost",
-    ]);
+    expect(launch(service)).toEqual([...service.args, "--cors-origins", "localhost"]);
     expect(JSON.stringify(row)).toBe(saved);
     expect(
-      resolveLocalServiceArgs({
+      launch({
         ...service,
         env: { ...service.env, LLAMA_ARG_CORS_ORIGINS: "http://localhost:4000" },
       }),
     ).toBe(service.args);
   });
+  it("applies the default only to all-loopback listeners", () => {
+    const service = managed();
+    const args = ["--host", "127.0.0.1,::1"];
+    expect(launch({ ...service, args })).toEqual([...args, "--cors-origins", "localhost"]);
+    const mixed = ["--host", "127.0.0.1,0.0.0.0"];
+    expect(launch({ ...service, args: mixed })).toBe(mixed);
+  });
+  it("reads native user policy without treating named model sections as defaults", () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "llama-policy-"));
+    try {
+      const dir = path.join(root, "llama.cpp");
+      mkdirSync(dir);
+      const file = path.join(dir, "config.ini");
+      const service = {
+        ...managed(),
+        args: ["--port", "19432"],
+        env: { XDG_CONFIG_HOME: root, APPDATA: root },
+      };
+      for (const policy of [
+        "[*]\ncors-origins = http://localhost:4000",
+        "[default]\nhost = 0.0.0.0",
+        "LLAMA_ARG_CORS_ORIGINS = http://localhost:4000",
+      ]) {
+        writeFileSync(file, policy);
+        expect(launch(service)).toBe(service.args);
+      }
+      writeFileSync(file, "[model]\nhost = 0.0.0.0");
+      expect(launch(service)).toEqual([...service.args, "--cors-origins", "localhost"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   it("uses the effective binding and preserves explicit policy and custom commands", () => {
     const service = managed();
     const args = service.args.slice(2);
-    expect(resolveLocalServiceArgs({ ...service, args })).toEqual([
-      ...args,
-      "--cors-origins",
-      "localhost",
-    ]);
+    expect(launch({ ...service, args })).toEqual([...args, "--cors-origins", "localhost"]);
     for (const candidate of [
       { ...service, command: path.resolve("/custom/llama-server") },
       { ...service, command: service.command.replace("b12774", "b10809") },
@@ -88,7 +116,7 @@ describe("saved managed server launch policy", () => {
       { ...service, args: [...args, "--cors_origins", "http://localhost:4000"] },
       { ...service, args: [...args, "--cors-origins=http://localhost:4000"] },
     ]) {
-      expect(resolveLocalServiceArgs(candidate)).toBe(candidate.args);
+      expect(launch(candidate)).toBe(candidate.args);
     }
   });
 });

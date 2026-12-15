@@ -15,7 +15,7 @@ import {
   fetchConfiguredLocalOriginWithSsrFGuard,
   type GuardedFetchResult,
 } from "../infra/net/fetch-guard.js";
-import { mergeProcessEnv } from "../infra/process-env.js";
+import { mergeProcessEnv, resolveEnvironmentValue } from "../infra/process-env.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import type { Model } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -493,7 +493,8 @@ async function startAndWaitForLocalService(params: {
     resolveDirectBundledProviderPolicySurface(provider)?.resolveLocalServiceArgs?.({
       command: service.command,
       args,
-      env: serviceEnv,
+      getEnv: (name) => resolveEnvironmentValue(serviceEnv, name),
+      cwd: service.cwd,
     }) ?? args;
   const preparedSpawn = prepareLocalServiceSpawn(service.command, launchArgs, {
     env: serviceEnv,

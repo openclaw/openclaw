@@ -85,7 +85,8 @@ export type BundledProviderPolicySurface = ProviderPolicySurface & {
   resolveLocalServiceArgs?: (ctx: {
     command: string;
     args: string[];
-    env: NodeJS.ProcessEnv;
+    getEnv: (name: string) => string | undefined;
+    cwd?: string;
   }) => string[];
   projectRealtimeVoicePublicProjection?: (
     ctx: ProviderProjectRealtimeVoicePublicConfigContext,
