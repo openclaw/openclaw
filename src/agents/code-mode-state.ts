@@ -558,6 +558,9 @@ export function createPendingBridgeStates(
       request,
       signal,
       onUpdate: params.onUpdate,
+      onToolCall: () => {
+        params.bridgeDispatch.toolCallStarted = true;
+      },
       onDeadline: (deadlineAtMs: number) =>
         liveness.run(() => recordDiagnosticToolExecutionDeadline(deadlineAtMs)),
     };
@@ -574,9 +577,6 @@ export function createPendingBridgeStates(
           return runBridgeRequest({ ...bridgeParams, remainingMs });
         }),
       );
-    if (request.method === "callValue") {
-      params.bridgeDispatch.toolCallStarted = true;
-    }
     const isExec =
       request.method === "callValue" &&
       typeof request.args[0] === "string" &&

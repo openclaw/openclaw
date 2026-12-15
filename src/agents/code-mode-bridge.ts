@@ -66,6 +66,7 @@ async function runNodesBridge(params: {
   runtime: ToolSearchRuntime;
   parentToolCallId: string;
   request: PendingBridgeRequest;
+  onToolCall?: () => void;
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback;
 }): Promise<unknown> {
@@ -123,6 +124,7 @@ async function runNodesBridge(params: {
     if (typeof command !== "string" || !command.trim()) {
       throw new ToolInputError("nodes.invoke command must be a non-empty string.");
     }
+    params.onToolCall?.();
     return await call({
       action: "invoke",
       node,
@@ -223,6 +225,7 @@ export async function runBridgeRequest(params: {
   onDeadline?: (deadlineAtMs: number) => void;
   ctx: ToolSearchToolContext;
   request: PendingBridgeRequest;
+  onToolCall?: () => void;
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback;
 }): Promise<void> {
@@ -388,6 +391,7 @@ export async function runBridgeRequest(params: {
         ) {
           input = { ...input, awaitResults: true };
         }
+        params.onToolCall?.();
         value = await params.runtime.callExactValue(binding.id, input, callOptions());
         break;
       }
@@ -414,6 +418,7 @@ export async function runBridgeRequest(params: {
           pathLocal,
           Array.isArray(callArgs) ? callArgs : [],
           async (request) => {
+            params.onToolCall?.();
             const called = await params.runtime.callExactId(request.catalogId, request.input, {
               ...callOptions(),
               mcpNamespaceGuest: true,

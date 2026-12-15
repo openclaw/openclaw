@@ -90,6 +90,21 @@ afterEach(async () => {
 });
 
 describe("Code Mode MCP namespace", () => {
+  it("warns for discarded MCP calls but not namespace discovery", async () => {
+    const target = materializedMcpTool({
+      name: "fixture__save",
+      serverName: "fixture",
+      toolName: "save",
+    });
+    const h = harness([target]);
+    const discovery = await h.run(`await MCP.fixture.$api();`);
+    expect(resultDetails(discovery).status).toBe("completed");
+    expect(resultDetails(discovery).warnings).toBeUndefined();
+    const response = await h.run(`await MCP.fixture.save({});`);
+    expect(target.execute).toHaveBeenCalledTimes(1);
+    expect(resultText(response)).toContain("Check for effects before retrying");
+  });
+
   it("renders bundled MCP declarations once across execs until the catalog changes", async () => {
     using renderFiles = vi.spyOn(mcpApi, "createMcpApiVirtualFiles");
     const exec = async (index: number, prompts: boolean) => {
