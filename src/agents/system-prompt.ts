@@ -191,7 +191,7 @@ export type AgentSystemPromptParams = {
   toolSchemaDirectoryPrompt?: string;
   workerPlacement?: boolean;
   deferredToolsDirectlyCallable?: boolean;
-  directMcpToolNames?: string[];
+  additionalDirectToolNames?: string[];
   mcpServerInstructions?: readonly McpServerInstruction[];
   messageTool?: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
   sandboxInfo?: EmbeddedSandboxInfo;
@@ -253,7 +253,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     promptSurface,
     acpSpawnRuntimeEnabled,
   });
-  for (const name of normalizeUniqueStringEntries(params.directMcpToolNames).toSorted()) {
+  for (const name of normalizeUniqueStringEntries(params.additionalDirectToolNames).toSorted()) {
     toolLines.push(`- ${name}`);
   }
   const toolSchemaDirectoryPrompt = params.toolSchemaDirectoryPrompt?.trim();

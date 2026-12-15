@@ -9,6 +9,7 @@ import {
 import * as projects from "../projects/project-registry.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import * as ttsSettings from "../tts/tts-settings.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
 import * as preparedModelCatalog from "./prepared-model-catalog.js";
 import { prepareConfiguredModelAliases } from "./prepared-model-runtime.configured-completion.js";
@@ -120,6 +121,24 @@ function reasoningConfig(
 }
 
 describe("buildConfiguredAgentSystemPrompt", () => {
+  it("lists executable discovery controls but not refusal-only schemas", async () => {
+    const tools = ["tool_search", "tool_describe", "dispatch_action"].map((name) => ({
+      name,
+      parameters: {},
+    }));
+    const render = () =>
+      buildPrompt({ tools, capabilityToolNames: ["read"], deferredToolsDirectlyCallable: true });
+    const allowed = await render();
+    for (const tool of tools) {
+      expect(allowed).toContain(`- ${tool.name}`);
+      markAgentToolExecutionUnavailable(tool);
+    }
+    const restricted = await render();
+    for (const tool of tools) {
+      expect(restricted).not.toContain(`- ${tool.name}`);
+    }
+  });
+
   it("suggests a project only when this conversation can move to a registered destination", async () => {
     const workspace = {
       id: "workspace:main",

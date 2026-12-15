@@ -1,6 +1,5 @@
 import type { AgentPromptSurfaceKind } from "../plugins/types.js";
 import { buildOpenClawToolFallbackText } from "./prompt-surface.js";
-import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
 type SystemPromptToolListParams = {
@@ -80,9 +79,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
   return [...enabledTools, ...extraTools.toSorted()]
     .filter(
       (tool) =>
-        availableTools.has(tool) ||
-        TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool) ||
-        (params.codeModeActive && (tool === "exec" || tool === "wait")),
+        availableTools.has(tool) || (params.codeModeActive && (tool === "exec" || tool === "wait")),
     )
     .map((tool) => {
       const summary = summaries[tool];

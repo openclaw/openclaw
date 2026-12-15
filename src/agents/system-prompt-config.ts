@@ -12,6 +12,7 @@ import { resolveMainSessionDelegationMode } from "./delegation-guidance.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "./tool-fs-policy.js";
+import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 
 type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPrompt>[0] & {
   config?: OpenClawConfig;
@@ -44,20 +45,31 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
   const agentId = explicitAgentId ?? (tools ? params.runtimeInfo?.agentId : undefined);
   if (tools) {
     renderParams.toolNames = [];
-    renderParams.directMcpToolNames = [];
+    renderParams.additionalDirectToolNames = [];
     renderParams.messageTool = tools.find((tool) => tool.name.trim().toLowerCase() === "message");
     const byServer = new Map<string, string>();
     for (const tool of tools) {
       const { source, mcp } = classifyAgentToolSource(tool);
-      if (source !== "mcp") {
-        renderParams.toolNames.push(tool.name);
+      if (
+        (renderParams.capabilityToolNames || source === "mcp") &&
+        !isAgentToolExecutionAvailable(tool)
+      ) {
         continue;
       }
-      if (!isAgentToolExecutionAvailable(tool)) {
+      if (source !== "mcp") {
+        renderParams.toolNames.push(tool.name);
+        if (
+          renderParams.deferredToolsDirectlyCallable &&
+          renderParams.capabilityToolNames &&
+          TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name) &&
+          !renderParams.capabilityToolNames.includes(tool.name)
+        ) {
+          renderParams.additionalDirectToolNames.push(tool.name);
+        }
         continue;
       }
       if (renderParams.capabilityToolNames) {
-        renderParams.directMcpToolNames.push(tool.name);
+        renderParams.additionalDirectToolNames.push(tool.name);
       } else {
         renderParams.toolNames.push(tool.name);
       }
