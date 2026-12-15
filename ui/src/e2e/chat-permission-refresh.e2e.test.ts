@@ -1,8 +1,12 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import type { ControlUiMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
+  captureUiProofEnabled,
   chatSessionListResponse,
   controlUiSessionUrl,
   createChatFlowE2eSuite,
@@ -16,6 +20,101 @@ const suite = createChatFlowE2eSuite();
 const rosterMatch = { includeGlobal: true };
 
 suite.define(() => {
+  it.each([1280, 400, 360])(
+    "keeps permission timing visible with the menu closed at %dpx",
+    async (width) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width, height: 900 } },
+        async ({ page }) => {
+          const session = {
+            key: "agent:main:permission-timing",
+            kind: "direct",
+            label: "Permission timing",
+            sessionId: "permission-timing-generation",
+            permissionMode: "guarded",
+            hasActiveRun: true,
+            agentRuntime: { id: "codex", source: "model" },
+            updatedAt: 1,
+          };
+          const reply = "I’ll keep working while you change permissions.";
+          const gateway = await installMockGateway(page, {
+            sessions: [session],
+            sessionKey: session.key,
+            historyMessages: [{ role: "assistant", content: reply, timestamp: 1000 }],
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, session.key));
+          const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+          const composer = pane.locator(".agent-chat__composer-shell");
+          const editor = composer.locator("textarea");
+          const trigger = composer.locator("[data-chat-permission-select]");
+          const message = pane.getByText(reply, { exact: true });
+          await message.click();
+          if (width <= 400) {
+            await expect.poll(() => composer.getAttribute("data-composer-resting")).toBe("true");
+          }
+          await editor.click();
+          await expect.poll(() => composer.getAttribute("data-composer-resting")).toBeNull();
+          await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("guarded");
+          await trigger.click();
+          await pane.locator('[data-chat-permission-option="full"]').click();
+          await gateway.waitForRequest("sessions.patch", {
+            match: { key: session.key, permissionMode: "full" },
+          });
+          await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("full");
+          await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("false");
+          const timing = trigger.locator("[data-chat-permission-next-turn]");
+          const checkTiming = async (state: string) => {
+            await expect.poll(() => timing.isVisible()).toBe(true);
+            expect(await timing.textContent()).toBe("Changes may apply next turn.");
+            const [button, note] = await Promise.all([trigger.boundingBox(), timing.boundingBox()]);
+            expect(note!.x).toBeGreaterThanOrEqual(button!.x);
+            expect(note!.x + note!.width).toBeLessThanOrEqual(button!.x + button!.width);
+            expect(button!.x).toBeGreaterThanOrEqual(0);
+            expect(button!.x + button!.width).toBeLessThanOrEqual(width);
+            if (captureUiProofEnabled) {
+              const frame = await takeControlUiScreenshotFrame(page, pane, [editor, message], {
+                animations: "disabled",
+              });
+              await writeFile(
+                path.join(suite.artifactDir, `permission-timing-${width}-${state}.png`),
+                frame.png,
+              );
+            }
+          };
+          await checkTiming("closed");
+          if (width <= 400) {
+            const [model, mic, stop, shell] = await Promise.all([
+              composer.locator(".chat-controls__model-trigger").boundingBox(),
+              composer.getByRole("button", { name: "Dictation" }).boundingBox(),
+              composer.getByRole("button", { name: "Stop", exact: true }).boundingBox(),
+              composer.boundingBox(),
+            ]);
+            expect(model!.x + model!.width).toBeLessThanOrEqual(mic!.x);
+            expect(mic!.x + mic!.width).toBeLessThanOrEqual(stop!.x);
+            expect(stop!.x + stop!.width).toBeLessThanOrEqual(shell!.x + shell!.width);
+          }
+          await message.click();
+          if (width <= 400) {
+            await expect.poll(() => composer.getAttribute("data-composer-resting")).toBe("true");
+          }
+          await checkTiming("unfocused");
+          const idle = { ...session, permissionMode: "full", hasActiveRun: false, updatedAt: 2 };
+          await gateway.setSessionsListResponse(chatSessionListResponse([idle]));
+          await gateway.emitGatewayEvent("sessions.changed", {
+            ...idle,
+            sessionKey: session.key,
+            reason: "patch",
+          });
+          await expect.poll(() => timing.count()).toBe(0);
+          if (width <= 400) {
+            await expect.poll(() => trigger.isVisible()).toBe(false);
+            expect(await editor.isVisible()).toBe(true);
+          }
+        },
+      );
+    },
+  );
+
   it("keeps a saved permission mode when its list refresh fails", async () => {
     const artifacts = createControlUiE2eArtifactDir("chat-permission-refresh");
     await suite.withPage(

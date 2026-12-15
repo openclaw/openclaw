@@ -179,13 +179,16 @@ export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
         {
           "chat-controls__permission-trigger--default": !props.mode,
           "chat-controls__permission-trigger--full": (props.mode ?? props.defaultMode) === "full",
+          "chat-controls__permission-trigger--next-turn": props.appliesNextTurn,
         },
       ]}
       triggerAttributes={{
         "data-chat-permission-select": "true",
         "data-chat-select-value": props.mode ?? "",
         title: props.disabledReason ?? t("chat.permissionControls.help"),
-        "aria-description": props.disabledReason,
+        "aria-description":
+          props.disabledReason ??
+          (props.appliesNextTurn ? t("chat.permissionControls.appliesNextTurn") : undefined),
         "aria-busy": props.pending ? "true" : undefined,
       }}
       disabled={Boolean(props.disabled)}
@@ -227,6 +230,11 @@ export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
           <span class="chat-controls__inline-select-label chat-controls__permission-label">
             {modeLabel(props.mode ?? props.defaultMode)}
           </span>
+          <Show when={props.appliesNextTurn}>
+            <span class="chat-controls__permission-timing" data-chat-permission-next-turn="true">
+              {t("chat.permissionControls.appliesNextTurn")}
+            </span>
+          </Show>
         </>
       }
     >

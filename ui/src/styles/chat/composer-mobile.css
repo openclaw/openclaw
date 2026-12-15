@@ -189,6 +189,14 @@
       display: none;
     }
 
+    .agent-chat__composer-lead
+      > .chat-controls__permission-picker:has(.chat-controls__permission-timing) {
+      display: inline-flex;
+      grid-column: 1 / -1;
+      grid-row: calc(var(--chat-composer-action-row, 2) + 1);
+      justify-self: start;
+    }
+
     .agent-chat__composer-combobox > .agent-chat__composer-prediction {
       height: auto;
       max-height: none;
