@@ -8315,6 +8315,32 @@ describe("ci workflow guards", () => {
   });
 
   it.each([
+    { file: "terminal-pty-node.test.ts", expected: true },
+    { file: "terminal-pty-node.failure.test.ts", expected: false },
+    { file: undefined, expected: true },
+  ])("provisions Bun for Node PTY subprocess tests ($file)", ({ file, expected }) => {
+    const manifest = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName: "workflow_dispatch",
+      bunTestRuntime: false,
+      changedPaths: ["src/process/terminal-pty-node.test.ts"],
+      nodeTestShards: [
+        {
+          checkName: "process-proof",
+          shardName: "process-proof",
+          configs: ["test/vitest/vitest.process.config.ts"],
+          ...(file ? { includePatterns: [`src/process/${file}`] } : {}),
+          requiresDist: false,
+          runner: "ubuntu-24.04",
+        },
+      ],
+    });
+    expect(manifest.status, manifest.output).toBe(0);
+    const [row] = readJsonOutput(manifest.outputs, "checks_node_core_nondist_matrix").include;
+    expect(row.requires_bun ?? false).toBe(expected);
+  });
+
+  it.each([
     {
       eventName: "pull_request",
       capability: true,
