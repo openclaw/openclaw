@@ -1104,8 +1104,8 @@ it("keeps reopened group failures generic unless provider details are enabled", 
     timestamp: 1,
   };
   const texts = (options?: { providerErrorDetails?: false }) =>
-    projectChatDisplayMessagesWithState([savedFailure], options).messages.map(
-      extractTextFromMessage,
+    projectChatDisplayMessagesWithState([savedFailure], options).messages.map((message) =>
+      extractTextFromMessage(message),
     );
   const copy = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
   expect(texts({ providerErrorDetails: false })).toEqual([copy]);
