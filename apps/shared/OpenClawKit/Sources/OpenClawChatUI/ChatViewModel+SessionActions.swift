@@ -1284,8 +1284,10 @@ extension OpenClawChatViewModel {
     }
 
     public func prepareNewChatDraftProjectForTurn(focusedSessionKey: String) async -> Bool {
-        guard self.sessionKey == focusedSessionKey else { return true }
-        guard !self.composerDraftSync.moving else { return false }
+        guard self.sessionKey == focusedSessionKey, self.isNewChatDraft else { return true }
+        guard !self.isSubmittingDraft else { return false }
+        self.isSubmittingDraft = true
+        defer { self.isSubmittingDraft = false }
         return await self.prepareNewChatDraftProject(for: self.currentSessionSnapshot())
     }
 

@@ -337,6 +337,7 @@ struct TalkChatSettingsSendTests {
     private static func setupDraftProjectTurn(
         worktree: Bool,
         createFails: Bool,
+        beforeCreateReply: (@Sendable () async -> Void)? = nil,
         realtimeTransport: String? = nil) async throws -> DraftProjectTurnFixture
     {
         let talkMode = TalkModeManager(allowSimulatorCapture: true)
@@ -380,6 +381,7 @@ struct TalkChatSettingsSendTests {
             case "health":
                 payload = ["ok": true]
             case "sessions.create":
+                await beforeCreateReply?()
                 if createFails, params["projectId"] != nil {
                     try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
                         "type": "res", "id": #require(frame["id"] as? String), "ok": false,
@@ -470,6 +472,29 @@ struct TalkChatSettingsSendTests {
         } else {
             #expect(calls.last?.sessionKey == fixture.model.sessionKey)
         }
+    }
+
+    @Test(.testWaitLimit)
+    func `Talk keeps the project fixed until session creation settles`() async throws {
+        let entered = AsyncTestGate()
+        let release = AsyncTestGate()
+        let fixture = try await Self.setupDraftProjectTurn(worktree: true, createFails: false, beforeCreateReply: {
+            entered.open()
+            await release.wait()
+        })
+        defer { fixture.talkMode.stop() }
+        let key = fixture.model.sessionKey
+        let talk = Task { await fixture.talkMode._debug_sendSpokenTurn("What is the time?") }
+        await entered.wait()
+        #expect(!fixture.model.canSelectNewChatDraftProject)
+        fixture.model.selectNewChatDraftProject(nil, for: key)
+        #expect(fixture.model.sessionKey == key)
+        #expect(fixture.model.newChatDraftProject?.id == "sample-studio")
+        release.open()
+        await talk.value
+        let sends = await fixture.wire.all().filter { $0.method == "chat.send" }
+        #expect(sends.map(\.sessionKey) == [key])
+        await fixture.gateway.disconnect()
     }
 
     private enum ProjectTurn: CaseIterable, Sendable {

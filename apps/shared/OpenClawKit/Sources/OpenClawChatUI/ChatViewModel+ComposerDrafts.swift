@@ -104,6 +104,7 @@ extension OpenClawChatViewModel {
     func moveComposerToFreshSession(_ fresh: NewChatDraft) {
         guard let source = self.composerDraftKey, let store = self.composerDraftStore else {
             let input = self.input
+            self.input = ""
             self.newChatDraft = fresh
             self.switchSession(to: fresh.key)
             self.input = input

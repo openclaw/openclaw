@@ -1237,6 +1237,8 @@ struct IOSGatewayChatTransportTests {
             #expect(requests.allSatisfy {
                 $0.method != "sessions.create" || $0.params["key"]?.value as? String != model.sessionKey
             })
+            model.switchSession(to: draftKey)
+            #expect(model.input.isEmpty)
         }
     }
 
