@@ -3,10 +3,10 @@ import type { ChannelPartialDeliveryError } from "../../channels/turn/partial-de
 import type { OutboundDeliveryResult, OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
 import {
   createDeliveryPlacementEvidenceRecorder,
+  hasConflictingMediaPlacement,
   isConcreteDeliveryMessageId,
   type DeliveryPlacementEvidence,
 } from "./delivery-placement-evidence.js";
-import { normalizeTargetForProvider } from "./target-normalization.js";
 
 export type MediaSendResult = DeliveryPlacementEvidence | "rejected" | undefined;
 
@@ -15,6 +15,7 @@ export type RoutedDeliveryEvidence = {
   media?: readonly MediaSendResult[];
   files?: readonly string[];
   approvedText?: string;
+  reconciling?: boolean;
   textOnly?: { text: string; pages: { text: string; placement?: DeliveryPlacementEvidence }[] };
   caption?: "missing" | "rejected";
   captionPages?: readonly (DeliveryPlacementEvidence | "unknown")[];
@@ -28,26 +29,6 @@ export const mediaResultsByOutcome = new WeakMap<
   OutboundPayloadDeliveryOutcome,
   RoutedDeliveryEvidence
 >();
-
-export function hasConflictingMediaPlacement(
-  placement: DeliveryPlacementEvidence,
-  channel: string,
-) {
-  if (placement.invalid || placement.threads.length > 1) {
-    return true;
-  }
-  const targets = placement.targets;
-  if (targets.length < 2) {
-    return false;
-  }
-  const first = normalizeTargetForProvider(channel, targets[0]);
-  return (
-    !first ||
-    targets.some(
-      (target, index) => index > 0 && normalizeTargetForProvider(channel, target) !== first,
-    )
-  );
-}
 
 export function resolveMediaReceipt(params: {
   channel: OutboundDeliveryResult["channel"];
@@ -86,8 +67,7 @@ export function resolveMediaReceipt(params: {
     replaced < 0 ||
     (replaced > 0 && !pages.length) ||
     accepted + replaced > attempted ||
-    attempted > params.fileCount ||
-    !receipt.parts.every((part) => isConcreteDeliveryMessageId(part.platformMessageId))
+    attempted > params.fileCount
   ) {
     return undefined;
   }
@@ -132,7 +112,12 @@ export function resolveMediaReceipt(params: {
     part: MessageReceipt["parts"][number],
   ): DeliveryPlacementEvidence | "unknown" => {
     const messageId = part.platformMessageId;
-    if (placement.invalid || ids.get(messageId) !== 1 || receipt.parts[part.index] !== part) {
+    if (
+      placement.invalid ||
+      !isConcreteDeliveryMessageId(messageId) ||
+      ids.get(messageId) !== 1 ||
+      receipt.parts[part.index] !== part
+    ) {
       return "unknown";
     }
     const recorder = createDeliveryPlacementEvidenceRecorder(channel);
@@ -148,11 +133,7 @@ export function resolveMediaReceipt(params: {
       },
     });
     const local = recorder.snapshot(threadId);
-    return hasConflictingMediaPlacement(local, channel) ||
-      (placement.targets.length > 0 && !local.targets.length) ||
-      (placement.threads.length > 0 && !local.threads.length)
-      ? "unknown"
-      : local;
+    return hasConflictingMediaPlacement(local, channel, placement) ? "unknown" : local;
   };
   const captionPages = pages.length ? pages.map(observe) : undefined;
   if (!placement.targets.length && !placement.threads.length) {

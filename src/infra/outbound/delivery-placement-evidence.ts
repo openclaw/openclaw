@@ -38,6 +38,33 @@ function placementApi(channel: string): PlacementApi | undefined {
   });
 }
 
+export function hasConflictingMediaPlacement(
+  placement: RecordedPlacement,
+  channel: string,
+  batch: DeliveryPlacementEvidence,
+) {
+  if (
+    placement.invalid ||
+    placement.invalidIdentity ||
+    placement.threads.length > 1 ||
+    (batch.targets.length > 0 && !placement.targets.length) ||
+    (batch.threads.length > 0 && !placement.threads.length)
+  ) {
+    return true;
+  }
+  const targets = placement.targets;
+  if (targets.length < 2) {
+    return false;
+  }
+  const first = normalizeTargetForProvider(channel, targets[0]);
+  return (
+    !first ||
+    targets.some(
+      (target, index) => index > 0 && normalizeTargetForProvider(channel, target) !== first,
+    )
+  );
+}
+
 export function resolveDeliveryPlacementEvidence(
   placement: DeliveryPlacementEvidence | undefined,
   context: PlacementContext,
