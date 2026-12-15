@@ -9,7 +9,11 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createOpenAIProviderMetadata } from "./provider-metadata.js";
-import { resolveFastModeSupport, resolveServiceTiers } from "./provider-policy-api.js";
+import {
+  resolveFastModeSupport,
+  resolveServiceTiers,
+  resolveSupportedSpeeds,
+} from "./provider-policy-api.js";
 import { isSIWCAuthFlow } from "./token-sharing.js";
 
 const matchesTokenSharingAccount: NonNullable<
@@ -141,5 +145,5 @@ export function createOpenAIProvider(): ProviderPlugin {
       }
     }
   }
-  return { ...provider, resolveFastModeSupport, resolveServiceTiers };
+  return { ...provider, resolveFastModeSupport, resolveServiceTiers, resolveSupportedSpeeds };
 }

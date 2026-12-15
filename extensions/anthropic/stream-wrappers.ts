@@ -169,6 +169,7 @@ export function createAnthropicFastModeWrapper(
   baseStreamFn: StreamFn | undefined,
   enabled: DynamicFastMode,
   extraParams?: Record<string, unknown>,
+  onFallback?: ProviderWrapStreamFnContext["onSpeedFallback"],
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   const fastPayloadWrapper = createPayloadPatchStreamWrapper(underlying, ({ payload }) => {
@@ -212,7 +213,16 @@ export function createAnthropicFastModeWrapper(
       const fastOptions = {
         ...options,
         headers: mergeAnthropicBetaHeader(options?.headers, [ANTHROPIC_FAST_MODE_BETA]),
-        onFastModeUnsupported: recordFastModeUnsupported,
+        onFastModeUnsupported: (modelId: string) => {
+          recordFastModeUnsupported(modelId);
+          onFallback?.({
+            provider: model.provider,
+            model: model.id,
+            requested: "fast",
+            selected: "standard",
+            reason: "The provider rejected the native speed parameter as unsupported.",
+          });
+        },
       };
       return fastPayloadWrapper(applyAnthropicFastModePricing(model), context, fastOptions);
     }
@@ -299,6 +309,7 @@ export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): S
             streamFn,
             () => resolveAnthropicFastMode(ctx.extraParams),
             ctx.extraParams,
+            ctx.onSpeedFallback,
           )
       : undefined,
   );

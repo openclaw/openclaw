@@ -3,8 +3,9 @@ import { resolveCodexAppServerRuntimeOptions } from "./config.js";
 import { createModelFixture } from "./model-fixture.test-support.js";
 import { CodexAppServerScopedRequestRejectedError } from "./request.js";
 import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
+import { CodexAppServerRpcError } from "./rpc-error.js";
 import { withCodexAppServerFastModeServiceTier } from "./run-attempt-lifecycle.js";
-import { resolveCodexUltrafastServiceTier } from "./service-tier.js";
+import { requestCodexWithSpeedFallback, resolveCodexUltrafastServiceTier } from "./service-tier.js";
 import { createClientHarness } from "./test-support.js";
 
 const supportedModel = {
@@ -55,9 +56,14 @@ describe("optional Codex Ultrafast", () => {
       expect(restored.serviceTier).toBe(expected);
       const { resolve, request } = fixture();
       request.mockResolvedValue({
-        data: [{ ...supportedModel, serviceTiers: [] }],
+        data: [
+          {
+            ...supportedModel,
+            serviceTiers: [{ id: "priority", name: "Fast", description: "Fast" }],
+          },
+        ],
       });
-      expect(await resolve({ serviceTier: restored.serviceTier })).toBe(expected);
+      expect(await resolve({ serviceTier: restored.serviceTier })).toBe("priority");
     },
   );
   it("bounds all catalog pages by one optional discovery budget", async () => {
@@ -127,4 +133,65 @@ describe("optional Codex Ultrafast", () => {
       await expect(resolve({ signal: controller.signal })).rejects.toBe(error);
     },
   );
+});
+
+describe("shared Codex speed fallback", () => {
+  it.each(["ultrafast", "fast"] as const)(
+    "uses Standard when the native catalog rejects %s and Fast",
+    async (requestedSpeed) => {
+      const { resolve, request } = fixture();
+      request.mockResolvedValue({ data: [{ ...supportedModel, serviceTiers: [] }] });
+      expect(await resolve({ requestedSpeed })).toBeNull();
+    },
+  );
+
+  it("retries each rejected turn/start tier once and reports the complete drop", async () => {
+    const notices = vi.fn();
+    const requests: unknown[] = [];
+    const result = await requestCodexWithSpeedFallback({
+      provider: "openai",
+      model: "native-model",
+      requested: "ultrafast",
+      preparedTier: "ultrafast",
+      supportedServiceTiers: ["ultrafast", "priority"],
+      signal: new AbortController().signal,
+      onFallback: notices,
+      request: async (tier) => {
+        requests.push(tier);
+        if (tier) {
+          throw new CodexAppServerRpcError(
+            { code: -32602, message: `serviceTier ${tier} is not supported` },
+            "turn/start",
+          );
+        }
+        return "accepted";
+      },
+    });
+    expect(result).toBe("accepted");
+    expect(requests).toEqual(["ultrafast", "priority", null]);
+    expect(notices).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requested: "ultrafast", selected: "standard" }),
+    );
+  });
+
+  it("does not retry a rejected authority or an indeterminate native request", async () => {
+    for (const error of [
+      new CodexAppServerScopedRequestRejectedError("serviceTier priority is not allowed"),
+      new Error("turn/start timed out"),
+      new CodexAppServerRpcError({ code: -32001, message: "server overloaded" }, "turn/start"),
+    ]) {
+      const request = vi.fn().mockRejectedValue(error);
+      await expect(
+        requestCodexWithSpeedFallback({
+          provider: "openai",
+          model: "native-model",
+          requested: "fast",
+          preparedTier: "priority",
+          signal: new AbortController().signal,
+          request,
+        }),
+      ).rejects.toBe(error);
+      expect(request).toHaveBeenCalledTimes(1);
+    }
+  });
 });

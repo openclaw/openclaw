@@ -25,3 +25,4 @@ export {
   buildFirstTemplateModel,
 } from "../plugins/provider-model-construction.js";
 export { matchesExactOrPrefix } from "../plugins/provider-model-id-match.js";
+export { resolveSupportedRequestSpeeds } from "../shared/speed-fallback.js";

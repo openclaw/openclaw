@@ -10,6 +10,7 @@ import type {
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
+import { resolveSupportedRequestSpeeds } from "openclaw/plugin-sdk/provider-model-metadata";
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   buildProviderToolCompatFamilyHooks,
@@ -517,6 +518,11 @@ export default defineSingleProviderPluginEntry({
           : undefined,
       resolveFastModeSupport,
       resolveServiceTiers,
+      resolveSupportedSpeeds: (ctx) =>
+        resolveSupportedRequestSpeeds({
+          serviceTiers: resolveServiceTiers(ctx),
+          supportsFastMode: resolveFastModeSupport(ctx),
+        }),
       resolveNativeWebSearch,
       wrapSimpleCompletionStreamFn: (ctx) =>
         wrapClawRouterProviderStream({ ...ctx, nativeWebSearchAllowedByToolPolicy: false }),

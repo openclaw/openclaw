@@ -23,6 +23,7 @@ import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.j
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import { resolveSessionPermissionExecMode } from "../../session-permission-exec-mode.js";
+import { createSpeedFallbackNotifier } from "../../speed-fallback-notice.js";
 import { createStableSkillAuthoring } from "../../stable-skill-authoring.js";
 import { resolveLiveToolResultMaxChars } from "../../tool-result-limits.js";
 import { createToolTerminalObserver } from "../../tool-terminal-outcome.js";
@@ -762,6 +763,37 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   sourceTurn.copyChannelSourceTurnContext(attemptParams, params);
   let rawAttempt: EmbeddedRunAttemptResult;
   try {
+    attemptParams.onSpeedFallback = await createSpeedFallbackNotifier({
+      provider,
+      model: modelId,
+      scope:
+        entry &&
+        runInput.sessionAdmission?.sessionKey === resolvedSessionTarget?.sessionKey &&
+        resolvedSessionTarget?.storePath
+          ? {
+              ...resolvedSessionTarget,
+              agentId: workspaceResolution.agentId,
+              sessionId,
+              expectedWriterRunId: params.runId,
+            }
+          : undefined,
+      assertCurrent: assertActiveRun,
+      notify: async (text) => {
+        const results = await Promise.allSettled([
+          Promise.resolve().then(() =>
+            params.onAgentEvent?.({
+              stream: "item",
+              data: { kind: "status", title: "Speed", phase: "update", summary: text },
+              ...(resolvedSessionKey ? { sessionKey: resolvedSessionKey } : {}),
+            }),
+          ),
+          Promise.resolve().then(() => params.onToolResult?.({ text, isFallbackNotice: true })),
+        ]);
+        if (results.some((result) => result.status === "rejected")) {
+          log.warn("Speed fallback notice delivery failed.");
+        }
+      },
+    });
     rawAttempt = await withPreparedEmbeddedGatewayTools(attemptParams, () => {
       assertActiveRun();
       placement?.assertCurrent();

@@ -40,6 +40,7 @@ import {
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import type { ProviderPrepareExtraParamsContext } from "../../plugins/provider-runtime.types.js";
+import type { SpeedFallback } from "../../shared/speed-fallback.js";
 import {
   resolveAliasedParamValue,
   resolveModelExtraParamSources,
@@ -49,10 +50,12 @@ import { resolveModelProfileSelection } from "../model-profile-selection.js";
 import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
 import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
+import { resolveProviderFastModeRequestCapabilities } from "../provider-attribution.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
 import type { AgentRuntimeTransport } from "../runtime-plan/types.js";
 import type { AgentOptions, StreamFn } from "../runtime/index.js";
 import type { SettingsManager } from "../sessions/index.js";
+import { createSpeedFallbackStream } from "../speed-fallback-stream.js";
 import { log } from "./logger.js";
 import {
   parseCacheRetention,
@@ -527,6 +530,7 @@ export function applyExtraParamsToAgent(
     fallbackActive?: boolean;
     auth?: ProviderPrepareExtraParamsContext["auth"];
     nativeWebSearchPolicyContext?: NativeWebSearchToolPolicyParams;
+    onSpeedFallback?: (fallback: SpeedFallback) => void | Promise<void>;
   },
 ) {
   const selectedModel = { provider, modelId };
@@ -569,23 +573,48 @@ export function applyExtraParamsToAgent(
     modelId,
     agentId,
   });
-  const pluginWrappedStreamFn =
-    providerRuntimeHandle.plugin?.wrapStreamFn?.({
-      config: options?.transportConfig ?? cfg,
-      agentDir,
-      workspaceDir,
-      agentId,
-      auth: options?.auth,
-      nativeWebSearchAllowedByToolPolicy,
-      ...selectedModel,
-      extraParams: effectiveExtraParams,
-      modelParams: { ...modelParams, ...agentModelParams },
-      modelCallUrgency: options?.modelCallUrgency,
-      fallbackActive: options?.fallbackActive,
-      thinkingLevel,
-      model,
-      streamFn: providerStreamBase,
-    }) ?? undefined;
+  const streamContext = {
+    config: options?.transportConfig ?? cfg,
+    agentDir,
+    workspaceDir,
+    agentId,
+    auth: options?.auth,
+    nativeWebSearchAllowedByToolPolicy,
+    ...selectedModel,
+    extraParams: effectiveExtraParams,
+    modelParams: { ...modelParams, ...agentModelParams },
+    modelCallUrgency: options?.modelCallUrgency,
+    fallbackActive: options?.fallbackActive,
+    thinkingLevel,
+    model,
+    streamFn: providerStreamBase,
+  };
+  const plugin = providerRuntimeHandle.plugin;
+  const pluginWrappedStreamFn = plugin?.wrapStreamFn
+    ? createSpeedFallbackStream({
+        context: streamContext,
+        policy: plugin,
+        policyContext: {
+          provider,
+          modelId,
+          api: model?.api,
+          baseUrl: model?.baseUrl,
+          authMode: options?.auth?.mode,
+          runtimeId: "openclaw",
+          supportedServiceTiers: model?.compat?.supportedServiceTiers,
+          modelParams: model?.params,
+          params: effectiveExtraParams,
+          requestCapabilities: resolveProviderFastModeRequestCapabilities({
+            provider,
+            api: model?.api,
+            baseUrl: model?.baseUrl,
+          }),
+        },
+        wrap: (context) =>
+          plugin.wrapStreamFn?.(context) ?? requireBaseStreamFn(providerStreamBase),
+        onFallback: options?.onSpeedFallback,
+      })
+    : undefined;
   agent.streamFn = pluginWrappedStreamFn ?? providerStreamBase;
   const baseExtraParams =
     override && [...REQUEST_SCOPED_EXTRA_PARAM_KEYS].some((key) => Object.hasOwn(override, key))

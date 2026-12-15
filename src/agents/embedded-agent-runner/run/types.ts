@@ -11,6 +11,7 @@ import type { MessagePresentation } from "../../../interactive/payload.js";
 import type { AssistantHistoryMessage, Model } from "../../../llm/types.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
 import type { AccessProgramFallback } from "../../../shared/access-program-notice.js";
+import type { SpeedFallback } from "../../../shared/speed-fallback.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { AgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -107,6 +108,7 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
 };
 
 export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
+  onSpeedFallback?: (fallback: SpeedFallback) => void | Promise<void>;
   memoryFlushPin?: import("../session-fork-request.js").SessionForkPin & {
     dispatcher?: "tool-search" | "code-mode";
   };

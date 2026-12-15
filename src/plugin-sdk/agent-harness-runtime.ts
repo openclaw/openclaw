@@ -780,3 +780,10 @@ export const toolPolicy = Object.freeze({
   expandToolGroups,
   filterToolOperations,
 });
+export {
+  runWithSpeedFallback,
+  resolveRequestSpeed,
+  resolveSupportedRequestSpeeds,
+  isUnsupportedRequestSpeed,
+  type SpeedFallback,
+} from "../shared/speed-fallback.js";

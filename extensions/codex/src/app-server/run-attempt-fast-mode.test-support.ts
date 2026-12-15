@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createModelFixture } from "./model-fixture.test-support.js";
+import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   createParams,
   createResumeHarness,
@@ -16,7 +17,10 @@ function fastModeModel(supported: boolean, id = "catalog-alias") {
     model: "gpt-5.4-codex",
     displayName: "Test model",
     description: "Test model",
-    serviceTiers: supported ? [{ id: "ultrafast", name: "Ultrafast", description: "Faster" }] : [],
+    serviceTiers: [
+      { id: "priority", name: "Fast", description: "Fast" },
+      ...(supported ? [{ id: "ultrafast", name: "Ultrafast", description: "Faster" }] : []),
+    ],
   };
 }
 
@@ -214,7 +218,7 @@ export function registerCodexFastModeTests({
         });
       }
       expect(harness.requests.filter((request) => request.method === "model/list")).toHaveLength(
-        (fastMode === "ultrafast" && enableUltrafast ? 1 : 0) + (fresh ? 0 : 1),
+        1 + (fresh ? 0 : 1),
       );
     },
   );
@@ -277,6 +281,49 @@ export function registerCodexFastModeTests({
       ]);
       expect(harness.requests.filter((request) => request.method === "model/list")).toHaveLength(
         fastMode === "ultrafast" ? 3 : 2,
+      );
+    },
+  );
+
+  it.each(["catalog", "provider"] as const)(
+    "reaches Standard and reports the whole native speed drop after %s rejection",
+    async (failure) => {
+      const { sessionFile, workspaceDir } = createRunPaths();
+      const tiers: Array<string | null | undefined> = [];
+      const harness = createStartedThreadHarness(async (method, request) => {
+        if (method === "model/list") {
+          return {
+            data: [
+              {
+                ...fastModeModel(true),
+                serviceTiers: failure === "catalog" ? [] : fastModeModel(true).serviceTiers,
+              },
+            ],
+          };
+        }
+        if (method === "turn/start") {
+          const tier = (request as { serviceTier?: string | null }).serviceTier;
+          tiers.push(tier);
+          if (tier) {
+            throw new CodexAppServerRpcError(
+              { code: -32602, message: `serviceTier ${tier} is not supported` },
+              "turn/start",
+            );
+          }
+        }
+        return undefined;
+      });
+      const params = createParams(sessionFile, workspaceDir);
+      params.fastMode = "ultrafast";
+      const onSpeedFallback = vi.fn();
+      params.onSpeedFallback = onSpeedFallback;
+      const run = runCodexAppServerAttempt(params);
+      await run.waitForTurnAccepted();
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await run;
+      expect(tiers).toEqual(failure === "catalog" ? [null] : ["ultrafast", "priority", null]);
+      expect(onSpeedFallback).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ requested: "ultrafast", selected: "standard" }),
       );
     },
   );

@@ -1,3 +1,11 @@
+import {
+  resolveRequestSpeed,
+  resolveSupportedRequestSpeeds,
+  isUnsupportedRequestSpeed,
+  runWithSpeedFallback,
+  type SpeedFallback,
+  embeddedAgentLog,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexAppServerClient } from "./client.js";
 import { listAllCodexAppServerModels } from "./models.js";
 import type { CodexServiceTier } from "./protocol.js";
@@ -6,9 +14,12 @@ import {
   requestCodexAppServerClientJson,
 } from "./request.js";
 import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
+import { CodexAppServerRpcError } from "./rpc-error.js";
 
 export async function resolveCodexUltrafastServiceTier(params: {
   enabled: boolean;
+  requestedSpeed?: "ultrafast" | "fast";
+  onSupportedServiceTiers?: (tiers: readonly string[]) => void;
   serviceTier?: CodexServiceTier | null;
   model?: string;
   modelProvider?: string;
@@ -50,7 +61,15 @@ export async function resolveCodexUltrafastServiceTier(params: {
     params.signal.throwIfAborted();
     params.assertCurrent();
     const model = catalog.models.find((entry) => entry.model === params.model);
-    return model?.serviceTiers?.includes("ultrafast") ? "ultrafast" : params.serviceTier;
+    if (!model?.serviceTiers) {
+      return params.serviceTier;
+    }
+    params.onSupportedServiceTiers?.(model.serviceTiers);
+    const selected = resolveRequestSpeed(
+      params.requestedSpeed ?? "ultrafast",
+      resolveSupportedRequestSpeeds({ serviceTiers: model.serviceTiers }),
+    );
+    return selected === "ultrafast" ? "ultrafast" : selected === "fast" ? "priority" : null;
   } catch (error) {
     params.signal.throwIfAborted();
     params.assertCurrent();
@@ -59,4 +78,48 @@ export async function resolveCodexUltrafastServiceTier(params: {
     }
     return params.serviceTier;
   }
+}
+
+export async function requestCodexWithSpeedFallback<T>(params: {
+  requested: "ultrafast" | "fast";
+  preparedTier: CodexServiceTier | null | undefined;
+  supportedServiceTiers?: readonly string[];
+  provider: string;
+  model: string;
+  signal: AbortSignal;
+  onFallback?: (fallback: SpeedFallback) => void | Promise<void>;
+  request: (tier: "ultrafast" | "priority" | null) => Promise<T>;
+}): Promise<T> {
+  const initial =
+    params.preparedTier === "ultrafast"
+      ? "ultrafast"
+      : params.preparedTier === "priority"
+        ? "fast"
+        : "standard";
+  const candidates = resolveSupportedRequestSpeeds({
+    serviceTiers:
+      initial === "ultrafast"
+        ? ["ultrafast", "priority", "default"]
+        : initial === "fast"
+          ? ["priority", "default"]
+          : ["default"],
+  });
+  const advertised = resolveSupportedRequestSpeeds({ serviceTiers: params.supportedServiceTiers });
+  return runWithSpeedFallback({
+    ...params,
+    onFallback: async (notice) => {
+      try {
+        await params.onFallback?.(notice);
+      } catch {
+        embeddedAgentLog.warn("Speed fallback notice delivery failed.");
+      }
+    },
+    supported: candidates?.filter((speed) => advertised?.includes(speed) !== false),
+    isRejection: (error, speed) =>
+      error instanceof CodexAppServerRpcError &&
+      error.method === "turn/start" &&
+      isUnsupportedRequestSpeed(error, speed),
+    run: (speed) =>
+      params.request(speed === "ultrafast" ? "ultrafast" : speed === "fast" ? "priority" : null),
+  });
 }

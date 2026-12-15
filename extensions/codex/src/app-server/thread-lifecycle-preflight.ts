@@ -131,7 +131,10 @@ export async function prepareCodexThreadRequestContext(
     clientId: string;
     config: CodexStartOrResumeThreadParams["config"];
     preflight: Awaited<ReturnType<typeof prepareCodexThreadLifecyclePreflight>>;
-    serviceTierAdmission?: { tier: CodexServiceTier | null | undefined };
+    serviceTierAdmission?: {
+      tier: CodexServiceTier | null | undefined;
+      serviceTiers?: readonly string[];
+    };
     assertCurrent: () => void;
     throwIfAborted: () => void;
   },
@@ -174,10 +177,18 @@ export async function prepareCodexThreadRequestContext(
           options.assertCurrent,
         )
       : undefined;
+  let serviceTiers = options.serviceTierAdmission?.serviceTiers;
   const serviceTier = options.serviceTierAdmission
     ? options.serviceTierAdmission.tier
     : await resolveCodexUltrafastServiceTier({
-        enabled: fastMode === "ultrafast" && params.appServer.enableUltrafast !== false,
+        enabled: fastMode === "ultrafast" || fastMode === true,
+        requestedSpeed:
+          fastMode === "ultrafast" && params.appServer.enableUltrafast !== false
+            ? "ultrafast"
+            : "fast",
+        onSupportedServiceTiers: (tiers) => {
+          serviceTiers = tiers;
+        },
         serviceTier:
           params.appServer.serviceTier === "ultrafast" ? "priority" : params.appServer.serviceTier,
         model:
@@ -199,6 +210,7 @@ export async function prepareCodexThreadRequestContext(
         config: params.params.config,
       });
   params.appServer = { ...params.appServer, serviceTier };
+  params.preparedServiceTiers = serviceTiers;
   const source = params.params.hostCapabilities.retainSourceAuthority?.();
   const modelPolicyEnforced =
     params.nativeModelAdmission === undefined ||
@@ -321,7 +333,7 @@ export async function prepareCodexThreadRequestContext(
   return {
     ...options.preflight,
     admittedNativeThread,
-    serviceTierAdmission: options.serviceTierAdmission ?? { tier: serviceTier },
+    serviceTierAdmission: options.serviceTierAdmission ?? { tier: serviceTier, serviceTiers },
     bindingIdentity: options.bindingIdentity,
     startModelSelection,
     startModelProvider,
@@ -395,6 +407,7 @@ export async function publishCodexThreadInferenceBinding(
     return {
       ...binding,
       preparedServiceTier: params.appServer.serviceTier,
+      preparedServiceTiers: params.preparedServiceTiers,
       preparedToolResultMaxBytes: readCodexThreadToolResultMaxBytes(
         params.client,
         binding.threadId,

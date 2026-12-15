@@ -1,0 +1,175 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { afterEach, expect, it, vi } from "vitest";
+import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { createSpeedFallbackNotifier } from "../../agents/speed-fallback-notice.js";
+import {
+  closeOpenClawAgentDatabaseByPathAsync,
+  closeOpenClawAgentDatabasesForTest,
+} from "../../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "./paths.js";
+import {
+  loadSessionEntry,
+  loadTranscriptEvents,
+  upsertSessionEntryCore,
+} from "./session-accessor.js";
+import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { CURRENT_SESSION_VERSION } from "./version.js";
+
+afterEach(() => {
+  closeOpenClawAgentDatabasesForTest();
+  closeOpenClawStateDatabaseForTest();
+});
+
+it("shows the final downgrade once across turns and database reopen, then resets on a model change", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:speed",
+      sessionId: "speed",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: CURRENT_SESSION_VERSION },
+    ]);
+    const notify = vi.fn();
+    const assertCurrent = vi.fn();
+    const prepare = (model = "speed-fixture") =>
+      createSpeedFallbackNotifier({ scope, provider: "openai", model, assertCurrent, notify });
+    const fallback = {
+      provider: "openai",
+      model: "speed-fixture",
+      requested: "ultrafast",
+      selected: "standard",
+      reason: "The provider rejected priority.",
+    } as const;
+    await (
+      await prepare()
+    )(fallback);
+    await (
+      await prepare()
+    )(fallback);
+    await closeOpenClawAgentDatabaseByPathAsync(scope.storePath);
+    await (
+      await prepare()
+    )(fallback);
+    expect(notify.mock.calls).toEqual([
+      ["Ultrafast and Fast aren't available for speed-fixture; using Standard."],
+    ]);
+
+    await prepare("another-model");
+    await (
+      await prepare()
+    )(fallback);
+    expect(notify).toHaveBeenCalledTimes(2);
+    const events = (await loadTranscriptEvents(scope))
+      .map(asOptionalRecord)
+      .filter((event) => event?.customType === "openclaw.speed-fallback");
+    expect(events.filter((event) => event?.display === true)).toHaveLength(2);
+    expect(events.every((event) => event?.excludeFromContext === true)).toBe(true);
+    expect(
+      await SessionManager.readSessionContextAsync(scope, (messages) => Array.from(messages)),
+    ).toEqual([]);
+    await (
+      await prepare()
+    )({ ...fallback, provider: "native-provider", model: "native-model" });
+    await (
+      await prepare()
+    )({ ...fallback, provider: "native-provider", model: "native-model" });
+    expect(notify).toHaveBeenCalledTimes(3);
+  });
+});
+
+it("refuses notice writes after the admitted session owner changes", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:replaced",
+      sessionId: "replaced",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: CURRENT_SESSION_VERSION },
+    ]);
+    const entry = loadSessionEntry(scope);
+    if (!entry) {
+      throw new Error("Missing fixture session");
+    }
+    const notify = vi.fn();
+    const fallback = await createSpeedFallbackNotifier({
+      scope: {
+        ...scope,
+        expectedOwner: {
+          lifecycleRevision: entry.lifecycleRevision,
+          activeWriterRunId: entry.activeWriterRunId,
+        },
+      },
+      provider: "openai",
+      model: "fixture",
+      assertCurrent() {},
+      notify,
+    });
+    await upsertSessionEntryCore(scope, { lifecycleRevision: "replacement" });
+    await expect(
+      fallback({
+        provider: "openai",
+        model: "fixture",
+        requested: "fast",
+        selected: "standard",
+        reason: "Catalog",
+      }),
+    ).rejects.toThrow("Speed fallback notice could not be recorded.");
+    expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+it("can report a further downgrade but never repeats a higher tier notice on later turns", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:further",
+      sessionId: "further",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: CURRENT_SESSION_VERSION },
+    ]);
+    const notify = vi.fn();
+    const prepare = () =>
+      createSpeedFallbackNotifier({
+        scope,
+        provider: "openai",
+        model: "fixture",
+        assertCurrent() {},
+        notify,
+      });
+    const fallback = {
+      provider: "openai",
+      model: "fixture",
+      requested: "ultrafast",
+      selected: "fast",
+      reason: "Catalog",
+    } as const;
+    await (
+      await prepare()
+    )(fallback);
+    await (
+      await prepare()
+    )({ ...fallback, selected: "standard" });
+    await (
+      await prepare()
+    )(fallback);
+    expect(notify.mock.calls.map(([text]) => text)).toEqual([
+      "Ultrafast isn't available for fixture; using Fast.",
+      "Ultrafast and Fast aren't available for fixture; using Standard.",
+    ]);
+  });
+});

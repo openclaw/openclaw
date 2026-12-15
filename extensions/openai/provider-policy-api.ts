@@ -2,6 +2,7 @@ import type { ProviderDefaultThinkingPolicyContext } from "openclaw/plugin-sdk/c
 import {
   normalizeModelCatalog,
   supportsOpenAIResponsesFastMode,
+  resolveSupportedRequestSpeeds,
 } from "openclaw/plugin-sdk/provider-model-metadata";
 import type {
   ModelApi,
@@ -50,6 +51,22 @@ export function resolveFastModeSupport(ctx: ProviderFastModePolicyContext): bool
     (resolveOpenAIServiceTierPolicy(ctx)?.tiers.includes("priority") ?? true) &&
     supportsOpenAIResponsesFastMode(ctx)
   );
+}
+
+export function resolveSupportedSpeeds(ctx: ProviderFastModePolicyContext) {
+  const declared =
+    resolveServiceTiers(ctx) ??
+    (ctx.runtimeId === "openclaw" &&
+    ctx.api === "openai-chatgpt-responses" &&
+    classifyOpenAIBaseUrl(ctx.baseUrl) === "chatgpt"
+      ? ctx.supportedServiceTiers
+      : undefined);
+  if (declared !== undefined) {
+    return resolveSupportedRequestSpeeds({ serviceTiers: declared });
+  }
+  return resolveFastModeSupport(ctx) === false
+    ? resolveSupportedRequestSpeeds({ supportsFastMode: false })
+    : undefined;
 }
 
 const OPENAI_RESPONSES_API = "openai-responses";

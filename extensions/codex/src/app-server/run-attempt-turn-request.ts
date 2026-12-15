@@ -49,6 +49,7 @@ import {
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
+import { requestCodexWithSpeedFallback, resolveCodexUltrafastServiceTier } from "./service-tier.js";
 import { captureSharedCodexAppServerCatalogLifetime } from "./shared-client.js";
 import {
   assertCodexNativeContextFallbackAllowed,
@@ -336,8 +337,31 @@ export async function prepareCodexAttemptTurnRequest(
       requestedAccessProgram !== cyberAccessProgram
         ? { previous: requestedAccessProgram, program: cyberAccessProgram }
         : undefined;
+    const sharedSpeed = fastMode === "ultrafast" || fastMode === true;
+    let supportedServiceTiers = selectedThread.preparedServiceTiers;
     const serviceTier =
-      fastMode === "ultrafast" ? selectedThread.preparedServiceTier : turnStartParams.serviceTier;
+      sharedSpeed && typeof runtimeParams.fastMode === "function"
+        ? await resolveCodexUltrafastServiceTier({
+            enabled: true,
+            requestedSpeed:
+              fastMode === "ultrafast" && turnAppServer.enableUltrafast !== false
+                ? "ultrafast"
+                : "fast",
+            onSupportedServiceTiers: (tiers) => {
+              supportedServiceTiers = tiers;
+            },
+            serviceTier: turnStartParams.serviceTier,
+            model: turnStartParams.model ?? model,
+            modelProvider,
+            client: turnClient,
+            timeoutMs: Math.min(params.timeoutMs, 2500),
+            signal: runAbortController.signal,
+            assertCurrent: assertTurnCurrent,
+            config: params.config,
+          })
+        : sharedSpeed
+          ? selectedThread.preparedServiceTier
+          : turnStartParams.serviceTier;
     assertTurnCurrent();
     turnStartParams.serviceTier = serviceTier;
     connection.mutable.pluginAppServer = { ...turnAppServer, serviceTier };
@@ -478,9 +502,17 @@ export async function prepareCodexAttemptTurnRequest(
           builtPrompt.slice(promptInputRange.end);
         await recorder.captureModelPromptProjection(text, assertTurnCurrent);
       }
-      const startedTurn = assertCodexTurnStartResponse(
-        await turnClient.request("turn/start", turnStartParams, {
-          timeoutMs: params.timeoutMs,
+      const deadline = performance.now() + params.timeoutMs;
+      const requestTurn = (tier: typeof serviceTier) => {
+        assertTurnCurrent();
+        const timeoutMs = sharedSpeed ? deadline - performance.now() : params.timeoutMs;
+        if (timeoutMs <= 0) {
+          throw new Error("codex app-server turn/start timed out before speed fallback");
+        }
+        turnStartParams.serviceTier = tier;
+        connection.mutable.pluginAppServer = { ...turnAppServer, serviceTier: tier };
+        return turnClient.request("turn/start", turnStartParams, {
+          timeoutMs,
           signal: runAbortController.signal,
           withCurrent: (write) =>
             runtime.nativeExecutionPolicy.admit(write, connection.withCurrent),
@@ -496,7 +528,21 @@ export async function prepareCodexAttemptTurnRequest(
             continuation?.dispatch();
             resourceState.turnStartAttempted = true;
           },
-        }),
+        });
+      };
+      const startedTurn = assertCodexTurnStartResponse(
+        sharedSpeed && !params.providerReviewAcknowledgment
+          ? await requestCodexWithSpeedFallback({
+              requested: fastMode === "ultrafast" ? "ultrafast" : "fast",
+              preparedTier: serviceTier,
+              supportedServiceTiers,
+              provider: modelProvider ?? params.provider,
+              model: turnStartParams.model ?? params.modelId,
+              signal: runAbortController.signal,
+              onFallback: params.onSpeedFallback,
+              request: requestTurn,
+            })
+          : await requestTurn(serviceTier),
       );
       acceptedTurnId = startedTurn.turn.id;
       recordCodexTurnForkSettings(turnClient, turnStartParams);

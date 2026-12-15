@@ -9,6 +9,7 @@ import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-au
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
+import { resolveSupportedRequestSpeeds } from "openclaw/plugin-sdk/provider-model-metadata";
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
 import { defaultToolStreamExtraParams } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
@@ -45,7 +46,7 @@ import {
 } from "./provider-catalog.js";
 import { isXaiProviderId } from "./provider-id.js";
 import { isModernXaiModel, resolveXaiForwardCompatModel } from "./provider-models.js";
-import { resolveThinkingProfile } from "./provider-policy-api.js";
+import { resolveFastModeSupport, resolveThinkingProfile } from "./provider-policy-api.js";
 import { resolveXaiTransport } from "./provider-routing.js";
 import { applyXaiRuntimeModelCompat } from "./runtime-model-compat.js";
 import {
@@ -429,6 +430,8 @@ export default defineSingleProviderPluginEntry({
     ...buildProviderReplayFamilyHooks({ family: "openai-compatible" }),
     prepareExtraParams: (ctx) => defaultToolStreamExtraParams(ctx.extraParams),
     wrapStreamFn: (ctx) => wrapXaiProviderStream(ctx),
+    resolveSupportedSpeeds: (ctx) =>
+      resolveSupportedRequestSpeeds({ supportsFastMode: resolveFastModeSupport(ctx) }),
     wrapSimpleCompletionStreamFn: (ctx) => wrapXaiSimpleCompletionStream(ctx),
     resolveSyntheticAuth: ({ config }) => {
       const fallbackAuth = resolveFallbackXaiAuth(config);

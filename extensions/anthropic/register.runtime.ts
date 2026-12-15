@@ -15,6 +15,7 @@ import {
   type ProviderCatalogResult,
 } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
+import { resolveSupportedRequestSpeeds } from "openclaw/plugin-sdk/provider-model-metadata";
 import {
   isReleasedAdaptiveClaudeGeneration,
   buildProviderReplayFamilyHooks,
@@ -553,6 +554,8 @@ export function buildAnthropicProvider(): ProviderPlugin {
       return async (...args) => (await loadStream())(...args);
     },
     resolveFastModeSupport,
+    resolveSupportedSpeeds: (ctx) =>
+      resolveSupportedRequestSpeeds({ supportsFastMode: resolveFastModeSupport(ctx) }),
     resolveUsageAuth: resolveAnthropicUsageAuth,
     fetchUsageSnapshot: fetchAnthropicUsage,
     isCacheTtlEligible: () => true,

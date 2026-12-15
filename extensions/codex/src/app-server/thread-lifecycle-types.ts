@@ -33,6 +33,7 @@ export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding &
   liveThreadOwnership?: CodexAppServerLiveThreadOwnership;
   clearInheritedServiceTier?: true;
   preparedServiceTier?: CodexServiceTier | null;
+  preparedServiceTiers?: readonly string[];
   preparedOpenClawBaseInstructions?: string;
   preparedInstructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
   preparedEffectiveConfig?: CodexConfigReadResponse;
@@ -63,6 +64,7 @@ export type CodexStartOrResumeThreadParams = Omit<
   CodexThreadConfigurationOptions,
   "model" | "modelProvider" | "restrictedToolSurfaceInheritedMcpServerNames"
 > & {
+  preparedServiceTiers?: readonly string[];
   inferenceRoute?: CodexInferenceProxy;
   inferenceProviderRoutes?: CodexInferenceProviderRoutes;
   client: CodexAppServerClient;

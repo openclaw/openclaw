@@ -679,6 +679,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
         fallbackActive: attempt.fallbackActive,
         auth,
         nativeWebSearchPolicyContext,
+        onSpeedFallback: attempt.onSpeedFallback,
       },
     ),
   );

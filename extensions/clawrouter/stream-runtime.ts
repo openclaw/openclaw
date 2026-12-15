@@ -7,6 +7,7 @@ import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-str
 import {
   createAnthropicThinkingPrefillPayloadWrapper,
   createOpenAIHostedWebSearchWrapper,
+  resolveFastModeForServiceTiers,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -191,13 +192,7 @@ export function wrapClawRouterStream(
               const fast = normalizeFastMode(
                 typeof preference === "function" ? preference() : preference,
               );
-              if (fast === "ultrafast" && tiers.includes("ultrafast")) {
-                return fast;
-              }
-              if (fast === true || fast === "ultrafast") {
-                return tiers.includes("priority");
-              }
-              return fast;
+              return fast === "auto" ? undefined : resolveFastModeForServiceTiers(fast, tiers);
             },
           },
         }) ?? decorated)

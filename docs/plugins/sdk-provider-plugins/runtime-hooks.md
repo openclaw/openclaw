@@ -461,4 +461,22 @@ keeps the Control UI on disabled Standard controls without confusing an explicit
 configured tier with a model limitation. Share this capability decision with the
 provider request builder; it does not itself alter configuration or grant access.
 
+Register `resolveSupportedSpeeds(ctx)` when the runtime knows the canonical speed
+ladder independently of wire tier names. Return a subset of `"ultrafast"`,
+`"fast"`, and `"standard"`, or `undefined` for unknown support. For binary Fast
+providers, `resolveSupportedRequestSpeeds({ supportsFastMode })` from
+`openclaw/plugin-sdk/provider-model-metadata` converts their existing policy.
+OpenAI-style routes can keep using `resolveServiceTiers`; their existing tier
+list feeds the same shared resolver. Do not invent wire tier IDs to describe
+canonical speeds, fetch account data here, or promote a Fast request to Ultrafast.
+
+The embedded runtime applies the shared resolver around provider stream
+construction and retries only explicit unsupported-speed errors before output or
+usage. Providers that already recover internally can call
+`ctx.onSpeedFallback?.({ provider, model, requested, selected, reason })` from
+their stream wrapper. This reports the effective lower speed through the same
+session notice owner without adding another request. Keep the reason free of
+credentials and request content. The shared resolver and bounded native retry
+helper are also available from `openclaw/plugin-sdk/agent-harness-runtime`.
+
 </Accordion>

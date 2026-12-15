@@ -2,6 +2,7 @@ import { createLazyRuntimeSurface } from "openclaw/plugin-sdk/lazy-runtime";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
+import { resolveSupportedRequestSpeeds } from "openclaw/plugin-sdk/provider-model-metadata";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
 import { normalizeGoogleModelId } from "./model-id.js";
 import { formatGoogleOauthApiKey } from "./oauth-token-shared.js";
@@ -211,6 +212,8 @@ export function buildGoogleProvider(): ProviderPlugin {
       classifyGooglePlanError(ctx) ?? GOOGLE_GEMINI_PROVIDER_HOOKS.classifyFailoverReason(ctx),
     formatUserFacingError: formatGooglePlanError,
     resolveFastModeSupport: resolveGoogleFastModeSupport,
+    resolveSupportedSpeeds: (ctx) =>
+      resolveSupportedRequestSpeeds({ supportsFastMode: resolveGoogleFastModeSupport(ctx) }),
     resolveReasoningOutputMode: (ctx): "native" | "tagged" => {
       if (
         ctx.provider === "google" ||

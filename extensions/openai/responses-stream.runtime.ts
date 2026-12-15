@@ -4,6 +4,7 @@ import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-str
 import {
   createOpenAIHostedWebSearchWrapper,
   mergeTransportHeaders,
+  resolveFastModeForServiceTiers,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { asOptionalRecord, normalizeFastMode } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -40,10 +41,9 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
           : {}),
         fastMode: () => {
           const requested = normalizeFastMode(typeof raw === "function" ? raw() : raw);
-          if (requested === "ultrafast" && tierPolicy.tiers.includes("ultrafast")) {
-            return requested;
-          }
-          return requested === true || requested === "ultrafast" ? fastAllowed : requested;
+          return requested === "auto"
+            ? undefined
+            : resolveFastModeForServiceTiers(requested, tierPolicy.tiers);
         },
       },
     };
