@@ -987,9 +987,13 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     if (hostLifecycle !== hostedStop) {
       retainHostRetirement();
     }
-    shutdownReason = loopCompletion.formatShutdownReason(acceptedRequest);
+    const drainReason = loopCompletion.formatShutdownReason(acceptedRequest);
+    shutdownReason =
+      installationReplacement && restartReason === installationReplacement.reason
+        ? loopCompletion.formatShutdownReason({ action, signal })
+        : drainReason;
     if (action !== "restart" || !signalContext?.deferRestartDrain || (server && restartResolver)) {
-      eagerLifecycleRuntime.markGatewayDraining(shutdownReason);
+      eagerLifecycleRuntime.markGatewayDraining(drainReason);
     }
     shuttingDown = true;
     gatewayLog.info(
