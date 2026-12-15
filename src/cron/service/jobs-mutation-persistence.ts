@@ -201,11 +201,19 @@ export async function persistUpdatedJob(params: {
           schedule.expr !== previous.expr &&
           schedule.tz === previous.tz &&
           (requested.staggerMs === undefined || schedule.staggerMs === previous.staggerMs)));
+    const revisedTurn =
+      !scheduleChanged &&
+      previousJob.payload.kind === "agentTurn" &&
+      saved.payload.kind === "agentTurn" &&
+      saved.payload.model === previousJob.payload.model &&
+      isDeepStrictEqual(saved.payload.fallbacks, previousJob.payload.fallbacks) &&
+      (saved.name !== previousJob.name || !isDeepStrictEqual(saved.payload, previousJob.payload));
     if (
       (scheduleChanged && !cadenceEdit) ||
       resolveCronJobRunRevision({
         ...saved,
-        name: saved.payload.kind === "command" ? previousJob.name : saved.name,
+        name: saved.payload.kind === "command" || revisedTurn ? previousJob.name : saved.name,
+        payload: revisedTurn ? previousJob.payload : saved.payload,
         delivery: previousJob.delivery,
         failureAlert: previousJob.failureAlert,
         schedule: previous,
@@ -213,7 +221,7 @@ export async function persistUpdatedJob(params: {
     ) {
       return "replacement";
     }
-    return resolveWatcherSourceMatch(previousJob, saved, {
+    const match = resolveWatcherSourceMatch(previousJob, saved, {
       cadenceEdit,
       deliveryOnly: !scheduleChanged && deliveryChanged,
       metadataOnly:
@@ -224,6 +232,7 @@ export async function persistUpdatedJob(params: {
         edit.state === undefined &&
         previousJob.state.runningScheduleChangeId === undefined,
     });
+    return revisedTurn && match === "same" ? "retry-only" : match;
   }
   const replacesPendingCheck =
     runningOnce &&
@@ -301,6 +310,7 @@ export async function persistUpdatedJob(params: {
               : undefined,
           );
         } else if (
+          match === "retry-only" ||
           deliveryChanged ||
           (previousJob.schedule.kind === "cron" &&
             watcherGrantChanged(previousJob, committedJob)) ||

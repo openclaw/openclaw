@@ -1100,19 +1100,24 @@ describe("cron trigger evaluation", () => {
     }
   });
 
-  it.each(["timer", "repeat", "early", "overdue"])("replacement retry on %s", async (edit) => {
+  const retryEdits = ["timer", "repeat", "early", "overdue", "prompt"];
+  it.each(retryEdits)("replacement retry on %s", async (edit) => {
     const reset = Date.now() + 3_600_000;
+    const promptOnly = edit === "prompt";
     let nextCheck: number | undefined;
     let changeId: string | undefined;
     let receiptId: string | undefined;
     const h = await createHarness({
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob: async ({ job }) => {
-        if (job.payload.kind === "agentTurn" && job.payload.model === "second/test") {
+        if (
+          job.payload.kind === "agentTurn" &&
+          (promptOnly ? job.payload.message === "replacement" : job.payload.model === "second/test")
+        ) {
           return { status: "ok", delivered: true };
         }
         const saved = await h.cron.update(job.id, {
-          payload: { kind: "agentTurn", model: "second/test" },
+          payload: promptOnly ? messageEdit.payload : { kind: "agentTurn", model: "second/test" },
           ...(edit === "repeat" ? { trigger: { script: "fire", once: false } } : {}),
         });
         nextCheck = saved.state.nextRunAtMs;
@@ -1131,7 +1136,7 @@ describe("cron trigger evaluation", () => {
         delivery: { mode: "none" },
       }),
     );
-    if (edit === "timer" || edit === "repeat") {
+    if (promptOnly || edit === "timer" || edit === "repeat") {
       vi.setSystemTime(job.state.nextRunAtMs!);
       await onTimer(h.state);
     } else {
@@ -1140,11 +1145,15 @@ describe("cron trigger evaluation", () => {
     const saved = h.cron.getJob(job.id)!;
     expect(saved).toMatchObject({
       enabled: true,
-      payload: { model: "second/test" },
+      payload: promptOnly
+        ? { model: "first/test", message: "replacement" }
+        : { model: "second/test" },
       state: { lastRunStatus: "error" },
     });
     expect(nextCheck).toBeLessThan(reset);
-    if (edit === "early") {
+    if (promptOnly) {
+      expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
+    } else if (edit === "early") {
       expect(receiptId).toBeTypeOf("string");
       expect(changeId).toBeTypeOf("string");
       expect(changeId).not.toBe(receiptId);
@@ -1157,8 +1166,8 @@ describe("cron trigger evaluation", () => {
       expect(h.events.find((event) => event.action === "finished")?.nextRunAtMs).toBe(
         saved.state.nextRunAtMs,
       );
-      expect(await h.cron.run(job.id, "due")).toMatchObject({ ran: false });
     }
+    expect(await h.cron.run(job.id, "due")).toMatchObject({ ran: false });
     const due = saved.state.nextRunAtMs;
     expect(await runWhenDue(h.cron, job.id)).toEqual({ ok: true, ran: true });
     const finished = h.cron.getJob(job.id)!;
