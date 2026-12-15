@@ -4,6 +4,7 @@ import { projectPreparedDiagnosticValue } from "@openclaw/ai/internal/shared";
 import { getPublishedRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { parseByteSize } from "../cli/parse-bytes.js";
+import { parseDurationMs } from "../cli/parse-duration.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -426,6 +427,15 @@ export function toTrajectoryToolDefinitions(
     .toSorted((left, right) => left.name.localeCompare(right.name));
 }
 
+function parseTrajectoryMaxAgeMs(raw: string | number): number | undefined {
+  try {
+    const ms = parseDurationMs(String(raw), { defaultUnit: "d" });
+    return ms > 0 ? ms : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function createTrajectoryRuntimeRecorder(input: TrajectoryRuntimeInit) {
   const params = {
     ...input,
@@ -450,8 +460,10 @@ export async function createTrajectoryRuntimeRecorder(input: TrajectoryRuntimeIn
       const live = getRuntimeConfigSnapshot();
       const maintenance = live ? live.session?.maintenance : fallbackMaintenance;
       const maxBytes = maintenance?.trajectoryMaxBytes;
+      const maxAge = maintenance?.trajectoryMaxAge;
       return {
         trajectoryArchiveGuard: maintenance?.trajectoryArchiveGuard === true,
+        maxAgeMs: maxAge === undefined ? undefined : parseTrajectoryMaxAgeMs(maxAge),
         maxGlobalRuntimeBytes: maxBytes === undefined ? undefined : parseByteSize(String(maxBytes)),
       };
     },
