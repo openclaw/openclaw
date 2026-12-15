@@ -58,6 +58,7 @@ export type NotificationIntent = {
   requiredScopes: readonly string[];
   visibilityScopes?: readonly string[];
   recipient?: NotificationRecipient;
+  questionPending?: () => boolean;
   sessionScoped?: true;
   urgency: "normal" | "high";
   canReceive: (access: NotificationRecipientAccess) => boolean;
@@ -176,6 +177,7 @@ export function resolveEventNotificationIntent(
       urgency: "normal",
       sessionScoped: true,
       ...routing,
+      ...(opts?.questionPending ? { questionPending: opts.questionPending } : {}),
       ...(detail ? { detail } : {}),
       ...(sessionKey &&
       questionText &&
