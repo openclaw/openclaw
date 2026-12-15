@@ -6,6 +6,7 @@ import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
+import { createPageRequestDelay } from "../../lib/page-request.ts";
 import type { BrowserRequestClient } from "./browser-client.ts";
 import {
   closeBrowserTab,
@@ -758,7 +759,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return snapshot;
       }
       const delay = resolveGatewayReadRetryDelayMs(failure, attempt);
-      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      await createPageRequestDelay(delay).ready;
     }
     return null;
   }

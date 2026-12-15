@@ -431,6 +431,9 @@ export function BrowserPanelChrome(
       !props.controller.host.fixedTab &&
       (!props.embedded || (!props.tabsInHeader && props.controller.tabs.length > 0)),
   );
+  async function closeTab(id: string) {
+    await props.controller.closeTab(id);
+  }
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
@@ -454,9 +457,7 @@ export function BrowserPanelChrome(
         activeId={props.controller.activeTargetId}
         ariaControls={panelId}
         onSelect={(id) => void props.controller.selectTab(id)}
-        onClose={async (id) => {
-          await props.controller.closeTab(id);
-        }}
+        onClose={closeTab}
         onNew={() => props.controller.beginNewTab()}
         newLabel={t("browser.newTab")}
         newTabAction
