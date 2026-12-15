@@ -92,7 +92,6 @@ export async function preparePackage(params: {
       remaining();
       packDirectory = await fs.mkdtemp(path.join(params.staging, "pack-"));
       for (let attempt = 1; ; attempt++) {
-        reason = "package-install-failed";
         try {
           await run(
             [
@@ -102,7 +101,7 @@ export async function preparePackage(params: {
               "--ignore-scripts",
               "--quiet",
               "--json",
-              `--pack-destination=${packDirectory}`,
+              `--pack-destination=${path.basename(packDirectory)}`,
             ],
             params.staging,
           );

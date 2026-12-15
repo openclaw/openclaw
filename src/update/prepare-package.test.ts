@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import * as processExec from "../process/exec.js";
 import type { SpawnResult } from "../process/exec.js";
+import { buildWindowsCmdExeCommandLine } from "../process/windows-command.js";
 import { preparePackage } from "./prepare-package.js";
 
 const exec = promisify(execFile);
@@ -16,7 +17,7 @@ const node = requireNodeTool("node");
 const spec = "openclaw@2026.12.12";
 
 beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-pack-retry-"));
+  root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw pack & retry-"));
 });
 
 afterEach(async () => {
@@ -54,7 +55,7 @@ function prepare(onStep?: Parameters<typeof preparePackage>[0]["onStep"]) {
   });
 }
 
-it("retries the same download once, discards partial bytes, and installs the validated archive", async () => {
+it("retries with Windows-safe destinations, discards partial bytes, and installs the archive", async () => {
   const payload = path.join(root, "payload", "package");
   await fs.mkdir(payload, { recursive: true });
   await fs.writeFile(
@@ -71,8 +72,11 @@ it("retries the same download once, discards partial bytes, and installs the val
     if (argv[1] !== "pack") {
       return run(argv, options);
     }
-    const destination =
-      argv.find((arg) => arg.startsWith("--pack-destination="))?.split("=")[1] ?? root;
+    const destination = path.resolve(
+      root,
+      argv.find((arg) => arg.startsWith("--pack-destination="))?.split("=")[1] ?? ".",
+    );
+    buildWindowsCmdExeCommandLine("C:\\Program Files\\nodejs\\npm.cmd", argv.slice(1));
     downloads.push(destination);
     commands.push(argv.filter((arg) => !arg.startsWith("--pack-destination=")));
     if (downloads.length === 1) {
@@ -165,8 +169,10 @@ it("does not start a retry after the shared deadline expires", async () => {
 
 it("does not retry an archive that fails validation after a successful pack", async () => {
   const run = vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
-    const destination =
-      argv.find((arg) => arg.startsWith("--pack-destination="))?.split("=")[1] ?? root;
+    const destination = path.resolve(
+      root,
+      argv.find((arg) => arg.startsWith("--pack-destination="))?.split("=")[1] ?? ".",
+    );
     await fs.writeFile(path.join(destination, "invalid.tgz"), "not a tar archive");
     return { code: 0, signal: null, killed: false, termination: "exit", stdout: "[]", stderr: "" };
   });
