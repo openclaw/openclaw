@@ -1,6 +1,7 @@
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { Frame } from "playwright-core";
 import { snapshotRoleViaCdpSession } from "./cdp-role-snapshot.js";
 import {
@@ -113,7 +114,7 @@ export async function snapshotRoleViaPlaywright(
           page,
           ...findAiSnapshotFrameRefs(raw).map((ref) => page.frameLocator(`aria-ref=${ref}`)),
         ];
-        await Promise.all(
+        const scan = Promise.all(
           scopes.map(async (frame) => {
             const fields = await frame
               .locator(
@@ -127,6 +128,15 @@ export async function snapshotRoleViaPlaywright(
             }
           }),
         );
+        await raceWithTimeout(
+          scan,
+          Math.max(1, Math.ceil(captureDeadline - performance.now())),
+          () => {
+            throw new Error("Browser snapshot capture timed out.");
+          },
+          { signal: opts.signal },
+        );
+        assertCurrent();
         const snapshot = await redactAiSnapshotFieldValues(
           raw,
           async (ref) => {

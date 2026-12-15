@@ -63,10 +63,11 @@ export function describeSnapshotFields(
       const type = Element.prototype.getAttribute.call(element, "type");
       const marked = Element.prototype.hasAttribute.call(element, policy.passwordMarker);
       if (element instanceof HTMLInputElement && (marked || type?.toLowerCase() === "password")) {
-        field = { tagName: "INPUT", type: "password", autocomplete: null };
         if (!marked && !policy.metadataOnly) {
           Element.prototype.setAttribute.call(element, policy.passwordMarker, "");
         }
+        // A failed marker write must return null so CDP can mark the input natively.
+        field = { tagName: "INPUT", type: "password", autocomplete: null };
       } else {
         const autocomplete = Element.prototype.getAttribute.call(element, "autocomplete");
         field = { tagName: element.tagName, type, autocomplete };

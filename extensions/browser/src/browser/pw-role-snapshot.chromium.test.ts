@@ -553,10 +553,18 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             "DOM.describeNode",
             "DOM.resolveNode",
             "Runtime.callFunctionOn",
+            "setAttribute",
           ]) {
             await page.setContent(
               '<input type=email value="visible@example.test"><input type=password value="SECRET-PIN"><button aria-label="Copy SECRET-PIN"></button>',
             );
+            if (failure === "setAttribute") {
+              await page.evaluate(() => {
+                Element.prototype.setAttribute = () => {
+                  throw new Error("Marker unavailable");
+                };
+              });
+            }
             const replies: unknown[] = [];
             const send: CdpProtocolSend = async (method, params) => {
               if (method === failure) {
@@ -572,9 +580,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             expect(result.snapshot).toContain("visible@example.test");
             expect(JSON.stringify(result)).not.toContain("SECRET-PIN");
             if (failure) {
-              await page
-                .locator("input[type=password]")
-                .evaluate((input) => input.setAttribute("type", "text"));
+              await page.locator("input[type=password]").evaluate((input: HTMLInputElement) => {
+                input.type = "text";
+              });
               const revealed = await snapshotRoleViaCdpSession({ send });
               expect(revealed.snapshot).toContain("visible@example.test");
               expect(JSON.stringify(revealed)).not.toContain("SECRET-PIN");
