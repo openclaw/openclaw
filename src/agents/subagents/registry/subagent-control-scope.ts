@@ -65,7 +65,6 @@ import {
 export const DEFAULT_RECENT_MINUTES = 30;
 export const MAX_RECENT_MINUTES = 24 * 60;
 
-/** Lifecycle cleanup owns both the requester and its separately scoped controller. */
 export async function prepareSessionSubagentKillSelection(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -85,8 +84,6 @@ export async function prepareSessionSubagentKillSelection(params: {
   );
   const preparationErrors: string[] = [];
   const hasRetainedWork = captureSubagentRetainedWork();
-  // Inert history needs no session preparation; its original incarnation may be gone.
-  // Select before any awaited notice retirement, which can publish new run state.
   for (const entry of runs.values()) {
     if (
       entry.execution.suppressSessionEffects !== true &&
@@ -105,7 +102,6 @@ export async function prepareSessionSubagentKillSelection(params: {
     ) {
       continue;
     }
-    // The old task owns only its notice, never the replacement child's work.
     const assertCurrent = () => {
       params.assertCurrent?.();
       const current = getCurrentSubagentRunOwner(subagentRuns, entry);
@@ -135,15 +131,12 @@ export async function prepareSessionSubagentKillSelection(params: {
     cfg: params.cfg,
     assertCurrent: params.assertCurrent,
     runs: runs.values(),
-    // Ordinary controller mutations retain their narrower authority. Only an admitted
-    // lifecycle boundary can retire work whose completion belongs to this session.
     ownsRoot,
     suppressTaskDelivery: true,
     preparationErrors,
   };
 }
 
-/** Resolve caller routing before preparing its persisted capability facts. */
 export function resolveSubagentControllerIdentity(params: {
   cfg: OpenClawConfig;
   agentSessionKey?: string;
@@ -191,11 +184,9 @@ export type ExecRequestSubagentSelection = {
   ownsRoot: (entry: SubagentRunRecord) => boolean;
   selectPublishedRoot?: (entry: SubagentRunRecord) => boolean;
   sessionGeneration?: SubagentRequestSessionOrigin["target"];
-  /** Resolve exact authority after the existing kill scope holds its candidates. */
   prepare?: () => Promise<void>;
 };
 
-/** Freeze native owners before cancellation yields; routed IDs never grant control. */
 export function captureExecRequestSubagentSelection(params: {
   cfg: OpenClawConfig;
   controller: ResolvedSubagentController;
@@ -203,7 +194,6 @@ export function captureExecRequestSubagentSelection(params: {
   owners: readonly ExecRequestOwner[];
   acceptsRequest?: (identity: Readonly<ExecRequestIdentity>) => boolean;
   sessionOrigin?: SubagentRequestSessionOrigin;
-  /** Logical candidates reserve dispatch only; preparation replaces them before effects. */
   candidateOrigin?: {
     target: Pick<SubagentRequestSessionOrigin["target"], "sessionKey" | "agentId">;
     acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"];
@@ -248,7 +238,6 @@ export function captureExecRequestSubagentSelection(params: {
     const existing = selected.get(key);
     if (existing) {
       if (params.acceptsRequest && acceptsOwner) {
-        // Refine the same captured run with its exact request owners before cancellation.
         existing.acceptsOwner = acceptsOwner;
       }
       return false;
@@ -331,7 +320,6 @@ export function captureExecRequestSubagentSelection(params: {
   }
   return {
     runs: [...selected.values()].map(({ entry }) => entry),
-    // Late publication must prove the captured request object, never a new session match.
     selectPublishedRoot: owners.length > 0 ? selectPublishedRoot : undefined,
     sessionGeneration: selectedByOrigin ? params.sessionOrigin?.target : undefined,
     ownsRoot(entry) {
@@ -339,8 +327,6 @@ export function captureExecRequestSubagentSelection(params: {
       return Boolean(
         captured &&
         isSameSubagentRunOwner(entry, captured.entry) &&
-        // Accepted native settlement retains the published binding. Live caller
-        // and origin-generation checks belong to cancellationControl's fresh effects.
         (!captured.acceptsOwner ||
           readSubagentExecRequestController(
             entry,
@@ -380,8 +366,6 @@ export function isSubagentRunVisibleToSession(
 ): boolean {
   const controllerKey = entry.controllerSessionKey?.trim();
   const requesterKey = entry.requesterSessionKey.trim();
-  // Completion routing can target a different session than control ownership.
-  // Both owners may read the run, while ensureControllerOwnsRun still gates mutations.
   const requesterAgentId = resolveRunRequesterAgentId(entry, cfg);
   const controllerAgentId =
     (controllerKey ? parseAgentSessionKey(controllerKey)?.agentId : undefined) ?? requesterAgentId;
@@ -418,7 +402,6 @@ function selectControlledSubagentRunFacts(
   );
 }
 
-/** Builds one stable snapshot for controlled-run listing and descendant status reads. */
 export async function buildControlledSubagentRunsReadContext(
   controllerSessionKey: string,
   controllerAgentId?: string,
@@ -462,7 +445,6 @@ export async function buildControlledSubagentRunsReadContext(
   });
 }
 
-/** Cancellation consumes current ownership facts without hydrating retained result payloads. */
 export function listControlledSubagentRunFacts(
   controllerSessionKey: string,
   controllerAgentId: string | undefined,
@@ -501,7 +483,6 @@ export function ensureSubagentControllerOwnsRun(params: {
   if (
     owner === params.controller.controllerSessionKey &&
     ownerAgentId === controllerAgentId &&
-    // Retained v2026.9.5 tasks lack store provenance; preserve their control until retirement.
     (ownerStorePath === undefined || isSystemEventStoreCurrent(owner, ownerStorePath, ownerAgentId))
   ) {
     return undefined;

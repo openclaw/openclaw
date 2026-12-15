@@ -47,10 +47,6 @@ import {
   type MSTeamsSendHandoff,
 } from "./send-handoff.js";
 
-/**
- * A rendered message that preserves media vs text distinction.
- * When mediaUrl is present, it will be sent as a Bot Framework attachment.
- */
 export type MSTeamsRenderedMessage = {
   text?: string;
   mediaUrl?: string;
@@ -65,7 +61,6 @@ export function buildConversationReference(ref: StoredConversationReference) {
   if (!conversationId) {
     throw new Error("Invalid stored reference: missing conversation.id");
   }
-  // Legacy imported rows may only carry `bot`; see StoredConversationReference.bot.
   const agent = ref.agent ?? ref.bot;
   if (agent == null || !agent.id) {
     throw new Error("Invalid stored reference: missing agent.id");
@@ -74,10 +69,6 @@ export function buildConversationReference(ref: StoredConversationReference) {
   if (!user?.id) {
     throw new Error("Invalid stored reference: missing user.id");
   }
-  // Bot Framework proactive sends require `tenantId` on the outbound activity
-  // so the connector routes to the correct Azure AD tenant; otherwise it rejects
-  // with HTTP 403. Prefer the explicit top-level `ref.tenantId` (captured from
-  // `channelData.tenant.id` inbound) and fall back to `conversation.tenantId`.
   const tenantId = ref.tenantId ?? ref.conversation?.tenantId;
   const aadObjectId = ref.aadObjectId ?? user.aadObjectId;
   return {
@@ -155,16 +146,11 @@ export async function sendMSTeamsMessages(
       classification: ReturnType<typeof classifyMSTeamsSendError>;
     }) => void;
     onMessageSent?: (messageId: string, messageIndex: number) => Promise<void> | void;
-    /** Token provider for SharePoint uploads in group chats/channels */
     tokenProvider?: MSTeamsAccessTokenProvider;
-    /** SharePoint site ID for file uploads in group chats/channels */
     sharePointSiteId?: string;
-    /** Max media size in bytes. Default: 100MB. */
     mediaMaxBytes?: number;
-    /** Agent-scoped local media access; omitted roots fall back to the process defaults. */
     mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
     mediaLocalRoots?: readonly string[];
-    /** Enable the Teams feedback loop (thumbs up/down) on sent messages. */
     feedbackLoopEnabled?: boolean;
     serviceUrlBoundary?: MSTeamsSdkCloudOptions;
   } & MSTeamsSendHandoff,
@@ -197,7 +183,6 @@ export async function sendMSTeamsMessages(
         Object.assign(activity, buildMSTeamsAdaptiveCardActivity(msg.adaptiveCard));
       }
 
-      // Mark as AI-generated so Teams renders the "AI generated" badge.
       activity.channelData = {
         feedbackLoopEnabled: options?.feedbackLoopEnabled ?? false,
       };
@@ -217,7 +202,6 @@ export async function sendMSTeamsMessages(
           contentType = media.contentType ?? contentType;
           fileName = media.fileName ?? fileName;
 
-          // Teams only accepts base64 data URLs for images
           const conversationType = normalizeOptionalLowercaseString(
             conversationRef.conversation?.conversationType,
           );
@@ -243,8 +227,6 @@ export async function sendMSTeamsMessages(
           }
 
           if (!isPersonal && !isImage) {
-            // Non-images in group chats/channels require SharePoint because an
-            // application token has no signed-in `/me/drive` to fall back to.
             if (!tokenProvider) {
               throw new Error("MS Teams Graph token provider unavailable for SharePoint file send");
             }
@@ -282,7 +264,6 @@ export async function sendMSTeamsMessages(
             return { activity };
           }
 
-          // Image (any chat): use base64 (works for images in all conversation types)
           const base64 = media.buffer.toString("base64");
           contentUrl = `data:${media.contentType};base64,${base64}`;
         }
@@ -304,8 +285,6 @@ export async function sendMSTeamsMessages(
       response = await retryAsync(
         async () => {
           assertMSTeamsSendHandoff(params);
-          // Retry failed preparation, but keep its successful I/O and SharePoint work
-          // out of subsequent provider retries.
           prepared ??= await buildActivity();
 
           assertMSTeamsSendHandoff(params);
@@ -374,8 +353,6 @@ export async function sendMSTeamsMessages(
       );
     }
     const isChannel = params.conversationRef.conversation?.conversationType === "channel";
-    // `threadId` is canonical; older stored references only carry `activityId`.
-    // Top-level replies deliberately omit the stored thread root.
     const threadActivityId =
       params.replyStyle === "thread" && isChannel
         ? (params.conversationRef.threadId ?? params.conversationRef.activityId)

@@ -45,7 +45,6 @@ export async function hasDirectMatrixMemberFlag(
     const state = await client.getRoomStateEvent(roomId, "m.room.member", normalizedUserId);
     return typeof state?.is_direct === "boolean" ? state.is_direct : null;
   } catch {
-    // API/network error - treat as unavailable
     return null;
   }
 }

@@ -34,7 +34,6 @@ function shellPathExists(candidate: string): Promise<boolean> {
 }
 
 async function resolvePowerShellPath(): Promise<string> {
-  // Prefer PowerShell 7 when available; PS 5.1 lacks "&&" support.
   const programFiles = process.env.ProgramFiles || process.env.PROGRAMFILES || "C:\\Program Files";
   const pwsh7 = path.join(programFiles, "PowerShell", "7", "pwsh.exe");
   if (await shellPathExists(pwsh7)) {
@@ -70,8 +69,6 @@ async function resolvePowerShellPath(): Promise<string> {
   return "powershell.exe";
 }
 
-// Service users get placeholder shells (macOS LaunchDaemons /usr/bin/false, Linux
-// /usr/sbin/nologin) that exit 1 for every command, so exec never runs them.
 const NON_INTERACTIVE_SHELLS = new Set(["false", "nologin"]);
 
 function getPosixShellArgs(shellPath: string): string[] {
@@ -172,7 +169,6 @@ export function buildShellCommandInvocation(
   config: ShellConfig,
 ): ShellCommandInvocation {
   if (config.commandTransport === "stdin") {
-    // The legacy WSL launcher mangles command argv, so its -s mode must read the command from stdin.
     return { argv: [config.shell, ...config.args], input: command, stdin: "pipe" };
   }
   return { argv: [config.shell, ...config.args, command], stdin: "ignore" };
@@ -180,11 +176,6 @@ export function buildShellCommandInvocation(
 
 export async function getShellConfig(): Promise<ShellConfig> {
   if (process.platform === "win32") {
-    // Use PowerShell instead of cmd.exe on Windows.
-    // Problem: Many Windows system utilities (ipconfig, systeminfo, etc.) write
-    // directly to the console via WriteConsole API, bypassing stdout pipes.
-    // When Node.js spawns cmd.exe with piped stdio, these utilities produce no output.
-    // PowerShell properly captures and redirects their output to stdout.
     return createArgvShellConfig(await resolvePowerShellPath(), [
       "-NoProfile",
       "-NonInteractive",
@@ -198,8 +189,6 @@ export async function getShellConfig(): Promise<ShellConfig> {
     envShell && envShellName !== "fish" && !NON_INTERACTIVE_SHELLS.has(envShellName)
       ? envShell
       : undefined;
-  // Models write bash: placeholder, unset and fish SHELL use bash, then sh, from PATH.
-  // Fish rejects bashisms, so it runs only when neither exists.
   shell ??=
     (await resolveShellFromPathAsync("bash")) ??
     (await resolveShellFromPathAsync("sh")) ??
@@ -224,14 +213,11 @@ export function getBashShellConfig(): ShellConfig {
   let shell = resolveShellFromPath("bash");
   if (!shell) {
     try {
-      // The which fallback also searched cwd for empty PATH entries.
       shell = resolveExecutableFromPathEnv("bash", process.env.PATH ?? "", process.env, {
         cwd: process.cwd(),
         useCache: false,
       });
-    } catch {
-      // An unavailable cwd must not prevent the remaining sh fallback.
-    }
+    } catch {}
   }
   return resolveBashCommandConfig(shell ?? resolveShellFromPath("sh") ?? "sh");
 }
@@ -256,8 +242,6 @@ function resolveShellFromPath(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   for (const candidate of shellExecutableCandidates(name, env)) {
-    // App-execution aliases can pass access(X_OK) but fail to launch across
-    // Windows logon sessions. Require a regular executable file instead.
     if (isExecutableFile(candidate, { env })) {
       return candidate;
     }
@@ -288,7 +272,6 @@ function normalizeShellName(value: string): string {
     .replace(/[^a-zA-Z0-9_-]/g, "");
 }
 
-/** Names the shell host exec runs; a container or paired node shell is not visible here. */
 export async function resolveRuntimeShell(
   params: {
     execHost?: ExecTarget;
@@ -305,8 +288,6 @@ export function sanitizeBinaryOutput(
   text: string,
   options?: { ansiMode?: "standard" | "compat" },
 ): string {
-  // Output callbacks are stream chunks, not true EOF. Preserve a pending CSI
-  // visibly so a split final byte cannot leak from the following chunk.
   return sanitizeStrippedBinaryOutput(
     stripAnsiForStreamChunk(text, {
       compatibilityGrammar: options?.ansiMode === "compat",
@@ -314,7 +295,6 @@ export function sanitizeBinaryOutput(
   );
 }
 
-/** Keep one ANSI parser per process stream so control sequences can span callbacks. */
 export function createStreamingBinaryOutputSanitizer(
   onControl?: (sequence: string) => void,
 ): (text: string) => string {
@@ -323,7 +303,6 @@ export function createStreamingBinaryOutputSanitizer(
 }
 
 function sanitizeStrippedBinaryOutput(text: string): string {
-  // Joiners are part of valid words and emoji sequences, including filenames.
   const scrubbed = text.replace(/[\p{Format}\p{Surrogate}]/gu, (character) =>
     character === "\u200c" || character === "\u200d" ? character : "",
   );
@@ -337,8 +316,6 @@ function sanitizeStrippedBinaryOutput(text: string): string {
 function getShellEnv(sourceEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const binDir = getBinDir();
   const pathKeys = Object.keys(sourceEnv).filter((key) => key.toLowerCase() === "path");
-  // Node sorts Windows environment keys and passes only the first case-insensitive match.
-  // Collapse duplicates before spawning so callers and child processes see the same PATH.
   const sourcePathKey = process.platform === "win32" ? pathKeys.toSorted()[0] : pathKeys[0];
   const pathKey = process.platform === "win32" ? "PATH" : (sourcePathKey ?? "PATH");
   const currentPath = sourcePathKey ? (sourceEnv[sourcePathKey] ?? "") : "";

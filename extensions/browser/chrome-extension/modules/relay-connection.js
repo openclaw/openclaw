@@ -4,7 +4,6 @@ import {
   parseRelayAuthJson,
 } from "./relay-auth-v2.js";
 
-/** Open one v2-only relay socket and expose application frames only after auth.ok. */
 export function openAuthenticatedRelaySocket({
   relayUrl,
   token,

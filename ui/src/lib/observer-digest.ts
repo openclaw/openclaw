@@ -1,9 +1,5 @@
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 
-// Freshest-wins reconciliation for observer digest copies (live event map vs
-// projected session row). Revisions are session-monotonic by server contract
-// (revision floors preserve continuity across runs), so cross-copy comparison
-// by revision, then updatedAt, is safe.
 type ComparableObserverDigest = { revision: number; updatedAt: number };
 
 type ProjectedObserverDigest = Pick<
@@ -33,7 +29,6 @@ export function isCriticalObserverHealth(health: unknown): health is "stuck" | "
   return health === "stuck" || health === "waiting-on-user";
 }
 
-/** Local live run id wins; otherwise the observer must still own an exact active run. */
 export function resolveChatPaneObserverRunId(params: {
   localRunId: string | null;
   session: { hasActiveRun?: boolean; activeRunIds?: readonly string[] } | undefined;

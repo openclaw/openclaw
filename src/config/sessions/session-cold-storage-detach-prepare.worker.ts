@@ -20,6 +20,7 @@ export function prepareArchivedSessionDetachment(
   candidate: SessionDetachmentCandidate,
   admissionIdentities: readonly string[] = [],
   checkReferences = true,
+  assertCurrent?: () => void,
 ) {
   const sessionKey = candidate.session_key;
   const selected = readExactSessionEntryRow(database, sessionKey);
@@ -62,7 +63,8 @@ export function prepareArchivedSessionDetachment(
   }
   if (
     typeof readOpenClawAgentDatabaseIdentity(database).identity !== "string" ||
-    (checkReferences && readReferencedSessionIds(database, keys, sessionIds).size > 0)
+    (checkReferences &&
+      readReferencedSessionIds(database, keys, sessionIds, undefined, assertCurrent).size > 0)
   ) {
     return undefined;
   }
@@ -71,6 +73,7 @@ export function prepareArchivedSessionDetachment(
   const snapshots = [];
   const windows = [];
   for (const sessionId of sessionIds) {
+    assertCurrent?.();
     const archive = readSessionColdTranscript(database.db, sessionId);
     if (archive?.storage !== "file" || archive.archived_at > candidate.cutoff) {
       return undefined;

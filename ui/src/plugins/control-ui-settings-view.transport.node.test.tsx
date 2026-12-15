@@ -161,8 +161,6 @@ it.for(["agent", "runtime", "method catalog", "account reassignment", "access re
     f.retire(cause);
     expect(f.context.signal.aborted).toBe(true);
     await expect(f.context.request(method, { agentId: "main", probe: true })).rejects.toThrow();
-    // An acknowledged frame on the still-connected socket orders the server ledger
-    // after the rejected callback; no delay or mocked client can hide a dispatch.
     await f.client.request("health", { barrier: true });
     expect(f.frames.filter((frame) => frame.method === method)).toHaveLength(2);
     const rejected = expect(pending).rejects.toThrow();

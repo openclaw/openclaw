@@ -33,18 +33,13 @@ function credentialOwner(path: string): CredentialOwner {
       if (/^[0-9a-f]{64}$/u.test(content)) {
         value = content;
       }
-    } catch {
-      // An unreadable or removed revision credential revokes its existing grants.
-    }
+    } catch {}
     if (revision !== nextRevision || owner.value !== value) {
       owner.generation += 1;
       owner.value = value;
       revision = nextRevision;
     }
   };
-  // Snapshot before admission: watchFile's asynchronous initial stat can miss a
-  // replacement immediately after the first grant. Polling follows projected
-  // secret symlinks without putting filesystem reads on request paths.
   refresh();
   const poll = setInterval(refresh, 1000);
   poll.unref();
@@ -68,7 +63,6 @@ export type GatewayDelegation = Readonly<{
   isCurrent: () => boolean;
 }>;
 
-/** Reserved claims are terminal even when another native credential is valid. */
 export function hasGatewayDelegationClaim(req?: IncomingMessage, userHeader?: string): boolean {
   return Boolean(
     req &&

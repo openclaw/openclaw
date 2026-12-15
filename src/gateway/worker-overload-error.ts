@@ -28,7 +28,6 @@ export function transcriptWorkerMemoryErrorMessage(
   }
 }
 
-/** Translate known worker capacity failures to operator-facing errors. */
 export function workerCapacityErrorShape(error: unknown, method: string): ErrorShape | undefined {
   const memoryMessage = transcriptWorkerMemoryErrorMessage(error, method);
   if (memoryMessage) {

@@ -19,6 +19,7 @@ export type AcpPendingPrompt = {
   sessionKey: string;
   ledgerSessionId?: string;
   idempotencyKey: string;
+  replyRunId?: string;
   sendAccepted?: boolean;
   confirmAcceptance?: () => Promise<void>;
   messageSubscription: AcpSessionMessageSubscription;
@@ -36,7 +37,6 @@ export type AcpPendingPrompt = {
   streamMessage?: unknown;
   toolCalls?: Map<string, AcpPendingToolCall>;
   toolEventSeq?: Map<string, number>;
-  /** IDs already reported to this client, including tools that finished before a disconnect. */
   seenToolCallIds?: Set<string>;
 };
 
@@ -45,7 +45,6 @@ export type AcpPendingApprovalRelay = {
   runId: string;
   sessionId: string;
   state: "active" | "completed";
-  /** User decision captured while the gateway was unreachable; replayed on reconnect. */
   pendingDecision?: GatewayExecApprovalDecision;
 };
 
@@ -62,3 +61,21 @@ export type AcpAgentWaitResult = {
   error?: string;
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
+
+export function activeReplyRunId(pending: AcpPendingPrompt): string {
+  return pending.replyRunId ?? pending.idempotencyKey;
+}
+
+export function isTerminalAgentWaitResult(
+  result: AcpAgentWaitResult | undefined,
+  deadlineExpired: boolean,
+): result is AcpAgentWaitResult {
+  const disposition = result?.terminalReply?.disposition;
+  return (
+    result?.status === "ok" ||
+    result?.status === "error" ||
+    (result?.status === "timeout" &&
+      (disposition === "visible" ||
+        (result.endedAt !== undefined && (disposition !== undefined || deadlineExpired))))
+  );
+}

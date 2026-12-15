@@ -1,4 +1,3 @@
-// Install fixture mocks before importing the real maintenance owners.
 import "./doctor-health.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -148,7 +147,6 @@ it.each([
     if (damage === "orphan") {
       await doctor;
       expect(readDatabase(shared).version).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
-      // Scoped archives retain source versions in metadata; inspect the full image here.
       const migrationBackups = backupPaths(shared, "openclaw.sqlite.pre-startup-migration-").filter(
         (name) => name.endsWith(".bak") && !name.endsWith(".scoped.bak"),
       );
@@ -263,7 +261,6 @@ it.each([
     const shared = openOpenClawStateDatabase({ env: state.env }).path;
     const run = createUpdateRun({ trigger: "cli", before: { version: driver } });
     await closeOpenClawStateDatabaseAsync();
-    // The restored credential tables belong to the schema before their local-owner cutover.
     const sourceVersion = CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION - 1;
     {
       using predecessor = new DatabaseSync(shared);
@@ -321,7 +318,6 @@ it.each([
       });
     }
     await closeDatabases();
-    // Frozen v24 storage preserves the exact input to the candidate schema migration.
     fs.unlinkSync(agent);
     {
       using seed = new DatabaseSync(agent);
@@ -380,7 +376,6 @@ it.each([
         return prepared;
       });
     const runtime = createDoctorRuntime();
-    // Observe the actual capture owner without replacing its implementation.
     const capture = vi.spyOn(originalCapture, "preserveDoctorOriginalState");
     mocks.runContributions.mockImplementation(async () => {
       const scope = getOpenClawDatabaseMaintenanceScope();
@@ -400,7 +395,6 @@ it.each([
           code: "update-schema-bump-unfenced",
         });
       } else {
-        // The actual CLI preflight must not cache state-only facts as a full fleet.
         const preflight = await preflightUpdateDoctorCli({});
         expect(preflight).toBeUndefined();
         const doctor = runDoctorHealthFlow(runtime, repairOptions, undefined, preflight);

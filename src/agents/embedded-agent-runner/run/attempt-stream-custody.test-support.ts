@@ -86,8 +86,6 @@ export async function createStreamCustodyFixture(
   };
   activeSession.agent.streamFn = provider;
   const repaired = vi.fn();
-  // Only preparation facts are supplied here; the installed stream, persistence,
-  // cancellation, and work owners remain the production implementations.
   const input = {
     attempt: {
       config: {},

@@ -1,7 +1,6 @@
 import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
 
-// Native JSON owns these strings. Keep provenance only while the result is live.
 const encodedToolResultText = new WeakMap<object, string>();
 
 export function readEncodedToolResultText(result: AgentToolResult<unknown>): string | undefined {
@@ -41,9 +40,7 @@ function stringifyToolPayload(payload: unknown): string {
     if (typeof encoded === "string") {
       return encoded;
     }
-  } catch {
-    // Fall through to String(payload) for non-serializable values.
-  }
+  } catch {}
   return String(payload);
 }
 

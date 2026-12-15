@@ -35,10 +35,6 @@ export class LocalMediaAccessError extends Error {
   }
 }
 
-/**
- * Lets core classify rejected content without changing loadWebMedia's public error code.
- * Removing this boundary would make detailed reply outcomes break plugin error handling.
- */
 export class HostReadMediaTypeError extends LocalMediaAccessError {
   constructor(message: string) {
     super("path-not-allowed", message);
@@ -50,16 +46,11 @@ export { getDefaultMediaLocalRoots as getDefaultLocalRootsCore };
 type LocalMediaBoundaryOptions = {
   inboundRoots?: readonly string[];
   resolveRoots?: () => Promise<readonly string[]>;
-  /** Additional source namespace fence; never grants access outside the policy roots. */
   sourceRoot?: string;
 };
 
-// Roots, inbound anchors, and requested media paths share one canonical spelling owner
-// (src/infra/path-containment.ts), so a missing descendant of a symlinked state dir compares in
-// the same spelling as its root.
 const resolveCanonicalBoundaryPath = canonicalizeContainmentRoot;
 
-/** Reports absence only for paths that already passed containment, so it reveals nothing outside. */
 export function localMediaNotFoundError(mediaPath: string, cause: unknown): LocalMediaAccessError {
   return new LocalMediaAccessError(
     "not-found",
@@ -70,7 +61,6 @@ export function localMediaNotFoundError(mediaPath: string, cause: unknown): Loca
 }
 
 function pathNotAllowedError(mediaPath: string): LocalMediaAccessError {
-  // Same text whether or not the target exists, so denials never reveal outside files.
   return new LocalMediaAccessError(
     "path-not-allowed",
     `Local media path is not under an allowed directory: ${mediaPath}. ` +
@@ -78,7 +68,6 @@ function pathNotAllowedError(mediaPath: string): LocalMediaAccessError {
   );
 }
 
-/** Resolves an allowlist once for callers that validate several media paths. */
 export async function resolveLocalMediaRoots(
   localRoots?: readonly string[],
 ): Promise<readonly string[]> {
@@ -97,16 +86,10 @@ export async function resolveLocalMediaRoots(
   );
 }
 
-/**
- * Missing files (for example, staged outbound media supplied by host-read callbacks) still need
- * symlink-aware containment in the roots' spelling; the reader reports existence later, and only
- * for paths that passed containment. Dangling links are judged by the location they name.
- */
 async function resolveLocalMediaPathForContainment(
   mediaPath: string,
 ): Promise<{ path: string; danglingLink?: string } | undefined> {
   const resolved = await canonicalizeForContainment(mediaPath);
-  // A ".." after a missing folder, or an unreadable or looping link, has no canonical target.
   return resolved.kind === "resolved"
     ? {
         path: resolved.path,
@@ -116,7 +99,6 @@ async function resolveLocalMediaPathForContainment(
 }
 
 function brokenLinkError(mediaPath: string, link: string, cause: unknown): LocalMediaAccessError {
-  // Only reached when the link's target lies inside an allowed root, so naming it is safe.
   return new LocalMediaAccessError(
     "not-found",
     `Local media file not found: ${mediaPath}. ${link} is a symbolic link to a target that does ` +
@@ -128,7 +110,6 @@ function brokenLinkError(mediaPath: string, link: string, cause: unknown): Local
 type ResolvedLocalMediaBoundary = {
   rejectHardlinks: boolean;
   roots: readonly string[] | "any";
-  /** In-root dangling link on the path; a not-found open names it instead of the bare path. */
   danglingLink?: string;
 };
 
@@ -171,9 +152,6 @@ async function resolveLocalMediaBoundary(
     ? resolveInboundPathRoot({ filePath: mediaPath, roots: options.inboundRoots })
     : undefined;
   if (matchedInboundRoot) {
-    // Channel inbound roots may contain whole-segment wildcards. Freeze the
-    // matched root under the stable pre-wildcard anchor so an alias cannot
-    // promote an outside directory into the authorized boundary.
     const [resolvedAnchor, resolvedRoot] = await settleCurrentReadPreparations([
       resolveCanonicalBoundaryPath(matchedInboundRoot.anchorRoot),
       resolveCanonicalBoundaryPath(matchedInboundRoot.matchedRoot),
@@ -203,7 +181,6 @@ async function resolveLocalMediaBoundary(
     const firstSegment = rel.split(path.sep)[0] ?? "";
     if (rel && isPathInside(stateDir, resolved) && firstSegment.startsWith("workspace-")) {
       const agentWorkspace = path.join(stateDir, firstSegment);
-      // Broad roots such as the shared temp directory must not authorize sibling workspaces.
       const hasScopedWorkspaceRoot =
         localRoots !== undefined &&
         resolvedRoots.some(
@@ -234,7 +211,6 @@ async function resolveLocalMediaBoundary(
   throw pathNotAllowedError(mediaPath);
 }
 
-/** Verifies that a local media path is managed inbound media or lives under allowed roots. */
 export async function assertLocalMediaAllowed(
   mediaPath: string,
   localRoots: readonly string[] | "any" | undefined,
@@ -243,13 +219,11 @@ export async function assertLocalMediaAllowed(
   await resolveLocalMediaBoundary(mediaPath, localRoots, "ignore", options);
 }
 
-/** Opens local media against one frozen root boundary without buffering its contents. */
 export async function openLocalMediaFile(
   mediaPath: string,
   localRoots: readonly string[] | "any" | undefined,
   options: LocalMediaBoundaryOptions & {
     maxBytes: number;
-    /** Local copies of remotely owned roots must not be read through ancestor aliases. */
     excludedRoots?: readonly string[];
   },
 ) {
@@ -303,7 +277,6 @@ export async function openLocalMediaFile(
   }
 }
 
-/** Opens, revalidates, and bounded-reads local media against one frozen root boundary. */
 export async function readLocalMediaFile(
   mediaPath: string,
   localRoots: readonly string[] | "any" | undefined,

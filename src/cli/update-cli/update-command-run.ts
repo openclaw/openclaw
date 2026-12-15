@@ -84,6 +84,8 @@ import { defaultRuntime } from "../../runtime.js";
 import { readConfigMachineStateRowInDatabase } from "../../state/config-machine-state-row.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowedAtPath } from "../../state/openclaw-state-ownership-preflight.js";
+import { readNodeOnlyPendingTrial } from "../../update/installation-identity.js";
+import { readTrial, resolvePrefix, type Trial } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { reportHostOwnedUpdate } from "./host-owned.js";
@@ -177,6 +179,7 @@ export async function admitUpdateCommandRun(params: {
   root: string;
   env: NodeJS.ProcessEnv;
   installKind?: "git" | "package" | "unknown";
+  nodeOnlyTrial?: Trial;
   serviceRoot?: string;
   expectedForeground?: true;
   initialization?: UpdateInitializationAdmission;
@@ -212,6 +215,18 @@ export async function admitUpdateCommandRun(params: {
     params.opts.dryRun === true || env[POST_CORE_UPDATE_ENV] === "1"
       ? undefined
       : await verifyRecordedDataAtRiskBeforeUpdate(env, parseUpdateTimeoutMs(params.opts.timeout));
+  const supersedes = !env[UPDATE_RUN_ID_ENV]?.trim() && env[POST_CORE_UPDATE_ENV] !== "1";
+  const receipt =
+    supersedes && params.opts.dryRun === true && params.installKind !== "git"
+      ? await readTrial(resolvePrefix(env)).catch(() => false as const)
+      : undefined;
+  const nodeOnlyTrial = receipt
+    ? await readNodeOnlyPendingTrial(params.root, env, receipt)
+    : params.nodeOnlyTrial;
+  const keepsTrialRun =
+    receipt === false ||
+    (nodeOnlyTrial !== undefined &&
+      getUpdateRun(nodeOnlyTrial.runId, { env })?.status === "running");
   params.assertCurrent?.();
   const reportResult = params.opts.dryRun !== true && (await readUpdateResultPolicy(env));
   assertUpdatePackageActivationAdmission(params.root, {
@@ -231,8 +246,7 @@ export async function admitUpdateCommandRun(params: {
       preview: params.opts.dryRun === true,
       reportResult,
       origin: { driver, admission: { owner: "installed" } },
-      supersedeStaleIdentityless:
-        !env[UPDATE_RUN_ID_ENV]?.trim() && env[POST_CORE_UPDATE_ENV] !== "1",
+      supersedeStaleIdentityless: supersedes && !keepsTrialRun,
       target: {
         channel: params.opts.channel,
         tag: params.opts.tag,
@@ -248,6 +262,7 @@ export async function admitUpdateCommandRun(params: {
   const record = adoptUpdateRun(created.runId, ledgerOptions);
   const run: NonNullable<UpdateCommandOptions["run"]> = {
     runId: record.runId,
+    nodeOnlyTrial: params.nodeOnlyTrial,
     originalRecoveryCapture:
       params.initialization?.originalRecoveryCapture ?? params.opts.run?.originalRecoveryCapture,
     defaultStepTimeoutMs: record.trigger === "campaign" ? AUTO_UPDATE_STEP_TIMEOUT_MS : undefined,

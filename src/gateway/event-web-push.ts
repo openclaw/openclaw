@@ -47,7 +47,6 @@ const EVENT_PUSH_PREPARATION_CONCURRENCY = 8;
 const NEEDS_SUMMARY = Symbol("Web Push needs summary");
 const log = createSubsystemLogger("gateway/web-push");
 
-/** The authorized session's explicit label for `labelsSession` intents about exactly one session. */
 export function readNotificationSessionLabel(
   intent: NotificationIntent,
   snapshot: NotificationAuthoritySnapshot,
@@ -57,7 +56,6 @@ export function readNotificationSessionLabel(
   if (!intent.labelsSession || !sessionKey) {
     return undefined;
   }
-  // Read resident metadata only after authorization; never infer a title from content.
   const authorized = snapshot.sessions.get(sessionKey)?.target;
   const entry = authorized
     ? projection?.readCapabilityEntry({
@@ -71,7 +69,6 @@ export function readNotificationSessionLabel(
   );
 }
 
-/** Sends event intents to offline browsers without expanding live session visibility. */
 export function createWebPushNotificationDestination(
   getRuntimeConfig: () => OpenClawConfig,
   viewers?: Pick<SessionViewerPresenceDeclarations, "isViewedOnDevice">,

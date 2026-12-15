@@ -247,7 +247,6 @@ describe("list preparation", () => {
         return {
           ...refresh,
           prepareExactRows(...args) {
-            // All materialization slices finish here while the reader still holds archive pins.
             const pending = refresh.prepareExactRows(...args);
             return pending
               ? pending.then(() => afterExactPreparation?.())
@@ -392,7 +391,6 @@ describe("list preparation", () => {
       expect((await pages[1])?.sessions.map((row) => row.key)).toEqual(barriers[1]!.keys);
       expect(projection.selectEntries().filter(ready)).toHaveLength(100);
     });
-    // Vitest timeout cancels the waits; retain the fixture until its pages and state finish cleanup.
     onTestFinished(() => run);
     return run;
   });
@@ -420,7 +418,6 @@ describe("list preparation", () => {
       vi.spyOn(rowInputs, "readSessionRowInputs").mockImplementation((params) => {
         const result = readInputs(params);
         rendered.push(params.key);
-        // Charge the slice budget deterministically without sleeping or busy-waiting.
         elapsed += 20;
         checkpoint ??= nextTurn().then(() => rendered.length);
         return result;
@@ -459,8 +456,6 @@ describe("list preparation", () => {
         await projection.ensureMaterialized();
         expect(projection.materializedCount).toBe(10);
 
-        // Repeating the pages over unchanged rows renders, materializes and reads nothing,
-        // including after an unrelated subagent registry renewal.
         rendered.length = 0;
         publishSubagentRunChanges();
         const canonicalize = vi.spyOn(storeKeys, "resolveStoredSessionKeyForAgentStore");
@@ -599,7 +594,6 @@ it("publishes group and participant facts without host membership SQL during col
     recordSessionParticipant(scope, { identity: { type: "agent", id: "main" }, promptedAt: 1 });
     const database = agentDb.openOpenClawAgentDatabase(scope);
     const prototype: StatementSync = Object.getPrototypeOf(database.db.prepare("SELECT 1"));
-    // Profile display admission has its own owner; keep this boundary on the cold session store.
     const profiles = await prepareUserProfileCatalog();
     const admissionReads = observeHostDataSql();
     let projection: SessionRowProjection | undefined;
@@ -627,7 +621,6 @@ it("publishes group and participant facts without host membership SQL during col
         }
         reads.expectNoMembershipSql();
       }
-      // Revocation is visible before full-row materialization or another awaited worker read.
       removeSessionMember(scope, "viewer");
       expect(projection.hasMembership(database.path, scope.sessionKey, "viewer")).toBe(false);
       {

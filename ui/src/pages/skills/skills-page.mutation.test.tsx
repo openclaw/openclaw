@@ -83,7 +83,6 @@ describe("Skills mutation presentation", () => {
       mounted.publishRouteData({ report: original });
       await waitForFast(() => expect(mounted.page.textContent).toContain("Original inventory"));
       mounted.page.querySelector<HTMLButtonElement>(".plugins-item__detail-button")!.click();
-      // The installed skill dialog loads on the first detail click.
       await vi.dynamicImportSettled();
       await waitForFast(() =>
         expect(mounted.page.querySelector('input[role="switch"]')).not.toBeNull(),
@@ -114,7 +113,6 @@ describe("Skills mutation presentation", () => {
       }
 
       if (change === "agent") {
-        // One owner serializes inventory reads behind the admitted workspace write.
         expect(request.mock.calls.filter(([method]) => method === "skills.status")).toHaveLength(0);
         pending.resolve({});
       }

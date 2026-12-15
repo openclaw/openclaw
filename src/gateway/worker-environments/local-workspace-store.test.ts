@@ -73,22 +73,56 @@ beforeAll(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-it("settles unchanged manifest sweeps across reopen and resumes after a retirement", async () => {
-  const fixtureEnv = { ...process.env, OPENCLAW_STATE_DIR: dirs.make("workspace-sweep-demand-") };
-  const worktreeId = randomUUID();
+async function createConvertedWorkspace(worktreeId: string, fixtureEnv: NodeJS.ProcessEnv) {
   const rawManifest = serializeWorkerWorkspaceManifest({
     version: 1,
     baseCommit: "a".repeat(40),
     entries: [{ path: "keep.txt", type: "file", mode: 0o644, size: 1, sha256: "b".repeat(64) }],
   });
-  await withLocalWorkspaceStore({ worktreeId, env: fixtureEnv }, async (store) => {
+  return withLocalWorkspaceStore({ worktreeId, env: fixtureEnv }, async (store) => {
     const row = await store.create(localWorkspaceProjectionFixture(worktreeId, root));
-    await store.update(row, {}, undefined, {
+    return store.update(row, {}, undefined, {
       rawManifest,
       manifestRef: `sha256:${createHash("sha256").update(rawManifest).digest("hex")}`,
       buildCacheInputs: [],
     });
   });
+}
+
+it("prunes interrupted conversion leftovers once without rewriting a clean workspace", async () => {
+  const worktreeId = randomUUID();
+  const converted = await createConvertedWorkspace(worktreeId, env);
+  const { db } = openOpenClawStateDatabase({ env });
+  const manifest = readManifestRows(db, worktreeId);
+  const node = manifest.find((entry) => entry.path === "keep.txt");
+  assert.ok(node);
+  db.prepare(
+    "INSERT INTO local_workspace_manifest_nodes (worktree_id, path, node_json) VALUES (?, ?, ?)",
+  ).run(worktreeId, node.path, node.node_json);
+  let prunes = 0;
+  probe.command(stateWorker, (command, options, scope) => {
+    if (command.type === "localWorkspace.pruneLegacy") {
+      prunes++;
+    }
+    return scope.execute(command, options);
+  });
+  const reopen = () => withLocalWorkspaceStore({ worktreeId, env }, async (store) => store.get());
+  expect(await reopen()).toEqual(converted);
+  expect(prunes).toBe(1);
+  expect(
+    db
+      .prepare("SELECT path FROM local_workspace_manifest_nodes WHERE worktree_id = ?")
+      .all(worktreeId),
+  ).toEqual([]);
+  expect(await reopen()).toEqual(converted);
+  expect(readManifestRows(db, worktreeId)).toEqual(manifest);
+  expect(prunes).toBe(1);
+});
+
+it("settles unchanged manifest sweeps across reopen and resumes after a retirement", async () => {
+  const fixtureEnv = { ...process.env, OPENCLAW_STATE_DIR: dirs.make("workspace-sweep-demand-") };
+  const worktreeId = randomUUID();
+  await createConvertedWorkspace(worktreeId, fixtureEnv);
   const reads = vi.spyOn(stateRead, "startOpenClawStateReadOperation");
   const sweep = () =>
     sweepLocalWorkspaceManifests({
@@ -445,7 +479,6 @@ it("releases the state reader with captured manifest facts before filesystem dis
   const worktreeId = randomUUID();
   const fixture = localWorkspaceProjectionFixture(worktreeId, root);
   await withLocalWorkspaceStore({ worktreeId, env }, (store) => store.create(fixture));
-  // Neither path exists: the database reader must not try to discover its files.
   const action = {
     kind: "scan" as const,
     target: "canonical" as const,
@@ -587,7 +620,6 @@ it("keeps prepared baseline replacement atomic through GC, rollback, and a lost 
         store.get()!,
         {
           pending_ref: "refs/openclaw/results/accepted",
-          // Manifest publication must override obsolete full-document fields in the patch.
           baseline_ref: "sha256:superseded",
           baseline_json: "superseded",
         },
@@ -716,8 +748,6 @@ it("accepts worker-prepared observations without consuming edits or replaying st
     withLocalWorkspaceStore({ worktreeId, env }, async (store) => {
       const scan = await store.manifest(store.get()!, action);
       assert(scan.kind === "scan");
-      // Count expanded tree records crossing the worker boundary, regardless of field name.
-      // Unchanged metadata must remain encoded instead of cloning the whole inventory on host.
       const expandedRecords = Object.values(scan).reduce<number>(
         (count, value) =>
           count +
@@ -760,7 +790,6 @@ it("accepts worker-prepared observations without consuming edits or replaying st
     });
     expect(JSON.parse(observed.source_paths_json)).toContain(addedPath);
     const persisted = readManifestRows(database.db, worktreeId);
-    // Path admission cannot mutate the immutable accepted content or consume pending edits.
     expect(persisted).toEqual(initialNodes);
     expect(observed.source_paths_digest).not.toBeNull();
     const baseline = await store.manifest(observed, { kind: "materialize" });
@@ -934,7 +963,6 @@ it("recovers an oversized committed row after reply loss without replaying or tr
     paused_runtimes_json: null,
   });
   expect(acknowledged.baseline_json).toBe(baseline);
-  // Keep the worker's plain byte-view shape without another main-thread copy.
   expect(acknowledged.journal_pack?.constructor).toBe(Uint8Array);
   expect(acknowledged.journal_pack?.buffer).toBe(journalPack.buffer);
   expect(acknowledged.journal_pack?.byteOffset).toBe(journalPack.byteOffset);
@@ -979,7 +1007,6 @@ it("queues an expanded checkpoint receipt behind another workspace write", async
         probe.command(stateWorker, (command, options, scope) => {
           const result = scope.execute(command, options);
           if (command.type === "localWorkspace.mutate") {
-            // Release only after the real broker has admitted or refused the second write.
             replies.mockRestore();
             publish?.();
           }

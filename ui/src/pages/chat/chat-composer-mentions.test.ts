@@ -14,7 +14,6 @@ import { findPrimaryButton } from "./chat-composer.test-support.ts";
 
 afterEach(resetMentionComposerFixture);
 
-// This suite covers how the composer inserts the person the invite dialog resolves.
 // mock-isolation: the real dialog signs with an owner key held in IndexedDB.
 vi.mock("../../components/openclaw-id/mention-invite-dialog.tsx", () => ({
   showMentionInviteDialog: vi.fn(

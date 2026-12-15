@@ -144,7 +144,6 @@ export function isNonSecretApiKeyMarker(
   return listKnownEnvApiKeyMarkers(policy).has(trimmed);
 }
 
-/** Only this adapter suppresses its SDK-generated Authorization header. */
 export function supportsExplicitNoAuthApi(api: string | undefined): boolean {
   return api === "openai-completions";
 }

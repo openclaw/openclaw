@@ -2,13 +2,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { recordChannelBotPairLoopAndCheckSuppression } from "openclaw/plugin-sdk/channel-inbound";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import type * as RoutingModule from "openclaw/plugin-sdk/routing";
-import { beforeEach, expect, it, vi } from "vitest";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import { GoogleChatApiError } from "./api.js";
@@ -135,6 +133,59 @@ function createHarness() {
     );
   };
   return { buildContext, core, runTurn, saveMediaBuffer, dispatch };
+}
+
+type GoogleChatIngressQueue = ReturnType<
+  typeof createChannelIngressQueueForTests<{ version: 1; rawEvent: string }>
+>;
+type GoogleChatIngressMonitor = ReturnType<typeof createGoogleChatIngressMonitor>;
+
+async function withIngressQueue(
+  options: Parameters<typeof createGoogleChatIngressMonitor>[0],
+  run: (
+    ingress: GoogleChatIngressMonitor,
+    queue: GoogleChatIngressQueue,
+    stateDir: string,
+  ) => Promise<void>,
+): Promise<void> {
+  const created = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-googlechat-media-"));
+  const stateDir = await fs.realpath(created);
+  const errors: unknown[] = [];
+  let ingress: GoogleChatIngressMonitor | undefined;
+  try {
+    const queue = createChannelIngressQueueForTests<{ version: 1; rawEvent: string }>({
+      channelId: "googlechat",
+      accountId: options.accountId,
+      stateDir,
+    });
+    runtimeMocks.openChannelIngressQueue.mockReturnValue(queue);
+    ingress = createGoogleChatIngressMonitor(options);
+    ingress.start();
+    await run(ingress, queue, stateDir);
+  } catch (error) {
+    errors.push(error);
+  }
+  if (ingress) {
+    try {
+      await ingress.stop();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  try {
+    await sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync(
+      path.join(stateDir, "state", "openclaw.sqlite"),
+    );
+    await fs.rm(stateDir, { recursive: true, force: true });
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1 && errors[0] instanceof Error) {
+    throw errors[0];
+  }
+  if (errors.length > 0) {
+    throw new AggregateError(errors, "Google Chat media fixture cleanup failed");
+  }
 }
 
 function readGoogleChatTestIngest(runTurn: ReturnType<typeof vi.fn>) {
@@ -497,13 +548,6 @@ it.each([
 ])(
   "adopts a $failure attachment so the next message in its durable lane can run",
   async ({ error, notice, failure }) => {
-    const created = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-googlechat-media-"));
-    const stateDir = await fs.realpath(created);
-    const queue = createChannelIngressQueueForTests<{ version: 1; rawEvent: string }>({
-      channelId: "googlechat",
-      accountId: "work",
-      stateDir,
-    });
     const { buildContext, dispatch, runTurn } = createHarness();
     const runtime = createRuntimeSpies();
     const receivedBodies: string[] = [];
@@ -522,13 +566,6 @@ it.each([
         await params.turnAdoptionLifecycle?.onAdopted();
       },
     );
-    runtimeMocks.openChannelIngressQueue.mockReturnValue(queue);
-    const ingress = createGoogleChatIngressMonitor({
-      accountId: googleChatMediaTestAccount.accountId,
-      runtime,
-      dispatch: (event, turnAdoptionLifecycle) =>
-        dispatch(event, { runtime, turnAdoptionLifecycle }),
-    });
     const first = makeEvent({
       id: failure,
       text: "first caption",
@@ -536,26 +573,29 @@ it.each([
     });
     const second = makeEvent({ id: "follow-up", text: "next message" });
 
-    ingress.start();
-    try {
-      await ingress.receive(first);
-      await ingress.waitForIdle();
-      await ingress.receive(second);
-      await ingress.waitForIdle();
+    await withIngressQueue(
+      {
+        accountId: googleChatMediaTestAccount.accountId,
+        runtime,
+        dispatch: (event, turnAdoptionLifecycle) =>
+          dispatch(event, { runtime, turnAdoptionLifecycle }),
+      },
+      async (ingress, queue) => {
+        await ingress.receive(first);
+        await ingress.waitForIdle();
+        await ingress.receive(second);
+        await ingress.waitForIdle();
 
-      expect(receivedBodies).toEqual([`first caption\n\n${notice}`, "next message"]);
-      expect(receivedMedia[0]).toEqual([
-        expect.objectContaining({ path: "/tmp/googlechat-first.png", contentType: "image/png" }),
-        expect.objectContaining({ contentType: "application/pdf" }),
-      ]);
-      expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(notice));
-      expect(await queue.listPending({ limit: "all" })).toEqual([]);
-      expect(await queue.listClaims()).toEqual([]);
-    } finally {
-      await ingress.stop();
-      closeOpenClawStateDatabaseForTest();
-      await fs.rm(stateDir, { recursive: true, force: true });
-    }
+        expect(receivedBodies).toEqual([`first caption\n\n${notice}`, "next message"]);
+        expect(receivedMedia[0]).toEqual([
+          expect.objectContaining({ path: "/tmp/googlechat-first.png", contentType: "image/png" }),
+          expect.objectContaining({ contentType: "application/pdf" }),
+        ]);
+        expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(notice));
+        expect(await queue.listPending({ limit: "all" })).toEqual([]);
+        expect(await queue.listClaims()).toEqual([]);
+      },
+    );
   },
 );
 
@@ -688,4 +728,120 @@ it("drops invalid event timestamps from inbound runtime payloads", async () => {
   expect(inboundMocks.buildEnvelope).toHaveBeenCalledWith(noTimestamp);
   expect(buildContext).toHaveBeenCalledWith(noTimestamp);
   expect(readGoogleChatTestIngest(runTurn)?.timestamp).toBeUndefined();
+});
+
+describe("Google Chat media fixture cleanup", () => {
+  type Observation = {
+    root: string;
+    databasePath: string;
+    databaseCreated: boolean;
+    monitorStopped: boolean;
+    deliberateFailure: boolean;
+    closedDatabasePaths: string[];
+    removalsAfterClose: boolean[];
+  };
+  const observations: Observation[] = [];
+  const closeDatabase = sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync;
+  const remove = fs.rm;
+
+  beforeEach(() => {
+    vi.spyOn(sqliteRuntimeTesting, "closeOpenClawStateDatabaseByPathAsync").mockImplementation(
+      async (...args) => {
+        const result = await closeDatabase(...args);
+        observations
+          .find((entry) => entry.databasePath === args[0])
+          ?.closedDatabasePaths.push(args[0]);
+        return result;
+      },
+    );
+    vi.spyOn(fs, "rm").mockImplementation(async (...args) => {
+      const entry = observations.find(({ root }) => root === args[0]);
+      const closed = entry ? entry.closedDatabasePaths.includes(entry.databasePath) : false;
+      const result = await remove(...args);
+      entry?.removalsAfterClose.push(closed);
+      return result;
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function receiveBeforeCleanup(fail: boolean) {
+    const { dispatch, runTurn, saveMediaBuffer } = createHarness();
+    const runtime = createRuntimeSpies();
+    apiMocks.downloadGoogleChatMedia.mockResolvedValueOnce({
+      buffer: Buffer.from("image"),
+      contentType: "image/png",
+    });
+    runTurn.mockImplementation(
+      async (params: { turnAdoptionLifecycle?: GoogleChatIngressLifecycle }) => {
+        await params.turnAdoptionLifecycle?.onAdopted();
+      },
+    );
+    await withIngressQueue(
+      {
+        accountId: googleChatMediaTestAccount.accountId,
+        runtime,
+        dispatch: (event, turnAdoptionLifecycle) =>
+          dispatch(event, { runtime, turnAdoptionLifecycle }),
+      },
+      async (ingress, _queue, stateDir) => {
+        const observation: Observation = {
+          root: stateDir,
+          databasePath: path.join(stateDir, "state", "openclaw.sqlite"),
+          databaseCreated: false,
+          monitorStopped: false,
+          deliberateFailure: false,
+          closedDatabasePaths: [],
+          removalsAfterClose: [],
+        };
+        observations.push(observation);
+        const stop = ingress.stop;
+        vi.spyOn(ingress, "stop").mockImplementation(async () => {
+          await stop();
+          observation.monitorStopped = true;
+        });
+        await ingress.receive(
+          makeEvent({
+            id: "cleanup",
+            text: "fixture media",
+            attachments: [attachment("cleanup", "image/png")],
+          }),
+        );
+        await ingress.waitForIdle();
+        expect(saveMediaBuffer).toHaveBeenCalledOnce();
+        observation.databaseCreated = (await fs.stat(observation.databasePath)).isFile();
+        if (fail) {
+          observation.deliberateFailure = true;
+          throw new Error("deliberate media fixture test failure");
+        }
+      },
+    );
+  }
+
+  it("closes its database before removing a successful fixture", () => receiveBeforeCleanup(false));
+  it.fails("closes its database before removing a failed fixture", () =>
+    receiveBeforeCleanup(true));
+
+  afterAll(async () => {
+    try {
+      expect(observations).toHaveLength(2);
+      expect(new Set(observations.map(({ root }) => root)).size).toBe(2);
+      expect(observations.map(({ deliberateFailure }) => deliberateFailure)).toEqual([false, true]);
+      for (const entry of observations) {
+        expect(entry.databaseCreated).toBe(true);
+        expect(entry.monitorStopped).toBe(true);
+        expect(entry.removalsAfterClose).toEqual([true]);
+        expect(entry.closedDatabasePaths).toEqual([entry.databasePath]);
+        await expect(fs.stat(entry.root)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    } finally {
+      vi.restoreAllMocks();
+      for (const entry of observations) {
+        await closeDatabase(entry.databasePath);
+        await remove(entry.root, { recursive: true, force: true });
+      }
+    }
+  });
 });

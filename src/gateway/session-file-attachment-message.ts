@@ -11,7 +11,6 @@ import type { ArtifactRecord } from "./artifacts-content.js";
 import { projectChatDisplayMessage } from "./chat-display-projection.core.js";
 import { sqliteMessageEventWithSeq } from "./session-transcript-entry-message.js";
 
-// Discovery sends references, never inline data (including data URLs), tool arguments or reply prose.
 const reference = (value: unknown) =>
   typeof value === "string" && value && !/^\s*data:/i.test(value) ? value : undefined;
 const hasMediaSyntax = (value: unknown) =>
@@ -35,7 +34,6 @@ export function sessionFileAttachmentMessage(
   if (!message) {
     return undefined;
   }
-  // Bind the durable catalog id before display sanitation can remove/reorder blocks.
   const field = Array.isArray(message[ASSISTANT_DISPLAY_CONTENT_FIELD])
     ? ASSISTANT_DISPLAY_CONTENT_FIELD
     : "content";
@@ -121,7 +119,6 @@ export function sessionFileAttachmentMessage(
       reference(block.image_url) ??
       reference(asOptionalRecord(block.image_url)?.url);
     if (block.type === "openclaw_pairing_qr") {
-      // Short-lived pairing credentials never enter the session-wide Files catalog.
       continue;
     }
     if (attachment && url) {

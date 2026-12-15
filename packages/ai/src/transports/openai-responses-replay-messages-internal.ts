@@ -221,6 +221,7 @@ export type ConvertResponsesMessagesOptions = {
   sessionId?: string;
   replayMode?: OpenAIResponsesReplayMode;
   mutableInput?: boolean;
+  completedReplies?: Map<ResponseInputItem, string>;
   onItemRecovery?: () => void;
 };
 
@@ -359,6 +360,7 @@ function convertResponsesMessagesWithStyle(
   const replayCallId = (id: string) =>
     recoveryAnchor ? `call_${shortHash(`${recoveryAnchor}:${id}`)}` : id;
   const appendAssistant = createResponsesInputReplay(replayContext);
+  const completed = options?.completedReplies;
   const convertMessage = (
     msg: Context["messages"][number],
     messageIndex: number,
@@ -629,6 +631,20 @@ function convertResponsesMessagesWithStyle(
       output = cloneResponsesInputForPayloadHook(output);
     }
     if (msg.role === "assistant") {
+      if (completed && msg.stopReason === "stop" && msg.endTurn !== false) {
+        const source = JSON.stringify([
+          msg.provider,
+          msg.api,
+          msg.model,
+          msg.turnId,
+          msg.responseId,
+        ]);
+        for (const item of output) {
+          if ("role" in item && item.role === "assistant") {
+            completed.set(item, source);
+          }
+        }
+      }
       appendAssistant(messages, output, msg);
     } else {
       messages.push(...output);

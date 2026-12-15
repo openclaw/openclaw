@@ -18,18 +18,17 @@ import {
   wrapToolWithGatewayCallerIdentity,
 } from "./tools/gateway-caller-context.js";
 
-/** Carries the coding surface's prepared policy and requesting route into plugin delegation. */
 export function createCodingToolsGatewayCaller(params: {
   options?: InternalCodingToolsOptions;
   agentId?: string;
   sessionKey?: string;
   accountId?: string;
   capabilityProfile: ResolvedConversationCapabilityProfile;
+  readOnly?: boolean;
   tools?: readonly AnyAgentTool[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
 }) {
   const { options, agentId, sessionKey, capabilityProfile } = params;
-  // Dispatch controls and their targets share the same admitted ownership snapshot.
   const toolMetadata = new Map<string, { pluginId: string; ownerUnverified?: true }>();
   for (const tool of params.tools ?? []) {
     const meta = getPluginToolMeta(tool);
@@ -56,18 +55,15 @@ export function createCodingToolsGatewayCaller(params: {
       ? {
           agentId,
           sessionKey: sessionKey.trim(),
+          readOnly: params.readOnly,
           requesterOrigin:
             activeCaller?.agentId === agentId && activeCaller.sessionKey === sessionKey.trim()
               ? (activeCaller.requesterOrigin ?? capabilityProfile.requesterOrigin)
               : capabilityProfile.requesterOrigin,
           sessionEventToolsAllow: params.sessionEventSourcePolicy?.toolsAllow,
-          // The captured surface is host-built (a CLI pin or this turn's finalized catalog), so
-          // the event bound guards only adapters that never mark their capture as prepared.
           ...(params.sessionEventSourcePolicy
             ? { sessionEventToolsAllowHostPrepared: true as const }
             : {}),
-          // A conversation-scoped list is this session's own policy, which its follow-ups re-derive.
-          // Group, per-DM and sender policy come from the inbound request, so they keep the cap.
           ...(!options.sessionEventSourcePolicy &&
           options.toolPolicyScope === "conversation" &&
           !toolPolicyRestrictsTools(capabilityProfile.policy.groupPolicy) &&
@@ -75,8 +71,6 @@ export function createCodingToolsGatewayCaller(params: {
             ? { sessionEventToolsAllowSessionScoped: true as const }
             : {}),
           sessionEventSettings: params.sessionEventSourcePolicy?.settings ?? {
-            // Events compare stored session settings. The participant's explicit
-            // execution ceiling travels separately in its admitted authority.
             permissionMode: options.pluginExecutionAuthority?.participationCeiling
               ? options.sessionPermissionPolicy?.sourceMode
               : options.sessionPermissionPolicy?.mode,
@@ -119,8 +113,6 @@ export function createCodingToolsGatewayCaller(params: {
       return wrapToolWithGatewayCallerIdentity(tool, identity);
     }
     const guarded = bindAgentToolSourceExecutionGuard(tool, assertDelegationCurrent);
-    // The generic hook fence covers preparation/approval waits; receipt authority
-    // also reaches command launch and filesystem final I/O inside the tool.
     return wrapToolWithGatewayCallerIdentity(
       isToolWrappedWithBeforeToolCallHook(guarded)
         ? rewrapToolWithBeforeToolCallHook(guarded)

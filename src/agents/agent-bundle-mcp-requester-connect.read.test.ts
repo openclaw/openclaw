@@ -50,7 +50,6 @@ it("prepares a sorted mixed-status catalog with one read and no parent SQL", asy
     }
     await closeOpenClawStateDatabaseAsync();
 
-    // Synthetic seed writes and SQLite capability preflight precede the measured caller.
     const sql = observeMainThreadSql();
     const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
     try {

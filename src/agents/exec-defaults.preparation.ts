@@ -13,7 +13,6 @@ import {
 import { withSandboxRuntimeStatusInWorker } from "./sandbox/runtime-status.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
 
-/** Keep classification and approval preparation inside the consuming construction's lifetime. */
 export async function withPreparedExecDefaults<T>(
   params: ResolveExecDefaultsParams,
   shared: PreparedToolConstruction,
@@ -42,8 +41,6 @@ export async function withPreparedExecDefaults<T>(
       if (preparation.kind === "resolved") {
         return () => preparation.defaults;
       }
-      // A future operation may capture a new policy from this same physical owner after tool
-      // construction ends. Its caller owns operation lifetime; this source owns database identity.
       if (!source) {
         throw new Error("Exec approval source is unavailable");
       }

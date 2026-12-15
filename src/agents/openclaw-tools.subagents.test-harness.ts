@@ -1,4 +1,3 @@
-// Shared subagent tool test harness for gateway/config dependency overrides.
 import { beforeEach, vi } from "vitest";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import type { MockFn } from "../test-utils/vitest-mock-fn.js";
@@ -20,7 +19,6 @@ let configOverride: LoadedConfig = defaultConfig;
 async function callGatewayForTest<T = Record<string, unknown>>(
   opts: CallGatewayOptions,
 ): Promise<T> {
-  // Preserve the gateway call shape while giving tests a single mock to assert.
   return (await callGatewayMock(opts)) as T;
 }
 

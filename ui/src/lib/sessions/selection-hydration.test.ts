@@ -114,7 +114,6 @@ describe("session selection hydration", () => {
       );
       const coordinator = createConnectionBootstrapCoordinator();
       coordinator.synchronize({ client, connected: true });
-      // Roster/default reconciliation publishes selection without a new user intent.
       const automaticSelection = {
         get state() {
           return selection.state;
@@ -227,7 +226,6 @@ describe("session selection hydration", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(sessions.state.result?.sessions[0]?.lastMessagePreview).toBe(main.lastMessagePreview);
 
-      // The normal chat query omits preview enrichment; replacements keep that query.
       await sessions.refresh({ agentId: "main", force: true });
       expect(sessions.state.result?.sessions[0]).toMatchObject({
         derivedTitle: main.derivedTitle,

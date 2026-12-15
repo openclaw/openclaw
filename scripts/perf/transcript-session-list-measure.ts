@@ -1,4 +1,3 @@
-/** Counts-only CLI workload. Run with node --import ./scripts/tsx.mjs. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";

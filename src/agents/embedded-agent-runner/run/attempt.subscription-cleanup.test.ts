@@ -12,7 +12,6 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubEnv("OPENCLAW_EMBEDDED_ABORT_SETTLE_TIMEOUT_MS", "1250");
   vi.stubEnv("OPENCLAW_TEST_FAST", undefined);
-  // Timeout policy is captured at module load, once per cleanup owner lifetime.
   vi.resetModules();
   mocks.warn.mockClear();
 });

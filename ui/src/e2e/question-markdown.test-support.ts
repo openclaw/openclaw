@@ -9,7 +9,6 @@ import type { MockGatewayControls } from "../test-helpers/control-ui-e2e.ts";
 import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import type { ControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-// Fictional setup data preserves the reported layout without copying operator configuration.
 const verboseQuestion =
   "The demo OAuth app is registered for the example workstation. In this fictional scenario the demo vault helper is read-only, so I cannot save a new example credential for you. Open the Example Local Development app and generate a demo client secret. Save the demo client ID and secret in the example development vault. In the local example checkout, run this illustrative command: cd ~/projects/example-app && printf demo-placeholder | ./bin/configure-demo --secret-stdin Return after it reports success. Do not paste a real credential into chat. This demo does not change a hosted Test app or production. https://example.test/oauth/local";
 const precedingMessage = [

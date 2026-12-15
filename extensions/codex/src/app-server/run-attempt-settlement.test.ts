@@ -6,7 +6,6 @@ import { beginCodexAttemptSettlement } from "./run-attempt-settlement.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
 
-// The optional native read is the boundary under test; hold it open like stalled disk I/O.
 const nativeRead = vi.hoisted(() => ({
   pending: undefined as
     | undefined
@@ -49,7 +48,6 @@ function settlementFixture(aborted: boolean) {
   const turnRuntime = {
     state: { abortCleanup: Promise.resolve() },
     deadlines: { dispose: () => undefined },
-    // An already-aborted run also has an expired settlement deadline.
     settlementExpired: aborted ? Promise.resolve() : new Promise<void>(() => {}),
   } as unknown as CodexAttemptTurnState;
   const drainNotificationQueue = vi.fn(async () => undefined);
@@ -90,7 +88,6 @@ describe("beginCodexAttemptSettlement", () => {
       const late = nativeRead.pending;
       control.closeSettlement();
       if (late) {
-        // A read finishing after settlement closed must not touch the built result.
         expect(late.signal.aborted).toBe(true);
         late.resolve({ baseInstructions: "late" });
         await flushMicrotasks();

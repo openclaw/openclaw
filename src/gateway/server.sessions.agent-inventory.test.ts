@@ -1,4 +1,3 @@
-/** Real tool → Gateway handler → resident session rows; no provider or turn execution. */
 import assert from "node:assert/strict";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -26,7 +25,6 @@ const SELECTED_PROJECT = "inventory-project";
 const SELECTED_WORKSPACE = "/synthetic/inventory/task";
 const SELECTED_GROUP = "Inventory review";
 
-// The larger lane is opt-in so the normal regression stays bounded.
 const inventorySizes =
   process.env.OPENCLAW_SESSION_INVENTORY_PERF === "1" ? [3_474, 34_740] : [3_474];
 
@@ -45,8 +43,6 @@ test.each(inventorySizes)(
       if (matches) {
         expectedKeys.push(key);
       }
-      // Every newer decoy misses exactly one selector, so no single predicate
-      // can accidentally stand in for the combined inventory query.
       const missing = matches ? -1 : index % 4;
       entries[key] = {
         sessionId: `inventory-${index}`,
@@ -111,7 +107,6 @@ test.each(inventorySizes)(
       ...Array.from({ length: sampleCount }, (_, index) => "warm-" + (index + 1)),
     ];
     try {
-      // The warmed Gateway serves this inventory from its resident metadata.
       for (const phase of phases) {
         for (const spy of spies) {
           spy.mockClear();

@@ -17,6 +17,7 @@ import {
   compactionUserRole,
   computeFileLists,
   extractCompactionMessageText,
+  formatFileOperations,
 } from "../../../../packages/agent-core/src/harness/compaction/utils.js";
 import {
   iterateSessionContextEntries,
@@ -28,7 +29,6 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
-/** Default checkpoint budget stated in the request; replies up to 1.5x pass validation. */
 export const CHECKPOINT_BUDGET_TOKENS = 6_000;
 const CHECKPOINT_TOLERANCE = 1.5;
 
@@ -44,71 +44,42 @@ export const CHECKPOINT_SECTIONS = [
   "Unverified",
 ] as const;
 
-/** Opens the one checkpoint instruction, the last user item of every summary request. */
 export const CHECKPOINT_INSTRUCTION_MARKER = "Write the context checkpoint for this session now.";
 
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
-// Names the tools without assuming they are top-level: a deferred tool catalog serves them too.
+const FILE_OPERATIONS_HEADING = "## Recorded file operations";
 const RECOVERY_FOOTER =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
 const INDEX_PREVIEW_CHARS = 100;
 const QUOTE_PREFIX = "  > ";
-/** Indents a quoted message's later lines, so no text it holds reads back as a header or marker. */
 const CONTINUATION = "  ";
-/** Quoted text above this is rendered as its head and a transcript pointer, not verbatim. */
 const QUOTE_MAX_TOKENS = 2_000;
-/**
- * Verbatim quote text per summary, cited quotes first: later quotes render as head and pointer so
- * citations cannot refill the context. Replayed maximum was 13.4k (39 compactions, 2026-12-05).
- */
 const QUOTES_MAX_TOKENS = 16_000;
 const QUOTE_HEAD_CHARS = 300;
 
-/** Human and inter-session inputs are citable; cron, internal and synthetic inputs are not. */
 const CITABLE_ORIGINS: Record<string, true> = { User: true, "Inter-session input": true };
 const ORIGIN_PATTERN = "User|Inter-session input";
 const REF_PATTERN = /\[m:(\d+)\]/g;
 const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 
-/**
- * One citable message: `ref` is its 1-based position in the loaded session branch, shifted past
- * the previous entry's refs when a bounded view restarts the positions. `entryId` is absent for
- * messages read back from a previous entry.
- */
 export type CheckpointMessage = { ref: number; origin: string; text: string; entryId?: string };
 
-/** What one compaction may cite and the previous checkpoint it updates. */
 export type CheckpointSource = {
-  /** Citable messages of the compacted region, oldest first. */
   messages: CheckpointMessage[];
-  /** The previous compaction summary, as stored. */
   previousSummary?: string;
-  /** The bounded view starts after older history and holds no earlier checkpoint for it. */
   historyDropped?: boolean;
 };
 
-/**
- * A summary reply; warm and cold variants both resolve to the provider's final message.
- * `historyDropped` marks a cold request that left out the oldest messages to fit the window.
- */
 export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
   historyDropped?: boolean;
 };
-/**
- * Sends one summary request carrying `instruction` as its last user item; `onProgress` is called
- * on each streamed event.
- */
 export type CheckpointRequest = (
   instruction: string,
   signal: AbortSignal,
   onProgress?: () => void,
 ) => Promise<CheckpointReply>;
 
-/**
- * Citable messages of the compacted region. `entryOf` maps each prepared message to the
- * branch entry it came from (the preparation's message projection observer).
- */
 export function collectCheckpointMessages(
   pathEntries: readonly { id: string }[],
   preparation: Pick<CompactionPreparation, "messagesToSummarize" | "turnPrefixMessages">,
@@ -132,14 +103,11 @@ export function collectCheckpointMessages(
 }
 
 type PreviousCheckpoint = {
-  /** Sections without the rendered quotes, recent messages or footer. */
   checkpoint: string;
   legacy: boolean;
-  /** Messages the previous entry quoted or listed verbatim; their refs stay citable. */
   messages: CheckpointMessage[];
 };
 
-/** Splits a rendered entry back into the model-written checkpoint and its code-rendered messages. */
 function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
   const recentStart = summary.indexOf(`\n${RECENT_MESSAGES_HEADING}\n`);
   const body = recentStart < 0 ? summary : summary.slice(0, recentStart);
@@ -159,9 +127,11 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
     }
   }
   if (recentStart >= 0) {
+    const contentStart = recentStart + RECENT_MESSAGES_HEADING.length + 2;
+    const filesStart = summary.indexOf("\n" + FILE_OPERATIONS_HEADING + "\n", contentStart);
     let recent: CheckpointMessage | undefined;
     for (const line of summary
-      .slice(recentStart + RECENT_MESSAGES_HEADING.length + 2)
+      .slice(contentStart, filesStart < 0 ? undefined : filesStart)
       .split("\n")) {
       const start = RECENT_START.exec(line);
       if (start) {
@@ -193,10 +163,6 @@ function formatIndexLine(message: CheckpointMessage): string {
   }`;
 }
 
-/**
- * Index lines within `budgetTokens`: the refs the previous checkpoint cites, then the other
- * messages, each newest first. One line counts the messages left out.
- */
 function renderIndex(
   index: readonly CheckpointMessage[],
   cited: ReadonlySet<number>,
@@ -224,14 +190,10 @@ function renderIndex(
   );
 }
 
-/** The one summary instruction, shared by the warm and cold requests. */
 function buildCheckpointInstruction(params: {
-  /** Citable messages ordered by ref: the previous entry's and this region's. */
   index: readonly CheckpointMessage[];
-  /** Refs the previous checkpoint cites; they stay listed so it can keep them. */
   cited: ReadonlySet<number>;
   previous?: Pick<PreviousCheckpoint, "checkpoint" | "legacy">;
-  /** Bounded operator focus and resumed request, already wrapped as data. */
   additional?: string;
   budgetTokens: number;
 }): string {
@@ -265,8 +227,6 @@ function buildCheckpointInstruction(params: {
   if (params.additional) {
     parts.push(params.additional);
   }
-  // The index lets the model cite; one larger than the checkpoint it serves cannot be used,
-  // and on a small window it would leave the cold request no room for history.
   parts.push(
     `Message index ([m:<n> <origin>] <first ${INDEX_PREVIEW_CHARS} characters>):\n${
       params.index.length > 0
@@ -277,7 +237,6 @@ function buildCheckpointInstruction(params: {
   return parts.join("\n\n");
 }
 
-/** `complete` is false when a section is missing or the reply cannot fit its budget. */
 function validateCheckpoint(
   text: string,
   refs: ReadonlySet<number>,
@@ -309,7 +268,6 @@ function validateCheckpoint(
   return { problems, complete: missing.length === 0 && !oversized };
 }
 
-/** The estimator the compacted-request check applies to the stored summary. */
 function estimateTokens(text: string): number {
   return Math.ceil(estimateStringTokenPressure(text));
 }
@@ -318,17 +276,11 @@ function omittedQuotesLine(count: number): string {
   return `(${count} more messages not quoted.)`;
 }
 
-/** Rendered text around the checkpoint that the summary budget must also hold. */
 function renderOverheadTokens(historyTools: boolean): number {
   const parts = [RECENT_MESSAGES_HEADING, omittedQuotesLine(99_999)];
   return estimateTokens((historyTools ? [...parts, RECOVERY_FOOTER] : parts).join("\n\n"));
 }
 
-/**
- * A message rendered as a quote, charged in full to the summary's remaining allowance: verbatim
- * while it fits the per-quote cap and the allowance, else its head and a transcript pointer, else
- * nothing.
- */
 function renderQuote(
   message: CheckpointMessage,
   historyTools: boolean,
@@ -345,7 +297,6 @@ function renderQuote(
       : [`${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`];
   for (const candidate of candidates) {
     const rendered = render(candidate);
-    // The separator joining it to the summary is charged too.
     const tokens = estimateTokens(`${rendered}\n\n`);
     if (tokens <= allowance.tokens) {
       allowance.tokens -= tokens;
@@ -366,31 +317,19 @@ function citedQuoteLines(message: CheckpointMessage) {
       .join("\n");
 }
 
-/**
- * The stored summary: the checkpoint with each cited message after its first citation, every
- * other indexed human message newest first, and the recovery footer when the session can
- * search its own transcript. Quotes share one allowance: `QUOTES_MAX_TOKENS`, lowered to what
- * `summaryTokenBudget` leaves after the checkpoint and the rendered overhead. A quote over the
- * per-quote cap or the remaining allowance is its head and a pointer; one that cannot fit even
- * that is counted in a single omission line.
- */
 function renderCheckpointSummary(params: {
   checkpoint: string;
-  /** Every citable message by ref, the previous entry's included. */
   messages: ReadonlyMap<number, CheckpointMessage>;
-  /** Citable messages from the previous checkpoint and new region, oldest first. */
   index: readonly CheckpointMessage[];
   historyTools: boolean;
-  /** Room for the whole rendered summary in the compacted request, when budgeted. */
-  summaryTokenBudget?: number;
+  fileOperations: string;
+  summaryContentBudget?: number;
 }): string {
   const { historyTools } = params;
   const room =
-    params.summaryTokenBudget === undefined
+    params.summaryContentBudget === undefined
       ? QUOTES_MAX_TOKENS
-      : params.summaryTokenBudget -
-        estimateTokens(params.checkpoint) -
-        renderOverheadTokens(historyTools);
+      : params.summaryContentBudget - estimateTokens(params.checkpoint);
   const allowance = { tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)) };
   let omitted = 0;
   const quoted = new Set<number>();
@@ -411,7 +350,6 @@ function renderCheckpointSummary(params: {
       }
     }
   }
-  // Human text is kept; inter-session text is reachable through citations.
   const rendered = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
   const recent: string[] = [];
   for (const message of params.index.toReversed()) {
@@ -438,6 +376,9 @@ function renderCheckpointSummary(params: {
     lines.join("\n"),
     `${RECENT_MESSAGES_HEADING}\n${recent.length > 0 ? recent.join("\n\n") : "(none)"}`,
   ];
+  if (params.fileOperations) {
+    sections.push(params.fileOperations);
+  }
   if (historyTools) {
     sections.push(RECOVERY_FOOTER);
   }
@@ -446,13 +387,6 @@ function renderCheckpointSummary(params: {
 
 const EARLIER_OMITTED = "[Earlier messages omitted.]";
 
-/**
- * Cold pre-pass: the oldest tool results become stubs, then the oldest messages are dropped,
- * until the history fits `maxTokens`. A tool result left without its call is dropped too.
- * Strict chat templates need a user message first, so a history that starts with an
- * assistant reply (a kept tail that begins mid-turn after an earlier compaction, or a cut
- * inside a turn) gets one short user line in front of it.
- */
 export function fitColdHistory(
   history: readonly { id: string; message: AgentMessage }[],
   maxTokens: number,
@@ -497,10 +431,6 @@ export function fitColdHistory(
   return { messages: fitted, dropped: start > 0 };
 }
 
-/**
- * The checkpoint is text, so images in its history become stubs. An image the provider
- * rejected in an earlier turn then cannot fail the summary that recovery compaction requests.
- */
 function withoutImages(message: AgentMessage, id: string): AgentMessage {
   if (
     (message.role !== "user" && message.role !== "toolResult") ||
@@ -519,11 +449,6 @@ function withoutImages(message: AgentMessage, id: string): AgentMessage {
   };
 }
 
-/**
- * The cold variant: the session's system prompt, tools and current context as messages,
- * minus the previous checkpoint (the instruction carries it) and images, fitted by
- * `fitColdHistory`.
- */
 export function createColdCheckpointRequest(params: {
   pathEntries: readonly SessionEntry[];
   model: Model;
@@ -532,10 +457,6 @@ export function createColdCheckpointRequest(params: {
   systemPrompt: string;
   tools?: Tool[];
   options: SimpleStreamOptions;
-  /**
-   * Request-pressure tokens (`estimateMessageTokenPressure`, before the safety margin) the
-   * history and instruction may take beside the system prompt and tools.
-   */
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
 }): CheckpointRequest {
@@ -557,13 +478,11 @@ export function createColdCheckpointRequest(params: {
       history,
       params.promptTokens - estimateMessageTokenPressure(request),
     );
-    // A checkpoint written from no history would replace the conversation with nothing.
     if (messages.length === 0 && history.length > 0) {
       throw new Error(
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
       );
     }
-    // The summary is never executed; transports that read tool_choice forbid calls.
     const options = { ...params.options, signal, toolChoice: "none" as const };
     const response = await consumeAgentCoreStream(
       params.streamFn(
@@ -583,12 +502,20 @@ export function createColdCheckpointRequest(params: {
   };
 }
 
-/** Thrown when neither variant produced a usable checkpoint; nothing was committed. */
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
+
+  constructor(
+    message: string,
+    readonly hasRequestFailure: boolean,
+  ) {
+    super(message);
+  }
 }
 
-type Attempt = { text: string; historyDropped: boolean } | { failure: string };
+type Attempt =
+  | { text: string; historyDropped: boolean }
+  | { failure: string; requestFailed: boolean };
 
 async function ask(
   request: CheckpointRequest,
@@ -600,21 +527,21 @@ async function ask(
     reply = await request(instruction, signal);
   } catch (error) {
     signal.throwIfAborted();
-    return { failure: formatErrorMessage(error) };
+    return { failure: formatErrorMessage(error), requestFailed: true };
   }
   signal.throwIfAborted();
   if (reply.stopReason !== "stop") {
     return {
       failure: `the reply ended with ${reply.stopReason}${reply.errorMessage ? `: ${reply.errorMessage}` : ""}`,
+      requestFailed: reply.stopReason === "error" || reply.stopReason === "aborted",
     };
   }
   const text = readCheckpointReplyText(reply);
   return text
     ? { text, historyDropped: reply.historyDropped === true }
-    : { failure: "the reply was empty" };
+    : { failure: "the reply was empty", requestFailed: false };
 }
 
-/** The reply's visible text, or undefined when it has none. */
 export function readCheckpointReplyText(reply: CheckpointReply): string | undefined {
   const text = reply.content
     .flatMap((block) => (block.type === "text" ? [block.text] : []))
@@ -623,15 +550,6 @@ export function readCheckpointReplyText(reply: CheckpointReply): string | undefi
   return text || undefined;
 }
 
-/**
- * Produces one checkpoint compaction without writing. Every compaction gets two attempts:
- * warm then cold, or cold twice when there is no warm request (an overflow cannot repeat
- * the request that overflowed). Without a cold variant the warm request is the only attempt
- * (an idle summary where a cold request would cost what it saves). A structural failure
- * regenerates once with the problem stated; an empty, refused or truncated reply, or a second
- * incomplete one, moves to the next attempt. A complete second reply that still fails
- * validation commits with `qualityDegraded`.
- */
 export async function runCheckpointCompaction(params: {
   preparation: CompactionPreparation;
   source: CheckpointSource;
@@ -646,9 +564,6 @@ export async function runCheckpointCompaction(params: {
     source.previousSummary === undefined
       ? undefined
       : readPreviousCheckpoint(source.previousSummary);
-  // Region refs are branch positions; a bounded view restarts them, so shift them past the
-  // previous entry's refs instead of letting a reused number take over an old citation. A
-  // citation whose quote did not fit keeps its number reserved and stays citable.
   const previousCited = [...(previous?.checkpoint ?? "").matchAll(REF_PATTERN)].map((match) =>
     Number(match[1]),
   );
@@ -672,17 +587,21 @@ export async function runCheckpointCompaction(params: {
   const refs = new Set([...messages.keys(), ...previousCited]);
   const historyTools =
     params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
-  // A smaller prepared room lowers the requested budget so a valid reply always fits.
-  const budgetTokens =
+  const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
+  const formattedFiles = formatFileOperations(readFiles, modifiedFiles);
+  const fileSection = formattedFiles ? FILE_OPERATIONS_HEADING + formattedFiles : "";
+  const fileSectionTokens = fileSection ? estimateTokens("\n\n" + fileSection) : 0;
+  const contentRoom =
     preparation.summaryTokenBudget === undefined
+      ? undefined
+      : preparation.summaryTokenBudget - renderOverheadTokens(historyTools);
+  const includeFiles = contentRoom === undefined || fileSectionTokens <= contentRoom / 4;
+  const summaryContentBudget =
+    contentRoom === undefined ? undefined : contentRoom - (includeFiles ? fileSectionTokens : 0);
+  const budgetTokens =
+    summaryContentBudget === undefined
       ? CHECKPOINT_BUDGET_TOKENS
-      : Math.min(
-          CHECKPOINT_BUDGET_TOKENS,
-          Math.floor(
-            (preparation.summaryTokenBudget - renderOverheadTokens(historyTools)) /
-              CHECKPOINT_TOLERANCE,
-          ),
-        );
+      : Math.min(CHECKPOINT_BUDGET_TOKENS, Math.floor(summaryContentBudget / CHECKPOINT_TOLERANCE));
   const index = [...messages.values()].toSorted((left, right) => left.ref - right.ref);
   const instruction = buildCheckpointInstruction({
     index,
@@ -692,14 +611,14 @@ export async function runCheckpointCompaction(params: {
     budgetTokens,
   });
   const finish = (checkpoint: string, qualityDegraded: boolean): CompactionResult => {
-    const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
     return {
       summary: renderCheckpointSummary({
         checkpoint,
         messages,
         index,
         historyTools,
-        summaryTokenBudget: preparation.summaryTokenBudget,
+        fileOperations: includeFiles ? fileSection : "",
+        summaryContentBudget,
       }),
       firstKeptEntryId: preparation.firstKeptEntryId,
       tokensBefore: preparation.tokensBefore,
@@ -714,6 +633,7 @@ export async function runCheckpointCompaction(params: {
     };
   };
   const failures: string[] = [];
+  let hasRequestFailure = false;
   const attempts = params.warm
     ? ([
         ["warm", params.warm],
@@ -729,6 +649,7 @@ export async function runCheckpointCompaction(params: {
     }
     let attempt = await ask(request, instruction, signal);
     if ("failure" in attempt) {
+      hasRequestFailure ||= attempt.requestFailed;
       failures.push(`${variant} summary: ${attempt.failure}`);
       continue;
     }
@@ -742,6 +663,7 @@ export async function runCheckpointCompaction(params: {
       signal,
     );
     if ("failure" in attempt) {
+      hasRequestFailure ||= attempt.requestFailed;
       failures.push(`${variant} summary retry: ${attempt.failure}`);
       continue;
     }
@@ -753,5 +675,6 @@ export async function runCheckpointCompaction(params: {
   }
   throw new CheckpointSummaryError(
     `Compaction could not produce a summary, so nothing was compacted (${failures.join("; ")}).`,
+    hasRequestFailure,
   );
 }

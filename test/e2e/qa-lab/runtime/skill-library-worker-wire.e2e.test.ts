@@ -89,7 +89,6 @@ const waitRun = (client: SkillLibraryWireClient, runId: string) => {
       { runId, timeoutMs: remainingMs },
       remainingMs + 5_000,
     );
-    // Queue admission is observable before the turn has a terminal result.
     return observation.status === "pending" ? undefined : observation;
   });
 };
@@ -166,7 +165,6 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
       ]);
       const { client: alice } = await user(SKILL_LIBRARY_ALICE);
       const { client: bob } = await user(SKILL_LIBRARY_BOB);
-      // Pairing and bundle prewarming are independent of local skill-library turns.
       nodeStartup = (async () => {
         node = await prepareSkillLibraryNodeProcess(instance);
         await node.start(admin);
@@ -329,7 +327,6 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
           skillId: saved.entry.skillId,
           revision,
         });
-      // Session membership grants the exact pin's bytes, not access to Alice's private history.
       const pinnedRead = await readPin(saved.entry.revision);
       expect(pinnedRead.entry).toMatchObject({ revision: saved.entry.revision, canEdit: false });
       expectBundle(pinnedRead, original);
@@ -353,12 +350,9 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
         ...localFirst,
         directory: undefined,
       });
-      // A process on this host can see Gateway files. Require a distinct node-owned materialization,
-      // otherwise the test could pass by accidentally reading the Gateway's original bundle.
       const workerSkillDir = workerFirst.directory;
       expect(outside(workerSkillDir, await fs.realpath(instance.stateDir))).toBe(true);
       expect(outside(workerSkillDir, remoteCwd)).toBe(true);
-      // Scoped turn inputs live in the secure scratch root, separate from node credentials.
       const materializationDir = path.dirname(workerSkillDir);
       const workerTmpDir = node.tmpDir;
       expect(path.dirname(materializationDir)).toBe(
@@ -368,8 +362,6 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
       expect(outside(workerSkillDir, await fs.realpath(node.stateDir))).toBe(true);
       expect(workerSkillDir).not.toBe(await fs.realpath(localFirst.directory));
 
-      // Authoring belongs to the authenticated invoker, even when the session pins Alice's A.
-      // Ordinary chat admission owns authority; the model supplies content and the read revision.
       const draft = {
         ...executableSkillLibraryBundle("BOB-WORKER-AUTHORED\n"),
         slug: "worker-authored",
@@ -540,7 +532,6 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
         const cancelled = await waitRun(alice, cancelledId);
         expect(cancelled.status).not.toBe("timeout");
         provider.release("cancelled-worker");
-        // The replacement send can race cancelled-turn persistence; chat admission joins it.
         cancellationStage = "cancelled-workspace-settlement";
         await settlement.wait(admin, remoteKey, signal);
         cancellationStage = "replacement-result";
@@ -550,20 +541,15 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
         expect(provider.observations.get("cancelled-worker")!.execOutput).toBeUndefined();
         expect(provider.errors).toEqual([]);
       } catch (error) {
-        // Capture before runQaGatewayTestFixture tears down the node and its state.
         try {
           const diagnostics = await readSkillLibraryNodeDiagnostics(node!, cancellationStage);
           if (error instanceof Error) {
-            // E2E CI silences console output; retain the original assertion for its reporter.
             error.message += "\nSKILL_LIBRARY_NODE_FAILURE " + JSON.stringify(diagnostics);
           }
-        } catch {
-          // Best-effort diagnostics must never replace the failing proof.
-        }
+        } catch {}
         throw error;
       }
 
-      // Reclaim joins reconciliation before inspecting the final project state.
       await admin.request("sessions.reclaim", { key: remoteKey }, PROOF_TIMEOUT_MS);
       expect(await workspaceStatus(localCwd)).toBe(localBefore);
       expect(await workspaceStatus(gatewayWorkerCwd)).toBe(workerBefore);

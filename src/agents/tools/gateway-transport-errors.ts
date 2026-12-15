@@ -23,8 +23,6 @@ export function isStaleGatewayNodeInvokeTurnSourceRejection(error: unknown): boo
     return false;
   }
   const details = asNullableRecord(requestError.details);
-  // Only explicit pre-dispatch provenance makes a second invoke safe. Older
-  // gateways without this fact must fail rather than risk duplicate execution.
   if (details?.nodeCommandDispatched !== false) {
     return false;
   }

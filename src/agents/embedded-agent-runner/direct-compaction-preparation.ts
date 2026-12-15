@@ -59,8 +59,6 @@ export type PreparedCompactEmbeddedAgentSessionParams = CompactEmbeddedAgentSess
   sandbox?: SandboxContext | null;
 };
 
-// Persistence intentionally drops runtime catalogs. Restore them before sandbox
-// selection and delivery, while already-prepared turns keep their exact snapshot.
 export async function hydratePersistedCompactionSkillsSnapshot(
   params: CompactEmbeddedAgentSessionParams,
   sessionAgentId: string,
@@ -113,11 +111,6 @@ export async function prepareDirectCompactionAttempt(
   const attempt = params.attempt ?? 1;
   const maxAttempts = params.maxAttempts ?? 1;
   const runId = params.runId ?? params.sessionId;
-  // Parent compaction model-call spans to the active run/harness trace when one
-  // exists, otherwise start a fresh root. Compaction emits no intermediate span
-  // of its own (unlike the run lifecycle, which backs its run trace with a
-  // run.started span), so a child trace here would orphan the model call under a
-  // phantom parent. The :compaction: runId/callId already distinguishes the span.
   const compactionModelCallTrace = freezeDiagnosticTraceContext(
     getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
   );
@@ -146,9 +139,6 @@ export async function prepareDirectCompactionAttempt(
     boundHarnessRuntime: params.agentHarnessId,
     preparedRuntimePlan: params.runtimePlan,
   });
-  // Keep the configured provider for harness policy, while auth/model loading below can
-  // route OpenAI compaction through Codex OAuth when that runtime owns the session credentials.
-  // Ensure the policy-selected harness plugin so selection can pick implicit codex.
   await ensureSelectedAgentHarnessPlugin({
     config: params.config,
     provider,
@@ -212,9 +202,6 @@ export async function prepareDirectCompactionAttempt(
       result: fail(reason, undefined, "compaction_model_unresolved"),
     };
   }
-  // Overrides stay unset when no bound/planned/explicit harness resolved so auth-aware
-  // selection can pick the credential-owning harness (codex for ChatGPT OAuth); native
-  // transcript compaction stays gated on the selected prepared harness.
   const harnessAuth = await prepareCompactionHarnessAuth({
     ...params,
     provider,
