@@ -303,6 +303,14 @@ it("binds a DM with the lifetime requested in metadata", async () => {
     });
     expect(manager.getByThreadId("user:123")?.metadata).not.toHaveProperty("idleTimeoutMs");
     expect(bound?.metadata).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
+    const stored = manager.getByThreadId("user:123");
+    if (stored) {
+      stored.metadata = { ...stored.metadata, idleTimeoutMs: 1_000, maxAgeMs: 5_000 };
+    }
+    expect((await service.resolveByConversationAsync(conversation))?.metadata).toMatchObject({
+      idleTimeoutMs: 0,
+      maxAgeMs: 0,
+    });
   } finally {
     await manager.unbindBySessionKey({ targetSessionKey, sendFarewell: false });
   }

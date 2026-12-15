@@ -53,6 +53,9 @@ export function createThreadBindingSessionAdapter(params: {
         webhookId: record.webhookId,
         webhookToken: record.webhookToken,
         ...record.metadata,
+        idleTimeoutMs: lifecycleMetadata.idleTimeoutMs,
+        maxAgeMs: lifecycleMetadata.maxAgeMs,
+        lastActivityAt: lifecycleMetadata.lastActivityAt,
       }),
     });
   };

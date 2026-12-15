@@ -94,7 +94,13 @@ export function toSessionBindingRecord(
     bindingId: resolveBindingKey(record),
     targetKind: record.targetKind === "subagent" ? "subagent" : "session",
     lifecycle: { ...lifecycle, idleTimeoutMs, maxAgeMs },
-    metadata: (lifecycleMetadata) => ({ ...lifecycleMetadata, ...record.metadata }),
+    metadata: (lifecycleMetadata) => ({
+      ...lifecycleMetadata,
+      ...record.metadata,
+      idleTimeoutMs: lifecycleMetadata.idleTimeoutMs,
+      maxAgeMs: lifecycleMetadata.maxAgeMs,
+      lastActivityAt: lifecycleMetadata.lastActivityAt,
+    }),
   });
 }
 

@@ -32,7 +32,13 @@ export function toSessionBindingRecord(
       idleTimeoutMs: lifecycleDuration("idleTimeoutMs"),
       maxAgeMs: lifecycleDuration("maxAgeMs"),
     },
-    metadata: (lifecycleMetadata) => ({ ...lifecycleMetadata, ...record.metadata }),
+    metadata: (lifecycleMetadata) => ({
+      ...lifecycleMetadata,
+      ...record.metadata,
+      idleTimeoutMs: lifecycleMetadata.idleTimeoutMs,
+      maxAgeMs: lifecycleMetadata.maxAgeMs,
+      lastActivityAt: lifecycleMetadata.lastActivityAt,
+    }),
   });
 }
 
