@@ -35,6 +35,13 @@ export {
 } from "../agents/model-catalog-access-programs.js";
 
 export { AgentHarnessRuntimeUpdateRequiredError };
+export {
+  runWithSpeedFallback,
+  resolveRequestSpeed,
+  resolveSupportedRequestSpeeds,
+  isUnsupportedRequestSpeed,
+  type SpeedFallback,
+} from "../shared/speed-fallback.js";
 
 export function createAgentHarnessAttemptCancellation(params: {
   upstreamSignal?: AbortSignal;

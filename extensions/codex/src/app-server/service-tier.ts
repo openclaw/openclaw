@@ -4,8 +4,8 @@ import {
   isUnsupportedRequestSpeed,
   runWithSpeedFallback,
   type SpeedFallback,
-  embeddedAgentLog,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexAppServerClient } from "./client.js";
 import { listAllCodexAppServerModels } from "./models.js";
 import type { CodexServiceTier } from "./protocol.js";

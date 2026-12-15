@@ -478,8 +478,10 @@ usage. Providers that already recover internally can call
 `ctx.onSpeedFallback?.({ provider, model, requested, selected, reason })` from
 their stream wrapper. This reports the effective lower speed through the same
 session notice owner without adding another request. Keep the reason free of
-credentials and request content. The shared resolver and bounded native retry
-helper are also available from `openclaw/plugin-sdk/agent-harness-runtime`.
+credentials and request content. Bundled native runtimes share the resolver and
+bounded retry helper through their existing packaged-private
+`openclaw/plugin-sdk/agent-harness-attempt-runtime` capability, without adding
+public SDK exports.
 Responses transport tier observations feed this same notice owner; host recovery
 does not restart a tier ladder already handled by the transport.
 
