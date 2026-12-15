@@ -5,6 +5,7 @@ import {
   registerActiveManagedProxyUrl,
   stopActiveManagedProxyRegistration,
 } from "./proxy/active-proxy-state.js";
+import { createPooledHttp1Agent } from "./undici-dispatcher-options.js";
 import {
   createHttp1Agent,
   createHttp1EnvHttpProxyAgent,
@@ -44,7 +45,7 @@ class MockAgent extends EventEmitter {
     if (typeof factory !== "function") {
       throw new Error("expected origin dispatcher factory");
     }
-    return factory(new URL("https://service.test"), options) as EventEmitter;
+    return factory.call(this, new URL("https://service.test"), options) as EventEmitter;
   }
 }
 
@@ -157,16 +158,22 @@ it("keeps a callable origin factory when an explicit factory is undefined", () =
   expect(client).toBeInstanceOf(MockClient);
   expect(poolCtor).not.toHaveBeenCalled();
 });
-it("keeps an explicit custom origin factory when one is provided", () => {
-  const customClient = new MockClient(new URL("https://custom.test"), {});
-  const customFactory = vi.fn(() => customClient);
-  const agent = createHttp1Agent({ factory: customFactory as never }) as unknown as MockAgent;
-  const client = agent.createOriginDispatcher({ connections: 1 });
+it.each(["direct", "pooled"])("preserves the %s Agent as the custom factory receiver", (mode) => {
+  const customDispatcher = createHttp1Agent();
+  const receivers: unknown[] = [];
+  function factory(this: unknown) {
+    receivers.push(this);
+    return customDispatcher;
+  }
+  const dispatcher =
+    mode === "direct"
+      ? createHttp1Agent({ factory })
+      : createPooledHttp1Agent("https://service.test", { factory });
+  const agent = dispatcher as unknown as MockAgent;
 
-  // Identity, not just a call count: the wrapper must return the custom
-  // dispatcher itself rather than discard it after invoking the factory.
-  expect(client).toBe(customClient);
-  expect(customFactory).toHaveBeenCalledTimes(1);
+  expect(agent.createOriginDispatcher({ connections: 1 })).toBe(customDispatcher);
+  expect(receivers).toHaveLength(1);
+  expect(receivers[0]).toBe(agent);
 });
 it("handles an internal error from direct agent client before connect", () => {
   const agent = createHttp1Agent() as unknown as MockAgent;

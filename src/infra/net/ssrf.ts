@@ -21,6 +21,7 @@ import { racePromiseWithAbortSignal, raceWithTimeout } from "../../../packages/r
 import { normalizeHostname } from "./hostname.js";
 import type { EnvHttpProxyAgentProxyOptions } from "./proxy-env.js";
 import { hasTrustedHostPodmanGatewayLinkLocalExemption } from "./ssrf-trusted-host-linklocal-exemptions.js";
+import { takePooledHttp1OriginDispatcher } from "./undici-dispatcher-options.js";
 import {
   createHttp1Agent,
   createHttp1EnvHttpProxyAgent,
@@ -661,30 +662,33 @@ export function createPinnedDispatcher(
 
 type ClosableDispatcher = {
   close?: () => Promise<void> | void;
-  destroy?: () => void;
+  destroy?: () => Promise<void> | void;
 };
 
-function destroyDispatcher(candidate: ClosableDispatcher): void {
-  try {
-    candidate.destroy?.();
-  } catch {}
+function destroyDispatcher(candidate: ClosableDispatcher, origin?: Dispatcher): void {
+  for (const target of origin ? [candidate, origin] : [candidate]) {
+    try {
+      void target.destroy?.()?.catch(() => {});
+    } catch {}
+  }
 }
 
 async function waitForDispatcherClose(candidate: ClosableDispatcher): Promise<void> {
+  const origin = takePooledHttp1OriginDispatcher(candidate);
   const close = candidate.close;
   if (typeof close !== "function") {
-    destroyDispatcher(candidate);
+    destroyDispatcher(candidate, origin);
     return;
   }
   try {
     await raceWithTimeout(
       Promise.resolve(close.call(candidate)),
       DISPATCHER_CLOSE_TIMEOUT_MS,
-      () => destroyDispatcher(candidate),
+      () => destroyDispatcher(candidate, origin),
       { ref: false },
     );
   } catch (err) {
-    destroyDispatcher(candidate);
+    destroyDispatcher(candidate, origin);
     throw err;
   }
 }

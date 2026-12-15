@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import http from "node:http";
 import type { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -8,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { resolveSystemBin } from "../infra/resolve-system-bin.js";
 import { fetchWithProviderHttpGuard } from "../plugin-sdk/provider-http.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
+import { createNodeEvalArgs, resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { hasProviderTransportDispatcherPool } from "./provider-runtime-lifecycle.js";
 import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
 
@@ -82,53 +82,69 @@ it("keeps request credentials separate and closes reused sockets at host shutdow
   );
 });
 
-it("closes the sockets of unfinished streaming responses at host shutdown", async () => {
-  vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "0");
-  vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "0");
-  const sockets = new Set<Socket>();
-  const closed: Promise<unknown>[] = [];
-  const server = http.createServer((_request, response) => {
-    response.writeHead(200, { "content-type": "text/event-stream" });
-    response.write(": synthetic heartbeat\n\n");
-    // Intentionally leave the response streaming so the socket outlives shutdown.
-  });
-  server.on("connection", (socket) => {
-    sockets.add(socket);
-    closed.push(once(socket, "close"));
-    socket.on("close", () => sockets.delete(socket));
-  });
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-
-  try {
-    const result = await fetchWithProviderHttpGuard({
-      url: `${baseUrl}/stream`,
-      policy: { allowPrivateNetwork: true },
-      init: { headers: { accept: "text/event-stream" } },
-    });
-    // Read one chunk and keep the reader open: the response stays unfinished.
-    const reader = result.response.body!.getReader();
-    expect((await reader.read()).done).toBe(false);
-    expect(sockets.size).toBe(1);
-
-    // Real, unmodified pool teardown while the stream is still active. Undici's
-    // Agent[kClose] clears its child map before the children finish, so the
-    // destroy fallback must still reach the tracked origin dispatcher.
-    await closeProviderTransportDispatcherPool();
-    await Promise.race([
-      Promise.all(closed),
-      new Promise((resolve) => {
-        setTimeout(resolve, 2000);
-      }),
-    ]);
-    expect(sockets.size).toBe(0);
-
-    await reader.cancel().catch(() => undefined);
-  } finally {
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-    });
-  }
-});
+it("closes unfinished provider streams and lets the client exit while an independent request completes", async () => {
+  const providerSockets = new Map<Socket, Promise<void>>();
+  const events: string[] = [];
+  await withServer(
+    (request, response) => {
+      events.push(request.url ?? "");
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (request.url === "/provider") {
+        providerSockets.set(
+          request.socket,
+          new Promise<void>((resolve) => {
+            request.socket.once("close", () => {
+              events.push("provider socket closed");
+              resolve();
+            });
+          }),
+        );
+        response.write("data: provider\n\n");
+      } else {
+        response.once("finish", () => events.push("independent response finished"));
+        response.write("data: waiting\n\n");
+        void Promise.all(providerSockets.values()).then(() => response.end("data: survived\n\n"));
+      }
+    },
+    async (baseUrl) => {
+      const providerUrl = new URL("./provider-transport-dispatcher-pool.ts", import.meta.url).href;
+      const guardUrl = new URL("../infra/net/fetch-guard.ts", import.meta.url).href;
+      const args = createNodeEvalArgs(
+        `
+          import assert from "node:assert/strict";
+          import { fetchWithProviderHttpGuard, closeProviderTransportDispatcherPool } from ${JSON.stringify(providerUrl)};
+          import { fetchWithSsrFGuard } from ${JSON.stringify(guardUrl)};
+          const options = { policy: { allowPrivateNetwork: true } };
+          const baseUrl = process.argv[1];
+          const readers = await Promise.all(Array.from({ length: 2 }, async () => {
+            const provider = await fetchWithProviderHttpGuard({ ...options, url: baseUrl + "/provider" });
+            const reader = provider.response.body.getReader();
+            assert.equal((await reader.read()).done, false);
+            return reader;
+          }));
+          const sibling = await fetchWithSsrFGuard({ ...options, url: baseUrl + "/independent" });
+          await closeProviderTransportDispatcherPool();
+          assert.equal(await sibling.response.text(), "data: waiting\\n\\ndata: survived\\n\\n");
+          await Promise.all(readers.map((reader) => assert.rejects(reader.read())));
+          await sibling.release();
+          console.log("provider sockets closed; sibling completed");
+        `,
+        { imports: ["tsx/esm"] },
+      );
+      const { stdout } = await promisify(execFile)(resolveTestNodeExecPath(), [...args, baseUrl], {
+        env: { ...process.env, OPENCLAW_DEBUG_PROXY_ENABLED: "0", OPENCLAW_PROXY_ACTIVE: "0" },
+        timeout: 20_000,
+      });
+      expect(stdout.trim()).toBe("provider sockets closed; sibling completed");
+      expect(events).toEqual([
+        "/provider",
+        "/provider",
+        "/independent",
+        "provider socket closed",
+        "provider socket closed",
+        "independent response finished",
+      ]);
+      expect(providerSockets.size).toBe(2);
+    },
+  );
+}, 30_000);
