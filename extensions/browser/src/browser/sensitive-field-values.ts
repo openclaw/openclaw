@@ -497,7 +497,7 @@ type LabelFragment = {
   children?: LabelFragment[];
   start?: number;
 };
-type LabelScope = { depth: number; fragments: LabelFragment[] };
+type LabelScope = { depth: number; fragments: LabelFragment[]; children?: LabelFragment[] };
 
 export class SnapshotLabelFragments {
   private readonly scopes: LabelScope[] = [{ depth: -1, fragments: [] }];
@@ -522,19 +522,20 @@ export class SnapshotLabelFragments {
   }
 
   add(depth: number, text: string, mask: () => void) {
-    const { fragments } = this.scopes.at(-1)!;
+    const scope = this.scopes.at(-1)!;
+    const { fragments } = scope;
     const parent = this.ancestors.at(-1);
     const fragment: LabelFragment = { depth, text, mask, first: fragments.length };
-    if (parent && fragments[parent.first] === parent) {
-      (parent.children ??= []).push(fragment);
-    }
+    const owner = parent && fragments[parent.first] === parent ? parent : scope;
+    (owner.children ??= []).push(fragment);
     fragments.push(fragment);
     this.ancestors.push(fragment);
   }
 
   flush(depth = -1) {
     while (this.scopes.length && this.scopes.at(-1)!.depth >= depth) {
-      const { fragments } = this.scopes.pop()!;
+      const scope = this.scopes.pop()!;
+      const { fragments } = scope;
       if (fragments.length < 2) {
         continue;
       }
@@ -582,6 +583,14 @@ export class SnapshotLabelFragments {
         );
       };
       compare(distinct, boundaries);
+      // Descendant text must not interrupt two adjacent accessible names.
+      const compareSiblings = ({ children }: LabelScope | LabelFragment) => {
+        if (children && children.length > 1 && children.some((child) => child.children)) {
+          compare(children);
+        }
+      };
+      compareSiblings(scope);
+      fragments.forEach(compareSiblings);
       // A different accessible name can sit between adjacent pieces of rendered text.
       // Compare those leaves separately, never concatenating a label with its own copy.
       const leaves = fragments.filter((fragment) => !fragment.children);
