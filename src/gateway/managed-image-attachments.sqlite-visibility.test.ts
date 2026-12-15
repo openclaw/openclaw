@@ -550,7 +550,7 @@ describe("managed attachment SQLite visibility", () => {
     },
   );
 
-  it("defers cleanup once per unavailable store and retries after registry recovery", async () => {
+  it("defers for unavailable files but accepts verified migrations with stale registrations", async () => {
     const first = await fixture("missing");
     const second = await fixture("missing");
     const kept = await fixture();
@@ -571,14 +571,25 @@ describe("managed attachment SQLite visibility", () => {
 
     openOpenClawAgentDatabase(dormant);
     registerOpenClawAgentDatabase({ ...dormant, schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION - 1 });
+    await closeOpenClawAgentDatabaseByPathAsync(dormant.path, dormant.agentId);
+    const setVersion = (version: number) => {
+      const writer = openNodeSqliteDatabase(dormant.path);
+      try {
+        writer.exec(`PRAGMA user_version = ${version}`);
+      } finally {
+        writer.close();
+      }
+    };
+    setVersion(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
     await cleanup();
-    expect(attempts()).toBe(1);
+    expect(attempts()).toBe(2);
     await expectRetained(first);
     await expectRetained(second);
 
-    registerOpenClawAgentDatabase(dormant);
+    // Only the physical file was migrated. Its registry entry still says N - 1.
+    setVersion(OPENCLAW_AGENT_SCHEMA_VERSION);
     await cleanup();
-    expect(attempts()).toBeGreaterThan(1);
+    expect(attempts()).toBeGreaterThan(2);
     for (const f of [first, second]) {
       expect(await readManagedImageRecord(f.attachmentId, stateDir)).toBeNull();
       expect(fs.existsSync(f.originalPath)).toBe(false);

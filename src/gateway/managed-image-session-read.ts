@@ -14,7 +14,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
-import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../state/openclaw-agent-db-registry-listing.js";
 import { SessionMetadataUnavailableError } from "../state/session-metadata-unavailable-error.js";
 import type { SessionTranscriptReadScope } from "./session-transcript-readers.js";
@@ -72,11 +71,9 @@ export function prepareManagedImageRetentionRead(params: {
       const matches = new Set<string>();
       const visited = new Set<string>();
       for (const database of registry.result.entries) {
-        // Old or unverifiable sources cannot establish destructive absence.
-        if (database.schemaVersion !== OPENCLAW_AGENT_SCHEMA_VERSION) {
-          sourceUnavailable = true;
-          return null;
-        }
+        // A dormant registration can lag a completed migration. The worker validates
+        // the physical schema and identity before we accept an absence.
+        let admitted = false;
         try {
           const candidate = captureSessionStoreReadCandidate(database.path);
           const key = JSON.stringify([database.agentId, candidate.physicalPath]);
@@ -102,6 +99,7 @@ export function prepareManagedImageRetentionRead(params: {
                 sourceUnavailable = true;
                 return null;
               }
+              admitted = true;
               if (exact.sharing.placeholders.length > 0) {
                 return null;
               }
@@ -152,6 +150,10 @@ export function prepareManagedImageRetentionRead(params: {
             matches.add(match);
           }
         } catch {
+          // Do not reopen an unverified source for every orphan in this sweep.
+          if (!admitted) {
+            sourceUnavailable = true;
+          }
           assertRegistryCurrent();
           return null;
         }
