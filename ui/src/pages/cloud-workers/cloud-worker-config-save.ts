@@ -16,6 +16,12 @@ export class CloudWorkerConfigSave {
     this.notify();
   }
 
+  dismissRefusals() {
+    for (const refusal of this.refusals.values()) {
+      refusal.abort();
+    }
+  }
+
   async save(
     runtimeConfig: RuntimeConfigCapability,
     isCurrent: () => boolean,

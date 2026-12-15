@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { normalizeCloudRepo } from "../../../../src/config/cloud-worker-project-profiles.js";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
@@ -19,7 +19,13 @@ export function CloudWorkerRepositoryMachine(props: RepositoryMachineProps) {
 
 function RepositoryMachine(props: RepositoryMachineProps) {
   const [editing, setEditing] = createSignal(false, { ownedWrite: true });
-  const editor = useCloudWorkerConfig(() => setEditing(false));
+  const editor = useCloudWorkerConfig(closeEditor);
+  onSettled(() => editor.dismissRefusals);
+
+  function closeEditor() {
+    editor.dismissRefusals();
+    setEditing(false);
+  }
   const profiles = createMemo(() => readCloudWorkerProfiles(editor.config()));
   const configuredProfile = createMemo(() =>
     profiles().find((profile) => profile.id === props.profileId),
@@ -45,7 +51,7 @@ function RepositoryMachine(props: RepositoryMachineProps) {
       failed: () => t("cloudWorkersPage.errors.saveFailed"),
       notStarted: () => t("cloudWorkersPage.errors.repositoryNotStarted"),
       success: () => {
-        setEditing(false);
+        closeEditor();
         return t("cloudWorkersPage.settingsSaved");
       },
     });
@@ -91,12 +97,7 @@ function RepositoryMachine(props: RepositoryMachineProps) {
               )}
             </For>
           </select>
-          <button
-            type="button"
-            class="btn btn--sm"
-            disabled={editor.busy()}
-            onClick={() => setEditing(false)}
-          >
+          <button type="button" class="btn btn--sm" disabled={editor.busy()} onClick={closeEditor}>
             {t("common.cancel")}
           </button>
         </Show>

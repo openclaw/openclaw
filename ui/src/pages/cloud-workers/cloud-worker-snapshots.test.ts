@@ -481,6 +481,62 @@ describe("Cloud environments", () => {
     },
   );
 
+  it("dismisses a repository refusal when another repository replaces the editor", async () => {
+    const result = localSnapshot();
+    result.images.push({
+      ...result.images[0]!,
+      checkpointId: "image-tools",
+      projectLabel: "github.com/acme/tools",
+      projectRoot: "/projects/tools",
+    });
+    const refusal = new GatewayRequestError({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { reason: "request-start-timeout" },
+      message: "Synthetic request did not start",
+    });
+    retainGatewayResponsePayload(refusal, undefined);
+    const { page, request } = mountTestPage(methods, {
+      result,
+      config: {
+        cloudWorkers: {
+          profiles: { "linux-build": machineProfile(), large: machineProfile("large") },
+          projectProfiles: {
+            "github.com/acme/app": "linux-build",
+            "github.com/acme/tools": "large",
+          },
+        },
+      },
+      response: (method) => (method === "config.patch" ? Promise.reject(refusal) : undefined),
+    });
+    await waitForSolid(() => expect(button(sheet(page), "Change").disabled).toBe(false));
+    click(sheet(page), "Change");
+    change(
+      expectDefined(
+        sheet(page).querySelector<HTMLSelectElement>('select[aria-label="Default profile"]'),
+        "Default profile selector",
+      ),
+      "large",
+    );
+    await configPatch(request);
+    await waitForSolid(() => expect(showToast).toHaveBeenCalled());
+    const notice = vi.mocked(showToast).mock.calls.at(-1)?.[0];
+    expect(notice?.message).toContain("Changing this repository’s default profile didn’t start");
+    expect(notice?.signal?.aborted).toBe(false);
+    const tools = expectDefined(
+      [...page.querySelectorAll<HTMLButtonElement>(".cloud-environments__row")].find((row) =>
+        row.textContent?.includes("github.com/acme/tools"),
+      ),
+      "Tools repository row",
+    );
+    tools.click();
+    await waitForSolid(() =>
+      expect(sheet(page).getAttribute("aria-label")).toBe("github.com/acme/tools"),
+    );
+    expect(notice?.signal?.aborted).toBe(true);
+    expect(request.mock.calls.filter(([method]) => method === "config.patch")).toHaveLength(1);
+  });
+
   it.each([0, 1])("validates retention minima and saves keepPrevious=%s", async (keepPrevious) => {
     const { page, request } = mountTestPage(methods);
     await waitForSolid(() => expect(input(page, "Refresh after").disabled).toBe(false));

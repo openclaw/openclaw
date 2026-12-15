@@ -88,6 +88,7 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
     ensureLoaded: () => context.runtimeConfig.ensureLoaded(),
     config: () => resolveEditableSnapshotConfig(runtime.read().state.configSnapshot),
     update: (patch: Parameters<CloudWorkerConfigSave["update"]>[0]) => save.update(patch),
+    dismissRefusals: () => save.dismissRefusals(),
     async save(
       options: Omit<Parameters<CloudWorkerConfigSave["save"]>[2], "canDispatch" | "canPresent">,
     ) {
