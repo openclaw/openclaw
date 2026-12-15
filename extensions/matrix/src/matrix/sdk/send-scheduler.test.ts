@@ -46,4 +46,30 @@ describe("MatrixSendScheduler", () => {
     expect(started).toEqual(["a1", "b1", "a2"]);
     expect(finished).toEqual(["b1", "a1", "a2"]);
   });
+
+  it("releases drained room queues so idle rooms do not accumulate", async () => {
+    const scheduler = new MatrixSendScheduler(() => false);
+    scheduler.setProcessFunction(async (event) => ({
+      event_id: `$${event.getId() ?? "unknown"}`,
+    }));
+
+    const roomIds = Array.from({ length: 50 }, (_, index) => `!room-${index}:example.test`);
+    await Promise.all(
+      roomIds.map((roomId, index) => scheduler.queueEvent(makeMessageEvent(`m${index}`, roomId))),
+    );
+
+    for (const roomId of roomIds) {
+      expect(scheduler.getQueueForEvent(makeMessageEvent("probe", roomId))).toBeNull();
+    }
+  });
+
+  it("releases a room queue when its only queued event is removed before processing", () => {
+    const scheduler = new MatrixSendScheduler(() => false);
+    const event = makeMessageEvent("pending-1", "!removed:example.test");
+
+    expect(scheduler.queueEvent(event)).not.toBeNull();
+    expect(scheduler.getQueueForEvent(event)).toHaveLength(1);
+    expect(scheduler.removeEventFromQueue(event)).toBe(true);
+    expect(scheduler.getQueueForEvent(event)).toBeNull();
+  });
 });

@@ -17,19 +17,31 @@ function queueMessagesPerRoom(event: MatrixEvent): string | null {
 }
 
 export class MatrixSendScheduler extends MatrixScheduler {
-  private readonly queue = new MatrixScheduler<SendOutcome>(
-    MatrixScheduler.RETRY_BACKOFF_RATELIMIT,
-    queueMessagesPerRoom,
-  );
+  private readonly roomQueues = new Map<string, MatrixScheduler<SendOutcome>>();
+  private wrappedProcessEvent: ((event: MatrixEvent) => Promise<SendOutcome>) | null = null;
 
   constructor(private readonly wasCurrentnessRejected: (event: MatrixEvent) => boolean) {
     super();
   }
 
+  private pruneRoomQueue(
+    queueKey: string,
+    scheduler: MatrixScheduler<SendOutcome>,
+    event: MatrixEvent,
+  ): void {
+    if (this.roomQueues.get(queueKey) !== scheduler) {
+      return;
+    }
+    const remaining = scheduler.getQueueForEvent(event);
+    if (!remaining || remaining.length === 0) {
+      this.roomQueues.delete(queueKey);
+    }
+  }
+
   override setProcessFunction(
     processEvent: (event: MatrixEvent) => Promise<ISendEventResponse>,
   ): void {
-    this.queue.setProcessFunction(async (event) => {
+    const wrapped = async (event: MatrixEvent): Promise<SendOutcome> => {
       try {
         return {
           kind: "sent",
@@ -41,26 +53,71 @@ export class MatrixSendScheduler extends MatrixScheduler {
         }
         return { kind: "rejected", error };
       }
-    });
+    };
+    this.wrappedProcessEvent = wrapped;
+    for (const scheduler of this.roomQueues.values()) {
+      scheduler.setProcessFunction(wrapped);
+    }
   }
 
   override queueEvent(event: MatrixEvent): Promise<ISendEventResponse> | null {
-    const queued = this.queue.queueEvent(event);
-    return queued
-      ? queued.then((outcome) => {
-          if (outcome.kind === "rejected") {
-            throw outcome.error;
-          }
-          return outcome.result;
-        })
-      : null;
+    const queueKey = queueMessagesPerRoom(event);
+    if (queueKey === null) {
+      return null;
+    }
+    let scheduler = this.roomQueues.get(queueKey);
+    if (!scheduler) {
+      scheduler = new MatrixScheduler<SendOutcome>(
+        MatrixScheduler.RETRY_BACKOFF_RATELIMIT,
+        MatrixScheduler.QUEUE_MESSAGES,
+      );
+      if (this.wrappedProcessEvent) {
+        scheduler.setProcessFunction(this.wrappedProcessEvent);
+      }
+      this.roomQueues.set(queueKey, scheduler);
+    }
+    const queued = scheduler.queueEvent(event);
+    if (!queued) {
+      this.pruneRoomQueue(queueKey, scheduler, event);
+      return null;
+    }
+    const activeScheduler = scheduler;
+    return queued.then(
+      (outcome) => {
+        this.pruneRoomQueue(queueKey, activeScheduler, event);
+        if (outcome.kind === "rejected") {
+          throw outcome.error;
+        }
+        return outcome.result;
+      },
+      (error) => {
+        this.pruneRoomQueue(queueKey, activeScheduler, event);
+        throw error;
+      },
+    );
   }
 
   override getQueueForEvent(event: MatrixEvent): MatrixEvent[] | null {
-    return this.queue.getQueueForEvent(event);
+    const queueKey = queueMessagesPerRoom(event);
+    if (queueKey === null) {
+      return null;
+    }
+    return this.roomQueues.get(queueKey)?.getQueueForEvent(event) ?? null;
   }
 
   override removeEventFromQueue(event: MatrixEvent): boolean {
-    return this.queue.removeEventFromQueue(event);
+    const queueKey = queueMessagesPerRoom(event);
+    if (queueKey === null) {
+      return false;
+    }
+    const scheduler = this.roomQueues.get(queueKey);
+    if (!scheduler) {
+      return false;
+    }
+    const removed = scheduler.removeEventFromQueue(event);
+    if (removed) {
+      this.pruneRoomQueue(queueKey, scheduler, event);
+    }
+    return removed;
   }
 }
