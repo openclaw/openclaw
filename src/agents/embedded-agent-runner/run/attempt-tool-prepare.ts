@@ -26,7 +26,10 @@ import { assertMemoryFlushPersistenceToolAvailable } from "../../agent-tools.mem
 import { getChannelAgentToolMeta } from "../../channel-tool-metadata.js";
 import { createCodeModePermissionChangeReason } from "../../code-mode-permission-change.js";
 import type { CodeModeSkill } from "../../code-mode-skills.js";
-import { loadPairedComputerUseAvailabilityForSurface } from "../../computer-use-node-capabilities.js";
+import {
+  loadNodePairingForListing,
+  loadPairedComputerUseAvailabilityForSurface,
+} from "../../computer-use-node-capabilities.js";
 import { prepareConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../conversation-tool-policy-pipeline.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
@@ -351,6 +354,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       signal: params.runAbortController.signal,
     })
   )?.prepared;
+  const nodePairing = await loadNodePairingForListing();
   const localModelLeanEnabled = isLocalModelLeanEnabled({
     config: attempt.config,
     agentId: params.setup.sessionAgentId,
@@ -442,6 +446,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         operationalRunInstance: attempt.admittedRunContext.operationalRunInstance,
         computerTransport,
         pairedNodeComputerUse,
+        nodePairing,
         boundComputerClose: attempt.replyOperation && !attempt.oneShotCliRun ? true : undefined,
         conversationRecall: attempt.conversationRecall,
         memoryAudience: attempt.memoryAudience,
@@ -622,6 +627,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       codeModeControlsEnabledForRun,
       codeModeSkills,
       computerContextEpoch,
+      nodePairing,
       spillOwner,
       skillInstructionDeliveryCache,
       get messageToolAvailable() {

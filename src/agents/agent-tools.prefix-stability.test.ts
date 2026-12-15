@@ -192,6 +192,29 @@ it.each(["browser", "cli", "acp"] as const)(
   },
 );
 
+it("keeps a shared session's UI tools on interleaved channel-less turns", async () => {
+  const { operator } = await webchatSession();
+  const names = (options: ToolOptions) =>
+    createOpenClawCodingTools(options).map((tool) => tool.name);
+  const routeTools = ["conversations_list", "conversations_send", "conversations_turn"];
+  const ui = names(operator);
+  expect(ui).toEqual(expect.arrayContaining(["ask_user", "screen", "message", ...routeTools]));
+  const local: ToolOptions = {
+    ...operator,
+    messageProvider: undefined,
+    messageChannel: undefined,
+    clientCaps: undefined,
+    senderId: undefined,
+  };
+  for (const listed of [local, operator, local].map(names)) {
+    expect(listed).toEqual(expect.arrayContaining(["ask_user", "screen"]));
+    for (const name of routeTools) {
+      expect(listed.includes(name)).toBe(listed.includes("message"));
+    }
+  }
+  expect(names(operator)).toEqual(ui);
+});
+
 it("retains WebChat prompt reactions independently of an external delivery route", async () => {
   const { operator, wake, update, callerContext } = await webchatSession();
   const external = {

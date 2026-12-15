@@ -888,6 +888,22 @@ describe("session tool surface", () => {
     expect(JSON.stringify((await read.execute("x", {})).content)).toContain("read ran");
   });
 
+  it("starts one new pin when the first node is paired", () => {
+    const route = (surfaceKey: string) =>
+      buildSystemPromptRouteKey({
+        provider: "openai",
+        model: "gpt-6-sol",
+        api: "openai-responses",
+        surface: surfaceKey,
+      });
+    const unpaired = [tool("read")];
+    const paired = [tool("read"), tool("nodes")];
+    expect(names(surface(unpaired, [], route("direct:unpaired")))).toEqual(["read"]);
+    expect(names(surface(paired, [], route("direct:unpaired")))).toEqual(["read"]);
+    expect(names(surface(paired, [], route("direct")))).toEqual(["nodes", "read"]);
+    expect(names(surface(unpaired, [], route("direct")))).toEqual(["nodes", "read"]);
+  });
+
   it("keeps pinned definitions when a later turn builds more tools", async () => {
     const entries: SessionEntry[] = [];
     surface([tool("read")]);

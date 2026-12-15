@@ -13,6 +13,7 @@ import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
 import { isHostSystemTurn, resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { nodeExecSchema } from "../agents/bash-tools.schemas.js";
+import { loadNodePairingForListing } from "../agents/computer-use-node-capabilities.js";
 import {
   prepareConversationCapabilityProfile,
   resolveConversationQuestionInputMode,
@@ -59,6 +60,7 @@ import {
   type CronCreatorToolAllowlistEntry,
   type CronToolsAllowCaptureRef,
 } from "../agents/tools/cron-tool.js";
+import { omitUnroutedMessageTools } from "../agents/tools/message-route-tools.js";
 import { prepareSessionPortalToolTarget } from "../agents/tools/session-portal-target.js";
 import {
   hasSessionControlAuthority,
@@ -322,6 +324,7 @@ export async function resolveGatewayScopedTools(
     admittedRunId: surface === "loopback" ? params.runId : undefined,
   };
   const swarmCollectorContext = resolveSwarmCollectorToolContext(swarmCollectorAdmission);
+  const nodePairing = await loadNodePairingForListing();
   const commonToolOptions = () => ({
     prepareHostFileMutation,
     requesterOrigin: params.requesterOrigin,
@@ -348,6 +351,7 @@ export async function resolveGatewayScopedTools(
     modelHasVision: params.modelHasVision,
     requesterModel: params.requesterModel,
     pairedNodeComputerUse: params.pairedNodeComputerUse,
+    nodePairing,
     clientCaps: params.clientCaps,
     gatewayUiCommandTarget: params.gatewayUiCommandTarget,
     workspaceDir,
@@ -794,7 +798,7 @@ export async function resolveGatewayScopedTools(
   const permissionTools = applyToolAvailabilityDescriptions(tools);
   return {
     agentId: sessionAgentId,
-    tools: permissionTools.filter((tool) => messageToolAvailable || tool.name !== "message"),
+    tools: omitUnroutedMessageTools(permissionTools, messageToolAvailable),
     ...(messageToolAvailable ? {} : { permissionTools }),
     workspaceDir,
     captureFinalToolAllowlists: cronCreatorToolAllowlistCaptureRef

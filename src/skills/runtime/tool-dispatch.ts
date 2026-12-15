@@ -26,6 +26,7 @@ import {
   replaceWithEffectiveCronCreatorToolAllowlist,
   type CronCreatorToolAllowlistEntry,
 } from "../../agents/tools/cron-tool.js";
+import { omitUnroutedMessageTools } from "../../agents/tools/message-route-tools.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
@@ -236,8 +237,6 @@ export async function resolveSkillDispatchTools(params: {
     getPluginToolMeta,
   );
   return applyToolAvailabilityDescriptions(
-    messageToolAvailable
-      ? policyFiltered
-      : policyFiltered.filter((tool) => tool.name !== "message"),
+    omitUnroutedMessageTools(policyFiltered, messageToolAvailable),
   );
 }

@@ -230,6 +230,16 @@ describe("openclaw-tools progress_card gating", () => {
     }
   });
 
+  it("lists nodes from node pairing", async () => {
+    const names = (options: CreateOpenClawToolsOptions) =>
+      withPreparedSessionCapabilityRead(() =>
+        createFastToolNames({ runSessionKey: "agent:main:main", ...options }),
+      );
+    expect(await names({})).toContain("nodes");
+    expect(await names({ nodePairing: false })).not.toContain("nodes");
+    expect(await names({ nodePairing: true })).toContain("nodes");
+  });
+
   it("keeps message tool in embedded message-tool-only completions", () => {
     setEmbeddedMode(true);
     const tools = createTestOpenClawTools({

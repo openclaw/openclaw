@@ -49,6 +49,7 @@ export type OpenClawCodingToolsOptions = {
   requesterModel?: SpawnedToolContext["requesterModel"];
   operationalRunInstance?: OperationalRunInstanceRef;
   pairedNodeComputerUse?: import("./computer-use-node-capabilities.js").PreparedPairedComputerUse;
+  nodePairing?: boolean;
   trace?: DiagnosticTraceContext;
   trigger?: string;
   jobId?: string;

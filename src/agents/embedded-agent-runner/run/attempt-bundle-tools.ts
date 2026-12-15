@@ -32,6 +32,7 @@ import {
   type RuntimeToolSchemaQuarantineRecorder,
 } from "../../tool-schema-quarantine.js";
 import { captureFinalEffectiveCronCreatorToolAllowlist } from "../../tools/cron-tool-creator-cap.js";
+import { omitUnroutedMessageTools } from "../../tools/message-route-tools.js";
 import { applyFinalEffectiveToolPolicy } from "../effective-tool-policy.js";
 import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
@@ -323,9 +324,10 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         sessionKey: params.attempt.sessionKey,
         sessionId: params.attempt.sessionId,
       });
-      return params.preparedToolBase.messageToolAvailable
-        ? schemaProjection.tools
-        : schemaProjection.tools.filter((tool) => tool.name !== "message");
+      return omitUnroutedMessageTools(
+        schemaProjection.tools,
+        params.preparedToolBase.messageToolAvailable,
+      );
     };
     phases.mark("attempt.bundle-tools.project");
     const uncompactedEffectiveTools = await withRuntimeToolSchemaQuarantine((record) =>

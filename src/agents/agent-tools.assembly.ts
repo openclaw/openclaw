@@ -81,6 +81,7 @@ import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 import { createToolSearchTools, resolveToolSearchConfig } from "./tool-search.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import { replaceWithEffectiveCronCreatorToolAllowlist } from "./tools/cron-tool-creator-cap.js";
+import { omitUnroutedMessageTools } from "./tools/message-route-tools.js";
 import { prepareSessionPortalToolAccess } from "./tools/session-portal-target.js";
 
 export function* assembleOpenClawCodingTools(
@@ -726,10 +727,10 @@ export function* assembleOpenClawCodingTools(
   const finalizedTools = finalizeAgentTools({
     ...options,
     abortSignal: options?.deferToolAbortWrapping ? undefined : options?.abortSignal,
-    tools:
-      messageToolAvailable || options?.retainUnavailableMessageTool
-        ? authorizedTools
-        : authorizedTools.filter((tool) => tool.name !== "message"),
+    tools: omitUnroutedMessageTools(
+      authorizedTools,
+      messageToolAvailable || options?.retainUnavailableMessageTool === true,
+    ),
     wrapBeforeToolCallHook: preparedTools
       ? (tool) =>
           options?.wrapBeforeToolCallHook !== false &&

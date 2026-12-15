@@ -66,12 +66,13 @@ Every turn of a session builds the same list, whatever the Tool Search settings
 whether the run uses Code Mode. A per-turn limit refuses a call instead of removing
 the tool from the list:
 
-- `message` is listed on every turn of a session that has a supported source or a
-  configured messaging route: user, cron, wake, subagent completion, and
-  child-session turns. A turn whose reply delivery or tool policy does not allow
-  the message tool refuses the call with a visible message. The turn's own
+- `message` and `conversations_list`, `conversations_send` and
+  `conversations_turn` are listed on every turn of a session that has a supported
+  source or a configured messaging route: user, cron, wake, subagent completion,
+  and child-session turns. A turn whose reply delivery or tool policy does not
+  allow the message tool refuses the call with a visible message. The turn's own
   delivery rules still decide whether a send is allowed. A session with neither,
-  such as `openclaw agent --local` on an install without channels, omits it.
+  such as `openclaw agent --local` on an install without channels, omits them.
 - A run's `toolsAllow` (scheduled runs, queued follow-ups, and cross-session
   events) and group `tools` / `toolsBySender` policy keep the session's tools
   listed and refuse each call they do not allow with a visible message, including
@@ -90,6 +91,11 @@ the tool from the list:
   capability refuses the call and names it. `ask_user` is listed on every turn
   too; a turn whose channel or client cannot take a question refuses the call and
   asks the agent to put the question in its reply.
+- `nodes` is omitted when the pairing store of the Gateway the session uses has
+  no paired or pending node. A run on the Gateway host reads the local store, even
+  when the Gateway is not running; a run aimed at a remote Gateway (configured or
+  through `OPENCLAW_GATEWAY_URL`), or a store that cannot be read, keeps `nodes`
+  listed. The first pairing request, or removing the last node, starts one new pin.
 - The deferred MCP tool directory is part of the system prompt's deferred-tool
   section, not the `tool_search` definition. An MCP server that connects,
   disconnects, or changes its tools later reaches the model as an appended

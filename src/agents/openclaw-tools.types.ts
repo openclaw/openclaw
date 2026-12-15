@@ -144,6 +144,7 @@ export type OpenClawToolsOptions = {
   currentChatType?: ChatType;
   sameChannelThreadRequired?: boolean;
   pairedNodeComputerUse?: PreparedPairedComputerUse;
+  nodePairing?: boolean;
   allowMediaInvokeCommands?: boolean;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   cronSelfRemoveOnlyJobId?: string;

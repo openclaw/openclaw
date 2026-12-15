@@ -1,5 +1,7 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
+import { projectNodePairing } from "../infra/device-pairing-node.records.js";
+import { readDevicePairingNodeSnapshot } from "../infra/device-pairing-store-readonly.js";
 import type {
   ComputerUseCapabilityDescriptor,
   ComputerUseV2ActionName,
@@ -19,6 +21,7 @@ import {
 } from "./tools/computer-tool-shared.js";
 import { hasInProcessGatewayToolCaller } from "./tools/gateway-caller-availability.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { resolveGatewayOptions } from "./tools/gateway.js";
 import { listNodes, type NodeListNode } from "./tools/nodes-utils.js";
 
 export type PreparedPairedComputerUse = {
@@ -58,6 +61,18 @@ async function readLocalComputerStatus(
         computerUse: status.computerUse,
         error: status.error,
       };
+}
+
+export async function loadNodePairingForListing(): Promise<boolean | undefined> {
+  if (resolveGatewayOptions().target !== "local") {
+    return undefined;
+  }
+  try {
+    const nodes = projectNodePairing((await readDevicePairingNodeSnapshot()).paired);
+    return nodes.paired.length + nodes.pending.length > 0;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function loadPairedComputerUseAvailabilityForSurface(params: {

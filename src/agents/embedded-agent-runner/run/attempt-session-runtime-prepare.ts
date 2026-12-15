@@ -152,7 +152,13 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     : toolBase.toolSearchControlsEnabledForRun
       ? toolSearchConfig.mode
       : "direct";
-  const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
+  const surface = [
+    toolSurface,
+    effectiveTools.some((tool) => tool.name === "session_project") ? "project-move" : undefined,
+    toolBase.nodePairing === false ? "unpaired" : undefined,
+  ]
+    .filter(Boolean)
+    .join(":");
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
@@ -160,7 +166,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: offersProjectMove ? `${toolSurface}:project-move` : toolSurface,
+    surface,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&
