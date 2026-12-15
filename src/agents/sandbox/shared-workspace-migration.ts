@@ -162,9 +162,12 @@ export async function assertLegacySharedWorkspaceRetired(
     }
   >();
   const configuredBackends = new Set<"docker" | "podman">();
-  if (params.cfg.backend === "docker" || params.cfg.backend === "podman")
+  if (params.cfg.backend === "docker" || params.cfg.backend === "podman") {
     configuredBackends.add(params.cfg.backend);
-  if (params.cfg.browser.enabled) configuredBackends.add("docker");
+  }
+  if (params.cfg.browser.enabled) {
+    configuredBackends.add("docker");
+  }
   const recordedMigrations = new Map<SharedWorkspaceRuntime, SharedWorkspaceMigration>();
   let currentDockerTarget: Promise<SandboxContainerEngineTarget> | undefined;
   let currentPodmanTarget: Promise<SandboxContainerEngineTarget> | undefined;
@@ -175,9 +178,14 @@ export async function assertLegacySharedWorkspaceRetired(
   const overlaps = (left: string, right: string) =>
     isPathInside(left, right) || isPathInside(right, left);
   const relevant = (runtime: SharedWorkspaceRuntime, receipt?: SharedWorkspaceMigration) => {
-    const recorded = receipt?.rootDir ?? runtime.entry.workspaceDir;
+    const recorded = [runtime.entry.workspaceDir, receipt?.rootDir].filter(
+      (value): value is string => Boolean(value),
+    );
     return (
-      !recorded || overlaps(resolveSandboxHostPathViaExistingAncestor(recorded), requestedWorkspace)
+      recorded.length === 0 ||
+      recorded.some((value) =>
+        overlaps(resolveSandboxHostPathViaExistingAncestor(value), requestedWorkspace),
+      )
     );
   };
   const recoveryError = (runtime: SharedWorkspaceRuntime, cause: unknown) => {
@@ -276,10 +284,14 @@ export async function assertLegacySharedWorkspaceRetired(
           signal: probeSignal(),
         }).catch((cause: unknown) => {
           params.signal?.throwIfAborted();
-          if (configured) throw cause;
+          if (configured) {
+            throw cause;
+          }
           return { exists: true };
         });
-        if (original.exists) continue;
+        if (original.exists) {
+          continue;
+        }
       }
       await retireLegacySharedWorkspaceRuntime({
         runtime,
@@ -501,10 +513,15 @@ export async function assertLegacySharedWorkspaceRetired(
           ) {
             return false;
           }
-          const overlaps = sources.some(
+          const mountOverlaps = sources.some(
             (candidate) => isPathInside(sourceKey, candidate) || isPathInside(candidate, sourceKey),
           );
-          return overlaps || Boolean(runtime && relevant(runtime, recorded));
+          if (!mountOverlaps && !runtime) {
+            throw new Error(
+              `Cannot establish physical workspace separation for unregistered legacy sandbox ${id}. Preserve it and finish recovery through its original Gateway.`,
+            );
+          }
+          return mountOverlaps || Boolean(runtime && relevant(runtime, recorded));
         })
       ) {
         continue;

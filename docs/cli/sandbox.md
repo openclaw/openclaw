@@ -80,8 +80,8 @@ For `ssh` and OpenShell `remote`, recreate matters more than with Docker: the re
 Shared workspaces use their own directory beside agent and session workspaces.
 On first use, OpenClaw copies ordinary files from the old shared root into that
 directory without overwriting existing files. The originals stay in place.
-Managed private workspace directories, workspace setup metadata, and links that
-would escape the new workspace are not copied. Migration does not inspect file
+Managed private workspace directories, workspace setup metadata, and links whose confinement
+cannot be established are not copied. Migration does not inspect file
 contents for historical compromise. Completed file migrations are not replayed.
 
 When an older runtime can still expose the requested workspace, including through
@@ -119,7 +119,9 @@ preserved their data.
 
 Automatic discovery checks the configured sandbox backend and recorded legacy
 runtime targets, including browser runtimes. An unrelated unavailable engine or
-legacy record does not block another workspace. If an unrecorded older runtime
+legacy record does not block another workspace. An unregistered legacy container
+on an inspected engine still needs its original owner to establish physical
+workspace separation or recover it. If an unrecorded older runtime
 lives on another engine, select that original engine and remove its obsolete
 parent-workspace mount before using the new layout.
 

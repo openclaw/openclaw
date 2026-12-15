@@ -6,6 +6,7 @@ import { root } from "@openclaw/fs-safe/root";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { withFileLock } from "../../infra/file-lock.js";
+import { resolveUserPath } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -15,6 +16,7 @@ import {
   WORKSPACE_DOCTOR_CLAIM_SUFFIX,
 } from "../workspace-legacy-state.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import { resolveSandboxConfigForAgent } from "./config.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import {
   readBrowserRegistry,
@@ -45,6 +47,7 @@ export async function migrateSharedWorkspaceFiles(params: {
   const source = await root(params.rootDir, { symlinks: "reject" });
   const destination = await root(params.workspaceDir, {
     mutationSymlinks: "reject",
+    maxBytes: Number.MAX_SAFE_INTEGER,
     assertBeforeMutation: assertCurrent,
     allowDrvfsRenameRecovery: true,
   });
@@ -75,18 +78,22 @@ export async function migrateSharedWorkspaceFiles(params: {
         ...containers.entries.map((entry) => entry.workspaceDir),
         ...browsers.entries.map((entry) => entry.workspaceDir),
         ...(params.config
-          ? listAgentIds(params.config).map((agentId) =>
+          ? listAgentIds(params.config).flatMap((agentId) => [
               resolveAgentWorkspaceDir(params.config!, agentId),
-            )
+              resolveUserPath(resolveSandboxConfigForAgent(params.config, agentId).workspaceRoot),
+            ])
           : []),
       ]
         .filter((value): value is string => Boolean(value))
         .map(resolveSandboxHostPathViaExistingAncestor)
         .filter((value) => value !== source.rootReal && isPathInside(source.rootReal, value));
-      const excluded = (relative: string) =>
+      const excluded = (relative: string, file = false) =>
         relative === LEGACY_WORKSPACE_STATE_CURRENT_FILENAME ||
         relative === LEGACY_WORKSPACE_STATE_CURRENT_FILENAME + WORKSPACE_DOCTOR_CLAIM_SUFFIX ||
-        managedLeaf.test(relative.split(path.sep)[0] ?? "") ||
+        relative
+          .split(path.sep)
+          .slice(0, file ? -1 : undefined)
+          .some((part) => managedLeaf.test(part)) ||
         protectedPaths.some((protectedPath) =>
           isPathInside(protectedPath, path.resolve(source.rootReal, relative)),
         );
@@ -99,17 +106,20 @@ export async function migrateSharedWorkspaceFiles(params: {
           signal: params.signal,
           onDirectoryError: "throw",
           limitBehavior: "throw",
-          entryFilter: (entry) =>
-            excluded(entry.relativePath) ||
-            blocked.some((parent) => isPathInside(parent, entry.relativePath))
+          entryFilter: (candidate) =>
+            excluded(candidate.relativePath, candidate.kind === "file") ||
+            blocked.some((parent) => isPathInside(parent, candidate.relativePath))
               ? "skip-subtree"
               : "include",
         })) {
           assertCurrent();
           const relative = entry.relativePath;
-          if (entry.kind === "directory-error") throw entry.error;
-          if (entry.kind === "truncated")
+          if (entry.kind === "directory-error") {
+            throw entry.error;
+          }
+          if (entry.kind === "truncated") {
             throw new Error("Shared workspace migration inventory was truncated");
+          }
           if (entry.kind === "other") {
             skipped.push(relative);
             continue;
@@ -119,8 +129,9 @@ export async function migrateSharedWorkspaceFiles(params: {
               const existing = await fs
                 .lstat(path.join(destination.rootReal, relative))
                 .catch((error: unknown) => {
-                  if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "not-found"))
+                  if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "not-found")) {
                     return undefined;
+                  }
                   throw error;
                 });
               if (existing && !existing.isDirectory()) {
@@ -149,6 +160,7 @@ export async function migrateSharedWorkspaceFiles(params: {
               );
               if (
                 path.isAbsolute(target) ||
+                target.split(/[\\/]/u).includes("..") ||
                 !isPathInside(destination.rootReal, resolvedTarget) ||
                 excluded(relativeTarget)
               ) {
@@ -190,7 +202,7 @@ export async function migrateSharedWorkspaceFiles(params: {
         );
         if (skipped.length) {
           log.warn(
-            `Shared workspace migration retained ${skipped.length} entries in ${source.rootReal}: ${skipped.join(", ")}`,
+            `Shared workspace migration retained ${skipped.length} entries in ${source.rootReal}; the originals remain available`,
           );
         }
       } finally {

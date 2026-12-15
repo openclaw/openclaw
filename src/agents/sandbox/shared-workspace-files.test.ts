@@ -13,19 +13,24 @@ it("carries ordinary shared files once while retaining originals and private wor
   const privateDir = path.join(rootDir, "workspace-" + "a".repeat(32));
   const historicDir = path.join(rootDir, "agent-private-main-12345678");
   const customPrivate = path.join(rootDir, "custom-private");
+  const nestedPrivate = path.join(rootDir, "nested", "workspace-" + "b".repeat(32));
   for (const dir of [
     workspaceDir,
     privateDir,
     historicDir,
     customPrivate,
+    nestedPrivate,
     path.join(rootDir, "notes"),
   ]) {
     await fs.mkdir(dir, { recursive: true });
   }
-  for (const dir of [privateDir, historicDir, customPrivate])
+  for (const dir of [privateDir, historicDir, customPrivate, nestedPrivate]) {
     await fs.writeFile(path.join(dir, "secret"), "private");
+  }
   await fs.writeFile(path.join(rootDir, "notes", "work.txt"), "shared work");
   await fs.writeFile(path.join(rootDir, "openclaw-workspace-state.json"), "old state");
+  await fs.writeFile(path.join(rootDir, "report-deadbeef"), "ordinary file");
+  await fs.writeFile(path.join(rootDir, "large.dat"), Buffer.alloc(17 * 1024 * 1024, 42));
   await fs.writeFile(path.join(rootDir, "conflict"), "old");
   await fs.writeFile(path.join(workspaceDir, "conflict"), "new");
   await fs.mkdir(path.join(rootDir, "blocked"));
@@ -33,6 +38,8 @@ it("carries ordinary shared files once while retaining originals and private wor
   await fs.writeFile(path.join(workspaceDir, "blocked"), "new");
   await fs.symlink("notes/work.txt", path.join(rootDir, "shortcut"));
   await fs.symlink("../outside", path.join(rootDir, "escape"));
+  await fs.symlink("notes", path.join(workspaceDir, "directory-link"));
+  await fs.symlink("directory-link/../../outside", path.join(rootDir, "traversal"));
   await fs.symlink(path.basename(privateDir) + "/secret", path.join(rootDir, "private-link"));
   const params = {
     rootDir,
@@ -47,9 +54,15 @@ it("carries ordinary shared files once while retaining originals and private wor
   expect((await fs.readdir(workspaceDir)).toSorted()).toEqual([
     "blocked",
     "conflict",
+    "directory-link",
+    "large.dat",
+    "nested",
     "notes",
+    "report-deadbeef",
     "shortcut",
   ]);
+  expect((await fs.stat(path.join(workspaceDir, "large.dat"))).size).toBe(17 * 1024 * 1024);
+  expect(await fs.readdir(path.join(workspaceDir, "nested"))).toEqual([]);
   expect(await fs.readFile(path.join(rootDir, "notes", "work.txt"), "utf8")).toBe("shared work");
   expect(await fs.readFile(path.join(privateDir, "secret"), "utf8")).toBe("private");
   await fs.unlink(path.join(workspaceDir, "notes", "work.txt"));

@@ -334,7 +334,7 @@ it.each(["docker", "podman"] as const)(
   },
 );
 
-it("retains an unmarked primary workspace before restoring configured read-only access", async () => {
+it("recovers an unmarked primary workspace before restoring configured read-only access", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   config.agents!.defaults!.workspace = agentWorkspace;
@@ -353,7 +353,7 @@ it("retains an unmarked primary workspace before restoring configured read-only 
     { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false },
   ];
   expect((await prepare())?.workspaceDir).toBe(workspace);
-  expect(legacyExists).toBe(true);
+  expect(legacyExists).toBe(false);
 });
 
 it("retains another unmarked primary workspace before restoring read-only sharing", async () => {
@@ -507,13 +507,7 @@ it.each([
     const registry = kind === "browser" ? await readBrowserRegistry() : await readRegistry();
     expect(registry.entries).toHaveLength(1);
     expect(registry.entries[0]?.workspaceLayoutVersion).toBe(existingOwner ? undefined : 1);
-    if (existingOwner) {
-      await expect(prepare()).rejects.toThrow(
-        kind === "podman" ? "original Podman container store" : "original Docker daemon",
-      );
-    } else {
-      expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
-    }
+    expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
     await expect(attempt()).rejects.toThrow(/image not found/i);
     expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
   },
@@ -531,6 +525,7 @@ it.each(["docker", "podman"] as const)(
     await fs.mkdir(unrelated);
     await fs.symlink(unrelated, alias);
     mounts[0]!.Source = alias;
+    await registerLegacy("shared", backend, false, { workspaceDir: unrelated });
     expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
     expect(legacyExists).toBe(true);
   },
@@ -754,7 +749,7 @@ it("refuses a same-named generation from another owner", async () => {
   owner.assertCurrent();
   await registerLegacy("shared", "docker", false);
   runtimeSessionKey = "agent:other:main";
-  await expect(prepare()).rejects.toThrow("recorded owner");
+  await expect(prepare()).rejects.toThrow("registered owner");
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
 
@@ -1007,12 +1002,7 @@ it.each(["docker", "podman"] as const)(
       pinTarget: false,
     });
     expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
-    config.agents!.defaults!.workspace = agentWorkspace;
-    config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
-    await updateRegistry({
-      ...(await readRegistry()).entries[0]!,
-      workspaceDir: agentWorkspace,
-    });
+    config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "unrelated-root");
     await expect(prepare()).rejects.toThrow("Select its original engine");
     expect(legacyExists).toBe(true);
     expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
@@ -1420,3 +1410,51 @@ it.each(["docker", "podman"] as const)(
     );
   },
 );
+
+it("requires original-owner recovery for an unregistered daemon-side alias", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  mounts[0]!.Source = "/daemon-alias";
+  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+    { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
+  ]);
+  await expect(prepare()).rejects.toThrow("physical workspace separation");
+  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
+  expect(legacyExists).toBe(true);
+});
+
+it("keeps the registered workspace relevant after a recovery starts at another root", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy("shared", "docker", true, {
+    recoveryRoot: path.join(state.root, "old-admission"),
+  });
+  config.agents!.defaults!.sandbox!.backend = "ssh";
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === "docker" && args[0] === "info") {
+      throw new Error("recorded engine unavailable");
+    }
+    return await execute(engine, args, options);
+  });
+  await expect(prepare()).rejects.toThrow("recorded engine unavailable");
+  expect(legacyExists).toBe(true);
+});
+
+it("automatically carries shared-root work through workspace admission", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  legacyExists = false;
+  config.agents!.defaults!.sandbox!.scope = "shared";
+  await fs.writeFile(path.join(root, "old-work.txt"), "shared-data");
+  const privateDirectory = path.join(root, "workspace-" + "a".repeat(32));
+  await fs.mkdir(privateDirectory);
+  await fs.writeFile(path.join(privateDirectory, "private-marker"), "private-data");
+  const workspace = (await prepare())!.workspaceDir;
+  expect(workspace).toBe(generatedDirectory());
+  expect(await fs.readFile(path.join(workspace, "old-work.txt"), "utf8")).toBe("shared-data");
+  await expect(
+    fs.stat(path.join(workspace, path.basename(privateDirectory))),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(path.join(root, "old-work.txt"), "utf8")).toBe("shared-data");
+});
