@@ -69,6 +69,16 @@ export function createChatTranscript(
     get hasMessageRows(): boolean {
       return sessionVirtualizer?.hasMessageRows ?? false;
     },
+    get awaitingStartRow(): boolean {
+      const key = sessionVirtualizer?.searchReturn.firstMessageKey;
+      return Boolean(
+        key &&
+        sessionVirtualizer?.scrollElement?.scrollTop === 0 &&
+        !sessionVirtualizer.messageElements.elements
+          .get(key)
+          ?.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      );
+    },
     get observedScrollTop(): number | null {
       return sessionVirtualizer?.observedScrollTop ?? null;
     },

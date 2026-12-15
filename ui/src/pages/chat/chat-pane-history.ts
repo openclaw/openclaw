@@ -227,7 +227,8 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
   }
 
-  protected evaluateHistoryEdge(beforeInitialReveal = false): boolean | void {
+  protected evaluateHistoryEdge(source?: "initial" | "input"): boolean | void {
+    const beforeInitialReveal = source === "initial";
     if (beforeInitialReveal) {
       if (this.historyReaderIntent || !this.hasCompactOpening()) {
         return false;
@@ -261,6 +262,9 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     const readerIntent = this.historyReaderIntent;
     if (readerIntent) {
       if (root.scrollTop > CHAT_HISTORY_PREFETCH_EDGE_PX) {
+        if (source === "input" && !catalogSession && !this.activeOlderLoad) {
+          this.stageNextOlderPage(this.state);
+        }
         return;
       }
     } else {
@@ -354,7 +358,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       this.transcript.cancelScroll();
     }
     this.recordReaderDirection(true);
-    this.evaluateHistoryEdge();
+    this.evaluateHistoryEdge("input");
   }
 
   protected readonly searchEarlier = () => this.loadOlderMessages(false);
@@ -445,11 +449,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           visible = projected;
         }
       } else {
-        chatHistoryRequests(state).retireOlderPages = () => {
-          if (this.state === state) {
-            this.retireOlderMessagesReads(true);
-          }
-        };
+        this.registerOlderReads(state);
         let page = this.takeStagedOlderPage();
         if (!page && this.stagedOlder.load) {
           this.history.loadingOlder = true;
@@ -477,6 +477,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           this.history.loadingOlder = true;
           page =
             (await loadOlderChatHistoryPage(state, selector, read.signal, compactFill)) ?? null;
+        } else if (readerIntent && this.transcript.awaitingStartRow) {
+          await new Promise((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(resolve));
+          });
         }
         if (!isCurrent()) {
           return false;
@@ -541,6 +545,14 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     return prepended && !visible && this.hasOlderMessages(true) ? "empty" : prepended;
   }
 
+  private registerOlderReads(state: ChatState): void {
+    chatHistoryRequests(state).retireOlderPages ??= () => {
+      if (this.state === state) {
+        this.retireOlderMessagesReads(true);
+      }
+    };
+  }
+
   private stageNextOlderPage(state: ChatState): void {
     if (this.stagedOlder.page || this.stagedOlder.load) {
       return;
@@ -550,6 +562,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (!cursor) {
       return;
     }
+    this.registerOlderReads(state);
     const owner = this.stagedOlder;
     this.stagedOlder.load = (async () => {
       try {
