@@ -246,8 +246,9 @@ behavior.
 A plugin can mark its most-used tools with `"loading": "always"` in the
 manifest's [`toolMetadata`](/plugins/manifest/capabilities#tool-metadata-reference).
 Those tools keep their full schemas in the model request in both Tool Search
-modes and in [Code Mode](/tools/code-mode), and remain searchable. Plugin tools
-without it are deferred as before.
+modes and remain searchable. [Code Mode](/tools/code-mode) honors the hint for
+native plugin tools only. MCP tools stay in the guest catalog, where code can
+call them through the `MCP` namespace or `catalog.search(...)`.
 
 For a plugin that declares `mcpServers`, use the case-sensitive name the server
 advertises. For example, to keep `notion__search` loaded, add this to

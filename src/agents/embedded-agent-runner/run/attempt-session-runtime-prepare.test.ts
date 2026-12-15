@@ -1544,8 +1544,9 @@ describe("saved MCP aliases", () => {
     const build = async (
       tools: AnyAgentTool[],
       toolSearch: Search = { enabled: true, mode: "tools" },
+      codeMode = false,
     ) => {
-      const config = { tools: { codeMode: false, toolSearch } };
+      const config = { tools: { codeMode, toolSearch } };
       input.attempt.config = config;
       const runtime = createAgentHarnessToolSurfaceRuntimeCore({
         config,
@@ -1558,6 +1559,7 @@ describe("saved MCP aliases", () => {
         toolHookContext: { config, agentId: "main" },
         toolSurfaceRuntime: runtime,
         toolsEnabled: true,
+        codeModeControlsEnabledForRun: runtime.codeModeControlsEnabled,
         toolSearchControlsEnabledForRun: runtime.toolSearchControlsEnabled,
         toolSearchConfig: runtime.plan.toolSearchConfig,
         toolSearchRuntimeConfig: config,
@@ -1628,6 +1630,39 @@ describe("saved MCP aliases", () => {
   }
 
   const both = [other, original];
+
+  it("counts reserved aliases when sizing the automatic MCP listing", async () => {
+    const { seed, current, load, build } = weatherSession();
+    await seed([alias]);
+    current.toolPolicy = "changed";
+    const pin = load();
+    const tools = weatherTools([], both);
+    for (const tool of tools) {
+      tool.description = "x".repeat(5_000);
+    }
+    const catalog = await build(tools);
+    await catalog.installToolListingPin(
+      (listing) => listing,
+      () => readSessionPinnedTools(pin),
+      (inventory) => readSessionToolReservations(pin, inventory),
+    );
+    expect(catalog.effectiveTools.map((tool) => tool.name)).not.toContain(alias + "-2");
+  });
+
+  it("keeps marked MCP tools in the Code Mode catalog and native plugin tools direct", async () => {
+    const { build, fixture } = weatherSession();
+    const native = { ...createStubTool("directions"), description: "x".repeat(7_000) };
+    setPluginToolMeta(native, { pluginId: "maps", optional: false, alwaysLoadedRank: 0 });
+    const mcp = expectDefined(weatherTools([], [original], undefined, true)[0], "weather tool");
+    mcp.description = "x".repeat(6_100);
+    const catalog = await build([native, mcp], undefined, true);
+    await catalog.installToolListingPin((listing) => listing);
+    const direct = catalog.effectiveTools.map((tool) => tool.name);
+    expect(direct).not.toContain(alias);
+    expect(direct).toEqual(expect.arrayContaining(["exec", "wait", native.name]));
+    const entries = expectDefined(fixture.input.toolBase.toolSearchCatalogRef?.current, "catalog");
+    expect(findToolSearchCatalogEntry(entries, alias).source).toBe("mcp");
+  });
 
   it.each([
     { direct: 7_800, admin: 2_400, maps: 3_900, travel: [2_000, 2_000], sent: ["trip0", "trip1"] },

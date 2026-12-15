@@ -256,8 +256,9 @@ For a [grouped feature tool](/plugins/feature-plugins#define-operations-once), `
 - `loading`: `"always"` keeps the tool's schema loaded when [Tool Search](/tools/tool-search#plugin-tools-that-stay-loaded) or Code Mode defers the rest, so the model can call it without searching first. Omit it, or use `"deferred"`, for the default. Mark only the few tools the model uses most; each plugin that marks tools gets an equal share of one size budget, and its marked tools take that share in their `contracts.tools` order. `openclaw plugins build` keeps that order.
 
 For tools from the plugin's `mcpServers`, use the exact tool name the server
-advertises as the `toolMetadata` key. MCP tools share the plugin's loading
-budget and need no entry in `contracts.tools`.
+advertises as the `toolMetadata` key. In Tool Search, MCP tools share the
+plugin's loading budget and need no entry in `contracts.tools`. In Code Mode,
+MCP tools stay in the guest catalog regardless of the hint.
 
 These fields supplement the shared `configSignals` and `authSignals` fields above.
 
