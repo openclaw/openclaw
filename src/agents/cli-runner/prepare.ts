@@ -978,6 +978,7 @@ async function prepareCliRunContextWithinReadFence(
         ...projection,
         sessionEventSourcePolicy,
         ...(sessionEventSteerEligible ? { sessionEventSteerEligible: true as const } : {}),
+        ...(promptBuildRestrictsTools ? { sessionEventSteerNarrowed: true as const } : {}),
         preparedSandbox: mcpProjection.preparedSandbox,
         runtimeOwnerToken: runtime.ownerToken,
         bindQuestionAnswerAuthority: (assertActive) =>

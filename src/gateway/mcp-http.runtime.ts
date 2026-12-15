@@ -79,6 +79,7 @@ type McpLoopbackScopeParams = {
   admittedRunContext?: AdmittedRunContext;
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   sessionEventSteerEligible?: true;
+  sessionEventSteerNarrowed?: true;
   context: Omit<McpLoopbackRequestContext, "senderIsOwner"> & { senderIsOwner?: boolean };
   cfg: OpenClawConfig;
   authProfileStore?: AuthProfileStore;
@@ -384,6 +385,7 @@ async function constructMcpLoopbackTools(
     admittedRunContext: params.admittedRunContext,
     sessionEventSourcePolicy: params.sessionEventSourcePolicy,
     sessionEventSteerEligible: params.sessionEventSteerEligible,
+    sessionEventSteerNarrowed: params.sessionEventSteerNarrowed,
     isGrantCurrent: params.isGrantCurrent,
     excludeToolNames,
     mediatedToolNames: mediatedNativeTools,
