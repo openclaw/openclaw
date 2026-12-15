@@ -504,13 +504,12 @@ The failed update retains its nonzero exit code even if the agent repairs it.
 
 ### Recover an older Linux user service
 
-Use this when an older updater rejects a matching `OPENCLAW_SYSTEMD_UNIT`.
-**This briefly stops the Gateway.** Save the backup path. Only the service file is backed up.
+If an older updater rejects a matching `OPENCLAW_SYSTEMD_UNIT`, reinstall the service as its owner.
+**This briefly stops the Gateway.** Save the printed path. The backup covers only the service file.
 
-Run as the service owner using the systemd user manager’s [configuration directory](/cli/gateway/service#manage-the-gateway-service).
-Use one enabled user service with `gateway --port` in its startup command and no custom settings or drop-ins.
-Replace `work` with your profile. Skip `default`, `gateway`, `node`, `gateway-*` and `node-*`.
-If a system service also manages this profile, ask the administrator which service to keep.
+Use this for one enabled user service with `gateway --port` in its startup command, the usual
+[configuration directory](/cli/gateway/service#manage-the-gateway-service) and no custom settings or drop-ins.
+Replace `work` with your profile. If a system service also manages it, ask the administrator which to keep.
 
 ```bash
 (
@@ -551,24 +550,21 @@ If a system service also manages this profile, ask the administrator which servi
   mv -- "$file" "$backup/"
   systemctl --user daemon-reload
   openclaw --profile "$profile" gateway install --port "$port"
-  openclaw --profile "$profile" update
+  OPENCLAW_GATEWAY_PORT="$port" openclaw --profile "$profile" update
   openclaw --profile "$profile" gateway status --require-rpc
 )
 ```
 
-If no backup path appears, leave the service running. Check the service file,
-profile, name and startup port. If it stopped but the original file is unchanged and still
-in place, confirm the backup folder is empty and no replacement exists.
-Run `systemctl --user enable --now openclaw-work.service` with the original
-service name, then use the RPC check below.
+If no path appears, check the profile, service file and startup port. If the service stopped
+but the unchanged original is still in place, confirm the backup is empty and no replacement
+exists. Run `systemctl --user enable --now openclaw-work.service` with your service name
+and check `openclaw --profile work gateway status --require-rpc`.
 
 #### Restore the service after a failed reinstall
 
-If the original file is in the backup and the update hasn’t started, use the
-same profile, configuration directory and printed backup path. OpenClaw finds
-even a disabled replacement first. Move it only if this attempt created it
-and nobody changed it since. If a system service has taken over the profile
-or you’re unsure, leave both files alone.
+Use the printed backup path and the same profile **only before the update starts**.
+Even a disabled replacement takes priority. Move it only if this attempt created it
+and it’s unchanged. If a system service took over or you’re unsure, leave both files alone.
 
 ```bash
 (
@@ -602,11 +598,8 @@ or you’re unsure, leave both files alone.
 )
 ```
 
-Check that the restored Gateway responds over RPC. Replace `work` with your profile.
-
-```bash
-env -u OPENCLAW_SYSTEMD_UNIT openclaw --profile work gateway status --require-rpc
-```
+Once the Gateway starts, run `openclaw --profile work gateway status --require-rpc`
+with your profile and `OPENCLAW_SYSTEMD_UNIT` unset.
 
 ### Unattended repair on your own inference
 

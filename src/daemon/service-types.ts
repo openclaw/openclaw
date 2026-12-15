@@ -15,11 +15,7 @@ export type GatewayService = {
   install: (args: GatewayServiceInstallArgs) => Promise<void>;
   uninstall: (args: GatewayServiceManageArgs) => Promise<void>;
   start: (args: GatewayServiceControlArgs) => Promise<void>;
-  stop: (
-    args: GatewayServiceControlArgs & {
-      updateUserUnit?: SystemdUserUnitIdentity;
-    },
-  ) => Promise<void>;
+  stop: (args: GatewayServiceControlArgs) => Promise<void>;
   restart: (args: GatewayServiceControlArgs) => Promise<GatewayServiceRestartResult>;
   isLoaded: (args: GatewayServiceEnvArgs) => Promise<boolean>;
   isEnabled?: (args: GatewayServiceEnvArgs) => Promise<boolean>;
@@ -67,6 +63,7 @@ export type GatewayServiceManageArgs = {
 };
 
 export type GatewayServiceControlArgs = {
+  updateUserUnit?: SystemdUserUnitIdentity;
   deadline?: { remainingMs: () => number; signal: AbortSignal };
   onRestartAttempted?: () => void;
   updateHandoff?: { root: string; runId: string };

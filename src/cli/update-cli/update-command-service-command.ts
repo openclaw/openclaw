@@ -13,6 +13,7 @@ import { withGatewayServiceOperationLock } from "../../daemon/service-operation-
 import { GatewayServiceDefinitionBackupReceiptSchema } from "../../daemon/service-stage.js";
 import {
   resolveManagedGatewayServiceCommand,
+  type GatewayServiceControlArgs,
   type GatewayServiceRestartResult,
 } from "../../daemon/service-types.js";
 import { GATEWAY_UPDATE_EXECUTOR_CONTRACT } from "../../daemon/service-update-authority.js";
@@ -541,6 +542,7 @@ export async function runUpdatedInstallGatewayCommand(
 }
 
 export async function restartRetainedUpdateGatewayService(params: {
+  updateUserUnit?: GatewayServiceControlArgs["updateUserUnit"];
   run: NonNullable<UpdateCommandOptions["run"]>;
   root: string;
   env: NodeJS.ProcessEnv;
@@ -559,6 +561,7 @@ export async function restartRetainedUpdateGatewayService(params: {
       return await resolveGatewayService().restart({
         stdout: params.stdout,
         env,
+        updateUserUnit: params.updateUserUnit,
         beforeMutation: params.revalidate,
         onRestartAttempted: params.onGatewayStartAttempted,
         assertCurrent: () => {

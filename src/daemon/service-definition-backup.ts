@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { resolveStateDir } from "../config/paths.js";
 import { sha256Hex } from "../infra/crypto-digest.js";
 import { createNullWriter } from "../shared/null-writer.js";
+import { resolveLegacyGatewayProfileUnit } from "./constants.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { probeLaunchAgentState, resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
 import {
@@ -64,6 +65,20 @@ async function checkpointReceipt(params: Context, receipt: GatewayServiceDefinit
     mode: 0o600,
     assertCurrent: params.assertCurrent,
   });
+}
+
+function selectedDefinition<T extends Context>(params: T): T {
+  const { env, command } = params;
+  if (process.platform === "linux" && !env.OPENCLAW_SYSTEMD_UNIT?.trim()) {
+    const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
+    if (legacy) {
+      const selected = { ...env, OPENCLAW_SYSTEMD_UNIT: legacy };
+      if (command.sourcePath === resolveSystemdUnitPath(selected)) {
+        return { ...params, env: selected };
+      }
+    }
+  }
+  return params;
 }
 
 function definitionFiles({ env, command }: Omit<Context, "assertCurrent">): string[] {
@@ -281,8 +296,9 @@ function mutationHooks(
 }
 
 export async function captureGatewayServiceDefinitionBackup(
-  params: Context & { inspect?: () => Promise<void> },
+  input: Context & { inspect?: () => Promise<void> },
 ) {
+  const params = selectedDefinition(input);
   params.assertCurrent();
   const paths = definitionFiles(params);
   const receipt: GatewayServiceDefinitionBackupReceipt = {
@@ -397,15 +413,16 @@ async function prepareGatewayServiceDefinitionRestore(
 export async function verifyGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
-  await prepareGatewayServiceDefinitionRestore(params);
+  await prepareGatewayServiceDefinitionRestore(selectedDefinition(params));
 }
 
 export async function restoreGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
+  const selected = selectedDefinition(params);
   await restorePreparedGatewayServiceDefinitionBackup(
-    params,
-    await prepareGatewayServiceDefinitionRestore(params),
+    selected,
+    await prepareGatewayServiceDefinitionRestore(selected),
   );
 }
 

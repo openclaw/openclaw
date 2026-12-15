@@ -5,6 +5,7 @@ import { setTimeout } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { captureGatewayServiceDefinitionBackup } from "./service-definition-backup.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -154,41 +155,40 @@ it("keeps standalone reinstall independent of a stopped system instance", async 
   await expect(stage()).resolves.toEqual({ unitPath: legacy });
 });
 
-it("keeps the verified legacy unit selected throughout transaction staging", async () => {
-  const { legacy, name, profile, installArgs, programArguments } = await legacyProfile();
-  native.read.mockResolvedValue({
-    programArguments,
-    environment: { ...profile, OPENCLAW_SYSTEMD_UNIT: name },
-    sourcePath: legacy,
-  });
-  const guard = vi.spyOn(systemdScope, "assertNoSystemGatewayOwnership");
-  const check = async () => {
-    assertGatewayServiceUpdateCurrent();
-  };
-  await expect(
-    stageSystemdService({
-      ...installArgs,
-      env: profile,
+it.skipIf(process.platform !== "linux")(
+  "keeps the verified legacy unit selected from backup through staging",
+  async () => {
+    const { legacy, name, profile, installArgs, programArguments } = await legacyProfile();
+    const command = {
       programArguments,
-      definitionTransaction: {
-        systemdUserUnit: { unitName: name, savedUnit: name },
-        assertCurrent: assertGatewayServiceUpdateCurrent,
-        beforeWrite: check,
-        filePrepared: check,
-        fileWritten: check,
-        taskPrepared: check,
-        taskWritten: check,
-      },
-    }),
-  ).resolves.toEqual({ unitPath: legacy });
-  expect(guard.mock.calls.map(([env]) => env.OPENCLAW_SYSTEMD_UNIT)).toEqual([name, name, name]);
-  expect(
-    parseSystemdInlineEnvironment(await fs.readFile(legacy, "utf8")).OPENCLAW_SYSTEMD_UNIT,
-  ).toBe(name);
-  await expect(
-    fs.stat(path.join(path.dirname(legacy), "openclaw-gateway-work.service")),
-  ).rejects.toMatchObject({ code: "ENOENT" });
-});
+      environment: { ...profile, OPENCLAW_SYSTEMD_UNIT: name },
+      sourcePath: legacy,
+    };
+    native.read.mockResolvedValue(command);
+    const guard = vi.spyOn(systemdScope, "assertNoSystemGatewayOwnership");
+    const transaction = await captureGatewayServiceDefinitionBackup({
+      env: profile,
+      command,
+      assertCurrent: assertGatewayServiceUpdateCurrent,
+    });
+    await expect(
+      stageSystemdService({
+        ...installArgs,
+        env: profile,
+        programArguments,
+        definitionTransaction: transaction.hooks,
+      }),
+    ).resolves.toEqual({ unitPath: legacy });
+    expect((await transaction.finish()).files[0]?.sourcePath).toBe(legacy);
+    expect(guard.mock.calls.map(([env]) => env.OPENCLAW_SYSTEMD_UNIT)).toEqual([name, name, name]);
+    expect(
+      parseSystemdInlineEnvironment(await fs.readFile(legacy, "utf8")).OPENCLAW_SYSTEMD_UNIT,
+    ).toBe(name);
+    await expect(
+      fs.stat(path.join(path.dirname(legacy), "openclaw-gateway-work.service")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
 
 it.each(["standalone", "root options"])("refreshes a legacy profile with %s", async (kind) => {
   const { profile, legacy, programArguments, stage } = await legacyProfile();
