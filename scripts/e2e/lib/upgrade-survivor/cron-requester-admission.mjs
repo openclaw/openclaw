@@ -1085,7 +1085,7 @@ function configureMatrix(p) {
     commands: { ownerAllowFrom: [`telegram:${telegramChat}`] },
     session: { dmScope: "per-channel-peer" },
     agents: {
-      defaults: { model: { primary: "scripted/scripted-model" }, heartbeat: { every: "0m" } },
+      defaults: { model: { primary: "scripted/scripted-model" } },
       entries: { main: { name: "Main", workspace } },
     },
     models: { mode: "replace", catalogRefresh: { enabled: false }, providers: { scripted } },
