@@ -221,20 +221,28 @@ export async function deliverOutboundPayloadsCore(
           : result,
       );
     };
+    const definedFields = <T extends object>(value: T | undefined): Partial<T> =>
+      Object.fromEntries(
+        Object.entries(value ?? {}).filter(([, field]) => field !== undefined),
+      ) as Partial<T>;
+    const orderedReceiptIds = (
+      receipt: MessageReceipt | undefined,
+      fallbackIds: readonly (string | undefined)[],
+    ): string[] => [
+      ...new Set(
+        normalizePlatformIds([
+          ...(receipt?.parts ?? []).map((part) => part.platformMessageId),
+          ...(receipt?.platformMessageIds ?? []),
+          receipt?.primaryPlatformMessageId,
+          ...fallbackIds,
+        ]),
+      ),
+    ];
     let failed = results.slice(startIndex);
-    let unreportedAggregate: OutboundDeliveryResult | undefined;
+    let unreportedAggregateIndex = -1;
     if (isChannelPartialDeliveryError(error)) {
       const partial = error.deliveryResult;
-      const aggregateIds = [
-        ...new Set(
-          normalizePlatformIds([
-            ...(partial.receipt?.parts ?? []).map((part) => part.platformMessageId),
-            ...(partial.receipt?.platformMessageIds ?? []),
-            partial.receipt?.primaryPlatformMessageId,
-            ...(partial.messageIds ?? []),
-          ]),
-        ),
-      ];
+      const aggregateIds = orderedReceiptIds(partial.receipt, partial.messageIds ?? []);
       if (aggregateIds.length > 0) {
         const aggregateIdSet = new Set(aggregateIds);
         const reportedIds = new Set(failed.flatMap((result) => [...resultPlatformIds(result)]));
@@ -243,17 +251,11 @@ export async function deliverOutboundPayloadsCore(
         );
         const coveredResults = failed.filter((_result, index) => covered[index]);
         const addsIds = aggregateIds.some((id) => !reportedIds.has(id));
-        const firstCoveredIndex = covered.indexOf(true);
-        const base = firstCoveredIndex >= 0 ? failed[firstCoveredIndex] : undefined;
+        const base = coveredResults[0];
         const progressIds = [
           ...new Set(
             coveredResults.flatMap((result) =>
-              normalizePlatformIds([
-                ...(result.receipt?.parts ?? []).map((part) => part.platformMessageId),
-                ...(result.receipt?.platformMessageIds ?? []),
-                result.receipt?.primaryPlatformMessageId,
-                result.messageId,
-              ]),
+              orderedReceiptIds(result.receipt, [result.messageId]),
             ),
           ),
         ];
@@ -276,32 +278,26 @@ export async function deliverOutboundPayloadsCore(
           }
         }
         aggregateIds.forEach(addMergedId);
-        const definedFields = (value: object | undefined) =>
-          Object.fromEntries(
-            Object.entries(value ?? {}).filter(([, field]) => field !== undefined),
-          );
         const partById = new Map<string, MessageReceipt["parts"][number]>();
-        for (const result of coveredResults) {
-          for (const part of result.receipt?.parts ?? []) {
+        const coveredParts = coveredResults.flatMap((result) => result.receipt?.parts ?? []);
+        for (const [parts, override] of [
+          [coveredParts, false],
+          [partial.receipt?.parts ?? [], true],
+        ] as const) {
+          for (const part of parts) {
             const id = part.platformMessageId.trim();
-            if (id && !partById.has(id)) {
-              partById.set(id, { ...part, platformMessageId: id });
+            const existing = partById.get(id);
+            if (!id || (existing && !override)) {
+              continue;
             }
+            partById.set(id, {
+              ...existing,
+              ...definedFields(part),
+              platformMessageId: id,
+              kind: part.kind === "unknown" && existing ? existing.kind : part.kind,
+              index: part.index,
+            });
           }
-        }
-        for (const part of partial.receipt?.parts ?? []) {
-          const id = part.platformMessageId.trim();
-          if (!id) {
-            continue;
-          }
-          const existing = partById.get(id);
-          partById.set(id, {
-            ...existing,
-            ...definedFields(part),
-            platformMessageId: id,
-            kind: part.kind === "unknown" && existing ? existing.kind : part.kind,
-            index: part.index,
-          });
         }
         const coveredReceipts = coveredResults.flatMap((result) => result.receipt ?? []);
         const mergeSources = (
@@ -342,12 +338,18 @@ export async function deliverOutboundPayloadsCore(
             return true;
           });
         };
-        const sourceResults = mergeSources(
-          [...coveredReceipts, partial.receipt].flatMap((receipt) => receipt?.sourceResults ?? []),
-        );
-        const raw = mergeSources(
-          [...coveredReceipts, partial.receipt].flatMap((receipt) => receipt?.raw ?? []),
-        );
+        const reportedSource = (result: OutboundDeliveryResult) =>
+          result.receipt ? [] : [definedFields({ ...result, receipt: undefined })];
+        const mergedSources = (key: "sourceResults" | "raw") =>
+          mergeSources([
+            ...coveredResults.flatMap((result) => [
+              ...reportedSource(result),
+              ...(result.receipt?.[key] ?? []),
+            ]),
+            ...(partial.receipt?.[key] ?? []),
+          ]);
+        const sourceResults = mergedSources("sourceResults");
+        const raw = mergedSources("raw");
         const coveredPrimary = coveredReceipts
           .map((receipt) => normalizePlatformIds([receipt.primaryPlatformMessageId])[0])
           .find((id) => id !== undefined && mergedIds.includes(id));
@@ -359,7 +361,7 @@ export async function deliverOutboundPayloadsCore(
         const receipt: MessageReceipt = {
           ...Object.assign(
             {},
-            ...coveredReceipts.map(definedFields),
+            ...coveredReceipts.map((coveredReceipt) => definedFields(coveredReceipt)),
             definedFields(partial.receipt),
           ),
           primaryPlatformMessageId: primaryMessageId,
@@ -401,34 +403,39 @@ export async function deliverOutboundPayloadsCore(
           ...(base?.meta ? { meta: base.meta } : {}),
           receipt,
         };
-        const uncovered = failed.filter((_result, index) => !covered[index]);
-        const insertAt =
-          firstCoveredIndex >= 0
-            ? covered.slice(0, firstCoveredIndex).filter((isCovered) => !isCovered).length
-            : uncovered.length;
-        failed = [...uncovered.slice(0, insertAt), aggregate, ...uncovered.slice(insertAt)];
+        let inserted = false;
+        failed = failed.flatMap((result, index) => {
+          if (!covered[index]) {
+            return [result];
+          }
+          if (inserted) {
+            return [];
+          }
+          inserted = true;
+          return [aggregate];
+        });
+        if (!inserted) {
+          failed.push(aggregate);
+        }
         if (addsIds) {
-          unreportedAggregate = aggregate;
+          unreportedAggregateIndex = failed.indexOf(aggregate);
         }
       }
     }
     failed = reindex(failed);
     results.splice(startIndex, results.length - startIndex, ...failed);
     reportedResults.clear();
-    if (unreportedAggregate) {
-      const settledAggregate = failed.find(
-        (result) => result.receipt && result.messageId === unreportedAggregate!.messageId,
-      );
-      if (settledAggregate && observeDeliveryResult(settledAggregate)) {
-        try {
-          await params.onDeliveryResult?.(settledAggregate);
-        } catch (callbackError) {
-          log.warn("Outbound delivery-result observer failed after platform send.", {
-            channel,
-            to,
-            error: formatErrorMessage(callbackError),
-          });
-        }
+    const settledAggregate =
+      unreportedAggregateIndex >= 0 ? failed[unreportedAggregateIndex] : undefined;
+    if (settledAggregate && observeDeliveryResult(settledAggregate)) {
+      try {
+        await params.onDeliveryResult?.(settledAggregate);
+      } catch (callbackError) {
+        log.warn("Outbound delivery-result observer failed after platform send.", {
+          channel,
+          to,
+          error: formatErrorMessage(callbackError),
+        });
       }
     }
     return failed;
