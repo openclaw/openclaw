@@ -38,9 +38,11 @@ export async function getPageTextViaPlaywright(
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, controller.signal])
     : controller.signal;
+  let pageResolved = false;
   const read = async () => {
     signal.throwIfAborted();
     const page = await getPageForTargetId(opts);
+    pageResolved = true;
     return await withPageDocumentRead(
       page,
       { ...opts, signal },
@@ -84,10 +86,12 @@ export async function getPageTextViaPlaywright(
   };
   const text = await withTimeout(awaitActionWithAbort(read(), signal), timeout, {
     createError: () => {
-      const error = new BrowserActionError(
-        `Page text extraction timed out after ${timeout}ms. ` +
-          `Run a new snapshot to see current page elements, or try a different selector.`,
-      );
+      const error = pageResolved
+        ? new BrowserActionError(
+            `Page text extraction timed out after ${timeout}ms. ` +
+              `Run a new snapshot to see current page elements, or try a different selector.`,
+          )
+        : new Error(`Page text extraction timed out after ${timeout}ms`);
       controller.abort(error);
       return error;
     },
