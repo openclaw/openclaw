@@ -730,7 +730,7 @@ describe("scheduleRestartSentinelWake", () => {
         expect(result.finishedAtMs).toBe(existing.finishedAtMs);
       }
       const message = terminal
-        ? `OpenClaw couldn’t finish the update.${channel === "webchat" ? "\n\n[Open Updates](/settings/updates)" : " Check Settings → Updates in the OpenClaw app."}`
+        ? `OpenClaw couldn’t finish the update.${channel === "webchat" ? "\n\n[Check Settings → Updates in the Control UI](/settings/updates)" : " Check Settings → Updates in the OpenClaw app."}`
         : `OpenClaw updated to ${resolveRuntimeServiceVersion()}.`;
       if (channel === "webchat") {
         expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
@@ -1288,7 +1288,7 @@ describe("scheduleRestartSentinelWake", () => {
     expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         sessionKey,
-        text: "OpenClaw couldn’t finish the update.\n\n[Open Updates](/settings/updates)",
+        text: "OpenClaw couldn’t finish the update.\n\n[Check Settings → Updates in the Control UI](/settings/updates)",
       }),
     );
     expect(mocks.enqueueSessionEvent).not.toHaveBeenCalled();

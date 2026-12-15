@@ -92,7 +92,9 @@ describe("host-owned update notices", () => {
     expect(await notify(finished, "finished")).toEqual({ delivered: true, owned: true });
     expect(await messages()).toMatchObject([
       assistantMessage(
-        status === "failed" ? `${outcome}\n\n[Open Updates](/settings/updates)` : outcome,
+        status === "failed"
+          ? `${outcome}\n\n[Check Settings → Updates in the Control UI](/settings/updates)`
+          : outcome,
       ),
     ]);
     expect(getUpdateRun(initial.runId)).toMatchObject({
@@ -201,6 +203,7 @@ describe("host-owned update notices", () => {
     "recovered",
     "kept-serving",
     "short",
+    "native-readable",
     "recovery-guidance",
     "old-busy",
     "pending",
@@ -220,15 +223,17 @@ describe("host-owned update notices", () => {
         ? "⚠️ OpenClaw couldn't finish updating.\nThe previous version (2026.10.4) is still serving.\nUpdate failed while activating (managed-service-stop-failed).\nNext: Retry openclaw update."
         : kind === "short"
           ? "The update failed while activating. The previous version (2026.10.4) is still running.\n\n[Open Updates](/old/settings/updates)"
-          : kind === "kept-serving"
-            ? "⚠️ OpenClaw couldn't finish updating.\nThe current version (2026.10.4) is still running.\nUpdate failed before the update started (managed-service-handoff-failed).\nNext: Retry openclaw update."
-            : kind === "recovery-guidance"
-              ? "The update didn’t start automatically. Check Settings → Updates in the OpenClaw app."
-              : kind === "old-busy"
-                ? "A previous update still holds this installation."
-                : terminal
-                  ? "⚠️ OpenClaw couldn't finish updating.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal."
-                  : "🔁 Checking that OpenClaw is ready…";
+          : kind === "native-readable"
+            ? "The update failed while activating. The previous version (2026.10.4) is still running.\n\n[Check Settings → Updates in the Control UI](/home/ops/settings/updates)"
+            : kind === "kept-serving"
+              ? "⚠️ OpenClaw couldn't finish updating.\nThe current version (2026.10.4) is still running.\nUpdate failed before the update started (managed-service-handoff-failed).\nNext: Retry openclaw update."
+              : kind === "recovery-guidance"
+                ? "The update didn’t start automatically. Check Settings → Updates in the OpenClaw app."
+                : kind === "old-busy"
+                  ? "A previous update still holds this installation."
+                  : terminal
+                    ? "⚠️ OpenClaw couldn't finish updating.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal."
+                    : "🔁 Checking that OpenClaw is ready…";
     expect(
       await appendAssistantMessageToSessionTranscript({
         ...target(),

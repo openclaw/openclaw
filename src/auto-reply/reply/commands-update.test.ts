@@ -388,7 +388,7 @@ it.each([
   [
     "webchat",
     { controlUi: { basePath: "/operator/" } },
-    "\n\n[Open Updates](/operator/settings/updates)",
+    "\n\n[Check Settings → Updates in the Control UI](/operator/settings/updates)",
   ],
   ["telegram", {}, " " + directions],
   [

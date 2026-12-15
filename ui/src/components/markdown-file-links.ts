@@ -1,3 +1,5 @@
+import { pathForRoute } from "../app-route-paths.ts";
+import { currentControlUiBasePath } from "../app/browser.ts";
 import { MARKDOWN_LINK_START_BOUNDARY_SOURCE } from "./markdown-link-boundary.ts";
 
 const HOST_LOCAL_FILE_HREF_RE =
@@ -175,7 +177,12 @@ export function parseMarkdownFileLinkTarget(
 }
 
 export function isHostLocalMarkdownFileHref(href: string): boolean {
-  return HOST_LOCAL_FILE_HREF_RE.test(href.trim());
+  const path = href.trim();
+  // A mount like /home/ops can otherwise make this app route look like a workspace file.
+  return (
+    HOST_LOCAL_FILE_HREF_RE.test(path) &&
+    path !== pathForRoute("updates", currentControlUiBasePath())
+  );
 }
 
 export function parseMarkdownDocumentFileLinkTarget(

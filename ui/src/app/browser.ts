@@ -33,6 +33,10 @@ export function resolveControlUiPaths(pathname: string) {
   return [basePath, uiDevGatewayResourceBasePath() ?? resourceBasePath ?? basePath] as const;
 }
 
+export function currentControlUiBasePath(): string {
+  return typeof window === "undefined" ? "" : resolveControlUiPaths(window.location.pathname)[0];
+}
+
 function readLocation(): RouteLocation {
   return {
     pathname: window.location.pathname,

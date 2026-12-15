@@ -100,9 +100,23 @@ describe("update conversation notices", () => {
       reason: "managed-service-handoff-already-running",
     };
     const text =
-      "An earlier update is still blocking this request.\n\n[Open Updates](/settings/updates)";
-    expect(renderUpdateRunNotice(run, "finished", { detailsUrl: "/settings/updates" })).toBe(text);
+      "An earlier update is still blocking this request.\n\n[Check Settings → Updates in the Control UI](/home/ops/settings/updates)";
+    expect(
+      renderUpdateRunNotice(run, "finished", { detailsUrl: "/home/ops/settings/updates" }),
+    ).toBe(text);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+    const legacy = text.replace("Check Settings → Updates in the Control UI", "Open Updates");
+    expect(isUpdateRunTerminalNoticeText(legacy)).toBe(true);
+    expect(
+      isUpdateRunTerminalNoticeText(
+        legacy.replace("/home/ops", "https://gateway.example.test/home/ops"),
+      ),
+    ).toBe(true);
+    expect(
+      isUpdateRunTerminalNoticeText(
+        text.replace("An earlier update is still blocking this request.", "OpenClaw is updating."),
+      ),
+    ).toBe(false);
     expect(isUpdateRunTerminalNoticeText("A previous update still holds this installation.")).toBe(
       true,
     );
@@ -126,7 +140,7 @@ describe("update conversation notices", () => {
         options,
       ),
     ).toBe(
-      "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.\n\n[Open Updates](/settings/updates)",
+      "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.\n\n[Check Settings → Updates in the Control UI](/settings/updates)",
     );
     expect(
       renderUpdateRunNotice({ ...skipped, reason: "already-current" }, "finished", options),
@@ -174,7 +188,7 @@ describe("update conversation notices", () => {
     const destinations = [
       [
         { settingsAvailable: true, detailsUrl: "/operator/settings/updates" },
-        "\n\n[Open Updates](/operator/settings/updates)",
+        "\n\n[Check Settings → Updates in the Control UI](/operator/settings/updates)",
       ],
       [{ settingsAvailable: true }, " Check Settings → Updates in the OpenClaw app."],
       [{ settingsAvailable: false }, " Ask the Gateway operator to check its update status."],
@@ -399,7 +413,7 @@ describe("update conversation notices", () => {
         detailsUrl: "/settings/updates",
       }),
     ).toBe(
-      "OpenClaw marked an earlier interrupted update as handled.\n\n[Open Updates](/settings/updates)",
+      "OpenClaw marked an earlier interrupted update as handled.\n\n[Check Settings → Updates in the Control UI](/settings/updates)",
     );
     expect(isUpdateRunTerminalNoticeText("OpenClaw reconciled an abandoned update.")).toBe(true);
     expect(run.status).toBe("failed");

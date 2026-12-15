@@ -24,6 +24,7 @@ const CONVERSATION_ROLLBACK = "The update failed. OpenClaw returned to the previ
 const CONVERSATION_ABANDONED = "OpenClaw marked an earlier interrupted update as handled.";
 const CONVERSATION_BUSY = "An earlier update is still blocking this request.";
 const CONVERSATION_NOT_STARTED = "The update didn’t start automatically.";
+const RELATIVE_UPDATES_LABEL = "Check Settings → Updates in the Control UI";
 const CHECK_UPDATES = " Check Settings → Updates in the OpenClaw app.";
 const CHECK_WITH_OPERATOR = " Ask the Gateway operator to check its update status.";
 const CONVERSATION_NOT_UPDATED = "OpenClaw wasn’t updated.";
@@ -99,7 +100,10 @@ export function renderUpdateRunConversationOutcome(
   const withDetails = (
     text: string,
     fallback = settingsAvailable ? CHECK_UPDATES : CHECK_WITH_OPERATOR,
-  ) => (detailsUrl ? `${text}\n\n[Open Updates](${detailsUrl})` : text + fallback);
+  ) =>
+    detailsUrl
+      ? `${text}\n\n[${detailsUrl.startsWith("/") ? RELATIVE_UPDATES_LABEL : "Open Updates"}](${detailsUrl})`
+      : text + fallback;
   if (!run) {
     return withDetails("Couldn’t confirm the outcome of the update request.");
   }
@@ -196,8 +200,11 @@ function isUpdateRunConversationOutcome(text: string): boolean {
 
 export function isUpdateRunTerminalNoticeText(text: string): boolean {
   const outcome = text.replace(
-    /\n\n\[Open Updates\]\((?:https:\/\/[^\s/()]+)?\/[^\s()]*settings\/updates\)$/u,
-    "",
+    /\n\n\[(.+)\]\(((?:https:\/\/[^\s/()]+)?\/[^\s()]*settings\/updates)\)$/u,
+    (link, label: string, url: string) =>
+      label === "Open Updates" || (label === RELATIVE_UPDATES_LABEL && url.startsWith("/"))
+        ? ""
+        : link,
   );
   if (
     isUpdateRunConversationOutcome(
