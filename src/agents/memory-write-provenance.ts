@@ -219,6 +219,7 @@ export function createMemoryWriteProvenanceObserver(params: {
               resourceId: target.resourceId,
               relativePath: target.relativePath,
               contentBefore: before ?? new Uint8Array(),
+              contentBeforeExists: before !== undefined,
               contentAfter,
               originClass: params.resolveOriginClass(),
               observedAt: now(),

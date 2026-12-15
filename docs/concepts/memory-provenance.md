@@ -329,11 +329,16 @@ continue to record local changes through their existing rules.
 
 A configured canonical remote workspace has its own durable provenance records.
 Its first use inherits the Gateway workspace's existing records, preserving
-quarantine during an upgrade or workspace move. Subsequent remote writes,
+quarantine during an upgrade or workspace move. Each remote resource has its own
+bounded ledger, so inheritance does not consume the local ledger's remaining
+capacity. Subsequent remote writes,
 deletions, and restarts do not change the local copy's records. Automatic context
 classifies the bytes served by the current workspace binding. Older releases
 without these resource identities retain their earlier remote-memory behavior;
 use a matching pre-upgrade state backup when rolling back to one of those builds.
+An unresolved untrusted write keeps changed bytes quarantined even if an
+interruption left only part of the intended content. A confirmed absent file can
+be recreated with the new writer's provenance.
 
 Daily `memory/*.md` files stay quarantined: once a memory flush records a
 daily file as `untrusted`, its lines stay out of promotion even after an edit.

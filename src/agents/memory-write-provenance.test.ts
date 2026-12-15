@@ -20,6 +20,70 @@ import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 afterEach(() => resetPluginStateStoreForTests());
 
+it("allows trusted recreation after a remote deletion loses its confirmation", async () => {
+  await withStateDirEnv("openclaw-memory-delete-reconnect-", async ({ tempRoot }) => {
+    const host = path.join(tempRoot, "host");
+    const remote = path.join(tempRoot, "remote");
+    await fs.mkdir(host);
+    await fs.mkdir(path.join(remote, "memory"), { recursive: true });
+    const relativePath = "memory/daily.md";
+    const target = path.join(remote, relativePath);
+    let offline = false;
+    let originClass: "agent" | "untrusted" = "untrusted";
+    const bind = () =>
+      registerAgentWorkspaceAccess(host, {
+        memoryResource: { version: 1, id: "test-node:delete-reconnect" },
+        bridge: {
+          readFile: async ({ filePath }) => {
+            if (offline) throw new Error("Node offline");
+            return await fs.readFile(path.join(remote, filePath));
+          },
+          writeFile: async () => {},
+          stat: async () => null,
+        },
+      });
+    let release = bind();
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: host,
+      workspaceDir: host,
+      resolveHostPath: () => undefined,
+      resolveMutationPath: (filePath) => filePath,
+      resolveOriginClass: () => originClass,
+    });
+    const absolutePath = path.join(host, relativePath);
+    const write = (content: string) =>
+      observer.write({
+        absolutePath,
+        contentBefore: "",
+        contentAfter: content,
+        commit: () => fs.writeFile(target, content),
+      });
+    const read = () => readMemoryArtifactProvenance({ workspaceDir: host, relativePath });
+    try {
+      await write("remote quarantine");
+      await expect(
+        observer.remove({
+          absolutePath,
+          contentBefore: "remote quarantine",
+          commit: async () => {
+            await fs.unlink(target);
+            offline = true;
+          },
+        }),
+      ).rejects.toThrow("Memory provenance settlement failed");
+      release();
+      resetPluginStateStoreForTests();
+      offline = false;
+      release = bind();
+      originClass = "agent";
+      await write("owner recreation");
+      expect((await read())?.originClass).toBe("agent");
+    } finally {
+      release();
+    }
+  });
+});
+
 it("classifies pending host bytes while the workspace bridge still serves the old copy", async () => {
   await withStateDirEnv("openclaw-memory-provenance-pending-copy-", async ({ tempRoot }) => {
     const target = path.join(tempRoot, "MEMORY.md");

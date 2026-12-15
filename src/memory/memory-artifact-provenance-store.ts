@@ -55,10 +55,13 @@ export function resourceWorkspaceKey(workspaceDir: string, resourceId: string | 
   );
 }
 
-export function openMemoryArtifactProvenanceStore() {
+export function openMemoryArtifactProvenanceStore(resourceId: string | null = null) {
   return createCorePluginStateKeyedStore<StoredMemoryArtifactProvenance>({
     ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
-    namespace: MEMORY_ARTIFACT_PROVENANCE_NAMESPACE,
+    namespace:
+      resourceId === null
+        ? MEMORY_ARTIFACT_PROVENANCE_NAMESPACE
+        : `workspace-resource-${resourceWorkspaceKey("", resourceId)}`,
     maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
     overflowPolicy: "reject-new",
   });
@@ -83,13 +86,13 @@ export async function initializeMemoryArtifactResource(params: {
         return;
       }
       const sourceKey = resourceWorkspaceKey(params.workspaceDir, null);
-      const store = openMemoryArtifactProvenanceStore();
-      const entries = await store.entriesInKeyRange({
+      const entries = await openMemoryArtifactProvenanceStore().entriesInKeyRange({
         keyStartInclusive: `${sourceKey}:`,
         keyEndExclusive: `${sourceKey};`,
         limit: Number.MAX_SAFE_INTEGER,
         order: "asc",
       });
+      const store = openMemoryArtifactProvenanceStore(params.resourceId);
       for (const entry of entries) {
         const stored = normalizeStoredProvenance(entry.value, {
           workspaceKey: sourceKey,

@@ -95,6 +95,7 @@ type MemoryArtifactWriteParams = {
   workspaceDir: string;
   relativePath: string;
   contentBefore: string | Uint8Array;
+  contentBeforeExists?: boolean;
   contentAfter: string | Uint8Array;
   originClass: MemoryArtifactOriginClass;
   observedAt: number;
@@ -120,7 +121,7 @@ async function reserveMemoryArtifactWrite(
   if (!address) {
     return undefined;
   }
-  const store = openStore();
+  const store = openStore(address.resourceId);
   const reservationId = randomUUID();
   const beforeHash = sha256Hex(params.contentBefore);
   const afterHash = sha256Hex(params.contentAfter);
@@ -129,7 +130,10 @@ async function reserveMemoryArtifactWrite(
   let observation = await store.observe(address.storeKey);
   for (;;) {
     previous = normalizeStoredProvenance(observation.value, address);
-    const certified = previous && provenanceForHash(previous, beforeHash);
+    const certified =
+      params.contentBeforeExists === false
+        ? undefined
+        : previous && provenanceForHash(previous, beforeHash);
     const originClass =
       params.originClass === "agent" &&
       (!certified || (certified.originClass === "agent" && certified.fileHash === beforeHash))
@@ -161,7 +165,7 @@ async function reserveMemoryArtifactWrite(
   }
 
   const settle = async (value: StoredMemoryArtifactProvenance | undefined) => {
-    const rollbackStore = openStore();
+    const rollbackStore = openStore(address.resourceId);
     let current = await rollbackStore.observe(address.storeKey);
     while (current.value?.reservationId === reservationId) {
       const result = await rollbackStore.compareAndApply(
@@ -195,6 +199,9 @@ function provenanceForHash(
   }
   if (stored.pendingWrite && currentHash === stored.pendingWrite.beforeHash) {
     return stored.pendingWrite.previous;
+  }
+  if (stored.pendingWrite && stored.originClass === "untrusted" && currentHash) {
+    return { ...toPublicProvenance(stored), fileHash: currentHash };
   }
   if (
     isCuratedMemoryArtifactPath(stored.relativePath) &&
@@ -284,7 +291,7 @@ export async function clearMemoryArtifactProvenance(
     return;
   }
   const expectedHash = sha256Hex(params.contentBefore);
-  const store = openStore();
+  const store = openStore(address.resourceId);
   let observation = await store.observe(address.storeKey);
   while (
     observation.value?.fileHash === expectedHash ||
@@ -312,7 +319,10 @@ export async function readMemoryArtifactProvenance(
   if (!address) {
     return undefined;
   }
-  const stored = normalizeStoredProvenance(await openStore().lookup(address.storeKey), address);
+  const stored = normalizeStoredProvenance(
+    await openStore(address.resourceId).lookup(address.storeKey),
+    address,
+  );
   if (!stored) {
     return undefined;
   }
@@ -337,7 +347,7 @@ export async function listMemoryArtifactProvenance(
 ): Promise<Array<{ relativePath: string; provenance: MemoryArtifactProvenance }>> {
   const resourceId = await resolveResourceId(params);
   const workspaceKey = resourceWorkspaceKey(params.workspaceDir, resourceId);
-  const entries = await openStore().entriesInKeyRange({
+  const entries = await openStore(resourceId).entriesInKeyRange({
     keyStartInclusive: `${workspaceKey}:`,
     keyEndExclusive: `${workspaceKey};`,
     limit: Number.MAX_SAFE_INTEGER,

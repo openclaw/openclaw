@@ -33,6 +33,63 @@ afterEach(() => {
   resetPluginStateStoreForTests();
 });
 
+test("quarantines unexpected bytes from a restarted untrusted reservation", async ({
+  address,
+  tempRoot,
+}) => {
+  const target = path.join(tempRoot, "MEMORY.md");
+  await writeFile(target, "owner note");
+  await write(address, "", "owner note", 1);
+  await reserveWrite({
+    ...address,
+    contentBefore: "owner note",
+    contentAfter: "external note",
+    originClass: "untrusted",
+    observedAt: 2,
+  });
+  await writeFile(target, "external");
+  resetPluginStateStoreForTests();
+  await expectOrigin(address, "untrusted", 2);
+  await write(address, "external", "external, continued", 3);
+  await writeFile(target, "external, continued");
+  await expectOrigin(address, "untrusted", 3);
+});
+
+test("inherits remote quarantine when the legacy ledger is full", async ({ address, tempRoot }) => {
+  await write(address, "", "legacy quarantine", 1, "untrusted");
+  await writeFile(path.join(tempRoot, "MEMORY.md"), "legacy quarantine");
+  const replacement = await pluginState.prepareCorePluginStateReplacement({
+    ownerId: "core:memory-artifact-provenance",
+    namespace: "workspace-files",
+    maxEntries: 50_000,
+    overflowPolicy: "reject-new",
+  });
+  const existing = await replacement.entries();
+  await replacement.replace(
+    new Map([
+      ...existing.map(({ key, value }) => [key, value] as const),
+      ...Array.from(
+        { length: 50_000 - existing.length },
+        (_, index) => [`seed-${index}`, {}] as const,
+      ),
+    ]),
+  );
+  const release = registerAgentWorkspaceAccess(tempRoot, {
+    memoryResource: { version: 1, id: "test-node:full-legacy-ledger" },
+    bridge: {
+      readFile: async () => Buffer.from("legacy quarantine"),
+      writeFile: async () => {},
+      stat: async () => null,
+    },
+  });
+  try {
+    await expectOrigin(address, "untrusted", 1);
+    await expectOrigin({ ...address, resourceId: null }, "untrusted", 1);
+  } finally {
+    release();
+  }
+});
+
 test("clears a restarted pending write when its original daily bytes are deleted", async ({
   tempRoot,
 }) => {
