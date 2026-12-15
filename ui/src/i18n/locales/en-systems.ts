@@ -49,7 +49,8 @@ const enSystems = {
     accessTitle: "Desktop access unavailable",
     accessHint: "The Gateway isn’t offering desktop access. You can still open Device details.",
     missingTitle: "This device is no longer listed",
-    missingHint: "Refresh the inventory or choose another device. Your selection hasn’t changed.",
+    missingHint:
+      "Select Refresh devices in the sidebar when available, or choose another listed device. Your selection hasn’t changed.",
     details: "Device details",
     closeDetails: "Close details",
     stats: "Show statistics",
@@ -97,7 +98,8 @@ const enSystems = {
       gateway: "Local session",
     },
     statuses: { starting: "Starting", stopping: "Stopping", error: "Error" },
-    errors: "Couldn’t refresh some device information. Try again.",
+    errors:
+      "Couldn’t refresh some device information. Select Refresh devices in the sidebar when available.",
   },
 } satisfies TranslationMap;
 
