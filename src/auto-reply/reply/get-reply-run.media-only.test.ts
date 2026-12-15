@@ -2016,8 +2016,8 @@ describe("runPreparedReply media-only handling", () => {
       content: "My reply",
       __openclaw: { externalReply, transport: { channel: "nextcloud-talk", messageId: "42" } },
     });
-    expect(message?.__openclaw).not.toHaveProperty("replyToId");
-    expect(message?.__openclaw?.transport).not.toHaveProperty("replyToId");
+    expect(message).not.toHaveProperty("__openclaw.replyToId");
+    expect(message).not.toHaveProperty("__openclaw.transport.replyToId");
   });
 
   it("runs room events as contextual events instead of direct user prompts", async () => {
