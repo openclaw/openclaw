@@ -148,7 +148,7 @@ export function buildAgentHarnessSupportContext(
   });
   const configuredModelProvider = providerConfig
     ? {
-        api: modelConfig?.api ?? providerConfig.api ?? "openai-responses",
+        api: modelConfig?.api ?? providerConfig.api,
         baseUrl: modelConfig?.baseUrl ?? providerConfig.baseUrl,
         azureApiVersion: readStringParam(
           modelConfig?.params?.azureApiVersion ?? providerConfig.params?.azureApiVersion,
