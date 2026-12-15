@@ -230,6 +230,7 @@ describe("native OpenAI Responses SSE continuation", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     cleanupSessionResources();
     configureAiTransportHost(initialHost);
     if (vi.isFakeTimers()) {
@@ -308,9 +309,14 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests[0]?.input).toHaveProperty("0.content.0.text", text);
   });
 
-  it.each(["none", "long"] as const)(
-    "retains default %s across stored HTTP continuations",
-    async (cacheRetentionDefault) => {
+  it.each([
+    { cacheRetentionDefault: "none", env: undefined, expected: "none" },
+    { cacheRetentionDefault: "long", env: undefined, expected: "long" },
+    { cacheRetentionDefault: "none", env: "long", expected: "long" },
+  ] as const)(
+    "retains $expected for default $cacheRetentionDefault and env $env across stored HTTP continuations",
+    async ({ cacheRetentionDefault, env, expected }) => {
+      vi.stubEnv("OPENCLAW_CACHE_RETENTION", env);
       const requestModel = { ...model, compat: { sendSessionIdHeader: true } };
       const firstUser = userMessage("first question", 1);
       const streamFn = createOpenAIResponsesTransportStreamFn();
@@ -340,14 +346,14 @@ describe("native OpenAI Responses SSE continuation", () => {
       expect(sseState.requests[1]?.previous_response_id).toBe("resp_default_1");
       for (const request of sseState.requests) {
         expect(request.prompt_cache_key).toBe(
-          cacheRetentionDefault === "none" ? undefined : "default-continuation",
+          expected === "none" ? undefined : "default-continuation",
         );
         expect(request.prompt_cache_options).toEqual(
-          cacheRetentionDefault === "long" ? { ttl: "30m" } : undefined,
+          expected === "long" ? { ttl: "30m" } : undefined,
         );
       }
       expect(sseState.clientHeaders.map((headers) => headers.session_id)).toEqual(
-        cacheRetentionDefault === "none"
+        expected === "none"
           ? [undefined, undefined]
           : ["default-continuation", "default-continuation"],
       );
