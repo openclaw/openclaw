@@ -26,7 +26,8 @@ it("retires a disconnected host mapping when the same resource moves", async () 
     const oldRoot = path.join(tempRoot, "old");
     const newRoot = path.join(tempRoot, "new");
     const alias = path.join(tempRoot, "alias");
-    await Promise.all([oldRoot, newRoot, alias].map((root) => fs.mkdir(root)));
+    const remote = path.join(tempRoot, "remote");
+    await Promise.all([oldRoot, newRoot, alias, remote].map((root) => fs.mkdir(root)));
     const id = "test-node:moved-host";
     const bind = (root: string) =>
       registerAgentWorkspaceAccess(root, {
@@ -51,6 +52,20 @@ it("retires a disconnected host mapping when the same resource moves", async () 
     const releaseOld = bind(oldRoot);
     await mutate(oldRoot, "live quarantine");
     releaseOld();
+    const releaseReconnect = registerAgentWorkspaceAccess(oldRoot, {
+      memoryResource: { version: 1, id },
+      bridge: {
+        readFile: ({ filePath }) => fs.readFile(path.join(oldRoot, filePath)),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+    await mutate(oldRoot, "reconnected live quarantine");
+    expect(
+      (await readMemoryArtifactProvenance({ workspaceDir: oldRoot, relativePath: "MEMORY.md" }))
+        ?.originClass,
+    ).toBe("untrusted");
+    releaseReconnect();
     const releaseAlias = registerAgentWorkspaceAccess(alias, {
       memoryResource: { version: 1, id },
       bridge: {
@@ -66,7 +81,7 @@ it("retires a disconnected host mapping when the same resource moves", async () 
     ).toBe("untrusted");
     releaseAlias();
     await fs.copyFile(path.join(oldRoot, "MEMORY.md"), path.join(newRoot, "MEMORY.md"));
-    const releaseNew = bind(newRoot);
+    let releaseNew = bind(newRoot);
     try {
       const address = { workspaceDir: newRoot, relativePath: "MEMORY.md" };
       const original = await readMemoryArtifactProvenance(address);
@@ -82,6 +97,18 @@ it("retires a disconnected host mapping when the same resource moves", async () 
           })
         )?.originClass,
       ).toBe("untrusted");
+      await fs.copyFile(path.join(newRoot, "MEMORY.md"), path.join(remote, "MEMORY.md"));
+      releaseNew();
+      releaseNew = registerAgentWorkspaceAccess(newRoot, {
+        memoryResource: { version: 1, id, hostRoot: null },
+        bridge: {
+          readFile: ({ filePath }) => fs.readFile(path.join(remote, filePath)),
+          writeFile: async () => {},
+          stat: async () => null,
+        },
+      });
+      await mutate(newRoot, "retired shared mount changed");
+      expect(await readMemoryArtifactProvenance(address)).toEqual(original);
     } finally {
       releaseNew();
     }

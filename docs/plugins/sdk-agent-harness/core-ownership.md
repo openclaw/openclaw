@@ -158,9 +158,11 @@ When the resource is physically shared with the Gateway, include an absolute
 identify the physical host directory serving the resource, not a local copy or
 a path that merely has the same spelling. Gateway canonicalizes and retains the
 mapping while the binding is disconnected, so ordinary local writes update both
-ledgers. Moving that resource retires its old physical mapping; simultaneously
-active bindings cannot claim different physical roots for the same ID. Providers must declare it
-again on startup; omitted mappings never trigger filesystem-identity guesses.
+ledgers. Omission preserves an existing mapping for that resource; explicit
+`hostRoot: null` retires it. A new physical root supersedes the old one, and
+simultaneously active bindings cannot claim conflicting roots for the same ID.
+Providers must declare mappings again on startup. An omitted mapping never
+triggers filesystem-identity guesses.
 
 A sandbox that can mutate that canonical resource implements
 `SandboxFsBridge.resolveMemoryResource`. It returns the same version and ID plus

@@ -30,7 +30,7 @@ type WorkspaceAttachmentTurn = {
 export type AgentWorkspaceMemoryResourceV1 = {
   version: 1;
   id: string;
-  hostRoot?: string;
+  hostRoot?: string | null;
 };
 
 export type AgentWorkspaceAccess = {
@@ -77,7 +77,7 @@ type WorkspaceBinding = {
   legacyWorkspaceKeys: readonly string[];
 };
 const bindings = new Map<string, WorkspaceBinding>();
-const memoryHostRoots = new Map<string, { workspaceDir: string; hostRoot: string }>();
+const memoryHostRoots = new Map<string, string>();
 const memoryResourcePreparations = new WeakMap<WorkspaceBinding, Promise<void>>();
 
 function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
@@ -119,6 +119,7 @@ function resolveMemoryResource(key: string, resource?: AgentWorkspaceMemoryResou
   }
   if (
     memoryResource.hostRoot !== undefined &&
+    memoryResource.hostRoot !== null &&
     (typeof memoryResource.hostRoot !== "string" ||
       !path.isAbsolute(memoryResource.hostRoot) ||
       memoryResource.hostRoot.includes("\0"))
@@ -127,7 +128,7 @@ function resolveMemoryResource(key: string, resource?: AgentWorkspaceMemoryResou
   }
   return Object.freeze({
     ...memoryResource,
-    ...(memoryResource.hostRoot !== undefined
+    ...(typeof memoryResource.hostRoot === "string"
       ? { hostRoot: resolveIdentityPathViaExistingAncestorSync(memoryResource.hostRoot) }
       : {}),
   });
@@ -147,7 +148,7 @@ function createMemoryBinding(
       ? [binding.memoryResource.hostRoot]
       : [],
   );
-  if (resource.hostRoot && activeRoots.some((root) => root !== resource.hostRoot)) {
+  if (resource.hostRoot !== undefined && activeRoots.some((root) => root !== resource.hostRoot)) {
     throw new Error("Conflicting physical host mappings for workspace memory resource");
   }
   const legacyWorkspaceKeys = [
@@ -157,24 +158,9 @@ function createMemoryBinding(
       ...(memoryResource.hostRoot ? [resourceWorkspaceKey(memoryResource.hostRoot, null)] : []),
     ]),
   ];
-  const retained = memoryHostRoots.get(resource.id);
   if (resource.hostRoot) {
-    memoryHostRoots.set(resource.id, { workspaceDir: key, hostRoot: resource.hostRoot });
-  } else if (retained?.workspaceDir === key) {
-    const replacement = [...bindings].find(
-      ([workspace, binding]) =>
-        workspace !== key &&
-        binding.active &&
-        binding.memoryResource.id === resource.id &&
-        binding.memoryResource.hostRoot === retained.hostRoot,
-    );
-    if (replacement)
-      memoryHostRoots.set(resource.id, {
-        workspaceDir: replacement[0],
-        hostRoot: retained.hostRoot,
-      });
-    else memoryHostRoots.delete(resource.id);
-  }
+    memoryHostRoots.set(resource.id, resource.hostRoot);
+  } else if (resource.hostRoot === null) memoryHostRoots.delete(resource.id);
   return { memoryResource, legacyWorkspaceKeys };
 }
 
@@ -267,17 +253,16 @@ export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
     relativePath: string;
   }> = [];
   const seen = new Set<string>();
-  for (const [workspaceDir, binding] of bindings) {
-    const { hostRoot, id } = binding.memoryResource;
-    if (!hostRoot || memoryHostRoots.get(id)?.hostRoot !== hostRoot) continue;
+  for (const [id, hostRoot] of memoryHostRoots) {
     const relative = path.relative(hostRoot, hostPath);
     if (path.isAbsolute(relative)) continue;
     const relativePath = normalizeMemoryArtifactRelativePath(relative.split(path.sep).join("/"));
     const targetKey = JSON.stringify([id, relativePath]);
     if (!relativePath || seen.has(targetKey)) continue;
-    if (!(await prepareAgentWorkspaceMemoryResourceIdentity(workspaceDir, id))) continue;
+    const resource = await prepareAgentWorkspaceMemoryResourceById(id);
+    if (!resource) continue;
     seen.add(targetKey);
-    targets.push({ workspaceDir, hostRoot, resourceId: id, relativePath });
+    targets.push({ workspaceDir: resource.workspaceDir, hostRoot, resourceId: id, relativePath });
   }
   return targets;
 }
@@ -295,7 +280,9 @@ export function registerAgentWorkspaceAccess(
   if (
     declared?.declaration &&
     (declared.memoryResource.id !== memoryResource.id ||
-      declared.memoryResource.hostRoot !== memoryResource.hostRoot)
+      (declared.memoryResource.hostRoot !== undefined &&
+        memoryResource.hostRoot !== undefined &&
+        declared.memoryResource.hostRoot !== memoryResource.hostRoot))
   ) {
     throw new Error("Workspace memory resource differs from its declaration");
   }
