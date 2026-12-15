@@ -82,7 +82,8 @@ suite.define(() => {
         await writeFile(path.join(proofDir, "01-hidden-by-scope.png"), frame.png);
       }
 
-      await showAll.click();
+      await showAll.focus();
+      await page.keyboard.press("Enter");
       await page.locator(".workboard-card", { hasText: "Alpha main card" }).waitFor();
       await page.locator(".workboard-card", { hasText: "Beta main card" }).waitFor();
       await expect
@@ -90,6 +91,15 @@ suite.define(() => {
           message: "empty state clears once scope-hidden cards render",
         })
         .toBe(0);
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() =>
+              document.activeElement?.classList.contains("workboard-filter-trigger"),
+            ),
+          { message: "keyboard focus survives the removed Show all agents button" },
+        )
+        .toBe(true);
 
       if (proofDir) {
         const frame = await takeControlUiScreenshotFrame(

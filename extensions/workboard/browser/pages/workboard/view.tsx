@@ -21,17 +21,8 @@ import {
   type WorkboardCard,
   type WorkboardStatus,
 } from "../../lib/workboard/types.ts";
-import {
-  agentDisplayName,
-  buildAgentFilterOptions,
-  matchesAgentFilter,
-  matchesAgentScope,
-} from "./agent-filter.ts";
-import {
-  buildBoardFilterOptions,
-  matchesBoardFilter,
-  WORKBOARD_ALL_BOARDS_FILTER,
-} from "./board-filter.ts";
+import { agentDisplayName, buildAgentFilterOptions, matchesAgentScope } from "./agent-filter.ts";
+import { buildBoardFilterOptions, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
 import { CardDetailsPanel, getVisibleDetailCard } from "./view-card-details.tsx";
 import { WorkboardCardMenus } from "./view-card-menu.tsx";
 import { openCreateModal, CardModal, workboardCardModalId } from "./view-card-modal.tsx";
@@ -202,11 +193,7 @@ export function WorkboardView(
           undefined,
           unfilteredCards
             .filter((card) => matchesWorkboardArchiveFilter(current, card))
-            .filter((card) => matchesBoardFilter(card, current.boardFilter))
-            .filter(
-              (card) =>
-                props.showAgentFilter === false || matchesAgentFilter(card, current.agentFilter),
-            )
+            .filter((card) => matchesWorkboardCardScope(props, card, { skipAgentScope: true }))
             .filter((card) => matchesCardQuery(card, current.query)),
         ).filter(
           (card) =>
@@ -375,10 +362,13 @@ export function WorkboardView(
         Boolean(getVisibleDetailCard(current)),
     };
   });
-  const clearFilters = (button: HTMLButtonElement, focusTarget?: HTMLButtonElement) => {
+  const focusSurvivor = (button: HTMLButtonElement, focusTarget?: HTMLButtonElement) => {
     if (button.ownerDocument.activeElement === button) {
       focusTarget?.focus();
     }
+  };
+  const clearFilters = (button: HTMLButtonElement, focusTarget?: HTMLButtonElement) => {
+    focusSurvivor(button, focusTarget);
     const current = state();
     current.query = "";
     current.searchOpen = false;
@@ -696,7 +686,14 @@ export function WorkboardView(
                     </span>
                   ) : null}
                   {view().hiddenByAgentScope > 0 && props.onClearAgentScope ? (
-                    <button class="btn" type="button" onClick={() => props.onClearAgentScope?.()}>
+                    <button
+                      class="btn"
+                      type="button"
+                      onClick={(event) => {
+                        focusSurvivor(event.currentTarget, filterTrigger);
+                        props.onClearAgentScope?.();
+                      }}
+                    >
                       {t("workboard.emptyScopeShowAllAgents")}
                     </button>
                   ) : null}

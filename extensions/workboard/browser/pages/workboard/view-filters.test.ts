@@ -329,6 +329,54 @@ describe("WorkboardView", () => {
     },
   );
 
+  it("keeps keyboard focus on a surviving control when Show all agents removes its button", async () => {
+    const onClearAgentScope = vi.fn();
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope,
+    });
+    state.cards = [
+      createWorkboardCard({ id: "main-1", title: "Main one", agentId: "main" }),
+      createWorkboardCard({ id: "main-2", title: "Main two", agentId: "main" }),
+    ];
+    renderView();
+    const showAll = requireButton(container, "Show all agents");
+    showAll.focus();
+    showAll.click();
+    renderView();
+    await Promise.resolve();
+    expect(onClearAgentScope).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(buttonByLabel(container, "Filters"));
+  });
+
+  it("counts only same-board cards as scope-hidden through the shared scope predicate", () => {
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.boardFilter = "ops";
+    state.cards = [
+      createWorkboardCard({
+        id: "main-ops",
+        title: "Ops main card",
+        agentId: "main",
+        metadata: { automation: { boardId: "ops" } },
+      }),
+      createWorkboardCard({
+        id: "main-other",
+        title: "Other board main card",
+        agentId: "main",
+        metadata: { automation: { boardId: "other" } },
+      }),
+    ];
+    renderView();
+    const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+    expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");
+    expect(empty.textContent).not.toContain("2 cards hidden");
+  });
+
   it("keeps list group actions independent of its disclosure while collapsed", () => {
     const { state, container, renderView } = createWorkboardView({ canWrite: true });
     state.viewMode = "list";
