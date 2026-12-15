@@ -922,6 +922,12 @@ exec git-upload-pack "$1"
       protectionReasons: {},
       orphansRetired: 0,
       retiredCheckoutPaths: [],
+      retiredCheckoutBacklog: {
+        directories: 0,
+        directoriesComplete: true,
+        bytes: 0,
+        bytesComplete: true,
+      },
       limitsSatisfied: true,
     };
     async function fixture(name: string, repoRoot = repo) {

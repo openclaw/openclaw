@@ -148,7 +148,7 @@ const catalog = {
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
       microphoneInsecureContext:
         "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
-      microphoneListUnsupported: "This browser cannot list microphone inputs.",
+      microphoneListUnsupported: "This browser can’t list microphones.",
       noCameras: "No additional cameras found",
       noMicrophones: "No additional microphones found",
       microphoneNoneFound: "No microphone found. Plug one in and it appears here.",
@@ -303,7 +303,7 @@ const catalog = {
         "Browser attachment storage is unavailable. Allow browser storage and close older OpenClaw tabs before reconnecting and retrying. No new message was sent.",
       outboxPayloadMissing:
         "Queued attachments are missing or unreadable. This may be a stale copy from another tab. Check the conversation, then discard this row and attach the files again if needed. No new message was sent.",
-      activeLeafChanged: "The session switched branches — review and resend.",
+      activeLeafChanged: "The conversation changed. Check the current branch and try again.",
     },
     outboxRecoveryReviewTitle: "Review in this session?",
     outboxRecoveryConfirm: "Add this saved copy to “{chat}” for review? Nothing will be sent.",

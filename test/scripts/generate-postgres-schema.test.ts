@@ -65,6 +65,24 @@ describe("PostgreSQL schema generation", () => {
     }
   });
 
+  it("keeps the same-version cold cleanup mark table SQLite-only", async () => {
+    const { files, report } = await generatePostgresSchemas(root);
+    const table = "session_transcript_cold_cleanup_marks";
+    const objects = report.catalogs.agent!.objects.filter((item) => item.table === table);
+    expect(objects.map(({ kind }) => kind)).toContain("table");
+    for (const item of objects) {
+      expect(item).toMatchObject({ sql: null, category: "same-version SQLite table" });
+    }
+    expect(report.catalogs.agent!.tables.map(({ name }) => name)).not.toContain(table);
+    expect(files["agent.postgres.sql"]).not.toContain(table);
+    expect(files["agent-runtime.ts"]).not.toContain(table);
+    const port = JSON.parse(files["agent-port.json"]!) as {
+      tables: { name: string }[];
+      sqliteTables: { name: string }[];
+    };
+    expect([...port.tables, ...port.sqliteTables].map(({ name }) => name)).not.toContain(table);
+  });
+
   it("refuses unsupported agent objects and trigger bodies", async () => {
     const directory = fixture("");
     const file = path.join(directory, "src/state/openclaw-agent-schema.sql");

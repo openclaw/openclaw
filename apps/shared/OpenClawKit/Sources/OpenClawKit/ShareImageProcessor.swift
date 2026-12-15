@@ -2,10 +2,8 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Share Extension image policy built on the shared, orientation-normalizing JPEG transcoder.
 public enum ShareImageProcessor {
     public static let maxLongEdgePx = 2560
-    /// A large photo is first decoded at a power-of-two fraction of its size, but never below this long edge.
     public static let minimumLongEdgePx = 2000
     public static let jpegQuality = 0.9
     public static let maxPayloadBytes = 5_000_000
@@ -17,8 +15,6 @@ public enum ShareImageProcessor {
     }
 
     public static func processForUpload(data: Data) throws -> Data {
-        // Decoding a 12 MP photo whole takes about 80 MB, close to the extension's memory limit.
-        // A reduced decode keeps the peak near 30 MB; the transcoder then normalizes it as before.
         let input = self.reducedDecode(of: data) ?? data
         do {
             return try JPEGTranscoder.transcodeToJPEG(
@@ -35,8 +31,6 @@ public enum ShareImageProcessor {
         }
     }
 
-    /// Re-encodes a large opaque image from a subsampled decode, keeping its orientation tag.
-    /// Returns nil when the image is small, has transparency, or the format ignores subsampling.
     static func reducedDecode(of data: Data) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

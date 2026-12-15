@@ -118,34 +118,25 @@ describe("receipt fanout", () => {
   });
 
   it("keeps tool identity, focus and disclosure state while dispatching current file actions", async () => {
-    const first = msg(
-      "assistant",
+    const readPair = (id: string, output: string, at: number) =>
       [
-        { type: "text", text: "Inspect the first file." },
-        { type: "toolCall", id: "first", name: "read", arguments: { path: "src/first.ts" } },
-      ],
-      1_000,
-      { __openclaw: { id: "first-call", runId: "tools" } },
-    );
-    const firstResult = msg("toolResult", "First output", 2_000, {
-      toolCallId: "first",
-      toolName: "read",
-      __openclaw: { id: "first-result", runId: "tools" },
-    });
-    const second = msg(
-      "assistant",
-      [
-        { type: "text", text: "Inspect the second file." },
-        { type: "toolCall", id: "second", name: "read", arguments: { path: "src/second.ts" } },
-      ],
-      3_000,
-      { __openclaw: { id: "second-call", runId: "tools" } },
-    );
-    const secondResult = msg("toolResult", "Second output", 4_000, {
-      toolCallId: "second",
-      toolName: "read",
-      __openclaw: { id: "second-result", runId: "tools" },
-    });
+        msg(
+          "assistant",
+          [
+            { type: "text", text: `Inspect the ${id} file.` },
+            { type: "toolCall", id, name: "read", arguments: { path: `src/${id}.ts` } },
+          ],
+          at,
+          { __openclaw: { id: `${id}-call`, runId: "tools" } },
+        ),
+        msg("toolResult", output, at + 1_000, {
+          toolCallId: id,
+          toolName: "read",
+          __openclaw: { id: `${id}-result`, runId: "tools" },
+        }),
+      ] as const;
+    const [first, firstResult] = readPair("first", "First output", 1_000);
+    const [second, secondResult] = readPair("second", "Second output", 3_000);
     const oldOpen = vi.fn();
     const newOpen = vi.fn();
     const props = threadProps(

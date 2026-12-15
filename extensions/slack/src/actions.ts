@@ -645,6 +645,7 @@ export async function listSlackPins(
 
 type SlackFileInfoSummary = {
   id?: string;
+  size?: number;
   name?: string;
   mimetype?: string;
   url_private?: string;
@@ -709,16 +710,30 @@ export async function downloadSlackFile(
 ): Promise<SlackMediaResult | null> {
   const token = resolveToken(opts.token, opts.accountId, opts.cfg);
   const client = await getClient(opts);
-  const isFileAllowed = (file: SlackFileInfoSummary) =>
-    hasSlackScopeProof({ file, channelId: opts.channelId, threadId: opts.threadId });
+  const canDownloadFile = (file: SlackFileInfoSummary) => {
+    if (
+      (!file.url_private_download && !file.url_private) ||
+      !hasSlackScopeProof({ file, channelId: opts.channelId, threadId: opts.threadId })
+    ) {
+      return false;
+    }
+    const size = file.size;
+    if (
+      typeof size === "number" &&
+      Number.isSafeInteger(size) &&
+      size >= 0 &&
+      size > opts.maxBytes
+    ) {
+      opts.onOverLimit?.();
+      return false;
+    }
+    return true;
+  };
 
   const info = await client.files.info({ file: fileId });
   const file = info.file as SlackFileInfoSummary | undefined;
 
-  if (!file?.url_private_download && !file?.url_private) {
-    return null;
-  }
-  if (!isFileAllowed(file)) {
+  if (!file || !canDownloadFile(file)) {
     return null;
   }
 
@@ -734,7 +749,7 @@ export async function downloadSlackFile(
       },
     ],
     client,
-    isRefreshedFileAllowed: isFileAllowed,
+    isRefreshedFileAllowed: canDownloadFile,
     token,
     maxBytes: opts.maxBytes,
     overLimitReason: opts.overLimitReason,

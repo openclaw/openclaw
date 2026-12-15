@@ -11,6 +11,8 @@ import {
   isOpenAiCuratedMarketplaceName,
   listCodexPluginMetadata,
   pluginReadParams,
+  requestInstalledCodexPlugins,
+  type CodexPluginInventory,
   type CodexPluginRuntimeRequest,
 } from "./plugin-inventory.js";
 import type { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
@@ -41,6 +43,7 @@ export type CodexPluginActivationResult = {
 
 type EnsureCodexPluginActivationParams = {
   identity: ResolvedCodexPluginPolicy;
+  inventoryPlugin?: CodexPluginInventory["records"][number];
   request: CodexPluginRuntimeRequest;
   appCache?: CodexAppInventoryCache;
   appCacheKey?: string;
@@ -77,24 +80,35 @@ export async function ensureCodexPluginActivation(
     });
   }
 
-  const listed = await listCodexPluginMetadata(params, CODEX_PLUGINS_MARKETPLACE_NAME);
-  const resolved = findCodexMarketplacePluginSummary(
-    listed,
-    params.identity.marketplaceName,
-    params.identity.pluginName,
-  );
+  const { inventoryPlugin, identity } = params;
+  let resolved =
+    inventoryPlugin?.searchMarketplace && !inventoryPlugin.summary.installed
+      ? { marketplace: inventoryPlugin.searchMarketplace, summary: inventoryPlugin.summary }
+      : undefined;
   if (!resolved) {
-    const hasCuratedMarketplace = listed.marketplaces.some((marketplace) =>
-      isOpenAiCuratedMarketplaceName(marketplace.name),
+    const listed = inventoryPlugin
+      ? await requestInstalledCodexPlugins(
+          params.request,
+          params.configCwd ? { cwds: [params.configCwd] } : {},
+        )
+      : await listCodexPluginMetadata(params);
+    resolved = findCodexMarketplacePluginSummary(
+      listed,
+      identity.marketplaceName,
+      identity.pluginName,
     );
-    if (!hasCuratedMarketplace) {
-      return activationFailure("marketplace_missing", {
-        message: `Codex marketplace ${CODEX_PLUGINS_MARKETPLACE_NAME} was not found.`,
+    if (!resolved) {
+      if (
+        !listed.marketplaces.some((marketplace) => isOpenAiCuratedMarketplaceName(marketplace.name))
+      ) {
+        return activationFailure("marketplace_missing", {
+          message: `Codex marketplace ${CODEX_PLUGINS_MARKETPLACE_NAME} was not found.`,
+        });
+      }
+      return activationFailure("plugin_missing", {
+        message: `${identity.pluginName} was not found in ${CODEX_PLUGINS_MARKETPLACE_NAME}.`,
       });
     }
-    return activationFailure("plugin_missing", {
-      message: `${params.identity.pluginName} was not found in ${CODEX_PLUGINS_MARKETPLACE_NAME}.`,
-    });
   }
 
   if (resolved.marketplace.remoteMarketplaceName && !resolved.summary.remotePluginId) {
@@ -201,7 +215,9 @@ export async function refreshCodexPluginRuntimeState(params: {
   if (params.appCacheKey) {
     params.metadataCache?.invalidate(params.appCacheKey);
   }
-  await listCodexPluginMetadata(params, CODEX_PLUGINS_MARKETPLACE_NAME, { forceRefetch: true });
+  if (!params.deferAppInventoryRefresh) {
+    await listCodexPluginMetadata(params, { forceRefetch: true });
+  }
 
   if (params.appCache && params.appCacheKey) {
     try {
