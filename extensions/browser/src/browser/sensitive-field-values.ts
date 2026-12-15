@@ -474,7 +474,7 @@ export async function redactSensitiveAXNodeValues(
   redactAXLabels(nodes, sensitive);
 }
 
-type LabelFragment = { text: string; mask: () => void; first: number };
+type LabelFragment = { depth: number; text: string; mask: () => void; first: number };
 type LabelScope = { depth: number; fragments: LabelFragment[] };
 
 export class SnapshotLabelFragments {
@@ -485,7 +485,9 @@ export class SnapshotLabelFragments {
 
   enter(depth: number, role: string, named: boolean): boolean {
     this.flush(depth);
-    this.ancestors.length = depth;
+    while (this.ancestors.length && this.ancestors.at(-1)!.depth >= depth) {
+      this.ancestors.pop();
+    }
     const independent =
       (named && this.scopes.length === 1 && role !== "img" && role !== "image") ||
       INTERACTIVE_ROLES.has(role) ||
@@ -499,12 +501,12 @@ export class SnapshotLabelFragments {
 
   add(depth: number, text: string, mask: () => void) {
     const { fragments } = this.scopes.at(-1)!;
-    const parent = this.ancestors[depth - 1];
+    const parent = this.ancestors.at(-1);
     const first =
       parent?.text === text && parent === fragments.at(-1) ? parent.first : fragments.length;
-    const fragment = { text, mask, first };
+    const fragment = { depth, text, mask, first };
     fragments.push(fragment);
-    this.ancestors[depth] = fragment;
+    this.ancestors.push(fragment);
   }
 
   flush(depth = -1) {

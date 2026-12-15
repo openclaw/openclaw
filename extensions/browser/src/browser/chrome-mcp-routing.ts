@@ -365,7 +365,11 @@ export async function withChromeMcpTarget<T>(
                   },
                   remaining === undefined
                     ? undefined
-                    : { signal: params.signal, timeoutMs: remaining },
+                    : {
+                        signal: params.signal,
+                        timeoutMs: remaining,
+                        optionalFieldInspection: true,
+                      },
                 ),
               )
             : observedUrl;
