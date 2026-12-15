@@ -103,6 +103,14 @@ export type CronIdleAdmissionWait = (
 ) => Promise<void>;
 export type CronIdleAdmissionSource = { signal: AbortSignal; assertCurrent: () => void };
 
+export type DeferredNoticePickup =
+  | number
+  | {
+      toMs: number;
+      edit?: { previousJob: CronStoredJob; nowMs: number };
+      hookTo: number | undefined;
+    };
+
 export type CronServiceDeps = {
   env?: NodeJS.ProcessEnv;
   nowMs?: () => number;
@@ -199,8 +207,8 @@ export type CronServiceDeps = {
   releaseDeferredSessionEvents?: () => Promise<void>;
   rescheduleDeferredSessionEvents?: (
     jobId: string,
-    from: number | ReadonlySet<string>,
-    toMs: number,
+    from: number | ReadonlySet<string> | undefined,
+    to: DeferredNoticePickup,
     overflowForJobCreatedAtMs?: number,
   ) => Promise<void>;
   planDeferredSessionEventEdit?: (

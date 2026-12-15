@@ -190,6 +190,7 @@ export function finalizeCronRunsInWorker(
                   completed.deliveryState?.delivered === true,
                 )
               : undefined;
+            const eventPlan = { outcomeIndex, job };
             const checkAt = job.state.nextRunAtMs;
             const expiredSlot =
               completed.activeJobMarker?.scheduleMutated === true &&
@@ -206,6 +207,7 @@ export function finalizeCronRunsInWorker(
                 interruptedByRestart: retryAfterRestart,
               },
               {
+                eventPlan,
                 request: completed.request,
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
@@ -273,7 +275,7 @@ export function finalizeCronRunsInWorker(
                     : {}
                   : undefined;
             }
-            outcome.eventPlans.push({ outcomeIndex, job });
+            outcome.eventPlans.push(eventPlan);
           }
           outcome.changed = outcome.upsertedJobs.length > 0 || outcome.removedJobs.length > 0;
           return {

@@ -1277,9 +1277,7 @@ const enSettings = {
     },
     expiresIn: "Account access expires in {time}",
     signInAgainBy: "Sign in again by {day}",
-    accessTokenExpiresIn: "Access token expires in {time}",
     accessTokenExpired: "Access token expired",
-    accessTokenExpiryHelp: "Access-token expiry alone does not mean you need to sign in again.",
     models: "{count} models",
     modelOne: "1 model",
     modelsAvailable: "{available} of {count} models available",
@@ -1416,7 +1414,6 @@ const enSettings = {
       title: "Sign out of {account}?",
       confirm:
         "The saved sign-in for {provider} is removed from OpenClaw. You can add this account again later.",
-      loggingOut: "Signing out…",
       done: "Signed out",
       deviceAction: "Sign out on this device",
       deviceActionFor: "Sign out {account} on this device",
