@@ -190,13 +190,15 @@ export function projectSidebarAgentSessionRows({
   }
   if (grouped || host.sessionInvolvingMeFilterActive) {
     for (const [key, row] of visibleRowsByKey) {
-      const childSessions = row.childSessions?.filter(
+      const field =
+        row.sidebarChildSessions !== undefined ? "sidebarChildSessions" : "childSessions";
+      const childSessions = row[field]?.filter(
         (childKey) =>
           visibleRowsByKey.has(childKey) ||
           (!host.sessionInvolvingMeFilterActive && !sessionRowsByKey.has(childKey)),
       );
-      if (childSessions && childSessions.length !== row.childSessions?.length) {
-        visibleRowsByKey.set(key, { ...row, childSessions });
+      if (childSessions && childSessions.length !== row[field]?.length) {
+        visibleRowsByKey.set(key, { ...row, [field]: childSessions });
       }
     }
   }

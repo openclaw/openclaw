@@ -1034,3 +1034,36 @@ it("switches the expanded Involving me pin to sidebar children when a moved sess
     expect.objectContaining({ spawnedBy: key, sidebarChildren: true, involvingMe: true }),
   );
 });
+
+it("counts only moved children present in the Involving me roster", async () => {
+  const parent = "agent:main:dashboard:primary";
+  const empty = "agent:main:dashboard:empty";
+  const shown = pinRow("agent:main:dashboard:visible", {
+    sidebarParentKey: parent,
+    label: "Visible child",
+  });
+  const hidden = pinRow("agent:main:dashboard:hidden", {
+    sidebarParentKey: parent,
+    label: "Excluded child",
+  });
+  const rows = [
+    pinRow(parent, { sidebarChildSessions: [shown.key, hidden.key] }),
+    pinRow(empty, { sidebarChildSessions: ["agent:main:dashboard:excluded"] }),
+    shown,
+  ];
+  const { sidebar } = await mountRoster(undefined, rows, undefined, [], [], [shown, hidden]);
+  await selectFilter(sidebar, "involving-me");
+  await settleRoster(sidebar);
+  const toggle = (key: string) =>
+    sidebar.querySelector<HTMLButtonElement>(`[data-child-session-toggle="${key}"]`);
+  const button = await vi.waitFor(() => expectDefined(toggle(parent), "visible child disclosure"));
+  expect(toggle(empty)).toBeNull();
+  expect(button.textContent?.trim()).toBe("1");
+  button.click();
+  await vi.waitFor(() =>
+    expect(sidebar.querySelector(`[data-session-key="${shown.key}"]`)?.textContent).toContain(
+      "Visible child",
+    ),
+  );
+  expect(sidebar.querySelector(`[data-session-key="${hidden.key}"]`)).toBeNull();
+});
