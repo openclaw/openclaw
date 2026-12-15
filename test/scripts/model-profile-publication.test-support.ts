@@ -130,7 +130,8 @@ export async function expectPublishedProfileDefaults(
     );
     const packageBefore = structuredClone(packaged);
     checkPublicManifest(packaged);
-    const serializedPackage: unknown = JSON.parse(JSON.stringify(packaged));
+    const packageBytes = JSON.stringify(packaged);
+    const serializedPackage: unknown = JSON.parse(packageBytes);
     assert(isRecord(serializedPackage));
     checkPublicManifest(serializedPackage);
     const seeds = Array.from({ length: 100 }, (_, index) => ({ id: `seed-${index}` }));
@@ -175,6 +176,7 @@ export async function expectPublishedProfileDefaults(
     expectNoPrivateMarkers(manifest);
     expect(manifest).toStrictEqual(before);
     expect(packaged).toStrictEqual(packageBefore);
+    expect(JSON.stringify(packaged)).toBe(packageBytes);
     expect(raw).toStrictEqual(rawBefore);
     expect(fs.readFileSync(manifestPath, "utf8")).toBe(sourceBytes);
   });
