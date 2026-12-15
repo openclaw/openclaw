@@ -24,12 +24,10 @@ export function applyPrimaryModel(
   const normalizedExistingPrimary = existingPrimary
     ? normalizeAgentModelRefForConfig(existingPrimary)
     : undefined;
-  const primary = opts?.preserveExistingPrimary
-    ? (normalizedExistingPrimary ?? normalizedModel)
-    : normalizedModel;
+  const preservedPrimary = opts?.preserveExistingPrimary ? normalizedExistingPrimary : undefined;
   const entry = models[normalizedModel] ?? {};
   models[normalizedModel] =
-    primary === normalizedModel && opts?.agentRuntimeId
+    preservedPrimary === undefined && opts?.agentRuntimeId
       ? { ...entry, agentRuntime: { id: opts.agentRuntimeId } }
       : entry;
   const existingFallbacks =
@@ -45,7 +43,7 @@ export function applyPrimaryModel(
         models,
         model: {
           ...(existingFallbacks ? { fallbacks: existingFallbacks } : undefined),
-          primary,
+          primary: preservedPrimary ?? normalizedModel,
         },
       },
     },

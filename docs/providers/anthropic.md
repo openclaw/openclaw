@@ -24,6 +24,9 @@ your browser does not sign in the remote Gateway.
 
 If you already have a default model, testing Claude leaves that default in place.
 Use the new chat button to try the verified connection without switching existing chats.
+That chat stops if Claude Code is unavailable instead of automatically trying
+a different provider. Choosing a different model or runtime manually ends this
+restriction. Other chats keep their own fallback settings.
 
 ## Choose a model route
 

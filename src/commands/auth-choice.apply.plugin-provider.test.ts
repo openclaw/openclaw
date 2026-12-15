@@ -190,6 +190,32 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
     });
   });
 
+  it.each([true, false])(
+    "handles a matching primary runtime with preservation=%s",
+    async (preserveExistingDefaultModel) => {
+      const method = mockProviderChoice();
+      const defaultModel = "anthropic/claude-opus-5-5";
+      method.run = async () => ({ profiles: [], defaultModel, agentRuntimeId: "claude-cli" });
+      const result = await applyAuthChoiceLoadedPluginProvider(
+        buildParams({
+          preserveExistingDefaultModel,
+          config: {
+            agents: {
+              defaults: {
+                model: defaultModel,
+                models: { [defaultModel]: { alias: "Opus", agentRuntime: { id: "openclaw" } } },
+              },
+            },
+          },
+        }),
+      );
+      expect(result?.config.agents?.defaults?.models?.[defaultModel]).toEqual({
+        alias: "Opus",
+        agentRuntime: { id: preserveExistingDefaultModel ? "openclaw" : "claude-cli" },
+      });
+    },
+  );
+
   it("checks the persistent-effect guard before accepting plugin capabilities", async () => {
     const beforePersistentEffect = vi.fn(async () => {
       throw new Error("setup was cancelled");

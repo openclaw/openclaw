@@ -238,6 +238,7 @@ export async function runCliFallbackCandidate(
                 : resolveRunAuthProfile(params.candidateRun, params.provider, {
                     config: params.runtimeConfig,
                   }),
+              subscriptionOnly: sessionEntry?.subscriptionOnly,
               sessionBinding: cliSessionBinding,
             })
           : resolveRunAuthProfile(params.candidateRun, params.cliExecutionProvider, {

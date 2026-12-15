@@ -172,6 +172,7 @@ export async function runSetupInferenceTurn(params: {
       const { runCliAgent: runCli } = await import("../agents/cli-runner.js");
       result = await runCli({
         ...shared,
+        subscriptionOnly: route.subscriptionOnly,
         executionMode: "side-question",
         cleanupCliLiveSessionOnRunEnd: true,
       });
@@ -215,6 +216,12 @@ export async function runSetupInferenceTurn(params: {
     const winnerError = await resolveSetupInferenceWinnerError(route, result);
     if (winnerError) {
       return failed("unknown", winnerError);
+    }
+    if (route.runner === "cli" && route.subscriptionOnly && successfulAuth?.authProfileId) {
+      return failed(
+        "auth",
+        "Claude Code used a saved credential instead of the native subscription.",
+      );
     }
     if (route.authProfileId && successfulAuth?.authProfileId !== route.authProfileId) {
       return failed(

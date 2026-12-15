@@ -150,7 +150,8 @@ The availability check is also read-only.
 
 ### Login choices
 
-**Connect** in Models requires `credentialOnly: true` plus `appGuidedAuth` or
+**Connect** in Models can launch guided runtime setup with `appGuidedAuth`.
+For a credential-only action, set `credentialOnly: true` plus `appGuidedAuth` or
 `appGuidedSecret`. Choices marked `appGuidedDiscovery`, `manual-only`, or outside
 text-inference onboarding do not become credential-only actions. Descriptor-only
 `setup.providers[].authMethods` entries do not create executable login choices.

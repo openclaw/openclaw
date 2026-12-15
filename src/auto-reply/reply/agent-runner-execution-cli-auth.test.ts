@@ -31,6 +31,7 @@ const googleProfile = "google:managed";
 const nativeProfile = "anthropic:claude-cli";
 const customProfile = "custom-cli:managed";
 const credentials = {
+  "claude-cli:work": { type: "api_key", provider: "claude-cli", key: "synthetic-work-key" },
   [managedProfile]: { type: "token", provider: "claude-cli", token: "synthetic-managed-token" },
   [canonicalProfile]: { type: "token", provider: "anthropic", token: "synthetic-canonical-token" },
   [primaryProfile]: { type: "api_key", provider: "openai", key: "synthetic-primary-key" },
@@ -41,6 +42,17 @@ const credentials = {
 
 describe("executeAgentTurn: CLI credential selection", () => {
   it.each([
+    {
+      name: "keeps the first subscription-only Claude turn native despite a saved CLI API key",
+      subscriptionOnly: true,
+      selected: undefined,
+      source: undefined,
+      primary: "anthropic",
+      provider: "anthropic",
+      backend: "claude-cli",
+      profiles: ["claude-cli:work", canonicalProfile],
+      expected: undefined,
+    },
     {
       name: "selects ordered CLI credentials after an automatic cross-provider fallback",
       selected: primaryProfile,
@@ -177,6 +189,7 @@ describe("executeAgentTurn: CLI credential selection", () => {
     const entry: SessionEntry = {
       sessionId: followupRun.run.sessionId,
       updatedAt: 1,
+      ...("subscriptionOnly" in testCase ? { subscriptionOnly: true } : {}),
       ...("pinned" in testCase
         ? { authProfileOverride: testCase.selected, authProfileOverrideSource: "user" }
         : {}),

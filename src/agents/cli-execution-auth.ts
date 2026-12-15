@@ -156,8 +156,14 @@ export async function resolveCliExecutionAuthSelection(
 }
 
 export async function resolveCliExecutionAuthProfileId(
-  params: Parameters<typeof resolveCliExecutionAuthSelection>[0],
+  params: Parameters<typeof resolveCliExecutionAuthSelection>[0] & { subscriptionOnly?: boolean },
 ): Promise<string | undefined> {
+  if (params.subscriptionOnly) {
+    if (params.cliExecutionProvider !== CLAUDE_CLI_PROVIDER_ID) {
+      throw new CliExecutionAuthProfileError("This subscription requires Claude Code.");
+    }
+    return undefined;
+  }
   const selection = await resolveCliExecutionAuthSelection(params);
   return selection?.kind === "stored" ? selection.profileId : undefined;
 }

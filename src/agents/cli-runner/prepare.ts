@@ -386,9 +386,42 @@ async function prepareCliRunContextWithinReadFence(
       `CLI backend ${backendResolved.id} cannot run with tools disabled because it exposes native tools`,
     );
   }
-  const requestedAuthProfileId = params.authProfileId?.trim() || undefined;
-  let effectiveAuthProfileId =
-    requestedAuthProfileId ?? backendResolved.defaultAuthProfileId?.trim() ?? undefined;
+  const subscriptionOnly = params.subscriptionOnly || params.sessionEntry?.subscriptionOnly;
+  if (subscriptionOnly) {
+    if (backendResolved.id !== "claude-cli" || nodeClaudePlacement) {
+      throw new Error("This subscription requires Claude Code on the Gateway computer.");
+    }
+    const { loadBundledPluginPublicArtifactModuleSync } =
+      await import("../../plugins/public-surface-loader.js");
+    const { probeClaudeCliAuthStatus } = loadBundledPluginPublicArtifactModuleSync<{
+      probeClaudeCliAuthStatus: (params: { command: string; signal?: AbortSignal }) => Promise<{
+        status: string;
+        authMethod?: string;
+        subscriptionType?: string;
+        email?: string;
+      }>;
+    }>({ dirName: "anthropic", artifactBasename: "cli-auth-api.js" });
+    const status = await probeClaudeCliAuthStatus({
+      command: backendResolved.config.command,
+      signal: params.abortSignal,
+    });
+    if (
+      status.status !== "available" ||
+      status.authMethod !== "claude.ai" ||
+      !status.subscriptionType ||
+      !status.email
+    ) {
+      throw new Error(
+        "Could not verify a Claude subscription. Reconnect Claude Code and try again.",
+      );
+    }
+  }
+  const requestedAuthProfileId = subscriptionOnly
+    ? undefined
+    : params.authProfileId?.trim() || undefined;
+  let effectiveAuthProfileId = subscriptionOnly
+    ? undefined
+    : (requestedAuthProfileId ?? backendResolved.defaultAuthProfileId?.trim() ?? undefined);
   let authStore: AuthProfileStore | undefined;
   let resolvedProfileAuth: ResolvedProviderAuth | undefined;
   const loadScopedAuthStore = (profileId?: string) => {
@@ -406,6 +439,7 @@ async function prepareCliRunContextWithinReadFence(
   if (effectiveAuthProfileId) {
     authStore = await loadScopedAuthStore(effectiveAuthProfileId);
   } else if (
+    !subscriptionOnly &&
     backendResolved.autoSelectAuthProfile !== false &&
     (backendResolved.authEpochMode === "profile-only" || backendResolved.prepareExecution)
   ) {

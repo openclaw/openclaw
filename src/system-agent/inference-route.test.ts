@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { assert, describe, expect, it } from "vitest";
+import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as authStore from "../agents/auth-profiles/store-runtime.js";
 import { resolveRunWorkspaceDir } from "../agents/workspace-run.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
@@ -10,6 +11,7 @@ import {
   resolveSystemAgentConfiguredRouteFromConfig as resolveRoute,
 } from "./inference-route.js";
 import { describeSystemAgentConfigConflict } from "./setup-config-snapshot.js";
+import { installSystemAgentClaudeCliBackendTestFixture } from "./system-agent.test-helpers.js";
 
 const model = (id: string) => buildCatalogModel(id, { contextWindow: 8192, maxTokens: 2048 });
 const workspaceAgent = (config: OpenClawConfig, agentId: string, workspaceDir?: string) =>
@@ -65,6 +67,33 @@ function utilityConfig(primary?: string): OpenClawConfig {
 }
 
 describe("resolveSystemAgentConfiguredRouteFromConfig", () => {
+  it("verifies a Claude subscription without selecting a competing saved CLI key", async () => {
+    onTestFinished(installSystemAgentClaudeCliBackendTestFixture());
+    const modelRef = "anthropic/claude-opus-4-8";
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: modelRef,
+          models: { [modelRef]: { agentRuntime: { id: "claude-cli" } } },
+        },
+      },
+      auth: { order: { "claude-cli": ["claude-cli:work"] } },
+    };
+    const load = vi.spyOn(authStore, "loadAuthProfileStoreForRuntimeAsync").mockResolvedValue({
+      version: 1,
+      profiles: {
+        "claude-cli:work": { type: "api_key", provider: "claude-cli", key: "synthetic-work-key" },
+      },
+    });
+    onTestFinished(() => {
+      load.mockRestore();
+    });
+    expect((await resolveRoute(config))?.authProfileId).toBe("claude-cli:work");
+    const verification = await resolveRoute(config, undefined, { subscriptionOnly: true });
+    expect(verification?.provider).toBe("claude-cli");
+    expect(verification?.authProfileId).toBeUndefined();
+  });
+
   it("does not directly load completion execution to select a configured route", () => {
     const source = readFileSync(new URL("./inference-route.ts", import.meta.url), "utf8");
     expect(source).not.toContain("../agents/simple-completion-runtime.js");

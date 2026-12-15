@@ -138,10 +138,11 @@ export function applyOnboardingPrimaryModel(
   config: OpenClawConfig,
   target: OnboardingAgentTarget,
   model: string,
+  agentRuntimeId?: string,
 ): OpenClawConfig {
   const entry = resolveMutableAgentEntry(config, target.agentId);
   if (entry?.model === undefined && config.agents?.ownership !== "explicit") {
-    return applyPrimaryModel(config, model);
+    return applyPrimaryModel(config, model, { agentRuntimeId });
   }
 
   const primary = normalizeAgentModelRefForConfig(model);
@@ -157,7 +158,9 @@ export function applyOnboardingPrimaryModel(
     },
     models: {
       ...models,
-      [primary]: models[primary] ?? {},
+      [primary]: agentRuntimeId
+        ? { ...models[primary], agentRuntime: { id: agentRuntimeId } }
+        : (models[primary] ?? {}),
     },
   });
 }

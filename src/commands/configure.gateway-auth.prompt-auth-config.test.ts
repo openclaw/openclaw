@@ -248,7 +248,7 @@ describe("promptAuthConfig", () => {
       kind: "api_key",
       run: async () => ({
         profiles: [],
-        ...(override ? { defaultModel: recommended } : {}),
+        ...(override ? { defaultModel: recommended, agentRuntimeId: "claude-cli" } : {}),
         configPatch: {
           agents: {
             defaults: {
@@ -294,6 +294,12 @@ describe("promptAuthConfig", () => {
     );
     expect(result.agents?.defaults?.model).toEqual(
       owner === "shared" ? { ...defaultModel, primary: recommended } : defaultModel,
+    );
+    expect(result.agents?.entries?.OPS?.models?.[recommended]?.agentRuntime).toEqual(
+      owner === "agent" ? { id: "claude-cli" } : undefined,
+    );
+    expect(result.agents?.defaults?.models?.[recommended]?.agentRuntime).toEqual(
+      owner === "shared" ? { id: "claude-cli" } : undefined,
     );
     expect(result.agents?.entries?.OPS?.modelPolicy?.allow).toEqual([
       "shared/available",

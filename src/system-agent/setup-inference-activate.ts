@@ -415,12 +415,21 @@ async function verifyAndActivateCandidate(
     ...(staged.modelTarget ? { modelTarget: staged.modelTarget } : {}),
     pluginMetadataPlugins: metadata.plugins,
   };
+  const candidateDeps = {
+    ...routeDeps,
+    subscriptionOnly:
+      params.kind === "provider-auth" && params.authChoice === "claude-subscription",
+  };
   const requestedAgentId = params.agentId ? routeAgentId : undefined;
-  const project = async (config: OpenClawConfig, sourceConfig: OpenClawConfig) => {
+  const project = async (
+    config: OpenClawConfig,
+    sourceConfig: OpenClawConfig,
+    deps = routeDeps,
+  ) => {
     const projection = await projectInferenceRoute(
       materializeRuntimeConfig(config, { manifestRegistry: { plugins: [...metadata.plugins] } }),
       requestedAgentId,
-      routeDeps,
+      deps,
       sourceConfig,
     );
     const providers = Object.entries(projection.models.providers).map(([id, provider]) => [
@@ -433,12 +442,12 @@ async function verifyAndActivateCandidate(
     };
   };
   const projectRoute = (config: OpenClawConfig, sourceConfig: OpenClawConfig) =>
-    project(candidateRouteConfig(config), candidateRouteConfig(sourceConfig));
+    project(candidateRouteConfig(config), candidateRouteConfig(sourceConfig), candidateDeps);
   const resolveRoute = (config: OpenClawConfig, currentSnapshot = snapshot) =>
     resolveSystemAgentConfiguredRouteFromConfig(
       candidateRouteConfig(config),
       requestedAgentId,
-      routeDeps,
+      candidateDeps,
       currentSnapshot,
     );
   const route = await resolveRoute(candidate);
@@ -598,15 +607,7 @@ async function verifyAndActivateCandidate(
       );
     }
     const next = buildCandidate(config);
-    if (
-      !isDeepStrictEqual(
-        await project(
-          candidateRouteConfig(next),
-          candidateRouteConfig(buildCandidate(sourceConfig)),
-        ),
-        verifiedRoute,
-      )
-    ) {
+    if (!isDeepStrictEqual(await projectRoute(next, buildCandidate(sourceConfig)), verifiedRoute)) {
       throw new SetupInferenceOwnerDriftError(
         "The candidate route changed during verification. Retry setup before selecting it as the default.",
       );

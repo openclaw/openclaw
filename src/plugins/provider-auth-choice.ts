@@ -60,6 +60,7 @@ type ApplyProviderAuthChoiceParams = {
 type ApplyProviderAuthChoiceResult = {
   config: OpenClawConfig;
   agentModelOverride?: string;
+  agentRuntimeId?: string;
   utilityModelOverride?: string;
   modelTarget?: "utility";
   retrySelection?: boolean;
@@ -543,6 +544,9 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
     return await consumeAuthenticated({
       config: nextConfig,
       agentModelOverride,
+      ...(agentModelOverride && applied.agentRuntimeId
+        ? { agentRuntimeId: applied.agentRuntimeId }
+        : {}),
     });
   });
 }
@@ -555,12 +559,19 @@ export async function applyAuthChoiceLoadedPluginProvider(
     return null;
   }
   await prepared.persistAuthProfiles();
+  return appliedAuthChoiceResult(prepared);
+}
+
+export function appliedAuthChoiceResult(
+  prepared: ApplyProviderAuthChoiceResult,
+): ApplyProviderAuthChoiceResult {
   return {
     config: prepared.config,
     ...(prepared.utilityModelOverride
       ? { utilityModelOverride: prepared.utilityModelOverride, modelTarget: prepared.modelTarget }
       : {}),
     ...(prepared.agentModelOverride ? { agentModelOverride: prepared.agentModelOverride } : {}),
+    ...(prepared.agentRuntimeId ? { agentRuntimeId: prepared.agentRuntimeId } : {}),
     ...(prepared.retrySelection ? { retrySelection: true } : {}),
   };
 }
