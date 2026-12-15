@@ -591,5 +591,53 @@ defineDiscordVoiceTests(
         await manager.destroy();
       }
     });
+
+    it("logs the projected voice instead of a replicated Google stateless key", async () => {
+      const { loggerInfoMock } = voiceTestMocks;
+      const statelessKey = "voicekey_dummyAbCd+Ef/Gh==";
+      resolveConfiguredRealtimeVoiceProviderMock.mockImplementation((params) => {
+        const provider = { id: "google" };
+        Object.defineProperty(
+          provider,
+          Symbol.for("openclaw.internal.realtime-voice-provider.v1"),
+          {
+            configurable: true,
+            value: {
+              isBrowserSessionConfigured: () => true,
+              projectPublicProjection: ({ config }: { config: Record<string, unknown> }) => {
+                const { voice: _voice, ...rest } = config;
+                return { config: rest };
+              },
+            },
+          },
+        );
+        return {
+          provider,
+          capabilities: {
+            supportsActivationNameGating: false,
+            handlesAgentConsult: true,
+            voices: ["Puck"],
+          },
+          providerConfig: {
+            model: "gemini-4-live",
+            voice: "Puck",
+            ...params?.providerConfigOverrides,
+          },
+        };
+      });
+      createRealtimeVoiceBridgeSessionMock.mockImplementation(() => createRealtimeSessionMock());
+      loggerInfoMock.mockClear();
+      const { manager } = await createJoinedAgentProxyFixture({
+        config: { voice: { realtime: { provider: "google", speakerVoice: statelessKey } } },
+      });
+      try {
+        const logs = loggerInfoMock.mock.calls.map((call) => String(call[0])).join("\n");
+        expect(logs).toContain("discord voice: realtime bridge starting");
+        expect(logs).toContain("voice=default");
+        expect(logs).not.toContain("voicekey_");
+      } finally {
+        await manager.destroy();
+      }
+    });
   },
 );

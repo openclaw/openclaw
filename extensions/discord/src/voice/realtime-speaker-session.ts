@@ -199,7 +199,6 @@ export class DiscordRealtimeSpeakerSession {
       bargeIn,
       minBargeInAudioEndMs,
       resolvedModel,
-      resolvedVoice,
     } = resolveDiscordRealtimeSpeakerConfig({
       accountId: this.params.accountId,
       agentId: this.params.entry.route.agentId,
@@ -344,7 +343,7 @@ export class DiscordRealtimeSpeakerSession {
     }
     const humanParticipantCount = this.humanParticipantCount();
     logger.info(
-      `discord voice: realtime bridge starting mode=${this.params.mode} provider=${resolved.provider.id} model=${resolvedModel ?? "default"} voice=${resolvedVoice ?? "default"} consultPolicy=${consultPolicy} toolPolicy=${toolPolicy} autoRespond=${autoRespondToAudio} wakeNamePolicy=${this.policy.wakeNamePolicy} requireWakeName=${this.isWakeNameRequired(humanParticipantCount)} humanParticipants=${humanParticipantCount} wakeNames=${this.policy.wakeNames.join(",") || "none"} interruptResponse=${interruptResponseOnInputAudio} bargeIn=${bargeIn} minBargeInAudioEndMs=${minBargeInAudioEndMs}`,
+      `discord voice: realtime bridge starting mode=${this.params.mode} provider=${resolved.provider.id} model=${resolvedModel ?? "default"} voice=${selection.voice ?? "default"} consultPolicy=${consultPolicy} toolPolicy=${toolPolicy} autoRespond=${autoRespondToAudio} wakeNamePolicy=${this.policy.wakeNamePolicy} requireWakeName=${this.isWakeNameRequired(humanParticipantCount)} humanParticipants=${humanParticipantCount} wakeNames=${this.policy.wakeNames.join(",") || "none"} interruptResponse=${interruptResponseOnInputAudio} bargeIn=${bargeIn} minBargeInAudioEndMs=${minBargeInAudioEndMs}`,
     );
     this.attachOutputAudioPort();
     await this.bridge.connect();
@@ -355,7 +354,7 @@ export class DiscordRealtimeSpeakerSession {
     this.markProviderGenerationObserved();
     this.playback.drainQueuedExactSpeechMessages();
     logger.info(
-      `discord voice: realtime bridge ready mode=${this.params.mode} provider=${resolved.provider.id} model=${resolvedModel ?? "default"} voice=${resolvedVoice ?? "default"}`,
+      `discord voice: realtime bridge ready mode=${this.params.mode} provider=${resolved.provider.id} model=${resolvedModel ?? "default"} voice=${selection.voice ?? "default"}`,
     );
   }
 

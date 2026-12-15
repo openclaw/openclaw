@@ -179,6 +179,5 @@ export function resolveDiscordRealtimeSpeakerConfig(params: {
     bargeIn,
     minBargeInAudioEndMs,
     resolvedModel: model,
-    resolvedVoice: normalizeOptionalString(resolved.providerConfig.voice),
   };
 }

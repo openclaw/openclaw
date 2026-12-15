@@ -52,7 +52,7 @@ export function projectRealtimeVoicePublicProjection(ctx: {
   providerConfig: Record<string, unknown>;
   config: Record<string, unknown>;
 }): { config: Record<string, unknown> } {
-  const projected = stripReplicatedVoiceAliases(ctx.config, { providerId: "google" });
+  const projected = stripReplicatedVoiceAliases(ctx.config);
   return projected === ctx.config ? { config: ctx.config } : { config: projected };
 }
 

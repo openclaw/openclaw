@@ -20,10 +20,9 @@ import {
 } from "../../talk/provider-internal.js";
 import {
   canonicalizeRealtimeVoiceProviderId,
-  getRealtimeVoiceProvider,
   listRealtimeVoiceProviders,
 } from "../../talk/provider-registry.js";
-import { resolveProviderBoundVoice } from "../../talk/replicated-voice.js";
+import { isReplicatedVoiceId, providerOwnsVoice } from "../../talk/replicated-voice.js";
 import {
   getVoiceProviderConfig,
   providerMatchesId,
@@ -175,13 +174,7 @@ export async function buildTalkRealtimeConfig(
   const configuredVoice =
     normalizeOptionalString(talkRealtime?.speakerVoice) ??
     normalizeOptionalString(talkRealtime?.speakerVoiceId);
-  const canonicalProvider = canonicalizeRealtimeVoiceProviderId(provider, config);
-  const providerVoices = getRealtimeVoiceProvider(canonicalProvider ?? provider, config)?.voices;
-  const voice = resolveProviderBoundVoice({
-    voice: configuredVoice,
-    providerId: canonicalProvider ?? provider,
-    providerVoices,
-  });
+  const voice = configuredVoice;
   return {
     provider,
     providers: providerConfigs,
@@ -367,9 +360,10 @@ export function bindRealtimeVoiceLaunchOptions(params: {
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
   model?: string;
   config?: OpenClawConfig;
+  requestedVoice?: string;
 }): RealtimeVoiceLaunchOptions {
-  const { voice: requestedVoice, ...rest } = params.launchOptions;
-  if (!requestedVoice) {
+  const { voice: launchVoice, ...rest } = params.launchOptions;
+  if (!launchVoice || normalizeOptionalString(params.requestedVoice)) {
     return params.launchOptions;
   }
   const model =
@@ -385,13 +379,16 @@ export function bindRealtimeVoiceLaunchOptions(params: {
       params.provider.voices ??
       []),
   ];
-  const boundVoice = resolveProviderBoundVoice({
-    voice: requestedVoice,
-    providerId:
-      canonicalizeRealtimeVoiceProviderId(params.provider.id, params.config) ?? params.provider.id,
-    providerVoices,
-  });
-  return boundVoice ? { ...params.launchOptions, voice: boundVoice } : rest;
+  const providerId =
+    canonicalizeRealtimeVoiceProviderId(params.provider.id, params.config) ?? params.provider.id;
+  if (
+    !isReplicatedVoiceId(launchVoice) ||
+    providerId === "google" ||
+    providerOwnsVoice(launchVoice, { providerVoices })
+  ) {
+    return params.launchOptions;
+  }
+  return rest;
 }
 
 function pickRealtimeVoiceLaunchOptions(

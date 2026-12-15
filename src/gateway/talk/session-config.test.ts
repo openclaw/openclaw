@@ -76,19 +76,8 @@ it("uses the Talk streaming provider before the Voice Call provider", async () =
   });
 });
 
-it("keeps replicated voice IDs on the Google realtime route", async () => {
+it("keeps the configured voice default for post-resolution launch binding", async () => {
   const statelessKey = "voicekey_AbCd+Ef/Gh==";
-  const openai = await buildTalkRealtimeConfig({
-    talk: {
-      realtime: {
-        provider: "openai",
-        model: "gpt-realtime",
-        speakerVoice: statelessKey,
-      },
-    },
-  });
-  expect(openai.voice).toBeUndefined();
-
   const google = await buildTalkRealtimeConfig({
     talk: {
       realtime: {
@@ -112,20 +101,33 @@ it("keeps replicated voice IDs on the Google realtime route", async () => {
   expect(preset.voice).toBe("alloy");
 });
 
-it("binds launch voices to the resolved provider without dropping provider-owned IDs", async () => {
+it("binds inherited launch voices to the resolved provider without touching explicit choices", async () => {
   const { bindRealtimeVoiceLaunchOptions } = await import("./session-config.js");
-  const base = {
-    provider: { id: "xai", defaultModel: "grok-realtime", voices: ["voice_support", "ara"] },
+  const xai = {
+    provider: { id: "xai", defaultModel: "grok-realtime", voices: [] },
     providerConfig: { model: "grok-realtime" },
   };
   expect(
     bindRealtimeVoiceLaunchOptions({
-      ...base,
+      ...xai,
       launchOptions: { voice: "voicekey_dummyAbCd+Ef/Gh==" },
     }).voice,
   ).toBeUndefined();
   expect(
-    bindRealtimeVoiceLaunchOptions({ ...base, launchOptions: { voice: "voice_support" } }).voice,
+    bindRealtimeVoiceLaunchOptions({
+      provider: { id: "xai", defaultModel: "grok-realtime", voices: [] },
+      providerConfig: { model: "grok-realtime" },
+      launchOptions: { voice: "voice_support" },
+      requestedVoice: "voice_support",
+    }).voice,
+  ).toBe("voice_support");
+  expect(
+    bindRealtimeVoiceLaunchOptions({
+      provider: { id: "xai", defaultModel: "grok-realtime", voices: [] },
+      providerConfig: { model: "grok-realtime" },
+      launchOptions: { voice: "voice_support" },
+      capabilities: { voicesByModel: { "grok-realtime": ["voice_support"] } },
+    }).voice,
   ).toBe("voice_support");
   expect(
     bindRealtimeVoiceLaunchOptions({

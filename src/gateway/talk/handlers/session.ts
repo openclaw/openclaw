@@ -315,6 +315,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           providerConfig: resolution.providerConfig,
           capabilities: resolution.capabilities,
           config: runtimeConfig,
+          requestedVoice: normalizeOptionalString(requested.voice),
         });
         const { model: _model, ...overrides } = boundLaunchOptions;
         const providerConfig =

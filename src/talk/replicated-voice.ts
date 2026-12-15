@@ -26,29 +26,6 @@ export function providerOwnsVoice(
   );
 }
 
-export function resolveProviderBoundVoice(params: {
-  voice?: unknown;
-  providerId?: string;
-  providerVoices?: readonly string[];
-}): string | undefined {
-  const voice = typeof params.voice === "string" ? params.voice.trim() : "";
-  if (!voice) {
-    return undefined;
-  }
-  const ownership = { providerId: params.providerId, providerVoices: params.providerVoices };
-  if (providerOwnsVoice(voice, ownership)) {
-    return voice;
-  }
-  if (
-    isReplicatedVoiceId(voice) &&
-    params.providerId !== undefined &&
-    params.providerId !== "google"
-  ) {
-    return undefined;
-  }
-  return voice;
-}
-
 export function stripReplicatedVoiceAliases<T extends object>(
   config: T,
   ownership?: ReplicatedVoiceOwnership,

@@ -170,6 +170,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       providerConfig: resolution.providerConfig,
       capabilities: providerCapabilities,
       config: runtimeConfig,
+      requestedVoice: normalizeOptionalString(requested.voice),
     });
     const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
       providerCapabilities,
