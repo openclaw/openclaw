@@ -112,10 +112,10 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       ["model", "messages", "tools", "functions", "response_format"].some((key) =>
         Object.hasOwn(extraBody, key),
       ));
-  if (
-    replacesInput ||
-    (extraBody && ("max_tokens" in extraBody || "max_completion_tokens" in extraBody))
-  ) {
+  const payloadOptions = extraBody?.options;
+  const overridesLimit =
+    extraBody && ("max_tokens" in extraBody || "max_completion_tokens" in extraBody);
+  if (replacesInput || overridesLimit || payloadOptions !== undefined) {
     const override = extraBody?.max_tokens ?? extraBody?.max_completion_tokens;
     const bounded =
       !replacesInput &&
@@ -125,8 +125,12 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       Number.isFinite(override) &&
       override > 0;
     wrapped.resolveOutputTokens = async (model, options) => {
-      const base = await resolveOutputTokens?.(model, options);
-      if (!structured && !appliesToModel(model)) {
+      const applies = appliesToModel(model);
+      const base = await resolveOutputTokens?.(
+        model,
+        applies && payloadOptions !== undefined ? { ...options, payloadOptions } : options,
+      );
+      if ((!replacesInput && !overridesLimit) || (!applies && !structured)) {
         return base;
       }
       if (base && typeof base === "object") {

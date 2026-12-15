@@ -1250,6 +1250,20 @@ describe("ollama plugin", () => {
     expect(await wrapped.resolveRequestOutputTokens?.(selected, { maxTokens: 1200 }, 1200)).toEqual(
       { maxTokens: 1200, contextWindow: 32_768 },
     );
+    expect(
+      await wrapped.resolveRequestOutputTokens?.(
+        selected,
+        { payloadOptions: { num_ctx: 28_000 } },
+        1200,
+      ),
+    ).toEqual({ maxTokens: 1200, contextWindow: 28_000 });
+    expect(
+      await wrapped.resolveRequestOutputTokens?.(
+        selected,
+        { payloadOptions: { temperature: 0.1 } },
+        1200,
+      ),
+    ).toBeNull();
     expect(baseStreamFn).toHaveBeenCalledTimes(1);
     expect(onPayload).toHaveBeenCalledOnce();
   });

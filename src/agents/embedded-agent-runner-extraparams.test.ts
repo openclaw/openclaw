@@ -534,6 +534,10 @@ describe("applyExtraParamsToAgent", () => {
     );
     expect(await structured.resolveOutputTokens?.(model, {})).toBeNull();
     expect(await wrap({ messages: [] }, () => 1_200)).toBeNull();
+    const options = { num_ctx: 28_000 };
+    const resolveLimit = vi.fn(() => 1_200);
+    expect(await wrap({ options }, resolveLimit)).toBe(1_200);
+    expect(resolveLimit).toHaveBeenCalledWith(model, { payloadOptions: options });
     expect(await wrap({ max_tokens: 3_000 })).toBeNull();
     expect(await wrap({ max_completion_tokens: 128 }, () => 3_000)).toBe(3_000);
   });

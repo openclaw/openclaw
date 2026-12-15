@@ -16,6 +16,7 @@ import {
   resolveMoonshotThinkingType,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   isOllamaCloudOrigin,
   OLLAMA_CLOUD_BASE_URL,
@@ -304,15 +305,21 @@ export function createConfiguredOllamaCompatStreamWrapper(
       options?.signal?.throwIfAborted();
       return stream(selectedModel, context, options);
     };
-    wrapped.resolveRequestOutputTokens = (_model, _options, transportLimit) => {
-      if (numCtx === undefined) {
+    wrapped.resolveRequestOutputTokens = (_model, { payloadOptions }, transportLimit) => {
+      if (payloadOptions === undefined && numCtx === undefined) {
         return transportLimit;
+      }
+      const params = isRecord(payloadOptions) ? payloadOptions : undefined;
+      const contextWindow =
+        payloadOptions === undefined ? numCtx : resolveOllamaConfiguredNumCtx({ params });
+      if (!contextWindow) {
+        return null;
       }
       const maxTokens =
         transportLimit && typeof transportLimit === "object"
           ? transportLimit.maxTokens
           : transportLimit;
-      return { maxTokens, contextWindow: numCtx };
+      return { maxTokens: params?.num_predict === undefined ? maxTokens : null, contextWindow };
     };
     return wrapped;
   }

@@ -65,6 +65,7 @@ function createProviderOwnedGoogleTransportStreamFn(
 
 type OutputOptions = Pick<SimpleStreamOptions, "maxTokens" | "reasoning" | "thinkingBudgets"> & {
   hasTools?: boolean;
+  payloadOptions?: unknown;
 };
 type OutputLimit =
   | number
