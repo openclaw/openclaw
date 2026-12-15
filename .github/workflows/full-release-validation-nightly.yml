@@ -41,6 +41,7 @@ jobs:
       nightly_label: ${{ steps.nightly.outputs.label }}
       nightly_attempt: ${{ github.run_attempt }}
     permissions:
+      actions: read
       contents: read
     steps:
       - name: Checkout Boat runner tooling
@@ -57,6 +58,16 @@ jobs:
         uses: ./.github/actions/setup-boat
       - name: Setup Crabbox
         run: node --import ./scripts/tsx.mjs scripts/crabbox-setup.mts
+      - name: Recover earlier Boat allocations
+        timeout-minutes: 10
+        uses: ./.github/actions/boat-release-runner
+        with:
+          operation: recover
+          role: nightly
+          api-key: ${{ secrets.BOAT_API_KEY }}
+          boat-org: ${{ vars.BOAT_ORG }}
+          app-id: ${{ vars.BOAT_RUNNER_APP_ID }}
+          app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
       - name: Provision nightly runner
         id: nightly
         uses: ./.github/actions/boat-release-runner

@@ -1,9 +1,9 @@
 name: Boat release runner
-description: Provision or remove one workflow-owned Boat runner.
+description: Recover, provision, or remove one workflow-owned Boat runner.
 
 inputs:
   operation:
-    description: provision or cleanup
+    description: recover, provision, or cleanup
     required: true
   role:
     description: decision, drain, or nightly
@@ -56,6 +56,17 @@ runs:
         private-key: ${{ inputs.app-private-key }}
         owner: ${{ github.repository_owner }}
         permission-organization-self-hosted-runners: write
+
+    - name: Recover earlier Boat allocations
+      if: inputs.operation == 'recover'
+      shell: bash
+      env:
+        BOAT_API_KEY: ${{ inputs.api-key }}
+        BOAT_ORG: ${{ inputs.boat-org }}
+        BOAT_RUNNER_ROLE: ${{ inputs.role }}
+        BOAT_WORKFLOW_TOKEN: ${{ github.token }}
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+      run: node scripts/boat-release-runner.mjs recover "$BOAT_RUNNER_ROLE"
 
     - name: Provision Boat VM
       id: provision

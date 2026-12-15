@@ -23,6 +23,22 @@ const context = {
   },
 };
 
+it("keeps recovery separate from allocation and uses each token for its owner", () => {
+  const recover = step("Recover earlier Boat allocations");
+  expect(recover.if).toBe("inputs.operation == 'recover'");
+  expect(recover.env?.BOAT_WORKFLOW_TOKEN).toBe("${{ github.token }}");
+  expect(recover.env?.GH_TOKEN).toBe("${{ steps.token.outputs.token }}");
+  expect(recover.run).toContain("scripts/boat-release-runner.mjs recover");
+  for (const name of ["Provision Boat VM", "Register ephemeral runner"]) {
+    expect(
+      workflow.evaluateWorkflow(`\${{ ${step(name).if} }}`, {
+        ...context,
+        inputs: { operation: "recover", role: "nightly" },
+      }),
+    ).toBe(false);
+  }
+});
+
 it.skipIf(process.platform === "win32")(
   "writes only the VM receipt with owner-only file permissions",
   () => {
