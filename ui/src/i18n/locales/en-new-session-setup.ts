@@ -248,7 +248,8 @@ const enNewSessionSetup = {
     connectMachineFailed: "Couldn’t create the device connection link. Try again.",
     connectMachineMissingUrl:
       "The Gateway didn’t return a connection link. Select Create new code to try again.",
-    connectMachineUnavailable: "Reconnect to create a connection link.",
+    connectMachineUnavailable:
+      "The Gateway is disconnected. Open Connect a device again once it reconnects.",
     connectMachineTeamHint:
       "Installs a background service that connects this device to your team and can run agent sessions.",
     connectMachineCommandOnly: "Command access only (no agent sessions)",

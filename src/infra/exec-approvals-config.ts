@@ -25,6 +25,7 @@ const persistedExecApprovalPolicySchema = z.looseObject({
   ask: execAskSchema.optional(),
   askFallback: execSecuritySchema.optional(),
   autoAllowSkills: z.boolean().optional(),
+  allowAlways: z.boolean().optional(),
 });
 function normalizePersistedAllowlistSource(value: string): "allow-always" | undefined {
   return value === "allow-always" ? value : undefined;
@@ -103,6 +104,7 @@ export const DEFAULT_SECURITY: ExecSecurity = "full";
 export const DEFAULT_ASK: ExecAsk = "off";
 export const DEFAULT_EXEC_APPROVAL_ASK_FALLBACK: ExecSecurity = "deny";
 export const DEFAULT_AUTO_ALLOW_SKILLS = false;
+export const DEFAULT_ALLOW_ALWAYS = true;
 const EXEC_APPROVALS_FILE = "exec-approvals.json";
 const EXEC_APPROVALS_SOCKET = "exec-approvals.sock";
 function resolveExecApprovalsStateDir(env: NodeJS.ProcessEnv = process.env): {
@@ -162,6 +164,7 @@ const diagnosticFields = new Set([
   "ask",
   "askFallback",
   "autoAllowSkills",
+  "allowAlways",
   "allowlist",
   "mcpTools",
   "server",
@@ -326,6 +329,7 @@ function mergeLegacyAgent(
     ask: current.ask ?? legacy.ask,
     askFallback: current.askFallback ?? legacy.askFallback,
     autoAllowSkills: current.autoAllowSkills ?? legacy.autoAllowSkills,
+    allowAlways: current.allowAlways ?? legacy.allowAlways,
     allowlist: allowlist.length > 0 ? allowlist : undefined,
     mcpTools:
       current.mcpTools || legacy.mcpTools
@@ -409,7 +413,13 @@ function sanitizeExecApprovalPolicy(
   const security = sanitizePolicyEnum(policy?.security, execSecuritySchema.options);
   const ask = sanitizePolicyEnum(policy?.ask, execAskSchema.options);
   const askFallback = sanitizePolicyEnum(policy?.askFallback, execSecuritySchema.options);
-  return { security, ask, askFallback, autoAllowSkills: policy?.autoAllowSkills };
+  return {
+    security,
+    ask,
+    askFallback,
+    autoAllowSkills: policy?.autoAllowSkills,
+    allowAlways: policy?.allowAlways,
+  };
 }
 
 export function normalizeExecApprovalsInternal(file: ExecApprovalsFile): ExecApprovalsFile {
