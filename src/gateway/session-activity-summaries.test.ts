@@ -1233,7 +1233,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       vi.spyOn(activeRuns, "resolveVisibleActiveSessionRunState").mockImplementation((params) =>
         params.canonicalKey === resumed.target.key ? { active: true } : resolveActive(params),
       );
+      time.setTime(time.clock.now() + 16 * 60_000);
       await ensureRecap(third.target);
+      expect(time.armedAtMs).toBe(time.clock.now() + 60_000);
       expect(pair.every((signal) => !signal.aborted)).toBe(true);
       await advance(1);
       await vi.waitFor(() => expect(pair.map((signal) => signal.aborted)).toEqual([true, false]));

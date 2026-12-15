@@ -8,12 +8,13 @@ it("keeps a replacement activity subscription when an old disposer runs again", 
   unsubscribe();
   const active = vi.fn();
   const stop = onLlmRequestActivity(signal, active);
+  const duplicate = onLlmRequestActivity(signal, active);
   try {
     unsubscribe();
     notifyLlmRequestActivity(signal, false);
     expect(retired).not.toHaveBeenCalled();
     expect(active).toHaveBeenCalledExactlyOnceWith(false, undefined);
-    stop();
+    duplicate();
     notifyLlmRequestActivity(signal);
     expect(active).toHaveBeenCalledOnce();
   } finally {

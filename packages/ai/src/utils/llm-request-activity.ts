@@ -1,5 +1,6 @@
-type ActivityListener = (progress?: boolean, progressTimeoutMs?: number) => void;
-const requestActivityListeners = new WeakMap<AbortSignal, Set<ActivityListener>>();
+type ActivityListener = (progress: boolean, progressTimeoutMs?: number) => void;
+type RawListener = (progress?: boolean, progressTimeoutMs?: number) => void;
+const requestActivityListeners = new WeakMap<AbortSignal, Map<ActivityListener, RawListener>>();
 
 export function notifyLlmRequestActivity(
   signal: AbortSignal | undefined,
@@ -9,16 +10,13 @@ export function notifyLlmRequestActivity(
   if (!signal) {
     return;
   }
-  for (const listener of requestActivityListeners.get(signal) ?? []) {
+  for (const listener of requestActivityListeners.get(signal)?.values() ?? []) {
     listener(progress, progressTimeoutMs);
   }
 }
 
-export function onLlmRequestActivity(
-  signal: AbortSignal,
-  listener: (progress: boolean, progressTimeoutMs?: number) => void,
-): () => void {
-  return subscribe(signal, (progress, timeout) => listener(progress ?? true, timeout));
+export function onLlmRequestActivity(signal: AbortSignal, listener: ActivityListener): () => void {
+  return subscribe(signal, (progress, timeout) => listener(progress ?? true, timeout), listener);
 }
 
 export function onLlmRequestProgress(signal: AbortSignal, listener: () => void): () => void {
@@ -29,13 +27,19 @@ export function onLlmRequestProgress(signal: AbortSignal, listener: () => void):
   });
 }
 
-function subscribe(signal: AbortSignal, listener: ActivityListener): () => void {
-  const listeners = requestActivityListeners.get(signal) ?? new Set<ActivityListener>();
-  listeners.add(listener);
+function subscribe(signal: AbortSignal, listener: RawListener, key: ActivityListener = listener) {
+  const listeners =
+    requestActivityListeners.get(signal) ?? new Map<ActivityListener, RawListener>();
+  const registered = listeners.get(key) ?? listener;
+  listeners.set(key, registered);
   requestActivityListeners.set(signal, listeners);
 
   return () => {
-    if (listeners.delete(listener) && listeners.size === 0) {
+    if (listeners.get(key) !== registered) {
+      return;
+    }
+    listeners.delete(key);
+    if (listeners.size === 0) {
       requestActivityListeners.delete(signal);
     }
   };

@@ -156,7 +156,7 @@ export function createSessionActivitySummaries(deps: {
   let pumpJob: GatewayScheduledJob | undefined;
   const owner = Symbol("activity-summary-owner");
   let disposed = false;
-  const now = () => deps.scheduler.now();
+  const now = () => deps.scheduler.monotonicNow();
   const prepareRoute = (agentId: string, entry: SessionEntry) => {
     const cfg = deps.getConfig();
     return sessionUtilityConfigRevision(cfg)
@@ -556,7 +556,7 @@ export function createSessionActivitySummaries(deps: {
         version: 1,
         formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
         text,
-        updatedAt: now(),
+        updatedAt: deps.scheduler.now(),
         sessionId: state.sessionId,
         lifecycleRevision: state.lifecycleRevision,
         generation: snapshot.snapshot.generation ?? null,
@@ -622,7 +622,11 @@ export function createSessionActivitySummaries(deps: {
                 candidate && typeof candidate === "object"
                   ? Object.getOwnPropertyDescriptor(candidate, "retryAfterMs")?.value
                   : undefined;
-              const parsed = resolveRetryAfterMs(formatErrorMessage(candidate), now(), candidate);
+              const parsed = resolveRetryAfterMs(
+                formatErrorMessage(candidate),
+                deps.scheduler.now(),
+                candidate,
+              );
               return typeof direct === "number" && direct >= 0
                 ? Math.max(direct, parsed ?? 0)
                 : parsed;
@@ -666,23 +670,33 @@ export function createSessionActivitySummaries(deps: {
       }
       let earliest = Infinity;
       let route: ReturnType<typeof prepareRoute> | undefined;
+      const wait = full ? MAX_QUEUE_WAIT_MS : 0;
+      const due = (readyAt: number) => {
+        const at = readyAt + wait;
+        if (at <= now()) {
+          return true;
+        }
+        earliest = Math.min(earliest, at);
+        return false;
+      };
       const index = queue.findIndex((candidate) => {
+        if (!due(full ? Math.max(candidate.readyAt, saturatedAt) : candidate.readyAt)) {
+          return false;
+        }
         if (!current(candidate)) {
           return true;
         }
         route = prepareRoute(candidate.agentId, candidate.entry);
         const { ref } = route;
-        const readyAt = Math.max(candidate.readyAt, ref ? (modelBackoffs.get(ref)?.until ?? 0) : 0);
-        const at = full ? Math.max(readyAt, saturatedAt) + MAX_QUEUE_WAIT_MS : readyAt;
-        earliest = Math.min(earliest, at);
-        return at <= now();
+        const backoff = ref && modelBackoffs.get(ref);
+        return !backoff || due(backoff.until);
       });
       if (index < 0) {
         if (Number.isFinite(earliest)) {
           pumpJob = runInDetachedAsyncContext(() =>
             deps.scheduler.schedule({
               id: "session-activity-summary-pump",
-              atMs: earliest,
+              delayMs: Math.max(0, earliest - now()),
               run: pump,
             }),
           );
