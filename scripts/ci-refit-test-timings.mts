@@ -373,6 +373,10 @@ async function main() {
       logs: run.logs,
       completeInventory:
         (run.source === "main" || run.source === "release") && run.conclusion === "success",
+      selectedInventory:
+        run.source === "pull-request" ||
+        run.source === "packed-release" ||
+        run.source === "tooling",
       changedUiFiles,
       ...(run.source === "pull-request" ? { pullRequestMergeRef: true } : {}),
     };
