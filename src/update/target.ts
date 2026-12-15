@@ -38,7 +38,7 @@ import {
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
 import { resolveGitReleaseCheckout } from "./git-wrapper.js";
-import { readNestedGitSlot } from "./serving-release.js";
+import { inspectGitObject, readNestedGitSlot } from "./serving-release.js";
 import { readTrial, resolvePrefix } from "./store.js";
 
 export type UpdateTarget = {
@@ -65,11 +65,8 @@ export async function resolveGitPin(
     return nested || (!restart && !channel) ? { sha } : undefined;
   }
 
-  const probe = await executeGitCommand(root, ["cat-file", "--batch-check"], {
-    input: `${sha}\n`,
-    timeoutMs: Math.min(timeoutMs, 10_000),
-  });
-  if (probe.code === 0 && probe.stdout.trim() === `${sha} missing`) {
+  const [, type] = await inspectGitObject(root, sha, Math.min(timeoutMs, 10_000));
+  if (type === "missing") {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
     return { sha, upstream: status.git?.upstream };
   }

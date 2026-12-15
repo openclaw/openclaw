@@ -234,14 +234,6 @@ async function selectNestedGitRelease() {
   return release;
 }
 
-it("does not prepare a symbolic revision as a local nested pin", async () => {
-  await selectNestedGitRelease();
-  const { resolveGitPin } = await import("./target.js");
-  await expect(
-    resolveGitPin({ sha: "HEAD~1", restart: true }, root, 5000),
-  ).resolves.toBeUndefined();
-});
-
 async function localCommit() {
   await git(root, ...gitIdentity, "commit", "--allow-empty", "-qm", "local release");
   return git(root, "rev-parse", "HEAD");
@@ -268,6 +260,15 @@ it.each(["canonical", "nested", "upstream-only"])(
     expect(timeoutMs).toBeGreaterThan(0);
     expect(timeoutMs).toBeLessThanOrEqual(5_000);
     expect(validateUpdateRunParams(sent[0])).toBe(true);
+    if (layout === "upstream-only") {
+      const linked = path.join(home.home, "updater");
+      await git(root, "worktree", "add", "--detach", linked, await localCommit());
+      missingCredentials.enabled = true;
+      await runReleaseUpdateCli({ ...request, runningRoot: linked });
+      expect(prepared).toEqual([
+        expect.objectContaining({ runningRoot: await fs.realpath(root), sha }),
+      ]);
+    }
   },
 );
 

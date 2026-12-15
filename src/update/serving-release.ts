@@ -7,7 +7,8 @@ import {
   gatewayServiceCommandOverlapsPhysicalInstallation,
 } from "../daemon/service-layout.js";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { resolveLoadedCommitHash } from "../infra/git-commit.js";
+import { gitCommitPrefixesMatch, resolveLoadedCommitHash } from "../infra/git-commit.js";
+import { executeGitCommand } from "../infra/git-exec.js";
 import { gitReleaseSlot, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import {
   packageReleaseGlobalRoot,
@@ -49,6 +50,22 @@ export async function readReleaseSchemas(root: string) {
   );
 }
 
+export async function inspectGitObject(root: string, sha: string, timeoutMs: number) {
+  const args = ["cat-file", "--batch-check=%(objectname) %(objecttype)"];
+  const result = await executeGitCommand(root, args, { input: `${sha}\n`, timeoutMs });
+  return result.code === 0 ? result.stdout.trim().split(" ") : [];
+}
+
+async function servingCommit(root: string) {
+  const sha = await readBuiltRuntimeCommit(root);
+  const nested = path.basename(path.dirname(root)) === "node_modules";
+  if (!nested || !sha || sha.length === 40 || !/^[a-f0-9]{7,63}$/iu.test(sha)) {
+    return sha;
+  }
+  const [commit, type] = await inspectGitObject(root, sha, 10_000);
+  return type === "commit" && commit && gitCommitPrefixesMatch(commit, sha) ? commit : null;
+}
+
 export async function readNestedGitSlot(prefix: string, restart = false) {
   const slot = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
   const nested = readPackageReleaseSlotSync(slot);
@@ -59,7 +76,7 @@ export async function readNestedGitSlot(prefix: string, restart = false) {
   const selected = readPackageReleaseSlotSync(canonical);
   const root = selected?.releaseRoot ?? (await fs.realpath(canonical).catch(ignoreMissingPath));
   if (root && root !== nested.releaseRoot) {
-    const sha = selected && (await readBuiltRuntimeCommit(nested.releaseRoot));
+    const sha = selected && (await servingCommit(nested.releaseRoot));
     if (!sha || sha !== (await readBuiltRuntimeCommit(root))) {
       return undefined;
     }
@@ -132,7 +149,7 @@ export async function captureServingRelease(params: {
   return {
     root: capture.release.path,
     version: capture.release.version,
-    sha: await readBuiltRuntimeCommit(capture.release.path),
+    sha: await servingCommit(capture.release.path),
     schemas: await readReleaseSchemas(capture.release.path),
     selection: { slot, capture, sourceRollback: !selected },
   };
@@ -165,7 +182,7 @@ export async function verifyServingRelease(release: ServingRelease, env?: NodeJS
   const actual = await capturePackageReleaseSlot(release.selection.slot);
   if (
     !isDeepStrictEqual(actual, release.selection.capture) ||
-    (await readBuiltRuntimeCommit(release.root)) !== release.sha ||
+    (await servingCommit(release.root)) !== release.sha ||
     !isDeepStrictEqual(await readReleaseSchemas(release.root), release.schemas)
   ) {
     throw new Error(

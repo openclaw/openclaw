@@ -40,6 +40,7 @@ import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
 import { markForwarding } from "./attach-launcher.js";
 import { updateSystemServicePackage } from "./cli-system-service.js";
+import { resolveGitReleaseCheckout } from "./git-wrapper.js";
 import {
   checkUpdateInstallationSlot,
   detectUpdateInstall,
@@ -404,14 +405,22 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let expiredBeforeRestart = false;
   try {
     let restartConnection: RestartConnection | null | undefined;
+    if (opts.firstDevSwitch) {
+      requireUpdateBudget(deadline);
+      opts.firstDevSwitch.assertOptions?.();
+      if (opts.restart) {
+        restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
+      }
+      await saveChannel();
+    }
+    const root =
+      !request && gitPin?.upstream
+        ? await resolveGitReleaseCheckout(runningRoot, runningRoot, requireUpdateBudget(deadline))
+        : runningRoot;
+    const local = { ...opts, runningRoot: root };
     record = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
-      : await updateWithoutGateway(opts, deadline, installStatus, pin, async () => {
-          if (opts.restart) {
-            restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
-          }
-          await saveChannel();
-        });
+      : await updateWithoutGateway(local, deadline, installStatus, pin);
     const restartLocally =
       !request && prepareLocally && opts.restart && !pendingSyncFailure(record);
     if (restartLocally && record && isPendingActivation(record)) {
@@ -731,27 +740,18 @@ async function updateWithoutGateway(
   deadline: ReleaseUpdateDeadline,
   installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
   pin: string | undefined,
-  beforeFirstSwitch: () => Promise<void>,
 ) {
   requireUpdateBudget(deadline);
-  if (opts.firstDevSwitch) {
-    opts.firstDevSwitch.assertOptions?.();
-    await beforeFirstSwitch();
-  }
-  const { runId } = await createUpdateRunAsync({
-    trigger: "cli",
-    before: pin ? {} : { version: VERSION },
-  });
+  const before = pin ? {} : { version: VERSION };
+  const { runId } = await createUpdateRunAsync({ trigger: "cli", before });
   if (!opts.json) {
     defaultRuntime.log(`Update run: ${runId}`);
   }
   const channel =
     opts.channel ??
     opts.storedChannel ??
-    resolveEffectiveUpdateChannel({
-      currentVersion: VERSION,
-      ...(await installStatus()).status,
-    }).channel;
+    resolveEffectiveUpdateChannel({ currentVersion: VERSION, ...(await installStatus()).status })
+      .channel;
   const outcome = await prepareUpdate({
     runId,
     runningRoot: opts.runningRoot,

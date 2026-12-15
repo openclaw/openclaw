@@ -16,6 +16,7 @@ import {
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import { mutateConfigFileWithRetry, withConfigMutationExclusive } from "../config/mutate.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { gitReleaseSlot, servingGitReleaseSlot } from "../infra/git-release-paths.js";
@@ -55,45 +56,14 @@ import { forecastStateDatabaseCheck } from "../state/state-database-check-adviso
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import type { checkRelease } from "./check-release.js";
-import {
-  checkUpdateInstallationSlot,
-  gitPinDowngradeRisk,
-  readGitPinInstallation,
-  detectUpdateInstall,
-  isNodeOnlyUpdateInstallation,
-  resolveInstalledPackageFrontend,
-} from "./installation-identity.js";
+import * as installation from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
-import {
-  captureServingRelease,
-  readNestedGitSlot,
-  readReleaseSchemas,
-  verifyServingRelease,
-  type ServingRelease,
-} from "./serving-release.js";
-import {
-  acquireUpdateLock,
-  allocateStaging,
-  createTrialPending,
-  hasReleaseUpdateOwner,
-  publishStaging,
-  readTrial,
-  removeTrial,
-  resolvePrefix,
-  switchLink,
-  syncTrial,
-  type Trial,
-} from "./store.js";
-import {
-  gitTargetIsCurrent,
-  gitTargetSupportsReleaseUpdates,
-  resolveTarget,
-  resolveTargetKind,
-  type UpdateTarget,
-} from "./target.js";
+import * as selection from "./serving-release.js";
+import * as store from "./store.js";
+import * as targets from "./target.js";
 
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
@@ -107,7 +77,7 @@ export function writeUpdateChannel(channel: UpdateChannel | undefined, preserveW
     });
   return preserveWriter
     ? withConfigMutationExclusive(async (cfg) => {
-        const slot = servingGitReleaseSlot(resolvePrefix());
+        const slot = servingGitReleaseSlot(store.resolvePrefix());
         const version =
           cfg.meta?.lastTouchedVersion ?? (await gitRuntime.readServingBuildVersion(slot));
         return write(version ?? undefined);
@@ -141,13 +111,13 @@ export async function prepareUpdate(params: {
   const remainingMs = () => Math.max(1, deadline - Date.now());
   const { runId, channel, acceptCapabilities, requestedChannel, sha, tag } = params;
   const env = params.env ?? process.env;
-  const prefix = resolvePrefix(env);
+  const prefix = store.resolvePrefix(env);
   const node = params.node ?? process.execPath;
   const recordStep = (step: UpdateRunStep) => recordUpdateRunStepAsync(runId, step, { env });
   const recordPhase = (phase: UpdateRunPhase, patch: UpdateRunPhasePatch = {}) =>
     recordUpdateRunPhaseAsync(runId, phase, patch, { env });
   const finishRun = (result: FinishUpdateRunInput) => finishUpdateRunAsync(runId, result, { env });
-  let supersededTrial: Trial | undefined;
+  let supersededTrial: store.Trial | undefined;
   const interrupt = (id: string) =>
     finishUpdateRunAsync(id, { status: "failed", reason: "interrupted" }, { env });
   const interruptSuperseded = async (id: string) => {
@@ -163,16 +133,16 @@ export async function prepareUpdate(params: {
     await recordStep(step);
     return plugins?.changed === true;
   };
-  const current = async (version: string, selected: ServingRelease): Promise<UpdateRunOutcome> => {
-    await verifyServingRelease(selected);
-    if (supersededTrial && isDeepStrictEqual(await readTrial(prefix), supersededTrial)) {
+  const current = async (version: string, selected: selection.ServingRelease) => {
+    await selection.verifyServingRelease(selected);
+    if (supersededTrial && isDeepStrictEqual(await store.readTrial(prefix), supersededTrial)) {
       await interruptSuperseded(supersededTrial.runId);
-      await removeTrial(prefix);
+      await store.removeTrial(prefix);
     }
     const pluginsChanged = await maintainPlugins(selected.root);
     await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = undefined;
-    return { status: "current", version, pluginsChanged };
+    return { status: "current" as const, version, pluginsChanged };
   };
   const fail = async (reason: string, message: string, output?: string) => {
     const detail = output
@@ -189,8 +159,8 @@ export async function prepareUpdate(params: {
   };
   const timedOut = () =>
     fail("timeout", "The update timed out before staging the release. Run the update again.");
-  const resolveCandidate = (options: Parameters<typeof resolveTarget>[0]) =>
-    resolveTarget(options).catch((error: unknown) => {
+  const resolveCandidate = (options: Parameters<typeof targets.resolveTarget>[0]) =>
+    targets.resolveTarget(options).catch((error: unknown) => {
       throw error instanceof UpdatePreMutationError
         ? error
         : new UpdatePreMutationError("no-target", `No update target: ${formatErrorMessage(error)}`);
@@ -211,12 +181,12 @@ export async function prepareUpdate(params: {
     await fs.rm(path.dirname(root), { recursive: true, force: true }).catch(() => undefined);
   };
   try {
-    const lock = await acquireUpdateLock({ runId, deadlineMs: timeoutMs }, prefix);
+    const lock = await store.acquireUpdateLock({ runId, deadlineMs: timeoutMs }, prefix);
     if (!lock.acquired) {
       return await fail("update-running", `Update ${lock.lock.runId} is already running.`);
     }
     try {
-      const trial = await readTrial(prefix);
+      const trial = await store.readTrial(prefix);
       if (trial?.phase === "trial" || trial?.phase === "restoring") {
         return await fail(
           "update-running",
@@ -225,11 +195,11 @@ export async function prepareUpdate(params: {
       }
       supersededTrial = trial?.phase === "pending" ? trial : undefined;
       const superseded = supersededTrial?.runId;
-      await checkUpdateInstallationSlot(params.runningRoot, env);
+      await installation.checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
       const pin = params.gitPin;
-      let target: UpdateTarget | undefined;
-      let owner: Awaited<ReturnType<typeof readGitPinInstallation>>;
+      let target: targets.UpdateTarget | undefined;
+      let owner: Awaited<ReturnType<typeof installation.readGitPinInstallation>>;
       if (pin) {
         target = await resolveCandidate({
           kind: "git",
@@ -238,9 +208,12 @@ export async function prepareUpdate(params: {
           ...(sha ? { sha } : { tag: pin.ref }),
           timeoutMs: remainingMs(),
         });
-        owner = await readGitPinInstallation(params.runningRoot, env);
+        owner = await installation.readGitPinInstallation(params.runningRoot, env);
         const currentVersion = owner ? owner.version : params.runningVersion;
-        if (!pin.yes && gitPinDowngradeRisk(currentVersion, target.version) !== false) {
+        if (
+          !pin.yes &&
+          installation.gitPinDowngradeRisk(currentVersion, target.version) !== false
+        ) {
           await recordPhase("requested", { before: { version: currentVersion } });
           const controller = new AbortController();
           const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort());
@@ -267,9 +240,10 @@ export async function prepareUpdate(params: {
       }
       const firstSwitch = params.firstDevSwitch;
       const gitPin = sha && isFullGitObjectId(sha) && !firstSwitch;
-      const gitTarget = resolveTargetKind("git", requestedChannel) === "git";
-      const legacyPin = !trial && gitPin && gitTarget && (await readNestedGitSlot(prefix));
-      const serving = await captureServingRelease({
+      const gitTarget = targets.resolveTargetKind("git", requestedChannel) === "git";
+      const legacyPin =
+        !trial && gitPin && gitTarget && (await selection.readNestedGitSlot(prefix));
+      const serving = await selection.captureServingRelease({
         runningRoot: owner?.root ?? params.runningRoot,
         runningVersion: owner?.version ?? params.runningVersion,
         prefix,
@@ -290,12 +264,9 @@ export async function prepareUpdate(params: {
       }
       await settleTrialHistory(trial, undefined, env);
       const excludeRunIds = superseded ? [runId, superseded] : [runId];
+      const query = { active: true, limit: 100, excludeRunIds };
       for (;;) {
-        const unfinished = await listUpdateRunsAsync(
-          { active: true, limit: 100, excludeRunIds },
-          { env },
-          { current: true },
-        );
+        const unfinished = await listUpdateRunsAsync(query, { env }, { current: true });
         if (unfinished.length === 0) {
           break;
         }
@@ -309,11 +280,15 @@ export async function prepareUpdate(params: {
       });
       const install = missingGit
         ? ({ kind: "package" } as const)
-        : await detectUpdateInstall(runningRoot);
+        : await installation.detectUpdateInstall(runningRoot);
       const packageInstall = install.kind === "package";
-      const targetKind = resolveTargetKind(install.kind, requestedChannel);
-      const residentPackage = packageInstall && (await hasReleaseUpdateOwner(env));
-      if (packageInstall && !residentPackage && (await isNodeOnlyUpdateInstallation(env))) {
+      const targetKind = targets.resolveTargetKind(install.kind, requestedChannel);
+      const residentPackage = packageInstall && (await store.hasReleaseUpdateOwner(env));
+      if (
+        packageInstall &&
+        !residentPackage &&
+        (await installation.isNodeOnlyUpdateInstallation(env))
+      ) {
         return await fail(
           "package-installer-owned",
           "No local Gateway can activate a release trial on this node-only installation. Nothing was staged. Rerun openclaw update to use its package installer.",
@@ -352,7 +327,7 @@ export async function prepareUpdate(params: {
         }
       }
       const frontend = tag?.startsWith("file:")
-        ? await resolveInstalledPackageFrontend(path.resolve(tag.slice(5)))
+        ? await installation.resolveInstalledPackageFrontend(path.resolve(tag.slice(5)))
         : undefined;
       if (pin && requestedChannel && requestedChannel !== pin.previousChannel) {
         if (Date.now() >= deadline) {
@@ -364,7 +339,7 @@ export async function prepareUpdate(params: {
       if (pin && Date.now() >= deadline) {
         return await timedOut();
       }
-      const staging = await allocateStaging({}, prefix);
+      const staging = await store.allocateStaging({}, prefix);
       candidateRoot = staging.releaseRoot;
       if (firstSwitch) {
         const unsupported = await describeUnsupportedGit(runCommandWithTimeout, {
@@ -414,7 +389,7 @@ export async function prepareUpdate(params: {
             })
           : !firstSwitch &&
             !(pin && sha && (superseded || serving.selection?.sourceRollback)) &&
-            (await gitTargetIsCurrent(target, servingSha, remainingMs()));
+            (await targets.gitTargetIsCurrent(target, servingSha, remainingMs()));
       if (alreadyCurrent) {
         return await current(target.version, serving);
       }
@@ -435,13 +410,11 @@ export async function prepareUpdate(params: {
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
-      await verifyServingRelease(serving, env);
+      await selection.verifyServingRelease(serving, env);
       if (target.kind === "git") {
-        const supported = await gitTargetSupportsReleaseUpdates(
-          target.checkout,
-          target.sha,
-          remainingMs(),
-        ).catch(() => undefined);
+        const supported = await targets
+          .gitTargetSupportsReleaseUpdates(target.checkout, target.sha, remainingMs())
+          .catch(() => undefined);
         if (supported === undefined) {
           return await fail(
             "git-target-lookup-failed",
@@ -570,8 +543,8 @@ export async function prepareUpdate(params: {
           verdict.detail,
         );
       }
-      await verifyServingRelease(serving);
-      const releaseRoot = await publishStaging(staging);
+      await selection.verifyServingRelease(serving);
+      const releaseRoot = await store.publishStaging(staging);
       candidateRoot = releaseRoot;
       if (target.kind === "git") {
         const repair = ["git", "-C", target.checkout, "worktree", "repair", releaseRoot];
@@ -587,10 +560,8 @@ export async function prepareUpdate(params: {
           const rollbackSha =
             owner?.version === null && owner.root === serving.root ? serving.sha : servingSha;
           if (!rollbackSha || !isFullGitObjectId(rollbackSha)) {
-            return await fail(
-              "release-check-failed",
-              "Could not identify the running Git build for rollback.",
-            );
+            const message = "Could not identify the running Git build for rollback.";
+            return await fail("release-check-failed", message);
           }
           const dirs = await createGitReleaseDirs(prefix);
           rollbackRoot = dirs.releaseRoot;
@@ -623,7 +594,7 @@ export async function prepareUpdate(params: {
         }
       }
       const downgrade = servingVersion && (compareSemverStrings(servingVersion, version) ?? 0) > 0;
-      const schemas = downgrade && (await readReleaseSchemas(releaseRoot));
+      const schemas = downgrade && (await selection.readReleaseSchemas(releaseRoot));
       const servingSchemas = knownBuild && serving.schemas;
       const maintainBeforeTrial =
         downgrade &&
@@ -632,8 +603,8 @@ export async function prepareUpdate(params: {
             schemas.state <= servingSchemas.state &&
             schemas.agent <= servingSchemas.agent));
       if (rollbackRoot) {
-        await verifyServingRelease(serving, env);
-        await switchLink(rollbackRoot, prefix, serving.root);
+        await selection.verifyServingRelease(serving, env);
+        await store.switchLink(rollbackRoot, prefix, serving.root);
         layoutRebuilt = true;
       }
       const warnings: string[] = [];
@@ -673,7 +644,7 @@ export async function prepareUpdate(params: {
           ...(buildId ? { buildId } : {}),
         },
       });
-      await verifyServingRelease(serving, env);
+      await selection.verifyServingRelease(serving, env);
       if (rollbackRoot && !(await selectsRollback(rollbackRoot))) {
         return await fail("release-selection-mismatch", "The build changed. Retry the update.");
       }
@@ -682,23 +653,25 @@ export async function prepareUpdate(params: {
       let syncFailed = false;
       candidateRoot = undefined;
       try {
-        await createTrialPending({ ...pending, target: trialTarget }, prefix);
+        await store.createTrialPending({ ...pending, target: trialTarget }, prefix);
       } catch (error) {
-        if ((await readTrial(prefix))?.target !== trialTarget) {
+        if (
+          !(error instanceof store.TrialSyncError) &&
+          (await store.readTrial(prefix))?.target !== trialTarget
+        ) {
           candidateRoot = releaseRoot;
           throw error;
         }
         syncFailed =
           !firstSwitch &&
-          (!legacyPin || (await syncTrial(prefix).catch(() => null))?.status !== "synced");
+          (!legacyPin || (await store.syncTrial(prefix).catch(() => null))?.status !== "synced");
       }
       undoPinChannel = undefined;
       if (checkout && legacyPin) {
         await markForwarding(checkout, launcher, prefix).catch((error: unknown) => {
           const detail = `Update queued; checkout attachment failed: ${formatErrorMessage(error)}.`;
-          return recordStep({ step: "checkout-forwarding", status: "failed", detail }).catch(
-            console.warn,
-          );
+          const step = "checkout-forwarding";
+          return recordStep({ step, status: "failed", detail }).catch(console.warn);
         });
       }
       if (superseded) {
@@ -724,7 +697,9 @@ export async function prepareUpdate(params: {
           await discardBuild(candidateRoot);
         }
         if (rollbackRoot && !layoutRebuilt) {
-          layoutRebuilt = await selectsRollback(rollbackRoot).catch(() => false);
+          layoutRebuilt = await selectsRollback(rollbackRoot).catch(
+            (e) => !hasErrnoCode(e, "ENOENT"),
+          );
           if (!layoutRebuilt) {
             await discardBuild(rollbackRoot);
           }

@@ -77,7 +77,7 @@ async function selectedRelease({ nested = false, failBuild = false, native = fal
     await git("worktree", "add", "--detach", dir, commit);
     const dist = path.join(dir, "dist");
     await fs.mkdir(dist);
-    const info = { version, commit, buildId };
+    const info = { version, commit: native && version ? commit.slice(0, 9) : commit, buildId };
     await fs.writeFile(path.join(dist, "build-info.json"), JSON.stringify(info));
     return fs.realpath(dir);
   };

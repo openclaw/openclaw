@@ -115,6 +115,8 @@ async function readJson<T>(file: string): Promise<T | null> {
   return raw === undefined ? null : (JSON.parse(raw) as T);
 }
 
+export class TrialSyncError extends Error {}
+
 export async function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {
   const file = path.join(prefix, "releases", ".trial");
   await fs.mkdir(path.dirname(file), { recursive: true });
@@ -127,7 +129,9 @@ export async function writeTrial(trial: Trial, prefix = resolvePrefix()): Promis
     await handle.close();
   }
   await fs.rename(temporary, file);
-  await syncTrial(prefix);
+  await syncTrial(prefix).catch((cause: unknown) => {
+    throw new TrialSyncError("Could not confirm the saved trial.", { cause });
+  });
 }
 
 export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
