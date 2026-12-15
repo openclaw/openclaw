@@ -4,7 +4,6 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
 import { withEnvAsync, withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as planOAuth from "./plan-oauth.js";
 import { createGeminiWebSearchProvider } from "./src/gemini-web-search-provider.js";
 
 type TestModelProviderConfig = NonNullable<
@@ -744,7 +743,6 @@ describe("Google plan grounding", () => {
     vi.stubEnv("GEMINI_API_KEY", "");
     vi.stubEnv("GOOGLE_API_KEY", "");
     vi.spyOn(providerAuthRuntime, "resolveApiKeyForProvider").mockResolvedValue(planAuth());
-    vi.spyOn(planOAuth, "requestGooglePlanReconsent").mockResolvedValue();
   });
 
   it("only sends plan requests to the official Google AI Studio endpoint", async () => {

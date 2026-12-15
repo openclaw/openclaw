@@ -14,20 +14,16 @@ export async function openGoogleInteraction(
       await iterator.return?.();
       throw new Error(first.value.error.errorMessage ?? "Google Interactions request failed");
     }
-    await annotateGooglePlanAuthError(first.value.error);
+    annotateGooglePlanAuthError(first.value.error);
   }
   return { first, iterator };
 }
 
-async function annotateGooglePlanAuthError(error: { errorMessage?: string; errorCode?: string }) {
+function annotateGooglePlanAuthError(error: { errorMessage?: string; errorCode?: string }) {
   const reason = readGooglePlanAuthError(error.errorMessage ?? "");
   if (!reason) {
     return;
   }
   error.errorCode =
     reason === "scope-missing" ? "google_plan_scope_missing" : "google_plan_client_disabled";
-  if (reason === "scope-missing") {
-    const { requestGooglePlanReconsent } = await import("./plan-oauth.js");
-    await requestGooglePlanReconsent();
-  }
 }

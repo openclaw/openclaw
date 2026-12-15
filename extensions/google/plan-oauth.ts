@@ -13,8 +13,6 @@ import type {
   ProviderAuthMethod,
   ProviderAuthResult,
 } from "openclaw/plugin-sdk/plugin-entry";
-import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { createPluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-store-runtime";
 import {
   buildOauthProviderAuthResult,
   generatePkceVerifierChallenge,
@@ -31,7 +29,6 @@ import {
   readOAuthRefreshErrorReason,
   withOAuthLoginAbort,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
-import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -183,9 +180,6 @@ async function requestToken(grant: TokenGrant, signal?: AbortSignal) {
       payload ? JSON.stringify(payload) : "",
       response.status,
     );
-    if (authError === "scope-missing") {
-      await requestGooglePlanReconsent(grant.signIn?.env);
-    }
     const detail =
       authError === "scope-missing"
         ? 'Google sign-in no longer grants the Gemini permission. Sign in again and keep "Use your Google Account to access generative AI capabilities" checked.'
@@ -305,9 +299,6 @@ async function exchangeCode(
     ctx.signal,
   );
   if (!hasPlanScope(token.scope) || !token.refresh) {
-    // Google remembers a partial grant and can skip its consent screen next time, so the
-    // next sign-in asks for consent again (Google: omit prompt unless the grant came back short).
-    await requestGooglePlanReconsent(ctx.env);
     throw hasPlanScope(token.scope)
       ? new ProviderAuthFailure("grant_rejected", {
           providerDetail: "Google returned no refresh token for this sign-in.",
@@ -332,13 +323,11 @@ async function exchangeCode(
     ctx.signal,
   );
   if (refreshed.scope !== undefined && !hasPlanScope(refreshed.scope)) {
-    await requestGooglePlanReconsent(ctx.env);
     throw new ProviderAuthFailure("scope_missing", {
       providerDetail:
         'Google sign-in validation lost the Gemini permission. Sign in again and keep "Use your Google Account to access generative AI capabilities" checked.',
     });
   }
-  await withReconsentStore(ctx, "clear", (store) => store.delete(RECONSENT_KEY));
   // Signing in again keeps the account's existing profile (multi-account by Google `sub`).
   const existing = ctx.existingProfiles?.find(
     ({ credential }) =>
@@ -377,42 +366,11 @@ async function exchangeCode(
   });
 }
 
-// One machine-local fact: the last sign-in came back short, so the next one asks for consent.
-// No account hint: an install can hold several Google accounts.
-const RECONSENT_KEY = "next-sign-in";
-const reconsentLog = createSubsystemLogger("google/plan-sign-in");
-// Best effort: sign-in never fails on this flag; without it the next sign-in skips forced consent.
-async function withReconsentStore<T>(
-  ctx: Pick<ProviderAuthContext, "env">,
-  action: string,
-  use: (store: PluginStateKeyedStore<Record<string, never>>) => Promise<T>,
-): Promise<T | undefined> {
-  try {
-    return await use(
-      createPluginStateKeyedStore<Record<string, never>>("google", {
-        namespace: "plan-reconsent",
-        maxEntries: 1,
-        env: ctx.env,
-      }),
-    );
-  } catch (error) {
-    reconsentLog.warn(
-      `Could not ${action} the Google plan re-consent flag: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    return undefined;
-  }
-}
-
-export async function requestGooglePlanReconsent(env?: NodeJS.ProcessEnv): Promise<void> {
-  await withReconsentStore({ env }, "save", (store) => store.register(RECONSENT_KEY, {}));
-}
-
 function buildAuthorizeUrl(params: {
   challenge: string;
   state: string;
   nonce: string;
   redirectUri: string;
-  reconsent: boolean;
 }) {
   return `${AUTH_URL}?${new URLSearchParams({
     client_id: CLIENT_ID,
@@ -423,7 +381,7 @@ function buildAuthorizeUrl(params: {
     code_challenge_method: "S256",
     state: params.state,
     nonce: params.nonce,
-    ...(params.reconsent ? { prompt: "consent" } : {}),
+    prompt: "consent",
   })}`;
 }
 
@@ -445,10 +403,8 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const { verifier, challenge } = generatePkceVerifierChallenge();
   const state = generateOAuthState();
   const nonce = generateOAuthState();
-  const reconsent =
-    (await withReconsentStore(ctx, "read", (store) => store.lookup(RECONSENT_KEY))) !== undefined;
   const authorizeUrl = (redirectUri: string) =>
-    buildAuthorizeUrl({ challenge, state, nonce, redirectUri, reconsent });
+    buildAuthorizeUrl({ challenge, state, nonce, redirectUri });
   const chatLogin =
     ctx.isRemote && ctx.oauth.authorize !== undefined && ctx.prompter.openUrl === undefined;
 
@@ -651,7 +607,6 @@ export async function refreshGooglePlanCredential(
     nonce: credential.dpop.nonce,
   });
   if (token.scope !== undefined && !hasPlanScope(token.scope)) {
-    await requestGooglePlanReconsent();
     throw createOAuthRefreshError(
       'Google sign-in no longer grants the Gemini permission. When you sign in again, keep "Use your Google Account to access generative AI capabilities" checked.',
       {
