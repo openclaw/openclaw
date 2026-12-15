@@ -33,6 +33,7 @@ import {
   appendModelIdentitySystemPrompt,
   buildModelIdentityPromptLine,
 } from "../../system-prompt-model-identity.js";
+import { NO_RUN_GRANTED_TOOLS, RUN_GRANTED_TOOLS_HEADING } from "../../tool-search-directory.js";
 import { log } from "../logger.js";
 import { normalizeAssistantReplayContent } from "../replay-history.js";
 import {
@@ -455,10 +456,22 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
 
   const escapedProjection = !input.isRawModelRun && usesEscapedRuntimeContext(input.sessionVersion);
   const omitCarried = omitCarriedSnapshots(sessionMessages);
+  const promptFragments = [...(input.systemPromptRuntimeContextFragments ?? [])];
+  if (
+    !input.isRawModelRun &&
+    attempt.operation !== "settled-tool-finalization" &&
+    !promptFragments.some(
+      (fragment) =>
+        fragment.kind === "runtime-instruction" &&
+        fragment.text.startsWith(RUN_GRANTED_TOOLS_HEADING),
+    )
+  ) {
+    promptFragments.push({ kind: "runtime-instruction", text: NO_RUN_GRANTED_TOOLS });
+  }
   const eventFragments: RuntimeContextFragment[] = [
     ...buildAgentInternalEventContext(attempt.internalEvents),
     ...(attempt.runtimeContextFragments ?? []),
-    ...omitCarried(input.systemPromptRuntimeContextFragments ?? []),
+    ...omitCarried(promptFragments),
     ...buildMcpDiagnosticPromptFragments(input.mcpDiagnostics ?? []),
     ...(input.prompt.originContext
       ? escapedProjection
