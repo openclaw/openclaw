@@ -38,14 +38,13 @@ import { resolveDeferredReceiverRunAt } from "./wake.js";
 
 type WatcherSource = NonNullable<CronStoredJob["operatorSource"]>["source"];
 
-function watcherGrantSnapshot(source: WatcherSource) {
-  const { snapshot } = source;
+function watcherGrantSnapshot({ snapshot }: WatcherSource) {
   if (snapshot.sourceIngress === "principal") {
     return snapshot;
   }
-  const { sourceIngress: _ingress, authPolicy, ...grant } = snapshot;
-  const { browserOrigin: _origin, ...policy } = authPolicy;
-  return { ...grant, authPolicy: { ...policy, grantGeneration: watcherGrantGeneration(source) } };
+  const { sourceIngress: _ingress, scopes: _scopes, authPolicy, ...grant } = snapshot;
+  const { browserOrigin: _origin, grantGeneration: _generation, ...policy } = authPolicy;
+  return { ...grant, authPolicy: policy };
 }
 
 function watcherGrantGeneration({ snapshot }: WatcherSource) {
@@ -115,9 +114,11 @@ function resolveWatcherSourceMatch(
   }
   const bothDirect = before.directGatewayCapture === true && after.directGatewayCapture === true;
   const directRefresh = !cadenceEdit && after.directGatewayCapture;
+  const grantChanged = watcherGrantChanged(previous, saved);
   const sameGrant =
     bothDirect || directRefresh
-      ? isDeepStrictEqual(watcherGrantSnapshot(before.source), watcherGrantSnapshot(after.source))
+      ? !grantChanged &&
+        isDeepStrictEqual(watcherGrantSnapshot(before.source), watcherGrantSnapshot(after.source))
       : isDeepStrictEqual(before.source.snapshot, after.source.snapshot);
   if (sameGrant && (intervalEdit || bothDirect || (directRefresh && !deliveryOnly))) {
     return "same";
@@ -125,7 +126,7 @@ function resolveWatcherSourceMatch(
   if (directRefresh && deliveryOnly && sameGrant && before.source.snapshot.grant) {
     return "retry-only";
   }
-  if (cadenceEdit && watcherGrantChanged(previous, saved)) {
+  if (cadenceEdit && grantChanged) {
     return "replacement";
   }
   return after.directGatewayCapture &&

@@ -1020,17 +1020,20 @@ describe("cron trigger evaluation", () => {
     expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
   });
 
-  function deliverySource(requestHost: string | undefined, scoped: boolean, changed = false) {
+  function deliverySource(requestHost: string | undefined, scoped: boolean, change?: string) {
     const browserOrigin = requestHost ? { requestHost, origin: "https://ui.example" } : undefined;
     const policy = captureGatewayAuthPolicy(
       { gateway: { controlUi: { allowedOrigins: ["https://ui.example"] } } },
       { role: "operator", authMethod: "token", browserOrigin },
     );
-    const grantGeneration = changed ? "changed" : policy.grantGeneration;
+    const grantGeneration = change === "new grant" ? "changed" : policy.grantGeneration;
+    const scopes =
+      change === "reduced scopes" ? ["operator.write"] : ["operator.write", "operator.approvals"];
     return {
       ...gatewaySource,
       snapshot: operatorRecoverySnapshotFixture("owner", grantGeneration, {
         grant: scoped ? grantedSource.snapshot.grant : null,
+        scopes: requestHost ? scopes.toReversed() : scopes,
         sourceIngress: requestHost ? "control-ui" : "internal",
         device: firstDevice,
         authPolicy: {
@@ -1051,6 +1054,7 @@ describe("cron trigger evaluation", () => {
     { label: "error", direct: true, scoped: true, status: "error", armed: true },
     { label: "client change", direct: true, scoped: true, status: "ok", armed: false },
     { label: "new grant", direct: true, scoped: true, status: "ok", armed: true },
+    { label: "reduced scopes", direct: true, scoped: true, status: "ok", armed: true },
     { label: "inherited", direct: false, scoped: false, status: "ok", armed: true },
     { label: "legacy grant error", direct: undefined, scoped: true, status: "error", armed: true },
     { label: "legacy grant success", direct: undefined, scoped: true, status: "ok", armed: true },
@@ -1058,7 +1062,7 @@ describe("cron trigger evaluation", () => {
   it.each(deliveryCases)("delivery on $label", async ({ label, direct, scoped, status, armed }) => {
     const reset = Date.now() + 3_600_000;
     const operatorSource = deliverySource(direct ? undefined : "first.example", scoped);
-    const renewed = deliverySource("second.example", scoped, label === "new grant");
+    const renewed = deliverySource("second.example", scoped, label);
     const h = await createHarness({
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob: async ({ job }) => {
