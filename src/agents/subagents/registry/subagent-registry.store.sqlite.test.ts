@@ -48,7 +48,7 @@ function saveRuns(...runs: SubagentRunRecord[]) {
 function observeRunReads<T>(read: () => T) {
   const observed: Array<{ sql: string; params: SQLInputValue[] }> = [];
   using _ = observeQueries(/from\s+"?subagent_runs"?/i, (sql, params) => {
-    observed.push({ sql, params: [...params] });
+    observed.push({ sql, params });
   });
   return { result: read(), observed };
 }

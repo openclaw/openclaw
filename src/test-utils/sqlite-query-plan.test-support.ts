@@ -1,27 +1,31 @@
-import type { SQLInputValue, StatementSync } from "node:sqlite";
-import { vi } from "vitest";
-import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import type { SQLInputValue } from "node:sqlite";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import { observeMainThreadReads } from "./main-thread-sql-spies.test-support.js";
+
+function isBinding(value: unknown): value is SQLInputValue {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "bigint" ||
+    ArrayBuffer.isView(value)
+  );
+}
 
 export function observeQueries(
   pattern: RegExp,
   observe: (sql: string, params: SQLInputValue[]) => void,
 ) {
-  const prototype = requireNodeSqlite().StatementSync.prototype;
-  const observers = (["get", "all", "iterate"] as const).map((method) => {
-    const original = prototype[method];
-    return vi.spyOn(prototype, method).mockImplementation(
-      new Proxy(original, {
-        apply(target, receiver: StatementSync, params) {
-          if (pattern.test(receiver.sourceSQL)) {
-            observe(receiver.sourceSQL, params);
-          }
-          return Reflect.apply(target, receiver, params);
-        },
-      }),
-    );
+  const reads = observeMainThreadReads((sql, bindings) => {
+    if (!pattern.test(sql)) {
+      return;
+    }
+    if (!bindings.every(isBinding)) {
+      throw new TypeError("Expected positional SQLite bindings for query plan inspection");
+    }
+    observe(sql, [...bindings]);
   });
-  return { [Symbol.dispose]: () => observers.forEach((observer) => observer.mockRestore()) };
+  return { [Symbol.dispose]: reads.restore };
 }
 
 export function explainQueryPlan(
@@ -29,9 +33,7 @@ export function explainQueryPlan(
   sql: string,
   params: readonly SQLInputValue[] = [],
 ): string {
-  const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{
-    detail?: unknown;
-  }>;
+  const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params);
   return rows
     .map((row) => (typeof row.detail === "string" ? row.detail : JSON.stringify(row.detail ?? "")))
     .join("\n");
