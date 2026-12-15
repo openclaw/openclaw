@@ -14,7 +14,7 @@ python3 - <<'PY'
 import json, os
 with open(os.environ['CONTROL_PROOF'], 'w') as f:
     json.dump({'schema': 1, 'kind': 'minimal-notification-authorization',
-               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'late-callback-observation',
+               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'cold-readiness-control',
                'qualifiesCurrentTarget':False, 'status': 'failed',
                'stage': 'setup', 'cleanupConfirmed': False}, f)
 PY
@@ -142,7 +142,6 @@ xcrun simctl bootstatus "$sim" -b >/dev/null
 xcrun simctl install "$sim" "$work/build/Build/Products/Debug-iphonesimulator/NotificationAuthorizationControl.app"
 capture_services before-launch || true
 stage launch
-export CONTROL_LAUNCH_MONOTONIC="$(python3 -c 'import time; print(time.monotonic())')"
 xcrun simctl launch --terminate-running-process "$sim" "$bundle" >/dev/null
 container="$(xcrun simctl get_app_container "$sim" "$bundle" data)"
 probe_status=0
@@ -153,8 +152,7 @@ allowed={'schema','state','applicationState','callbackReceived','callbackArrived
 states={'initial-settings-started','initial-settings-timeout','initial-state-unexpected','request-started','callback-received','passed','failed','authorization-timeout','final-settings-timeout'}
 terminal={'passed','failed','initial-settings-timeout','initial-state-unexpected','authorization-timeout','final-settings-timeout'}
 latest=None
-launch=float(os.environ['CONTROL_LAUNCH_MONOTONIC'])
-deadline=min(time.monotonic()+45,launch+60)
+deadline=time.monotonic()+90
 while time.monotonic()<deadline:
     if result.exists() and result.stat().st_size<=4096:
         value=json.loads(result.read_text())
@@ -162,7 +160,7 @@ while time.monotonic()<deadline:
         assert value['schema']==1 and type(value['schema']) is int
         assert value['errorCategory'] in {'none','user-notifications','other'}
         assert all(type(value[k]) is bool for k in ['callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived'])
-        for key, lower, upper in [('applicationState',0,2),('elapsedMs',0,60000),('errorCode',-1000000,1000000),('authorizationStatus',0,4),('notificationCenterSetting',0,2),('initialAuthorizationStatus',0,4),('authorizationElapsedMs',0,60000)]:
+        for key, lower, upper in [('applicationState',0,2),('elapsedMs',0,90000),('errorCode',-1000000,1000000),('authorizationStatus',0,4),('notificationCenterSetting',0,2),('initialAuthorizationStatus',0,4),('authorizationElapsedMs',0,60000)]:
             if key in value: assert type(value[key]) is int and lower<=value[key]<=upper
         assert {'applicationState','elapsedMs'} <= set(value)
         if 'granted' in value: assert type(value['granted']) is bool
@@ -174,29 +172,10 @@ while time.monotonic()<deadline:
         latest=value
         if value['state'] in terminal: break
     time.sleep(0.2)
-observationPath=result.with_name('notification-observation.json')
-def readObservation():
-    if time.monotonic()>=launch+60: return None
-    try:
-        if observationPath.stat().st_size>4096: return None
-        value=json.loads(observationPath.read_text())
-        if not isinstance(value,dict) or set(value)-{'schema','initialSettingsArrived','observationElapsedMs','initialSettingsArrivalMs'}: return None
-        if type(value.get('schema')) is not int or value['schema']!=1 or type(value.get('initialSettingsArrived')) is not bool: return None
-        if value['initialSettingsArrived'] != ('initialSettingsArrivalMs' in value): return None
-        if type(value.get('observationElapsedMs')) is not int or not 0<=value['observationElapsedMs']<=120000: return None
-        if 'initialSettingsArrivalMs' in value and (type(value['initialSettingsArrivalMs']) is not int or not 0<=value['initialSettingsArrivalMs']<=120000): return None
-        return value
-    except (OSError,ValueError,TypeError): return None
-observation=readObservation()
-if latest and latest.get('state')=='initial-settings-timeout':
-    while time.monotonic()<launch+60:
-        observation=readObservation()
-        if observation and observation['initialSettingsArrived']: break
-        time.sleep(0.2)
 d=json.loads(p.read_text()); d['app']=latest; d['stage']='complete'
-d['lateObservation']={'status':'unavailable'} if observation is None else {'status':'arrived' if observation['initialSettingsArrived'] else 'not-observed',**observation}
-d['hostObservationMs']=int((time.monotonic()-launch)*1000)
-d['observationDeadlineFromLaunchMs']=60000
+if latest and latest.get('initialSettingsReceived') and 'authorizationElapsedMs' in latest:
+    readiness=latest['elapsedMs']-latest['authorizationElapsedMs']
+    if readiness>=0: d['initialReadinessMs']=readiness
 d['status']='passed' if latest and latest['state']=='passed' else 'failed'
 if not latest or latest['state'] not in terminal: d['failure']='host-deadline'
 p.write_text(json.dumps(d,indent=2))
