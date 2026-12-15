@@ -433,7 +433,7 @@ describe("Telegram durable ingress coalescing", () => {
       const replacement = photoUpdate({ updateId: 804, messageId: 2 }).message.photo;
       await monitor.admit(edit(804, "Replacement", replacement));
       await monitor.waitForIdle();
-      expect(await lifecycle?.readQueuedEdit?.()).toBeUndefined();
+      expect(await lifecycle?.readQueuedEdit?.()).toBe("Old");
       releaseHead.resolve();
       await withinTest(monitor.waitForDeferredClaims(), signal);
       await tombstones(801, 802, 803, 804);

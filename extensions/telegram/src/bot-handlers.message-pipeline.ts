@@ -631,15 +631,13 @@ export function createTelegramMessagePipeline({
         !params.options.bufferedMessages
           ? async () => {
               const node = await getCachedMessage(msg.chat.id, String(msg.message_id));
-              if (
-                node?.editUpdateId === undefined ||
-                node.senderId !== String(msg.from?.id) ||
-                resolveTelegramPrimaryMedia(msg)?.fileRef.file_unique_id !==
-                  resolveTelegramPrimaryMedia(node.sourceMessage)?.fileRef.file_unique_id
-              ) {
+              if (node?.editUpdateId === undefined || node.senderId !== String(msg.from?.id)) {
                 return undefined;
               }
-              const { text, entities } = getTelegramTextParts(node.sourceMessage);
+              const sameFile =
+                resolveTelegramPrimaryMedia(msg)?.fileRef.file_unique_id ===
+                resolveTelegramPrimaryMedia(node.sourceMessage)?.fileRef.file_unique_id;
+              const { text, entities } = getTelegramTextParts(sameFile ? node.sourceMessage : msg);
               return renderTelegramTextEntities(text, entities).trim();
             }
           : undefined;
