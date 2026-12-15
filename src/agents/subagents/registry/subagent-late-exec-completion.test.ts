@@ -625,7 +625,7 @@ describe("late command completion", () => {
     "link-unknown",
     "link-unknown-deadline",
   ] as const)(
-    "owns first correction persistence through the execution runner (%s)",
+    "finishes the child while the registry recovers its correction (%s)",
     async (mode, { signal }) => {
       const f = await setup();
       const expiresDuringReadback = mode === "link-unknown-deadline";
@@ -716,6 +716,11 @@ describe("late command completion", () => {
       }
       const event = {
         execSourceRunId: f.run.runId,
+        assertCurrent() {
+          if (event.onTerminal.mock.calls.length) {
+            throw new Error("The child turn has already ended");
+          }
+        },
         onStarted: vi.fn(),
         onTerminal: vi.fn(),
         onFailed: vi.fn(),
@@ -810,19 +815,12 @@ describe("late command completion", () => {
             .mockReturnValue(original.execution.endedAt! + SESSION_DELIVERY_DEADLINE_MS);
           restoreClock = () => clock.mockRestore();
         } else {
-          await withinTest(
-            awaitGateBeforeSettlement(
-              retrying.promise,
-              running,
-              "execution ended before capture recovery",
-            ),
-            signal,
-          );
+          await withinTest(retrying.promise, signal);
           if (linking) {
-            expect(execute).not.toHaveBeenCalled();
+            expect(execute).toHaveBeenCalledOnce();
+          } else {
+            expect(event.onTerminal).toHaveBeenCalledOnce();
           }
-          expect(event.onTerminal).not.toHaveBeenCalled();
-          expect(event.onFailed).not.toHaveBeenCalled();
           if (expiresDuringReadback) {
             const clock = vi
               .spyOn(Date, "now")
@@ -830,7 +828,6 @@ describe("late command completion", () => {
             restoreClock = () => clock.mockRestore();
           }
         }
-        release.resolve();
         await expect(withinTest(running, signal)).resolves.toBe(result);
         expect(execute).toHaveBeenCalledOnce();
         expect(event.onFailed).not.toHaveBeenCalled();
@@ -841,6 +838,8 @@ describe("late command completion", () => {
             payloads: [{ text: fullReport }],
           }),
         );
+        release.resolve();
+        await fixture.settle();
         if (mode === "deadline") {
           await f.deliver();
         }
@@ -901,6 +900,7 @@ describe("late command completion", () => {
         readbackUnavailable = false;
         release.resolve();
         await Promise.allSettled([running]);
+        await fixture.settle();
         restoreClock?.();
         if (unknown) {
           await restore({ runs: subagentRuns });

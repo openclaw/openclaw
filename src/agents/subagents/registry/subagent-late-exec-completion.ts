@@ -12,7 +12,10 @@ import { restoreGatewayQueuedOperatorRecovery } from "../../../gateway/operator-
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { withOperatorToolGatewayAuthority } from "../../../gateway/server-plugin-in-process-authority.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
-import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
+import {
+  isGatewayRestartDraining,
+  runWithGatewayDetachedWorkContinuation,
+} from "../../../process/gateway-work-admission.js";
 import { chatRef, type ChatRef } from "../../../sessions/chat-ref.js";
 import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
@@ -20,6 +23,7 @@ import {
   type SessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
 import { resolvePendingInputEndCause } from "../../../sessions/user-turn-transcript-processing.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { isInternalMessageChannel } from "../../../utils/message-channel.js";
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
@@ -112,8 +116,10 @@ export async function bindLateExecCompletion(params: {
   const startedAt = Date.now();
   const current = () => getCurrentSubagentRunOwner(subagentRuns, source);
   const deadline = () => (current()?.execution.endedAt ?? startedAt) + SESSION_DELIVERY_DEADLINE_MS;
+  const retrying = createDeferredCore<true>();
+  let assertChild: (() => void) | undefined = params.assertCurrent;
   const isCurrent = () => {
-    params.assertCurrent();
+    assertChild?.();
     const entry = current();
     return Boolean(
       entry &&
@@ -191,6 +197,9 @@ export async function bindLateExecCompletion(params: {
           if (isSessionDeliveryGenerationRevokedError(error)) {
             return undefined;
           }
+          assertChild?.();
+          assertChild = undefined;
+          retrying.resolve(true);
           throw error;
         } finally {
           lease?.release();
@@ -198,16 +207,25 @@ export async function bindLateExecCompletion(params: {
       },
     });
 
-  if (!(await persist("link"))) {
+  const linked = runWithGatewayDetachedWorkContinuation(
+    () => persist("link"),
+    "subagents:late-link",
+  );
+  if (!(await Promise.race([linked, retrying.promise]))) {
     return undefined;
   }
   return async () => {
-    try {
-      await persist("capture");
-    } finally {
-      const { scheduleSubagentRegistrySweep } = await import("./subagent-registry.js");
-      scheduleSubagentRegistrySweep({ delayMs: 0 });
-    }
+    const captured = runWithGatewayDetachedWorkContinuation(async () => {
+      if (await linked) {
+        try {
+          await persist("capture");
+        } finally {
+          const { scheduleSubagentRegistrySweep } = await import("./subagent-registry.js");
+          scheduleSubagentRegistrySweep({ delayMs: 0 });
+        }
+      }
+    }, "subagents:late-capture");
+    await Promise.race([captured, retrying.promise]);
   };
 }
 
