@@ -987,16 +987,19 @@ test("hands a resumed self-followup to the command exit without a second reply",
     "held",
     waitForRelease(release),
   );
-  const claim = createRequesterYieldCallback({
-    requesterSessionKey: key,
-    requesterAgentId: "main",
-    requesterTurnRunId: next.runId,
-  });
-  expect(await claim?.()).toEqual({ execWakeArmed: true });
+  const claim = (requesterTurnRunId: string) =>
+    createRequesterYieldCallback({
+      requesterSessionKey: key,
+      requesterAgentId: "main",
+      requesterTurnRunId,
+    })?.();
+  expect(await claim(next.runId)).toEqual({ execWakeArmed: true });
   const second = await owner.settle(next.runId, pause);
   owner.finishExecution(next.runId);
   try {
     expect(second).toEqual({ kind: "yielded" });
+    expect(await owner.take(1)).toBeUndefined();
+    expect(await claim("later")).toEqual({ execWakeArmed: true });
     expect(await owner.take(1)).toBeUndefined();
   } finally {
     await fs.writeFile(release, "release");
