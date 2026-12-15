@@ -85,6 +85,7 @@ const enModelControls = {
       chatOnlyHelp: "No file, command, or browser access. Choose another model to use tools.",
       refreshingSettings: "Refreshing session settings…",
       thinkingPermissionDenied: "You need write access to this session to change Effort.",
+      refreshingProviderModels: "Refreshing models for {providers}…",
       modelPending: "Model pending",
       modelsUnavailable: "Models unavailable",
       runtimeUnavailable: "This harness is unavailable for this model.",

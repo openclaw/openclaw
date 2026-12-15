@@ -47,7 +47,7 @@ const controlUiPerformanceBudgets = {
   newBootJsRequests: 17,
   chatBootCssRequests: 3,
   newBootCssRequests: 3,
-  chatBootJsGzipBytes: 1_347_061,
+  chatBootJsGzipBytes: 1_350_120,
   newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,
@@ -59,8 +59,6 @@ const controlUiPerformanceBudgets = {
   totalCssGzipBytes: 355_646,
   totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
-controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
-controlUiPerformanceBudgets.chatBootJsGzipBytes += 512;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 
 const literal = /["'`][^"'`{}]+["'`]/u.source;
