@@ -3,7 +3,7 @@ import { renderToString } from "katex";
 import { LruCache } from "../../../src/infra/lru-cache.ts";
 import {
   isTransparentMarkdownMathColor,
-  markdownMathRootSeparator,
+  joinsMathDigits,
   rememberRenderedMarkdownMathSource,
 } from "./markdown-math-element.ts";
 import { markdownMathSanitizer } from "./markdown-math-sanitizer.ts";
@@ -163,16 +163,16 @@ export function getMarkdownMathText(
     ? katex?.firstElementChild
     : sanitizer.sanitize(renderMath(source, displayMode, "mathml"), sanitizeOptions)
         .firstElementChild;
-  const text = readMarkdownMathText(mathml, followedByDigit) ?? source;
+  const text = readMarkdownMathText(mathml, following) ?? source;
   mathTexts.set(key, { key, text });
   return text;
 }
 
-function readMarkdownMathText(mathml: Element | null | undefined, followedByDigit: boolean) {
+function readMarkdownMathText(mathml: Element | null | undefined, following: string) {
   if (mathml?.firstElementChild?.localName !== "math") {
     return undefined;
   }
-  const read = (node: Node, inheritedHidden = false): string => {
+  const read = (node: Node, inheritedHidden: boolean, after: string): string => {
     if (node instanceof Text) {
       return inheritedHidden ? "" : node.data;
     }
@@ -191,12 +191,19 @@ function readMarkdownMathText(mathml: Element | null | undefined, followedByDigi
       : /^(?:msub|msup|mtr)$/u.test(node.localName)
         ? " "
         : "";
-    const parts = Array.from(node.childNodes, (child) => read(child, hidden));
+    const parts: string[] = [];
+    let next = separator || after;
+    for (let child = node.lastChild; child; child = child.previousSibling) {
+      const part = read(child, hidden, next);
+      parts.push(part);
+      next = separator || part || next;
+    }
+    parts.reverse();
     if (!hidden && (node.localName === "mroot" || node.localName === "msqrt")) {
       const indexed = node.localName === "mroot";
       const degree = indexed ? `${separator}${parts[1]}${separator}` : "";
       const radicand = indexed ? parts[0] : parts.join("");
-      const gap = markdownMathRootSeparator(node, radicand, followedByDigit);
+      const gap = joinsMathDigits(radicand, after) ? " " : "";
       return `${degree}√${radicand}${gap}`;
     }
     const text = parts.join(separator);
@@ -251,7 +258,7 @@ function readMarkdownMathText(mathml: Element | null | undefined, followedByDigi
       Number.parseFloat(node.getAttribute("lspace") ?? "0") <= 0;
     return `${punctuation ? "" : " "}${text} `;
   };
-  return read(mathml);
+  return read(mathml, false, following);
 }
 
 export function typesetMarkdownMath(element: HTMLElement, literal: string, displayMode: boolean) {
@@ -287,7 +294,6 @@ export function typesetMarkdownMath(element: HTMLElement, literal: string, displ
   }
   element.replaceChildren(fragment);
   rememberRenderedMarkdownMathSource(element, {
-    source,
     literal,
     text: (following) => getMarkdownMathText(source, displayMode, following, element),
   });

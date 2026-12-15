@@ -366,14 +366,18 @@ describe("Control UI lazy LaTeX rendering", () => {
     const punctuated = compileTranscriptSearch("√8, then");
     expect(punctuated.matches!({ role: "assistant", content: `${equation}, then` })).toBe(true);
     const adjacent = compileTranscriptSearch("83");
-    const wrapped = String.raw`\(\sqrt[3]{8}\)\(\text{3}\)`;
-    const hidden = String.raw`\(\sqrt[3]{8}\phantom{x}3\)`;
-    for (const content of [`${equation}3`, wrapped, hidden]) {
+    for (const content of [
+      `${equation}3`,
+      String.raw`\(\sqrt[3]{8}\)\(\text{3}\)`,
+      String.raw`\(\sqrt[3]{8}\phantom{x}3\)`,
+      String.raw`\(\sqrt8\)3`,
+      String.raw`\(\sqrt{8}\textcolor{transparent}{\textcolor{red}{3}}\)`,
+    ]) {
       expect(adjacent.matches!({ role: "assistant", content })).toBe(false);
+      const pair = mount(content);
+      await typeset(pair);
+      expect(adjacent.highlightMatcher!.firstMatch(pair)).toBeNull();
     }
-    const pair = mount(wrapped);
-    await typeset(pair);
-    expect(adjacent.highlightMatcher!.firstMatch(pair)).toBeNull();
     const radical = compileTranscriptSearch("√8 elapsed");
     expect(radical.matches!({ role: "assistant", content: `${equation} elapsed` })).toBe(true);
     const { range, clip } = radical.highlightMatcher!.firstMatch(host)!;

@@ -6,7 +6,11 @@ import type { ChatMessageRenderPreparation } from "../lib/chat/message-display.t
 import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
-import { getLoadedMarkdownMath, loadMarkdownMath } from "./markdown-math-element.ts";
+import {
+  getLoadedMarkdownMath,
+  joinsMathDigits,
+  loadMarkdownMath,
+} from "./markdown-math-element.ts";
 import { MAX_MATH_EXPRESSIONS } from "./markdown-math.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
 import {
@@ -199,6 +203,13 @@ export function markdownVisibleTexts(
         trees,
         sessionLinks,
       );
+      if (math) {
+        for (const [index, token] of math) {
+          if (joinsMathDigits(parts[index], parts[index + 1])) {
+            parts[index] = token.content + token.markup;
+          }
+        }
+      }
       visible = projectParts(parts, trees, sessionLinks);
       if (math) {
         let rendered: VisibleTexts | undefined;

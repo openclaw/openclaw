@@ -1,7 +1,7 @@
 import {
   getRenderedMarkdownMathSource,
   isTransparentMarkdownMathColor,
-  markdownMathRootSeparator,
+  joinsMathDigits,
 } from "../../../components/markdown-math-element.ts";
 import type { InlineScrollTarget } from "../../../components/scroll-state.ts";
 import { phraseQueryPattern } from "../../../lib/text-match.ts";
@@ -113,6 +113,7 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
   const parts: string[] = [];
   let length = 0;
   let hasMath = false;
+  let afterRoot = false;
   let cells: BlockText["cells"];
   let block: Element | null | undefined;
   const append = (text: string) => {
@@ -129,7 +130,7 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
       text = node.data;
     } else if (math && node instanceof HTMLElement) {
       target = node;
-      text = math.source;
+      text = math.literal;
       hasMath = true;
     } else if (node instanceof HTMLElement && node.matches(ROOT_BODY)) {
       target = node;
@@ -155,7 +156,7 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
       append(IMAGE_BARRIER);
       continue;
     } else if (node instanceof HTMLElement && node.parentElement?.matches(ROOT_LIST)) {
-      append(markdownMathRootSeparator(node.closest(".sqrt"), parts.at(-1)));
+      afterRoot = true;
       continue;
     } else {
       append(
@@ -172,6 +173,10 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
       append("\n");
     }
     block = nodeBlock;
+    if (afterRoot && joinsMathDigits(parts.at(-1), text)) {
+      append(" ");
+    }
+    afterRoot = false;
     nodes.push(target);
     starts.push(length);
     append(text);
