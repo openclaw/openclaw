@@ -13,6 +13,7 @@ import {
 } from "../../src/infra/runtime-process-manifest.ts";
 import {
   WORKER_BUNDLE_CHUNK_PATH_PATTERN,
+  WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS,
   WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH,
 } from "../../src/shared/worker-bundle-hash.ts";
 import { createControlUiBuildInputs } from "../lib/control-ui-build-inputs.mts";
@@ -46,6 +47,8 @@ const installEnv = {
   ...process.env,
   OPENCLAW_DEV_SOURCE_ROOT: sourceRoot,
   BUILD_ALL_CACHE_ROOT: path.join(temporary, "build-cache"),
+  COREPACK_ENABLE_NETWORK: "0",
+  npm_config_manage_package_manager_versions: "false",
   PNPM_CONFIG_MODULES_DIR: "node_modules",
   PNPM_CONFIG_VIRTUAL_STORE_DIR: path.join(sourceRoot, "node_modules/.pnpm"),
 };
@@ -67,6 +70,10 @@ function outputIdentity(directory) {
         visit(file);
       } else {
         assert(entry.isFile(), `Unexpected UI output: ${file}`);
+        // Vite source-map names vary between identical builds; they are not served UI inputs.
+        if (entry.name.endsWith(".map")) {
+          continue;
+        }
         const name = path.relative(directory, file);
         const bytes = fs.readFileSync(file);
         files.set(name, hash(bytes));
@@ -105,6 +112,11 @@ try {
   const archive = path.join(temporary, "source.tar");
   await run("git", ["archive", "--format=tar", "--output", archive, head], { cwd: root });
   await run("tar", ["-xf", archive, "-C", sourceRoot]);
+  const expectedPnpm = JSON.parse(
+    fs.readFileSync(path.join(sourceRoot, "package.json"), "utf8"),
+  ).packageManager.match(/^pnpm@([^+]+)/u)?.[1];
+  const installedPnpm = await run("pnpm", ["--version"], { env: installEnv });
+  assert.equal(installedPnpm.stdout.trim(), expectedPnpm, "Pinned pnpm must be available offline");
   await run("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts", "--offline"], {
     env: installEnv,
   });
@@ -175,6 +187,13 @@ try {
       const deployedChunks = fs
         .readdirSync(workerRoot)
         .filter((name) => WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(name)).length;
+      const deployedNativeAssets = Object.values(WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS).filter(
+        (name) => fs.existsSync(path.join(workerRoot, name)),
+      ).length;
+      assert.equal(
+        deployedNativeAssets,
+        arm === "baseline" ? Object.keys(WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS).length : 0,
+      );
       if (arm === "candidate") {
         assert.equal(deployedChunks, 0, "Stale deployment chunks survived warm cleanup");
       }
@@ -231,6 +250,7 @@ try {
         seconds,
         deployedEntries,
         deployedChunks,
+        deployedNativeAssets,
         inputSignature,
         loadBefore,
         loadAfter: os.loadavg(),
