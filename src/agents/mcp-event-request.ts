@@ -25,12 +25,24 @@ function encodeMcpHeaderValue(value: string): string {
   return plain ? value : "=?base64?" + Buffer.from(value, "utf8").toString("base64") + "?=";
 }
 
-type McpParamDeclaration = { path: string[]; headerName: string };
+type McpParamType = "string" | "integer" | "boolean";
+type McpParamDeclaration = { path: string[]; headerName: string; type: McpParamType };
 
-const MCP_PARAM_TYPES = new Set(["string", "integer", "boolean"]);
+function isMcpParamType(value: unknown): value is McpParamType {
+  return value === "string" || value === "integer" || value === "boolean";
+}
 const MCP_HEADER_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 // Keywords whose values are data, not subschemas, so an `x-mcp-header` key inside them is inert.
 const MCP_SCHEMA_DATA_KEYWORDS = new Set(["default", "const", "enum", "examples"]);
+// Keywords whose value maps names or patterns to subschemas (JSON Schema 2020-12 and draft-07).
+// The map's own keys are names, never keywords, so only the values are visited.
+const MCP_SCHEMA_MAP_KEYWORDS = new Set([
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+  "dependencies",
+]);
 
 /**
  * Collect the `x-mcp-header` annotations of an event type's `inputSchema` using the
@@ -60,13 +72,13 @@ function readMcpParamDeclarations(inputSchema: unknown): {
         faults.push("x-mcp-header is only allowed on properties reached through properties");
       } else if (typeof name !== "string" || !MCP_HEADER_TOKEN.test(name)) {
         faults.push("x-mcp-header must be an RFC 9110 token");
-      } else if (typeof node.type !== "string" || !MCP_PARAM_TYPES.has(node.type)) {
+      } else if (!isMcpParamType(node.type)) {
         faults.push("x-mcp-header is only allowed on string, integer or boolean properties");
       } else if (seen.has(name.toLowerCase())) {
         faults.push("x-mcp-header names must be unique ignoring case");
       } else {
         seen.add(name.toLowerCase());
-        declarations.push({ path, headerName: name });
+        declarations.push({ path, headerName: name, type: node.type });
       }
     }
     for (const [key, value] of Object.entries(node)) {
@@ -76,6 +88,12 @@ function readMcpParamDeclarations(inputSchema: unknown): {
       if (key === "properties" && isRecord(value)) {
         for (const [property, child] of Object.entries(value)) {
           visit(child, [...path, property], reachable);
+        }
+        continue;
+      }
+      if (MCP_SCHEMA_MAP_KEYWORDS.has(key) && isRecord(value)) {
+        for (const child of Object.values(value)) {
+          visit(child, path, false);
         }
         continue;
       }
@@ -113,10 +131,22 @@ function omitMcpEventTypesWithInvalidHeaders(list: unknown): unknown {
   return events.length === list.events.length ? list : { ...list, events };
 }
 
+/** Streamable HTTP value conversion: a string as is, an integer in the JS safe range as decimal, a boolean as true or false. */
+function formatMcpParamValue(value: unknown, type: McpParamType): string | undefined {
+  if (type === "string") {
+    return typeof value === "string" ? value : undefined;
+  }
+  if (type === "integer") {
+    return typeof value === "number" && Number.isSafeInteger(value) ? String(value) : undefined;
+  }
+  return typeof value === "boolean" ? String(value) : undefined;
+}
+
 /**
  * Mcp-Name and Mcp-Param-* headers SEP-3415 requires on the requests that carry an event name.
  * A schema with a forbidden annotation fails subscribe and refresh, because the event type must
- * not be offered. Unsubscribe still goes out with the valid headers so cleanup is not stranded.
+ * not be offered, and so does an argument value that does not match its declared type. Unsubscribe
+ * still goes out with the valid headers so cleanup is not stranded.
  */
 function buildMcpEventRoutingHeaders(
   method: McpEventRequestMethod,
@@ -139,20 +169,31 @@ function buildMcpEventRoutingHeaders(
     }
     logWarn(reason + " Unsubscribing without the invalid headers.");
   }
-  for (const { path, headerName } of declarations) {
+  for (const { path, headerName, type } of declarations) {
     let value: unknown = requestParams?.arguments;
     for (const key of path) {
       value = isRecord(value) ? value[key] : undefined;
     }
-    const text =
-      typeof value === "string"
-        ? value
-        : typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))
-          ? String(value)
-          : undefined;
-    if (text !== undefined) {
-      headers["Mcp-Param-" + headerName] = encodeMcpHeaderValue(text);
+    if (value === undefined || value === null) {
+      continue;
     }
+    const text = formatMcpParamValue(value, type);
+    if (text === undefined) {
+      const reason =
+        "MCP event argument " +
+        JSON.stringify(path.join(".")) +
+        " must be " +
+        (type === "integer" ? "an integer within the safe range" : "a " + type) +
+        " to send as Mcp-Param-" +
+        headerName +
+        ".";
+      if (method !== "events/unsubscribe") {
+        throw new Error(reason);
+      }
+      logWarn(reason + " Unsubscribing without that header.");
+      continue;
+    }
+    headers["Mcp-Param-" + headerName] = encodeMcpHeaderValue(text);
   }
   return headers;
 }

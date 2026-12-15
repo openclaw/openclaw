@@ -186,17 +186,163 @@ it("sends unsubscribe with the valid headers and a warning when the schema has a
   expect(logWarn).toHaveBeenCalledWith(expect.stringContaining("inputSchema is invalid"));
 });
 
-it("sends any finite number as its string form, like the SDK does for tool parameters", async () => {
+const integerSchema = {
+  type: "object",
+  properties: { ratio: { type: "integer", "x-mcp-header": "Ratio" } },
+};
+
+it("sends the ends of the JavaScript safe integer range as decimal strings", async () => {
+  for (const [value, text] of [
+    [Number.MAX_SAFE_INTEGER, "9007199254740991"],
+    [Number.MIN_SAFE_INTEGER, "-9007199254740991"],
+    [-7, "-7"],
+  ] as const) {
+    const headers = await send(
+      "events/subscribe",
+      { name: "incident.created", arguments: { ratio: value } },
+      integerSchema,
+    );
+    expect(headers["mcp-param-ratio"]).toBe(text);
+  }
+});
+
+it.each([
+  ["a fractional number", { ratio: 1.5 }, "ratio"],
+  ["2^53", { ratio: 2 ** 53 }, "ratio"],
+  ["-2^53", { ratio: -(2 ** 53) }, "ratio"],
+  ["a numeric string", { ratio: "3" }, "ratio"],
+  ["a boolean", { ratio: true }, "ratio"],
+])("refuses an integer argument given as %s and names the argument", async (_label, args, name) => {
+  await expect(
+    send("events/subscribe", { name: "incident.created", arguments: args }, integerSchema),
+  ).rejects.toThrow('MCP event argument "' + name + '" must be an integer within the safe range');
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["a number under a string property", "string", 5],
+  ["a string under a boolean property", "boolean", "true"],
+  ["an object under a string property", "string", { a: 1 }],
+])("refuses %s", async (_label, type, value) => {
+  await expect(
+    send(
+      "events/subscribe",
+      { name: "incident.created", arguments: { filter: { team: value } } },
+      {
+        type: "object",
+        properties: {
+          filter: { type: "object", properties: { team: { type, "x-mcp-header": "Team" } } },
+        },
+      },
+    ),
+  ).rejects.toThrow('MCP event argument "filter.team" must be a ' + type);
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
+it("sends unsubscribe without the header of an invalid argument value and warns", async () => {
   const schema = {
     type: "object",
-    properties: { ratio: { type: "integer", "x-mcp-header": "Ratio" } },
+    properties: {
+      region: { type: "string", "x-mcp-header": "Region" },
+      ratio: { type: "integer", "x-mcp-header": "Ratio" },
+    },
+  };
+  const headers = await send(
+    "events/unsubscribe",
+    { name: "incident.created", arguments: { region: "us-west1", ratio: 2 ** 53 } },
+    schema,
+  );
+  expect(headers).toMatchObject({ "mcp-name": "incident.created", "mcp-param-region": "us-west1" });
+  expect(headers).not.toHaveProperty("mcp-param-ratio");
+  expect(logWarn).toHaveBeenCalledWith(expect.stringContaining('argument "ratio"'));
+});
+
+it("treats name maps as maps of subschemas, not as keywords", async () => {
+  const schema = {
+    type: "object",
+    properties: {
+      "x-mcp-header": { type: "string" },
+      region: { type: "string", "x-mcp-header": "Region" },
+    },
+    patternProperties: { "x-mcp-header": { type: "string" } },
+    $defs: { "x-mcp-header": { type: "string" } },
+    definitions: { "x-mcp-header": { type: "string" } },
+    dependentSchemas: { "x-mcp-header": { type: "object" } },
+    dependencies: { "x-mcp-header": ["region"] },
   };
   const headers = await send(
     "events/subscribe",
-    { name: "incident.created", arguments: { ratio: 1.5 } },
+    { name: "incident.created", arguments: { "x-mcp-header": "v", region: "us-west1" } },
     schema,
   );
-  expect(headers["mcp-param-ratio"]).toBe("1.5");
+  expect(headers["mcp-param-region"]).toBe("us-west1");
+  expect(Object.keys(headers).filter((key) => key.startsWith("mcp-param-"))).toEqual([
+    "mcp-param-region",
+  ]);
+});
+
+it("reads a property named x-mcp-header as a property name and still honors its own annotation", async () => {
+  const headers = await send(
+    "events/subscribe",
+    { name: "incident.created", arguments: { "x-mcp-header": "v" } },
+    {
+      type: "object",
+      properties: { "x-mcp-header": { type: "string", "x-mcp-header": "Named" } },
+    },
+  );
+  expect(headers["mcp-param-named"]).toBe("v");
+});
+
+it.each(["patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"])(
+  "still refuses an annotation inside a subschema under %s",
+  async (keyword) => {
+    await expect(
+      send(
+        "events/subscribe",
+        { name: "incident.created", arguments: {} },
+        {
+          type: "object",
+          [keyword]: { anything: { type: "string", "x-mcp-header": "Hidden" } },
+        },
+      ),
+    ).rejects.toThrow("MCP event inputSchema is invalid");
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps an event type with an x-mcp-header map key in the events/list result", async () => {
+  const mapKeyed = {
+    name: "pattern.event",
+    delivery: ["webhook"],
+    inputSchema: {
+      type: "object",
+      patternProperties: { "x-mcp-header": { type: "string" } },
+      $defs: { "x-mcp-header": { type: "string" } },
+    },
+  };
+  const offPath = {
+    name: "hidden.event",
+    delivery: ["webhook"],
+    inputSchema: {
+      type: "object",
+      patternProperties: { ".*": { type: "string", "x-mcp-header": "Hidden" } },
+    },
+  };
+  mocks.fetch.mockImplementation(async (_url, init) => {
+    assert(typeof init?.body === "string", "Expected a JSON string request body");
+    const body = JSON.parse(init.body) as { id: string };
+    return new Response(
+      JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { events: [mapKeyed, offPath] } }),
+      { headers: { "content-type": "application/json" } },
+    );
+  });
+  const result = await requestMcpEvent({
+    serverName: "incidents",
+    server,
+    method: "events/list",
+    assertCurrent: () => {},
+  });
+  expect(result).toEqual({ events: [mapKeyed] });
 });
 
 it("leaves an event type with a forbidden annotation out of the events/list result and warns", async () => {
