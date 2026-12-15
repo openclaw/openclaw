@@ -10,7 +10,7 @@ import {
 } from "../../gateway/mcp-grant-store.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
 import { createAgentToolsSandboxContext } from "../test-helpers/agent-tools-sandbox-context.js";
-import { git, initializeGitFixture } from "../worktrees/git-fixture.test-support.js";
+import { git, gitIdentity, initializeGitFixture } from "../worktrees/git-fixture.test-support.js";
 import { closePluginTestAdmissions, createExecution } from "./execute-plugin.test-support.js";
 import { prepareCliWorktreeCapability } from "./worktree-capability.js";
 
@@ -132,6 +132,34 @@ it.each(["unborn", "not-git"])("returns actionable guidance for a %s workspace",
   });
 });
 
+it("readmits an unborn repository after its first commit in the same task", async () => {
+  const { root, context, makeCapability } = await fixture();
+  const workspace = path.join(root, "unborn-retry");
+  await fs.mkdir(workspace);
+  await git(workspace, "init", "--template=", "-b", "main");
+  context.cwd = context.workspaceDir = workspace;
+  context.params.config = {
+    agents: { defaults: { workspace } },
+    worktreeAcceleration: false,
+  };
+  const owner = makeCapability();
+  const request = { repository: workspace, name: "retry-after-commit" };
+  try {
+    await expect(owner.capability.create(request)).rejects.toMatchObject({
+      name: "CliBackendWorktreeRefusalError",
+      reason: "repository-empty",
+    });
+    await fs.writeFile(path.join(workspace, "README.md"), "first commit\n");
+    await git(workspace, "add", "README.md");
+    await git(workspace, ...gitIdentity, "-c", "commit.gpgSign=false", "commit", "-m", "initial");
+    const created = await owner.capability.create(request);
+    expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("first commit\n");
+    expect(await owner.capability.create(request)).toEqual(created);
+  } finally {
+    await owner.settle();
+  }
+});
+
 it.each(["tool surface", "operator scope", "repository scope"])(
   "refuses missing %s before creating a checkout",
   async (restriction) => {
@@ -204,9 +232,13 @@ it("refuses an ineligible child MCP workspace before host allocation", async () 
   context.prepareNativeWorktreeWorkspaceBinding = () => capture.prepareWorkspaceBinding();
   const owner = makeCapability();
   try {
-    await expect(owner.capability.create({ repository: repo, name: "ineligible" })).rejects.toThrow(
-      "sandbox cannot use a host worktree",
-    );
+    await expect(
+      owner.capability.create({ repository: repo, name: "ineligible" }),
+    ).rejects.toMatchObject({
+      name: "CliBackendWorktreeRefusalError",
+      reason: "workspace-unavailable",
+      message: expect.stringContaining("managed worktree action"),
+    });
     expect(await git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/openclaw/")).toBe("");
   } finally {
     await owner.settle();

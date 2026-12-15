@@ -25,7 +25,6 @@ const PROTOCOL_VALUE_FLAGS = new Set([
 ]);
 const TOOL_FLAGS = new Set(["--tools", "--allowedTools", "--allowed-tools"]);
 
-/** Keep prepared CLI arguments, replacing only transport and admission-owned policy. */
 export function prepareClaudeCliTransportArgs(context: CliBackendExecuteContextV2) {
   const args: string[] = [];
   const allowedTools: string[] = [];

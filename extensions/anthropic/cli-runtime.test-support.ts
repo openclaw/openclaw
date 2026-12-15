@@ -15,7 +15,6 @@ import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { executeClaudeCli } from "./cli.runtime.js";
 
 export function withClaudeCliTestDeadline(context: CliBackendExecuteContextV2) {
-  // Default deadlines belong to one request, not its reusable native session.
   return { ...context, abortSignal: context.abortSignal ?? AbortSignal.timeout(10_000) };
 }
 

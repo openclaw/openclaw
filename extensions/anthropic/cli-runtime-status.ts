@@ -3,7 +3,6 @@ import type {
   CliBackendTurnStatus,
 } from "openclaw/plugin-sdk/cli-backend";
 
-// Structural views keep this adapter a leaf of cli.runtime.ts.
 type StatusContext = Pick<CliBackendExecuteContextV2, "abortSignal" | "assertCurrent">;
 type StatusTurn = {
   promptInputUuid: string;

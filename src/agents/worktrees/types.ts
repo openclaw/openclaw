@@ -130,7 +130,6 @@ export type CreateManagedWorktreeParams = {
   ownerKind?: ManagedWorktreeOwnerKind;
   ownerId?: string;
   admitCreation?: (target: ManagedWorktreeCreationTarget) => Promise<void>;
-  // Repository Git hooks are always disabled; only the setup script runs repo-local code.
   runSetupScript?: boolean;
   provisionIgnoredFiles?: boolean;
   prepareCheckout?: (path: string, guard: WorktreeMutationGuard) => Promise<void>;

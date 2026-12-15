@@ -163,7 +163,7 @@ it("propagates host refusal without supplying a worktree path", async () => {
   expect(remove).not.toHaveBeenCalled();
 });
 
-it.each(["permission-denied", "repository-unavailable"] as const)(
+it.each(["permission-denied", "repository-unavailable", "workspace-unavailable"] as const)(
   "preserves the safe next step for %s",
   async (reason) => {
     const refusal = new CliBackendWorktreeRefusalError(reason, {

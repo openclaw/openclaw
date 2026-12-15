@@ -116,9 +116,17 @@ export function prepareCliWorktreeCapability(params: {
           if (executionHost === "node") {
             throw new CliBackendWorktreeRefusalError("worker-required");
           }
-          const admitWorkspace = params.context.prepareNativeWorktreeWorkspaceBinding?.();
-          if (!admitWorkspace) {
+          const prepareWorkspace = params.context.prepareNativeWorktreeWorkspaceBinding;
+          if (!prepareWorkspace) {
             throw new CliBackendWorktreeRefusalError("workspace-unavailable");
+          }
+          let admitWorkspace: ReturnType<typeof prepareWorkspace>;
+          try {
+            admitWorkspace = prepareWorkspace();
+          } catch (cause) {
+            throw cause instanceof CliBackendWorktreeRefusalError
+              ? cause
+              : new CliBackendWorktreeRefusalError("workspace-unavailable", { cause });
           }
           const { resolveRepository } = await import("../worktrees/repository-paths.js");
           const source = await (repository ??= (async () => {
@@ -133,7 +141,10 @@ export function prepareCliWorktreeCapability(params: {
               throw new CliBackendWorktreeRefusalError("repository-denied");
             }
             return resolved;
-          })());
+          })().catch((error: unknown) => {
+            repository = undefined;
+            throw error;
+          }));
           const requested = await resolveRepository(path.resolve(cwd, request.repository));
           if (requested.repoRoot !== source.repoRoot || requested.commonDir !== source.commonDir) {
             throw new CliBackendWorktreeRefusalError("repository-denied");

@@ -235,7 +235,6 @@ export type CliBackendExecuteContextV2 = CliBackendExecuteContext & {
   worktrees: CliBackendWorktreeCapability;
 };
 
-/** Plugin-owned runtime yielding the backend's existing structured stream records. */
 export type CliBackendExecuteV2 = (
   context: CliBackendExecuteContextV2,
 ) => AsyncIterable<Record<string, unknown>>;
