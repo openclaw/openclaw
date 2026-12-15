@@ -253,57 +253,56 @@
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
   gap: 6px;
-}
 
-.agent-chat__attachment-sources + .agent-chat__capability-menu-divider {
-  background: transparent;
-}
+  + .agent-chat__capability-menu-divider {
+    background: transparent;
+  }
 
-.agent-chat__attachment-sources .agent-chat__attach-menu-option {
-  margin-block-start: 0;
-  flex-direction: column;
-  justify-content: center;
-  gap: 4px;
-  min-width: 0;
-  min-height: 64px;
-  padding: 10px 6px;
-  background: color-mix(in srgb, var(--text) 3%, transparent);
-  text-align: center;
-}
+  .agent-chat__attach-menu-option {
+    margin-block-start: 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    min-width: 0;
+    min-height: 64px;
+    padding: 10px 6px;
+    background: color-mix(in srgb, var(--text) 3%, transparent);
+    text-align: center;
+  }
 
-.agent-chat__attachment-sources
   .agent-chat__attach-menu-option:is(:hover, :focus-visible):not(:disabled):not(
-    [aria-disabled="true"]
-  ) {
-  background:
-    linear-gradient(var(--surface-hover), var(--surface-hover)),
-    color-mix(in srgb, var(--text) 3%, transparent);
-}
+      [aria-disabled="true"]
+    ) {
+    background:
+      linear-gradient(var(--surface-hover), var(--surface-hover)),
+      color-mix(in srgb, var(--text) 3%, transparent);
+  }
 
-.agent-chat__attachment-sources .agent-chat__attach-menu-option > .oc-menu-item__icon {
-  margin: 0;
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
-}
+  .agent-chat__attach-menu-option > .oc-menu-item__icon {
+    margin: 0;
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+  }
 
-.agent-chat__attachment-sources .agent-chat__attach-menu-option svg {
-  width: 18px;
-  height: 18px;
-  flex-basis: 18px;
-  stroke-width: 1.75px;
-}
+  .agent-chat__attach-menu-option svg {
+    width: 18px;
+    height: 18px;
+    flex-basis: 18px;
+    stroke-width: 1.75px;
+  }
 
-.agent-chat__attachment-sources .agent-chat__attach-menu-option > .oc-menu-item__label {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.3;
-  white-space: normal;
+  .agent-chat__attach-menu-option > .oc-menu-item__label {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.3;
+    white-space: normal;
+  }
 }
 
 .agent-chat__capability-menu-panel .agent-chat__capability-menu-item {
