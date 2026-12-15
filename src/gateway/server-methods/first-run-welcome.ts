@@ -222,10 +222,7 @@ export const startFirstRunWelcome = defineValidatedGatewayHandler(
       const refused = welcome;
       await patchSessionEntryCore(
         scope,
-        (current) =>
-          current.sessionId === sessionId && !current.archivedAt
-            ? { pendingFirstRunWelcome: refused }
-            : null,
+        (current) => (current.archivedAt ? null : { pendingFirstRunWelcome: refused }),
         patchOptions,
       );
       respond(...response);
