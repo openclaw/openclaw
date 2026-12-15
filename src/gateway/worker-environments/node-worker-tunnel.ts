@@ -568,6 +568,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         node,
         command: NODE_WORKER_SANDBOX_EXEC_COMMAND,
         params: {
+          gatewayNamespace,
           environmentId: binding.environmentId,
           sessionId: binding.sessionId,
           sessionKey: binding.sessionKey,

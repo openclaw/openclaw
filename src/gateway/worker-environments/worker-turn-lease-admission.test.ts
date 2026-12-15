@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
@@ -85,6 +86,17 @@ describe("provider lease admission before a fresh turn claim", () => {
       provision,
     };
   }
+
+  it("refuses an unmigrated worker-turn placement with the Doctor fix", async () => {
+    const inspect = vi.fn<WorkerProvider["inspect"]>(async () => ({
+      status: "active",
+      sharedHost: false,
+    }));
+    const f = await fixture(inspect, undefined, true);
+    const error = await f.claim().catch((caught: unknown) => caught);
+    expect(renderAgentHarnessPreflightUserMessage(error)).toContain("openclaw doctor --fix");
+    f.expectUnclaimed();
+  });
 
   it("admits the first turn on an attested node without waiting for provider inspection", async () => {
     const entered = createDeferredCore();

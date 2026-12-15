@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { createSessionPlacementSettlementClosedAbortError } from "../../agents/run-termination.js";
 import type {
   SessionPlacementAdmissionProvider,
@@ -485,9 +486,9 @@ export async function claimWorkerTurn(params: {
   assertCurrent?: () => void;
 }): Promise<{ placement: ActiveWorkerPlacement; turnClaim: WorkerSessionTurnClaim }> {
   if (params.placement.executionMode !== "remote-exec") {
-    throw new Error(
-      "This session's worker placement was created by an older OpenClaw version. Run `openclaw doctor --fix` to migrate it, then retry.",
-    );
+    const message =
+      "This session's worker placement was created by an older OpenClaw version. Run `openclaw doctor --fix` to migrate it, then retry.";
+    throw new AgentHarnessPreflightError(message, { userMessage: message });
   }
   const claim = async () => {
     const environment = params.environments.get(params.placement.environmentId);

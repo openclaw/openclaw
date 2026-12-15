@@ -3,6 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import {
   decodeWorkerRequest,
+  WorkerGatewayNamespace,
   workerProtocolIdentifier as identifier,
   workerProtocolObject,
 } from "./protocol-record.js";
@@ -26,6 +27,7 @@ const AbsolutePath = z.custom<string>(
 );
 
 const Request = workerProtocolObject({
+  gatewayNamespace: WorkerGatewayNamespace,
   environmentId: identifier("environmentId"),
   sessionId: identifier("sessionId"),
   sessionKey: identifier("sessionKey", 1_024),

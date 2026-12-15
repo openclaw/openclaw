@@ -180,7 +180,13 @@ async function startPairedNodeSandbox(options: { timeoutSec?: number } = {}) {
       await openDuplex({
         node,
         command: NODE_WORKER_SANDBOX_EXEC_COMMAND,
-        params: { ...placement, workspaceDir: remoteWorkspaceDir, ...request, ...override },
+        params: {
+          gatewayNamespace: "gateway-1",
+          ...placement,
+          workspaceDir: remoteWorkspaceDir,
+          ...request,
+          ...override,
+        },
         signal,
         maxMessageBytes: NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES,
         isDispatchAuthorized: () => assertionSucceeds(assertCurrent),

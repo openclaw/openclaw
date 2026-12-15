@@ -48,6 +48,7 @@ export async function runNodeWorkerSandboxExec(params: {
   await assertExecAllowed();
   io.signal.throwIfAborted();
   const lease = await params.workspace.acquireManagedWorkspaceAsync({
+    gatewayNamespace: request.gatewayNamespace,
     workspaceDir: request.workspaceDir,
     environmentId: request.environmentId,
     sessionId: request.sessionId,
