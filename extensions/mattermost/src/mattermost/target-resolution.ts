@@ -42,6 +42,26 @@ function isMattermostId(value: string): boolean {
   return /^[a-z0-9]{26}$/.test(value);
 }
 
+/**
+ * Classify a Mattermost id as `group` (private channel, type P) or `channel`
+ * (public channel, type O) via channel metadata. Returns `undefined` when the
+ * channel lookup cannot reach a definitive answer (so the result is not
+ * cached and a later retry can succeed).
+ */
+async function classifyChannelById(
+  client: MattermostClient,
+  id: string,
+): Promise<"group" | "channel" | undefined> {
+  try {
+    const channel = await fetchMattermostChannel(client, id);
+    return resolveMattermostTrustedChatKind({ channelType: channel.type }) === "group"
+      ? "group"
+      : "channel";
+  } catch {
+    return undefined;
+  }
+}
+
 export function parseMattermostTarget(raw: string): MattermostTarget {
   let trimmed = raw.trim();
   if (!trimmed) {
@@ -86,9 +106,32 @@ export async function resolveMattermostOpaqueTarget(
   ),
 ): Promise<MattermostOpaqueTargetResolution | null> {
   const input = params.input.trim();
-  if (!isMattermostId(input)) {
+  const lower = normalizeLowercaseStringOrEmpty(input);
+
+  // Explicit `channel:<id>` / `group:<id>` targets carry a kind prefix only to
+  // shape the send address; the underlying id is a bare Mattermost id whose
+  // transcript kind must be classified via channel metadata. `user:<id>` is
+  // authoritative and must not be reinterpreted as a channel.
+  const explicitChannelMatch = /^(?:channel|group):/i.exec(input);
+  const explicitUser = lower.startsWith("user:");
+  const bareId = input.replace(/^(?:channel|group|user):/i, "").trim();
+
+  if (explicitUser) {
+    if (!isMattermostId(bareId)) {
+      return null;
+    }
+    return { kind: "user", to: `user:${bareId}` };
+  }
+
+  if (explicitChannelMatch) {
+    if (!isMattermostId(bareId)) {
+      return null;
+    }
+  } else if (!isMattermostId(input)) {
     return null;
   }
+
+  const lookupId = explicitChannelMatch ? bareId : input;
 
   let client: MattermostClient;
   if ("client" in params) {
@@ -110,29 +153,29 @@ export async function resolveMattermostOpaqueTarget(
     });
   }
 
-  const key = cacheKey(client.baseUrl, client.token, input);
+  const key = cacheKey(client.baseUrl, client.token, lookupId);
   const { value } = await mattermostOpaqueTargetCache.read(
     key,
     async () => {
+      // Explicit `channel:<id>` / `group:<id>` targets skip user-first
+      // discovery: the prefix already declares a channel recipient, so probe
+      // channel metadata directly (a 503 from the user endpoint must not block
+      // classification when the channel endpoint can answer).
+      if (explicitChannelMatch) {
+        return classifyChannelById(client, lookupId);
+      }
       try {
-        await fetchMattermostUser(client, input);
+        await fetchMattermostUser(client, lookupId);
         return "user";
       } catch (err) {
         if (parseMattermostApiStatus(err) !== 404) {
           return undefined;
         }
       }
-      try {
-        const channel = await fetchMattermostChannel(client, input);
-        return resolveMattermostTrustedChatKind({ channelType: channel.type }) === "group"
-          ? "group"
-          : "channel";
-      } catch {
-        return undefined;
-      }
+      return classifyChannelById(client, lookupId);
     },
     { allowStale: false },
   );
   const kind = value ?? "channel";
-  return { kind, to: `${kind === "user" ? "user" : "channel"}:${input}` };
+  return { kind, to: `${kind === "user" ? "user" : "channel"}:${lookupId}` };
 }

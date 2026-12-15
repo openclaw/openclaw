@@ -106,6 +106,73 @@ describe("mattermost target resolution", () => {
     expect(createMattermostClient).not.toHaveBeenCalled();
   });
 
+  it("resolves explicit channel:<id> private channels as group via metadata lookup", async () => {
+    const privateId = "bcdefghijklmnopqrstuvwxyza";
+    fetchMattermostUser.mockRejectedValue(
+      new Error("must not probe user endpoint for explicit channel"),
+    );
+    fetchMattermostChannel.mockResolvedValue({ type: "P" });
+    await expect(
+      resolveMattermostOpaqueTarget({ input: `channel:${privateId}`, client: fixtureClient() }),
+    ).resolves.toEqual({ kind: "group", to: `channel:${privateId}` });
+    expect(fetchMattermostUser).not.toHaveBeenCalled();
+    expect(fetchMattermostChannel).toHaveBeenCalledWith(expect.any(Object), privateId);
+  });
+
+  it("resolves explicit channel:<id> public channels as channel via metadata lookup", async () => {
+    const publicId = "abcdefghijklmnopqrstuvwxyz";
+    fetchMattermostUser.mockRejectedValue(
+      new Error("must not probe user endpoint for explicit channel"),
+    );
+    fetchMattermostChannel.mockResolvedValue({ type: "O" });
+    await expect(
+      resolveMattermostOpaqueTarget({ input: `channel:${publicId}`, client: fixtureClient() }),
+    ).resolves.toEqual({ kind: "channel", to: `channel:${publicId}` });
+    expect(fetchMattermostUser).not.toHaveBeenCalled();
+    expect(fetchMattermostChannel).toHaveBeenCalledWith(expect.any(Object), publicId);
+  });
+
+  it("classifies explicit channel:<id> even when the user endpoint returns 503", async () => {
+    const privateId = "zzzzzzzzzzzzzzzzzzzzzzzzzz";
+    fetchMattermostUser.mockRejectedValue(new Error("Mattermost API 503 Service Unavailable"));
+    fetchMattermostChannel.mockResolvedValue({ type: "P" });
+    await expect(
+      resolveMattermostOpaqueTarget({ input: `channel:${privateId}`, client: fixtureClient() }),
+    ).resolves.toEqual({ kind: "group", to: `channel:${privateId}` });
+    expect(fetchMattermostUser).not.toHaveBeenCalled();
+    expect(fetchMattermostChannel).toHaveBeenCalledWith(expect.any(Object), privateId);
+  });
+
+  it("keeps explicit user:<id> as a user target without probing channels", async () => {
+    const userId = "user1234abcd1234abcd1234ab";
+    fetchMattermostUser.mockResolvedValue({ id: userId });
+    fetchMattermostChannel.mockResolvedValue({ type: "O" });
+    await expect(
+      resolveMattermostOpaqueTarget({ input: `user:${userId}`, client: fixtureClient() }),
+    ).resolves.toEqual({ kind: "user", to: `user:${userId}` });
+    expect(fetchMattermostUser).not.toHaveBeenCalled();
+    expect(fetchMattermostChannel).not.toHaveBeenCalled();
+  });
+
+  it("does not reinterpret channel:<id> as a user when the id matches a user", async () => {
+    const id = "chan1234abcd1234abcd1234ab";
+    fetchMattermostUser.mockResolvedValue({ id });
+    fetchMattermostChannel.mockResolvedValue({ type: "O" });
+    await expect(
+      resolveMattermostOpaqueTarget({ input: `channel:${id}`, client: fixtureClient() }),
+    ).resolves.toEqual({ kind: "channel", to: `channel:${id}` });
+    expect(fetchMattermostUser).not.toHaveBeenCalled();
+    expect(fetchMattermostChannel).toHaveBeenCalledWith(expect.any(Object), id);
+  });
+
+  it("skips account resolution for channel:<id> when the remainder is not a bare id", async () => {
+    await expect(
+      resolveMattermostOpaqueTarget({ input: "channel:short", cfg: {} }),
+    ).resolves.toBeNull();
+    expect(resolveMattermostAccount).not.toHaveBeenCalled();
+    expect(createMattermostClient).not.toHaveBeenCalled();
+  });
+
   it("does not cache non-404 lookup failures", async () => {
     fetchMattermostUser.mockRejectedValue(new Error("other error"));
     const params = {

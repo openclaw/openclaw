@@ -58,6 +58,22 @@ describe("mattermost session route", () => {
     });
   });
 
+  it("keys an explicit channel:<id> private channel as group from directory resolution", () => {
+    const id = "bcdefghijklmnopqrstuvwxyza";
+    expect(
+      resolveRoute(`channel:${id}`, {
+        resolvedTarget: { to: `channel:${id}`, kind: "group", source: "directory" },
+      }),
+    ).toMatchObject({
+      peer: { kind: "group", id },
+      chatType: "group",
+      from: `mattermost:group:${id}`,
+      to: `channel:${id}`,
+      baseSessionKey: sessionKey(`group:${id}`),
+      sessionKey: sessionKey(`group:${id}`),
+    });
+  });
+
   it.each([
     ["unrelated peer", sessionKey("group:other:thread:root-post"), undefined],
     ["directory override", sessionKey("group:pub999:thread:stale-root"), "channel"],
