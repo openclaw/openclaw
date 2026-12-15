@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   createGatewayUpdateCheck:
     vi.fn<typeof import("../infra/update-startup-scheduler.js").createGatewayUpdateCheck>(),
   startUpdateRunWatcher: vi.fn<typeof import("./update-run-watcher.js").startUpdateRunWatcher>(),
+  prepareAhead: vi.fn<typeof import("../update/prepare-ahead.js").prepareAhead>(async () => {}),
 }));
 
 vi.mock("../infra/update-startup-scheduler.js", async (importOriginal) => ({
@@ -25,6 +26,11 @@ vi.mock("../infra/update-startup-scheduler.js", async (importOriginal) => ({
 vi.mock("./update-run-watcher.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-run-watcher.js")>()),
   startUpdateRunWatcher: mocks.startUpdateRunWatcher,
+}));
+
+vi.mock("../update/prepare-ahead.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../update/prepare-ahead.js")>()),
+  prepareAhead: mocks.prepareAhead,
 }));
 
 vi.mock("../agents/prepared-model-runtime.js", async (importOriginal) => ({
@@ -53,6 +59,7 @@ beforeEach(async () => {
   scheduler = createTestGatewayScheduler();
   state = await createOpenClawTestState({ label: "gateway-update-check" });
   await import("../infra/update-startup-scheduler.js");
+  await import("../update/prepare-ahead.js");
   defaultUpdateCheck = {
     initialize: vi.fn(async () => initialized),
     start: vi.fn(),
@@ -128,6 +135,29 @@ it("owns RPC update work when autonomous checks never start", async () => {
   }
   expect(stopped).toHaveBeenCalledOnce();
   expect(scheduler.nextWakeAtMs).toBeNull();
+});
+
+it("prepares a package update when its countdown starts", async () => {
+  await startUpdateCheck({}, false);
+  const lifecycle = currentUpdateCheckLifecycle();
+  lifecycle.installStatus = { ...initialized, root: "/running" };
+  const change = (version: string, phase?: "waiting-for-idle" | "countdown" | "applying") =>
+    lifecycle.onUpdateScheduleChange?.({
+      channel: "beta",
+      autoEnabled: true,
+      target: { kind: "package", version },
+      ...(phase && {
+        campaign: { id: "campaign", state: phase, announcedAtMs: 1, forceAtMs: 2, updatedAtMs: 1 },
+      }),
+    });
+  change("2099.1.1");
+  change("2099.1.2", "applying");
+  change("2099.1.3", "waiting-for-idle");
+  change("2099.1.4", "countdown");
+  await waitForGatewayTestState(() => expect(mocks.prepareAhead).toHaveBeenCalled());
+  expect(mocks.prepareAhead.mock.calls).toEqual([
+    ["2099.1.4", expect.objectContaining({ runningRoot: "/running", signal: lifecycle.signal })],
+  ]);
 });
 
 it.each(["background", "early manual"])(

@@ -98,6 +98,7 @@ export async function checkNodeEngine(
 
 export async function preflight(params: {
   target: UpdateTarget;
+  prepared?: boolean;
   runningRoot: string;
   checkoutToCheck?: string;
   prefix: string;
@@ -208,10 +209,11 @@ export async function preflight(params: {
     }
     reason = "disk-space-unavailable";
     const stat = await (params.statfs ?? fs.statfs)(ancestor);
-    if (BigInt(stat.bavail) * BigInt(stat.bsize) < 2n * 700n * 1024n * 1024n) {
+    const copies = params.prepared ? 1 : 2;
+    if (BigInt(stat.bavail) * BigInt(stat.bsize) < BigInt(copies) * 700n * 1024n * 1024n) {
       return refuse(
         "insufficient-install-space",
-        "The update needs at least 1.4 GB free on the installation filesystem.",
+        `The update needs at least ${copies * 0.7} GB free on the installation filesystem.`,
       );
     }
     return { ok: true };

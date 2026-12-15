@@ -61,6 +61,7 @@ import {
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkNodeNpm, preflight, runsOnBun } from "./preflight.js";
+import { takePrepared } from "./prepare-ahead.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
@@ -415,8 +416,13 @@ export async function prepareUpdate(params: {
           `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
         );
       }
+      const reused = await takePrepared(target, prefix, deadline);
+      if (Date.now() >= deadline) {
+        return await timedOut();
+      }
       const checked = await preflight({
         target,
+        prepared: reused !== undefined,
         runningRoot,
         prefix,
         node,
@@ -427,6 +433,10 @@ export async function prepareUpdate(params: {
         return await fail(checked.reason, checked.message);
       }
       await verifyServingRelease(serving, env);
+      if (reused) {
+        await fs.rm(staging.path, { recursive: true, force: true }).catch(() => undefined);
+        staging = { ...staging, ...reused };
+      }
       if (target.kind === "git") {
         const supported = await gitTargetSupportsReleaseUpdates(
           target.checkout,
@@ -454,7 +464,8 @@ export async function prepareUpdate(params: {
         });
       };
       const prepared: PrepareResult =
-        target.kind === "git"
+        reused ??
+        (target.kind === "git"
           ? await prepareGit({
               checkout: target.checkout,
               runningRoot,
@@ -474,7 +485,7 @@ export async function prepareUpdate(params: {
               timeoutMs: remainingMs(),
               env,
               onStep,
-            });
+            }));
       if (!prepared.ok) {
         return await fail(
           prepared.reason,
@@ -647,9 +658,7 @@ export async function prepareUpdate(params: {
             previous,
             version: prepared.version,
             buildId: prepared.buildId,
-            ...(params.acceptCapabilities !== undefined
-              ? { acceptCapabilities: params.acceptCapabilities }
-              : {}),
+            acceptCapabilities: params.acceptCapabilities,
           },
           prefix,
         );
@@ -662,10 +671,7 @@ export async function prepareUpdate(params: {
       if (superseded) {
         await interruptSuperseded(superseded);
       }
-      return {
-        status: "pending",
-        ...(firstSwitch ? { record } : {}),
-      };
+      return { status: "pending", ...(firstSwitch ? { record } : {}) };
     } catch (error) {
       if (error instanceof UpdatePreMutationError) {
         return await fail(error.reason, error.message);

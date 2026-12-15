@@ -920,7 +920,9 @@ describe("preparing the selected Git release", () => {
         });
         return { result, record: await getUpdateRunAsync(runId) };
       };
+      const live = mockSiblingSystemdGateway({ prefix, unitDir: path.dirname(sourcePath) });
       const blocked = await update(alias);
+      live.live = false;
       expect(blocked.result).toMatchObject({ status: "failed", reason: "service-pins-release" });
       expect(blocked.record).toMatchObject({
         status: "failed",

@@ -11,12 +11,10 @@ import { readJsonIfExists } from "../infra/json-files.js";
 type BundledFile = { path: string; sha256: string };
 
 export async function restoreBundledFiles(root: string): Promise<number> {
-  const inventory = await readJsonIfExists<BundledFile[]>(
-    path.join(root, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH),
-  );
-  if (!inventory) {
-    return 0;
-  }
+  const inventory =
+    (await readJsonIfExists<BundledFile[]>(
+      path.join(root, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH),
+    )) ?? [];
   const changed = (
     await Promise.all(
       inventory.map(async (file) => {

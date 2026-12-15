@@ -242,6 +242,17 @@ it("publishes the prepared tree by rename and replaces only an unstarted trial",
   });
 });
 
+it("has no visible release until its links are complete", async () => {
+  const dir = await prefix();
+  const stage = await allocateStaging({ id: "candidate" }, dir);
+  const dependency = path.join(stage.releaseRoot, "node_modules", "dependency");
+  await fs.mkdir(dependency, { recursive: true });
+  await fs.symlink(dependency, path.join(stage.releaseRoot, "linked"), "junction");
+  vi.spyOn(fs, "symlink").mockRejectedValueOnce(new Error("interrupted"));
+  await expect(publishStaging(stage)).rejects.toThrow("interrupted");
+  expect(await fs.readdir(path.join(dir, "releases"))).toEqual([".staging-candidate"]);
+});
+
 it("keeps bundled plugin dependency links resolvable inside the published release", async () => {
   const dir = await prefix();
   const stage = await allocateStaging({ id: "candidate" }, dir);

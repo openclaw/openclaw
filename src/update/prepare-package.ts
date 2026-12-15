@@ -27,6 +27,7 @@ export async function preparePackage(params: {
   node: string;
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
 }): Promise<PrepareResult> {
   const releaseRoot = path.join(params.staging, "openclaw");
@@ -44,6 +45,7 @@ export async function preparePackage(params: {
       cwd,
       baseEnv: commandEnv,
       timeoutMs: remaining(),
+      signal: params.signal,
       killProcessTree: true,
     });
     if (result.code !== 0 || result.killed || result.signal) {
