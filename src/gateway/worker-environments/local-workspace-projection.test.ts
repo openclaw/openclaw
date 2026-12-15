@@ -283,9 +283,9 @@ it.each(["read", "observation", "cancel"] as const)(
 it("joins waiting sandbox checkpoints across handles without losing later writes", ({ signal }) =>
   proveSharedSandboxCheckpoints(owner, signal));
 
-it("skips oversized files and resumes an unstaged checkpoint", async () => {
+it("skips oversized files and resumes an unstaged checkpoint", async ({ signal }) => {
   await archiveFixture();
-  await proveOversizedWorkspaceOmission({ owner, canonical, stateRoot });
+  await proveOversizedWorkspaceOmission({ owner, canonical, stateRoot }, signal);
 });
 
 it("refuses publication and archive with oversized files", async () => {
