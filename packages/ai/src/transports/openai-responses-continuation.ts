@@ -498,11 +498,12 @@ export function recoverResponsesHistory(
   if (!Array.isArray(original) || !Array.isArray(input) || !Array.isArray(previous.input)) {
     return rebuilt;
   }
+  const end = isUserInput(original.at(-1)) && isUserInput(input.at(-1)) ? -1 : undefined;
+  const history = original.slice(0, end);
+  const retry = input.slice(0, end);
   if (reanchored) {
-    const prior = normalizeContinuationHistory(
-      original.filter((item) => item.type !== "reasoning"),
-    );
-    const next = normalizeContinuationHistory(input);
+    const prior = normalizeContinuationHistory(history.filter((item) => item.type !== "reasoning"));
+    const next = normalizeContinuationHistory(retry);
     if (!prior || !next || !equalContinuationHistory(next, prior)) {
       return rebuilt;
     }
@@ -512,8 +513,7 @@ export function recoverResponsesHistory(
       0,
     );
   }
-  const end = isUserInput(original.at(-1)) && isUserInput(input.at(-1)) ? -1 : undefined;
-  if (!jsonValuesEqual(original.slice(0, end), input.slice(0, end))) {
+  if (!jsonValuesEqual(history, retry)) {
     return rebuilt;
   }
   return replayResponsesHistory(previous, rebuilt, 0);

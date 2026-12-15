@@ -43,7 +43,8 @@ async function loopback(events: Parameters<typeof createResponsesLoopbackServer>
 }
 
 it.each([
-  { transport: "sse", code: "item_conflict", edit: true },
+  { transport: "sse", code: "item_conflict", edit: "current" },
+  { transport: "sse", code: "item_conflict", edit: "earlier" },
   { transport: "sse", code: "previous_response_not_found" },
   { transport: "websocket-cached", code: "previous_response_not_found" },
   { transport: "sse", code: "item_conflict" },
@@ -52,11 +53,11 @@ it.each([
   "recovers $transport runtime changes after $code without accepting edits to earlier history (%#)",
   async (scenario) => {
     const { transport, code } = scenario;
-    const edit = "edit" in scenario;
-    const conflict = code === "item_conflict";
+    const edit = "edit" in scenario && scenario.edit === "earlier";
+    const toolTurn = code === "item_conflict" && (!("edit" in scenario) || edit);
     const call = wireCall("saved", numberTool.name, '{"n":1}');
     const server = await loopback((turn) => {
-      if (turn === 1 && conflict && !edit) {
+      if (turn === 1 && toolTurn && !edit) {
         return responseEvents(
           false,
           "resp_1",
@@ -66,14 +67,14 @@ it.each([
           reasoningItem(1),
         );
       }
-      if (turn === 2 && conflict) {
+      if (turn === 2 && toolTurn) {
         return [completedResponse("resp_2", [call])];
       }
       if (turn === 3) {
         const error = {
           code,
           message: "Expired response",
-          ...(!conflict && { param: "previous_response_id" }),
+          ...(code === "previous_response_not_found" && { param: "previous_response_id" }),
         };
         return transport === "sse" ? { status: 400, body: { error } } : [{ type: "error", error }];
       }
@@ -102,7 +103,7 @@ it.each([
             ),
           };
         }
-        if (server.requests.length === 3 && !conflict) {
+        if (server.requests.length === 3 && !toolTurn) {
           return {
             ...payload,
             store: true,
@@ -128,7 +129,7 @@ it.each([
       const answer = await (
         await stream(responsesLoopbackModel, { messages: [...messages], systemPrompt }, options)
       ).result();
-      expect(answer.stopReason).toBe(conflict && text === "next" ? "toolUse" : "stop");
+      expect(answer.stopReason).toBe(toolTurn && text === "next" ? "toolUse" : "stop");
       messages.push(answer);
       return server.requests.at(-1);
     }
@@ -149,7 +150,7 @@ it.each([
     expect(server.requests[2]).toMatchObject({
       previous_response_id: "resp_2",
       input: [
-        conflict ? { type: "function_call_output", call_id: call.call_id } : wireUser("third"),
+        toolTurn ? { type: "function_call_output", call_id: call.call_id } : wireUser("third"),
       ],
     });
     expect(retry).not.toHaveProperty("previous_response_id");
@@ -163,10 +164,10 @@ it.each([
       edit
         ? wireUser("next")
         : { role: "user", content: [{ text: "next" }, { text: "Runtime: host=beta" }] },
-      conflict ? { type: "function_call" } : { role: "assistant" },
-      conflict ? { type: "function_call_output", output: "third" } : wireUser("retry edit"),
+      toolTurn ? { type: "function_call" } : { role: "assistant" },
+      toolTurn ? { type: "function_call_output", output: "third" } : wireUser("retry edit"),
     ]);
-    if (conflict) {
+    if (toolTurn) {
       assert(Array.isArray(retry?.input));
       expect(retry.input[3].call_id).not.toBe(call.call_id);
       expect(retry.input[4].call_id).toBe(retry.input[3].call_id);
