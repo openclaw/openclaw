@@ -36,7 +36,9 @@ import {
 } from "../config/types.secrets.js";
 import { ChannelsSchema } from "../config/zod-schema.channels-config.js";
 import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
+import { normalizePluginId } from "../plugins/config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
+import { createPluginManifestIdNormalizer } from "../plugins/plugin-manifest-id-normalizer.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizePluginPolicyId } from "../plugins/plugin-policy-id.js";
 import {
@@ -66,6 +68,7 @@ type SystemAgentConfigRedactionMetadata = {
   sensitiveHintPaths: readonly (readonly string[])[];
   wildcardHintPaths: readonly (readonly string[])[];
   argvPaths: readonly (readonly string[])[];
+  resolvePluginId: (id: string) => string;
   pluginIds: ReadonlySet<string>;
   channelIds: ReadonlySet<string>;
 };
@@ -109,6 +112,7 @@ function getBaseConfigRedactionMetadata(): SystemAgentConfigRedactionMetadata {
     ),
     wildcardHintPaths: collectUiHintPaths(schema.uiHints, (_hint, parts) => parts.includes("*")),
     argvPaths: CORE_ARGV_PATHS,
+    resolvePluginId: normalizePluginId,
     pluginIds: new Set(),
     channelIds: new Set(CHANNEL_IDS),
   };
@@ -137,6 +141,7 @@ function resolveMetadataConfigRedaction(
   );
   const schema = buildConfigSchemaCore({ plugins, channels });
   const uiHints = schema.uiHints;
+  const resolveManifestPluginId = createPluginManifestIdNormalizer(snapshot.manifestRegistry);
   const metadata = {
     schema,
     uiHints,
@@ -149,12 +154,11 @@ function resolveMetadataConfigRedaction(
       ...CORE_ARGV_PATHS,
       ...plugins.flatMap((plugin) =>
         (plugin.configArgvPaths ?? []).map((path) =>
-          ["plugins", "entries", normalizePluginPolicyId(plugin.id), "config"].concat(
-            path.split("."),
-          ),
+          ["plugins", "entries", plugin.id.trim(), "config"].concat(path.split(".")),
         ),
       ),
     ],
+    resolvePluginId: (id: string) => resolveManifestPluginId(normalizePluginId(id)),
     pluginIds: new Set(
       plugins
         .filter((plugin) => plugin.configSchema !== undefined)
@@ -208,6 +212,18 @@ function splitConfigHintPath(path: string): string[] {
   return parseConfigSetPath(path.replace(/\[\]/g, "[*]"));
 }
 
+function resolveConfigMetadataPath(
+  path: readonly string[],
+  metadata: SystemAgentConfigRedactionMetadata,
+): readonly string[] {
+  const pluginId = path[2];
+  if (path[0] !== "plugins" || path[1] !== "entries" || !pluginId || path[3] !== "config") {
+    return path;
+  }
+  const ownerId = metadata.resolvePluginId(pluginId);
+  return ownerId === pluginId ? path : [path[0], path[1], ownerId, ...path.slice(3)];
+}
+
 function resolveConfigUiHint(
   path: readonly string[],
   uiHints: ConfigUiHints,
@@ -230,7 +246,7 @@ function isUnknownDynamicOwnerPath(
 ): boolean {
   const pluginId = path[2];
   if (path[0] === "plugins" && path[1] === "entries" && pluginId && path[3] === "config") {
-    return !metadata.pluginIds.has(normalizePluginPolicyId(pluginId));
+    return !metadata.pluginIds.has(normalizePluginPolicyId(metadata.resolvePluginId(pluginId)));
   }
   const channelId = path[1];
   if (path[0] === "channels" && channelId) {
@@ -303,6 +319,7 @@ function contextualArgsConfigPathKind(
   path: readonly string[],
   metadata: SystemAgentConfigRedactionMetadata,
 ): "array" | "entry" | undefined {
+  path = resolveConfigMetadataPath(path, metadata);
   for (const pattern of metadata.argvPaths) {
     if (matchesHintPath(pattern, path.slice(0, pattern.length))) {
       return path.length === pattern.length ? "array" : "entry";
@@ -385,11 +402,12 @@ function configObjectSecretRef(value: unknown): SecretRef | null {
 }
 
 function hasSensitiveConfigValue(
-  path: string[],
+  path: readonly string[],
   value: unknown,
   metadata: SystemAgentConfigRedactionMetadata,
   contextualArgvEntry = false,
 ): boolean {
+  path = resolveConfigMetadataPath(path, metadata);
   const argvPath = contextualArgsConfigPathKind(path, metadata);
   if (argvPath === "entry" && !contextualArgvEntry) {
     return true;
@@ -523,7 +541,11 @@ function parseConfigReviewPath(
     if (isRecord(parent)) {
       return segment;
     }
-    const kind = classifyConfigSchemaPathSegment(metadata.schema, parentPath, segment);
+    const kind = classifyConfigSchemaPathSegment(
+      metadata.schema,
+      resolveConfigMetadataPath(parentPath, metadata),
+      segment,
+    );
     if (kind === "array-index" && !quotedNumericSegments.has(index)) {
       return parseConfigPathArrayIndex(segment) ?? token;
     }
@@ -551,7 +573,7 @@ export function describeSystemAgentConfigApproval(
     try {
       const metadata = resolveSystemAgentConfigRedactionMetadata();
       const tokens = parseConfigReviewPath(operation.path, metadata);
-      const parts = tokens.map(String);
+      const parts = resolveConfigMetadataPath(tokens.map(String), metadata);
       if (isPartialConfigSecretRefPath(tokens)) {
         return { unavailable: true, retry: "reference" };
       }
@@ -576,7 +598,7 @@ export function describeSystemAgentConfigApproval(
     value: unknown,
     inheritedSensitive = false,
   ): unknown => {
-    const parts = tokens.map(String);
+    const parts = resolveConfigMetadataPath(tokens.map(String), metadata);
     if (hasSensitiveConfigPathData(parts, metadata)) {
       unavailable = true;
       return "<redacted>";
@@ -680,7 +702,7 @@ export function describeSystemAgentConfigApproval(
   } catch {
     return { unavailable: true };
   }
-  const parts = tokens.map(String);
+  const parts = resolveConfigMetadataPath(tokens.map(String), metadata);
   if (contextualArgsConfigPathKind(parts, metadata) === "entry") {
     return { unavailable: true, retry: "arguments" };
   }
@@ -733,7 +755,7 @@ export function describeSystemAgentConfigApproval(
 }
 
 function classifyConfigPath(
-  path: string[],
+  path: readonly string[],
   metadata: SystemAgentConfigRedactionMetadata,
 ): "always" | "url" | undefined {
   const { uiHints } = metadata;
@@ -866,9 +888,10 @@ function hasSensitiveConfigPathData(
 
 export function redactSystemAgentConfigPath(path: string): string {
   try {
+    const metadata = resolveSystemAgentConfigRedactionMetadata();
     return hasSensitiveConfigPathData(
-      parseConfigSetPath(path),
-      resolveSystemAgentConfigRedactionMetadata(),
+      resolveConfigMetadataPath(parseConfigSetPath(path), metadata),
+      metadata,
     )
       ? "<redacted path>"
       : path;
@@ -907,7 +930,8 @@ export function isSystemAgentSensitiveConfigPathEmbedding(path: string): boolean
   } catch {
     return true;
   }
-  return hasSensitiveConfigPathEmbedding(parsedPath, resolveSystemAgentConfigRedactionMetadata());
+  const metadata = resolveSystemAgentConfigRedactionMetadata();
+  return hasSensitiveConfigPathEmbedding(resolveConfigMetadataPath(parsedPath, metadata), metadata);
 }
 
 function redactUnknownDynamicOwners(

@@ -159,6 +159,8 @@ describe("configuration approval evidence", () => {
     ["acpx", "agents.custom"],
     ["codex", "appServer"],
     ["codex", "supervision.endpoints.review"],
+    ["AcPx", "mcpServers.docs"],
+    ["CoDeX", "appServer"],
   ])("reviews bundled %s executable arguments at %s", (id, relativePath) =>
     pluginMetadata!.run(() => {
       const path = `plugins.entries.${id}.config.${relativePath}`;
@@ -267,59 +269,61 @@ describe("configuration approval evidence", () => {
       }),
   );
 
-  it.each(["workers.*.args", "workers.*.args.*"])(
-    "retains owner sensitivity at %s when argv is declared",
-    (sensitivePath) => {
-      const snapshot = createPluginMetadataSnapshotFixture({
-        plugins: [
-          {
-            id: "positional-proof",
-            origin: "config",
-            configSchema: {
-              type: "object",
-              properties: {
-                workers: {
+  it.each(
+    ["workers.*.args", "workers.*.args.*"].flatMap((sensitivePath) =>
+      ["positional-proof", "Old-Positional-Proof"].map((id) => [sensitivePath, id]),
+    ),
+  )("retains owner sensitivity at %s for %s when argv is declared", (sensitivePath, id) => {
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "positional-proof",
+          origin: "config",
+          legacyPluginIds: ["old-positional-proof"],
+          configSchema: {
+            type: "object",
+            properties: {
+              workers: {
+                type: "object",
+                additionalProperties: {
                   type: "object",
-                  additionalProperties: {
-                    type: "object",
-                    properties: {
-                      command: { type: "string" },
-                      args: { type: "array", items: { type: "string" } },
-                    },
+                  properties: {
+                    command: { type: "string" },
+                    args: { type: "array", items: { type: "string" } },
                   },
                 },
               },
             },
-            configUiHints: { [sensitivePath]: { sensitive: true } },
-            configContracts: { argvPaths: ["workers.*.args"] },
           },
-        ],
-      });
-      const config: OpenClawConfig = {
-        plugins: { entries: { "positional-proof": { enabled: true } } },
-      };
-      withPluginMetadataSnapshotScope(
-        snapshot,
-        () => {
-          setRuntimeConfigSnapshot(config, config);
-          const path = "plugins.entries.positional-proof.config.workers.docs.args";
-          const args = ["synthetic-positional-credential"];
-          expect(isSystemAgentSensitiveConfigValueImpl(path, args)).toBe(true);
-          expect(configSet(path, args)).toEqual({
-            description: `set config ${path} to ["<redacted>"]`,
-          });
-          expect(
-            describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}[0]` }),
-          ).toEqual({ unavailable: true, retry: "arguments" });
-          expect(configSet(`${path}[0]`, "synthetic-positional-credential")).toEqual({
-            unavailable: true,
-            retry: "arguments",
-          });
+          configUiHints: { [sensitivePath]: { sensitive: true } },
+          configContracts: { argvPaths: ["workers.*.args"] },
         },
-        { config, trustConfigIdentity: true },
-      );
-    },
-  );
+      ],
+    });
+    const config: OpenClawConfig = {
+      plugins: { entries: { [id]: { enabled: true } } },
+    };
+    withPluginMetadataSnapshotScope(
+      snapshot,
+      () => {
+        setRuntimeConfigSnapshot(config, config);
+        const path = `plugins.entries.${id}.config.workers.docs.args`;
+        const args = ["synthetic-positional-credential"];
+        expect(isSystemAgentSensitiveConfigValueImpl(path, args)).toBe(true);
+        expect(configSet(path, args)).toEqual({
+          description: `set config ${path} to ["<redacted>"]`,
+        });
+        expect(
+          describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}[0]` }),
+        ).toEqual({ unavailable: true, retry: "arguments" });
+        expect(configSet(`${path}[0]`, "synthetic-positional-credential")).toEqual({
+          unavailable: true,
+          retry: "arguments",
+        });
+      },
+      { config, trustConfigIdentity: true },
+    );
+  });
 
   it("retains owner URL sensitivity on declared argument arrays", () => {
     const config: OpenClawConfig = {
