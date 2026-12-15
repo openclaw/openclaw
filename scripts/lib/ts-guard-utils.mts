@@ -43,6 +43,7 @@ export function isTestLikeTypeScriptFile(filePath: string, extraTestSuffixes: st
 async function collectTypeScriptFiles(
   targetPath: string,
   options: CollectTypeScriptFilesOptions = {},
+  knownDirectory = false,
 ): Promise<string[]> {
   const fileExtensions = options.fileExtensions ?? [".ts", ".tsx"];
   const includeTests = options.includeTests ?? false;
@@ -53,11 +54,40 @@ async function collectTypeScriptFiles(
   const isSourceFile = (filePath: string) =>
     fileExtensions.some((extension) => filePath.endsWith(extension));
 
-  let stat;
+  if (!knownDirectory) {
+    let stat;
+    try {
+      stat = await fs.stat(targetPath);
+    } catch (error) {
+      if (
+        ignoreMissing &&
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        error.code === "ENOENT"
+      ) {
+        return [];
+      }
+      throw error;
+    }
+
+    if (stat.isFile()) {
+      if (!isSourceFile(targetPath)) {
+        return [];
+      }
+      if (!includeTests && isTestLikeTypeScriptFile(targetPath, extraTestSuffixes)) {
+        return [];
+      }
+      return [targetPath];
+    }
+  }
+
+  let entries;
   try {
-    stat = await fs.stat(targetPath);
+    entries = await fs.readdir(targetPath, { withFileTypes: true });
   } catch (error) {
     if (
+      knownDirectory &&
       ignoreMissing &&
       error &&
       typeof error === "object" &&
@@ -68,18 +98,6 @@ async function collectTypeScriptFiles(
     }
     throw error;
   }
-
-  if (stat.isFile()) {
-    if (!isSourceFile(targetPath)) {
-      return [];
-    }
-    if (!includeTests && isTestLikeTypeScriptFile(targetPath, extraTestSuffixes)) {
-      return [];
-    }
-    return [targetPath];
-  }
-
-  const entries = await fs.readdir(targetPath, { withFileTypes: true });
   const out: string[] = [];
   for (const entry of entries) {
     const entryPath = path.join(targetPath, entry.name);
@@ -90,7 +108,7 @@ async function collectTypeScriptFiles(
       ) {
         continue;
       }
-      out.push(...(await collectTypeScriptFiles(entryPath, options)));
+      out.push(...(await collectTypeScriptFiles(entryPath, options, true)));
       continue;
     }
     if (!entry.isFile() || !isSourceFile(entryPath)) {
