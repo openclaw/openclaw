@@ -1,7 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { hasErrnoCode } from "../infra/errno.js";
+import { assertManagedGatewayArtifactPublication } from "../cli/update-cli/update-command-service-revalidation.js";
+import {
+  findPinnedGatewayReleaseEntry,
+  gatewayServiceCommandOverlapsPhysicalInstallation,
+} from "../daemon/service-layout.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import {
@@ -62,12 +67,7 @@ export async function captureServingRelease(params: {
               trial.phase === "rolled-back" ? trial.previous : trial.target,
             ),
           )
-          .catch((error: unknown) => {
-            if (!hasErrnoCode(error, "ENOENT")) {
-              throw error;
-            }
-            return undefined;
-          })
+          .catch(ignoreMissingPath)
       : undefined;
   const rollbackRoot = trial?.phase === "rolled-back" ? trialRoot : undefined;
   const slot = path.join(params.prefix, "openclaw");
@@ -119,10 +119,29 @@ export async function captureServingRelease(params: {
   };
 }
 
+export async function assertNoLiveSlotSibling(slot: string, env: NodeJS.ProcessEnv) {
+  await assertManagedGatewayArtifactPublication({
+    roots: [slot],
+    env,
+    timeoutMs: 10_000,
+    assertCurrent: () => {},
+    updateInstallKind: "unknown",
+    shouldRestart: false,
+    inspectOverlap: async (root, command) =>
+      Boolean(
+        command &&
+        (await findPinnedGatewayReleaseEntry(command, path.join(root, "..", "releases"))),
+      ) && (await gatewayServiceCommandOverlapsPhysicalInstallation(root, command)),
+  });
+}
+
 /** Preserve the captured rollback target if another actor replaces the selected release. */
-export async function verifyServingRelease(release: ServingRelease): Promise<void> {
+export async function verifyServingRelease(release: ServingRelease, env?: NodeJS.ProcessEnv) {
   if (!release.selection) {
     return;
+  }
+  if (env) {
+    await assertNoLiveSlotSibling(release.selection.slot, env);
   }
   const actual = await capturePackageReleaseSlot(release.selection.slot);
   if (

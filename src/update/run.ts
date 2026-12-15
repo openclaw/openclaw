@@ -455,6 +455,7 @@ export async function prepareUpdate(params: {
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
+      await verifyServingRelease(serving, env);
       if (target.kind === "git") {
         const supported = await gitTargetSupportsReleaseUpdates(
           target.checkout,
@@ -672,7 +673,7 @@ export async function prepareUpdate(params: {
           ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
         },
       });
-      await verifyServingRelease(serving);
+      await verifyServingRelease(serving, env);
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(
