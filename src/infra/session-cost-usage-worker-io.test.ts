@@ -102,7 +102,7 @@ async function writeArchive(root: string, sessionId: string, encoding: "plain" |
     `${sessionId}.jsonl.reset.2026-02-05T12-00-00.000Z${encoded.suffix}`,
   );
   await fs.writeFile(archive, encoded.bytes);
-  return { archive, encoded };
+  return { archive };
 }
 type ReadProbe = Awaited<ReturnType<typeof observeUsageWorkerReads>>;
 async function expectNoRead(
@@ -1043,7 +1043,7 @@ it("bounds stored and compressed cache payloads while keeping other sessions ava
         expect(
           reads
             .filter((read) => read.kind === "decompress")
-            .every((read) => read.outputLimit < 35 * 1024 * 1024),
+            .every((read) => read.outputLimit > 0 && read.outputLimit < 35 * 1024 * 1024),
           "large compressed JSON must be deferred before decompression",
         ).toBe(true);
         if (variant === "stored body") {
