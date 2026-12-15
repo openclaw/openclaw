@@ -67,16 +67,16 @@ export async function checkGatewayReleasePin(prefix: string, env: NodeJS.Process
       ? await readSystemdServiceCommandLocation(env).catch(ignoreNonCleanupCommandError)
       : undefined;
   if (location?.kind !== "command") {
-    return;
+    return undefined;
   }
   const { command } = location;
   const pinned = await findPinnedGatewayReleaseEntry(command, path.join(prefix, "releases"));
-  if (pinned) {
-    return {
-      reason: SERVICE_PIN_REASON,
-      message: `The effective ExecStart of ${command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
-    };
-  }
+  return pinned
+    ? {
+        reason: SERVICE_PIN_REASON,
+        message: `The effective ExecStart of ${command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
+      }
+    : undefined;
 }
 
 export async function preflight(params: {
