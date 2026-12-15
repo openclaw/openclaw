@@ -304,7 +304,7 @@ export async function handleApproveCommandFromContext(
   const ownerOnlyResult = commandReply(
     parsed.id.startsWith("system-agent:") || !channelRefusedForOwner
       ? "❌ Only the owner can approve OpenClaw changes in this chat."
-      : "❌ Only the owner can approve requests in this chat.",
+      : "❌ Only the owner can approve requests in this chat. Ask an owner to review the pending request.",
   );
   const methods = approvalKinds.filter((approvalKind) => {
     if (channelRefusedForOwner) {

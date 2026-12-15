@@ -381,7 +381,10 @@ describe("handleApproveCommand", () => {
         { isAuthorizedSender: true, senderIsOwner: false },
       ),
     );
-    expectReply(nonOwnerResult, "Only the owner can approve requests in this chat.");
+    expectReply(
+      nonOwnerResult,
+      "Only the owner can approve requests in this chat. Ask an owner to review the pending request.",
+    );
     expect(resolveApprovalOverGatewayMock).not.toHaveBeenCalled();
 
     resolveApprovalOverGatewayMock

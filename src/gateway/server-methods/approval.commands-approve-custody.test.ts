@@ -191,7 +191,7 @@ describe("handleApproveCommandFromContext command-to-Gateway custody", () => {
         true,
       );
       expect(nonOwnerRes?.reply?.text).toContain(
-        "Only the owner can approve requests in this chat.",
+        "Only the owner can approve requests in this chat. Ask an owner to review the pending request.",
       );
       const sameAccountExecSnapshot = await managers.exec.getSnapshot(sameAccountExec.record.id);
       expect.assert(sameAccountExecSnapshot);
