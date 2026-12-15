@@ -453,23 +453,76 @@ describe("CommandPalette pending searches", () => {
 });
 
 describe("CommandPalette session search", () => {
-  it("waits for transcripts after metadata settles and merges both sources", async () => {
+  it.each(["click", "Enter", "merge"])(
+    "opens the chosen title once across message search: %s",
+    async (action) => {
+      const live = createSessionResult("agent:main:first", "Needle one");
+      const second = createSessionResult("agent:main:second", "Needle two");
+      const transcript = createDeferred<SessionsSearchResult>();
+      const { palette, query } = await mountSearch(
+        {
+          methods: ["sessions.search"],
+          request: (method) => (method === "sessions.search" ? transcript.promise : { models: [] }),
+        },
+        async () => ({ ...live, count: 2, sessions: [...live.sessions, ...second.sessions] }),
+      );
+      await searchPalette(palette, "needle");
+      const input = paletteInput(palette);
+      const row = findPaletteOption(palette, "Needle two")!;
+      expect(row.getAttribute("href")).toBeTruthy();
+      expect(palette.textContent).toContain("Searching sessions");
+      const finish = async () => {
+        transcript.resolve(
+          transcriptResult(createSessionResult("agent:main:exact", "Needle"), "needle"),
+        );
+        await settlePalette(palette, 0);
+      };
+      if (action === "click") {
+        row.click();
+      } else {
+        pressKey(input, "ArrowDown");
+        await palette.updateComplete;
+        if (action === "merge") {
+          await finish();
+          expect(palette.querySelectorAll('[role="option"]')[2]).toBe(row);
+        }
+        expect(query('[role="option"][aria-selected="true"]')).toBe(row);
+        expect(input.getAttribute("aria-activedescendant")).toBe(row.id);
+        pressKey(input, "Enter");
+      }
+      expect(palette.isOpen).toBe(false);
+      if (action !== "merge") {
+        await finish();
+      }
+      expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith("agent:main:second");
+    },
+  );
+
+  it("offers titles while searching messages and merges without rescoring commands", async () => {
     const metadata = createSessionResult("agent:main:metadata", "needle");
     const contextOnly = createSessionResult("agent:main:context", "Unrelated title");
-    const roster = {
-      ...metadata,
-      count: 2,
-      totalCount: 2,
-      sessions: [...metadata.sessions, ...contextOnly.sessions],
-    };
-    const list = vi.fn(async () => roster);
+    const live = createDeferred<SessionsListResult>();
+    const list = vi.fn(() => live.promise);
     const transcript = createDeferred<SessionsSearchResult>();
+    const normalize = vi.spyOn(String.prototype, "normalize");
     const request = vi.fn((method: string) =>
-      method === "models.list" ? { models: [] } : transcript.promise,
+      method === "models.list"
+        ? { models: [{ id: "unused", provider: "fixture", name: "Unmatched fixture" }] }
+        : transcript.promise,
     );
     const { palette } = await mountSearch({ methods: ["sessions.search"], request }, list);
     await searchPalette(palette, "needle");
     expect(list).toHaveBeenCalledOnce();
+    expect(normalize.mock.contexts).toContain("unmatched fixture");
+    normalize.mockClear();
+    live.resolve({
+      ...metadata,
+      count: 2,
+      totalCount: 2,
+      sessions: [...metadata.sessions, ...contextOnly.sessions],
+    });
+    await settlePalette(palette, 0);
+    expect(findPaletteOption(palette, "needle")).toBeDefined();
     expect(
       palette.querySelector('.cmd-palette__results[role="listbox"]')?.getAttribute("aria-busy"),
     ).toBe("true");
@@ -489,7 +542,8 @@ describe("CommandPalette session search", () => {
     expect(palette.textContent).not.toMatch(
       /Search notices|may be incomplete|OpenClaw couldn’t finish the search/,
     );
+    expect(normalize.mock.contexts).not.toContain("unmatched fixture");
     findPaletteOption(palette, "needle")!.click();
-    expect(palette.onSelectSession).toHaveBeenCalledWith("agent:main:metadata");
+    expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith("agent:main:metadata");
   });
 });
