@@ -674,6 +674,17 @@ it.each([false, true])("allows only configured models or setup utilities (%s)", 
   expect(context.navigate).toHaveBeenCalledWith("model-providers", { search: "?firstRun=1" });
 });
 
+it("leaves onboarding without saving a welcome before a model is ready", async () => {
+  const request = vi.fn();
+  const { context } = createContext(request);
+  context.agents.state.agentsList!.agents = [{ id: "main" }];
+  const store = new CustodianSessionStore();
+  store.connect(context, "onboarding");
+  await store.exitSetup();
+  expect(request).not.toHaveBeenCalledWith("openclaw.setup.welcome", expect.anything());
+  expect(context.navigate).toHaveBeenCalledWith("chat");
+});
+
 it.each(["chat", "channels", "model-setup"] as const)("leaves for %s", async (destination) => {
   const reply = deferred<unknown>();
   const request = vi.fn((..._args: RequestArgs) => reply.promise);

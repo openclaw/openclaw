@@ -404,7 +404,7 @@ export class CustodianSessionStore {
       context &&
       destination === "chat" &&
       this.variant === "onboarding" &&
-      this.configuredInferenceState !== "utility"
+      this.configuredInferenceState === "ready"
     ) {
       const epoch = this.requestEpoch;
       const location = context.router.getState().location;

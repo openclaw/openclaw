@@ -230,6 +230,9 @@ it.each([
       expect(create).not.toHaveBeenCalled();
       expect(context.navigate).not.toHaveBeenCalledWith("chat", expect.anything());
       expect(startChat()?.disabled).toBe(false);
+      startChat()!.click();
+      await waitForSolid(() => expect(patch).toHaveBeenCalledTimes(2));
+      expect(create).not.toHaveBeenCalled();
       unmountPage(page);
       return;
     }

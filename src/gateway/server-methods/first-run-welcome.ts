@@ -8,6 +8,7 @@ import { resolveAgentConfig, tryResolveSoleAgentId } from "../../agents/agent-sc
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { loadAgentIdentityFromWorkspaceAsync } from "../../agents/identity-file.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { sessionEntryCommitGuardOptions } from "../../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
@@ -49,29 +50,48 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
       context,
       client,
       opts: {
-        limit: 1,
+        limit: 2,
         archived: "all",
         excludeSystem: true,
         excludeCron: true,
         rowMode: "compact",
       },
     });
+    const sessionKey = `agent:${agentId}:dashboard:welcome`;
     if (roster.count) {
-      respond(true, { sessionKey: null });
+      const saved =
+        roster.count === 1 && roster.sessions[0]?.key === sessionKey
+          ? loadSessionEntry({
+              agentId,
+              sessionKey,
+              storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+            })
+          : undefined;
+      respond(
+        true,
+        saved?.pendingFirstRunWelcome && !saved.archivedAt
+          ? { sessionKey, agentId }
+          : { sessionKey: null },
+      );
       return;
     }
     const authority = readGatewayRequestMutationAuthority(options);
-    const authoredName =
-      agent.name ??
-      agent.identity?.name ??
-      (await loadAgentIdentityFromWorkspaceAsync(resolveAgentWorkspaceDir(cfg, agentId)))?.name;
+    const identity = {
+      ...(await loadAgentIdentityFromWorkspaceAsync(resolveAgentWorkspaceDir(cfg, agentId))),
+      ...agent.identity,
+    };
+    const authoredName = agent.name ?? identity.name;
     const agentName = authoredName ?? MOLTY_IDENTITY.name;
     if (!authoredName) {
       let named = false;
       await agentsHandlers["agents.update"]!({
         ...options,
         req: { ...options.req, method: "agents.update" },
-        params: { agentId, ...MOLTY_IDENTITY },
+        params: {
+          agentId,
+          name: MOLTY_IDENTITY.name,
+          ...(identity.avatar || identity.emoji ? {} : { avatar: MOLTY_IDENTITY.avatar }),
+        },
         respond: (ok, payload, error, meta) => {
           if (ok) {
             named = true;
@@ -95,7 +115,7 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
       cfg: context.getRuntimeConfig(),
       getCurrentConfig: context.getRuntimeConfig,
       agentId,
-      key: `agent:${agentId}:dashboard:welcome`,
+      key: sessionKey,
       displayName: copy.title,
       commandSource: "webchat",
       creation: resolveOperatorSessionCreation(client),

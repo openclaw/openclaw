@@ -56,8 +56,9 @@ test("fresh setup opens an empty saved welcome without dispatching or replaying"
     });
     expect(await rpcReq(ws, "openclaw.setup.welcome", {})).toMatchObject({
       ok: true,
-      payload: { sessionKey: null },
+      payload: { sessionKey, agentId: "main" },
     });
+    expect((await list()).payload).toMatchObject({ sessions: [{ key: sessionKey }] });
     expect(await rpcReq(ws, "chat.history", { sessionKey })).toMatchObject({
       ok: true,
       payload: { messages: [] },
@@ -110,6 +111,10 @@ test("a name chosen during setup is kept and the welcome speaks as that agent", 
       ok: true,
       payload: { started: false },
     });
+    expect(await rpcReq(ws, "openclaw.setup.welcome", {})).toMatchObject({
+      ok: true,
+      payload: { sessionKey: null },
+    });
     expect(rename).not.toHaveBeenCalled();
     expect(gatewayReplyMock).toHaveBeenCalledTimes(1);
   } finally {
@@ -140,6 +145,28 @@ test("an identity file authored before setup is kept", async () => {
     expect(entry).toMatchObject({ pendingFirstRunWelcome: { agentName: "Ada" } });
   } finally {
     rename.mockRestore();
+    await closeGatewayTestWebSocket(ws);
+    await fs.rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("an avatar authored before setup survives naming the agent", async () => {
+  await createSessionStoreDir();
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-welcome-identity-"));
+  const identityPath = path.join(workspace, "IDENTITY.md");
+  await fs.writeFile(identityPath, "# IDENTITY.md\n\n- **Avatar:** avatars/ada.png\n");
+  testState.agentsConfig = { entries: { main: { workspace } } };
+  const { ws } = await openClient();
+  try {
+    expect(await rpcReq(ws, "openclaw.setup.welcome", {})).toMatchObject({
+      ok: true,
+      payload: { agentId: "main" },
+    });
+    const written = await fs.readFile(identityPath, "utf8");
+    expect(written).toContain("- **Avatar:** avatars/ada.png");
+    expect(written).toContain("- Name: Molty");
+    expect(written).not.toContain("data:image");
+  } finally {
     await closeGatewayTestWebSocket(ws);
     await fs.rm(workspace, { recursive: true, force: true });
   }
