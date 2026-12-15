@@ -539,6 +539,7 @@ export async function prepareAutomationSystemEvents(
   sessionKey: string,
   job: Pick<CronJob, "id" | "schedule" | "trigger">,
   runAtMs?: number,
+  onAdopt?: () => void,
 ) {
   let selected: SystemEvent[] = [];
   let overflowIds: Set<string> | undefined;
@@ -636,6 +637,7 @@ export async function prepareAutomationSystemEvents(
         owner.started = true;
       }
     }
+    onAdopt?.();
     adoptSelectedSystemEventEntries(sessionKey, selected);
     release();
   };
