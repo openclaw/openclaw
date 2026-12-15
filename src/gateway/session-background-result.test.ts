@@ -98,6 +98,7 @@ it.each([
   "retry",
   "next move",
   "missing",
+  "empty",
   "stop overlap",
   "error overlap",
   "read failure",
@@ -183,7 +184,9 @@ it.each([
                 ? { stopReason: "error", error: "unavailable" }
                 : status === "transcript-only" || status === "missing"
                   ? {}
-                  : { terminalReply: sanitizeAgentRunTerminalReply(text) }),
+                  : status === "empty"
+                    ? { terminalReply: { disposition: "empty" } }
+                    : { terminalReply: sanitizeAgentRunTerminalReply(text) }),
           },
         },
       });
@@ -223,7 +226,7 @@ it.each([
         fault.mockRestore();
       }
     }
-    if (status === "missing") {
+    if (status === "missing" || status === "empty") {
       await settle(runId, answer);
       using projection = await createTestProjection({ cfg, modelCatalog: [] });
       await projection.ensureMaterialized();
@@ -274,7 +277,7 @@ it.each([
         "first copy retains its notice",
       ).toBe(true);
     };
-    if (["next move", "missing", "stop overlap", "error overlap"].includes(status)) {
+    if (["next move", "missing", "empty", "stop overlap", "error overlap"].includes(status)) {
       await moveAgain();
       return;
     }
@@ -319,6 +322,20 @@ it.each([
           return originalAppend(params);
         });
       const deliveries: Promise<void>[] = [];
+      expect(
+        owner.observeTranscript(
+          {
+            target: { ...scope, sessionId: source.sessionId },
+            message: {
+              role: "assistant",
+              stopReason: "toolUse",
+              content: "Still working",
+              __openclaw: { runId },
+            },
+          },
+          projection,
+        ),
+      ).toBeUndefined();
       const off = onInternalSessionTranscriptUpdate((event) => {
         const stale =
           status === "transcript-only" && event.target?.sessionKey === sessionKey

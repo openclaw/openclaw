@@ -440,11 +440,13 @@ export function projectSessionLifecyclePatch(
       lastRunError: params.lastRunError,
     });
   if (patch.$backgroundTurn?.sourceId === entry.sessionId) {
-    const reply = params.event.data?.terminalReply;
+    const reply = asOptionalRecord(params.event.data?.terminalReply);
     if (
       entry.$backgroundTurn?.endedAt === undefined &&
       ((patch.status === "done" &&
-        (reply === undefined || asOptionalRecord(reply)?.disposition === "visible")) ||
+        (params.event.data?.terminalReply === undefined ||
+          reply?.disposition === "visible" ||
+          (reply?.disposition === "empty" && !reply.code))) ||
         (patch.status === "killed" &&
           patch.$backgroundTurn.skillName &&
           params.event.data?.stopReason !== "restart") ||

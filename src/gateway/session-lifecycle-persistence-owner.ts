@@ -13,6 +13,7 @@ import {
   readSessionTranscriptRunId,
   type InternalSessionTranscriptUpdate,
 } from "../sessions/transcript-events.js";
+import { isVisibleAssistantResultEventForRun } from "../sessions/transcript-visible-record.js";
 import { AsyncWorkScope, runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   prepareGatewaySessionLifecycleEvent,
@@ -141,7 +142,10 @@ export function createSessionLifecyclePersistenceOwner() {
       }
       const { agentId, sessionKey, storePath } = target;
       const query = { key: sessionKey, agentId, storePath };
-      if (!projection.capture(query)?.entry?.$backgroundTurn) {
+      if (
+        !projection.capture(query)?.entry?.$backgroundTurn ||
+        !isVisibleAssistantResultEventForRun(update, runId)
+      ) {
         return undefined;
       }
       const settling = pendingBySession.get(JSON.stringify([agentId, sessionKey]));
