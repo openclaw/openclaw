@@ -115,7 +115,20 @@ class HeldIdleCompactions {
     }
   }
 
+  /** Forgets every held summary in memory only; their session rows keep them. */
   clear() {
+    this.#prepared.clear();
+  }
+
+  /** Drops every held summary, from its session row too, when settings turn keep-warm off. */
+  discardAll() {
+    for (const slots of this.#prepared.values()) {
+      for (const slot of slots) {
+        if (slot.idle && !slot.idle.pendingAppend) {
+          release(slot.idle);
+        }
+      }
+    }
     this.#prepared.clear();
   }
 
@@ -169,9 +182,10 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
   }),
 );
 
+/** Called when settings turn keep-warm off; held summaries are discarded for good. */
 export function clearPromptCacheKeepWarmState(): void {
   promptCacheKeepWarmState.candidates.clear();
-  promptCacheKeepWarmState.held.clear();
+  promptCacheKeepWarmState.held.discardAll();
   promptCacheKeepWarmState.notedSkips.clear();
 }
 

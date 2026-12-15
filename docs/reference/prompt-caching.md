@@ -526,7 +526,8 @@ that record, so they read the cache again. The Control UI marks that turn
 **Context handoff after idle**. A warm return, a smaller prompt, a turn that
 ended waiting on tools or subagents, an operator fork, and sessions keep-warm
 never pings (such as cron runs) keep the full history. `compaction.idle: false`
-or `compaction.enabled: false` turn this off too.
+or `compaction.enabled: false` turn this off too, and the session's next turn
+goes back to the full history.
 
 A session whose next request on its current model carries a bounded switch view
 (after a switch or a fallback) gets keep-warm pings but no idle summary: the
@@ -554,9 +555,11 @@ still apply, so a later assistant reply can make the summary unusable.
 
 Edges to know:
 
-- A Gateway restart loses the held summary. If the cache is still warm at the
-  next slot, a new summary is generated from the stored prewarm count;
-  otherwise the next request runs on the full history.
+- A Gateway restart keeps the held summary on the session row. The next
+  keep-warm pass or request holds it again and checks it against the transcript
+  as before; one that no longer matches is discarded. With no summary to apply,
+  a cold return of a large session gets the bounded view described above
+  instead of the full history.
 - On a warm return the summary is discarded, and the memory flush runs again
   before the session's next threshold compaction.
 - A provider that evicts the cache early makes the warm-cache case cost a full

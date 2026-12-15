@@ -184,11 +184,11 @@ export function mayUseSwitchView(
   messages: readonly AgentMessage[],
   route: string,
   recorded?: readonly AgentMessage[],
+  idle = true,
 ): boolean {
   return (
     hasOtherRouteAnswer(messages, route, createSwitchAnswerPredicate(messages, recorded), 0) ||
-    messages.some(recordsIdleHandoff) ||
-    recorded?.some(recordsIdleHandoff) === true
+    (idle && (messages.some(recordsIdleHandoff) || recorded?.some(recordsIdleHandoff) === true))
   );
 }
 
@@ -252,11 +252,15 @@ export function replaysWholeHistory(params: {
   recorded?: readonly AgentMessage[];
   now: number;
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
+  /** Whether earlier idle views are kept, as the request's settings allow. */
+  idle: boolean;
 }): boolean {
+  const { idle, ...rest } = params;
   return (
-    !mayUseSwitchView(params.messages, params.route, params.recorded) ||
+    !mayUseSwitchView(params.messages, params.route, params.recorded, idle) ||
     selectSwitchView({
-      ...params,
+      ...rest,
+      ...(idle ? { idleReturn: { minPromptTokens: Infinity, open: false } } : {}),
       pendingStart: params.messages.length,
       pointer: () => ({ sessionKey: "", historyTool: false }),
       entryId: () => undefined,
@@ -586,7 +590,7 @@ export function selectSwitchView(params: {
    * Lets a cold return of the route that answered last open a view. `cacheExpiresAt` is the
    * session's recorded cache expiry, which keep-warm prewarms extend past the last reply's.
    */
-  idleReturn?: { minPromptTokens: number; cacheExpiresAt?: number };
+  idleReturn?: { minPromptTokens: number; cacheExpiresAt?: number; open: boolean };
 }):
   | {
       messages: AgentMessage[];
@@ -643,7 +647,7 @@ export function selectSwitchView(params: {
     const reply = messages[last];
     // Only after a finished turn: a turn handed off to subagents resumes on their results.
     if (
-      !idleReturn ||
+      !idleReturn?.open ||
       reply?.role !== "assistant" ||
       messageRoute(reply) !== route ||
       reply.stopReason !== "stop" ||
@@ -671,16 +675,19 @@ export function selectSwitchView(params: {
   const pendingReplies = messages
     .slice(pendingStart)
     .filter((message) => messageRoute(message) === route && replayedAnswers(message));
+  // Without `idleReturn` settings turned idle views off: earlier ones are not kept either.
+  const keepsIdle = params.idleReturn !== undefined;
+  const isIdleRecord = (message: AgentMessage) => keepsIdle && recordsIdleHandoff(message);
   const pendingOpensIdle =
-    params.idleReturn !== undefined &&
+    keepsIdle &&
     (pendingReplies.length ? pendingReplies.some(recordsIdleHandoff) : coldLargeReturn());
   // Skip measuring when no other route answered, the admitted turn's tool work included, and no
   // cold return opens or opened a run.
   if (
     !pendingOpensIdle &&
     !hasOtherRouteAnswer(messages, route, replayedAnswers, first) &&
-    !messages.some(recordsIdleHandoff) &&
-    !params.recorded?.some(recordsIdleHandoff)
+    !messages.some(isIdleRecord) &&
+    !params.recorded?.some(isIdleRecord)
   ) {
     return undefined;
   }
@@ -754,7 +761,7 @@ export function selectSwitchView(params: {
   // A turn served an idle view begins a run of its route, as a switch would.
   const opensIdleRun = (turn: ReplayTurn) =>
     turnReplies(turn).some(
-      (message) => messageRoute(message) === turn.route && recordsIdleHandoff(message),
+      (message) => messageRoute(message) === turn.route && isIdleRecord(message),
     );
   const runs: { start: number; end: number; route?: string }[] = [];
   turns.forEach((turn, index) => {

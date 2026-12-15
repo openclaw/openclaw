@@ -17,6 +17,7 @@ import {
   matchesIdleCompactionHistory,
   readsForeignIdleSummary,
   resolveIdleCompactionSource,
+  servesIdleSummaryRoute,
 } from "../../prompt-cache-idle-compaction.js";
 import {
   promptCacheKeepWarmCandidateKey,
@@ -366,8 +367,11 @@ export function createRequestBoundaryCompaction(params: {
       const otherModel = model.provider !== idle.route.provider || model.id !== idle.route.model;
       const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
       const ineligible =
-        otherModel ||
-        params.authProfileId !== idle.route.authProfileId ||
+        !servesIdleSummaryRoute(idle, {
+          provider: model.provider,
+          model: model.id,
+          authProfileId: params.authProfileId,
+        }) ||
         disabled ||
         params.isToolBoundarySafe?.() !== true;
       if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {

@@ -74,6 +74,7 @@ import { resolveFastModeState } from "./fast-mode.js";
 import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
 import {
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
+  isIdleReturnViewDisabled,
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
 } from "./prompt-cache-idle-compaction.js";
@@ -487,6 +488,7 @@ async function readPlan(
           retention: parseCacheRetention(extraParams?.cacheRetention),
           promptCacheTtl: extraParams?.promptCacheTtl,
         }),
+      idle: !isIdleReturnViewDisabled(cfg),
     });
   const contextMessages = manager.buildSessionContext().messages;
   let sourceMessages: readonly AgentMessage[] | undefined;

@@ -2557,7 +2557,8 @@ describe("keep-warm eligibility", () => {
           const stored = await readSessionEntryReadOnlyInWorker(target);
           expect(stored?.idleSummary?.source.entryId).toBe(stillHeld.source.entryId);
           expect(stored?.idleSummary?.result.summary).toBe(stillHeld.result.summary);
-          clearPromptCacheKeepWarmState();
+          // A restart forgets what memory held; the row keeps it.
+          promptCacheKeepWarmState.held.clear();
           expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           const sessionRow = { agentId: "main", sessionKey, storePath: target.storePath };
           const restored = expectDefined(
@@ -2573,8 +2574,8 @@ describe("keep-warm eligibility", () => {
           expect(restored.source.entryId).toBe(stillHeld.source.entryId);
           expect(restored.result.summary).toBe(stillHeld.result.summary);
           expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
-          // Discarding it leaves the row too.
-          promptCacheKeepWarmState.held.discard(key, restored);
+          // Turning keep-warm off discards it from the row too.
+          clearPromptCacheKeepWarmState();
           await vi.waitFor(async () =>
             expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
           );
