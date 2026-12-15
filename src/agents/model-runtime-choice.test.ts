@@ -1,9 +1,12 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { prepareModelSelectionRuntime } from "../auto-reply/reply/model-runtime-normalization.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import * as providerModelRoutes from "../plugins/provider-model-routes.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
   createClaudeCliBackends,
@@ -11,6 +14,7 @@ import {
 } from "./cli-backends.test-support.js";
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import {
+  apiKey,
   authStore as makeAuthStore,
   harnessRegistry,
   oauth,
@@ -677,6 +681,97 @@ describe("prepared model support admission", () => {
   }
   // The runtime comes from the catalog row, so only the renewed catalog decides admission.
   const implicitNative = runtimeConfig("fixture/native");
+
+  it.each([
+    { saved: "available", vouched: true, expected: { kind: "set", runtime: "native-test" } },
+    { saved: "disabled", vouched: true, expected: "rejected" },
+    { saved: "unloaded", vouched: true, expected: "rejected" },
+    { saved: "no longer compatible", vouched: true, expected: "rejected" },
+    {
+      saved: "incompatible with the target",
+      vouched: false,
+      expected: { kind: "set", runtime: "openclaw" },
+    },
+    {
+      saved: "from another provider",
+      vouched: true,
+      expected: { kind: "set", runtime: "openclaw" },
+    },
+  ] as const)(
+    "keeps a saved runtime that is $saved on a model-only switch",
+    async ({ saved, vouched, expected }) => {
+      using routes = vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes");
+      routes.mockReturnValue({
+        kind: "routes",
+        routes: [
+          {
+            api: "openai-responses",
+            baseUrl: "https://native.invalid/v1",
+            authRequirement: "api-key",
+            requestTransportOverrides: "none",
+            runtimePolicy: { compatibleIds: vouched ? ["openclaw", "native-test"] : ["openclaw"] },
+          },
+        ],
+      });
+      const registry =
+        saved === "unloaded"
+          ? createEmptyPluginRegistry()
+          : harnessRegistry("native-test", {
+              label: "Native test",
+              authBootstrap: "harness",
+              autoSelection: { providerIds: ["native-test"] },
+              supports: ({ modelProvider }) =>
+                saved === "disabled"
+                  ? { supported: false, reason: "Native test is disabled in Models settings." }
+                  : saved === "no longer compatible"
+                    ? { supported: false, reason: "Native test cannot use this route." }
+                    : {
+                        supported:
+                          modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") ===
+                          true,
+                      },
+              readModelCatalogReadiness: () => ({
+                accountType: "subscription",
+                authMode: "oauth",
+              }),
+            });
+      const owner = publish(() => true, cfg, {
+        pluginRegistry: registry,
+        modelCatalog: { entries: [nativeRow], routeVariants: [nativeRow] },
+        configuredRuntimeModels: runtimeModel(
+          responseModel("fixture", "native", "https://native.invalid/v1"),
+        ),
+      });
+      bindPreparedModelRuntimeAuth(owner, {
+        store: makeAuthStore({ "fixture:account": apiKey("fixture") }),
+      });
+      // A request can still recognize the pin after the prepared owner loses the harness.
+      const prepared = await withPluginRuntimeRegistryScope(harnessRegistry("native-test"), () =>
+        prepareModelSelectionRuntime({
+          cfg,
+          agentId: "main",
+          provider: "fixture",
+          ...(saved === "from another provider" ? { previousProvider: "other" } : {}),
+          model: "native",
+          catalog: [nativeRow],
+          hydrateThinkingCatalog: false,
+          sessionEntry: {
+            agentRuntimeOverride:
+              saved === "incompatible with the target" ? "codex" : "native-test",
+          },
+        }),
+      );
+      if (expected === "rejected") {
+        expect(prepared).toEqual({
+          status: "rejected",
+          reason: "invalid-runtime",
+          message: expect.stringContaining('Runtime "native-test" is not available'),
+        });
+      } else {
+        expect(prepared).toMatchObject({ status: "ready", runtime: expected });
+      }
+    },
+  );
 
   it.each(["anthropic", "claude-cli"])(
     "rechecks recovered native auth before admitting %s without a catalog refresh",

@@ -275,6 +275,23 @@ it.each([false, true])(
   },
 );
 
+it("rejects an unavailable saved runtime before changing the session", async () => {
+  const target = await fixture({
+    entry: {
+      providerOverride: "fixture",
+      modelOverride: "default",
+      agentRuntimeOverride: "openclaw",
+    },
+  });
+  const before = target.read();
+  const message = 'Runtime "openclaw" is not available for fixture/chosen';
+  runtime.prepare.mockResolvedValue({ kind: "unavailable", message });
+  await expect(target.execute({ model: "fixture/chosen" })).rejects.toThrow(message);
+  expect(runtime.prepare).toHaveBeenCalledWith(expect.objectContaining({ runtimeId: "openclaw" }));
+  expect(target.read()).toEqual(before);
+  expect(onPatch).not.toHaveBeenCalled();
+});
+
 it.each([
   ["retired before commit", "The selected runtime is no longer available."],
   ["sandbox", "requires a sandbox"],
@@ -381,7 +398,6 @@ it("routes status model changes through the original operator policy and preserv
       createdActor: { type: "human", source: "profile", id: limited.id },
       providerOverride: "fixture",
       modelOverride: "blocked",
-      agentRuntimeOverride: "openclaw",
     },
   });
   await withPluginRuntimeGatewayRequestScope(target.gatewayScope, async () => {
