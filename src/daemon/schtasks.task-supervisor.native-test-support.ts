@@ -173,7 +173,7 @@ export async function writeGatewayTaskSupervisorProbe(params: {
       "} else if (!fs.existsSync(failedAttemptPidPath)) {",
       "  fs.copyFileSync(supervisorPidPath, failedSupervisorPidPath);",
       "  fs.writeFileSync(failedAttemptPidPath, String(process.pid));",
-      "  process.exit(23);",
+      "  process.exit(78);",
       "} else {",
       'const portIndex = process.argv.indexOf("--port");',
       "const port = Number.parseInt(process.argv[portIndex + 1] ?? '', 10);",

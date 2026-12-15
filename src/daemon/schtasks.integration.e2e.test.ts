@@ -467,7 +467,7 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
           probe,
           failedAttempt: true,
         });
-        installedPrincipal = await waitForCompletedScheduledTaskRun(taskName, 23);
+        installedPrincipal = await waitForCompletedScheduledTaskRun(taskName, 78);
         await waitForGatewayTaskSupervisorExit(failedProcesses);
 
         expect((await execSchtasks(["/Query", "/TN", taskName])).code).toBe(0);
