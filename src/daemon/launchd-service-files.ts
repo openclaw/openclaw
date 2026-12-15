@@ -602,11 +602,38 @@ async function captureManagedGatewayLaunchAgent(env: GatewayServiceEnv, requireS
   ) {
     return false;
   }
+  const resolveSqliteLibrary = async () => {
+    const { absoluteBunSqliteLibraryPath } = await import("../infra/bun-sqlite-library-probe.js");
+    const savedValue = command.environment?.OPENCLAW_SQLITE_LIBRARY?.trim();
+    const savedLibrary =
+      savedValue && absoluteBunSqliteLibraryPath(savedValue, command.workingDirectory ?? "/");
+    const requestedLibrary = env.OPENCLAW_SQLITE_LIBRARY?.trim();
+    const sqliteLibrary =
+      requestedLibrary && (!savedLibrary || (await isMissing(savedLibrary)))
+        ? absoluteBunSqliteLibraryPath(requestedLibrary)
+        : undefined;
+    return { sqliteLibrary, savedLibrary };
+  };
   const publish = async (programArguments: string[], sqliteLibrary?: string) => {
+    const sources = command.environmentValueSources;
+    const librarySource = sources?.OPENCLAW_SQLITE_LIBRARY;
+    if (sqliteLibrary && hasEnvironmentFileSource(librarySource)) {
+      const fileEntries = Object.entries({
+        ...command.environment,
+        OPENCLAW_SQLITE_LIBRARY: sqliteLibrary,
+      }).filter(([key]) => hasEnvironmentFileSource(sources?.[key]));
+      await publishServiceFile({
+        filePath: resolveLaunchAgentEnvFilePath(env, label),
+        contents: buildLaunchAgentEnvironmentFile(fileEntries),
+        mode: LAUNCH_AGENT_ENV_FILE_MODE,
+        definitionTransaction: publication.hooks,
+        beforeRename: () => assertNoSystemLaunchDaemonOwnership(label),
+      });
+    }
     const contents = await retargetLaunchAgentPlist(
       saved.contents,
       [...prefix, ...programArguments],
-      sqliteLibrary,
+      hasInlineEnvironmentSource(librarySource) ? sqliteLibrary : undefined,
     );
     await publishLaunchAgentPlist({
       label,
@@ -625,6 +652,7 @@ async function captureManagedGatewayLaunchAgent(env: GatewayServiceEnv, requireS
     oldEntry,
     packagedRoot: packaged ? oldRoot : undefined,
     resident,
+    resolveSqliteLibrary,
     label,
     publication,
     publish,
@@ -675,10 +703,13 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
   const { isManagedReleaseLauncher, writeLauncher } = await import("../update/launcher.js");
   const managed = await isManagedReleaseLauncher(launcher, env);
   const { readInstallOwner } = await import("../infra/install-owner.js");
-  const canRestore = async () => {
+  const appOwnsRelease = async () => {
     const { readPackageReleaseSlotSync } = await import("../infra/package-release-slot-path.js");
     const slot = readPackageReleaseSlotSync(gitReleaseSlot(prefix));
-    if (!slot || (await readInstallOwner(slot.releaseRoot))?.owner !== "macos-app") {
+    return slot && (await readInstallOwner(slot.releaseRoot))?.owner === "macos-app";
+  };
+  const canRestore = async () => {
+    if (!(await appOwnsRelease())) {
       return false;
     }
     const directory = await fs.lstat(prefix);
@@ -725,17 +756,26 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
   const launcherArgs = agent.argv.with(agent.gateway - 1, launcher);
   const programArguments = appBun ? launcherArgs.with(0, appBun) : launcherArgs;
   const repaired = { ...agent.command, programArguments };
-  const previousCommands = managed ? [agent.command] : [];
-  if (appBun && !agent.resident) {
-    previousCommands.push({ ...agent.command, programArguments: launcherArgs });
-  }
   return async (stdout?: GatewayServiceInstallArgs["stdout"]) => {
+    if (managed && !(await appOwnsRelease())) {
+      const selected = await fs.realpath(gitReleaseSlot(prefix)).catch(ignoreMissingPath);
+      if (!agent.packagedRoot || selected !== (await fs.realpath(agent.packagedRoot))) {
+        throw new Error("Cannot verify that the app manages the selected Gateway release.");
+      }
+    }
     const { readDaemonRuntimePin, commitDaemonRuntimePin } = await import("./runtime-pin-state.js");
     const scope = { kind: "gateway", env: serviceEnv } as const;
-    const expected = readDaemonRuntimePin(scope, repaired, previousCommands);
-    if (!managed && (!stdout || expected.pin?.path !== agent.runtime)) {
-      throw new Error("Cannot verify the saved launcher command. Open the app to restore it.");
-    }
+    const expected = readDaemonRuntimePin(scope, repaired, (pin) => {
+      if (stdout && pin.runtime === "bun" && pin.path !== agent.runtime) {
+        return [{ ...agent.command, programArguments: launcherArgs.with(0, pin.path) }];
+      }
+      if (!managed) {
+        return [];
+      }
+      return appBun && !agent.resident
+        ? [agent.command, { ...agent.command, programArguments: launcherArgs }]
+        : [agent.command];
+    });
     let pin = expected.pin;
     if (appBun) {
       if (pin && (pin.runtime !== "bun" || (pin.path !== agent.runtime && pin.path !== appBun))) {
@@ -744,6 +784,17 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
         );
       }
       pin = { runtime: "bun", path: appBun };
+    } else if (stdout && pin?.runtime === "bun" && pin.path !== agent.runtime) {
+      if (
+        !(await resolveAppServiceBun(pin.path, agent.runtime, runtimePackage, serviceStateDir)) ||
+        (await readInstallOwner(runtimePackage))?.owner !== "macos-app"
+      ) {
+        throw new Error("Cannot verify the app runtime for the saved Gateway launcher.");
+      }
+      programArguments[0] = pin.path;
+    }
+    if (!managed && (!stdout || pin?.path !== programArguments[0])) {
+      throw new Error("Cannot verify the saved launcher command. Open the app to restore it.");
     }
     const stage = async () => {
       if (!managed) {
@@ -755,7 +806,11 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
           throw new Error("The launcher changed during repair. Check the saved service and retry.");
         }
       }
-      await agent.publish(programArguments);
+      const library =
+        serviceRuntime && programArguments[0] === serviceRuntime
+          ? (await agent.resolveSqliteLibrary()).sqliteLibrary
+          : undefined;
+      await agent.publish(programArguments, library);
     };
     const commitPin = () => commitDaemonRuntimePin(scope, { expected, pin }, repaired);
     if (stdout) {
@@ -804,7 +859,7 @@ export async function stageLaunchAgentBunRuntime({
   if (!agent) {
     return false;
   }
-  const { command, argv, gateway, heap, oldEntry, resident, label, publication } = agent;
+  const { command, argv, gateway, heap, oldEntry, resident, publication } = agent;
   const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
   const effectiveEnv = mergeGatewayServiceEnv(env, command);
   const { resolveConfigPath, resolveStateDir } = await import("../config/paths.js");
@@ -829,15 +884,7 @@ export async function stageLaunchAgentBunRuntime({
     throw new Error("A persistent OpenClaw installation is required.");
   }
   const { resolvePinnedDaemonRuntimePath } = await import("./runtime-paths.js");
-  const { absoluteBunSqliteLibraryPath } = await import("../infra/bun-sqlite-library-probe.js");
-  const savedValue = command.environment?.OPENCLAW_SQLITE_LIBRARY?.trim();
-  const savedLibrary =
-    savedValue && absoluteBunSqliteLibraryPath(savedValue, command.workingDirectory ?? "/");
-  const requestedLibrary = env.OPENCLAW_SQLITE_LIBRARY?.trim();
-  const sqliteLibrary =
-    requestedLibrary && (!savedLibrary || (await isMissing(savedLibrary)))
-      ? absoluteBunSqliteLibraryPath(requestedLibrary)
-      : undefined;
+  const { sqliteLibrary, savedLibrary } = await agent.resolveSqliteLibrary();
   effectiveEnv.OPENCLAW_SQLITE_LIBRARY = sqliteLibrary ?? savedLibrary;
   const bun = await resolvePinnedDaemonRuntimePath(runtimePath, "bun", effectiveEnv);
   if (!bun) {
@@ -854,28 +901,8 @@ export async function stageLaunchAgentBunRuntime({
     await import("./runtime-pin-state.js");
   const scope = { kind: "gateway", env } as const;
   const expected = readDaemonRuntimePinForInstall(scope, command, true);
-  const sources = command.environmentValueSources;
-  const librarySource = sources?.OPENCLAW_SQLITE_LIBRARY;
   await withGatewayServiceInstallationRecovery(
-    async () => {
-      if (sqliteLibrary && hasEnvironmentFileSource(librarySource)) {
-        const fileEntries = Object.entries({
-          ...command.environment,
-          OPENCLAW_SQLITE_LIBRARY: sqliteLibrary,
-        }).filter(([key]) => hasEnvironmentFileSource(sources?.[key]));
-        await publishServiceFile({
-          filePath: resolveLaunchAgentEnvFilePath(env, label),
-          contents: buildLaunchAgentEnvironmentFile(fileEntries),
-          mode: LAUNCH_AGENT_ENV_FILE_MODE,
-          definitionTransaction: publication.hooks,
-          beforeRename: () => assertNoSystemLaunchDaemonOwnership(label),
-        });
-      }
-      await agent.publish(
-        programArguments,
-        hasInlineEnvironmentSource(librarySource) ? sqliteLibrary : undefined,
-      );
-    },
+    () => agent.publish(programArguments, sqliteLibrary),
     publication.restore,
     () =>
       commitDaemonRuntimePin(

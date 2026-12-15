@@ -206,13 +206,13 @@ async function seedDirectAppGateway() {
   };
   const savedScope = { kind: "gateway", env: { ...env, ...environment } } as const;
   await fs.mkdir(path.dirname(plistPath), { recursive: true });
-  const writeCommand = (programArguments: string[]) =>
+  const writeCommand = (programArguments: string[], sqliteLibrary?: string) =>
     fs.writeFile(
       plistPath,
       buildLaunchAgentPlist({
         label: env.OPENCLAW_LAUNCHD_LABEL!,
         programArguments,
-        environment,
+        environment: { ...environment, OPENCLAW_SQLITE_LIBRARY: sqliteLibrary },
         stdoutPath: "/dev/null",
         stderrPath: "/dev/null",
       }),
@@ -342,6 +342,28 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
   },
 );
 
+it.runIf(process.platform === "darwin")(
+  "refuses repair when the launcher selects a separate checkout",
+  async () => {
+    const { env, prefix, direct, stateDir, plistPath, writeCommand } = await seedDirectAppGateway();
+    await writeCommand([resolveTestNodeExecPath(), direct, "gateway"]);
+    const checkout = path.join(stateDir, "checkout");
+    await fs.mkdir(checkout);
+    const slot = path.join(prefix, "openclaw");
+    await fs.unlink(slot);
+    await fs.symlink(checkout, slot);
+    const install = vi.spyOn(launchdInstall, "installLaunchAgent").mockResolvedValue({ plistPath });
+    await expect(restoreAppGatewayLauncher(env, { stdout: createNullWriter() })).rejects.toThrow(
+      "selected Gateway release",
+    );
+    expect(install).not.toHaveBeenCalled();
+    const runtimePath = path.join(stateDir, "runtime", "service", "bun");
+    await expect(stageGatewayBunLaunchAgent({ env, runtimePath })).rejects.toThrow(
+      "selected Gateway release",
+    );
+  },
+);
+
 it.runIf(process.platform === "darwin").each(["missing", "empty"])(
   "repairs a %s launcher on forced install only with the saved launcher binding",
   async (damage) => {
@@ -391,6 +413,8 @@ it.runIf(process.platform === "darwin").each([
   ["committed", "direct", "direct"],
   ["committed", "direct", "per-build launcher"],
   ["committed", "direct", "stable launcher"],
+  ["committed", "forced direct", "stable launcher"],
+  ["committed", "forced direct", "missing stable launcher"],
   ["committed", "direct", "different port"],
 ] as const)(
   "preserves the %s trial for a %s service with a %s pin",
@@ -418,7 +442,10 @@ it.runIf(process.platform === "darwin").each([
       await fs.writeFile(executable, "", { mode: 0o755 });
     }
     const args = (bun: string, script: string) => [bun, "--no-install", script, "gateway"];
-    await writeCommand(args(previous, entry === "launcher" ? launcher : direct));
+    const library = path.join(stateDir, "libsqlite3.dylib");
+    await fs.writeFile(library, "");
+    const stale = entry === "direct" ? path.join(stateDir, "removed.dylib") : undefined;
+    await writeCommand(args(previous, entry === "launcher" ? launcher : direct), stale);
     const pinned = binding === "direct" || binding === "per-build launcher" ? previous : stable;
     const programArguments = args(pinned, binding === "direct" ? direct : launcher);
     if (binding === "different port") {
@@ -437,9 +464,11 @@ it.runIf(process.platform === "darwin").each([
     const open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
     await expect(publishAppRelease(env, stable)).resolves.toEqual(receipt);
     expect(open).not.toHaveBeenCalled();
+    const force = () => restoreAppGatewayLauncher(env, { stdout: createNullWriter() });
     if (binding === "different port") {
       const original = await fs.readFile(plistPath);
       const pin = readDaemonRuntimePin(savedScope, { programArguments });
+      await expect(force()).rejects.toThrow("changed since its runtime pin was saved");
       await expect(stageGatewayBunLaunchAgent({ env, runtimePath: stable })).rejects.toThrow(
         "changed since its runtime pin was saved",
       );
@@ -448,11 +477,28 @@ it.runIf(process.platform === "darwin").each([
       expect(await readTrial(prefix)).toEqual(receipt);
       return;
     }
-    await expect(stageGatewayBunLaunchAgent({ env, runtimePath: stable })).resolves.toBe(true);
+    if (entry === "forced direct") {
+      if (binding === "missing stable launcher") {
+        await fs.unlink(launcher);
+      }
+      vi.spyOn(runtimePaths, "resolveRecordedDaemonRuntime").mockResolvedValue(undefined);
+      vi.spyOn(launchdInstall, "installLaunchAgent").mockImplementation(async (_, repair) => {
+        await repair!.stage();
+        repair!.commitPin();
+        return { plistPath };
+      });
+      await expect(force()).resolves.toBe(true);
+    } else {
+      vi.stubEnv("OPENCLAW_SQLITE_LIBRARY", library);
+      await expect(stageGatewayBunLaunchAgent({ env, runtimePath: stable })).resolves.toBe(true);
+    }
     expect(await readTrial(prefix)).toEqual(receipt);
     await fs.access(launcher);
     const saved = await readLaunchAgentProgramArgumentsFromFile(plistPath);
     expect(saved?.programArguments).toEqual(args(stable, launcher));
+    if (entry !== "forced direct") {
+      expect(saved?.environment?.OPENCLAW_SQLITE_LIBRARY).toBe(library);
+    }
     expect(readDaemonRuntimePin(savedScope, saved).pin).toEqual({ runtime: "bun", path: stable });
   },
 );

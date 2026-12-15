@@ -142,7 +142,7 @@ export async function installLaunchAgent(
   const label = resolveLaunchAgentLabel(args.env);
   const domain = resolveLaunchAgentGuiDomain();
   const serviceTarget = `${domain}/${label}`;
-  const { publication, previousJob, restoreLoaded, enabled, startAfterBootstrap } =
+  const { publication, previousJob, restoreLoaded, enabled, startAfterBootstrap, keepIdle } =
     await withGatewayServiceInstallationRecovery(
       async () => {
         await assertExternalLaunchAgentMutation(args.env, "install");
@@ -193,13 +193,15 @@ export async function installLaunchAgent(
             `LaunchAgent ${serviceTarget} plist is missing; replacing the registration without a previous definition to restore.`,
           );
         }
+        const wasIdle = needsKickstart && probe.state === "stopped" && probe.idle;
         return {
           publication: captured,
+          keepIdle: wasIdle,
           previousJob: wasLoaded ? probe : null,
           restoreLoaded: wasRestorable,
           enabled: wasEnabled,
           startAfterBootstrap: launcherRepair
-            ? !wasLoaded || (needsKickstart && !(probe.state === "stopped" && probe.idle))
+            ? !wasLoaded || (needsKickstart && !wasIdle)
             : probe.state === "running" && needsKickstart,
         };
       },
@@ -266,10 +268,7 @@ export async function installLaunchAgent(
         assertGatewayServiceUpdateCurrent,
       );
       const keptIdle =
-        previousJob?.state === "stopped" &&
-        previousJob.idle &&
-        installed.state === "stopped" &&
-        installed.idle;
+        keepIdle && installed.state === "stopped" && installed.idle && installed.runs === 0;
       if (installed.state !== "running" && !keptIdle) {
         throw new Error(
           "The repaired Gateway did not start. Run openclaw gateway status --deep to inspect it.",
