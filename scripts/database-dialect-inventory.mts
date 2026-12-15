@@ -118,6 +118,11 @@ function findSites(file: string, source: ts.SourceFile): DialectSite[] {
     // Native migration locks and private archive row order have no PostgreSQL SQL equivalent.
     // Keep other constructs at these owners, and these constructs at callers, in the ratchet.
     const nativeMaintenance =
+      (file === "src/config/sessions/session-transcript-index-status.worker.ts" &&
+        (match.construct === "pragma" || match.construct === "temp-schema") &&
+        /^\s*PRAGMA\s+temp\.(?:cache_size|journal_mode)\s*=/iu.test(
+          text.slice(text.lastIndexOf(";", match.index) + 1),
+        )) ||
       (file === "src/infra/update-doctor-migration-attribution.ts" &&
         (match.construct === "transaction-mode" ||
           match.construct === "pragma" ||
