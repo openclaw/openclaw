@@ -21,6 +21,58 @@ const upload = (page: Page, name: string, buffer = oversized) =>
     .setInputFiles({ name, mimeType: "video/mp4", buffer });
 
 suite.define(() => {
+  it("distinguishes same-name retries and keeps the selected attachment after removal", () =>
+    suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page, context }) => {
+      const gateway = await installMockGateway(page, { attachmentMaxBytes: limit });
+      const release = Promise.withResolvers<void>();
+      let workerRequests = 0;
+      await context.route("**/chat-attachment-video.worker-*.js", async (route) => {
+        if (++workerRequests === 3) {
+          await release.promise;
+        }
+        await route.fulfill({
+          contentType: "text/javascript",
+          body: 'self.onmessage = () => self.postMessage({ type: "error", reason: "failed" });',
+        });
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      const draft = "Review both clips.";
+      await composer.fill(draft);
+      const tiles = page.locator(".chat-attachment-thumb--video");
+      const failure = "Couldn’t compress this video. Try again.";
+      for (const [index, input] of [
+        oversized,
+        Buffer.concat([oversized, Buffer.of(1)]),
+      ].entries()) {
+        await upload(page, "clip.mp4", input);
+        await tiles.nth(index).getByRole("button", { name: "Compress to fit" }).click();
+        await tiles.nth(index).getByText(failure, { exact: true }).waitFor();
+      }
+      const one = "Retry compression for attachment 1 of 2: clip.mp4";
+      const two = "Retry compression for attachment 2 of 2: clip.mp4";
+      expect(await tiles.nth(0).ariaSnapshot()).toContain('button "' + one + '"');
+      expect(await tiles.nth(1).ariaSnapshot()).toContain('button "' + two + '"');
+      try {
+        const target = button(page, two);
+        await target.focus();
+        await target.press("Enter");
+        await expect.poll(() => workerRequests).toBe(3);
+        expect(await tiles.nth(1).getByRole("status").textContent()).toContain("Compressing");
+        expect(await tiles.nth(0).getByRole("status").textContent()).toBe(failure);
+        expect(await button(page, one).isEnabled()).toBe(true);
+        expect(await button(page, "Send message").isDisabled()).toBe(true);
+        await tiles.nth(0).getByRole("button", { name: "Remove clip.mp4" }).click();
+        expect(await tiles.count()).toBe(1);
+        expect(await tiles.first().getByRole("status").textContent()).toContain("Compressing");
+      } finally {
+        release.resolve();
+      }
+      await button(page, "Retry compression: clip.mp4").waitFor();
+      expect(await composer.inputValue()).toBe(draft);
+      expect(await gateway.getRequests("chat.send")).toEqual([]);
+    }));
+
   it("explains an oversized video before compression and sends only the prepared copy", () =>
     suite.withPage(
       { viewport: { width: 1280, height: 900 }, colorScheme: "dark" },

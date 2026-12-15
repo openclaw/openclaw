@@ -353,6 +353,7 @@ const catalog = {
       compressingVideo: "Compressing video…",
       compressToFit: "Compress to fit",
       retryCompression: "Retry compression",
+      retryCompressionForAttachment: "{action} for attachment {position} of {count}: {name}",
       compressionHint: "Compress a smaller copy on this device. The original is unchanged.",
       compressing: "Compressing · {progress}%",
       compressionUnsupported:
