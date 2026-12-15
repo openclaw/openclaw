@@ -758,10 +758,7 @@ it.for([
             expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual(
               "notification" in scenario || "messageTool" in scenario
                 ? []
-                : [
-                    `${labelResults ? `[${job.name}]\n` : ""}Reasoning for the report.`,
-                    summary,
-                  ],
+                : [`${labelResults ? `[${job.name}]\n` : ""}Reasoning for the report.`, summary],
             );
           } else if (scenario.result === "no_change") {
             expect(outcome).toMatchObject({
