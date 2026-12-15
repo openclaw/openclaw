@@ -68,9 +68,10 @@ export function buildSessionsSendAgentParams(params: {
     sessionKey: params.sessionKey,
     idempotencyKey: params.idempotencyKey,
     deliver: false,
-    sourceReplyDeliveryMode: params.nativeChild
-      ? ("automatic" as const)
-      : ("message_tool_only" as const),
+    sourceReplyDeliveryMode:
+      params.nativeChild || params.inputProvenance.kind === "external_user"
+        ? ("automatic" as const)
+        : ("message_tool_only" as const),
     channel: INTERNAL_MESSAGE_CHANNEL,
     lane: resolveNestedAgentLaneForSession(params.sessionKey),
     inputProvenance: params.inputProvenance,
@@ -159,6 +160,7 @@ type SessionsSendDeliveryParams = {
   };
   sessionKey: string;
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
+  workerMessageOwner?: string;
   allowActiveRunQueueDelivery?: boolean;
   expectedSessionId?: string;
   preparedTargetSessionId?: string;
@@ -265,6 +267,14 @@ export async function trySessionsSendActiveRunDelivery(
               input: {
                 text: messageText,
                 provenance: inputProvenance,
+                ...(params.workerMessageOwner
+                  ? {
+                      sender: {
+                        id: params.workerMessageOwner,
+                        identity: { type: "profile", id: params.workerMessageOwner },
+                      },
+                    }
+                  : {}),
                 ...(requesterOrigin ? { requesterOrigin } : {}),
                 ...(inputProvenance.sourceRole === "subagent" ? { display: false as const } : {}),
                 idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
@@ -433,6 +443,7 @@ export async function startSessionsSendAgentRun(
               sessionKey: caller.sessionKey,
               runtimePolicySessionKey: caller.runtimePolicySessionKey,
               requesterOrigin: selection.requesterOrigin,
+              workerMessageOwner: params.workerMessageOwner,
             },
           }
         : {}),

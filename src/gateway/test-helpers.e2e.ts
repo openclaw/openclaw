@@ -328,6 +328,7 @@ export async function startGatewayWithClient(
     beforeConnect?: (server: GatewayServer) => void | Promise<void>;
     connectSignal?: AbortSignal;
     sidecarStartup?: GatewayServerOptions["sidecarStartup"];
+    dangerouslyAllowWorkerMessagesAsUser?: GatewayServerOptions["dangerouslyAllowWorkerMessagesAsUser"];
     hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
     channelAutostartSuppression?: GatewayServerOptions["channelAutostartSuppression"];
     tryRecoverChannelAutostartSuppression?: GatewayServerOptions["tryRecoverChannelAutostartSuppression"];
@@ -360,6 +361,7 @@ export async function startGatewayWithClient(
         auth: params.auth ?? { mode: "token", token: params.token },
         controlUiEnabled: false,
         sidecarStartup: params.sidecarStartup,
+        dangerouslyAllowWorkerMessagesAsUser: params.dangerouslyAllowWorkerMessagesAsUser,
         hotReloadRecovery: params.hotReloadRecovery,
         channelAutostartSuppression: params.channelAutostartSuppression,
         tryRecoverChannelAutostartSuppression: params.tryRecoverChannelAutostartSuppression,

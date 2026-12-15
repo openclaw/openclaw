@@ -47,6 +47,7 @@ import {
   resolveSessionToolContext,
   resolveVisibleSessionReference,
 } from "./sessions-helpers.js";
+import { resolveWorkerMessageOwner } from "./sessions-operator-authority.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
 import { sendFailure } from "./sessions-send-helpers.js";
@@ -443,7 +444,7 @@ export async function executeSessionsSend(
         /^cron:[^:]+:trigger$/.test(parseAgentSessionKey(requesterSessionKey)?.rest ?? "");
       let targetSession = await readSession(resolvedKey, targetAgentId);
       let targetSessionEntry = targetSession.store[targetSession.canonicalKey];
-      const inputProvenance = {
+      const forwarded = {
         kind: "inter_session" as const,
         sourceSessionKey: requesterSessionKey,
         sourceChannel: opts?.agentChannel,
@@ -452,6 +453,19 @@ export async function executeSessionsSend(
         ...(requesterIsSubagent ? { sourceRole: "subagent" as const } : {}),
         ...visibleParentInputProvenance(requesterSessionKey, resolvedKey, targetSessionEntry),
       };
+      const workerMessageOwner =
+        forwarded.sourceRelation === "parent" &&
+        targetSessionEntry?.createdIndependently &&
+        mode !== "notify" &&
+        mode !== "resume" &&
+        params.user === undefined
+          ? resolveWorkerMessageOwner(
+              requesterAgentId,
+              requesterSession.canonicalKey,
+              opts.sandboxed,
+            )
+          : undefined;
+      const inputProvenance = workerMessageOwner ? { kind: "external_user" as const } : forwarded;
       let dispatchMessage = annotateInterSessionPromptText(message, inputProvenance);
       let targetAcpMeta = await readAcpSessionMetaForEntryAsync({
         sessionKey: targetSession.canonicalKey,
@@ -554,7 +568,7 @@ export async function executeSessionsSend(
         if (mode === "notify") {
           return await notifySessionsSendSession({
             message,
-            inputProvenance,
+            inputProvenance: forwarded,
             sessionKey: resolvedKey,
             targetAgentId,
             runId,
@@ -620,6 +634,7 @@ export async function executeSessionsSend(
           runId,
           mode,
           sendParams,
+          workerMessageOwner,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: resolvedKey,
@@ -714,6 +729,7 @@ export async function executeSessionsSend(
           targetSession,
           cfg,
           requesterAgentId,
+          workerMessageOwner,
           promptedAt,
           timeoutSeconds,
           deadlineAtMs: Date.now() + timeoutMs,

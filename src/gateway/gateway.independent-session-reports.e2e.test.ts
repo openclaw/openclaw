@@ -1,14 +1,230 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { recordAgentProvenance } from "../state/agent-provenance.js";
 import {
+  enableProofSessionOrchestrator,
   expectProofIdle,
   gateway,
+  observeProofSteeringAdmission,
   registerProofModelScript,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
+
+enableProofSessionOrchestrator("research");
+
+async function start(sessionKey: string, message: string) {
+  const run = await gateway.client.request<{ runId: string }>("chat.send", {
+    sessionKey,
+    message,
+    idempotencyKey: randomUUID(),
+  });
+  const outcome = await waitForProofRun(run.runId);
+  expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
+  await expectProofIdle();
+}
+
+it("keeps the agent attribution after steering", async ({ signal }) => {
+  const marker = "PROVENANCE_SOURCE_steered_creation";
+  const sessionKey = "agent:research:dashboard:steered-creation";
+  const guidance = `${marker}_guidance`;
+  using steering = await observeProofSteeringAdmission(guidance);
+  const brief = marker + "_BRIEF";
+  let created: Record<string, unknown> | undefined;
+  registerProofModelScript(marker, async ({ prompt, tools, result, output }) => {
+    if (!tools.length) {
+      return { text: "Session" };
+    }
+    if (prompt.includes(brief)) {
+      return { text: "Started" };
+    }
+    if (!prompt.includes(guidance)) {
+      await gateway.client.request("chat.send", {
+        sessionKey,
+        message: guidance,
+        queueMode: "steer",
+        idempotencyKey: randomUUID(),
+      });
+      await steering.waitForAdmission(run, signal);
+      return { text: "Received" };
+    }
+    if (output === undefined) {
+      return { tool: { name: "sessions_create", args: { message: brief } } };
+    }
+    created = result;
+    return { text: "Done" };
+  });
+  const run = start(sessionKey, marker);
+  await run;
+  assert(typeof created?.sessionKey === "string");
+  const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey: created.sessionKey,
+  });
+  expect(history.messages).toContainEqual(
+    expect.objectContaining({
+      provenance: expect.objectContaining({ kind: "inter_session", sourceSessionKey: sessionKey }),
+      __openclaw: expect.objectContaining({ senderId: "agent:research" }),
+    }),
+  );
+}, 60_000);
+
+it.each(["before", "after"])(
+  "keeps the saved chat on Stop %s input acceptance",
+  async (when) => {
+    const marker = `PROVENANCE_SOURCE_stop_${when}`;
+    const sessionKey = `agent:research:dashboard:stop-${when}`;
+    const agentId = "research";
+    const brief = `${marker}_BRIEF`;
+    const reply = `${marker}_REPLY`;
+    const stop = Promise.withResolvers<void>();
+    registerProofModelScript(marker, async ({ prompt, tools, output }) => {
+      if (!tools.length || output !== undefined) {
+        return { text: "Done" };
+      }
+      if (prompt.includes(brief)) {
+        await stop.promise;
+        return { text: reply };
+      }
+      return { tool: { name: "sessions_create", args: { agentId, message: brief } } };
+    });
+    await gateway.client.request("sessions.create", { key: sessionKey, agentId: "research" });
+    const tools = await import("../agents/tools/in-process-gateway.js");
+    using request = vi.spyOn(tools, "callInProcessGatewayToolWithCreation");
+    const writer = await import("./session-create-service.js");
+    const create = writer.createGatewaySession;
+    let stopped: unknown;
+    using creation = vi.spyOn(writer, "createGatewaySession").mockImplementationOnce((params) =>
+      create({
+        ...params,
+        afterCreate: async (session) => {
+          try {
+            if (when === "after") {
+              await params.afterCreate?.(session);
+            }
+            stopped = await gateway.client.request("chat.abort", { sessionKey });
+          } finally {
+            stop.resolve();
+          }
+          if (when === "before") {
+            await params.afterCreate?.(session);
+          }
+        },
+      }),
+    );
+    const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
+      sessionKey,
+      message: marker,
+      idempotencyKey: randomUUID(),
+    });
+    await waitForProofRun(runId);
+    expect(creation).toHaveBeenCalledOnce();
+    const result = request.mock.results[0];
+    assert(result?.type === "return");
+    const saved = await result.value;
+    expect(stopped).toMatchObject({ aborted: true });
+    assert(isRecord(saved) && typeof saved.key === "string");
+    expect(loadSessionEntry({ agentId, sessionKey: saved.key })).toMatchObject({
+      sessionId: saved.sessionId,
+      createdVia: "spawn",
+    });
+    expect(saved.runStarted, JSON.stringify(saved.runError)).toBe(when === "after");
+    if (when === "after") {
+      expect(await waitForProofRun(saved.runId)).toMatchObject({ status: "ok" });
+    } else {
+      expect(saved.runError).toMatchObject({ message: expect.stringContaining("aborted") });
+    }
+    await expectProofIdle();
+    const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+      sessionKey: saved.key,
+    });
+    expect(
+      history.messages.filter((message) => JSON.stringify(message).includes(reply)),
+    ).toHaveLength(when === "after" ? 1 : 0);
+  },
+  60_000,
+);
+
+it("sends only the selected agent's independent worker messages as the owner", async () => {
+  const marker = "PROVENANCE_SOURCE_orchestrator";
+  const parent = "agent:research:dashboard:orchestrator";
+  const brief = marker + "_BRIEF";
+  const note = marker + "_NOTE";
+  const replay = marker + "_REPLAY";
+  const afterReplacement = marker + "_REPLACED";
+  const inputs: string[] = [];
+  let created: Record<string, unknown> | undefined;
+  const issued = new Set<string>();
+  registerProofModelScript(marker, ({ prompt, tools, input, result }) => {
+    if (!tools.length) {
+      return { text: "Worker session" };
+    }
+    if ([brief, note, replay, afterReplacement].some((text) => prompt.includes(text))) {
+      inputs.push(JSON.stringify(input));
+      return { text: "Worker ready" };
+    }
+    const step = prompt.includes(marker + "_CREATE")
+      ? brief
+      : prompt.includes(marker + "_SEND")
+        ? note
+        : afterReplacement;
+    if (issued.has(step)) {
+      if (step === brief) {
+        created = result;
+      } else {
+        expect(result).toMatchObject({ status: "ok", reply: "Worker ready" });
+      }
+      return { text: "Done" };
+    }
+    issued.add(step);
+    if (step === brief) {
+      return { tool: { name: "sessions_create", args: { message: brief } } };
+    }
+    return {
+      tool: {
+        name: "sessions_send",
+        args: { sessionKey: created?.sessionKey, message: step, timeoutSeconds: 30 },
+      },
+    };
+  });
+  await start(parent, marker + "_CREATE");
+  const sessionKey = created?.sessionKey;
+  assert(typeof sessionKey === "string");
+  await start(parent, marker + "_SEND");
+  await start(sessionKey, replay);
+  expect(inputs).toHaveLength(3);
+  for (const text of [brief, note, replay]) {
+    expect(inputs[2]).toContain(text);
+  }
+  expect(inputs.join("")).not.toMatch(
+    /isUser=false|Inter-session message|Spawning-parent assignment|routed by OpenClaw|This turn's final text is private|separate message to the source conversation/,
+  );
+  const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey,
+  });
+  const messages = history.messages.filter(isRecord).filter((row) => row.role === "user");
+  expect(messages).toHaveLength(3);
+  const direct = messages[2];
+  assert(isRecord(direct?.["__openclaw"]));
+  const owner = direct["__openclaw"].senderIdentity;
+  expect(owner).toMatchObject({ type: "profile", id: expect.any(String) });
+  for (const row of messages) {
+    expect(row.provenance).toEqual({ kind: "external_user" });
+    expect(row["__openclaw"]).toMatchObject({ senderIdentity: owner });
+    expect(row.senderSession).toBeUndefined();
+    expect(row.senderLabel ?? "").not.toMatch(/^Forwarded/);
+    expect(JSON.stringify(row)).not.toContain("agent:research");
+  }
+  expect(loadSessionEntry({ sessionKey, agentId: "research" })).toMatchObject({
+    createdVia: "spawn",
+    createdIndependently: true,
+    spawnedBy: parent,
+  });
+  await recordAgentProvenance("research", { createdVia: "agent", creatorAgentId: "deployment" });
+  await start(parent, marker + "_AGAIN");
+  expect(inputs.at(-1)).toContain("isUser=false");
+}, 60_000);
 
 it("shows independent session reports while keeping supervised coordination private", async () => {
   for (const independent of [false, true]) {
@@ -73,16 +289,6 @@ it("shows independent session reports while keeping supervised coordination priv
       return { text: `${marker}_CREATED` };
     });
     await gateway.client.request("sessions.create", { key: parentKey, agentId: "main" });
-    const start = async (sessionKey: string, message: string) => {
-      const run = await gateway.client.request<{ runId: string }>("chat.send", {
-        sessionKey,
-        message,
-        idempotencyKey: randomUUID(),
-      });
-      const outcome = await waitForProofRun(run.runId);
-      expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
-      await expectProofIdle();
-    };
     await start(parentKey, `${marker}_CREATE`);
     expect(childKey, JSON.stringify(requests)).toBeDefined();
     if (!childKey) {
@@ -184,17 +390,7 @@ it("keeps an independent opening's result obligation while accepting its peer si
     throw new Error(`Unexpected independent obligation prompt ${prompt.slice(0, 300)}`);
   });
   await gateway.client.request("sessions.create", { key: parentKey, agentId: "main" });
-  const start = async (message: string) => {
-    const run = await gateway.client.request<{ runId: string }>("chat.send", {
-      sessionKey: parentKey,
-      message,
-      idempotencyKey: randomUUID(),
-    });
-    expect(await waitForProofRun(run.runId)).toMatchObject({ status: "ok" });
-    await expectProofIdle();
-  };
-
-  await start(`${marker}_CREATE`);
+  await start(parentKey, `${marker}_CREATE`);
   expect(created).toMatchObject({ runStarted: true });
   const childKey = created?.sessionKey;
   if (typeof childKey !== "string" || typeof created?.runId !== "string") {
@@ -208,7 +404,21 @@ it("keeps an independent opening's result obligation while accepting its peer si
     spawnDepth: 1,
   });
 
-  await start(`${marker}_SEND`);
+  await start(parentKey, `${marker}_SEND`);
+  const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey: childKey,
+  });
+  for (const text of [opening, note]) {
+    const row = history.messages
+      .filter(isRecord)
+      .find((item) => JSON.stringify(item.content).includes(text));
+    expect(row).toMatchObject({
+      provenance: { kind: "inter_session", sourceSessionKey: parentKey },
+      ...(text === note
+        ? { senderLabel: "Forwarded from main" }
+        : { __openclaw: { senderId: "agent:main" } }),
+    });
+  }
   expect({
     opening: { status: openingOutcome.status, modelCalls: openingPrompts.length },
     note: { result: sent, modelCalls: notePrompts.length },

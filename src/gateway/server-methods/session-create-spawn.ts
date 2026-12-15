@@ -141,6 +141,20 @@ export function prepareSessionCreateOpening(params: {
       spawnAdmission,
     }),
   );
+  if (
+    spawn &&
+    creation.createdIndependently &&
+    toolCaller?.workerMessageOwner &&
+    toolCaller.workerMessageOwner === client?.internal?.operatorRunAuthority?.profileId
+  ) {
+    return {
+      client: principal,
+      internalInput: {
+        systemInputProvenance: { kind: "external_user" as const },
+        suppressCommandInterpretation: true,
+      },
+    };
+  }
   principal.internal = {
     ...principal.internal,
     senderAttribution: { id: "agent:" + caller.agentId },

@@ -576,14 +576,7 @@ export async function prepareSessionsSendCommunication(params: {
           ),
         );
       const sender = source[0]!;
-      if (
-        context &&
-        !ownedTask &&
-        !resume &&
-        sender.entry &&
-        hasRunId &&
-        inputProvenance?.sourceTool === "sessions_send"
-      ) {
+      if (context && !ownedTask && !resume && sender.entry && hasRunId) {
         return withSessionSendDelivery(
           {
             delivery: {

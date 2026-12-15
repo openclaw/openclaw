@@ -59,6 +59,7 @@ type InProcessGatewayCallOptions = {
   signal?: AbortSignal;
   timeoutMs?: number | null;
   requesterCommitGuard?: () => void;
+  workerMessageOwner?: string;
 };
 
 export type InProcessGatewayCaller = <T = Record<string, unknown>>(
@@ -446,6 +447,7 @@ async function callInProcessGatewayToolBound<T>(
           agentId: caller.agentId,
           sessionKey: caller.sessionKey,
           executionIdentityToken: caller.executionIdentityToken,
+          workerMessageOwner: options.workerMessageOwner,
           requesterOrigin: resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true })
             .requesterOrigin,
           assertCurrent: options.requesterCommitGuard

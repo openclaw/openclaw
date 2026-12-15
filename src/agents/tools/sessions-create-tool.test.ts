@@ -145,6 +145,7 @@ describe("sessions_create", () => {
     for (const args of [
       { message: "  \n " },
       { key: "existing-session" },
+      { asUser: true },
       { parentSessionKey: "agent:main:main" },
       { permissionMode: "full" },
       { visible: false },

@@ -764,6 +764,9 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
             ...(opts.updateCanary ? { updateCanary: true } : {}),
             ...(activeBootId ? { bootId: activeBootId } : {}),
             restartResumeWindows: boot?.restartResumeWindows,
+            dangerouslyAllowWorkerMessagesAsUser: toOptionString(
+              opts.dangerouslyAllowWorkerMessagesAsUser,
+            ),
             auth: authOverride,
             tailscale: tailscaleMode ? { mode: tailscaleMode } : undefined,
             ...startupOptions,

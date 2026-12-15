@@ -124,6 +124,33 @@ needs to revisit or steer. Use `suggest_task` for proactive, unrequested follow-
 proposals: it records a suggestion and starts nothing until accepted. An explicit request
 to start work is not a suggestion request.
 
+### Let one agent message its workers as you
+
+**Dangerous.** The worker sees the agent's words as yours. Its prompt, chat history
+and later turns give no indication that the agent wrote those messages.
+Choose only an agent you trust to speak for you.
+
+```sh
+openclaw gateway run --dangerously-allow-worker-messages-as-user research
+```
+
+Ask the selected agent directly in a top-level chat you created as the owner.
+Leave `user` out of both tools. The opening `message` in `sessions_create` and
+later `sessions_send` messages from that chat to its independent workers appear
+as your messages. The worker keeps its parent link, sandbox, tool limits and
+permission mode. Session creation and delivery records still identify the
+responsible agent internally.
+
+Other agents, supervised tasks, unrelated chats, notifications and requests
+from a sandbox or another session keep their usual attribution. Steering the
+sending turn also disables the exception. Restart without the option to turn
+it off for future messages.
+
+The Gateway rejects unknown agents and agents recorded as created by another
+agent or a template. When the creation record is missing, your explicit choice
+establishes trust. After an unclean shutdown the Gateway inspects the selected
+agent's database before checking eligibility.
+
 ## Listing and reading sessions
 
 `sessions_list` is a metadata inventory, not a transcript search. Rows include session key and ID, agent, kind, channel, title/label, sidebar group, current owner and original creator, stored project/workspace associations, visible parent/child links, archive/pin state, state version, model/token counts, and run status. Unknown associations remain absent; a stored worktree association does not prove that its checkout still exists.
@@ -627,7 +654,7 @@ A waited send that finishes without visible assistant text returns `status: "no_
 
 Thread-scoped chat sessions, such as keys ending in `:thread:<id>`, are not valid `sessions_send` targets. Use the parent channel session key for inter-agent coordination so tool-routed messages do not appear inside an active human-facing thread. Set `tools.sessions.allowThreadTargets: true` to opt in to thread and topic targets; the target runs in that session, and anything it sends with the `message` tool lands in the thread.
 
-Messages and delayed replies are marked as inter-session data in the receiving prompt (`[Inter-session message ... isUser=false]`) and in transcript provenance. The receiving agent should treat them as tool-routed data, not as a direct end-user-authored instruction.
+Except for [worker messages sent as you](#let-one-agent-message-its-workers-as-you), messages and delayed replies are marked as inter-session data in the receiving prompt (`[Inter-session message ... isUser=false]`) and in transcript provenance. The receiving agent should treat them as tool-routed data, not as a direct end-user-authored instruction.
 
 Top-level agent scripts can use the operator CLI to start a session with a task
 or send a message. Unlike the session tool, this path does not identify the

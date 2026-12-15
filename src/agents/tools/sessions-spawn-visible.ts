@@ -69,6 +69,7 @@ import {
   runWithGatewayToolCleanupContext,
   type InProcessGatewayCaller,
 } from "./in-process-gateway.js";
+import { resolveWorkerMessageOwner } from "./sessions-operator-authority.js";
 import { startVisibleCloudSession } from "./sessions-spawn-cloud.js";
 import type { VisibleSessionSpawnParams } from "./sessions-spawn-options.js";
 import {
@@ -401,6 +402,10 @@ export async function maybeSpawnVisibleSession(
         throw new ToolInputError("Public ingress work requires an immediate isolated child.");
       }
     }
+    const workerMessageOwner =
+      independent && params.task && params.raw.user === undefined
+        ? resolveWorkerMessageOwner(requesterAgentId, requesterKey, params.options?.sandboxed)
+        : undefined;
     const gatewayCall = params.options?.callGateway ?? callInProcessGatewayTool;
     const createGatewayCall: InProcessGatewayCaller =
       params.options?.callGateway ??
@@ -495,6 +500,7 @@ export async function maybeSpawnVisibleSession(
           : independent
             ? createGatewayCall("sessions.create", createParams, {
                 requesterCommitGuard: assertActive,
+                ...(workerMessageOwner ? { workerMessageOwner } : {}),
                 timeoutMs: null,
               })
             : createGatewayCall("sessions.create", createParams),

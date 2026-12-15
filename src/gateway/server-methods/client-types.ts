@@ -15,6 +15,7 @@ export type TrustedAgentToolCaller = Readonly<{
   agentId: string;
   sessionKey: string;
   runtimePolicySessionKey?: string;
+  workerMessageOwner?: string;
   requesterOrigin?: RequesterOrigin;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   assertCurrent?: () => void;
