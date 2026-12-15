@@ -1486,6 +1486,7 @@ extension OpenClawChatViewModel {
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         self.activeSessionRunIDs = []
         self.clearLiveRunStates()
+        self.unconfirmedStopRunIDs.removeAll()
         resetSlashCommandCatalog()
         self.sessionBranches = []
         self.isLoadingSessionBranches = false

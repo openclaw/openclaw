@@ -541,6 +541,22 @@ final class ChatInterruptedReplyTests: XCTestCase {
         XCTAssertTrue(model.transcriptMessages.filter(\.isInterruptedReply).isEmpty)
     }
 
+    func testDeferredStopConfirmationStaysInItsChat() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        defer { model.detachTransport() }
+        model.activeSessionRunIDs = ["r"]
+        let abort = OpenClawChatEventPayload(
+            runId: "r", sessionKey: "main", state: "aborted", message: nil, errorMessage: nil)
+        await model.handleTransportEvent(.chat(abort))?.value
+        model.switchSession(to: "agent:main:other")
+        let stopped = try JSONDecoder().decode(OpenClawAgentEventPayload.self, from: Data(#"""
+        {"runId":"r","seq":3,"stream":"lifecycle",
+         "data":{"phase":"end","status":"cancelled","aborted":true,"startedAt":1}}
+        """#.utf8))
+        await model.handleTransportEvent(.agent(stopped))?.value
+        XCTAssertTrue(model.messages.filter(\.isInterruptedReply).isEmpty)
+    }
+
     private func assertSingleStoppedTail(in model: OpenClawChatViewModel, line: UInt = #line) {
         XCTAssertEqual(model.transcriptMessages.filter { $0.rawText.contains("Saved.") }.count, 1, line: line)
         let interrupted = model.transcriptMessages.filter(\.isInterruptedReply)
