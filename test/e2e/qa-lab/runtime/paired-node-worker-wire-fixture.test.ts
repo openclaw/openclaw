@@ -211,7 +211,7 @@ it("gates inventory on current hello, propagates failures, and retires removed n
   }
 });
 
-it("keeps admitted plugin invokes on their runtime and settles requests after shutdown", async () => {
+it("settles plugin requests during shutdown and dispatches recovery on the replacement runtime", async () => {
   const command = "fixture.plugin";
   const operator = new GatewayClient({});
   transport.clients.at(-1)!.request.mockResolvedValue({
@@ -241,6 +241,12 @@ it("keeps admitted plugin invokes on their runtime and settles requests after sh
   const replacement = runtime();
   const entered = createDeferred();
   const resume = createDeferred();
+  const closeEntered = createDeferred();
+  const finishClose = createDeferred();
+  first.close.mockImplementation(async () => {
+    closeEntered.resolve();
+    await finishClose.promise;
+  });
   const afterInvoke = vi.fn(async () => {});
   const host = await createPairedNodeWorkerHost({
     gateway: {
@@ -269,34 +275,46 @@ it("keeps admitted plugin invokes on their runtime and settles requests after sh
   onTestFinished(() => host.stop());
   const client = transport.clients.at(-1)!;
   const invoke = (id: string) => ({ id, nodeId: "paired-fixture-node", command });
+  client.request.mockClear();
   client.options.onEvent?.({
     type: "event",
     event: "node.invoke.request",
     payload: invoke("admitted"),
   });
   await entered.promise;
-  await host.stopPluginCommands();
+  const stopping = host.stopPluginCommands();
+  await closeEntered.promise;
+  client.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("closing"),
+  });
   resume.resolve();
   await host.waitForInvokes();
-  expect(first.invoke).toHaveBeenCalledExactlyOnceWith(invoke("admitted"));
+  expect(first.invoke).not.toHaveBeenCalled();
+  finishClose.resolve();
+  await stopping;
 
-  client.request.mockClear();
   client.options.onEvent?.({
     type: "event",
     event: "node.invoke.request",
     payload: invoke("unavailable"),
   });
   await host.waitForInvokes();
-  expect(client.request).toHaveBeenCalledExactlyOnceWith("node.invoke.result", {
-    id: "unavailable",
-    nodeId: "paired-fixture-node",
-    ok: false,
-    error: { code: "UNAVAILABLE", message: "paired worker plugin runtime is unavailable" },
-  });
-  expect(host.invokeErrors).toEqual([
-    expect.objectContaining({ message: "paired worker plugin runtime is unavailable" }),
-  ]);
-  expect(afterInvoke).toHaveBeenCalledTimes(1);
+  expect(client.request).toHaveBeenCalledTimes(3);
+  for (const id of ["admitted", "closing", "unavailable"]) {
+    expect(client.request).toHaveBeenCalledWith("node.invoke.result", {
+      id,
+      nodeId: "paired-fixture-node",
+      ok: false,
+      error: { code: "UNAVAILABLE", message: "paired worker plugin runtime is unavailable" },
+    });
+  }
+  expect(host.invokeErrors).toHaveLength(3);
+  for (const error of host.invokeErrors) {
+    expect(error).toMatchObject({ message: "paired worker plugin runtime is unavailable" });
+  }
+  expect(afterInvoke).not.toHaveBeenCalled();
 
   await host.connect();
   transport.clients.at(-1)!.options.onEvent?.({
@@ -306,8 +324,8 @@ it("keeps admitted plugin invokes on their runtime and settles requests after sh
   });
   await host.waitForInvokes();
   expect(replacement.invoke).toHaveBeenCalledExactlyOnceWith(invoke("recovered"));
-  expect(first.invoke).toHaveBeenCalledTimes(1);
-  expect(afterInvoke).toHaveBeenCalledTimes(2);
+  expect(first.invoke).not.toHaveBeenCalled();
+  expect(afterInvoke).toHaveBeenCalledTimes(1);
 });
 
 it.each(["keyless", "keyed"] as const)("refreshes waits on %s notices", async (notice) => {

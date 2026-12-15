@@ -582,7 +582,7 @@ export async function createPairedNodeWorkerHost(
       .then(async () => await options.beforeInvoke?.(frame, host))
       .then(async () => {
         if (options.pluginRuntime?.manifest.commands.includes(frame.command)) {
-          if (!receiverRuntime) {
+          if (!receiverRuntime || receiverRuntime !== pluginRuntime) {
             const error = new Error("paired worker plugin runtime is unavailable");
             await createNodeInvokeResponder(receiver, frame).error("UNAVAILABLE", error.message);
             throw error;
@@ -723,8 +723,9 @@ export async function createPairedNodeWorkerHost(
       }
     },
     async stopPluginCommands() {
-      await pluginRuntime?.close();
+      const current = pluginRuntime;
       pluginRuntime = undefined;
+      await current?.close();
     },
     async waitForInvokes() {
       await drainInvokeTasks();
