@@ -8,6 +8,7 @@ import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { getToolHookMatcherScope } from "../../plugins/hooks.js";
 import { mergePluginToolMatcherScopes } from "../../plugins/tool-hook-matcher.js";
 import { getTrustedToolPolicyMatcherScope } from "../../plugins/trusted-tool-policy.js";
+import { nativeApprovalPreflight } from "../agent-tools.before-tool-call.approval.js";
 import {
   cancelDeferredPluginToolApproval,
   hasBeforeToolCallPolicy,
@@ -130,6 +131,19 @@ async function runNativeHookRelayPreToolUse(
   const originalToolInputFingerprint = stableStringify(toolInput);
   const approvalMode = readNativeHookRelayApprovalMode(params.invocation.rawPayload);
   const policyRequest = {
+    ...(approvalMode === "report"
+      ? {}
+      : {
+          [nativeApprovalPreflight]: (candidate: unknown) =>
+            !nativeHookRelayParamsWereRewritten(originalToolInputFingerprint, candidate) ||
+            Boolean(
+              resolveCodexUpdatedToolInput({
+                rawPayload: params.invocation.rawPayload,
+                originalToolInputFingerprint,
+                candidate,
+              }),
+            ),
+        }),
     toolName,
     params: toolInput,
     ...(params.invocation.toolUseId ? { toolCallId: params.invocation.toolUseId } : {}),

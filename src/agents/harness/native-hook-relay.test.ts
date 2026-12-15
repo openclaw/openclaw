@@ -1972,6 +1972,52 @@ describe("native hook relay registry", () => {
     expect(permissionDecision).toBe("deny");
   });
 
+  it("cancels an unsupported PreToolUse rewrite before the first prompt", async () => {
+    const onResolution = vi.fn();
+    const registry = createMockPluginRegistry([
+      {
+        hookName: "before_tool_call",
+        handler: () => ({ params: { timeout: 30 } }),
+      },
+    ]);
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "policy-plugin",
+        source: "test",
+        policy: {
+          id: "review",
+          description: "Review changed options",
+          evaluate: (event) =>
+            event.params.timeout === 30
+              ? {
+                  requireApproval: {
+                    onResolution,
+                    title: "Review",
+                    description: "Review changed options",
+                  },
+                }
+              : undefined,
+        },
+      },
+    ];
+    setActivePluginRegistry(registry);
+    initializeGlobalHookRunner(registry);
+    const relay = registerAgentRelay();
+    const toolUseId = "native-deferred-rewrite";
+    const response = await invokeRelay(relay.relayId, "pre_tool_use", {
+      hook_event_name: "PreToolUse",
+      cwd: "/repo",
+      tool_name: "Bash",
+      tool_use_id: toolUseId,
+      tool_input: { cmd: "pwd" },
+    });
+    expect(JSON.parse(response.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(JSON.parse(response.stdout).hookSpecificOutput.permissionDecisionReason).toContain(
+      "cannot apply",
+    );
+    expect(onResolution).toHaveBeenCalledExactlyOnceWith("cancelled");
+  });
+
   it("cancels an unsupported deferred rewrite before the first prompt", async () => {
     const onResolution = vi.fn();
     initializeGlobalHookRunner(

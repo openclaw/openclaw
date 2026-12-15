@@ -20,6 +20,7 @@ import {
   attachOrdinaryApproval,
   cancelPendingToolApproval,
   mergeParamsWithApprovalOverrides,
+  readNativeApprovalPreflight,
   resolveBeforeToolCallApprovalOutcome,
 } from "./agent-tools.before-tool-call.approval.js";
 import {
@@ -97,6 +98,7 @@ export async function runBeforeToolCallHookForRun(
     const hasBeforeToolCallHooks = hookRunner?.hasHooks("before_tool_call") === true;
     const policyRegistry = getGlobalHookRunnerRegistry() ?? undefined;
     const shouldRunTrustedPolicies = hasTrustedToolPolicies(policyRegistry);
+    const canApply = readNativeApprovalPreflight(args);
     const fixedInput = args.requiresUnchangedParams
       ? { snapshot: cloneHookIsolationValue("before_tool_call", params) }
       : undefined;
@@ -210,6 +212,7 @@ export async function runBeforeToolCallHookForRun(
         result: trustedPolicyResult,
         approvalMode: args.approvalMode,
         fixedInput,
+        canApply,
         toolName,
         ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
         ...(args.ctx ? { ctx: args.ctx } : {}),
@@ -339,7 +342,10 @@ export async function runBeforeToolCallHookForRun(
           trustedApprovalBoundary ? approvedParamsSnapshot : policyAdjustedParams,
           postHookCandidateParams,
         );
-      const evaluatePostHookCandidate = async (candidate: unknown): Promise<HookOutcome> => {
+      const evaluatePostHookCandidate = async (
+        candidate: unknown,
+        ordinaryInput?: { snapshot: unknown },
+      ): Promise<HookOutcome> => {
         const reEvalNormalizedParams = isPlainObject(candidate) ? candidate : {};
         const reEvalToolIdentity =
           getCodeModeExecBeforeHookMetadataForToolKind({
@@ -372,8 +378,10 @@ export async function runBeforeToolCallHookForRun(
         if (postHookTrustedPolicyResult?.requireApproval) {
           const approval = await resolveBeforeToolCallApprovalOutcome({
             result: postHookTrustedPolicyResult,
+            ordinaryInput,
             approvalMode: args.approvalMode,
             fixedInput,
+            canApply,
             toolName,
             ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
             ...(args.ctx ? { ctx: args.ctx } : {}),
@@ -395,7 +403,10 @@ export async function runBeforeToolCallHookForRun(
           if (ordinary) {
             snapshot = cloneHookIsolationValue("before_tool_call", postHookCandidateParams);
           }
-          outcome = await evaluatePostHookCandidate(postHookCandidateParams);
+          outcome = await evaluatePostHookCandidate(
+            postHookCandidateParams,
+            ordinary ? { snapshot } : undefined,
+          );
         } catch (err) {
           if (ordinary) {
             cancelPendingToolApproval(ordinary);
@@ -435,6 +446,7 @@ export async function runBeforeToolCallHookForRun(
           result: usePrecomputedCandidate ? { ...hookResult, params: undefined } : hookResult,
           approvalMode: args.approvalMode,
           fixedInput,
+          canApply,
           toolName,
           ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
           ...(args.ctx ? { ctx: args.ctx } : {}),

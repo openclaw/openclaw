@@ -393,6 +393,7 @@ describe("trusted approval rewrite isolation", () => {
   ] as const)(
     "binds ordinary approval: mode=%s trusted=%s adjusted=%s",
     async (approvalMode, decision, adjusted) => {
+      const trustedResolution = vi.fn();
       const onResolution = vi.fn();
       const registry = createEmptyPluginRegistry();
       registry.trustedToolPolicies = [
@@ -405,7 +406,11 @@ describe("trusted approval rewrite isolation", () => {
             evaluate: (event) =>
               event.params.value === "updated"
                 ? {
-                    requireApproval: { title: "Trusted", description: "Review update" },
+                    requireApproval: {
+                      title: "Trusted",
+                      description: "Review update",
+                      onResolution: trustedResolution,
+                    },
                     ...(adjusted ? { params: { value: "normalized" } } : {}),
                   }
                 : undefined,
@@ -442,7 +447,12 @@ describe("trusted approval rewrite isolation", () => {
               })
             : outcome;
         const allowed = decision === "allow-once" && !adjusted;
-        expect(titles).toEqual(allowed ? ["Trusted", "Ordinary"] : ["Trusted"]);
+        expect(titles).toEqual(adjusted ? [] : allowed ? ["Trusted", "Ordinary"] : ["Trusted"]);
+        if (adjusted) {
+          expect(trustedResolution).toHaveBeenCalledExactlyOnceWith(
+            PluginApprovalResolutions.CANCELLED,
+          );
+        }
         expect(result).toMatchObject(
           allowed ? { blocked: false, params: { value: "updated" } } : { blocked: true },
         );
