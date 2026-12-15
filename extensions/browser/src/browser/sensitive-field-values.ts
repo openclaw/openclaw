@@ -631,6 +631,10 @@ export class SnapshotLabelFragments {
           matched.has(fragment.first) ||
           (fragment.children && pieces.redact(fragment.text) !== fragment.text)
         ) {
+          // The Links list can use a shorter child folded into the accessible name.
+          if (scope.role === "link" && fragment.start !== undefined && !fragment.children) {
+            this.sensitive.rememberLinkPiece(fragment.text);
+          }
           fragment.mask();
         }
       }

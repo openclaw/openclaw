@@ -372,6 +372,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <input type="password" value="FrostCedar">
           <a href="https://example.test/first"><img alt="Frost">Cedar</a>
           <a href="https://example.test/second">Frost<img alt="Cedar"></a>
+          <input type="password" value="SnowBirch">
+          <a href="https://example.test/one" aria-label="SnowBirch">Snow</a>
+          <a href="https://example.test/two" aria-label="SnowBirch">Birch</a>
           <a href="https://example.test/clean">Proceed</a>
           <p id="hint">Code SECRET-OTP-123</p>
           <input aria-label="PIN" type="password" value="SECRET-PIN">
@@ -503,7 +506,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           for (const result of [masked.aiFull, masked.playwrightRole]) {
             expect(result.snapshot).toContain("1. [redacted] -> https://example.test/");
             expect(result.snapshot).toContain("Proceed -> https://example.test/clean");
-            expect(result.snapshot).not.toMatch(/Frost|Cedar/);
+            expect(result.snapshot).not.toMatch(/Frost|Cedar|Snow|Birch/);
           }
           await page.locator("#pw").evaluate((input) => input.setAttribute("type", "text"));
           await page
