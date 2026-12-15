@@ -1017,13 +1017,23 @@ describe("Talk settings page revamp", () => {
     expect(navigate).toHaveBeenCalledWith("plugin-settings");
     select("no-editor");
     expect(setup()).toBeNull();
+    Object.assign(page.context.runtimeConfig.state.configSnapshot!, {
+      config: { agents: { defaults: { systemAgent: { agentId: "ops" } } } },
+    });
     select("KEY-ALIAS");
     expect(stt(page)?.params.value).toBe("keyed");
     setup()?.click();
     expect(navigate).toHaveBeenCalledWith("model-providers", {
       search: "?provider=keyed&connect=1",
     });
-    expect(page.context.settingsAgentSelection.set).toHaveBeenCalledWith("main");
+    expect(page.context.settingsAgentSelection.set).toHaveBeenCalledWith("ops");
+    Object.assign(page.context.runtimeConfig.state.configSnapshot!, {
+      config: { agents: { ownership: "explicit", entries: { ops: {}, research: {} } } },
+    });
+    select("no-editor");
+    expect(stt(page)?.params.options[0]?.description).toBe(
+      t("talkPage.transcription.checkEnvironment"),
+    );
     page.configObject = {
       agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
       talk: { agentId: "research", transcription: { provider: "keyed" } },

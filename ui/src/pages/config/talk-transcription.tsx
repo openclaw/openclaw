@@ -131,7 +131,7 @@ function transcriptionOptions(
       if (provider.authRoute === "api-key" || provider.apiKeyRequired) {
         const inModels = modelKeyProviders?.includes(canonicalModelAuthProviderId(provider.id));
         option.description = t(
-          !hasKeyOwner
+          inModels && !hasKeyOwner
             ? "talkPage.transcription.noKeyOwner"
             : inModels === undefined
               ? "talkPage.transcription.checkAuth"
@@ -176,7 +176,9 @@ function TalkProviderPicker(props: {
     readTrimmedString(readRecord(readRecord(props.configObject.talk)?.transcription)?.provider) ??
     "";
   const keyOwner = () => {
-    const agents = readRecord(props.configObject.agents);
+    const agents = readRecord(
+      readRecord(context.runtimeConfig.state.configSnapshot?.config)?.agents,
+    );
     const system = readRecord(readRecord(agents?.defaults)?.systemAgent);
     const owner = readTrimmedString(system?.agentId);
     if (owner) {
