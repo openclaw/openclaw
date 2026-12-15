@@ -596,24 +596,29 @@ export function createChannelIngressDrainOwner<
               a.receivedAt - b.receivedAt || receiveOrder(a.payload) - receiveOrder(b.payload),
           )
         : listed;
-    const activeLaneKeys = new Set(laneOwnerByKey.keys());
-    const claimedLaneKeys = new Set(
-      claims
-        .filter((claim) => {
-          const state = activeByClaim.get(activeClaimKey(claim));
-          return !(
-            state?.phase === "deferred" &&
-            (state.canJoinBatch ||
-              (!state.occupiesLane &&
-                (deferredLaneOccupancy === "release" || laneOwnerByKey.has(state.laneKey)))) &&
-            !state.settlement &&
-            !state.settlementFailure &&
-            !state.guillotined &&
-            !state.superseded
-          );
-        })
-        .map(laneKeyFor),
-    );
+    const claimedLaneKeys = new Set<string>();
+    const dependentLaneKey = options.dependentLaneKey;
+    const dependencyByLane = new Map<string, string>();
+    for (const claim of claims) {
+      const state = activeByClaim.get(activeClaimKey(claim));
+      const dependent = pending.length ? dependentLaneKey?.(claim) : undefined;
+      if (dependent) {
+        dependencyByLane.set(dependent, state?.laneKey ?? laneKeyFor(claim));
+      }
+      if (
+        state?.phase === "deferred" &&
+        (state.canJoinBatch ||
+          (!state.occupiesLane &&
+            (deferredLaneOccupancy === "release" || laneOwnerByKey.has(state.laneKey)))) &&
+        !state.settlement &&
+        !state.settlementFailure &&
+        !state.guillotined &&
+        !state.superseded
+      ) {
+        continue;
+      }
+      claimedLaneKeys.add(state?.laneKey ?? laneKeyFor(claim));
+    }
     const retryDelayedLaneKeys = new Set<string>();
     const pendingLaneKeys = new Set<string>();
     const pendingLanes = pending.map(laneKeyFor);
@@ -635,7 +640,8 @@ export function createChannelIngressDrainOwner<
     options.onRetryAt?.(retryAt);
 
     const blockedLaneKeys = new Set<string>([
-      ...activeLaneKeys,
+      ...laneOwnerByKey.keys(),
+      ...dependencyByLane.keys(),
       ...claimedLaneKeys,
       ...retryDelayedLaneKeys,
     ]);
@@ -657,15 +663,6 @@ export function createChannelIngressDrainOwner<
           .map((event, index) => [index, event, Number(prioritizePending(event))] as const)
           .toSorted((left, right) => right[2] - left[2])
       : pending.entries();
-    const dependentLaneKey = options.dependentLaneKey;
-    if (dependentLaneKey && pending.length) {
-      for (const claim of claims) {
-        const dependent = dependentLaneKey(claim);
-        if (dependent) {
-          blockedLaneKeys.add(dependent);
-        }
-      }
-    }
     let started = 0;
     for (const [index, event] of candidates) {
       if (shouldStop() || started >= startLimit) {
@@ -678,10 +675,13 @@ export function createChannelIngressDrainOwner<
           blockedLaneKeys.add(dependent);
         }
       }
-      const owner = laneOwnerByKey.get(selectedLaneKey);
+      const dependency = dependencyByLane.get(selectedLaneKey);
+      const owner =
+        laneOwnerByKey.get(selectedLaneKey) ??
+        (dependency ? laneOwnerByKey.get(dependency) : undefined);
       if (retryDelayed[index] === 1) {
         if (owner?.canJoinBatch) {
-          claimedLaneKeys.add(selectedLaneKey);
+          claimedLaneKeys.add(owner.laneKey);
         }
         continue;
       }
@@ -689,12 +689,14 @@ export function createChannelIngressDrainOwner<
         if (
           !owner?.canJoinBatch ||
           claimedLaneKeys.has(selectedLaneKey) ||
+          claimedLaneKeys.has(owner.laneKey) ||
+          retryDelayedLaneKeys.has(owner.laneKey) ||
           retryDelayedLaneKeys.has(selectedLaneKey) ||
           !owner.canJoinBatch(event)
         ) {
           continue;
         }
-        claimedLaneKeys.add(selectedLaneKey);
+        claimedLaneKeys.add(owner.laneKey);
       }
       const claimLaneKey =
         event.laneKey === undefined
@@ -718,7 +720,7 @@ export function createChannelIngressDrainOwner<
       const existing = laneOwnerByKey.get(laneKey);
       if (owner?.canJoinBatch) {
         const isBatchOpen = () =>
-          laneOwnerByKey.get(laneKey) === owner &&
+          laneOwnerByKey.get(owner.laneKey) === owner &&
           !owner.settlement &&
           isPreAdoptionState(owner) &&
           owner.canJoinBatch?.(claimed) === true;
@@ -726,7 +728,7 @@ export function createChannelIngressDrainOwner<
           await queue.release(claimed, { recordAttempt: false });
           continue;
         }
-        runClaimed(claimed, laneKey, undefined, undefined, isBatchOpen);
+        runClaimed(claimed, owner.laneKey, undefined, undefined, isBatchOpen);
         started += 1;
         continue;
       }

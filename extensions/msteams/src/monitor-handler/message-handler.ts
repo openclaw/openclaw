@@ -223,12 +223,14 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       ) {
         return { kind: "pending" };
       }
-      const item = findPending(activity);
+      const keys = editHistoryKeys(facts, messageId);
+      const item = findPending(activity, keys);
       if (item) {
+        edit.historyKey = resolveMSTeamsConversation(item.context.activity).historyKey;
         (item.historyEdits ??= []).push({ edit, lifecycle: params.turnAdoptionLifecycle });
         return { kind: "deferred" };
       }
-      for (const historyKey of editHistoryKeys(facts, messageId)) {
+      for (const historyKey of keys) {
         edits.edit({ ...edit, historyKey });
       }
       return;
@@ -743,8 +745,9 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     }
   };
 
-  const activityKey = (activity: MSTeamsTurnContext["activity"]) => {
-    const { conversationId, threadId, conversationType } = resolveMSTeamsConversation(activity);
+  const activityKey = (activity: MSTeamsTurnContext["activity"], historyKey?: string) => {
+    const scope = resolveMSTeamsConversation(activity);
+    const { conversationId, conversationType } = scope;
     const senderId = activity.from?.aadObjectId ?? activity.from?.id;
     if (!senderId || !conversationId) {
       return null;
@@ -753,19 +756,21 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       "msteams",
       appId,
       conversationId,
-      threadId ?? null,
+      historyKey ?? scope.historyKey,
       senderId,
       activity.channelData?.tenant?.id ?? activity.conversation?.tenantId,
       conversationType,
     ]);
   };
 
-  const findPending = (activity: MSTeamsTurnContext["activity"]) =>
-    Array.from(pending).find(
-      (item) =>
-        item.context.activity.id === activity.id &&
-        activityKey(item.context.activity) === activityKey(activity),
-    );
+  const findPending = (activity: MSTeamsTurnContext["activity"], keys: string[]) =>
+    Array.from(pending).find(({ context }) => {
+      if (context.activity.id !== activity.id) {
+        return false;
+      }
+      const key = activityKey(context.activity);
+      return key !== null && keys.some((historyKey) => activityKey(activity, historyKey) === key);
+    });
   const inboundDebouncer = core.channel.debounce.createInboundDebouncer<DebounceEntry>({
     debounceMs: resolveDebounceMs(),
     resolveDebounceMs,
@@ -875,11 +880,12 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
           if (activity.type !== "messageUpdate" || !messageId) {
             return false;
           }
-          const scope = resolveMSTeamsConversation(activity);
-          return (
-            Boolean(findPending(activity)) ||
-            editHistoryKeys(scope, messageId).some((key) => edits.hasMessage(key, messageId))
-          );
+          const keys = editHistoryKeys(resolveMSTeamsConversation(activity), messageId);
+          const item = findPending(activity, keys);
+          if (candidate.laneKey !== context.activity.conversation?.id) {
+            return item === entry;
+          }
+          return Boolean(item) || keys.some((key) => edits.hasMessage(key, messageId));
         } catch {
           return false;
         }

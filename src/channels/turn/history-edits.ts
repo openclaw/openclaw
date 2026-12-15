@@ -46,7 +46,7 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
       return;
     }
     const { source, part } = found;
-    if (part.editedAt && (edit.editedAt ?? 0) <= part.editedAt) {
+    if (part.editedAt && (edit.editedAt ?? 0) < part.editedAt) {
       return;
     }
     part.body = edit.body;

@@ -122,7 +122,8 @@ retry ordering. After asynchronous preparation, return `{ kind: "pending" }` if
 A channel can use `drain.dependentLaneKey` to hold replies behind an earlier
 event in another lane. Teams uses this when a bare channel post or its edit
 is still pending and a reply identifies the thread in its conversation ID.
-Other threads keep moving. Stored lane keys stay unchanged.
+An edit from that thread can join the open batch only when it matches the
+buffered root. Other threads keep moving. Stored lane keys stay unchanged.
 
 ### Replay guards
 

@@ -892,7 +892,13 @@ describe("msteams message authorization and supplemental context", () => {
             expect((await queue.listPending()).map((row) => row.id)).toEqual(["next"]);
           }
           await vi.advanceTimersByTimeAsync(100);
-          if (!sameSender) {
+          if (scenario === "channel") {
+            await send({
+              ...edit,
+              conversation: { id: `${channelId};messageid=${parentId}`, conversationType },
+              text: "Wednesday",
+            });
+          } else if (!sameSender) {
             await send({ ...edit, text: "Wednesday" });
           }
           await vi.advanceTimersByTimeAsync(799);
@@ -919,7 +925,10 @@ describe("msteams message authorization and supplemental context", () => {
             const queued = dispatch.mock.calls[0]![0].replyOptions!.pendingGroupHistory!;
             const until = new AbortController();
             const read = queued.retainQueuedRows!(() => rows, until.signal);
-            await send({ ...edit, text: "Thursday", timestamp: "2026-01-02T12:00:00Z" });
+            const revision = { ...edit, timestamp: "2026-01-02T12:00:00Z" };
+            await send({ ...revision, text: "intermediate" });
+            await send({ ...revision, text: "Thursday" });
+            await send({ ...revision, text: "intermediate" });
             await send({ ...edit, text: "older", timestamp: "2026-01-01T12:00:00Z" });
             await send({
               ...edit,
