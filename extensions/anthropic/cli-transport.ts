@@ -339,7 +339,12 @@ export async function createClaudeCliTransport({
               ? event.message
               : undefined;
         if (isRecord(message)) {
-          const header = { id: message.id, model: message.model, usage: message.usage };
+          const header = {
+            id: message.id,
+            model: message.model,
+            usage: message.usage,
+            ...(message.stop_reason === null ? { stop_reason: null } : {}),
+          };
           await emit(
             event
               ? { type: "stream_event", event: { type: "message_start", message: header } }
