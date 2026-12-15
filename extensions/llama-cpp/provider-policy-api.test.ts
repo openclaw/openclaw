@@ -136,7 +136,7 @@ describe("saved managed server launch policy", () => {
       ...service,
       getEnv: () => undefined,
       baseUrl: "https://inference.internal:19432/v1",
-      healthUrl: "http://proxy.internal:19433/ready",
+      healthUrl: undefined,
       resolveHost: async () => [{ address: "127.0.0.1" }],
     };
     expect((await resolveLocalServiceArgs(ctx)).at(-1)).toBe(
@@ -166,5 +166,40 @@ describe("saved managed server launch policy", () => {
         await resolveLocalServiceArgs({ ...ctx, healthUrl: "http://probe.internal:19432/health" })
       ).at(-1),
     ).toBe("openclaw-native://inference.internal:19432,openclaw-native://probe.internal:19432");
+  });
+  it("admits only the configured loopback proxy authority on a separate port", async () => {
+    const ctx = {
+      ...managed(),
+      getEnv: () => undefined,
+      baseUrl: "http://other.internal:19433/v1",
+      healthUrl: "http://proxy.internal:19433/ready",
+      resolveHost: async () => [{ address: "127.0.0.2" }],
+    };
+    expect((await resolveLocalServiceArgs(ctx)).at(-1)).toBe(
+      "openclaw-native://proxy.internal:19433",
+    );
+    expect((await resolveLocalServiceArgs({ ...ctx, healthUrl: undefined })).at(-1)).toBe(
+      "localhost",
+    );
+    expect(
+      (
+        await resolveLocalServiceArgs({
+          ...ctx,
+          resolveHost: async () => [{ address: "127.0.0.1" }, { address: "192.0.2.1" }],
+        })
+      ).at(-1),
+    ).toBe("localhost");
+  });
+  it("compares expanded and compressed IPv6 loopback listeners by address", async () => {
+    const ctx = {
+      ...managed(),
+      args: ["--host", "0:0:0:0:0:0:0:1", "--port", "19432"],
+      getEnv: () => undefined,
+      baseUrl: "http://inference.internal:19432/v1",
+      resolveHost: async () => [{ address: "::1" }],
+    };
+    expect((await resolveLocalServiceArgs(ctx)).at(-1)).toBe(
+      "openclaw-native://inference.internal:19432",
+    );
   });
 });

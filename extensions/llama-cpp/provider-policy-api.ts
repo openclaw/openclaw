@@ -155,20 +155,28 @@ function listeners(value: string) {
   return result.filter(Boolean);
 }
 
+function canonicalAddress(value: string) {
+  return isIP(value) === 6 ? (URL.parse("http://[" + value + "]/")?.hostname ?? value) : value;
+}
+
 // b12774 checks Host against the authority of each entry, but compares
 // Origin against the entire entry. A non-web scheme admits a native Host
 // without granting either HTTP or HTTPS cross-origin access. Recheck on pin changes.
 async function nativeAliasPolicy(ctx: LaunchContext, hosts: string[], port: number) {
   const entries = new Set<string>();
+  const listenerAddresses = new Set(hosts.map(canonicalAddress));
   const resolve = ctx.resolveHost ?? ((name: string) => lookup(name, { all: true }));
   for (const raw of new Set([ctx.baseUrl, ctx.healthUrl])) {
+    // An explicitly configured loopback proxy may forward its original Host.
+    // Do not infer that permission from a synthesized health URL.
+    const healthProxy = raw === ctx.healthUrl;
     const url = raw ? URL.parse(raw) : null;
     if (
       !url ||
       !["http:", "https:"].includes(url.protocol) ||
       url.username ||
       url.password ||
-      Number(url.port || (url.protocol === "https:" ? 443 : 80)) !== port ||
+      (!healthProxy && Number(url.port || (url.protocol === "https:" ? 443 : 80)) !== port) ||
       url.hostname === "localhost" ||
       isIP(url.hostname) ||
       !/^[a-z0-9._-]+$/iu.test(url.hostname)
@@ -179,7 +187,11 @@ async function nativeAliasPolicy(ctx: LaunchContext, hosts: string[], port: numb
     if (
       addresses.length &&
       addresses.every(({ address }) => isLoopbackHost(address)) &&
-      addresses.some(({ address }) => hosts.includes(address) || hosts.includes("localhost"))
+      (healthProxy ||
+        addresses.some(
+          ({ address }) =>
+            listenerAddresses.has(canonicalAddress(address)) || listenerAddresses.has("localhost"),
+        ))
     ) {
       entries.add("openclaw-native://" + url.host);
     }
