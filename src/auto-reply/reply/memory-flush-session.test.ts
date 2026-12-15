@@ -177,14 +177,14 @@ it("preserves empty transcript header handling during detached acquisition", asy
   });
 });
 
-it("rejects a partial bounded checkpoint instead of silently starting with less history", async () => {
-  await withOpenClawTestState({ label: "bounded-memory-checkpoint" }, async (state) => {
+it("checkpoints only the conversation since the latest reset", async () => {
+  await withOpenClawTestState({ label: "memory-reset-window" }, async (state) => {
     setRuntimeConfigSnapshot({});
     onTestFinished(() => clearRuntimeConfigSnapshot());
     const scope = {
       agentId: "main",
-      sessionId: "bounded-checkpoint",
-      sessionKey: "agent:main:bounded-checkpoint",
+      sessionId: "bounded-reset-window",
+      sessionKey: "agent:main:bounded-reset-window",
       storePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
     };
     await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
@@ -192,27 +192,36 @@ it("rejects a partial bounded checkpoint instead of silently starting with less 
       createSessionTranscriptHeader({ cwd: state.workspaceDir, sessionId: scope.sessionId }),
     ]);
     for (let i = 0; i <= MAX_VISIBLE_MESSAGE_MAX_MESSAGES; i += 1) {
-      seed.appendMessage({ role: "user", content: `Prior record ${i}`, timestamp: i });
+      seed.appendMessage({ role: "user", content: `Stale pre-reset record ${i}`, timestamp: i });
     }
+    seed.appendResetBoundary("new");
+    seed.appendMessage({ role: "user", content: "Fresh post-reset topic", timestamp: 999_998 });
+    seed.appendMessage(
+      makeAgentAssistantMessage({
+        content: [{ type: "text", text: "Fresh post-reset reply" }],
+        stopReason: "stop",
+      }),
+    );
     await replaceTranscriptEvents(scope, [seed.getHeader(), ...seed.getEntries()]);
     const recorder = createUserTurnTranscriptRecorder({
       target: { ...scope, expectedSessionId: scope.sessionId, sessionEntry: undefined },
-      input: { text: "Current request", idempotencyKey: "bounded:user" },
+      input: { text: "Current request", idempotencyKey: "bounded-reset:user" },
     });
     await recorder.persistApproved();
     const admission = readPendingUserTurnTranscriptAdmission(recorder);
     if (!admission) {
-      throw new Error("Missing bounded fixture admission");
+      throw new Error("Missing bounded reset-window fixture admission");
     }
     const before = loadTranscriptEventsSync(scope);
-    await expect(
-      prepareMemoryFlushSession({
-        admission,
-        source: scope,
-        runId: "bounded-helper",
-        workspaceDir: state.workspaceDir,
-      }),
-    ).rejects.toThrow("bounded conversation view");
+    const memory = await prepareMemoryFlushSession({
+      admission,
+      source: scope,
+      runId: "bounded-reset-helper",
+      workspaceDir: state.workspaceDir,
+    });
+    const flushed = memory.sessionManager.buildSessionContext().messages;
+    expect(flushed.map((message) => message.role)).toEqual(["user", "assistant"]);
+    expect(flushed[0]).toMatchObject({ content: "Fresh post-reset topic" });
     expect(loadTranscriptEventsSync(scope)).toEqual(before);
   });
 });

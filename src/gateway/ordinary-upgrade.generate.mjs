@@ -1,5 +1,3 @@
-// Run with the pinned main checkout's TS loader; all runtime imports come from that checkout.
-// node --import <main>/scripts/tsx.mjs ordinary-upgrade.generate.mjs <main> <empty-state> <fixture>
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";

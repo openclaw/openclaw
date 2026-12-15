@@ -17,12 +17,9 @@ import type {
 
 export type SessionWorkspaceArtifacts = {
   attachments?: NonNullable<ArtifactsListResult["attachments"]> & { atRequest: WeakSet<object> };
-  /** Completion of the owner's admitted read; presentation observes without issuing another RPC. */
   readResult?: Promise<void>;
   items: NonNullable<SessionWorkspaceListResult["artifacts"]>;
-  /** At least one successful response; remains true through refresh/error. */
   resolved: boolean;
-  /** Cached response is current; invalidation clears this without dropping items. */
   loaded: boolean;
   loading: boolean;
   error: string | null;
@@ -37,7 +34,6 @@ export type SessionWorkspaceState = {
   tree?: SessionWorkspaceTreeState;
   directories?: Record<string, SessionWorkspaceDirectory>;
   artifacts?: SessionWorkspaceArtifacts;
-  /** Native messageRole=assistant variant, never substituted for the Files catalog. */
   assistantArtifacts?: SessionWorkspaceArtifacts;
 
   navigationOrder?: number;
@@ -59,12 +55,11 @@ export type SessionWorkspaceState = {
   sessionKey: string;
 };
 
-// Re-renders must preserve the document identity or the mounted diff panel
-// treats its loader as new and requests sessions.diff again.
 export type SessionWorkspaceHost = {
   chatMessages?: readonly unknown[];
   sessionKey: string;
   readonly sessionWorkspaceReadDisabledReason?: string | null;
+  readonly sessionWorktreeRemoved?: boolean;
   sessions: SessionCapability;
   client: GatewayBrowserClient | null;
   connected: boolean;

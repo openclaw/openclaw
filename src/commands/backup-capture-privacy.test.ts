@@ -88,7 +88,6 @@ describe("private update capture exclusion", () => {
       const otherState = path.join(home, "profile-b");
       const otherCapture = `${otherState}.update-captures`;
       const healthy = `${otherCapture}-notes`;
-      // A same-suffix directory without a paired owner is ordinary workspace data.
       const unowned = path.join(home, "research.update-captures");
       for (const directory of [otherState, path.join(otherCapture, "run"), healthy, unowned]) {
         await fs.mkdir(directory, { recursive: true });
@@ -191,7 +190,6 @@ describe("private update capture exclusion", () => {
       for (const directory of [otherState, orphanedRoot, moved, movedRoot, healthy]) {
         await fs.mkdir(directory);
       }
-      // Fixed producer contract, independent of the implementation's constants.
       for (const directory of [orphanedRoot, moved, movedRoot]) {
         await writeFiles(directory, {
           [markerName]: validMarker,
@@ -415,7 +413,6 @@ describe("private update capture exclusion", () => {
         expect((await fs.readFile(databasePath)).equals(before), databasePath).toBe(true);
         expect(await fs.readFile(marker, "utf8")).toBe(bytes);
       }
-      // Only remove this fixture-owned marker. The same ordinary alias must remain usable.
       await fs.unlink(marker);
       await expect(create()).resolves.toBeDefined();
       expect((await fs.readdir(repository)).length).toBeGreaterThan(0);

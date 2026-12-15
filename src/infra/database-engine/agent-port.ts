@@ -15,7 +15,6 @@ export const agentPortProvider: DatabasePortProvider = {
   resolveRoots: resolveAgentPortRoots,
 };
 
-/** Include retained registrations even when their agent is no longer configured. */
 export async function resolveAgentPortRoots(
   context: Pick<Parameters<DatabasePortProvider["resolveRoots"]>[0], "config" | "stateDir" | "env">,
   registeredDatabases?: readonly OpenClawRegisteredAgentDatabase[],
@@ -50,7 +49,6 @@ export async function resolveAgentPortRoots(
       ...resolveConfiguredAgentDatabaseTargets(context.config, {
         env,
         registeredDatabases: registered,
-        // Unconfigured reserved stores come from discovery/registration, not expected roots.
         nativeAgentIds: new Set(listAgentIds(context.config)),
       }).map((entry) => entry.path),
       ...registered.map((entry) => entry.path),

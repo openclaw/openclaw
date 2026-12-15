@@ -1,7 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-// Mock node:fs and node:os for controlled testing
 const { existsSyncMock, homedirMock } = vi.hoisted(() => ({
   existsSyncMock: vi.fn(),
   homedirMock: vi.fn(),

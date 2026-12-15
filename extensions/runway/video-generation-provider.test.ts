@@ -20,8 +20,12 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import { testVideoGenerationDeadlines } from "../test-support/video-generation-deadline.test-support.js";
 import plugin from "./index.js";
 
-const { postJsonRequestMock, fetchWithTimeoutMock, resolveProviderHttpRequestConfigMock } =
-  getProviderHttpMocks();
+const {
+  postJsonRequestMock,
+  fetchWithTimeoutMock,
+  pollProviderOperationJsonMock,
+  resolveProviderHttpRequestConfigMock,
+} = getProviderHttpMocks();
 const prompt = "a tiny lobster DJ under neon lights";
 const defaults = { provider: "runway", model: "gen4.5", prompt };
 const outputUrl = "https://example.com/out.mp4";
@@ -72,6 +76,20 @@ type ApiKey = string | { source: "file"; provider: string; id: string };
 function providerConfig(apiKey: ApiKey): OpenClawConfig {
   return { models: { providers: { runway: { baseUrl: "", models: [], apiKey } } } };
 }
+
+it("lists text and image for Gen-4.5, image only for Turbo, and video only for Aleph", () => {
+  const catalog = provider.catalogByModel;
+  expect(catalog?.["gen4.5"]?.modes).toEqual(["generate", "imageToVideo"]);
+  expect(catalog?.["gen4.5"]?.capabilities).not.toHaveProperty("videoToVideo");
+  expect(catalog?.gen4_turbo).toEqual({
+    modes: ["imageToVideo"],
+    capabilities: { imageToVideo: expect.objectContaining({ enabled: true, maxInputImages: 1 }) },
+  });
+  expect(catalog?.aleph2).toEqual({
+    modes: ["videoToVideo"],
+    capabilities: { videoToVideo: expect.objectContaining({ enabled: true, maxInputVideos: 1 }) },
+  });
+});
 
 it("registers media-only API-key onboarding alongside video generation", async () => {
   expect(captured.modelCatalogProviders).toEqual([]);
@@ -128,11 +146,11 @@ it.each<[string, Request, Record<string, unknown>]>([
   [
     "video_to_video",
     {
-      model: "gen4_aleph",
+      model: "aleph2",
       inputVideos: [{ url: "https://example.com/input.mp4" }],
       aspectRatio: "1:1",
     },
-    { model: "gen4_aleph", videoUri: "https://example.com/input.mp4", ratio: "960:960" },
+    { model: "aleph2", videoUri: "https://example.com/input.mp4", targetAspectRatio: "1:1" },
   ],
 ])("submits %s, polls, and downloads the output", async (endpoint, request, body) => {
   vi.useFakeTimers();
@@ -165,7 +183,6 @@ it.each([
   ["veo3", 8],
   ["gen4.5", 5],
   ["gen4_turbo", 5],
-  ["gen3a_turbo", 5],
 ] as const)("defaults %s image requests to %i seconds", async (model, duration) => {
   mockSuccessfulTask();
   await generateVideo({
@@ -194,6 +211,22 @@ it.each([
     expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
       model,
       duration,
+    });
+  },
+);
+
+it.each(["veo3.1", "veo3.1_fast", "veo3"])(
+  "rejects square image requests for %s before egress but preserves HD portrait",
+  async (model) => {
+    const inputImages = [{ url: "https://example.com/frame.png" }];
+    mockSuccessfulTask();
+    await expect(generateVideo({ model, inputImages, aspectRatio: "1:1" })).rejects.toThrow(
+      "16:9 or 9:16",
+    );
+    expect(postJsonRequestMock).not.toHaveBeenCalled();
+    await generateVideo({ model, inputImages, size: "1080:1920" });
+    expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+      ratio: "1080:1920",
     });
   },
 );
@@ -257,11 +290,25 @@ it("keeps the resolved proxy and private-network route while polling", async () 
   );
 });
 
+it.each([
+  ["non-object", [], "failed: malformed JSON response"],
+  ["numeric ID", { id: 42 }, "response missing task id"],
+  ["blank ID", { id: " " }, "response missing task id"],
+] as const)("rejects a submit response with %s before polling", async (_name, payload, error) => {
+  const release = mockSubmission(Response.json(payload));
+
+  await expect(generateVideo()).rejects.toMatchObject({
+    message: `Runway video generation ${error}`,
+  });
+  expect(release).toHaveBeenCalledOnce();
+  expect(pollProviderOperationJsonMock).not.toHaveBeenCalled();
+});
+
 type FailureSetup = () => ReturnType<typeof mockSubmission>;
 const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
   "durationSeconds must be a positive duration": [{ durationSeconds: 0.4 }],
-  "Runway video-to-video currently requires model gen4_aleph.": [
-    { inputVideos: [{ url: "https://example.com/input.mp4" }] },
+  "Runway video-to-video currently requires model aleph2.": [
+    { model: "gen4_aleph", inputVideos: [{ url: "https://example.com/input.mp4" }] },
   ],
   "Runway video generation failed: malformed JSON response": () =>
     mockSubmission(response("{ not json", "application/json")),

@@ -13,7 +13,7 @@ export async function updateMatrixOwnProfile(
   } = {},
 ): Promise<MatrixProfileSyncResult> {
   const runtime = getMatrixRuntime();
-  return await withResolvedActionClient(opts, async (client) => {
+  return await withResolvedActionClient({ ...opts, readiness: "none" }, async (client) => {
     const userId = await client.getUserId();
     return await syncMatrixOwnProfile({
       client,

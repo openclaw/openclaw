@@ -1,21 +1,3 @@
-/**
- * Synthetic cold-storage owner and serving-maintenance proof; never uses operator state.
- * Prepare identical closed fixtures with --prepare --state-dir <new-dir> [--sessions 4 --events 1500].
- * Default fixture: 50,000 events / 220,291,661 raw UTF-8 bytes, qualified navigation and full FTS.
- * Run against a fresh copy: --state-dir <copy> [--source-root <baseline-checkout>] [--sweep].
- * --sweep selects the candidate's deferred cleanup; baseline has no sweep operation.
- * --profile records native SQL and zstd costs separately from uninstrumented timings.
- * --flow uses actual maintenance and concurrent transcript appends, with the companion observer preloaded:
- * NODE_OPTIONS=--import=./scripts/perf/session-cold-writer-observer.mjs node --import ./scripts/tsx.mjs \
- *   scripts/perf/session-cold-writer.mjs --state-dir <copy> --flow
- * --restore-flow measures public restoration and concurrent appends from a closed cold fixture.
- * Imports, fixture generation, pre/post digests and close are outside measured owner timings.
- * Elapsed includes preparation and all bounded writes through final publication.
- * Holds include COMMIT, exclude BEGIN wait. Native profile timings include instrumentation overhead.
- * Set OPENCLAW_COLD_WRITER_PROFILE_DIR to an existing directory for sampled allocations
- * (including collected objects) and CPU profiles, flushed before worker teardown.
- * Run >=5 alternating baseline/candidate fresh processes serially; retain host load and all samples.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -37,6 +19,8 @@ const { values } = parseArgs({
     prepare: { type: "boolean" },
     sweep: { type: "boolean" },
     profile: { type: "boolean" },
+    "snapshot-only": { type: "boolean" },
+    "snapshot-profile": { type: "boolean" },
     flow: { type: "boolean" },
     "restore-flow": { type: "boolean" },
     appends: { type: "string", default: "200" },
@@ -52,6 +36,9 @@ process.env.OPENCLAW_HOME = path.join(root, "home");
 process.env.OPENCLAW_CONFIG_PATH = path.join(root, "openclaw.json");
 process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS = "1";
 const load = (relative) => import(pathToFileURL(path.join(source, relative)).href);
+const snapshotProfile = values["snapshot-profile"]
+  ? (await import("./session-cold-snapshot-profile.mjs")).installSnapshotProfile()
+  : undefined;
 const agent = await load("src/state/openclaw-agent-db.ts");
 const state = await load("src/state/openclaw-state-db.ts");
 const entry = await load("src/config/sessions/session-accessor.sqlite-entry.ts");
@@ -279,7 +266,13 @@ async function measureOwners() {
     }
   }
   const host = environment();
+  const clock = Date.now;
   try {
+    if (values["snapshot-only"]) {
+      Date.now = () => 1_800_000_000_000;
+    }
+    const rssBefore = process.memoryUsage().rss;
+    const peakRssBefore = process.resourceUsage().maxRSS * 1024;
     const start = performance.now();
     const prepared = await prepareSessionColdBatchInWorker({
       databaseOptions: options,
@@ -293,6 +286,28 @@ async function measureOwners() {
     assert.equal(prepared.prepared.length, fixture.sessions);
     const preparationMs = performance.now() - start;
     const snapshots = transactions.splice(0);
+    if (values["snapshot-only"]) {
+      console.log(
+        JSON.stringify({
+          fixture,
+          environment: host,
+          source,
+          preparationMs,
+          snapshots,
+          profile: snapshotProfile?.result(),
+          rssBefore,
+          rssAfter: process.memoryUsage().rss,
+          peakRssBefore,
+          peakRssAfter: process.resourceUsage().maxRSS * 1024,
+          prepared: prepared.prepared.map(({ archive, chunks, envelopeBytes }) => ({
+            archive,
+            chunks,
+            envelopeBytes,
+          })),
+        }),
+      );
+      return;
+    }
     const flipStart = performance.now();
     const result = owner.mutateSessionColdTranscriptInWorker(
       {
@@ -415,6 +430,7 @@ async function measureOwners() {
       }),
     );
   } finally {
+    Date.now = clock;
     for (const restore of undo.toReversed()) {
       restore();
     }

@@ -13,6 +13,7 @@ import {
 const procfs = vi.hoisted(() => ({
   readFile: vi.fn<(file: string) => string>(),
   readdir: vi.fn<() => string[]>(),
+  onReadBuffer: vi.fn<(buffer: Buffer) => void>(),
 }));
 
 const observedProcess: PosixProcess = {
@@ -59,7 +60,6 @@ it.skipIf(process.platform === "win32")(
 it.skipIf(process.platform === "win32")(
   "bounds inspection during filesystem worker starvation and recovers after release",
   async () => {
-    // Bun's async filesystem does not share Node's libuv worker pool.
     const node = resolveNodeRuntimeExecutable();
     if (!node) {
       throw new Error("The libuv starvation probe requires Node");
@@ -118,8 +118,50 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       original,
       (file) => (procfs.readFile.getMockImplementation() ? procfs.readFile(file) : undefined),
       () => (procfs.readdir.getMockImplementation() ? procfs.readdir() : undefined),
+      procfs.onReadBuffer,
     ),
   };
+});
+
+it("reuses bounded procfs buffers and shares simultaneous full snapshots", async (ctx) => {
+  ctx.onTestFinished(() => {
+    procfs.readFile.mockReset();
+    procfs.readdir.mockReset();
+    procfs.onReadBuffer.mockReset();
+    vi.restoreAllMocks();
+  });
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const pids = Array.from({ length: 2_000 }, (_, offset) => String(process.pid + offset));
+  procfs.readdir.mockReturnValue(pids);
+  procfs.onReadBuffer.mockClear();
+  let clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+  const afterStart = Promise.withResolvers<PosixProcess[]>();
+  procfs.readFile.mockImplementation((file) => {
+    if (file === "/proc/sys/kernel/random/boot_id") {
+      if (clock === 0) {
+        clock = 2_000;
+        afterStart.resolve(readCodexAppServerProcessSnapshot(10_000));
+      }
+      return "00000000-0000-0000-0000-000000000001";
+    }
+    const pid = Number(file.split("/")[2]);
+    return `${pid} (worker) S ${process.ppid} ${pid}${" 0".repeat(14)} 1 0 12345\n`;
+  });
+  const expired = expect(readCodexAppServerProcessSnapshot(1_000)).rejects.toMatchObject({
+    reason: "deadline",
+  });
+  const snapshots = await Promise.all(
+    Array.from({ length: 20 }, () => readCodexAppServerProcessSnapshot(10_000)),
+  );
+  await expired;
+  await expect(afterStart.promise).resolves.toHaveLength(pids.length);
+  expect(snapshots.map((rows) => rows.length)).toEqual(Array(20).fill(pids.length));
+  expect(procfs.readdir).toHaveBeenCalledTimes(2);
+  const buffers = new Set(procfs.onReadBuffer.mock.calls.map(([buffer]) => buffer));
+  expect(procfs.onReadBuffer).toHaveBeenCalledTimes(2 * (pids.length + 1));
+  const allocatedBytes = [...buffers].reduce((total, buffer) => total + buffer.byteLength, 0);
+  expect(allocatedBytes).toBeLessThanOrEqual((2 * pids.length * 64 * 1024) / 20);
 });
 
 it.skipIf(process.platform !== "linux")(
@@ -186,10 +228,6 @@ describe("Codex procfs command inspector", () => {
       vi.restoreAllMocks();
     });
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-    // Synthetic reads and their deadline timer share one clock despite host scheduling.
-    // The inspection deadline runs on the monotonic clock (performance.now), so a
-    // wall-clock rewind cannot stretch it; advance the monotonic clock to the deadline
-    // to exercise the deadline-exceeded path.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     let monotonicNowMs = 0;
     vi.spyOn(performance, "now").mockImplementation(() => monotonicNowMs);
@@ -360,7 +398,6 @@ describe("Codex procfs process inspector", () => {
           return bootId;
         }
         if (file === `/proc/${process.pid}/stat`) {
-          // Fields 3..22 follow the final ')', even when comm contains ')' and spaces.
           return `${process.pid} (codex ) worker) S ${process.ppid} ${process.pid}${" 0".repeat(14)} 1 0 12345${" 0".repeat(30)}\n`;
         }
         if (file === `/proc/${neighborPid}/stat`) {
@@ -416,7 +453,6 @@ describe("Codex procfs process inspector", () => {
           return `00000000-0000-0000-0000-00000000000${enumerated && mode === "changed boot" ? 2 : 1}`;
         }
         if (file === `/proc/${neighbor}/stat`) {
-          // The neighbor may become uninspectable while the root stop is pending.
           throw Object.assign(new Error("neighbor unavailable"), {
             code: stops === 1 ? "EACCES" : "ENOENT",
           });

@@ -7,7 +7,6 @@ import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js"
 import { sessionEntrySnapshotColumns } from "./session-entry-snapshots.js";
 import type { SessionEntry } from "./types.js";
 
-/** Doctor probes only the exact staged target and may replace a malformed partial row. */
 export function readExactSessionEntryRowForCanonicalRepair(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionKey: string,

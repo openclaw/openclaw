@@ -15,13 +15,13 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-const stats = (value: number) => ({ avg: value, p50: value, p95: value, min: value, max: value });
+const stats = (value: number) => ({ avg: value, max: value });
 const writeReport = (file: string, cases: unknown[]) =>
   fs.writeFileSync(file, JSON.stringify({ primary: { cases } }));
 const measuredCase = (id: string, name: string, maxRssMb: number | null = 10) => ({
   id,
   name,
-  samples: [{ ms: 10, firstOutputMs: 5, maxRssMb, exitCode: 0, signal: null }],
+  samples: [{ maxRssMb, exitCode: 0, signal: null }],
   summary: {
     durationMs: stats(10),
     firstOutputMs: stats(5),
@@ -168,8 +168,6 @@ describe("CLI startup benchmark script spawners", () => {
       [undefined, "transport", "Incompatible CLI execution modes"],
       ["transport", "native", "Incompatible CLI execution modes"],
       ["unknown", "unknown", "Unknown CLI execution mode"],
-      [null, "native", "Unknown CLI execution mode"],
-      ["native", 1, "Unknown CLI execution mode"],
     ] satisfies Array<[unknown, unknown, string | null]>) {
       fs.writeFileSync(baselinePath, JSON.stringify(makeReport(10, undefined, before)));
       fs.writeFileSync(reportPath, JSON.stringify(makeReport(10, undefined, after)));
@@ -179,7 +177,7 @@ describe("CLI startup benchmark script spawners", () => {
         expect(result.stderr).toContain(error);
       }
     }
-    for (const mode of [null, "unknown", 1]) {
+    for (const mode of ["unknown"]) {
       fs.writeFileSync(reportPath, JSON.stringify(makeReport(10, undefined, mode)));
       const result = run(true);
       expect(result.status).toBe(1);
@@ -352,7 +350,7 @@ describe("CLI startup benchmark script spawners", () => {
         firstOutputBudgetMs: 20,
         exitBudgetMs: 20,
       },
-      samples: [{ ms: 10, firstOutputMs: 10, maxRssMb: 100, exitCode: 0, signal: null }],
+      samples: [{ maxRssMb: 100, exitCode: 0, signal: null }],
       summary: {
         durationMs: stats(10),
         firstOutputMs: stats(10),

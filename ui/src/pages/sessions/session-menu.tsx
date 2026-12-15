@@ -15,7 +15,6 @@ import {
 import { sessionMenuPlacementAction } from "../../components/session-placement-action.ts";
 import { openEditor } from "../../lib/editor-links.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
-import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import {
   canArchiveSessionRow,
@@ -50,7 +49,6 @@ export type SessionsPageMenuProps = {
 };
 
 export function SessionManagementMenu(props: SessionsPageMenuProps) {
-  // The menu stays usable while optional destinations resolve for this opening.
   const work = createMemo(() => props.work, { loadingValue: null });
   const visibleWork = () => (isPending(work) ? null : work());
   const state = createMemo(() => {
@@ -137,7 +135,6 @@ export function SessionManagementMenu(props: SessionsPageMenuProps) {
         pluginActions={state().pluginActions}
         onClose={() => props.onClose()}
         onAction={(action: SessionMenuAction) => {
-          // Snooze controls belong to the sidebar; the page retains its existing action contract.
           if (action.kind !== "snooze" && action.kind !== "wake") {
             void props.onAction(action);
           }
@@ -147,16 +144,12 @@ export function SessionManagementMenu(props: SessionsPageMenuProps) {
   );
 }
 
-/** Consume navigation here; the caller owns the remaining management actions. */
 export function handleSessionManagementNavigationAction(
   action: SessionsPageMenuAction,
   params: { context: ApplicationContext; row: GatewaySessionRow; isCurrent: () => boolean },
 ) {
   const { context, row, isCurrent } = params;
   switch (action.kind) {
-    case "open-pr":
-      openExternalUrlSafe(action.url);
-      return undefined;
     case "open-in":
       openEditor(action.editor, action.path);
       return undefined;

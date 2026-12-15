@@ -1,4 +1,3 @@
-/** Runtime-probe and systemctl mocks for daemon service-audit tests. */
 import { vi } from "vitest";
 import {
   execSystemctlMock,

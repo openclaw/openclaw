@@ -120,7 +120,7 @@ export function registerSteeringReceiptCases({
         expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
       } finally {
         active.complete();
-        clearSessionQueues(["main"]);
+        clearSessionQueues(["main"], "reset");
       }
     },
   );
@@ -209,7 +209,7 @@ export function registerSteeringReceiptCases({
       expect(onBlockReply).toHaveBeenCalledWith(expect.objectContaining({ text: "final" }));
     } finally {
       active.complete();
-      clearSessionQueues(["main"], getSessionControllerEntryForOperation(active).target);
+      clearSessionQueues(["main"], "reset", getSessionControllerEntryForOperation(active).target);
       await Promise.all(followupTasks);
     }
   });
@@ -290,7 +290,7 @@ export function registerSteeringReceiptCases({
         expect(replyState.admission).toEqual({ status: "skipped", reason: "queue-cap" });
         expect(getExistingFollowupQueue("main")?.items).toEqual([retained]);
       } finally {
-        clearSessionQueues(["main"], getSessionControllerEntryForOperation(active).target);
+        clearSessionQueues(["main"], "reset", getSessionControllerEntryForOperation(active).target);
         active.complete();
       }
     },
@@ -414,7 +414,11 @@ export function registerSteeringReceiptCases({
     } finally {
       firstAcceptance.resolve(true);
       await Promise.allSettled([firstRun, ...(secondRun ? [secondRun] : [])]);
-      clearSessionQueues([sessionKey], getSessionControllerEntryForOperation(active).target);
+      clearSessionQueues(
+        [sessionKey],
+        "reset",
+        getSessionControllerEntryForOperation(active).target,
+      );
       active.complete();
       injection.mockRestore();
     }

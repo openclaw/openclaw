@@ -9,7 +9,6 @@ import { sessionChangedError } from "./sessions-patch-errors.js";
 type Ancestor = NonNullable<SessionsPatchParams["expectedSidebarAncestors"]>[number];
 type Read = Awaited<ReturnType<typeof prepareSessionMutationFacts>>;
 
-/** Follow authoritative lineage, never caller-supplied lookup keys, and retain worker-prepared facts. */
 export async function prepareSessionPatchSidebarAncestors(params: {
   cfg: OpenClawConfig;
   getCurrentConfig: () => OpenClawConfig;
@@ -61,7 +60,6 @@ export async function prepareSessionPatchSidebarAncestors(params: {
         }
       }
     } catch {
-      // Missing, inaccessible storage and mismatched paths share one target-local refusal.
       throw changed();
     }
   };

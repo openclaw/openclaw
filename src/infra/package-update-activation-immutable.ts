@@ -179,7 +179,6 @@ function recordReleaseInventory(
     ) {
       throw new Error("Immutable release verification conflicts with its retained identity.");
     }
-    // A legacy preparation has no inventory row: acceptance must not backfill one.
     executeSqliteQuerySync(
       db,
       queries(db)
@@ -369,7 +368,6 @@ function withImmutableControl<T>(
   );
 }
 
-/** CLI adoption only; the caller retains live installation/executor authority. */
 export function createImmutableInstallRecord(
   descriptor: ImmutableInstallDescriptor,
   assertCurrent: () => void,
@@ -487,7 +485,6 @@ export function createImmutableInstallRecord(
   }
 }
 
-/** Revalidate the durable revision immediately before a synchronous filesystem effect. */
 export function assertImmutableInstallRecordCurrent(
   expected: ImmutableInstallRecord,
   assertCurrent: () => void,
@@ -501,7 +498,6 @@ export function assertImmutableInstallRecordCurrent(
   assertCurrent();
 }
 
-/** One control owner publishes adoption, preparation, pointer effects, and recovery. */
 export function updateImmutableInstallRecord(
   expected: ImmutableInstallRecord,
   changes: Pick<ImmutableInstallRecord, "descriptor" | "prepared" | "activation">,
@@ -529,8 +525,6 @@ export function updateImmutableInstallRecord(
   }
   assertCurrent();
   return withImmutableControl(expected.descriptor.root, true, (db, transact, read) => {
-    // Slice-1 journals have no activation column. Admission migrates only under
-    // the same live owner and CAS that records explicit activation consent.
     const columns = db.prepare("PRAGMA table_info(immutable_installation)").all(); // sqlite-allow-raw -- CLI control-journal schema migration.
     return transact(
       () => {
@@ -572,7 +566,6 @@ export function updateImmutableInstallRecord(
   });
 }
 
-/** Recording preparation never grants pointer publication or service authority. */
 export function recordImmutablePreparedGeneration(
   expected: ImmutableInstallRecord,
   prepared: ImmutablePreparedGeneration,

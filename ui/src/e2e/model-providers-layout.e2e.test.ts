@@ -59,6 +59,20 @@ const gatewayScenario = {
 };
 
 suite.define(() => {
+  it("shows both long model names in full on mobile", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const prefix = "Studio documentation review with extended multimodal context: ";
+      const variants = models.map(({ id, provider }) => ({ id, provider, name: prefix + id }));
+      await installMockGateway(page, { models: variants });
+      await page.goto(suite.server.baseUrl + "settings/model-providers");
+      await page.getByRole("button", { name: /^Model:/ }).click();
+      for (const { name } of variants) {
+        const label = page.getByRole("option").getByText(name, { exact: true });
+        expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+      }
+    });
+  });
+
   it.each([
     [390, 844],
     [820, 1180],

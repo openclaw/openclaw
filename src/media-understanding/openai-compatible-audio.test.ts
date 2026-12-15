@@ -76,6 +76,7 @@ describe("transcribeOpenAiCompatibleAudio", () => {
     expect(form).toBeInstanceOf(FormData);
     expect((form as FormData).get("language")).toBe(language ?? null);
     expect((form as FormData).get("prompt")).toBeNull();
+    expect((form as FormData).has("response_format")).toBe(false);
   });
 
   it("rejects non-object successful transcription JSON with a stable provider error", async () => {

@@ -11,7 +11,6 @@ import {
 } from "../../scripts/lib/managed-child-process.mts";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
 
-/** Real Secret Service on a fresh private bus/home; never connects to the host session bus. */
 export async function withNativeSecretService<T>(
   signal: AbortSignal,
   run: (env: Record<string, string>) => Promise<T>,
@@ -45,7 +44,6 @@ export async function withNativeSecretService<T>(
       detached: true,
     });
     child.stderr?.resume();
-    // A failed spawn emits error, not exit; only a spawned process enters cleanup custody.
     await once(child, "spawn");
     children.push(child);
     return child;

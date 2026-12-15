@@ -32,17 +32,10 @@ import {
 type OwedRun = Pick<NonNullable<UpdateCommandOptions["run"]>, "runId" | "env" | "busyTimeoutMs">;
 export type OwedStep = { id: UpdateOwedStepId; reason: string };
 
-/** A retry returns why its step is still owed, or nothing once the work is done. */
 type OwedStepRetries = Partial<
   Record<UpdateOwedStepId, (step: UpdateOwedStep) => Promise<string | undefined>>
 >;
 
-/**
- * Records the step on this run. The newest run that mentions a step decides it, so this run now
- * holds it. An earlier run's row is left as it is: that run owes the step again if this update
- * fails and stops deciding.
- * Best effort: the caller's own warning already reports the failure when history is unavailable.
- */
 export function recordOwedUpdateStep(run: OwedRun | undefined, step: OwedStep): boolean {
   if (!run) {
     return false;
@@ -57,7 +50,6 @@ export function recordOwedUpdateStep(run: OwedRun | undefined, step: OwedStep): 
   }
 }
 
-/** The update keeps its result; the service definition refresh it could not make is owed. */
 export function oweServiceDefinitionRefresh(
   run: OwedRun | undefined,
   result: UpdateRunResult,
@@ -74,7 +66,6 @@ export function oweServiceDefinitionRefresh(
   recordOwedUpdateStep(run, { id: "service-definition", reason: warning });
 }
 
-/** Reports an owed step in the command result. A recorded row already carries its warning. */
 export function warnOwedUpdateStep(
   result: Pick<UpdateRunResult, "steps" | "root">,
   step: OwedStep,
@@ -91,11 +82,6 @@ export function warnOwedUpdateStep(
   });
 }
 
-/**
- * Retries what earlier runs still owe and returns what stays owed, now held by this run.
- * A step this command cannot retry stays where it is. Never fails its command: owed steps
- * are optional by definition.
- */
 export async function retryOwedUpdateSteps(
   run: OwedRun,
   retries: OwedStepRetries,
@@ -106,14 +92,12 @@ export async function retryOwedUpdateSteps(
     for (const held of readOwedUpdateSteps(run)) {
       heldByRun.set(held.runId, [...(heldByRun.get(held.runId) ?? []), held]);
     }
-    // This run's own rows were reported when recorded.
     heldByRun.delete(run.runId);
     for (const held of [...heldByRun.values()].flat()) {
       const retry = isUpdateOwedStepId(held.id) ? retries[held.id] : undefined;
       if (!isUpdateOwedStepId(held.id) || !retry) {
         continue;
       }
-      // A retry that could not run proves nothing: the step stays owed for its recorded reason.
       const reason = await retry(held).catch((error: unknown) => {
         if (hasCommandProcessCleanupError(error)) {
           throw error;
@@ -139,11 +123,6 @@ export async function retryOwedUpdateSteps(
   return stillOwed;
 }
 
-/**
- * What this command's plugin phase proves about plugin steps an earlier run owes. A phase that
- * did not run proves nothing, and one that owes a step again keeps it owed for the new reason.
- * The Doctor step also needs a full Doctor run from this command.
- */
 export function retryOwedPluginSteps(
   plugins: PostCorePluginUpdateResult | undefined,
   doctorCompleted: boolean,
@@ -159,15 +138,10 @@ export function retryOwedPluginSteps(
   };
 }
 
-/** A refreshed cache does not upgrade a shell profile that still loads completion the slow way. */
 export async function shellProfileStillOwes(reason: string): Promise<string | undefined> {
   return (await checkShellCompletionStatus(CLI_NAME)).usesSlowPattern ? reason : undefined;
 }
 
-/**
- * Repair does not run the service installer. After its Doctor maintenance, the step is settled
- * only on the updater's own verdict that the definition serves this installation or is gone.
- */
 async function serviceDefinitionStillOwes(
   root: string,
   env: NodeJS.ProcessEnv,
@@ -187,10 +161,6 @@ async function serviceDefinitionStillOwes(
     : reason;
 }
 
-/**
- * Standalone finalization and repair: full Doctor ran before the plugin phase, and the
- * completion cache was attempted.
- */
 export async function settleOwedStepsAfterFinalization(
   run: OwedRun,
   observed: {

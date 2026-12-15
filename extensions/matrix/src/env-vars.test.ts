@@ -1,4 +1,3 @@
-// Matrix tests cover scoped env var account token behavior.
 import { describe, expect, it } from "vitest";
 import { listMatrixEnvAccountIds, resolveMatrixEnvAccountToken } from "./env-vars.js";
 
@@ -30,8 +29,6 @@ describe("listMatrixEnvAccountIds", () => {
   });
 
   it("ignores hex escapes above the Unicode range instead of throwing", () => {
-    // String.fromCodePoint throws a RangeError for code points above 0x10FFFF;
-    // a malformed MATRIX_* env var must not crash account discovery.
     const env = {
       MATRIX_A_X110000_B_HOMESERVER: "https://matrix.example.org",
       MATRIX_A_XFFFFFFFF_B_HOMESERVER: "https://matrix.example.org",

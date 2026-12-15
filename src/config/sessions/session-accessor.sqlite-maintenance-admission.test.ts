@@ -22,7 +22,6 @@ const options = {
   env: { OPENCLAW_STATE_DIR: "/synthetic/maintenance-admission" },
 };
 
-// Only storage boundaries are substituted; both FIFOs and request context restoration are real.
 vi.mock("../../infra/node-sqlite.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/node-sqlite.js")>()),
   openNodeSqliteDatabase: () => {
@@ -177,12 +176,10 @@ test("maintenance preparation yields to foreground writes and retains commit adm
   const settledFinalization = finalization.then(() => {
     throw new Error("Finalization settled before its protocol checkpoint");
   });
-  // Observe early failure while any protocol checkpoint is pending.
   void settledFinalization.catch(() => {});
   const waitFor = (checkpoint: string) =>
     Promise.race([checkpoints.get(checkpoint)!.promise, settledFinalization]);
   try {
-    // A preceding archive request can still acquire this store's writer.
     await write("preceding-writer");
     releaseArchive.resolve();
     await earlierArchive;

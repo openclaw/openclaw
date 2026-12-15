@@ -120,11 +120,9 @@ export class CodexThreadDirectInputError extends Error {
   }
 }
 
-/** Native V2 children allow observation, but only their parent may supply turn input. */
 export function assertCodexThreadAcceptsDirectInput(
   thread: Pick<CodexThread, "id" | "canAcceptDirectInput">,
 ): void {
-  // Unloaded threads report null; only an explicit native refusal is conclusive.
   if (thread.canAcceptDirectInput === false) {
     throw new CodexThreadDirectInputError(thread.id);
   }
@@ -134,7 +132,6 @@ export function assertCodexTurnStartResponse(value: unknown): CodexTurnStartResp
   return assertCodexShape(validateTurnStartResponse, value, "turn/start response");
 }
 
-/** Exact input echoes and attested managed-hook continuations cannot admit native capabilities. */
 export function assertCodexPassiveTurnItems(
   items: readonly CodexThreadItem[],
   submittedInput: readonly CodexUserInput[],
@@ -202,11 +199,9 @@ function readCodexTurnCompletedNotification(
   value: unknown,
 ): CodexTurnCompletedNotification | undefined {
   const notification = readCodexShape(validateTurnCompletedNotification, value);
-  // Turn is shared with turn/start, but only terminal states belong in this notification.
   return notification?.turn.status === "inProgress" ? undefined : notification;
 }
 
-/** Normalize the native terminal snapshot once before receipt and queued projection fan-out. */
 export function prepareCodexServerNotification(
   notification: CodexServerNotification,
   scope = readCodexNotificationScope(notification.params),

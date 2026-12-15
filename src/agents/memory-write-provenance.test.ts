@@ -1,4 +1,6 @@
+import syncFs from "node:fs";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
@@ -10,6 +12,25 @@ import {
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 afterEach(() => resetPluginStateStoreForTests());
+
+it("classifies a memory directory alias without synchronous host lookups", async () => {
+  await withStateDirEnv("openclaw-memory-provenance-alias-", async ({ tempRoot }) => {
+    const memoryDir = path.join(tempRoot, "memory");
+    const alias = path.join(tempRoot, "notes");
+    await fs.mkdir(memoryDir);
+    await fs.symlink(memoryDir, alias, process.platform === "win32" ? "junction" : "dir");
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: tempRoot,
+      workspaceDir: tempRoot,
+      resolveOriginClass: () => "agent",
+    });
+    using lookup = vi.spyOn(syncFs, "lstatSync");
+    expect(await observer.classifies(path.join(alias, "note.md"))).toBe(true);
+    expect(lookup.mock.calls.some(([target]) => target === tempRoot || target === alias)).toBe(
+      false,
+    );
+  });
+});
 
 function wrappedReadFailure(code: string, message: string) {
   const writeFile = vi.fn(async (_absolutePath: string, _content: string) => {});

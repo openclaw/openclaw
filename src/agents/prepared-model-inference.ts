@@ -17,7 +17,6 @@ type PreparedModelInferenceContext = {
   workspaceDir: string;
 };
 
-/** Execute a typed task inside the same prepared generation and physical cleanup owner as chat. */
 export async function withPreparedModelInference<Result>(
   params: { cfg: OpenClawConfig; agentId?: string; signal: AbortSignal },
   selection: AgentHarnessPluginSelection,

@@ -28,6 +28,7 @@ import {
   listUpdateRuns,
   listUpdateRunsAsync,
   recordUpdateRunPhase,
+  recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "./update-run-ledger.js";
 
@@ -69,6 +70,19 @@ function snapshotDatabaseFiles(filename: string) {
 }
 
 describe("update run history reads", () => {
+  it("loads a stored completion notice step", async () => {
+    const options = isolatedOptions();
+    const run = createUpdateRun({ trigger: "chat" }, options);
+    recordUpdateRunStep(run.runId, { step: "notice:finished", status: "skipped" }, options);
+    finishUpdateRun(run.runId, { status: "succeeded" }, options);
+    const stored = getUpdateRun(run.runId, options)!;
+    expect(stored.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:finished", status: "skipped" }),
+    );
+    expect(await getUpdateRunAsync(run.runId, options)).toEqual(stored);
+    expect(await listUpdateRunsAsync({}, options)).toEqual([stored]);
+  });
+
   it("keeps reads non-creating and adds the table on first write without changing the older schema", async () => {
     const options = isolatedOptions();
     const runId = randomUUID();
@@ -215,8 +229,6 @@ describe("update run history reads", () => {
         options = isolatedOptions();
         const filename = resolveOpenClawStateSqlitePath(options.env);
         fs.mkdirSync(path.dirname(filename), { recursive: true });
-        // Capture committed WAL bytes while the only producer is idle, then close
-        // it before observing the copy. Omitting WAL must not return stale history.
         fs.copyFileSync(sourcePath, filename);
         fs.copyFileSync(`${sourcePath}-wal`, `${filename}-wal`);
         const mainOnly = path.join(tempDirs.make("openclaw-update-main-only-"), "main.sqlite");
@@ -266,8 +278,6 @@ describe("update run history reads", () => {
     const options = isolatedOptions();
     const run = createUpdateRun({ trigger: "cli" }, options);
     recordUpdateRunVerification(run.runId, { serviceRunning: true }, options);
-    // Rows written before verification stopped recording inference keep the key;
-    // the non-strict record schema drops it instead of rejecting the run.
     openOpenClawStateDatabase(options)
       .db.prepare("UPDATE update_runs SET verification_json = ? WHERE run_id = ?")
       .run(JSON.stringify({ serviceRunning: true, inferenceProbe: "passed" }), run.runId);

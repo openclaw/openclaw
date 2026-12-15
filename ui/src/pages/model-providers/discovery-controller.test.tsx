@@ -7,7 +7,6 @@ import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { discoveryModuleGate } from "./discovery-controller.test-support.ts";
 import { createModelProviderDiscovery } from "./discovery-controller.tsx";
 
-// A redirect supports overlapping imports; an async mock factory bypasses its mock on reentry.
 vi.mock("../model-setup/model-setup-page.tsx");
 
 it("retires a cancelled lazy setup and opens the current agent with live presentation data", async () => {
@@ -33,7 +32,6 @@ it("retires a cancelled lazy setup and opens the current agent with live present
   discovery.open();
   await waitForSolid(() => expect(view.container.querySelector('[role="status"]')).not.toBeNull());
   discovery.cancelLoading();
-  // A replacement can open before the cancelled view commits its removal.
   agentId = "second";
   updateLabel("Second agent");
   discovery.open();
@@ -45,7 +43,6 @@ it("retires a cancelled lazy setup and opens the current agent with live present
   await waitForSolid(() =>
     expect(view.container.querySelector("[data-setup]")?.textContent).toBe("Second agent"),
   );
-  // Once the module is mounted, reconnect belongs to setup rather than its launcher.
   discovery.cancelLoading();
   updateLabel("Renamed agent");
   flush();

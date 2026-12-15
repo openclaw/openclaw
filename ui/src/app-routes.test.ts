@@ -44,11 +44,6 @@ it.each([
   },
 );
 
-// Page definitions derive path/aliases from the route table via routePageSpec,
-// so router matching cannot disagree with routeIdFromPath/base-path inference
-// about a registered page. This guards the remaining seam: every table id must
-// be registered with the router exactly once, and no page may reintroduce
-// hand-written paths that shadow the table.
 describe("application router registration", () => {
   const router = createApplicationRouter();
 

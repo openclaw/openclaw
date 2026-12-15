@@ -20,6 +20,7 @@ export const SESSION_MUTATION_TEST_METHODS = [
   "sessions.dispatch",
   "sessions.fork",
   "sessions.groups.delete",
+  "sessions.groups.create",
   "sessions.groups.put",
   "sessions.groups.rename",
   "sessions.groups.update",

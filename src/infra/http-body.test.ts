@@ -1,4 +1,3 @@
-// Tests HTTP body reading and size-limit handling.
 import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 import { Socket } from "node:net";
@@ -73,8 +72,6 @@ function createMockRequest(params: {
   req.destroy = ((error?: Error) => {
     req.destroyed = true;
     if (error) {
-      // Simulate Node's async 'error' emission on destroy(err). If no listener is
-      // present at that time, EventEmitter throws; capture that as "unhandled".
       queueMicrotask(() => {
         try {
           req.emit("error", error);

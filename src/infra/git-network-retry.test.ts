@@ -6,6 +6,7 @@ import * as processExec from "../process/exec.js";
 import type { CommandOptions, SpawnResult } from "../process/exec.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { executeGitCommand, executeGitCommandBytes } from "./git-exec.js";
+import { withGitNetworkRetry } from "./git-network-retry.js";
 import { buildUpdateCommandRunner, runStep } from "./update-runner-command.js";
 
 const fetch = (options: Parameters<typeof executeGitCommandBytes>[2]) =>
@@ -65,6 +66,18 @@ function results(...attempts: SpawnResult[]) {
   });
 }
 
+function delayedRetryStarter(delayMs: number) {
+  let starts = 0;
+  return async <T>(start: () => T): Promise<Awaited<T>> => {
+    if (++starts === 2) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, delayMs);
+      });
+    }
+    return await start();
+  };
+}
+
 it("retries the same object request once without leaking partial output or resetting its budget", async () => {
   results({ ...failure, stderr: `${failure.stderr}\nprivate diagnostic` }, success);
   const input = Buffer.from("0123456789abcdef0123456789abcdef01234567\n");
@@ -85,6 +98,91 @@ it("retries the same object request once without leaking partial output or reset
     "Git fetch hit a transient failure; retrying",
     { operation: "fetch", attempt: 1, maxAttempts: 2, delayMs: 1_000, exitCode: 1 },
   );
+});
+
+it.each([
+  { starterDelayMs: 8_000, expectedBudgets: [10_000, 1_000], expectedCode: 0 },
+  { starterDelayMs: 9_001, expectedBudgets: [10_000], expectedCode: 1 },
+])(
+  "debits a delayed retry starter ($starterDelayMs ms) from the original deadline",
+  async (test) => {
+    results(failure, success);
+    const pending = fetch({ startRun: delayedRetryStarter(test.starterDelayMs) });
+
+    await vi.advanceTimersByTimeAsync(1_000 + test.starterDelayMs);
+
+    expect((await pending).code).toBe(test.expectedCode);
+    expect(calls.map((call) => call.timeoutMs)).toEqual(test.expectedBudgets);
+  },
+);
+
+it("keeps the last settled result when the retry starter exhausts the budget", async () => {
+  const previous = { ...failure, checkpoint: { attempt: 1 } };
+  const run = vi.fn(async () => previous);
+  const pending = withGitNetworkRetry(
+    "fetch",
+    { timeoutMs: 10_000, startRun: delayedRetryStarter(9_001) },
+    run,
+  );
+
+  await vi.advanceTimersByTimeAsync(10_001);
+
+  expect(await pending).toBe(previous);
+  expect(run).toHaveBeenCalledExactlyOnceWith(10_000);
+});
+
+it.each([10_000, undefined])(
+  "cancels a retry waiting for its starter (budget %s)",
+  async (timeoutMs) => {
+    const controller = new AbortController();
+    const checkpoint = { attempt: 1 };
+    const run = vi.fn(async () => ({ ...failure, checkpoint }));
+    const pending = withGitNetworkRetry(
+      "fetch",
+      { timeoutMs, signal: controller.signal, startRun: delayedRetryStarter(9_001) },
+      run,
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(9_001);
+
+    const result = await pending;
+    expect(result).toMatchObject({ termination: "signal", code: null, signal: null });
+    expect(result.checkpoint).toBe(checkpoint);
+    expect(run).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("preserves the configured timeout after initial admission waits", async () => {
+  const run = vi.fn(async () => success);
+  const pending = withGitNetworkRetry(
+    "fetch",
+    {
+      timeoutMs: 10_000,
+      startRun: async <T>(start: () => T): Promise<Awaited<T>> => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 5_000);
+        });
+        return await start();
+      },
+    },
+    run,
+  );
+
+  await vi.advanceTimersByTimeAsync(5_000);
+
+  expect(await pending).toBe(success);
+  expect(run).toHaveBeenCalledExactlyOnceWith(10_000);
+});
+
+it("keeps a successful delayed retry unlimited when no timeout is configured", async () => {
+  const run = vi.fn().mockResolvedValueOnce(failure).mockResolvedValueOnce(success);
+  const pending = withGitNetworkRetry("fetch", { startRun: delayedRetryStarter(20_000) }, run);
+
+  await vi.advanceTimersByTimeAsync(21_000);
+
+  expect(await pending).toBe(success);
+  expect(run.mock.calls).toEqual([[undefined], [undefined]]);
 });
 
 it.each(["direct", "updater"] as const)(
