@@ -340,6 +340,38 @@ it("reports a directory removed after its metadata was collected", () => {
   expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toContain("dist/nested\n");
 });
 
+it("counts a directory that replaces a listed file", () => {
+  const root = tempDirs.make("openclaw-watch-replaced-entry-");
+  const replacement = path.join(root, "dist/replacement");
+  fs.mkdirSync(path.dirname(replacement), { recursive: true });
+  fs.writeFileSync(replacement, "file");
+  vi.spyOn(process, "cwd").mockReturnValue(root);
+  const lstat = fs.lstatSync;
+  let replaced = false;
+  vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+    if (String(args[0]) === replacement && !replaced) {
+      replaced = true;
+      fs.unlinkSync(replacement);
+      fs.mkdirSync(replacement);
+      fs.writeFileSync(path.join(replacement, "bundle.bin"), Buffer.alloc(3 * 1024 * 1024));
+    }
+    return lstat(...args);
+  });
+  const output = path.join(root, "evidence");
+  const result = writeSnapshot(output);
+  expect(result.dist).toEqual({
+    exists: true,
+    files: 1,
+    directories: 2,
+    symlinks: 0,
+    entries: 3,
+    apparentBytes: 3 * 1024 * 1024,
+  });
+  expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+    "dist\ndist/replacement\ndist-runtime (missing)\n",
+  );
+});
+
 it("routes numeric flags through strict non-negative parsing", () => {
   expect(parseArgs(["--window-ms", "0"])).toMatchObject({ windowMs: 0 });
   expect(() => parseArgs(["--window-ms", "-1"])).toThrow(

@@ -294,7 +294,7 @@ function snapshotTree(rootName: string): {
     }
   };
   const paths = [rootName];
-  const queue = [{ filePath: rootPath, collectStats: recordEntry(rootPath) }];
+  const queue = [{ filePath: rootPath, collectStats: recordEntry(rootPath), collectPaths: true }];
   while (queue.length > 0) {
     const current = queue.pop();
     if (!current) {
@@ -314,10 +314,13 @@ function snapshotTree(rootName: string): {
     }
     for (const dirent of dirents) {
       const filePath = path.join(current.filePath, dirent.name);
-      paths.push(normalizePath(path.relative(cwd, filePath)));
+      if (current.collectPaths) {
+        paths.push(normalizePath(path.relative(cwd, filePath)));
+      }
       const collectStats = current.collectStats && recordEntry(filePath);
-      if (dirent.isDirectory()) {
-        queue.push({ filePath, collectStats });
+      const collectPaths = current.collectPaths && dirent.isDirectory();
+      if (collectPaths || collectStats) {
+        queue.push({ filePath, collectStats, collectPaths });
       }
     }
   }
