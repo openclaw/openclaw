@@ -1,4 +1,3 @@
-// Google tests cover transport stream plugin behavior.
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
@@ -1610,7 +1609,6 @@ describe("google transport stream", () => {
     guardedFetchMock.mockResolvedValueOnce(buildRawSseResponse(sse));
     const result = await runGeminiStreamResult({ options: { apiKey: "gemini-api-key" } });
     expect(result.stopReason).toBe("error");
-    // Agent retry classifies this exact text as a transient disconnect.
     expect(result.errorMessage).toBe("Google SSE stream ended with an incomplete frame");
   });
 
@@ -1859,7 +1857,6 @@ describe("google transport stream", () => {
       options: { reasoning: "high", onResponse },
     });
 
-    // Advance only after callback entry so host load cannot race recovery.
     await hookStarted;
     await vi.advanceTimersByTimeAsync(9);
     expect(guardedFetchMock).toHaveBeenCalledOnce();
@@ -1923,7 +1920,7 @@ describe("google transport stream", () => {
         new ReadableStream<Uint8Array>(
           { pull: () => resolveBodyRead(), cancel },
           { highWaterMark: 0 },
-        ), // Signal only when the transport actually reads the body.
+        ),
         { headers: { "content-type": "text/event-stream" } },
       ),
     );
@@ -2210,8 +2207,6 @@ describe("google transport stream", () => {
     });
 
     const pendingRefresh = resolveGoogleVertexAuthorizedUserHeaders(tokenFetchMock);
-    // Attach the rejection handler before advancing fake time so the expected
-    // timeout cannot surface as an unhandled rejection between timer ticks.
     const refreshError = pendingRefresh.catch((error: unknown) => error);
     await vi.waitFor(() => expect(tokenFetchMock).toHaveBeenCalledOnce());
     const signal = observedSignal;
@@ -2556,7 +2551,6 @@ describe("google transport stream", () => {
   );
 
   it("replays unsigned tool calls with the skip sentinel for Gemini 2.5 ids", () => {
-    // Google serves gemini-2.5-pro with a Gemini 3 model from 2026-12-01.
     const params = buildGoogleGenerativeAiParams(
       buildGeminiModel({ id: "gemini-2.5-pro", name: "Gemini 2.5 Pro" }),
       {

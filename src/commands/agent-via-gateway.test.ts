@@ -301,11 +301,9 @@ beforeEach(() => {
   process.exitCode = undefined;
   signalCaptures = [];
   vi.clearAllMocks();
-  // clearAllMocks preserves rejecting exporter implementations across --local tests.
   startOneShotDiagnosticsExporters.mockReset();
   startOneShotDiagnosticsExporters.mockResolvedValue(null);
   vi.stubEnv("OPENCLAW_GATEWAY_URL", "");
-  // A fresh mock generation detects imports even after the real module was warmed.
   vi.doMock("./agent/session.runtime.js", async (importOriginal) => {
     loadAgentSessionModuleMock();
     return await importOriginal<typeof import("./agent/session.runtime.js")>();
@@ -528,7 +526,6 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
-// FIFOs have no stat-able size; drain until EOF. Windows lacks mkfifo.
 it.skipIf(process.platform === "win32")("reads a FIFO message file until EOF", async () => {
   const { dir } = testStore;
   const messageFile = path.join(dir, "pipe.md");
@@ -536,7 +533,6 @@ it.skipIf(process.platform === "win32")("reads a FIFO message file until EOF", a
   mockGatewaySuccessReply();
 
   const dispatch = runMessageFile(messageFile);
-  // Dispatch blocks on a writer; closing it supplies EOF to the bounded read.
   const writer = (async () => {
     const handle = await fs.promises.open(messageFile, "w");
     try {
@@ -1133,7 +1129,6 @@ it.each([false, true])(
 
     const command = runText({ sessionKey: "agent:main:retry-provenance" });
     const rejection = expect(command).rejects.toBe(error);
-    // Module loading is not driven by fake time; observe dispatch before advancing it.
     await gatewayStarted.promise;
     await vi.advanceTimersByTimeAsync(33_000);
     await rejection;
@@ -1191,6 +1186,17 @@ it("scopes legacy explicit session keys before local embedded runs", async () =>
     sessionKey: "agent:ops:incident-42",
   });
   expect(loadRuntimeConfig).toHaveBeenCalledWith();
+});
+
+it("rejects an unrepresentable --agent instead of dispatching to main", async () => {
+  mockConfig(testStore.store, {
+    agents: { ownership: "explicit", entries: { main: {}, support: { name: "客服" } } },
+  });
+  mockGatewaySuccessReply();
+  await expect(runText({ agent: "客服" })).rejects.toThrow(/--agent/);
+  expectUncalled(callGateway, agentCommand);
+  await runText({ agent: "SUPPORT" });
+  expect(gatewayParams().agentId).toBe("support");
 });
 
 it.each([

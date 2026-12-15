@@ -100,7 +100,6 @@ describe("Matrix inbound room identity", () => {
       event.sender = "@mallory:example.org";
       event.content["m.relates_to"] = relation;
 
-      // A rejected sender must settle rather than hold the durable room lane.
       for (const type of ["m.room.message", "m.reaction", "m.location", "m.poll.start"]) {
         await expect(handler("!room:example.org", { ...event, type })).resolves.toBeUndefined();
       }

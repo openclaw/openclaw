@@ -15,7 +15,6 @@ export type NodeBootstrapDependency = {
   manifest: NodePackageManifest;
 };
 
-/** Materialize Node's installed dependency graph, retaining nested version contexts without links. */
 export async function collectNodeBootstrapDependencies(
   root: string,
   manifest: NodePackageManifest,
@@ -42,7 +41,6 @@ export async function collectNodeBootstrapDependencies(
     for (const [name, spec] of Object.entries(dependencies).toSorted(([a], [b]) =>
       a.localeCompare(b),
     )) {
-      // A plugin's OpenClaw peer is its enclosing runtime, not another installation.
       if (name === manifest.name) {
         continue;
       }
@@ -50,8 +48,6 @@ export async function collectNodeBootstrapDependencies(
         name in (parent.optionalDependencies ?? {}) ||
         (!Object.hasOwn(parent.dependencies ?? {}, name) &&
           parent.peerDependenciesMeta?.[name]?.optional === true);
-      // Composed plugin pins retain their installation owner; a Gateway development
-      // dependency with the same name must not shadow that production graph.
       const owner = !prefix ? (dependencyRoots.get(name) ?? source) : source;
       let installed = await installedPackagePath(owner, name);
       if (!installed) {
@@ -64,8 +60,6 @@ export async function collectNodeBootstrapDependencies(
       }
       installed = await fs.realpath(installed);
       const value = await readPackageManifest(installed);
-      // The frozen-lock install owns transitive overrides and peer resolution. Preserve
-      // those resolved identities rather than implementing a second package resolver here.
       const expectedName = spec.startsWith("npm:") ? spec.slice(4, spec.lastIndexOf("@")) : name;
       if (
         (!prefix && value.name !== expectedName) ||
@@ -85,8 +79,6 @@ export async function collectNodeBootstrapDependencies(
           `Node runtime dependency ${name} does not support ${target.platform}/${target.arch}`,
         );
       }
-      // Only the nearest visible placement may satisfy this edge: a nearer different
-      // version shadows a matching root package. This also closes dependency cycles.
       const visible = ancestors.find((scope) => scope.has(name))?.get(name);
       if (visible === installed) {
         continue;
@@ -123,7 +115,6 @@ export type NodeBootstrapDependencyTarget = {
   prefix: string;
 };
 
-/** Offline inputs are qualified against the same installed source and frozen lock. */
 export async function collectNodeBootstrapDependencyTargets(
   packageRoot: string,
   sourcePackage: NodePackageManifest,

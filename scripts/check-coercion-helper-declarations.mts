@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Prevents local primitive-coercion helpers from regrowing after consolidation.
 import fs from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
@@ -330,7 +329,6 @@ const BANNED_HELPER_NAME_PATTERN = new RegExp(
   [...BANNED_HELPER_NAMES].map(escapeRegExp).join("|"),
   "u",
 );
-// One tracked-tree scan covers root configs plus config, Actions, skills, apps, plugins, and packages.
 const SCAN_ROOTS = ["."];
 const GENERATED_OR_FIXTURE_PATH_RE =
   /(?:^|\/)(?:\.generated|__generated__|build|coverage|dist|generated|fixtures|node_modules|test-fixtures|vendor)(?:\/|$)|\.generated\.[^/]+$|\.(?:bundle|min)\.[cm]?[jt]sx?$/u;
@@ -488,7 +486,6 @@ function hasExportModifier(node: ts.ModifiersBase) {
   return node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
 }
 
-/** Finds directly declared callable exports in one selected canonical module. */
 export function findExportedCallableNames(sourceFile: ts.SourceFile) {
   const callableLocals = new Set<string>();
   const exportedNames = new Set<string>();
@@ -537,7 +534,6 @@ export function findExportedCallableNames(sourceFile: ts.SourceFile) {
   return [...exportedNames].toSorted();
 }
 
-/** Requires every selected callable export to be enforced or explicitly deferred. */
 export function auditCanonicalCoercionExports(
   exportsByFile: ReadonlyMap<string, readonly string[]>,
   classifications: readonly CanonicalCoercionExportClassification[],
@@ -568,7 +564,6 @@ export function auditCanonicalCoercionExports(
   return { invalidClassifications, staleClassifications, unclassifiedExports };
 }
 
-/** Checks exact file/name/kind carve-outs and rejects stale or excess entries. */
 export function auditCoercionHelperDeclarations(
   declarations: readonly CoercionHelperDeclaration[],
   carveOuts: readonly CoercionHelperCarveOut[],
@@ -682,7 +677,6 @@ export async function runCoercionHelperDeclarationGuard(
   const readBatchSize = 32;
   for (let offset = 0; offset < relativeFiles.length; offset += readBatchSize) {
     const files = relativeFiles.slice(offset, offset + readBatchSize);
-    // Retain only one batch of source text and join every read before reporting an error.
     const sources = await Promise.allSettled(
       files.map(async (file) => {
         const absolutePath = path.join(repoRoot, file);
@@ -693,7 +687,6 @@ export async function runCoercionHelperDeclarationGuard(
       }),
     );
     for (const result of sources) {
-      // Consume in path order so an earlier parse error also precedes later read errors.
       if (result.status === "rejected") {
         throw result.reason;
       }

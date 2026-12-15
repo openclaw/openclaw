@@ -69,7 +69,6 @@ export function registerSendUploadPolicyTests({
       let enabled = true;
       const context = {
         ...makeContext(),
-        // The admitted snapshot deliberately stays enabled after the committed policy changes.
         getRuntimeConfig: () => ({ gateway: { uploads: { enabled: true } } }),
         getCommittedRuntimeConfig: () => ({ gateway: { uploads: { enabled } } }),
       } as GatewayRequestContext;
@@ -230,7 +229,6 @@ export function registerSendUploadPolicyTests({
           await release.promise;
         };
         const originalMkdir = fs.mkdir;
-        // saveMediaBuffer yields here even when native fs-safe publication bypasses fs.open.
         using _ =
           stage === "directory"
             ? vi.spyOn(fs, "mkdir").mockImplementation(async (...args) => {

@@ -1,4 +1,3 @@
-// Real adapter/guarded transport, fixed external HTTP responses; no live API entitlement proof.
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as authRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
@@ -166,7 +165,6 @@ describe("Google managed research HTTP contract", () => {
         throw new Error("revoked");
       }
     };
-    // A mocked fetch normally skips DNS; opt this case into the real guard's lookup path.
     dnsFixture.mockRestore();
     const guardedFetch = ssrfRuntime.fetchWithSsrFGuard;
     vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation((options) =>
@@ -557,7 +555,6 @@ describe("Google managed research HTTP contract", () => {
     expect(result.citations.every((citation) => Buffer.byteLength(citation.url) <= 2048)).toBe(
       true,
     );
-    // The maximum accepted feature request still fits beside the normalized result.
     expect(
       Buffer.byteLength(JSON.stringify({ request: "x".repeat(262_144), result })),
     ).toBeLessThan(1_048_576);

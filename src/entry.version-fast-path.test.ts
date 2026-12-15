@@ -1,7 +1,6 @@
 import "./test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../test/helpers/promise.js";
-// Warm diagnostics before test deadlines, after compiled-subprocess preparation.
 import "./cli/dotenv.js";
 import { tryHandleRootVersionFastPath } from "./entry.version-fast-path.js";
 import { resolveCommitHash } from "./infra/git-commit.js";
@@ -73,7 +72,6 @@ it.each([
       return commit;
     }
     const error = new Error("version resolution failed");
-    // Bun can materialize a collected stack with a bare header and no message.
     error.stack = "Error\n    at resolveCommitHash (git-commit.js:1:1)";
     throw error;
   });

@@ -8,6 +8,7 @@ import {
   createSolidPngBuffer,
 } from "../../../test/helpers/image-fixtures.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
@@ -234,7 +235,6 @@ describe("cloud turn media boundary", () => {
       });
     });
     vi.mocked(rig.tunnel.reconcileWorkspace)
-      // Input refresh precedes the reply; only completed-turn cleanup removes its source.
       .mockImplementationOnce(reconcileUnchangedLocalWorkspace)
       .mockImplementationOnce(async (request) => {
         await fs.rm(remotePath);
@@ -249,9 +249,13 @@ describe("cloud turn media boundary", () => {
     await expect(fs.readFile(mediaUrl!)).resolves.toEqual(bytes);
     await expect(fs.stat(remotePath)).rejects.toMatchObject({ code: "ENOENT" });
     const branch = (await openSessionManager()).getBranch();
-    expect(branch.findLast((entry) => entry.type === "message")).toMatchObject({
+    const terminal = branch.findLast((entry) => entry.type === "message");
+    expect(terminal).toMatchObject({
       type: "message",
       message: { role: "assistant", content: [{ type: "text", text }] },
+    });
+    expect(getReplyPayloadMetadata(result.payloads![0]!)?.assistantTranscriptSource).toEqual({
+      committedMessageId: terminal!.id,
     });
   });
 
@@ -435,7 +439,6 @@ describe("cloud turn media boundary", () => {
     await rig.execute(turn("plaintext-two"));
     expect(rig.launches).toHaveLength(3);
 
-    // Age the original only: the configured sweep does not own the worker's private copy.
     await fs.utimes(expired.path, 0, 0);
     await cleanOldMedia(60 * 60_000, { recursive: true, pruneEmptyDirs: true });
     await expect(fs.stat(expired.path)).rejects.toMatchObject({ code: "ENOENT" });

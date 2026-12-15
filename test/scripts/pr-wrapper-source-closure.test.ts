@@ -21,16 +21,12 @@ const wrapperRoots = [
   "src/infra/sqlite-readonly-location.worker.ts",
 ];
 
-// Native preparation also compiles string-named workers. Query both inventories
-// in one graph while retaining their separate closure and routing assertions.
 it("retains wrapper runtime dependencies and Darwin inputs inside excluded namespaces", () => {
   const workflow = readWorkflow(".github/workflows/pr-tooling-darwin.yml");
   const paths = workflow.on.pull_request.paths as string[];
   const dependencyInputs = JSON.parse(
     readFileSync("scripts/pr-lib/dependency-inputs.json", "utf8"),
   ) as { files: string[] };
-  // Read descriptors in a source Node process: Vitest redirects some descriptor
-  // imports into its compiled generation, whose URLs are not source inputs.
   const workerInputs = JSON.parse(
     execFileSync(
       testNodeExecPath,

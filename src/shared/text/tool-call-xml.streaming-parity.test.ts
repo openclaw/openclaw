@@ -58,8 +58,6 @@ const documents = [
   ["CRLF fence", `\`\`\`xml\r\n${call}\r\n\`\`\`\r\n<p`],
 ] as const;
 
-// Retain the contributor's append boundaries: later bytes can change an earlier
-// XML payload or grant Markdown ownership without introducing another tag.
 const transitions = [
   ["empty append after suppressed XML", ["<\n\na", "", "\n\n<"]],
   ["XML removal exposes a partial parameter", ["<para<tool_call/>", "meter/>"]],

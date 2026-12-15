@@ -17,7 +17,6 @@ vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>();
   return {
     ...actual,
-    // Keep the real native Worker and adapter; replace only the network sidecar.
     resolveRuntimeWorkerUrl: () =>
       new URL("./telegram-ingress-worker.context.test-support.mjs", import.meta.url),
   };

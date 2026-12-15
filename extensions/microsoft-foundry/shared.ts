@@ -463,7 +463,6 @@ export function buildFoundryAuthResult(params: {
   subscriptionName?: string;
   tenantId?: string;
   notes?: string[];
-  /** Current plugins.allow so the provider can self-allowlist during onboard. */
   currentPluginsAllow?: string[];
   currentProviderProfileIds?: string[];
   deployments?: FoundryDeploymentConfigInput[];
@@ -558,7 +557,6 @@ export function resolveFoundryTargetProfileId(config: FoundryConfigShape): strin
   if (profileIds.length === 0) {
     return undefined;
   }
-  // Prefer the explicitly ordered profile; fall back to the sole entry when there is exactly one.
   return (
     config.auth?.order?.[PROVIDER_ID]?.find((profileId) => normalizeOptionalString(profileId)) ??
     (profileIds.length === 1 ? profileIds[0] : undefined)

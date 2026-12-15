@@ -26,7 +26,6 @@ async function listVoicesThroughProvider(body: unknown, status = 200) {
 describe("Microsoft speech provider", () => {
   beforeEach(async () => {
     const state = await createOpenClawTestState({ layout: "state-only" });
-    // Returned cleanup runs after the proxy's afterEach teardown.
     return () => state.cleanup();
   });
   const proxyReset = installDebugProxyTestResetHooks();

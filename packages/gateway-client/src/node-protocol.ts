@@ -7,7 +7,6 @@ type NodeClientMetadata = Pick<
   "platform" | "deviceFamily" | "modelIdentifier"
 >;
 
-/** Match the shipped v3 node envelope before signing its metadata. */
 export function resolveNodeProtocolClientMetadata(
   configured: Partial<NodeClientMetadata>,
   defaultPlatform: string,

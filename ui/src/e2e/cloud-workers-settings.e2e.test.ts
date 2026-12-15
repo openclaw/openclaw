@@ -241,7 +241,6 @@ suite.define(() => {
       expect(addPatch).toEqual(
         profilesConfig({ "build-fleet": profilePatch("hetzner", "standard") }),
       );
-      // The saved snapshot includes provider-owned fields absent from this editor.
       const baseFleet = configuredCloudWorkerProfile("hetzner");
       const buildFleet = {
         ...baseFleet,
@@ -285,8 +284,6 @@ suite.define(() => {
       );
       expect(await machineClass.getAttribute("list")).toBeNull();
       const saveButton = exactButton(page, "Save");
-      // Wait for the applied revision so its background config.get cannot
-      // consume the notification refresh gate.
       await expect
         .poll(() =>
           evaluateControlUiContext(

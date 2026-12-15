@@ -11,6 +11,7 @@ import { usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
   collectKnownSessionGroups,
+  groupSidebarSessionRows,
   type SidebarSessionsGrouping,
 } from "../lib/sessions/grouping.ts";
 import { runSessionNavigationIntent } from "../lib/sessions/navigation-handoff.ts";
@@ -111,7 +112,6 @@ import {
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 import { mountedViewerSessionKeys } from "./solid/viewer-facepile.tsx";
 
-// This immutable empty projection has no connection or session-specific facts.
 const EMPTY_CATALOG_ROWS: ReadonlyMap<string, SidebarRecentSession> = new Map();
 
 export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase {
@@ -143,14 +143,12 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     if (this.sidebarAgentsMode !== "roster") {
       return null;
     }
-    // Cache release and row projection read the same owner before the child renders.
     const { result: acceptedResult, cards, involvingMe } = rosterActivityStore(context).snapshot;
     const result = involvingMe === this.sessionInvolvingMeFilterActive ? acceptedResult : null;
     const agentIds = cards.map((card) => card.id);
     if (this.admittedRoster?.context !== context) {
       this.admittedRoster = undefined;
     }
-    // Parked queries retain the card selection last presented by this owner.
     if (this.navigationVisible && this.navigationView === "sessions" && !this.contextualSidebar) {
       const visibleIds = (this.sidebarSnapshot?.cards ?? cards).map((card) => card.id);
       const previous = this.admittedRoster?.collapsedAgentIds;
@@ -228,8 +226,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   effectiveSessionSortMode(): SidebarSessionSortMode {
-    // A refresh can temporarily invalidate the owner facet. Render Created
-    // without discarding People until an authoritative single-owner list arrives.
     return resolveSidebarSessionSortMode(this.sessionSortMode, this.sessionPeopleSortAvailable());
   }
 
@@ -295,8 +291,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   sessionsStatusFilter: SidebarSessionStatusFilter = loadStoredSidebarSessionStatusFilter();
   hiddenSessionCatalogIds: ReadonlySet<string> = loadStoredHiddenSessionCatalogIds();
 
-  // Adopted-key exclusion and rendering share this projection so hidden catalogs
-  // never remove their adopted rows from the regular session list.
   visibleSessionCatalogs = () => visibleSidebarSessionCatalogs(this);
 
   protected catalogRenderer?: SidebarCatalogRuntime;
@@ -309,7 +303,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     ) ?? EMPTY_CATALOG_ROWS;
 
   protected sidebarSessionCatalogs = () => {
-    // Catalogs consume the rows stage's resolved owner.
     this.selectedAgentSessionRows(this.getSessionNavigationState());
     return memoizedSidebarCatalogs(this.catalogsMemo, this, this.activeSessionOwnerId);
   };
@@ -354,7 +347,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       this.admittedRoster = undefined;
     }
     if (this.emptyGroups.reconcile() && this.sidebarMenus.sessionSortMenuPosition) {
-      // Menu state writes belong after the preparation memo commits.
       void this.updateComplete.then(
         (committed) => committed && this.sidebarMenus.closePositionedMenu("sessionSort"),
       );
@@ -363,7 +355,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   override disconnectedCallback() {
-    // The same host moves between desktop and drawer synchronously.
     queueMicrotask(() => {
       if (!this.isConnected) {
         this.pinnedSessions.dispose();
@@ -398,8 +389,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     this.ownerOptions = result.ownerOptions;
     this.sessionOwnershipVisibility = result.ownershipVisibility;
     this.activeSessionOwnerId = result.activeOwnerId;
-    // A row event can precede the create response. Keep authoritative membership,
-    // but render only the non-actionable handoff until the response admits it.
     const pendingKey = this.pendingSessionCreate()?.creation.sessionKey;
     return pendingKey ? result.rows.filter((row) => row.key !== pendingKey) : result.rows;
   }
@@ -438,7 +427,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   sidebarSessionHref(session: SidebarRecentSession): string {
-    // Build links only for rendered rows, after full-roster projection and pagination.
     return sessionNavigationTarget({
       face: resolveSessionPreferredFace(session),
       sessionKey: session.key,
@@ -491,8 +479,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     });
   };
 
-  /** Collapsed zones keep full rows for true header counts and status dots. */
-  protected zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections {
+  zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections {
     if (this.sidebarSnapshot) {
       return this.readSnapshotNavigation(this.sidebarSnapshot);
     }
@@ -532,7 +519,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     );
   }
 
-  /** Explicit personal unpins remove a reference, never shared session metadata. */
   pruneSidebarSessionEntry(key: string) {
     const serialized = serializeSidebarEntry({ type: "session", key });
     if (!this.sidebarEntries.includes(serialized)) {
@@ -541,7 +527,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     this.onUpdateSidebarEntries?.(this.sidebarEntries.filter((entry) => entry !== serialized));
   }
 
-  protected visibleSessionRowsInOrder = (): SidebarRecentSession[] => {
+  visibleSessionRowsInOrder = (): SidebarRecentSession[] => {
     const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
     const { visibleRows } = this.zonedVisibleSections(rows);
     return sidebarVisibleRowsInOrder(this.reconciledSidebarZone(rows), visibleRows, this);
@@ -551,20 +537,12 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return this.sessionProjection.visibleTree(this.visibleSessionRowsInOrder(), this);
   }
 
-  selectedVisibleSessions(): SidebarRecentSession[] {
-    if (this.selectedSessionKeys.size === 0) {
-      return [];
-    }
-    return this.visibleSessionRowsInOrder().filter((row) => this.selectedSessionKeys.has(row.key));
-  }
-
   handleSessionRowClick(event: MouseEvent, session: SidebarRecentSession) {
     handleSidebarSessionRowClick(event, session, this.sessionSelection, (key) =>
       this.selectSession(key, undefined, session),
     );
   }
 
-  /** Chip switching selects the agent for the application. */
   protected readonly expandAgent = (agentId: string) => {
     const context = this.context;
     const nextAgentId = normalizeAgentId(agentId);
@@ -594,7 +572,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       identities: this.context.agentIdentity.entries(),
       pending: this.context.agents.state.pendingAgent,
       creation: this.context.chatSubmissions.readCreate(),
-      // The shell's key still names the previous chat while a provisional one is open.
       sessionKey: this.getRouteSessionKey(),
       chipMode: this.sidebarAgentsMode === "chip",
     });
@@ -606,11 +583,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   ) {
     this.sidebarMenus.closeAgentMenu();
     this.expandAgent(agentId);
-    // Skills uses the shared agent selection in place; opening chat would
-    // discard the discovery page instead of updating its workspace scope.
     if (this.activeRouteId !== "skills") {
-      // The last hello still supplies routing defaults for this Gateway during reconnect.
-      // Chat owns loading and send readiness; switching here only changes navigation.
       if (this.connected || this.context.gateway.snapshot.hello) {
         this.selectSession(
           resolveKey({
@@ -660,13 +633,21 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     });
   }
 
-  /** Menus act on folded hidden-run state, which only the rendered tree keeps. */
   findSidebarMenuSessionByKey(sessionKey: string): SidebarRecentSession | undefined {
     return (
       findSidebarSessionInTree(
         this.selectedAgentSessionRows(this.getSessionNavigationState()),
         (row) => row.key === sessionKey,
       ) ?? this.findSidebarSessionByKey(sessionKey)
+    );
+  }
+
+  isUngroupedPromotion(session: SidebarRecentSession): boolean {
+    return (
+      !isSubagentSessionKey(session.key) &&
+      groupSidebarSessionRows([session], { grouping: this.effectiveSessionsGrouping() }).some(
+        (section) => section.id === "ungrouped" && section.rows.length > 0,
+      )
     );
   }
 
@@ -678,10 +659,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     );
   }
 
-  /** Personal windows retain their configured-agent scope while the chat selection changes. */
-  protected selectedAgentSessionRows(
-    navigationState: SidebarSessionNavigationState,
-  ): SidebarRecentSession[] {
+  selectedAgentSessionRows(navigationState: SidebarSessionNavigationState): SidebarRecentSession[] {
     if (this.sidebarSnapshot) {
       return this.readSnapshotNavigation(this.sidebarSnapshot).visibleRows;
     }
@@ -699,7 +677,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     const structuralRows = this.rowsMemo.read(
       () => [...sidebarRowsInputs(this, navigationState, stableSelection()), this.sidebarEntries],
       () => {
-        // Pins, presence and narration consume the same admitted row projection.
         this.referenceMemo = new SidebarProjectionMemo();
         const roster = this.rosterSessionSource;
         const selected = this.expandedAgentId();
@@ -743,14 +720,12 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
           );
         const collect = (row: SidebarRecentSession) => {
           const held = source.get(row.key);
-          // Deep links, Home, archives and snoozes retain the full projection path.
           if (held && canReuseMember(held) && sessionMatchesVisibleSessionScope(held, options)) {
             eligible.add(row.key);
           }
           row.children.forEach(collect);
         };
         visible.forEach(collect);
-        // Explicit system pins stay outside the ordinary forest even when selected.
         if (!this.sessionsShowSystem) {
           for (const key of savedSessionReferences(this.sidebarEntries).keys()) {
             const held = source.get(key);
@@ -783,13 +758,11 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return roster ? null : adoptedCatalogSessionKeys(this.visibleSessionCatalogs());
   }
 
-  private selectedAgentSessionResult(agentId = this.expandedAgentId()): SessionsListResult | null {
+  selectedAgentSessionResult(agentId = this.expandedAgentId()): SessionsListResult | null {
     const roster = this.rosterSessionSource;
     return roster ? roster.result : this.sessionData.resultForAgent(agentId);
   }
 
-  // Chip and all-agent mode observe different windows. Their own list owners
-  // reread at activityExpiresAt; never borrow the table or another agent's ts.
   get gatewayPinWindow(): SessionsListResult | null | undefined {
     if (this.sidebarSnapshot || !usesGatewayTimedSessionPins(this.context.gateway.snapshot)) {
       return undefined;
@@ -801,7 +774,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   get gatewayPinTime(): number | undefined {
     const result = this.gatewayPinWindow;
-    // A descriptor may arrive first. Keep a dated pin asleep until its window has a receipt.
     return result === undefined ? undefined : (result?.ts ?? 0);
   }
 
@@ -831,12 +803,10 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return memoizedSidebarHome(memo, this, row, agentId);
   }
 
-  /** Header metadata follows session filters; Home navigation and child hydration do not. */
   visibleHomeSession(agentId: string): SidebarRecentSession | null {
     return projectSidebarVisibleMainSession(this, agentId);
   }
 
-  /** Gateway row backing the identity card (unread/running state), if loaded. */
   mainSessionRow(agentId?: string): GatewaySessionRow | null {
     const normalized = normalizeAgentId(agentId ?? this.expandedAgentId());
     const mainKey = this.selectedAgentMainSessionKey(normalized);
@@ -847,7 +817,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     );
   }
 
-  /** Identity-card click: the agent's rolling main session, or Settings offline. */
   readonly openMainSession = (agentId: string) => {
     if (!this.connected) {
       this.onNavigate?.("appearance");
@@ -888,7 +857,12 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   agentUnreadCount(agentId: string): number {
     const normalized = normalizeAgentId(agentId);
-    const rows = this.selectedAgentSessionResult(normalized)?.sessions ?? [];
+    const cached = this.selectedAgentSessionResult(normalized)?.sessions ?? [];
+    const roster =
+      normalized === this.expandedAgentId() ? undefined : this.sessionData.chipUnreadRows;
+    const rows = roster
+      ? [...new Map([...cached, ...roster].map((row) => [row.key, row])).values()]
+      : cached;
     return this.sessionProjection.agentUnreadCount(normalized, rows, this);
   }
 

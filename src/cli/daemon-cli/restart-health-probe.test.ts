@@ -1,4 +1,3 @@
-// Gateway restart probe and health-detail tests.
 import { createServer } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -30,8 +29,6 @@ import {
   sleep,
 } from "./restart-health.test-helpers.js";
 
-// Intentional module-loading boundary: install the helper mocks before loading
-// restart-health so its sleep uses the fixture's advancing monotonic clock.
 const { formatGatewayRestartFailure, renderRestartDiagnostics } =
   await import("./restart-health.js");
 
@@ -329,7 +326,6 @@ describe("restart health", () => {
     { build: "candidate-build", outcome: "healthy" },
     { build: "old-build", outcome: "build-id-mismatch" },
   ])("settles an RPC protocol mismatch through HTTP identity ($build)", async (scenario) => {
-    // The updater runs the previous package, so a protocol bump or revert rejects its handshake.
     const mismatch = gatewayProtocolMismatchError();
     callGateway.mockRejectedValue(mismatch);
     inspectPortUsage.mockResolvedValue(ownedPortUsage);
@@ -420,7 +416,6 @@ describe("restart health", () => {
   });
 
   it("keeps the readiness deadline monotonic when the wall clock rewinds", async () => {
-    // A wall-clock rewind must not extend the monotonic readiness budget.
     requestReadinessProbe.mockImplementation(async () => {
       monotonicClock.nowMs += 20;
       return null;

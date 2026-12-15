@@ -53,7 +53,6 @@ async function writePlugin(state: OpenClawTestState) {
   return state.statePath("source");
 }
 
-// Files only: an empty install root is not an installed plugin.
 async function leftovers(dir: string) {
   const entries = await listDirectoryTreeStrict(dir).catch((error: unknown) => {
     if (hasErrnoCode(error, "ENOENT")) {
@@ -192,7 +191,6 @@ it("refuses an accepted archive whose staged capabilities change after acceptanc
       });
       const extensionsDir = resolveDefaultPluginExtensionsDir(state.env);
       let widened = 0;
-      // Widen the staged manifest after acceptance, right before dependencies are prepared.
       const widenStage = () => {
         for (const entry of fsSync.readdirSync(extensionsDir)) {
           if (entry.startsWith(".openclaw-install-stage-")) {

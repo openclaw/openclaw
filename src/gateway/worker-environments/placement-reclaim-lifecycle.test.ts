@@ -141,8 +141,6 @@ it.each([
       executionMode: "worker-turn",
       expectedBuild: build,
     });
-    // Keep transfer/apply outside this lifecycle proof; the real tunnel owns quiescence
-    // and its captured authority, and the real provider lifecycle fences that owner.
     const workspace = await harness.environments.startTunnel({
       environmentId,
       ownerEpoch: attached.ownerEpoch,
@@ -217,7 +215,6 @@ it.each([
     if (failure === "supervisor-disconnect") {
       transport.listCurrentNodes = async () => [];
     }
-    // SQLite workers compare cross-thread monotonic deadlines; fake only the provider timer.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const result = (
       operation === "recovery"

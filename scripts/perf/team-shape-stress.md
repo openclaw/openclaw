@@ -25,9 +25,11 @@ checkout's source, workspace package artifacts, and `dist` build consistent;
 rebasing source invalidates previously built artifacts.
 
 ```sh
+proof_root=$(mktemp -d)
 node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
   --base /path/to/base --candidate /path/to/candidate \
-  --output "$PWD/.local/team-stress-comparison" \
+  --output "$proof_root/team-stress-comparison" \
+  --operator-token-auth --skip-foreground-fanout-check \
   --minutes 10 --pairs 2
 ```
 
@@ -110,8 +112,8 @@ After each workload, tracked foreground and committed-injection events settle
 before continuous receipts check delivery across all clients. Unrelated background
 metadata and cron events do not reset that workload's one-second quiet window.
 Primary turns require both message and session-change
-events; native subagent parents and children retain per-event delivery parity,
-including child events published before the spawn response. Committed injections
+events. The harness checks native subagent parent and child events against each
+client's subscription, including child events published before the spawn response. Committed injections
 must arrive exactly once on every client. The existing bounded drain also waits
 for these receipts: an acknowledged write can still have publication queued.
 Timed counts of unrelated background
@@ -218,13 +220,21 @@ can contain runtime environment strings.
 For a setup check only:
 
 ```sh
+proof_root=$(mktemp -d)
 node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
-  --candidate "$PWD" --output "$PWD/.local/team-stress-smoke" \
+  --candidate "$PWD" --output "$proof_root/team-stress-smoke" \
+  --operator-token-auth --skip-foreground-fanout-check \
   --smoke-seconds 30 --warmup-ms 0 --sessions 108 --transcript-mib 1 --mode timing
 ```
 
 Short runs are explicitly labeled smoke, never performance evidence. Ordinary
 runs reject durations below ten minutes. Existing output directories are refused.
+For non-smoke runs, use an output directory outside the harness checkout or under
+an ignored directory such as `.local/`; unignored in-tree output is rejected before setup.
+The output ancestry must also be private: Doctor refuses group/other-writable ancestors
+without a sticky bit. An ignored directory is not automatically private; the temporary
+parent in these examples avoids relying on checkout permissions. Keep the S0 output path
+for the later `--sre-baseline` argument.
 On failure inspect the named controller/Gateway log; do not interpret partial
 output as a performance verdict. Interrupting the controller forwards termination
 to its owned workload; the workload tears down its Gateway and mock provider.
@@ -315,6 +325,178 @@ installed names before interpreting zero counts; `prepareRefs` runs twice per
 policy construction for the explicit allow/deny fixture. Timing passes remain
 uninstrumented. Attribute sampled bytes to the policy stacks in
 `stress-allocation.heapprofile`; sampled bytes are estimates, not exact allocation.
+
+## Usability targets and fault modes
+
+`--sre-targets` adds one probe connection that calls `health` and a Stop
+(`chat.abort` with a run id that matches no run, so no real turn is stopped)
+every 5 s, and reads open root requests from `status` once a minute and once
+more after the run, following a 60 s quiet wait. After each run it prints, and
+saves under `usabilityTargets` and `usabilityMeasurements` in `campaign.json`,
+one verdict per target from `scripts/perf/team-shape-usability-targets.ts`, the
+judge shared by every fault script.
+
+Latency targets are relative to S0, a no-fault run of the same harness, build
+and host with `--sre-targets`. Pass its `campaign.json` as `--sre-baseline` to
+every faulted run. A faulted run fails a latency target when its p99 exceeds
+max(2 x S0 p99, S0 p99 + 25 ms). The 25 ms floor is the Gateway's
+`LOAD_DEGRADATION_DELAY_COEVIDENCE_MS`; the factor 2 is provisional until an
+A/A control (`--aa-pairs`) measures run-to-run noise. A no-fault S0 run without
+`--sre-baseline` reports BASELINE for relative latency. The harness rejects older
+S0 reports that lack compatible evidence. Record a fresh S0 instead.
+
+| id  | target                                                                                                                              | source of the line                                                                    |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| T1  | `chat.send` p99 within the S0 rule                                                                                                  | S0. The Gateway's 1,000 ms slow-call log line is printed as a reference, not a target |
+| T2a | main-thread CPU < 95 % over the measured window                                                                                     | Provisional harness CPU target, not event-loop utilization                            |
+| T2b | event loop delay p99 within the S0 rule                                                                                             | S0                                                                                    |
+| T3  | `health` and Stop p99 within the S0 rule                                                                                            | S0                                                                                    |
+| T4  | every restart exits 0 before the Gateway's own `status.shutdownBudget.timeoutMs`                                                    | restart scenarios only                                                                |
+| T5  | after a 60 s quiet wait, open roots <= the first in-load sample + 5, and their slope during the run <= 0.5 per minute (provisional) | to be checked against S0                                                              |
+
+T2 covers the whole measured window, not each minute. Probes run in every run
+with this option, faulted or not, so they are part of the steady state. Run S0 on
+a quiet host: a slow S0 loosens every relative limit. SRE timing runs require a
+clean Git checkout of the harness, complete build metadata and a verified host
+identity before setup; the full harness source tree is bound to the baseline. Ordinary non-smoke
+comparison campaigns record that tree identity too. Each selected Gateway build
+is checked against its recorded identity before the arm and after measurement;
+a rebuild invalidates the arm instead of silently reusing old hashes.
+Delivery identities and counts are sealed at workload cutoff; committed receipt
+lookups for omitted deliveries run only after measurement stops. Completed probes are saved at cutoff before
+later diagnostic or preload-control failures can discard them. An unacknowledged
+preload stop invalidates comparison evidence without hiding those observations.
+
+Both the workload timestamps and telemetry must cover the requested duration for
+each untraced timing arm. Invalid timing evidence withholds paired comparisons;
+measured service failures stay visible. For workspace builds, the identity covers `dist`,
+`dist-runtime`, installed `node_modules`, `packages`, `src`, `extensions`, and non-hidden
+root package files, including executable bits. Additional workspace package directories come from the frozen
+`pnpm-lock.yaml` dependency importers, using pnpm's resolved membership rather than
+re-expanding workspace globs. Shared aliases for the UI, examples, and tooling are
+covered too. Package manifests must be regular files inside the checkout; links outside
+all selected inputs or the checkout remain refused. This covers SDK/dependency links and the
+source-side `node_modules/openclaw` reference to the root package without following cycles.
+Links must resolve within those fingerprinted inputs; Windows workspace junctions may use
+absolute targets. Escapes, missing targets, and special files are refused. The transient `.cache`, `.unrun`, `.vite`, and `.vite-temp`
+directories under `node_modules` are excluded, and runtime links into them are refused.
+A standalone distribution digest still requires self-contained links.
+
+A completed S0 is checked again before its measurements are labeled reusable.
+An ineligible anchor is recorded in `baselineIssues`, separately from replay
+validity: measured service failures and other target verdicts remain visible.
+
+To record a no-fault S0 for one build:
+
+```sh
+proof_root=$(mktemp -d)
+node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
+  --candidate /path/to/built-main --output "$proof_root/sre-s0" \
+  --operator-token-auth --skip-foreground-fanout-check \
+  --mode timing --sre-targets
+```
+
+A refused-call storm adds N connections that lack the scope the named methods
+need. Each connection sends each method, waits for the answer, sleeps the
+interval and repeats until the window ends, like a client that retries a
+permanent refusal on a fixed timer. The preset `workboard-forbidden` is 27
+connections calling `workboard.boards.list` and `workboard.cards.list` with a
+2,000 ms interval and only `operator.sessions.read`.
+SRE probe baselines and fault runs both enable the bundled Workboard plugin, so
+its registered methods and read-scope requirements are present in both arms.
+`--refused-call-storm-multiplier N` multiplies the connection count. Explicit
+`--refused-call-storm-connections`, `-methods`, `-interval-ms` and `-scopes`
+can select only the already-audited read-only methods; unknown methods or grants are refused.
+The sidecar binds counts and observation windows to every requested connection and method.
+Missing participants, mismatched scope grants, and impossible count/timestamp combinations invalidate the replay.
+The reported request rate includes connection setup. Latencies use a bounded histogram;
+call counts and per-method coverage continue for the complete measurement window.
+Early cancellation or coverage gaps invalidate comparisons. Storm calls keep their own counts in `sre-faults.json` and
+are not workload failures. If any storm call gets a different answer than a
+FORBIDDEN for missing `operator.read`, the run reports INVALID FAULT instead of judging the
+targets.
+
+`--operator-token-auth` runs the Gateway with token auth and sends the token in
+every harness connect, so harness operators are authenticated. Since #215545
+every direct Gateway requester must retain an operator recovery snapshot for an
+automation, and an `auth: none` operator has none ("unauthenticated"): `cron.add`
+is refused with "The original authenticated authority could not be retained for
+this automation." and the run ends before measurement. Use the option the same
+way on every arm. `--no-stress-cron` remains as a last resort: it skips the
+synthetic cron job and so removes part of the workload.
+
+`--skip-foreground-fanout-check` allows a missing foreground receipt only when
+the harness verifies that a non-exact roster subscriber could omit that optional
+message body (`roster-message-bodies-optional`). Body entitlement is separate:
+roster clients may receive a required event without its body, but error and other
+non-skippable events must still arrive. Exact subscribers and clients that request
+full bodies must receive the body. Any body actually delivered must be well-formed,
+and delivered bodies for the same message revision must agree. Public nested-tool frames
+omit private receipt details; missing roster frames require a matching committed call
+identity and successful receipt. A missing, contradictory, or failed receipt grants no
+exemption. All other receipt checks stay on, including exactly-once delivery of committed `chat.inject`
+messages to every client. Use the same setting on every arm.
+
+Fault mode heap-limit: `--gateway-preload scripts/perf/sre-heap-ballast-preload.mjs`
+fills the Gateway's main heap with retained ballast to 80 % of its limit (the
+product's own memory warning ratio) in a bounded preparation step after startup
+and warmup, keeping 256 MiB for the young generation. Containment is verified before
+allocation; heaps too small to attain that pressure reject preparation.
+Telemetry and the measured window start only after preparation is acknowledged.
+This avoids exhausting the heap during startup or counting ballast setup as workload.
+It prints `SRE_HEAP_BALLAST {...}` with the reached values.
+
+Fault mode root-pileup: `--gateway-preload scripts/perf/sre-root-leak-preload.mjs`
+opens one Gateway root work admission every 3 s from the start of the measured
+window and never releases it, so open roots grow by about 20 per minute (T5) and
+a later restart must drain or time out on them (T4). It is synthetic: it names no
+real holder. The admission function is resolved before Gateway startup; only the
+timer starts at measurement. Counts and cutoff-bound timestamps go to `sre-preload.json`.
+
+Heap-limit requires `--memory-limit-mib N` on a Linux cgroup-v2 host with a
+working systemd user manager. Choose a budget that leaves at least twice that
+amount available outside the measurement scope. Use the same budget for the
+no-fault baseline. The budget covers the entire measurement child, including
+its synthetic servers, Gateway and descendants, not just the V8 heap. An enclosing
+job’s scope identity is removed before each launch; only a fresh measurement
+scope can authorize the heap preload.
+
+Native integration proof keeps the normal hermetic test environment. On a
+disposable Linux runner, explicitly pass its user-manager endpoint to this fixture:
+
+```sh
+OPENCLAW_TEST_SYSTEMD_RUNTIME_DIR="$XDG_RUNTIME_DIR" node scripts/run-vitest.mjs \
+  test/scripts/managed-memory.integration.test.ts --maxWorkers=1
+```
+
+Only native fixture children and their scope checks use that endpoint; isolated
+test HOME and credential stripping remain unchanged. A missing backend skips the
+native cases, so required proof must separately verify that none were skipped.
+
+The existing managed launcher creates a fresh transient scope with `MemoryMax`,
+zero swap and group OOM termination. It verifies the kernel limit before starting
+the measurement and always joins the scope on exit or cancellation. Gateway IPC
+stays inside that scope; it does not need a new relay through systemd.
+
+The heap preload requires the launcher's scope identity, confirms it against
+the systemd manager and its actual kernel membership, and checks ancestor
+headroom before retention. It does not infer exclusive ownership from a
+PID-namespace-local process list. A supplied environment value alone is not
+proof, and direct preload invocation outside the managed campaign fails closed.
+This is resource containment for trusted benchmark launchers, not a sandbox
+against hostile same-user processes.
+
+The built-in preloads write source-hash and window-bound effect evidence. The report
+checks heap pressure at both measurement boundaries or uninterrupted successful
+root admissions through cutoff before permitting a comparison. Sustained root cadence must meet the three-second schedule, allowing at most two missed ticks over the entire window for boundary jitter. Root release/reset observers must confirm that admitted roots remain held through cutoff; retained lease objects alone are not proof. Unknown custom preloads remain usable without SRE certification; SRE
+verdicts require a supported effect record. Smoke, allocation and retention runs retain observations but issue no
+timing verdict. Only untraced timing arms with workload timestamps covering the
+matched campaign duration can supply no-fault latency anchors.
+
+For each refused-call client and method, recorded reply time is separate from
+between-request waiting. Cumulative timer drift may exceed the requested waiting
+by at most two intervals or five percent, whichever is larger. Slow Gateway replies
+do not consume this jitter allowance; sustained sender under-rate invalidates the replay.
 
 ## Restart chaos with model traffic
 

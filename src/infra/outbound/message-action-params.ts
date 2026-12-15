@@ -193,7 +193,6 @@ export async function resolveExtraActionMediaSourceParamKeysAsync(
   params: ExtraActionMediaSourceParams,
 ): Promise<string[]> {
   if (!hasPotentialPluginActionParam(params.args)) {
-    // Standard send params never need bundled action metadata discovery.
     return [];
   }
   return resolveChannelMessageToolMediaSourceParamKeysAsync(params);
@@ -219,7 +218,16 @@ export function collectActionMediaSourceHints(
   );
 }
 
-/** Local references need the checkout; remote and already-managed media keep their own lifetimes. */
+export function isLocalMessageMediaSource(source: string): boolean {
+  const reference = classifyMediaReferenceSource(normalizeMediaReferenceSource(source));
+  return (
+    !reference.hasUnsupportedScheme &&
+    !reference.isHttpUrl &&
+    !reference.isDataUrl &&
+    !reference.isMediaStoreUrl
+  );
+}
+
 export async function waitForLocalMessageMedia(params: {
   sources: readonly string[];
   workspaceReadiness?: AgentWorkspaceReadiness;
@@ -227,18 +235,7 @@ export async function waitForLocalMessageMedia(params: {
   assertCurrent?: () => void;
 }): Promise<void> {
   const readiness = params.workspaceReadiness;
-  if (
-    !readiness ||
-    !params.sources.some((source) => {
-      const reference = classifyMediaReferenceSource(normalizeMediaReferenceSource(source.trim()));
-      return (
-        !reference.hasUnsupportedScheme &&
-        !reference.isHttpUrl &&
-        !reference.isDataUrl &&
-        !reference.isMediaStoreUrl
-      );
-    })
-  ) {
+  if (!readiness || !params.sources.some(isLocalMessageMediaSource)) {
     return;
   }
   params.assertCurrent?.();
@@ -254,7 +251,6 @@ function resolveAttachmentMaxBytes(params: {
   channel: ChannelId;
   accountId?: string | null;
 }): number | undefined {
-  // Priority: account-specific > channel-level > global default.
   const limitMb = asPositiveFiniteNumber(
     resolveChannelAccountMediaMaxMb(params) ?? params.cfg.agents?.defaults?.mediaMaxMb,
   );
@@ -405,7 +401,6 @@ export async function hydrateAttachmentParamsForAction(params: {
   action: ChannelMessageActionName;
   dryRun?: boolean;
   preserveSendBuffer?: boolean;
-  /** Pure ingress policy only: media publication must not run SQL-backed runtime guards. */
   assertClientUploadAllowed?: () => void;
   mediaPolicy: AttachmentMediaPolicy;
   extraParamKeys?: readonly string[];
@@ -495,10 +490,6 @@ export async function hydrateAttachmentParamsForAction(params: {
     }
     return;
   }
-  // Reply gets the same hydration as sendAttachment so threaded sends with
-  // an attachment go through the resolver's localRoots/sandbox/size checks
-  // instead of forwarding raw paths to the channel runtime. Reply has its
-  // own `text`/`message` field, so don't fall back caption -> message.
   if (
     params.action !== "sendAttachment" &&
     params.action !== "setGroupIcon" &&
@@ -581,7 +572,6 @@ export async function hydrateAttachmentParamsForAction(params: {
         optimizeImages,
       });
     }
-    // The sandbox branch builds its own options, so apply the configured deny list for both here.
     const blockedHostnames = resolveOutboundMediaAccessForConfig(params.cfg)?.blockedHostnames;
     const media = await loadWebMedia(mediaSource, {
       ...mediaOptions,
@@ -622,7 +612,6 @@ export function parseJsonMessageParam(params: Record<string, unknown>, key: stri
   }
 }
 
-/** Normalization drops a captionless table; reject it before any part is sent. */
 export function requirePresentationTableCaptions(params: Record<string, unknown>): void {
   const blocks = asOptionalRecord(params.presentation)?.blocks;
   for (const block of Array.isArray(blocks) ? blocks : []) {

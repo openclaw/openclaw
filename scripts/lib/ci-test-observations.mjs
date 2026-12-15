@@ -19,8 +19,6 @@ const auditConfigGroups = [
   ],
 ];
 
-// Mixed commands run one process per config. Only the named failure-bearing
-// config may publish to their shared audit directory.
 export function resolveCiTestAuditConfig(configs) {
   return auditConfigGroups.find(
     ([expected]) =>
@@ -41,8 +39,6 @@ export const isObservationPath = (value) =>
   !/^[A-Za-z]:/u.test(value) &&
   value.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 
-// Compiled worker modules omit their source inputs from Vitest's native graph.
-// Keep these graphs unknown until the compiler provides a source projection.
 export const isObservationDependencyPath = (value) =>
   isObservationPath(value) && !value.startsWith(".artifacts/vitest-workers/");
 
@@ -217,7 +213,6 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
           counts.pending === 0 &&
           ["passed", "failed"].includes(outcome.state) &&
           (outcome.state === "failed") === counts.failed > 0;
-        // Native caches omit pool/runtime identity. Never share edges across incompatible runs.
         const unambiguous = cacheBindings.get(JSON.stringify([file.project, file.file])).size === 1;
         const dependencies = unambiguous
           ? dependenciesFor(dependencyRecord, file, event.dependencyRoot)
@@ -256,8 +251,6 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
   };
 }
 
-// Large native graphs repeat the same paths across many files. Compact only the
-// exchange representation; selection and model code keep resolved path arrays.
 export function compactTestObservations(observations) {
   const indexes = new Map();
   const dependencyPaths = [];

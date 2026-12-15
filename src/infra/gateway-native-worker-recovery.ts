@@ -22,7 +22,6 @@ export const reportGatewayRuntimeRecoveryOnly = (reason: string): GatewayRuntime
   reason: `Automatic runtime recovery is report-only: ${reason}`,
 });
 
-/** Worker owners retain native custody; only the registered process owner may restart. */
 export function requestGatewayNativeWorkerRecovery(
   params: GatewayNativeWorkerRecoveryRequest,
 ): Promise<GatewayRuntimeRecoveryResult> {
@@ -32,7 +31,6 @@ export function requestGatewayNativeWorkerRecovery(
       reportGatewayRuntimeRecoveryOnly("no Gateway process lifecycle owns recovery."),
     );
   }
-  // Native retirement can outlive the request's cancelled work scope.
   return runInDetachedAsyncContext(() =>
     Promise.resolve()
       .then(() => request(params))
@@ -44,7 +42,6 @@ export function requestGatewayNativeWorkerRecovery(
   );
 }
 
-/** Bind requests to the latest process owner without letting an earlier release clear its replacement. */
 export function registerGatewayNativeWorkerRecovery(
   request: GatewayNativeWorkerRecovery,
 ): () => void {

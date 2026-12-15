@@ -1,4 +1,3 @@
-// Exercise env.vars hot-reload end to end through the real Gateway config RPC and live agent turns.
 import http from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
@@ -248,7 +247,6 @@ it("hot-applies env.vars add, update, and removal via config.patch and updates l
   expect(process.env[API_KEY_ENV]).toBeUndefined();
   expect(process.env[AUX_ENV]).toBeUndefined();
 
-  // 1. Add a new env.vars block with a provider key and auxiliary env var.
   const addAck = await patchConfig({
     env: {
       vars: {
@@ -262,11 +260,9 @@ it("hot-applies env.vars add, update, and removal via config.patch and updates l
   expect(process.env[API_KEY_ENV]).toBe("sk-hot-v1");
   expect(process.env[AUX_ENV]).toBe("aux-v1");
 
-  // Run a real turn: the newly hot-reloaded env.vars key must authenticate against the provider.
   expect(await runTurn("hello v1", "env-hot-reload-turn-v1")).toMatchObject({ status: "ok" });
   expect(seenAuthHeaders).toEqual(["Bearer sk-hot-v1"]);
 
-  // 2. Rotate the key in place via env.vars without restarting.
   const rotateAck = await patchConfig({
     env: {
       vars: {
@@ -279,11 +275,9 @@ it("hot-applies env.vars add, update, and removal via config.patch and updates l
   expect(process.env[API_KEY_ENV]).toBe("sk-hot-v2");
   expect(process.env[AUX_ENV]).toBe("aux-v1");
 
-  // Run another real turn: the rotated key must reach the upstream provider immediately.
   expect(await runTurn("hello v2", "env-hot-reload-turn-v2")).toMatchObject({ status: "ok" });
   expect(seenAuthHeaders).toEqual(["Bearer sk-hot-v1", "Bearer sk-hot-v2"]);
 
-  // 3. Remove an env.vars key via JSON merge-patch null without restarting.
   const removeAck = await patchConfig({
     env: {
       vars: {
@@ -296,7 +290,6 @@ it("hot-applies env.vars add, update, and removal via config.patch and updates l
   expect(process.env[API_KEY_ENV]).toBe("sk-hot-v2");
   expect(process.env[AUX_ENV]).toBeUndefined();
 
-  // 4. Direct on-disk config file edit of env.vars also hot-applies via the watcher.
   await state.writeConfig({
     ...baseConfig,
     env: {
@@ -309,7 +302,6 @@ it("hot-applies env.vars add, update, and removal via config.patch and updates l
   expect(await runTurn("hello v3", "env-hot-reload-turn-v3")).toMatchObject({ status: "ok" });
   expect(seenAuthHeaders).toEqual(["Bearer sk-hot-v1", "Bearer sk-hot-v2", "Bearer sk-hot-v3"]);
 
-  // 5. Verify no restart signal, no recovery restart, and the WebSocket connection stayed live.
   expect(restartSignal).not.toHaveBeenCalled();
   expect(hotReloadRecovery).not.toHaveBeenCalled();
   expect(connectionClosed).not.toHaveBeenCalled();
@@ -339,8 +331,6 @@ it("still requires a Gateway restart for env.shellEnv and startup/selector env.v
     gateway: {
       mode: "local",
       bind: "loopback",
-      // Mode "off" keeps restart-required patches from signaling the test process while
-      // still exercising the real config.patch restart requirement calculation.
       reload: { mode: "off" },
     },
     agents: {
@@ -398,7 +388,6 @@ it("still requires a Gateway restart for env.shellEnv and startup/selector env.v
     expect(ack.sentinel.payload.stats.requiresRestart).toBe(true);
   }
 
-  // Process-stable Gateway selectors are rejected outright during reload.
   const beforeSelector = await gateway.request<{ hash: string }>("config.get", {});
   await expect(
     gateway.request<ConfigPatchAck>("config.patch", {

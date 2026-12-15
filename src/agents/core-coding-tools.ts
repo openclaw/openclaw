@@ -64,7 +64,6 @@ const processAction: AgentToolActionDescriptor = Object.freeze({
   operation: "process",
 });
 
-/** Route only selected workspace Skills; their paths never name Gateway files. */
 function wrapWorkspaceSkillRead(
   localRead: AnyAgentTool<ReadToolDetails>,
   skills: SkillReadResources["skills"] | undefined,
@@ -176,7 +175,6 @@ type CoreCodingToolsOptions = {
   includeBaseCodingTools: boolean;
   shellTools: "disabled" | "patch-only" | "full";
   workspaceOnly: boolean;
-  /** Keep participant access within this root, except exact-session attachment reads. */
   strictWorkspaceRoot?: boolean;
   readOnly: boolean;
   sandbox?: SandboxContext;
@@ -197,7 +195,6 @@ type CoreCodingToolsOptions = {
   recordToolPrepStage?: (name: string) => void;
 };
 
-/** Materialize only the core file and shell families selected by the runtime owner. */
 export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgentTool[] {
   const spillOwner = options.spillOwner;
   const sandbox = options.sandbox;
@@ -243,8 +240,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         }))
       : [];
 
-  // Older external SDK bridges predate pathMappings. Only absence selects
-  // their reconstructed admission; a supplied empty table is authoritative.
   const sandboxFileMounts =
     sandbox &&
     ((options.includeBaseCodingTools && options.workspaceOnly) ||
@@ -259,8 +254,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           relativePathInsideSandboxRoot(sandbox.containerWorkdir, mount.containerRoot) !== null,
       )
     : [];
-  // Declared mount read exceptions do not grant writes or enumeration outside
-  // the container workspace. Both sets reuse the same effective selection.
   const sandboxReadMounts = options.strictWorkspaceRoot
     ? sandboxFileMounts.filter(
         (mount) =>
@@ -318,9 +311,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         operations: listingOperations,
         modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
       });
-      // Skill-content read exceptions do not grant directory enumeration outside the workspace.
       const guardedLs = guardWorkspaceTool(ls);
-      // Resolve the default directory before the guard as well as execution.
       base.push(
         bindAgentToolReplaySafety(
           sandboxRoot
@@ -374,8 +365,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
               },
         )
       : read;
-    // Relative read semantics (including optional daily journals) run before
-    // the guard forwards its checked absolute path to the filesystem reader.
     const wrapped = sandboxRoot
       ? guarded
       : createOpenClawReadTool(guarded, {

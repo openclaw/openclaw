@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-// Proxy CA installer tests keep macOS trust changes behind explicit CLI args.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";

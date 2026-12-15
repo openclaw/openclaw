@@ -77,7 +77,9 @@ export function preparePendingInputQueueItems(
         serverQueued: true,
         sendError: input.steerOutcome
           ? preparation.t("chat.pendingInputs.steerRefused." + input.steerOutcome.reason)
-          : undefined,
+          : input.stuck
+            ? preparation.t("chat.pendingInputs.stuck")
+            : undefined,
         removing: cancelling?.has(input.id),
         cancelled: input.state === "cancelled" ? true : undefined,
         sender: normalizedMessage.sender ?? undefined,
@@ -120,10 +122,8 @@ export function preparePendingInputItems(
   preparation: PendingInputPreparation,
   { workspaceSyncPendingRunIds = [], workerSetupPending, canResend }: PendingInputDisplayOptions,
 ): ChatItem[] {
-  // Custody records stay outside active-run ordering until the writer promotes them.
   const items: ChatItem[] = [];
   for (const input of inputs) {
-    // Legacy interrupted custody is retained in storage but has no presentation.
     if (input.endCause === "revoked" || (input.state !== "queued" && input.state !== "cancelled")) {
       continue;
     }
@@ -141,8 +141,6 @@ export function preparePendingInputItems(
           preview: describePendingInputPreview(input.message, preparation),
         }
       : undefined;
-    // Custody keeps submission correlation outside the message; use it for
-    // presentation without inventing transcript or execution identity.
     items.push(
       ...buildMessageItems([input.message], () =>
         input.runId ? `send:${input.runId}` : `pending-input:${input.id}`,
@@ -162,13 +160,8 @@ export function preparePendingInputItems(
 }
 
 type PendingInput = ChatPendingInputsPage["items"][number];
-/**
- * Steers waiting on one run drain together, so one row speaks for all of them:
- * Send now on the newest sendable steer, otherwise Steering… on the newest.
- */
 type SteerRow = { newest?: true; sendNow?: true; deferToSendNow?: true };
 export type PendingSteer = PendingInput & SteerRow;
-// Stable copies keep transcript memo dependencies unchanged until a row moves.
 const markedSteers = new WeakMap<PendingInput, PendingSteer>();
 
 function markSteer(input: PendingInput, row: SteerRow): PendingSteer {

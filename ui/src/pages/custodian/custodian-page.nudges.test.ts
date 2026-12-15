@@ -308,7 +308,6 @@ describe("custodian page nudges", () => {
       if (chatCalls === 1) {
         return Promise.resolve(questionReply());
       }
-      // Rejoin supplies the authoritative state after an unknown outcome.
       return Promise.resolve(chatReply("Welcome back.", { sessionId: params.sessionId }));
     });
     const { page, setGatewaySnapshot, emitHealth } = await mountCaretaker(request);
@@ -323,7 +322,6 @@ describe("custodian page nudges", () => {
     await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
     pendingQuestion.resolve(chatReply("Moving on."));
 
-    // The authoritative rejoin wins over the interrupted reply.
     await waitForFast(() => expect(page.textContent).toContain("Welcome back."));
     expect(page.textContent).not.toContain("Moving on.");
     const action = nudgeAction(page);

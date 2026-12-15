@@ -1,4 +1,3 @@
-// ClawHub plugin docs tests validate plugin documentation examples.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -16,6 +15,11 @@ const pluginDocs = [
   path.join(DOCS_ROOT, "plugins", "sdk-provider-plugins", "media-and-search.md"),
 ];
 
+async function readPluginPackageSnippet(): Promise<unknown> {
+  const file = path.join(DOCS_ROOT, "snippets", "plugin-publish", "minimal-package.json");
+  return JSON.parse(await fs.readFile(file, "utf8"));
+}
+
 function extractNamedJsonBlock(markdown: string, label: string) {
   const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const match = markdown.match(
@@ -32,12 +36,7 @@ function extractNamedJsonBlock(markdown: string, label: string) {
 
 describe("ClawHub plugin docs", () => {
   it("keeps the canonical plugin-publish snippets contract-valid", async () => {
-    const packageJson = JSON.parse(
-      await fs.readFile(
-        path.join(DOCS_ROOT, "snippets", "plugin-publish", "minimal-package.json"),
-        "utf8",
-      ),
-    ) as unknown;
+    const packageJson = await readPluginPackageSnippet();
     const pluginManifest = JSON.parse(
       await fs.readFile(
         path.join(DOCS_ROOT, "snippets", "plugin-publish", "minimal-openclaw.plugin.json"),
@@ -63,12 +62,7 @@ describe("ClawHub plugin docs", () => {
   });
 
   it("keeps the canonical package snippet embedded in the primary plugin docs", async () => {
-    const snippet = JSON.parse(
-      await fs.readFile(
-        path.join(DOCS_ROOT, "snippets", "plugin-publish", "minimal-package.json"),
-        "utf8",
-      ),
-    ) as unknown;
+    const snippet = await readPluginPackageSnippet();
     const buildingPlugins = await fs.readFile(
       path.join(DOCS_ROOT, "plugins", "building-plugins.md"),
       "utf8",

@@ -55,7 +55,6 @@ it("keeps navigation usable after narration fails and shows the first update dur
   sidebar.sidebarLiveActivity = false;
   await sidebar.updateComplete;
   sidebar.sessionsShowPreview = true;
-  // The Gateway can deliver one update before the lazy factory returns its owner.
   narration.beforeCreate.mockImplementationOnce(() =>
     gateway.publishEvent("chat", {
       sessionKey: "agent:main:run",

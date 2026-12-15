@@ -28,20 +28,24 @@ const observation = vi.hoisted(() => ({
   settled: (_error?: unknown) => {},
 }));
 
-// Hold existing async owner hooks; all installation, auth, storage, and activation remain real.
 vi.mock("../plugins/management-mutations.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugins/management-mutations.js")>();
   return {
     ...actual,
     installManagedPlugin: async (params: Parameters<typeof actual.installManagedPlugin>[0]) => {
       let effects = 0;
+      const consent = params.onCapabilityConsent;
       try {
         const result = await actual.installManagedPlugin({
           ...params,
-          onCapabilityConsent: async (review) => {
-            await observation.pause("stage");
-            return await params.onCapabilityConsent!(review);
-          },
+          ...(consent
+            ? {
+                onCapabilityConsent: async (review) => {
+                  await observation.pause("stage");
+                  return await consent(review);
+                },
+              }
+            : {}),
           beforePersistentEffect: async () => {
             if (++effects === 2) {
               await observation.pause("index");
@@ -120,7 +124,6 @@ describe("gateway plugin install authority", () => {
     try {
       server = await startGatewayServerCore(port, { controlUiEnabled: false });
       await server.startupSettled;
-      // Post-ready registry maintenance owns the lease that plugin installs refuse to wait for.
       await maintenanceSettled.promise;
     } finally {
       observer.mockRestore();
@@ -158,7 +161,6 @@ describe("gateway plugin install authority", () => {
         deviceIdentity: null,
         scopes: ["operator.admin"],
         ...options,
-        // Each connection presents only its declared credential, never a cached fallback.
         hostDeps: {
           loadDeviceAuthToken: () => null,
           storeDeviceAuthToken: () => {},
@@ -176,8 +178,13 @@ describe("gateway plugin install authority", () => {
     return { client, closed: closed.promise };
   }
 
-  async function openDeviceTokenClient(pluginId: string) {
-    const client = { clientName: "test", mode: "test" } as const;
+  async function openDeviceTokenClient(
+    pluginId: string,
+    client: { clientName: "test" | "cli"; mode: "test" | "cli" } = {
+      clientName: "test",
+      mode: "test",
+    },
+  ) {
     const { identity, issued: rotated } = await pairOperatorDeviceFixture({
       identityPath: state.path(`${pluginId}-identity`, "client", "credentials.sqlite"),
       scopes: ["operator.admin"],
@@ -199,6 +206,54 @@ describe("gateway plugin install authority", () => {
     return { ...connection, deviceId: identity.deviceId, reconnect: () => connect(credentials) };
   }
 
+  async function writeProbePlugin(pluginId: string) {
+    const sourceDir = `sources/${pluginId}`;
+    await state.writeJson(`${sourceDir}/package.json`, {
+      name: pluginId,
+      version: "1.0.0",
+      openclaw: { extensions: ["./index.cjs"] },
+    });
+    await state.writeJson(`${sourceDir}/openclaw.plugin.json`, {
+      id: pluginId,
+      activation: { onStartup: true },
+      contracts: { tools: [`${pluginId.replaceAll("-", "_")}_probe`] },
+      configSchema: { type: "object", additionalProperties: false },
+    });
+    await state.writeText(
+      `${sourceDir}/index.cjs`,
+      `module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
+      api.registerGatewayMethod(${JSON.stringify(`${pluginId}.probe`)}, ({respond}) => respond(true, {active: true}));
+      api.registerTool({name: ${JSON.stringify(`${pluginId.replaceAll("-", "_")}_probe`)}, description: "Report readiness", parameters: {type: "object", properties: {}}, execute: async () => ({content: [{type: "text", text: "ready"}]})});
+    }};`,
+    );
+    return state.statePath(sourceDir);
+  }
+
+  it("requires the CLI's capability review before installing through the Gateway", async () => {
+    const pluginId = "cli-review";
+    const request = { source: "local", path: await writeProbePlugin(pluginId) };
+    const cli = await openDeviceTokenClient(pluginId, { clientName: "cli", mode: "cli" });
+    await expect(cli.client.request("plugins.install", request)).rejects.toMatchObject({
+      details: { capabilityConsentCode: "PLUGIN_CAPABILITY_CONSENT_REQUIRED", pluginId },
+    });
+    expect((await readPersistedInstalledPluginIndexInstallRecordsAsync())?.[pluginId]).toBe(
+      undefined,
+    );
+    const { reviewToken } = await cli.client.request<{ reviewToken?: string }>("plugins.inspect", {
+      pluginId,
+    });
+    expect(reviewToken).toEqual(expect.any(String));
+    await expect(
+      cli.client.request("plugins.install", {
+        ...request,
+        acknowledgeCapabilities: { reviewToken },
+      }),
+    ).resolves.toMatchObject({ ok: true, runtime: { generation: expect.any(Number) } });
+    const records = await readPersistedInstalledPluginIndexInstallRecordsAsync();
+    expect(records?.[pluginId]?.acceptedSurfaceHash).toBe(reviewToken);
+    await expect(cli.client.request(`${pluginId}.probe`)).resolves.toEqual({ active: true });
+  });
+
   it("does not revive a disconnected request when shared auth rotates away and back", async () => {
     const requester = await connect({ token: OLD_TOKEN });
     const reached = createDeferredCore();
@@ -217,7 +272,6 @@ describe("gateway plugin install authority", () => {
       await requester.client.stopAndWait();
       const config = structuredClone(getRuntimeConfig());
       for (const token of ["shared-token-replacement", OLD_TOKEN]) {
-        // External config publication exercises the managed reload's own client iterator.
         await state.writeConfig({
           ...config,
           gateway: { ...config.gateway, auth: { mode: "token", token } },
@@ -244,26 +298,7 @@ describe("gateway plugin install authority", () => {
     "$label preserves the initiating authority at $phase",
     async ({ label, phase, action }) => {
       const pluginId = `authority-${label}`;
-      const sourceDir = `sources/${pluginId}`;
-      const source = state.statePath(sourceDir);
-      await state.writeJson(`${sourceDir}/package.json`, {
-        name: pluginId,
-        version: "1.0.0",
-        openclaw: { extensions: ["./index.cjs"] },
-      });
-      await state.writeJson(`${sourceDir}/openclaw.plugin.json`, {
-        id: pluginId,
-        activation: { onStartup: true },
-        contracts: { tools: [`${pluginId.replaceAll("-", "_")}_probe`] },
-        configSchema: { type: "object", additionalProperties: false },
-      });
-      await state.writeText(
-        `${sourceDir}/index.cjs`,
-        `module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
-      api.registerGatewayMethod(${JSON.stringify(`${pluginId}.probe`)}, ({respond}) => respond(true, {active: true}));
-      api.registerTool({name: ${JSON.stringify(`${pluginId.replaceAll("-", "_")}_probe`)}, description: "Report readiness", parameters: {type: "object", properties: {}}, execute: async () => ({content: [{type: "text", text: "ready"}]})});
-    }};`,
-      );
+      const source = await writeProbePlugin(pluginId);
       const admin = await connect({ token: OLD_TOKEN });
       const device = await openDeviceTokenClient(pluginId);
       const reached = createDeferredCore();
@@ -277,7 +312,6 @@ describe("gateway plugin install authority", () => {
       };
       observation.settled = (error) => finished.resolve({ error });
       const request = device.client.request("plugins.install", { source: "local", path: source });
-      // A disconnected socket loses its reply; the started install still settles.
       const reply = request.then(
         (result) => ({ result }),
         (error: unknown) => ({ error }),
@@ -293,7 +327,6 @@ describe("gateway plugin install authority", () => {
         );
         if (action === "disconnect") {
           await device.client.stopAndWait();
-          // A fresh connection remains possible without treating ordinary disconnect as revocation.
           await device.reconnect();
         }
         release.resolve();

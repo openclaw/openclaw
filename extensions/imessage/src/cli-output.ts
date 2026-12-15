@@ -1,4 +1,3 @@
-// Bounded one-shot iMessage CLI execution shared by action and send surfaces.
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { expandIMessageUserPath } from "./cli-path.js";

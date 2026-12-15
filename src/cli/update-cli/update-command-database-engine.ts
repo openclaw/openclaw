@@ -1,7 +1,6 @@
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 
-/** Read authored update configuration without selecting or opening a database. */
 async function readUpdateDatabaseEngineConfig(env: NodeJS.ProcessEnv) {
   const [
     { cloneEnvWithPlatformSemantics },
@@ -37,7 +36,6 @@ export async function withUpdateDatabaseEngine<T>(
   const { configEnv, snapshot, readFailed, sourceInvalid } =
     await readUpdateDatabaseEngineConfig(env);
   if (readFailed || sourceInvalid) {
-    // Preview preflight reports the refusal without inferring an engine from unreadable config.
     if (opts?.dryRun) {
       return await run(false, readFailed ? undefined : snapshot);
     }
@@ -53,7 +51,6 @@ async function withConfiguredUpdateDatabaseEngine<T>(
   env: NodeJS.ProcessEnv,
   run: () => Promise<T>,
 ): Promise<T> {
-  // Candidate Doctor owns config recovery; admission only needs the authored engine choice.
   const [{ resolveDatabaseEngineSelection }, { withDatabaseEngineSelection }] = await Promise.all([
     import("../../infra/database-engine/config.js"),
     import("../../infra/database-engine/context.js"),
@@ -66,7 +63,6 @@ async function withConfiguredUpdateDatabaseEngine<T>(
   });
 }
 
-/** Record acceptance on the shared-state owner before admitting work that can touch other stores. */
 export async function withUpdateFinishDatabaseEngines<T>(
   env: NodeJS.ProcessEnv,
   recordHistory: () => T,

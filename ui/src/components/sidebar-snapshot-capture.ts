@@ -89,7 +89,6 @@ export function captureSidebarSnapshotModel(
   sections: SidebarVisibleSections["sections"],
 ): SidebarSnapshotModel | null {
   const windowKeys = host.scroll?.windowKeys();
-  // Capture the resting sidebar so startup never shows a transient drop target.
   if (!windowKeys || host.sessionOrganizer.draggingSession) {
     return null;
   }
@@ -128,7 +127,6 @@ export function captureSidebarSnapshotModel(
       mainKey: agents.mainKey,
       scope: agents.scope,
     },
-    // The read receipt is not a display change.
     roster: { ...bootRoster, result: { ...bootRoster.result, ts: 0 } },
     mode: host.sidebarAgentsMode,
     grouping: host.effectiveSessionsGrouping(),

@@ -1,10 +1,3 @@
-// Synthetic owner benchmark, no Gateway or provider I/O. Run each process for
-// --mode stable, changed, or drop; alternate base/candidate five times per mode.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/prompt-cache-facts-measure.ts
-//   --owner /absolute/owner.ts --iterations 2000 --mode stable [--allocation]
-// CPU runs are untraced. Allocation runs sample collected objects separately.
-// Acceptance: unchanged requests do no fact hashing; report attribution cost on
-// changed/drop requests honestly. This diagnostic is not a claimed speedup.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

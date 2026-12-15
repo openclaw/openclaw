@@ -47,6 +47,18 @@ const usage = (key: string, sessionId = key, contextWeight = report) => ({
   sessions: [{ key: `agent:main:${key}`, sessionId, contextWeight }],
 });
 type ContextGateway = ReturnType<typeof createApplicationGateway>["gateway"];
+function usageGateway(request: ReturnType<typeof createGatewayRequestMock>) {
+  const { gateway, publish } = createApplicationGateway();
+  const client = createTestGatewayClient(request);
+  publish({
+    ...gateway.snapshot,
+    phase: "connected",
+    client,
+    hello: gatewayHelloForMethods(["sessions.usage"]),
+  });
+  return { gateway, publish, client };
+}
+
 function mountPage(gateway: ContextGateway, key = "first", empty = false, compact = false) {
   return mountSolid(() => (
     <ChatContextPanel
@@ -101,14 +113,7 @@ it("keeps total usage when session replacement rejects a report from another inc
   const request = createGatewayRequestMock()
     .mockReturnValueOnce(first.promise)
     .mockResolvedValue(usage("second", "retired"));
-  const { gateway, publish } = createApplicationGateway();
-  const client = createTestGatewayClient(request);
-  publish({
-    ...gateway.snapshot,
-    phase: "connected",
-    client,
-    hello: gatewayHelloForMethods(["sessions.usage"]),
-  });
+  const { gateway } = usageGateway(request);
   const [session, setSession] = createSignal<GatewaySessionRow>({
     key: "agent:main:first",
     kind: "direct",
@@ -142,19 +147,74 @@ it("keeps total usage when session replacement rejects a report from another inc
   expect(total.getAttribute("aria-valuetext")).toBe("~80k of 1M tokens");
 });
 
+it("keeps one pending read while the token count moves and shows its breakdown", async () => {
+  const pending = createDeferredCore<ReturnType<typeof usage>>();
+  const request = createGatewayRequestMock()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue(usage("first"));
+  const { gateway } = usageGateway(request);
+  const [used, setUsed] = createSignal(50000);
+  const view = mountSolid(() => (
+    <ChatContextBreakdown
+      gateway={gateway}
+      session={{ key: "agent:main:first", kind: "direct", sessionId: "first" }}
+      used={used()}
+      limit={1000000}
+      popover
+    />
+  ));
+  await expect.poll(() => request.mock.calls.length).toBe(1);
+  const signal = (request.mock.calls[0]?.[2] as { signal?: AbortSignal } | undefined)?.signal;
+  for (const next of [60000, 70000]) {
+    setUsed(next);
+    flush();
+  }
+  expect(signal?.aborted).not.toBe(true);
+  expect(request).toHaveBeenCalledTimes(1);
+  pending.resolve(usage("first"));
+  await expect
+    .poll(() => {
+      flush();
+      return view.container.querySelectorAll("[data-context-category]").length;
+    })
+    .toBeGreaterThan(0);
+});
+
+it("rereads on reopen when the token count moved and returned while the ring was closed", async () => {
+  const request = createGatewayRequestMock().mockResolvedValue(usage("first"));
+  const { gateway } = usageGateway(request);
+  const [used, setUsed] = createSignal(50000);
+  const [presented, setPresented] = createSignal(true);
+  mountSolid(() => (
+    <ChatContextBreakdown
+      gateway={gateway}
+      session={{ key: "agent:main:first", kind: "direct", sessionId: "first" }}
+      used={used()}
+      limit={1000000}
+      presented={presented()}
+      popover
+    />
+  ));
+  await expect.poll(() => request.mock.calls.length).toBe(1);
+  setPresented(false);
+  flush();
+  for (const next of [58000, 50000]) {
+    setUsed(next);
+    flush();
+  }
+  expect(request).toHaveBeenCalledTimes(1);
+  setPresented(true);
+  flush();
+  await expect.poll(() => request.mock.calls.length).toBe(2);
+});
+
 it("offers retry after a rejected read and keeps loading until recovery settles", async () => {
   const first = createDeferredCore<ReturnType<typeof usage>>();
   const retry = createDeferredCore<ReturnType<typeof usage>>();
   const request = createGatewayRequestMock(() =>
     request.mock.calls.length === 1 ? first.promise : retry.promise,
   );
-  const { gateway, publish } = createApplicationGateway();
-  publish({
-    ...gateway.snapshot,
-    phase: "connected",
-    client: createTestGatewayClient(request),
-    hello: gatewayHelloForMethods(["sessions.usage"]),
-  });
+  const { gateway } = usageGateway(request);
   const view = mountPage(gateway, "current");
   await expect.poll(() => request.mock.calls.length).toBe(1);
   first.reject(new Error("Context read failed"));
@@ -220,14 +280,7 @@ it("reports only the current manual refresh failure after reconnect", async () =
     .mockResolvedValueOnce(usage("first"))
     .mockReturnValueOnce(stale.promise)
     .mockRejectedValue(denied);
-  const { gateway, publish } = createApplicationGateway();
-  const client = createTestGatewayClient(request);
-  publish({
-    ...gateway.snapshot,
-    phase: "connected",
-    client,
-    hello: gatewayHelloForMethods(["sessions.usage"]),
-  });
+  const { gateway, publish, client } = usageGateway(request);
   const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
   const view = mountPage(gateway);
   try {

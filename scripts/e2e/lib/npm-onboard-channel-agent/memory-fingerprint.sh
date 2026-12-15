@@ -9,13 +9,13 @@ record_onboard_memory() {
     node "$recorder" "$@" || status=$?
     case "$status" in
       0) ;;
-      80) exit 0 ;; # Product failed; the recorder persisted its observation.
+      80) exit 0 ;;
       *) exit "$status" ;;
     esac
   }
 
   record_memory_step onboard "${onboard_args[@]}" --workspace "$workspace"
-  # Change only the destination, never inject a key that bypasses the saved account.
+
   openclaw config set models.providers.openai '{"baseUrl":"http://127.0.0.1:'"$MOCK_PORT"'/v1","api":"openai-responses","models":[],"request":{"allowPrivateNetwork":true}}' --strict-json
   mkdir -p "$workspace/memory"
   printf '%s\n' "$QA_MEMORY_NOTE" >"$workspace/memory/2026-12-01.md"

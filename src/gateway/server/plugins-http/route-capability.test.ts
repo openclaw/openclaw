@@ -1,6 +1,3 @@
-/**
- * Plugin node-capability route matching and surface listing tests.
- */
 import { describe, expect, it } from "vitest";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import type { PluginRegistry } from "../../../plugins/registry.js";

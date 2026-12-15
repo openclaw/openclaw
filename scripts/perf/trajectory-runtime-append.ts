@@ -1,24 +1,3 @@
-/**
- * Synthetic trajectory append owner benchmark; no Gateway or real user state.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/trajectory-runtime-append.ts \
- *   --state-dir "$PWD/.local/trajectory-append-candidate" --iterations 200 --mode timing
- * Repeat with fresh directories and --mode allocation or counts. Only timing mode
- * measures untraced CPU/transaction holds; counts instruments native iterator rows.
- * Defaults: 10,000 sessions, 30 events per cold session, a full 10 MiB hot window.
- * --hot-sessions 21 interleaves full windows through the physical owner facts cache.
- * --cold discards window facts before every append; --lifecycle-churn publishes
- * an unrelated session removal. --cold-pages releases SQLite's page cache before
- * each append (the OS cache remains warm). Use two hot sessions for competing windows.
- * Acceptance: fewer payload-row visits and lower cold CPU/allocation and writer
- * holds, identical retained sequence ranges, no material warm regression.
- * Use --iterations 2000 for longer passes. Alternate base/candidate launch order.
- * For a sparse baseline overlay, preserve changed modules at repository-relative
- * paths, set OPENCLAW_BENCH_BASELINE_DIR, and add
- * --import ./scripts/perf/worker-retained-heap-preload.ts after the TSX preload.
- * Seeding, warmup, forced GC, query plans, and readback are outside measurement.
- * This exercises the actual append owner and transaction boundary, not transport,
- * worker queueing, or active global retention. Sampled allocation includes GC'd objects.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

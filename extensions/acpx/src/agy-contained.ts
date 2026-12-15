@@ -48,6 +48,12 @@ process.stdin.on("end", () => {
 });
 `;
 
+export function buildAgyContainedToolGuidance(hasOpenClawTools: boolean): string {
+  return hasOpenClawTools
+    ? "Antigravity built-in tools are disabled in this turn. Use only tools from the `openclaw` MCP server."
+    : "Antigravity built-in tools are disabled in this turn and no other tools are available. Answer without calling tools.";
+}
+
 function buildAgyContainedHooks(denyScriptPath: string): string {
   const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
   return `${JSON.stringify({
@@ -172,7 +178,7 @@ async function buildContainedRoot(root: string): Promise<void> {
   await assertOutsideWorkspace(cwd);
 }
 
-function isNativeAgyLaunch(command: readonly string[]): boolean {
+export function isNativeAgyLaunch(command: readonly string[]): boolean {
   const native = resolveNativeCliLaunch("antigravity");
   return (
     native !== undefined &&

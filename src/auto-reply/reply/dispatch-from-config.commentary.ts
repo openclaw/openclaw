@@ -1,6 +1,5 @@
 import type { ReplyPayload } from "../reply-payload.js";
 
-/** Coalesce repeated item snapshots and flush commentary ahead of the final reply. */
 export function createDispatchCommentaryProgress(params: {
   shouldSendToolSummaries: () => Promise<boolean>;
   shouldSuppressDelivery: () => Promise<boolean>;
@@ -45,7 +44,6 @@ export function createDispatchCommentaryProgress(params: {
         pendingCommentaryProgress.itemId === itemId) ||
         pendingCommentaryProgress.text.trim() === text.trim());
     if (!text.trim()) {
-      // Empty commentary retracts a buffered item before it has been sent.
       if (updatesBufferedItem) {
         pendingCommentaryProgress = null;
       }

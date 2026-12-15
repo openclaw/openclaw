@@ -1,6 +1,3 @@
-// Request headers toward the Gateway: client-supplied forwarding and identity
-// headers are removed (protocol rules), then the ingress contract headers are
-// set from facts the child authenticated itself, never from the client.
 import {
   HOP_BY_HOP_HEADERS,
   INGRESS_HEADERS,
@@ -8,18 +5,13 @@ import {
   type HeaderPair,
 } from "../../../../packages/openclaw-id-protocol/src/index.js";
 
-/** Facts the child attaches to every proxied request. */
 export type IngressFacts = {
-  /** Authenticated peer key W, `iroh:<hex>`, from the QUIC handshake. */
   peerKey: string;
-  /** Per-boot token proving the request came through the supervised child. */
   proxyToken: string;
-  /** Synthetic per-device address (never loopback). */
   peerAddress: string;
   forwardedProto: "http" | "https";
 };
 
-/** Builds upstream headers for node:http / ws (repeated names become arrays). */
 export function upstreamHeaders(
   pairs: HeaderPair[],
   facts: IngressFacts,
@@ -45,7 +37,6 @@ export function upstreamHeaders(
 
 const HOP_BY_HOP = new Set<string>(HOP_BY_HOP_HEADERS);
 
-/** Converts node:http rawHeaders into [name, value] pairs without hop-by-hop headers. */
 export function responseHeaders(rawHeaders: string[]): HeaderPair[] {
   const pairs: HeaderPair[] = [];
   for (let i = 0; i + 1 < rawHeaders.length; i += 2) {

@@ -12,7 +12,6 @@ function stallProbeSpin() {
 if (isMainThread) {
   const gatewayPort = process.env.OPENCLAW_TEST_STALL_GATEWAY_PORT;
   if (gatewayPort) {
-    // A preload exercises the actual dev Gateway's recorder only after its public readiness probe.
     const poll = async () => {
       if (
         !Object.getOwnPropertyDescriptor(
@@ -27,17 +26,13 @@ if (isMainThread) {
           clearInterval(timer);
           setImmediate(stallProbeSpin);
         }
-      } catch {
-        // Startup has not bound its port yet.
-      }
+      } catch {}
     };
     const timer = setInterval(() => {
       void poll();
     }, 250);
     timer.unref();
   } else {
-    // Advance only the owner's clock; the observer sees an overdue beat without a 30-second test.
-    // The real-bound harness omits this argument and waits for the production deadline.
     if (process.argv.includes("--fast")) {
       const now = performance.now.bind(performance);
       performance.now = () => now() - 30_000;

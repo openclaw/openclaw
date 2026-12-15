@@ -2,7 +2,6 @@ import { createMemo, Show } from "solid-js";
 
 const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-/** Shrink the shared prefix before the identifying end of a child name. */
 export function SubagentListName(props: { name: string }) {
   const split = createMemo(() => {
     const name = props.name;

@@ -390,6 +390,12 @@ internal fun ChatScreen(
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
+  val errorOffersRefresh by viewModel.chatErrorOffersRefresh.collectAsState()
+  val modelDiscoveryRetrying by viewModel.chatModelDiscoveryRetrying.collectAsState()
+  val refreshChat: () -> Unit = {
+    viewModel.refreshChat()
+    viewModel.refreshChatSessions(limit = 100)
+  }
   val talkStatusText by viewModel.talkModeStatusText.collectAsState()
   val talkMicrophoneMuted by viewModel.talkMicrophoneMuted.collectAsState()
   val pendingRunCount by viewModel.pendingRunCount.collectAsState()
@@ -926,10 +932,8 @@ internal fun ChatScreen(
         dismissDetails()
         startNewChat(true)
       },
-      onRefresh = {
-        viewModel.refreshChat()
-        viewModel.refreshChatSessions(limit = 100)
-      },
+      modelDiscoveryRetrying = modelDiscoveryRetrying,
+      onRefresh = refreshChat,
       onOpenDashboard = {
         dismissDetails()
         onOpenDashboard(sessionKey)
@@ -966,7 +970,19 @@ internal fun ChatScreen(
     errorText?.takeIf { it.isNotBlank() }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
-        body = userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
+        body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
+        trailingContent =
+          if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
+            {
+              ClawSecondaryButton(
+                text = if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh"),
+                onClick = refreshChat,
+                enabled = !modelDiscoveryRetrying,
+              )
+            }
+          } else {
+            null
+          },
       )
     }
     if (talkActive) {
@@ -1543,6 +1559,7 @@ private fun ChatHeader(
   branches: List<SessionBranch>,
   branchSwitchEnabled: Boolean,
   onNewChatInWorktree: () -> Unit,
+  modelDiscoveryRetrying: Boolean,
   onRefresh: () -> Unit,
   onOpenDashboard: () -> Unit,
   onOpenBrowser: (() -> Unit)?,
@@ -1676,7 +1693,15 @@ private fun ChatHeader(
           onDismissRequest = { actionsMenuExpanded = false },
           items =
             buildList {
-              add(FoldAwareMenuItem("refresh", nativeString("Refresh chat"), onRefresh, Icons.Default.Refresh))
+              add(
+                FoldAwareMenuItem(
+                  "refresh",
+                  if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh chat"),
+                  onRefresh,
+                  Icons.Default.Refresh,
+                  enabled = !modelDiscoveryRetrying,
+                ),
+              )
               add(
                 FoldAwareMenuItem(
                   "context",

@@ -35,7 +35,6 @@ export type { AriaSnapshotNode, RawAXNode } from "./cdp-ax.js";
 export { snapshotRoleViaCdp } from "./cdp-role-snapshot.js";
 export { type CdpActionTimeouts, waitForCdpCommittedNavigationUrl } from "./cdp-page-session.js";
 
-/** Read committed document identities from a page-level CDP target. */
 export async function getDocumentIdentitiesViaCdp(opts: {
   wsUrl: string;
   lookup?: typeof dnsLookupCb;
@@ -64,7 +63,6 @@ export async function getCurrentHistoryUrlViaCdp(opts: {
   });
 }
 
-/** Chrome emits Inspector.targetCrashed before acknowledging Inspector.enable on a dead page. */
 export async function readCdpTargetCrashState(opts: {
   wsUrl: string;
   lookup?: typeof dnsLookupCb;
@@ -88,7 +86,6 @@ export async function readCdpTargetCrashState(opts: {
     return crashed;
   } catch {
     opts.signal?.throwIfAborted();
-    // A failed connection says nothing about the renderer. Let the requested action proceed.
     return undefined;
   }
 }
@@ -99,9 +96,8 @@ export async function captureScreenshot(
     lookup?: typeof dnsLookupCb;
     fullPage?: boolean;
     format?: "png" | "jpeg";
-    quality?: number; // jpeg only (0..100)
+    quality?: number;
     timeoutMs?: number;
-    /** Effective launch mode recorded on the owned Chrome process, when known. */
     headless?: boolean;
   },
 ): Promise<ScreenshotCapture> {
@@ -111,8 +107,6 @@ export async function captureScreenshot(
       await withCdpDocumentRead(send, opts, async () => {
         await send("Page.enable");
 
-        // Headless background tabs need activation to produce a frame. Preserve
-        // focus only when the browser process is authoritatively known headed.
         if (opts.headless !== false) {
           await send("Page.bringToFront").catch(() => {});
         }
@@ -134,8 +128,6 @@ export async function captureScreenshot(
                 })) as { result?: { value?: unknown } }
               ).result?.value,
             );
-        // This path has no Playwright viewport owner. Chromium captures the whole
-        // document without changing its layout; emulated pages use their owner session.
         const result = (await send("Page.captureScreenshot", {
           format,
           ...(quality !== undefined ? { quality } : {}),
@@ -157,17 +149,13 @@ export async function captureScreenshot(
   );
 }
 
-/** Create a new browser target after applying navigation and CDP SSRF policy. */
 export async function createTargetViaCdp(opts: {
   cdpUrl: string;
   url: string;
-  /** The profile's CDP policy for the endpoint and its discovery. */
   cdpPolicy: SsrFPolicy;
-  /** The page navigation policy for `url`. */
   ssrfPolicy?: SsrFPolicy;
   timeouts?: CdpActionTimeouts;
   signal?: AbortSignal;
-  /** Wait for the created document to finish navigation and return its authoritative URL. */
   waitForNavigationResult?: boolean;
   allowOperatorPages?: true;
 }): Promise<{ targetId: string; finalUrl?: string }> {
@@ -219,7 +207,7 @@ export async function createTargetViaCdp(opts: {
         candidateWsUrl,
         async (send) => {
           opts.signal?.throwIfAborted();
-          const params = { url: opts.url, background: true }; // Target-id selection must not activate browser UI.
+          const params = { url: opts.url, background: true };
           const created = (await send("Target.createTarget", params)) as { targetId?: string };
           const targetId = created?.targetId?.trim() ?? "";
           if (!targetId) {
@@ -236,8 +224,6 @@ export async function createTargetViaCdp(opts: {
             opts.signal?.throwIfAborted();
             return finalUrl ? { targetId, finalUrl } : { targetId };
           } catch (error) {
-            // The caller cannot compensate until it receives this id. Keep cleanup
-            // on the creating socket, independent of cancellation, before releasing it.
             await send("Target.closeTarget", { targetId }).catch(() => {});
             throw error;
           }
@@ -270,7 +256,6 @@ export function formatAriaSnapshot(nodes: RawAXNode[], limit: number): AriaSnaps
     }
   }
 
-  // Heuristic: pick a root-ish node (one that is not referenced as a child), else first.
   const referenced = new Set<string>();
   for (const n of nodes) {
     for (const c of n.childIds ?? []) {

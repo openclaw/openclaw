@@ -12,10 +12,6 @@ import type {
   UsageCostWorkerSession,
 } from "./session-cost-usage-worker.types.js";
 
-/**
- * Overview worker input with each SQLite store named once. Worker inputs share the
- * pool's input-byte budget; a session's marker otherwise repeats its store path.
- */
 export function compactUsageOverviewFamilies(
   families: readonly UsageCostWorkerSession[][],
 ): Pick<Extract<UsageCostWorkerOperation, { kind: "overview" }>, "families" | "stores"> {
@@ -23,7 +19,6 @@ export function compactUsageOverviewFamilies(
   const storeIndex = new Map<string, number>();
   const compact = (instance: UsageCostWorkerSession): UsageCostOverviewInstance => {
     const marker = parseSqliteSessionFileMarker(instance.sessionFile);
-    // Only markers that rebuild to the same cache key travel compactly.
     if (!marker || formatSqliteSessionFileMarker(marker) !== instance.sessionFile) {
       return instance;
     }
@@ -39,7 +34,6 @@ export function compactUsageOverviewFamilies(
   return { stores, families: families.map((family) => family.map(compact)) };
 }
 
-/** Worker-side inverse of `compactUsageOverviewFamilies`. */
 export function expandUsageOverviewFamilies(
   operation: Pick<Extract<UsageCostWorkerOperation, { kind: "overview" }>, "families" | "stores">,
 ): UsageCostWorkerSession[][] {
@@ -58,21 +52,15 @@ export function expandUsageOverviewFamilies(
   );
 }
 
-/** One agent's overview read, as the Gateway's session loader consumes it. */
 export type UsageOverviewLoad = Omit<
   Extract<UsageCostWorkerResult, { kind: "overview" }>,
   "batch"
 > & {
-  /**
-   * Quarter folds stay packed for the off-thread overview report; private sessions
-   * keep in-memory summaries.
-   */
   usage:
     | ({ kind: "packed" } & UsageOverviewPackedUsage)
     | { kind: "rows"; rows: Array<UsageOverviewSessionSummary | null> };
 };
 
-/** Overview rows from per-instance summaries (private sessions), one row per family. */
 export function foldUsageOverviewFamilies(
   families: UsageCostWorkerSession[][],
   loaded: Pick<

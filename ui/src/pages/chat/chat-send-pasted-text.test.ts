@@ -21,7 +21,6 @@ import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
 
-// Pasted-text cards are composer presentation; submit treats them as typed text.
 const pasteCard = (text: string): ChatAttachment => ({
   id: "paste-card",
   mimeType: "text/plain",
@@ -50,7 +49,6 @@ it("appends a pasted-text card after the draft without shifting recipients", asy
     message: expected,
     mentions: [recipient("profile-alex", expected.indexOf("@Alex"))],
   });
-  // Only real files upload: the annotation screenshot and the PDF, never the paste.
   expect(payload.attachments).toEqual([
     expect.objectContaining({ type: "image" }),
     expect.objectContaining({ fileName: "brief.pdf" }),

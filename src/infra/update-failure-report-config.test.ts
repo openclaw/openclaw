@@ -79,7 +79,6 @@ it.each([
     expected: "models.providers.<id>.baseUrl: expected string, got number",
   },
   {
-    // Workshop settings moved to plugins.entries.skill-workshop.config.
     raw: { skills: { workshop: { "private-key": "private-value" } } },
     expected: "skills: unrecognized key workshop",
   },

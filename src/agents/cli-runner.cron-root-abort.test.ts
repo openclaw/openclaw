@@ -128,8 +128,6 @@ socket.on("data", (chunk) => {
         }
 
         if (scenario === "reassigned root") {
-          // Check publication-driven cancellation before awaiting native exit;
-          // a missing callback must fail before the process timeout.
           expect([runSignal?.aborted, callerSignal.aborted]).toEqual([true, false]);
           await childClosed.promise;
           await expect(operation).rejects.toThrow("original session generation no longer accepts");

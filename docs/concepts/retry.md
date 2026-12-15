@@ -29,7 +29,37 @@ These are per-request envelopes. The Discord Gateway WebSocket reconnect loop is
 separate and does not use them: it allows up to 50 reconnect attempts and backs
 off exponentially from 2000 ms to a 30000 ms cap, with no jitter.
 
+Reconnect loops that use the shared numeric backoff helper add jitter to the
+nominal delay. As the upper end of that range reaches the cap, the range stops
+growing rather than all draws landing on the cap. For example, a Slack relay
+that repeatedly fails to connect waits between 24 and 30 seconds at its
+30-second cap. A fixed initial delay equal to the cap leaves no room for jitter.
+Server-provided retry minimums are handled separately, as described below.
+
 ## Behavior
+
+### Shared request retries
+
+The shared `retryAsync` runner does not shorten a finite server-provided retry
+minimum to fit its effective allowed wait. The allowance comes from normalized
+`retryAfterMaxDelayMs`, or `maxDelayMs` when no separate allowance is supplied.
+An explicit allowance is at least the resolved minimum delay; a zero
+`maxDelayMs` without a separate allowance leaves the wait uncapped. If the server
+minimum exceeds that effective allowance, the runner stops retrying and returns
+the failure through its existing error path. Equality remains eligible.
+
+With `jitter: "full"`, exponential backoff samples between the resolved minimum
+and the capped exponential delay, then rounds to the nearest millisecond. The
+first retry waits exactly the minimum. An explicit `delayMs` or an eligible
+server hint instead spreads the wait upward from its bounded base, up to twice
+that base or the applicable cap, whichever is lower. The runner samples within
+that range and rounds up so it never undercuts a fractional server minimum.
+A server hint takes precedence over an explicit delay.
+
+This is the shared runner's contract, not a new configuration setting or a change
+to native harness retry policies. Callers must pass the original minimum rather
+than truncate it first. Any whole-operation deadline remains the caller's
+responsibility.
 
 ### Model providers
 
@@ -100,9 +130,9 @@ policy does not wrap arbitrary Git commands run by agents or setup scripts.
 - These text sends could create duplicates, so they retry only when Telegram rejects the request with flood control (429) or the transport proves the request did not start. A reset, timeout, or lost response after sending remains ambiguous and is not replayed.
 - Operations safe to repeat, including preview edits, can retry transient network failures and HTTP 5xx responses without replacing the existing message.
 - Uses `retry_after` when available, otherwise exponential backoff.
-- A reply, delete, or reaction held by flood control has a five-minute retry budget, counted from its first attempt and including time spent queued or waiting on Telegram's response. Once another flood wait would pass that budget, it stops waiting; an attempt already in flight can still finish after the five minutes. A final reply that Telegram refused this way is not dropped: it stays in the delivery queue and is sent again later, up to the queue's retry limit, and no "please ask again" notice is sent for it. A reply split into several messages stops at the refused part.
+- A reply, delete, or reaction held by flood control has a five-minute retry budget, counted from its first attempt and including time spent queued or waiting on Telegram's response. Once another flood wait would pass that budget, it stops waiting; an attempt already in flight can still finish after the five minutes. A final reply that Telegram refused this way is not dropped: it stays in the delivery queue and is sent again later, up to the queue's retry limit. A reply split into several messages stops at the refused part.
 - HTML/Markdown parse errors are not retried; they fall back to plain text on the first attempt.
-- When durable final-reply recovery stops after an unconfirmed resend or exhausted retries, the Gateway hands the existing uncertainty notice to lifecycle delivery without waiting for another incoming message. Notice delivery uses the same bounded durable queue and can itself fail if the channel remains unavailable.
+- When durable final-reply recovery stops after an unconfirmed resend or exhausted retries, the Gateway does not send the reply again and sends no separate warning message. The next incoming message starts a normal turn.
 
 ## Configuration
 
@@ -144,12 +174,13 @@ waits until its last lease expires.
 
 Lease expiry does not erase evidence that a send already started. When the
 channel can reconcile such an entry, its answer decides: an already-sent message
-is settled and a proven unsent one is replayed. Without that proof, only an
-ordinary agent final text (no media, interactive controls, or tool-initiated
+is settled and a proven unsent one is replayed. A retryable reconciliation failure
+keeps the saved reply queued for another lookup within the existing recovery budget;
+it does not authorize a new send. Otherwise, only an ordinary agent final text
+(no media, interactive controls, or tool-initiated
 action) is resent, once per entry, accepting a rare duplicate over a lost reply.
-If that resend is also interrupted, recovery stops and the uncertainty notice is
-sent. An unreplaced owner can record a late result without authorizing another
-send.
+If that resend is also interrupted, recovery stops without another send. An
+unreplaced owner can record a late result without authorizing another send.
 The same rule applies when heartbeat renewal fails: new sends stop, but a concrete
 receipt from an already-started send can settle its unchanged claim. A replacement
 claim still rejects the old producer, and a partial batch remains with recovery.

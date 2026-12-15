@@ -1,4 +1,3 @@
-// Native owner-boundary probe; transport is HTTP, not the Gateway WebSocket protocol.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -45,8 +44,6 @@ export async function runHostedStopNativeProbe(params: {
       setPreRestartDeferralCheck(() => createGatewayActiveWorkSnapshot().counts.totalActive);
       const host = options?.hostLifecycle;
       let requestWork: Promise<void> | undefined;
-      // External stop/restart must still extinguish this idle descendant. Hosted
-      // close owns its graceful IPC exit, as a real server owns worker teardown.
       const child = spawn(
         process.execPath,
         ["-e", "process.once('message', () => process.exit(0)); setInterval(() => {}, 1000)"],
@@ -101,8 +98,6 @@ export async function runHostedStopNativeProbe(params: {
                 scope: SYSTEM_AGENT_AUDIT_SCOPE,
                 maxEntries: SYSTEM_AGENT_AUDIT_MAX_ENTRIES,
               }).entries();
-              // A supervised restart preserves the state database for the replacement.
-              // Verify this operation appended exactly once without assuming empty history.
               assert.equal(audits.filter((entry) => entry.value.summary === summary).length, 1);
               assert.equal(audits.at(-1)?.value.summary, summary);
               assert.equal(closed, false);
@@ -138,7 +133,6 @@ export async function runHostedStopNativeProbe(params: {
         startupSettled: Promise.resolve(),
         getTailscaleIngressEndpoint: () => undefined,
         close: async () => {
-          // Match the real server's admitted connection-work drain before resource close.
           await requestWork;
           assert.equal(responseFinished, true);
           assert.deepEqual(snapshot(), { roots: 0, active: 0, queued: 0 });

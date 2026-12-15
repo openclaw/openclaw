@@ -1,10 +1,13 @@
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { AgentLeaseRowIdentity } from "./openclaw-agent-db-contract.js";
 import { mayShareAgentDatabaseFile } from "./openclaw-agent-db-lease-provenance.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
 import type { DB } from "./openclaw-state-db.generated.js";
+
+const log = createSubsystemLogger("state/agent-db");
 
 type AgentDatabaseLeaseRows = Pick<DB, "agent_database_leases">;
 
@@ -28,16 +31,21 @@ function agentDatabaseLeasePaths(database: EngineConnection): string[] {
 export function clearAgentDatabaseLeaseVerifications(
   database: EngineConnection,
   pathname: string,
+  owner: "exited" | "unhealthy-close",
 ): void {
   for (const held of new Set([pathname, ...agentDatabaseLeasePaths(database)])) {
     if (mayShareAgentDatabaseFile(held, pathname)) {
       invalidateOpenClawAgentDatabaseValidation(held, "a lease release without a confirmed close");
-      revokeSqliteDatabaseAdmissionsForPath(held);
+      revokeSqliteDatabaseAdmissionsForPath(held, { keepFullVerification: owner === "exited" });
+      if (owner === "unhealthy-close") {
+        log.warn(
+          `agent database lease released without a confirmed close; admission facts revoked: ${held}`,
+        );
+      }
     }
   }
 }
 
-/** The caller owns the original shared transaction and has joined the exact native Worker exit. */
 export function releaseExitedOpenClawAgentDatabaseLeaseInDatabase(
   database: EngineConnection,
   receipt: AgentLeaseRowIdentity,
@@ -59,7 +67,7 @@ export function releaseExitedOpenClawAgentDatabaseLeaseInDatabase(
   }
   if (outcome !== "refused-before-open") {
     onInvalidation?.();
-    clearAgentDatabaseLeaseVerifications(database, receipt.path);
+    clearAgentDatabaseLeaseVerifications(database, receipt.path, "exited");
   }
   executeSqliteQuerySync(
     database,

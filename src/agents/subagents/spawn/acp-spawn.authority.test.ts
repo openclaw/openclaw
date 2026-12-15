@@ -59,8 +59,6 @@ const env = captureEnv(["OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"]);
 let stateDir = "";
 
 beforeAll(async () => {
-  // Prepare the real cleanup graph before the RPC deadline starts; source
-  // transformation is not part of the running Gateway's cleanup budget.
   await Promise.all([
     import("../../../gateway/server-methods/sessions-delete.js"),
     import("../../../gateway/server-methods/sessions.runtime.js"),
@@ -90,7 +88,6 @@ beforeEach(async () => {
   configRuntime.clearConfigCache();
   configRuntime.clearRuntimeConfigSnapshot();
   await configRuntime.captureRuntimeConfigAsyncReader()();
-  // Prepare the real browser cleanup surface outside the provisional-session RPC deadline.
   await loadActivatedBundledPluginPublicSurfaceModule({
     dirName: "browser",
     artifactBasename: "browser-maintenance.js",
@@ -287,7 +284,6 @@ it.each([
     const source = createSessionsSpawnTool({
       config: cfg,
       agentSessionKey: parentSessionKey,
-      // Trusted tool construction facts the ACP child records in its lineage receipt.
       senderIsOwner: true,
       gitContributorProfileId: "human-contributor",
       expectedParentSessionId: "parent-session",
@@ -368,7 +364,6 @@ it.each([
         });
         expect(await wrappedOutcome).toBeInstanceOf(Error);
       } else if (stage === "row") {
-        // This child already exists; disabling new Drafts cannot revoke its first turn.
         configRuntime.setRuntimeConfigSnapshot({
           ...cfg,
           session: { ...cfg.session, sharing: { drafts: false } },

@@ -45,7 +45,6 @@ export function inspectTemplatePluginCapabilities(
     config,
     currentArtifactDir,
   });
-  // Approval covers the package, so every entry gets the grant any sibling declares.
   const conversationAccessAccepted = declared.contracts.includes(CONVERSATION_ACCESS_SURFACE_ENTRY);
   return {
     declared,

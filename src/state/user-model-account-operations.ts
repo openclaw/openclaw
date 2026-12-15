@@ -91,7 +91,6 @@ function mutate<Key extends Mutation>(
   );
 }
 
-/** Capture explicitly enrolls older credentials through the same admitted personal writer. */
 export function enrollPersonalAuthProfileAuthorizationAsync(
   params: { profileId: string; assertCurrent: () => void },
   options: AccountOptions = {},
@@ -117,7 +116,6 @@ export function enrollPersonalAuthProfileAuthorizationAsync(
   );
 }
 
-/** The provider compares identities before BEGIN; the worker compares the exact current rows. */
 export function connectUserModelAccountAsync(
   params: {
     ownerProfileId: string;
@@ -228,7 +226,6 @@ export async function readUserModelAccountSelectionAsync(
   return reply?.selection;
 }
 
-/** Account pins retain the identity writer's authority, independently of default links. */
 export async function prepareUserModelAccountAuthority(
   params: { profileId: string; authProfileId: string },
   options: AccountOptions = {},
@@ -252,7 +249,6 @@ export async function prepareUserModelAccountAuthority(
     if (!account) {
       return undefined;
     }
-    // Merge publishes every changed alias; a link edit or reconnect keeps this pin valid.
     const isCurrent = authority.bind([profileId, locator.ownerProfileId]);
     if (isCurrent) {
       return { provider: account.provider, isCurrent };
@@ -261,7 +257,6 @@ export async function prepareUserModelAccountAuthority(
   throw new Error("Personal model account ownership changed while preparing the selection");
 }
 
-/** Only provider preparation consumes the private selected credential, never an RPC reply. */
 export async function readSelectedUserModelAccountAsync(
   profileId: string,
   provider: string,

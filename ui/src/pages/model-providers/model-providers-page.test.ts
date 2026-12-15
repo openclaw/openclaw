@@ -689,7 +689,6 @@ describe("ModelProvidersPage agent scope", () => {
     expect(modal.textContent).toContain("Remove saved access to OpenAI");
     expect(requestCount(request, "models.authLogout")).toBe(0);
     modal.querySelector<HTMLButtonElement>("button.danger")!.click();
-    // The saved API-key profile is a provider-wide sign-out; nothing goes through config.
     await waitForSolid(() =>
       expect(request.mock.calls.filter(([method]) => method === "models.authLogout")).toEqual([
         ["models.authLogout", { provider: "openai", agentId: "main" }],
@@ -698,6 +697,46 @@ describe("ModelProvidersPage agent scope", () => {
     await vi.dynamicImportSettled();
     await waitForSolid(() => expect(toast.textContent).toContain("Authentication refresh failed."));
     expect(runtimeConfig.patch).not.toHaveBeenCalled();
+  });
+
+  it("opens the saved welcome from the first-run API key dialog instead of creating a chat", async () => {
+    const { context, request } = createProviderAddHarness();
+    const originalRequest = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "openclaw.setup.activate") {
+        return { ok: true, modelRef: "anthropic/activated" };
+      }
+      if (method === "openclaw.setup.welcome") {
+        return { sessionKey: "agent:main:dashboard:welcome", agentId: "main" };
+      }
+      return originalRequest(method);
+    });
+    const create = vi.fn(async () => null);
+    const patch = vi.fn(async () => ({ ok: true }));
+    Object.assign(context, { sessions: { create, patch, state: {} } });
+    const page = appendPage(context);
+    page.routeData = { ...page.routeData!, firstRun: true };
+    await waitForProviders(page);
+    await openApiKeyProvider(page, "anthropic");
+    page.view.props.onAddProviderKeyChange("synthetic-first-key");
+    page.view.props.onAddProvider(true);
+    const button = () =>
+      page.querySelector<HTMLButtonElement>("[data-models-key-dialog] button.primary");
+    await waitForSolid(() => expect(button()?.textContent).toContain("Start a new chat"));
+    button()!.click();
+    await waitForSolid(() =>
+      expect(context.navigate).toHaveBeenCalledWith("chat", {
+        pathname: "/chat/main/dashboard/welcome",
+        search: "?__openclawComposerFocus=1",
+      }),
+    );
+    expect(requestCount(request, "openclaw.setup.welcome")).toBe(1);
+    expect(create).not.toHaveBeenCalled();
+    expect(patch).toHaveBeenCalledExactlyOnceWith(
+      "agent:main:dashboard:welcome",
+      { model: "anthropic/activated" },
+      expect.objectContaining({ agentId: "main" }),
+    );
   });
 
   it("keeps committed provider-add feedback visible when its refresh fails", async () => {
@@ -1174,14 +1213,12 @@ it("applies provider navigation without replacing an edited search during revali
   const page = appendPage(context);
   const routeData = { ...createEmptyModelProvidersRouteData(context), provider: "openai" };
   page.routeData = routeData;
-  // Nothing is connected, so a provider link lands on the catalog search.
   const search = () => page.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
   await waitForSolid(() => expect(search()?.value).toBe("openai"));
 
   search().value = "anthropic";
   search().dispatchEvent(new Event("input", { bubbles: true }));
   await page.updateComplete;
-  // Route revalidation can publish its pending state before new route data arrives.
   Object.assign(page, { loaderPending: true });
   await page.updateComplete;
   Object.assign(page, { loaderPending: false });
@@ -1192,6 +1229,5 @@ it("applies provider navigation without replacing an edited search during revali
   page.routeData = { ...routeData, provider: "minimax-portal" };
   await waitForSolid(() => expect(search()?.value).toBe("minimax"));
   page.routeData = { ...routeData, provider: "" };
-  // A cleared link clears the search, too.
   await waitForSolid(() => expect(search()?.value ?? "").toBe(""));
 });

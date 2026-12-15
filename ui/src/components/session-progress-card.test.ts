@@ -28,7 +28,6 @@ function renderTranscriptCard(
   );
 }
 
-// Identify the approved CircleDashed glyph independently of the production icon registry.
 const pendingMarkerSelector = 'path[d="M10.1 2.182a10 10 0 0 1 3.8 0"]';
 
 const runWindow = { startedAt: RUN_STARTED_MS, endedAt: RUN_ENDED_MS };
@@ -453,7 +452,6 @@ describe("renderSessionProgressCard", () => {
     expectOpen(card, false, 300);
     replaceCard();
     touch("touchstart", 0);
-    // Geometry settling under a held finger must preserve its upcoming native movement.
     publishTranscriptScroll(transcript.thread, {
       type: "offset",
       delta: 0,

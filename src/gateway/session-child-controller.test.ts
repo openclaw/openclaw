@@ -43,7 +43,6 @@ function run(runId: string, overrides: Partial<SubagentRunRecord> = {}): Subagen
   };
 }
 
-// Main's public owner-scoped scan is independent of the direct bucket query.
 function scannedController(key: string, entry: SessionEntry) {
   const selected = getLatestLiveSubagentRunByChildSessionKey(
     key,
@@ -107,7 +106,6 @@ test("keeps controller and native owners equivalent across generations, identiti
       });
       subagentRuns.set(id, entry);
       if (!previousClaim) {
-        // Context metadata need not name the registry's child; liveness belongs to run id.
         const claim = claimAgentRunContext(
           id,
           { sessionKey: "agent:main:unrelated" },

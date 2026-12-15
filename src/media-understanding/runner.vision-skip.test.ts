@@ -106,7 +106,6 @@ function activateProvider(
     source: "test",
     provider,
   });
-  // The capability resolver mock reads this registry directly, without a loader cache key.
   setActivePluginRegistry(registry);
   return buildProviderRegistry(undefined, cfg);
 }

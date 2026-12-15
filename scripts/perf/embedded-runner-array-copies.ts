@@ -1,6 +1,3 @@
-// 5,000 calls with 64 tool names; CPU and allocation are measured in separate passes.
-// Run: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/embedded-runner-array-copies.ts
-// Compare a saved revision of tool-name-allowlist.ts with --owner <path>; alternate launch order.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

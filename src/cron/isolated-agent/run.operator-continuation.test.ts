@@ -45,7 +45,6 @@ import {
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
@@ -127,7 +126,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// Exercise custody transfer through durable reload, scheduled admission and the real action owner.
 it.each([
   "operator",
   "write-scoped operator",
@@ -236,7 +234,6 @@ it.each([
       }),
       "fresh authenticated operator source",
     );
-  // Legacy attribution is not admission; other cases capture a fresh authenticated source.
   const original =
     scenario === "legacy attribution"
       ? undefined
@@ -481,7 +478,6 @@ it.each([
     releaseIngressOwner = recovery.release;
   }
   await preparePrincipalPolicyChange(scenario, revokePersonPolicy);
-  // No operator request, original admitted run or human follow-up survives this point.
   const job = expectDefined((await fixture.read())[0], "durably stored continuation");
   if (scopedOperator) {
     expect(job.operatorSource?.source.snapshot.scopes).toEqual(client.connect.scopes);
@@ -498,7 +494,6 @@ it.each([
     config.gateway!.roles!.definitions.writer!.agents = ["main"];
     setRuntimeConfigSnapshot(config);
   } else if (scenario === "session edited" || scenario === "session replaced") {
-    // A message edit rotates only the session id; a reset also rotates the revision.
     await accessor.replaceSessionEntry(target, {
       ...entry,
       sessionId: "replacement-session",
@@ -506,7 +501,6 @@ it.each([
     });
   }
 
-  // Publication creation/storage and actual GitHub credentials are outside this regression.
   const coordinator = createGitHubPublicationCoordinator({
     placements: createWorkerSessionPlacementStore(),
     getCommittedRuntimeConfig: () => config,
@@ -526,7 +520,6 @@ it.each([
   const writes: unknown[] = [];
   vi.spyOn(publicationTransport, "runPublicationCommand").mockImplementation(
     async (argv, options) => {
-      // Match the subprocess boundary: rejected attempts execute no GitHub I/O.
       options?.beforeRun?.();
       if (selfRemoving) {
         expect(context.cron.getJob(job.id)).toBeUndefined();
@@ -658,10 +651,7 @@ it.each([
           expect(JSON.stringify(offered)).toContain('"inspect"');
           expect(JSON.stringify(offered)).toContain("merge");
           for (const args of [
-            ...(scheduledOperator &&
-            operatorScopeSatisfied("operator.write", scheduledOperator.scopes)
-              ? [{ action: "inspect" }]
-              : []),
+            { action: "inspect" },
             {
               action: "merge",
               requestId: publication.requestId,
@@ -709,7 +699,6 @@ it.each([
     await execution.start();
     const reloaded = expectDefined(execution.getJob(job.id), "reloaded scheduled job");
     if (recurring) {
-      // Stored before upgrade: main's hash was captured while enabled, then the runtime disabled it.
       execution.stop();
       await execution.waitForIdle();
       const stored = expectDefined((await fixture.read())[0], "pre-upgrade continuation");
@@ -740,7 +729,6 @@ it.each([
       clock.setTime(expectDefined(execution.getJob(job.id)?.state.nextRunAtMs, "scheduled timer"));
       const tick = onTimer(schedulerState);
       if (queuedEdit) {
-        // The due run stays queued, without a running marker, until the creating turn ends.
         await vi.waitFor(() => {
           expect(execution.getJob(job.id)?.state.queuedAtMs).toEqual(expect.any(Number));
         });
@@ -830,6 +818,22 @@ it.each([
       expect(admittedOperator).toBe(false);
       expect((await fixture.read())[0]?.operatorSource).toBeUndefined();
     }
+    if (
+      scenario === "legacy attribution" ||
+      scenario === "foreign target" ||
+      managerRename ||
+      captureRace
+    ) {
+      expect(state.lastRunStatus).toBe("error");
+      expect(state.lastError).toContain("original Gateway access wasn’t saved");
+      expect(modelAdmissions).toBe(0);
+      expect(entered).toBe(0);
+      expect(reads).toBe(0);
+      expect(writes).toEqual([]);
+      expect(results).toEqual([]);
+      expect((await fixture.read()).some((stored) => stored.id === job.id)).toBe(true);
+      return;
+    }
     if (queuedEdit || recurring) {
       expect(state.autoDisabled).toBeUndefined();
     }
@@ -897,7 +901,6 @@ it.each([
         scenario === "paused force run" ||
         roleRevokedDuringMerge ||
         roleDefinitionEdited ||
-        // The continuation's conversation is linked by key: an edit or reset keeps it.
         scenario === "session edited" ||
         scenario === "session replaced" ||
         ownerEdit ||
@@ -958,13 +961,7 @@ it.each([
       scenario !== "role revoked during merge"
     ) {
       expect(writes).toEqual([]);
-      if (
-        scenario === "cron-scoped operator" ||
-        scenario === "legacy attribution" ||
-        scenario === "foreign target" ||
-        managerRename ||
-        captureRace
-      ) {
+      if (scenario === "cron-scoped operator") {
         expect(results).toMatchObject([
           {
             details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },

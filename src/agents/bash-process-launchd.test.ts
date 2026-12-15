@@ -81,11 +81,10 @@ it("maps launchctl list and wrapper facts; failures stay unknown", async () => {
   await expect(supervisor.read(label)).rejects.toThrow("not confirmed");
   list(`4242\t0\t${label}`);
   await expect(supervisor.read(label)).resolves.toEqual({ state: "running", pid: 4242 });
-  list(`-\t0\t${label}`); // loaded, no PID, no status file: still starting
+  list(`-\t0\t${label}`);
   await expect(supervisor.read(label)).resolves.toEqual({ state: "running" });
   list();
   await expect(supervisor.read(label)).resolves.toEqual({ state: "missing" });
-  // A wrapper first seen running in this read may just have finished; never call it lost.
   list(`-\t0\t${label}`, () => status({ phase: "running", pgid: 999_999, startedAt: Date.now() }));
   await expect(supervisor.read(label)).resolves.toEqual({ state: "running" });
   await status({
@@ -109,7 +108,6 @@ it("checks the recorded process group after the wrapper is killed", async () => 
     return supervisor.read(label);
   };
   expect(await read(Date.now())).toEqual({ state: "running" });
-  // A group id recorded before the last boot belongs to some other program now.
   expect(await read(Date.now() - os.uptime() * 1000 - 60_000)).toMatchObject({
     result: "supervisor-lost",
   });

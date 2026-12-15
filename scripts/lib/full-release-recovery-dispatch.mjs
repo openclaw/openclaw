@@ -1,4 +1,3 @@
-// The operator retains one request; receipt owners remain the authorities.
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -116,8 +115,6 @@ export function parseReceiptRecoveryArgs(args) {
   return options;
 }
 
-// A rerun can remove parent artifacts. Read only the successful runner input
-// group; the admission owner still authenticates its descriptor and every input.
 async function discoverOriginalAdmission(parent, jobs, client) {
   const workflow = parseYaml(client.getWorkflowSource(parent.head_sha));
   const definition = one(
@@ -234,7 +231,6 @@ export async function discoverReceiptRecoveryRequest(
   );
   let plan;
   if (inventory.some((entry) => entry.name === "full-release-execution-plan-" + runId)) {
-    // An invalid existing plan is not a reason to fall back to discovery.
     ({ plan } = await restoreOriginalPublicationAdmission({ request: source, client }));
   }
   const descriptors = await discoverPublicationArtifacts(
@@ -261,7 +257,6 @@ export async function discoverReceiptRecoveryRequest(
       workflowRef: run.head_branch,
       workflowSha: run.head_sha,
     });
-    // The archive locates Q; the verifier below authenticates the exact admission and policy.
     const { value } = await artifactJson(
       client,
       run,
@@ -350,9 +345,6 @@ export async function discoverReceiptRecoveryRequest(
       },
     };
     if (reused) {
-      // Reconstruct exactly what the original reuse owner selected, then bind it
-      // to that parent's canonical adoption digest. Final authentication still
-      // validates the receipt, origin, live attempts, and admitted inputs.
       validateReleaseChildDispatchBinding({
         child: { key: role, runId: String(run.id) },
         childReuse: children[role],
@@ -364,8 +356,6 @@ export async function discoverReceiptRecoveryRequest(
       });
     }
   }
-  // The qualification remains attempt 1 even after a failed reseal. Pin the
-  // separately observed latest attempt so another rerun invalidates this request.
   const currentParent = await client.getRun(runId);
   requireValue(
     String(currentParent.id) === runId &&
@@ -543,8 +533,6 @@ export async function reconcileReceiptRecovery(path, client) {
       "recovery attempt changed during observation",
     );
   }
-  // The original command can advance after our phase read. A matching run always
-  // goes through the same authentication, even if this observer read "prepared".
   const prepared = phase === "prepared" && !run;
   const pendingAction = prepared ? "recovery-prepared" : "recovery-unconfirmed";
   return {
@@ -622,8 +610,6 @@ export async function dispatchReceiptRecovery(options, client) {
       /^ {2}FULL_RELEASE_RECEIPT_RECOVERY_REQUEST_CONTRACT: ["']?1["']?$/mu.test(workflow),
     "P lacks retained recovery dispatch identity",
   );
-  // Authenticate live admission here; the workflow owns full receipt verification.
-  // Repeating that multi-minute scan locally makes the selected main SHA go stale.
   const parent = await client.getRunAttempt(request.originalParent.runId, 1);
   const originalAdmission = await client.verifyQualificationAdmission({
     descriptor: request.qualificationAdmission,
@@ -644,13 +630,9 @@ export async function dispatchReceiptRecovery(options, client) {
       ref.object.sha +
       " and a new --request-file; keep the original run and any policy admission unchanged.",
   );
-  // A crash after this durable transition is uncertain, including before send.
-  // An empty run inventory never proves non-execution.
   retain(options.requestFile, { ...prepared, phase: "attempted" }, prepared);
   try {
     await client.postRecovery(wire);
-  } catch {
-    /* observation owns uncertain transport outcomes */
-  }
+  } catch {}
   return reconcileReceiptRecovery(options.requestFile, client);
 }

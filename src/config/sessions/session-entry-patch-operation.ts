@@ -64,7 +64,6 @@ export type SessionEntryBookkeepingReducer =
       clearPending?: true;
     };
 
-/** Closed internal operations; arbitrary updater callbacks retain prepare/CAS. */
 type SessionEntryPatchStep = (
   | { kind: "fields"; patch: Partial<SessionEntry> }
   | {
@@ -89,7 +88,6 @@ type SessionEntryPatchStep = (
       sessionKey: string;
       initial?: SessionEntry;
       next: SessionEntry;
-      /** Final run accounting supersedes its own provider-boundary snapshots. */
       contextTotalsAccounted?: true;
       creation: ReturnType<typeof buildSessionCreationStamp>;
     }
@@ -98,7 +96,6 @@ type SessionEntryPatchStep = (
       sessionKey: string;
       source: SessionEntry;
       continuation: NonNullable<SessionEntry["cronRunContinuation"]>;
-      /** The occurrence's admitted parent; absence clears a row's earlier receipt. */
       scheduledMemoryParent?: SessionEntry["scheduledMemoryParent"];
       create: boolean;
       creation: ReturnType<typeof buildSessionCreationStamp>;
@@ -145,20 +142,17 @@ export type SessionEntryPatchOperation =
   | SessionEntryPatchStep
   | { kind: "compound"; operations: readonly SessionEntryPatchStep[] };
 
-/** An accepted pin/archive write can invalidate Undo even when the entry data stays equal. */
 export type SessionEntryPatchWriteIntent = {
   invalidateArchiveUndo?: true;
   shellCallMutation?: true;
   authoringPresentationMutation?: true;
 };
 
-/** Shared by ordinary cron writes and the atomic reset-boundary owner. */
 export function projectCronSessionEntry(
   operation: Extract<SessionEntryPatchOperation, { kind: "cron-session" }>,
   current: SessionEntry | undefined,
 ): SessionEntry {
   const { initial, next } = operation;
-  // Serialized admission owns the revision; protect only row replacement or deletion here.
   if (
     current ? current.sessionId !== (initial?.sessionId ?? next.sessionId) : initial !== undefined
   ) {
@@ -178,7 +172,6 @@ export function projectCronSessionEntry(
     : merged;
 }
 
-/** Each reducer observes its predecessor's postimage; callers persist only the result. */
 export function projectSessionEntryPatch(
   params: Omit<Parameters<typeof mergeSessionEntryPatch>[0], "patch"> & {
     operation: SessionEntryPatchOperation;
@@ -211,7 +204,6 @@ export function projectSessionEntryPatch(
       existing,
       writeBase,
       patch,
-      // Bookkeeping reducers can project a complete row, but do not own its pin or archive.
       writeIntent:
         operation.kind === "fields" || operation.kind === "public-fields"
           ? params.writeIntent
@@ -224,7 +216,6 @@ export function projectSessionEntryPatch(
   return next;
 }
 
-/** Shared by the actor and its retained native/SDK patch adapter. */
 export function reduceSessionBookkeeping(
   entry: SessionEntry,
   reducer: SessionEntryBookkeepingReducer,
@@ -237,7 +228,6 @@ export function reduceSessionBookkeeping(
     case "usage":
       return projectSessionEntryUsageUpdate(entry, reducer.update, reducer.updatedAt);
     case "goal-continuation":
-      // Completion may already have changed status; only the admitted Goal identity matters.
       return entry.goal?.id === reducer.goalId
         ? { goal: { ...entry.goal, continuationTurns: entry.goal.continuationTurns + 1 } }
         : null;
@@ -318,7 +308,6 @@ export function reduceSessionEntryPatch(
       ) {
         throw new Error("This shell invocation was already admitted; it was not repeated.");
       }
-      // A steer with a different requester or destination cannot inherit the first sender's channel.
       const notice =
         !previous || isDeepStrictEqual(previous.notice, operation.notice)
           ? operation.notice
@@ -366,7 +355,6 @@ export function reduceSessionEntryPatch(
       ) {
         throw createSessionWorkStartChangedError(sessionKey);
       }
-      // Ready transfers this row to detached continuation turns; the cron owner stops writing.
       if (existingEntry && existingEntry.cronRunContinuation?.phase !== "running") {
         if (
           continuation.phase === "ready" &&
@@ -385,13 +373,11 @@ export function reduceSessionEntryPatch(
               sessionKey,
             })
           : source),
-        // Absence clears invalid native handles instead of resurrecting the prior binding.
         cliSessionBindings: source.cliSessionBindings,
         cliSessionIds: source.cliSessionIds,
         claudeCliSessionId: source.claudeCliSessionId,
         ...(!existingEntry ? operation.creation : {}),
         ...(operation.thinkingLevel ? { thinkingLevel: operation.thinkingLevel } : {}),
-        // Only this cron-owned write sets the receipt; the copied source row never carries one.
         scheduledMemoryParent: operation.scheduledMemoryParent,
         cronRunContinuation: continuation,
       };
@@ -487,7 +473,6 @@ export function mergeSessionEntryPatch(params: {
     // SAFETY: The existing replaceEntry updater contract supplies a complete entry.
     return structuredClone(patch as SessionEntry);
   }
-  // A fallback supplies identity, not an existing node's immutable creation policy.
   const creationPatch = !existing ? { ...writeBase, ...patch } : patch;
   const merged = params.preserveActivity
     ? mergeSessionEntryPreserveActivity(existing, creationPatch)

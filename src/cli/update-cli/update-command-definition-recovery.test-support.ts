@@ -110,7 +110,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
         "./update-command-service-command.js",
       );
       const runCommand = processExec.runCommandWithTimeout;
-      // Native stdout is fixture I/O; executor/receiver custody has separate process proof.
       vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
         if (argv[1] !== entrypoint || argv[2] !== "gateway") {
           return runCommand(argv, options);
@@ -210,8 +209,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
   const answered = { serviceRunning: true, pid: 4321, port: 18789, runningVersion: "2026.9.3" };
   const stopped = { serviceRunning: false };
   const migrated = "state-migrated-no-rollback";
-  // The native runtime and port listeners as read after readiness failed; the recorded
-  // answer predates them.
   function useLiveRuntime(
     live: { status: "running" | "stopped"; pid?: number },
     listeners: readonly { pid?: number }[] = live.pid ? [{ pid: live.pid }] : [],
@@ -230,7 +227,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
     }));
   }
   it.each([
-    // The candidate answered as the expected version: it owns the migrated state.
     { launch: "candidate answered", outcome: "restart-health-failed", seen: [answered] },
     {
       launch: "candidate answered with its build",
@@ -238,7 +234,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
       seen: [{ ...answered, runningBuildId: "candidate-build" }],
       afterBuild: "candidate-build",
     },
-    // The update knows the candidate's build, but the answer named none.
     {
       launch: "build not answered",
       outcome: "restart-health-failed",
@@ -246,18 +241,14 @@ export function registerUnverifiedDefinitionRecoveryTests({
       afterBuild: "candidate-build",
       risk: true,
     },
-    // The service manager accepted the restart, but no candidate process ever ran.
     { launch: "start only queued", outcome: "restart-health-failed", seen: [stopped], risk: true },
     { launch: "restart command failed", outcome: "failed", seen: [stopped], risk: true },
-    // A match flag left by an earlier observation, without the candidate's own version.
     {
       launch: "stale match flag",
       outcome: "restart-health-failed",
       seen: [{ ...answered, runningVersion: "2026.9.2", versionMatch: true }],
       risk: true,
     },
-    // The candidate answered, then exited while readiness was polled: the recorded answer is
-    // no evidence once the service stopped.
     {
       launch: "candidate exited",
       outcome: "restart-health-failed",
@@ -265,7 +256,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
       live: { status: "stopped" },
       risk: true,
     },
-    // A different process owns the port that answered; the managed PID never did.
     {
       launch: "listener not owned",
       outcome: "restart-health-failed",
@@ -273,7 +263,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
       listeners: [{ pid: 7777 }],
       risk: true,
     },
-    // The managed process owns one bind address, another process owns a second one.
     {
       launch: "listener shared",
       outcome: "restart-health-failed",
@@ -281,7 +270,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
       listeners: [{ pid: 4321 }, { pid: 7777 }],
       risk: true,
     },
-    // The port is busy, but its owner cannot be attributed.
     {
       launch: "listener unattributed",
       outcome: "restart-health-failed",
@@ -289,7 +277,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
       listeners: [],
       risk: true,
     },
-    // Another process replaced the one that answered.
     {
       launch: "process replaced",
       outcome: "restart-health-failed",
@@ -297,8 +284,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
       live: { status: "running", pid: 9999 },
       risk: true,
     },
-    // The port answered as the candidate, but no service process was identified, including
-    // after the update's own Gateway recorded its PID (Gateway-triggered updates do).
     {
       launch: "no service PID",
       outcome: "restart-health-failed",
@@ -308,14 +293,12 @@ export function registerUnverifiedDefinitionRecoveryTests({
       ],
       risk: true,
     },
-    // Same version, different build: not the candidate that migrated the state.
     {
       launch: "build mismatch",
       outcome: "restart-health-failed",
       seen: [{ ...answered, versionMatch: false }],
       risk: true,
     },
-    // An unchanged or unknown version cannot tell the candidate from the build it replaced.
     {
       launch: "version unchanged",
       outcome: "restart-health-failed",
@@ -333,7 +316,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
   ] as const)(
     "marks a migrated restart failure at risk only without launch evidence ($launch)",
     async (row) => {
-      // A retained package transaction makes rollback available, as in a package update.
       const { params } = await swappedFixture();
       params.rollbackBlockedReason = migrated;
       params.result.before = { version: "before" in row ? row.before : "2026.9.1" };
@@ -364,7 +346,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
         expect(recorded?.origin.nextAction).toContain("data at risk");
         return;
       }
-      // The run still ends unsafe to restart on its own, for the true reason, with no risk.
       expect(mocks.rollback).not.toHaveBeenCalled();
       expect(failed.result.reason).toBe("readyz-unhealthy");
       expect(recorded?.verification.recovery).toEqual(unsafeRecovery());
@@ -393,7 +374,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
     const splitRoot: FinishUpdateParams = {
       ...params,
       rollbackBlockedReason: migrated,
-      // Only its presence selects A's original-service compensation.
       originalManagedServiceRuntime: {} as NonNullable<
         FinishUpdateParams["originalManagedServiceRuntime"]
       >,
@@ -509,7 +489,6 @@ export function registerUnverifiedDefinitionRecoveryTests({
         mocks.healthy = true;
         return "accepted";
       });
-      // Native activation would make this runnable package healthy; the risk must prevent it.
       const failure = await finish(params);
       assert(failure instanceof UpdateCommandFailure);
       const risk =

@@ -58,8 +58,6 @@ function projectSyntheticModels(
     const features = filterStringEntries(record.supported_features);
     const efforts = filterStringEntries(asOptionalRecord(record.reasoning_parameters)?.efforts);
     const pricing = asOptionalRecord(record.pricing);
-    // The live feed owns current limits and capabilities even for seeded IDs.
-    // ProxiedModelDetails may omit output limits and supported_features.
     models.set(id, {
       ...seed,
       id,
@@ -88,8 +86,6 @@ function projectSyntheticModels(
 }
 
 export const SYNTHETIC_MODEL_DISCOVERY: OpenAICompatibleModelDiscoveryOptions = {
-  // Discovery is OpenAI-compatible; inference stays on the Anthropic endpoint.
-  // A custom proxy's credential must never be forwarded to this vendor URL.
   endpointUrl: {
     url: "https://api.synthetic.new/openai/v1/models",
     requireBaseUrl: SYNTHETIC_BASE_URL,

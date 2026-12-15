@@ -1,9 +1,3 @@
-// Warm plugins.list inventory: 44 tracked synthetic packages, schemas and local metadata.
-// OPENCLAW_STATE_DIR=$PWD/.local/plugins-list-owner node --expose-gc --import ./scripts/tsx.mjs \
-//   scripts/perf/plugins-list-owner-measure.ts timing|allocation|counts 2000
-// Alternate baseline/candidate runs. CPU and latency use untraced timing; allocation
-// includes collected objects. Counts separately instruments filesystem realpath calls.
-// This owner workload complements real Gateway RPC proof; it excludes remote catalogs.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
