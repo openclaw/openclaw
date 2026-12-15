@@ -42,6 +42,7 @@ import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
+import { resolveInstalledPackageUpdate } from "../../update/installation-identity.js";
 import { VERSION } from "../../version.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import {
@@ -57,7 +58,10 @@ import {
   usesCandidateUpdateAdmission,
   type UpdateCommandOptions,
 } from "./shared.js";
-import { reportPreMutationUpdateResult } from "./update-command-admission-report.js";
+import {
+  reportPreMutationUpdateResult,
+  resolveReleasePackageTag,
+} from "./update-command-admission-report.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import type { UpdateCommandExecutor } from "./update-command-executor.js";
@@ -358,12 +362,20 @@ export async function resolveUpdateCommandTarget(
         recoveryState.triageTarget.root = root;
         recoveryState.triageTarget.nodeRunner = packageUpdateNodeRunner;
         installedPackageName = (await readPackageName(root)) ?? DEFAULT_PACKAGE_NAME;
+        let installed: Awaited<ReturnType<typeof resolveInstalledPackageUpdate>>;
         if (opts.dryRun && !malformedConfig && installKind === "package") {
-          previewFrontend = await resolveServingNpmFrontend(
-            root,
-            updateStepTimeoutMs,
-            runCommandWithTimeout,
-          );
+          if (managedServiceRootRedirect) {
+            installed = await resolveInstalledPackageUpdate({
+              runningRoot: discoveredRoot,
+              redirectedRoot: root,
+              tag: resolveReleasePackageTag(explicitTag),
+              channel: requestedChannel ?? undefined,
+              sha: opts.sha,
+            });
+          }
+          previewFrontend =
+            installed?.root ??
+            (await resolveServingNpmFrontend(root, updateStepTimeoutMs, runCommandWithTimeout));
         }
         const ownerRoot = previewFrontend ?? root;
         const manager = switchToPackage
@@ -474,7 +486,12 @@ export async function resolveUpdateCommandTarget(
               env: packageInstallEnv,
             });
           let targetMetadata: Awaited<ReturnType<typeof fetchNpmPackageTargetStatus>> | undefined;
-          if (channel === "extended-stable" && !explicitTag) {
+          if (installed?.installedTarget) {
+            tag = installed.installedTarget;
+            packageInstallSpec = tag;
+            targetVersion = installed.version;
+            targetMetadata = installed;
+          } else if (channel === "extended-stable" && !explicitTag) {
             const extendedStable = await resolveExtendedStablePackage({
               installKind: updateInstallKind,
               timeoutMs,

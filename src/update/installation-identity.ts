@@ -18,8 +18,13 @@ import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
-import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
+import {
+  readPackageReleaseSlotSync,
+  resolvePackageReleaseSlotForRootSync,
+} from "../infra/package-release-slot-path.js";
 import { sameFsObject } from "../infra/path-case.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
+import { readInstalledPackageTarget } from "../infra/update-check-package-target.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import { resolveUpdateSqlitePath } from "../infra/update-database-path.js";
 import { readBuiltGatewayBuildId, readServingBuildVersion } from "../infra/update-git-runtime.js";
@@ -396,13 +401,50 @@ export async function resolveInstalledPackageFrontend(root: string) {
   if (manager !== "npm" && manager !== "bun") {
     return undefined;
   }
-  const [version, selectedVersion, buildId, selectedBuildId] = await Promise.all([
-    readPackageVersion(root),
+  const [target, selectedVersion, buildId, selectedBuildId] = await Promise.all([
+    readInstalledPackageTarget(root),
     readPackageVersion(selected),
     readBuiltGatewayBuildId(root),
     readBuiltGatewayBuildId(selected),
   ]);
-  return version && selectedVersion
-    ? { root, selected, version, selectedVersion, buildId, selectedBuildId }
+  return target && selectedVersion
+    ? { root, selected, ...target, selectedVersion, buildId, selectedBuildId }
     : undefined;
+}
+
+// A global reinstall replaces the forwarding marker. Preview and delegation
+// must still agree on when to apply the installed build.
+export async function resolveInstalledPackageUpdate(
+  opts: {
+    runningRoot: string;
+    redirectedRoot?: string;
+    tag?: string;
+    channel?: string;
+    sha?: string;
+  },
+  action?: "start" | "restart",
+) {
+  const frontend = await resolveInstalledPackageFrontend(opts.runningRoot);
+  if (!frontend) {
+    return undefined;
+  }
+  // A redirect can borrow the global CLI's owner only for its selected release.
+  if (
+    opts.redirectedRoot &&
+    (frontend.selected !== (await realpathOrResolve(opts.redirectedRoot)) ||
+      !resolvePackageReleaseSlotForRootSync(frontend.selected))
+  ) {
+    return undefined;
+  }
+  const order = compareSemverStrings(frontend.version, frontend.selectedVersion);
+  const sameBuild =
+    order === 0 && Boolean(frontend.buildId) && frontend.buildId === frontend.selectedBuildId;
+  const installedTarget =
+    !opts.tag &&
+    !opts.channel &&
+    !opts.sha &&
+    (order === 1 || (order === 0 && !sameBuild && !action))
+      ? `file:${path.resolve(frontend.root)}`
+      : undefined;
+  return { ...frontend, order, sameBuild, installedTarget };
 }

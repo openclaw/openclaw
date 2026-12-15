@@ -3,6 +3,7 @@ import path from "node:path";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 import { mockSiblingSystemdGateway } from "../../daemon/managed-gateway-sibling.test-support.js";
+import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
 import { checkUpdateStatus } from "../../infra/update-check.js";
 import * as devUpdateTarget from "../../infra/update-dev-target.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
@@ -100,7 +101,7 @@ describe("update command admission with fresh state", () => {
     expectFreshStatePreserved(fixture);
   });
 
-  it("previews a converted installation without changing its release ownership", async () => {
+  function createNpmRelease(version = "2026.9.1") {
     const prefix = resolvePrefix();
     const selected = path.join(prefix, "releases", "selected", "openclaw");
     fs.mkdirSync(selected, { recursive: true });
@@ -108,7 +109,6 @@ describe("update command admission with fresh state", () => {
       name: "openclaw",
       version: "2026.9.3",
     });
-    fixture.root = selected;
     vi.mocked(resolveGlobalManager).mockRestore();
     const npmPrefix = path.join(path.dirname(prefix), "npm");
     vi.stubEnv("npm_config_prefix", npmPrefix);
@@ -117,13 +117,19 @@ describe("update command admission with fresh state", () => {
       "openclaw",
     );
     fs.mkdirSync(frontend, { recursive: true });
-    writeFreshJson(path.join(frontend, "package.json"), { name: "openclaw", version: "2026.9.1" });
+    writeFreshJson(path.join(frontend, "package.json"), { name: "openclaw", version });
     const launcher = path.join(prefix, "openclaw-launcher.mjs");
     fs.writeFileSync(launcher, "");
-    await markForwarding(frontend, launcher, prefix);
-    const bytes = fs.readFileSync(manifest);
     const slot = path.join(prefix, "openclaw");
     fs.symlinkSync(selected, slot, "junction");
+    return { prefix, selected, manifest, frontend, launcher, slot };
+  }
+
+  it("previews a converted installation without changing its release ownership", async () => {
+    const { prefix, selected, manifest, frontend, launcher, slot } = createNpmRelease();
+    fixture.root = selected;
+    await markForwarding(frontend, launcher, prefix);
+    const bytes = fs.readFileSync(manifest);
     const status = () => checkUpdateStatus({ root: slot, includeRegistry: false });
     await expect(status()).resolves.toMatchObject({
       root: slot,
@@ -158,6 +164,69 @@ describe("update command admission with fresh state", () => {
     fs.unlinkSync(path.join(frontend, ".openclaw-launcher"));
     await expect(updateCommand({ dryRun: true, json: true })).rejects.toMatchObject({ code: 0 });
     expectJson({ status: "skipped", mode: "unknown" });
+  });
+
+  it("previews a reinstalled global CLI against the release serving its Gateway", async () => {
+    const { frontend, selected, slot } = createNpmRelease("2026.9.4");
+    fixture.root = frontend;
+    fixture.servicePlan = { rootRedirect: { previousRoot: frontend, root: slot } };
+
+    await updateCommand({ dryRun: true, json: true });
+    expectJson({
+      dryRun: true,
+      mode: "npm",
+      currentVersion: "2026.9.3",
+      targetVersion: "2026.9.4",
+      tag: `file:${frontend}`,
+      actions: expect.arrayContaining([expect.stringContaining("beside the serving release")]),
+    });
+    expect(fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
+    await updateCommand({ channel: "stable", dryRun: true, json: true });
+    expectJson({
+      requestedChannel: "stable",
+      currentVersion: "2026.9.3",
+      targetVersion: "2026.9.2",
+    });
+    await updateCommand({ tag: "2026.9.2", dryRun: true, json: true });
+    expectJson({
+      mode: "npm",
+      requestedChannel: null,
+      currentVersion: "2026.9.3",
+      targetVersion: "2026.9.2",
+      downgradeRisk: true,
+    });
+    expectFreshStatePreserved(fixture);
+    expect(fs.readlinkSync(slot)).toBe(selected);
+    await expect(checkUpdateStatus({ root: slot, includeRegistry: false })).resolves.toMatchObject({
+      packageManager: "unknown",
+    });
+  });
+
+  it("does not borrow a leftover release or lend npm ownership to a different service", async () => {
+    const { frontend, selected } = createNpmRelease("2026.9.4");
+    fixture.root = frontend;
+    fixture.servicePlan = {
+      rootRedirect: null,
+      service: {
+        running: true,
+        serviceUpdateVerdict: {
+          kind: "owned",
+          root: frontend,
+          fingerprint: "fixture",
+          refreshDefinition: false,
+        },
+      },
+    };
+    await updateCommand({ tag: "2026.9.2", dryRun: true, json: true });
+    expectJson({ root: frontend, currentVersion: "2026.9.4", targetVersion: "2026.9.2" });
+
+    const unrelated = path.join(path.dirname(selected), "other");
+    fs.mkdirSync(unrelated);
+    writeFreshJson(path.join(unrelated, "package.json"), { name: "openclaw", version: "2026.9.3" });
+    fixture.servicePlan = { rootRedirect: { previousRoot: frontend, root: unrelated } };
+    await expect(updateCommand({ dryRun: true, json: true })).rejects.toMatchObject({ code: 0 });
+    expectJson({ status: "skipped", mode: "unknown" });
+    expectFreshStatePreserved(fixture);
   });
 
   it.skipIf(process.platform !== "linux")(
