@@ -36,7 +36,7 @@ async function fence(
     detach,
   });
   const page = Object.assign(new EventEmitter(), {
-    context: () => ({ newCDPSession: async () => session }),
+    context: () => ({ browser: () => null, newCDPSession: async () => session }),
     isClosed: options.isClosed ?? (() => false),
   });
   const errors: unknown[] = [];
