@@ -1,4 +1,5 @@
 import type { ModelCatalog } from "@openclaw/model-catalog-core/model-catalog-types";
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { overlayCatalogMetadata } from "../agents/model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
@@ -32,8 +33,21 @@ vi.mock("./provider-manifest-defaults.generated.js", async (importOriginal) => (
       model: "model",
       defaultThinkingLevel: "high",
     },
+    {
+      profileId: "fixture/static",
+      pluginId: "static-owner",
+      provider: "fixture",
+      model: "model",
+      defaultThinkingLevel: "low",
+    },
   ],
 }));
+
+const manifestOnly = {
+  pluginId: "static-owner",
+  providerCatalogEntry: undefined,
+  providerDiscoverySource: undefined,
+};
 
 function prepare(
   overrides: Partial<Parameters<typeof prepareProviderManifestModelDefaults>[0]> = {},
@@ -75,11 +89,88 @@ describe("manifest profile default source", () => {
     { origin: "global" },
     { pluginId: "external" },
     { providerCatalogEntry: "other-entry.ts" },
+    { providerCatalogEntry: "./dist/provider-discovery.js" },
     { providerDiscoverySource: undefined },
+    { providerDiscoverySource: "" },
+    { providerDiscoverySource: "   " },
   ])("does not mint a source for a different or unadmitted owner: %j", (overrides) => {
     const prepared = prepare(overrides);
     expect(prepared.defaults).toBeUndefined();
     expect(prepared.modelCatalog?.providers?.fixture?.models[0]?.compat).toBeUndefined();
+  });
+
+  it("binds only the exact manifest-only provider and model to one source", () => {
+    const preview = { id: "model-preview", compat: { defaultThinkingLevel: "high" } };
+    const other = { models: [{ id: "model" }] };
+    const modelCatalog: ModelCatalog = {
+      providers: {
+        fixture: { models: [{ id: "model", compat: { supportsTools: true } }, preview] },
+        other,
+      },
+    };
+    const prepared = prepare({ ...manifestOnly, modelCatalog });
+    const [exact, sibling] = expectDefined(
+      prepared.modelCatalog?.providers?.fixture?.models,
+      "static models",
+    );
+    expect(exact?.compat).toMatchObject({ defaultThinkingLevel: "low", supportsTools: true });
+    expect(modelCatalog.providers?.fixture?.models[0]?.compat).toEqual({ supportsTools: true });
+    expect(sibling).toBe(preview);
+    expect(prepared.modelCatalog?.providers?.other).toBe(other);
+    expect(structuredClone(prepared.defaults)).toStrictEqual({
+      fixture: { models: [{ id: "model", compat: { defaultThinkingLevel: "low" } }] },
+    });
+    const [source] = captureProfileDefaultSources([exact?.compat]);
+    expect(source).toStrictEqual({
+      profileId: "fixture/static",
+      pluginId: "static-owner",
+      provider: "fixture",
+      model: "model",
+      defaultThinkingLevel: "low",
+    });
+    expect(captureProfileDefaultSources([prepared.defaults?.fixture?.models[0]?.compat])[0]).toBe(
+      source,
+    );
+    expect(captureProfileDefaultSources([sibling?.compat])).toEqual([]);
+  });
+
+  it.each([
+    { origin: "global" },
+    { origin: "config" },
+    { origin: "workspace" },
+    { pluginId: "other" },
+    { pluginId: "fixture" },
+    { providerCatalogEntry: "" },
+    { providerCatalogEntry: "catalog.ts" },
+    { providerDiscoverySource: "" },
+    { providerDiscoverySource: "/plugins/static-owner/catalog.ts" },
+    {
+      providerCatalogEntry: "./dist/catalog.js",
+      providerDiscoverySource: "/plugins/static-owner/dist/catalog.js",
+    },
+  ])("leaves a packaged default unmarked for an unadmitted route %j", (overrides) => {
+    const modelCatalog = {
+      providers: {
+        fixture: { models: [{ id: "model", compat: { defaultThinkingLevel: "low" } }] },
+      },
+    };
+    const prepared = prepare({ ...manifestOnly, ...overrides, modelCatalog });
+    expect(prepared.defaults).toBeUndefined();
+    expect(prepared.modelCatalog).toBe(modelCatalog);
+    const row = prepared.modelCatalog?.providers?.fixture?.models[0];
+    expect(row?.compat?.defaultThinkingLevel).toBe("low");
+    expect(captureProfileDefaultSources([row?.compat])).toEqual([]);
+  });
+
+  it.each([
+    ["other", "model"],
+    ["fixture", "model-preview"],
+  ])("does not project a manifest-only default onto %s/%s", (provider, id) => {
+    const modelCatalog = { providers: { [provider]: { models: [{ id }] } } };
+    const prepared = prepare({ ...manifestOnly, modelCatalog });
+    expect(prepared.defaults).toBeUndefined();
+    expect(prepared.modelCatalog).toBe(modelCatalog);
+    expect(prepared.modelCatalog?.providers?.[provider]?.models[0]?.compat).toBeUndefined();
   });
 
   it("copies and freezes only scalar defaults without mutating the manifest", () => {

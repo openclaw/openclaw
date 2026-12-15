@@ -303,13 +303,19 @@ export async function generateModelProfileModules(sources = profileSources) {
     const manifestPath = posix.join(posix.dirname(source), "../openclaw.plugin.json");
     const original = outputs.get(manifestPath) ?? readFileSync(new URL(manifestPath, root), "utf8");
     const manifest = JSON.parse(original);
+    const { providerCatalogEntry } = manifest;
     const defaultThinkingLevel = profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level;
     if (
       models.length === 0 ||
       !defaultThinkingLevel ||
-      !manifest.id ||
-      !manifest.providerCatalogEntry ||
-      !manifest.providers?.includes(provider)
+      typeof manifest.id !== "string" ||
+      !manifest.id.trim() ||
+      (providerCatalogEntry !== undefined &&
+        (typeof providerCatalogEntry !== "string" ||
+          !providerCatalogEntry ||
+          providerCatalogEntry.trim() !== providerCatalogEntry)) ||
+      !Array.isArray(manifest.providers) ||
+      !manifest.providers.includes(provider)
     ) {
       throw new Error("Invalid profile-to-manifest default association: " + source);
     }
@@ -331,7 +337,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       manifestDefaults.push({
         profileId: `${namespace}/${name}`,
         pluginId: manifest.id,
-        providerCatalogEntry: manifest.providerCatalogEntry,
+        providerCatalogEntry,
         provider,
         model,
         defaultThinkingLevel,
