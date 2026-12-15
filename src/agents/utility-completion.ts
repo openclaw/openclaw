@@ -16,6 +16,7 @@ import {
 import { createModelCatalogSnapshotView } from "./model-catalog-view.js";
 import type { ModelFallbackResultClassifier } from "./model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
+import type { PreparedOperatorModelPolicy } from "./operator-model-policy.types.js";
 import { materializePreparedModelCatalogOwner } from "./prepared-model-catalog.js";
 import {
   getPreparedModelRuntimeAuthStore,
@@ -261,6 +262,7 @@ export async function resolveUtilityCompletionRuntimeForAgent(
 
 export async function hasAvailableUtilityCompletionAuth(
   params: Awaited<ReturnType<typeof prepareUtilityCompletionForAgent>>,
+  modelPolicy?: PreparedOperatorModelPolicy,
 ) {
   await using lease = await acquirePreparedModelRuntimeSnapshot(params);
   return await lease.run(async () => {
@@ -276,7 +278,7 @@ export async function hasAvailableUtilityCompletionAuth(
     });
     const preparedAuthStore = getPreparedModelRuntimeAuthStore(snapshot);
     if (!preparedAuthStore) {
-      return true;
+      return undefined;
     }
     const runtimeParams = {
       ...snapshot,
@@ -288,6 +290,9 @@ export async function hasAvailableUtilityCompletionAuth(
       preparedRuntimeAuthMaterializations: getPreparedModelRuntimeAuthMaterializations(snapshot),
     };
     for (const [index, candidate] of candidates.entries()) {
+      if (modelPolicy?.allows(candidate) === false) {
+        continue;
+      }
       const prepared = {
         ...params,
         ...candidate,
@@ -300,6 +305,6 @@ export async function hasAvailableUtilityCompletionAuth(
         return true;
       }
     }
-    return !snapshot.isCurrent();
+    return snapshot.isCurrent() ? false : undefined;
   });
 }

@@ -455,9 +455,12 @@ export function createSessionActivitySummaries(deps: {
               useUtilityModel: true,
             });
             assertRequestCurrent();
-            const available = await hasAvailableUtilityCompletionAuth(prepared);
+            const available = await hasAvailableUtilityCompletionAuth(
+              prepared,
+              admission.operatorAuthority?.modelPolicy,
+            );
             assertRequestCurrent();
-            if (!available) {
+            if (available === false) {
               state.retryAt = now() + RETRY_MS;
               publish(state, "unavailable");
               log.info("recap unavailable: no Gateway model credential", {
@@ -480,6 +483,10 @@ export function createSessionActivitySummaries(deps: {
               return undefined;
             }
             if (occupied && running.size > MAX_RUNNING) {
+              if (!available) {
+                publish(state, "unavailable");
+                return undefined;
+              }
               clearTimeout(timer);
               if (modelCalls.size === MAX_RUNNING) {
                 const oldest = modelCalls.values().next().value;

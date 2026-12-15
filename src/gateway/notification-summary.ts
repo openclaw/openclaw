@@ -88,7 +88,11 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
       modelRef,
       useUtilityModel: true,
     });
-    if (!(await hasAvailableUtilityCompletionAuth(prepared))) {
+    const available = await hasAvailableUtilityCompletionAuth(
+      prepared,
+      admission.operatorAuthority?.modelPolicy,
+    );
+    if (available === false) {
       return undefined;
     }
     signal.throwIfAborted();

@@ -101,11 +101,14 @@ it.each(["missing", "api", "fallback", "native", "cooldown"] as const)(
     if (credential !== "api") {
       params.cfg.models = undefined;
     }
-    if (credential === "fallback") {
+    if (credential === "api" || credential === "fallback") {
       params.cfg.agents!.defaults!.utilityModel = {
         primary: "anthropic/claude-haiku-4-5",
         fallbacks: ["fixture/backup"],
       };
+      params.snapshot.entries.push({ provider: "fixture", id: "backup", name: "Backup" });
+    }
+    if (credential === "fallback") {
       params.cfg.models = {
         providers: {
           fixture: {
@@ -116,7 +119,6 @@ it.each(["missing", "api", "fallback", "native", "cooldown"] as const)(
           },
         },
       };
-      params.snapshot.entries.push({ provider: "fixture", id: "backup", name: "Backup" });
     }
     const snapshot = createModelRuntimeChoiceOwnerFixture(params.cfg, () => true, {
       authModes: credential === "native" ? params.preparedRuntimeAuthModes : {},
@@ -152,6 +154,16 @@ it.each(["missing", "api", "fallback", "native", "cooldown"] as const)(
         }
         expect(await hasAvailableUtilityCompletionAuth(model)).toBe(credential !== "missing");
         expect(release).toHaveBeenCalledOnce();
+        if (credential === "api" || credential === "fallback") {
+          const policy = prepareOperatorModelPolicy({
+            cfg: params.cfg,
+            policy: { allow: ["fixture/backup"] },
+            manifestPlugins: [],
+          });
+          expect(await hasAvailableUtilityCompletionAuth(model, policy)).toBe(
+            credential === "fallback",
+          );
+        }
       },
     );
   },

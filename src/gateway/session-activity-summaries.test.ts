@@ -336,6 +336,12 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     const allowed = new AsyncWorkScope();
     await allowed.track(() => ensureRecap(target));
     await allowed.drain();
+    const policy = complete.mock.calls[0]?.[0].operatorAuthority?.modelPolicy;
+    expect(policy).toBeDefined();
+    expect(utilityCompletion.hasAvailableUtilityCompletionAuth).toHaveBeenCalledWith(
+      expect.anything(),
+      policy,
+    );
     expect(provider).toHaveBeenCalledTimes(1);
     expect(read()?.activitySummary).toMatchObject(summary(2));
     const cached = read()?.activitySummary;
