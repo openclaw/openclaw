@@ -343,7 +343,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     await expect(fs.readdir(fingerprint)).resolves.toEqual([path.basename(rollback)]);
   });
 
-  const layouts = ["ancestor", "symlink"];
+  const layouts = ["ancestor", "nested", "symlink"];
   if (process.platform !== "win32") {
     layouts.push("unavailable");
   }
@@ -400,6 +400,24 @@ describe("ManagedWorktreeService garbage collection", () => {
       await fs.rename(repo, path.join(root, "offline"));
     }
     const restarted = new ManagedWorktreeService({ env, getConfig });
+    if (layout === "nested") {
+      worktreeRoot = path.join(retired!, "new");
+      await fs.rename(unrelated, worktreeRoot);
+      expect((await restarted.gc()).orphansDeleted).toBe(0);
+      const defaultLink = path.join(stateDir, "worktrees");
+      await fs.symlink(
+        worktreeRoot,
+        defaultLink,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      expect((await restarted.gc()).orphansDeleted).toBe(0);
+      await fs.unlink(defaultLink);
+      await fs.rename(worktreeRoot, unrelated);
+      await fs.symlink(unrelated, worktreeRoot, process.platform === "win32" ? "junction" : "dir");
+      expect((await restarted.gc()).orphansDeleted).toBe(0);
+      await fs.unlink(worktreeRoot);
+      worktreeRoot = unrelated;
+    }
     const blocked =
       layout === "ancestor" && process.platform !== "win32" && process.getuid?.() !== 0;
     const defaultRoot = path.join(stateDir, "worktrees");

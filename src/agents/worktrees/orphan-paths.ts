@@ -66,7 +66,7 @@ export async function resolveManagedWorktreePathKeys(
 export async function hasOrphanPathProtection(
   target: string,
   managedPaths: ReadonlySet<string>,
-  customRoots: ReadonlySet<string>,
+  customRoots: readonly string[],
 ): Promise<boolean> {
   if (/^\.openclaw-retiring-[a-f0-9-]{36}$/u.test(path.basename(target))) {
     return true;
@@ -74,7 +74,7 @@ export async function hasOrphanPathProtection(
   const targetKey = await canonicalPathKey(target);
   return (
     managedPaths.has(targetKey) ||
-    [...customRoots].some((root) => isPathInside(root, targetKey) || isPathInside(targetKey, root))
+    customRoots.some((root) => isPathInside(root, targetKey) || isPathInside(targetKey, root))
   );
 }
 

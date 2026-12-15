@@ -357,6 +357,14 @@ async function reconcileOrphans(
       }
     }
   }
+  const roots = [...customRoots];
+  const storageRoots = [...roots, defaultPath];
+  if (defaultRoot && defaultRoot !== defaultPath) {
+    storageRoots.push(defaultRoot);
+  }
+  if (configuredRoot) {
+    storageRoots.push(worktreePathKey(configuredRoot));
+  }
   let deleted = 0;
   const candidates = new Set<string>();
   const assertCurrent = () => {
@@ -369,15 +377,12 @@ async function reconcileOrphans(
     if (custom && !customRoots.has(root)) {
       continue;
     }
-    const protectedRoots = custom
-      ? new Set([...customRoots].filter((other) => !isPathInside(other, root)))
-      : customRoots;
     let names: Dirent[];
     try {
       if (
         isRetiredCheckoutDeletionPending(fingerprintPath) ||
         !(await lstatIfExists(fingerprintPath))?.isDirectory() ||
-        (await hasOrphanPathProtection(fingerprintPath, managedPaths, protectedRoots)) ||
+        (await hasOrphanPathProtection(fingerprintPath, managedPaths, custom ? [] : roots)) ||
         (await worktreePathExists(path.join(fingerprintPath, ".git")))
       ) {
         continue;
@@ -395,6 +400,9 @@ async function reconcileOrphans(
       }
       continue;
     }
+    const protectedRoots = custom
+      ? storageRoots.filter((other) => !isPathInside(other, fingerprintPath))
+      : roots;
     for (const name of names) {
       if (!name.isDirectory()) {
         continue;
