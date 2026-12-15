@@ -1,4 +1,3 @@
-import net from "node:net";
 import path from "node:path";
 import { formatCliCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -15,7 +14,6 @@ import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "./constants.js";
 import {
   DOCKER_SANDBOX_ENGINE,
   execContainer,
-  SandboxContainerEngineNotFoundError,
   type SandboxContainerEngine,
 } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
@@ -28,11 +26,7 @@ import {
   getSandboxHostPathPolicyKey,
   resolveSandboxHostPathViaExistingAncestor,
 } from "./host-paths.js";
-import {
-  bindPodmanSandboxEngine,
-  resolvePodmanSandboxRuntimeInfo,
-  UnsupportedPodmanRemoteConnectionError,
-} from "./podman-runtime.js";
+import { bindPodmanSandboxEngine, resolvePodmanSandboxRuntimeInfo } from "./podman-runtime.js";
 import { readBrowserRegistry, readRegistry, readSharedWorkspaceMigrations } from "./registry.js";
 import {
   bindSharedWorkspaceDockerTarget,
@@ -45,35 +39,6 @@ import type {
 } from "./shared-workspace-migration.types.js";
 import { retireLegacySharedWorkspaceRuntime } from "./shared-workspace-retirement.js";
 import type { SandboxConfig } from "./types.js";
-
-async function absentDockerSocket(detail: string, signal: AbortSignal): Promise<boolean> {
-  const endpoint =
-    /^Cannot connect to the Docker daemon at ([^\n]+)\. Is the docker daemon running\?$/u.exec(
-      detail,
-    )?.[1];
-  const socketPath = endpoint?.startsWith("unix:///")
-    ? endpoint.slice("unix://".length)
-    : process.platform === "win32"
-      ? (endpoint?.startsWith("npipe:////./pipe/")
-          ? endpoint.slice("npipe://".length)
-          : /\bopen (\/\/\.\/pipe\/[^:\n]+):/u.exec(detail)?.[1]
-        )?.replaceAll("/", "\\")
-      : undefined;
-  if (!socketPath) {
-    return false;
-  }
-  return await new Promise<boolean>((resolve) => {
-    const socket = net.createConnection({ path: socketPath, signal });
-    socket.once("connect", () => {
-      socket.destroy();
-      resolve(false);
-    });
-    socket.once("error", (error: NodeJS.ErrnoException) => {
-      socket.destroy();
-      resolve(error.code === "ENOENT" || error.code === "ECONNREFUSED");
-    });
-  });
-}
 
 /** A configured root may be an alias; a generated managed leaf may not. */
 export async function prepareManagedSandboxWorkspaceDirectory(params: {
@@ -223,55 +188,14 @@ export async function assertLegacySharedWorkspaceRetired(params: {
     }
     addEngine(engine, runtime);
   }
-  const optionalEngine = async (resolve: () => Promise<SandboxContainerEngine>) => {
-    const signal = probeSignal();
-    try {
-      const engine = await racePromiseWithAbortSignal(resolve(), signal);
-      await execContainer(
-        engine,
-        ["info", "--format", engine.id === "docker" ? "{{.ID}}" : "{{json .Store}}"],
-        { signal },
-      );
-      return engine;
-    } catch (cause) {
-      signal.throwIfAborted();
-      const detail = cause instanceof Error ? cause.message : String(cause);
-      if (
-        cause instanceof SandboxContainerEngineNotFoundError ||
-        cause instanceof UnsupportedPodmanRemoteConnectionError ||
-        (!/permission denied|access denied|unauthorized|forbidden/iu.test(detail) &&
-          (/(?:dial|connect|socket)[^\n]*(?:no such file or directory|connection refused)/iu.test(
-            detail,
-          ) ||
-            (await absentDockerSocket(detail, signal))))
-      ) {
-        return undefined;
-      }
-      throw new Error(
-        "Cannot inspect a selected sandbox engine; workspace admission remains blocked.",
-        { cause },
-      );
-    }
-  };
-  const resolveCurrentPodmanEngine = async () =>
-    bindPodmanSandboxEngine(
-      (await racePromiseWithAbortSignal(resolvePodmanSandboxRuntimeInfo(), params.signal)).target,
-    );
   if (params.cfg.backend === "docker") {
     addEngine(await resolveCurrentDockerEngine());
-  } else {
-    const docker = await optionalEngine(resolveCurrentDockerEngine);
-    if (docker) {
-      addEngine(docker);
-    }
-  }
-  if (params.cfg.backend === "podman") {
-    addEngine(await resolveCurrentPodmanEngine());
-  } else {
-    const podman = await optionalEngine(resolveCurrentPodmanEngine);
-    if (podman) {
-      addEngine(podman);
-    }
+  } else if (params.cfg.backend === "podman") {
+    addEngine(
+      bindPodmanSandboxEngine(
+        (await racePromiseWithAbortSignal(resolvePodmanSandboxRuntimeInfo(), params.signal)).target,
+      ),
+    );
   }
   params.assertCurrent();
   for (const { engine, owners } of engines.values()) {

@@ -110,9 +110,11 @@ engine, the command removes only its stale registry entry. A changed recorded
 identity still refuses cleanup. Bulk, agent, and session selectors refuse
 legacy container runtimes and show the exact commands needed for individual recovery.
 
-Automatic discovery checks the selected local engines and recorded engine targets.
-An installed engine that denies inspection blocks preparation until its access is
-restored. Legacy bind paths are interpreted by their engine; a matching path on
+Automatic discovery checks the configured sandbox backend and every recorded
+legacy runtime target, including browser runtimes. An unrelated installed engine
+or CLI connection does not block preparation. A configured or recorded engine
+that denies inspection blocks preparation until its access is restored. Legacy
+bind paths are interpreted by their engine; a matching path on
 the Gateway host does not establish that two workspaces are separate.
 If an older runtime is absent from the registry and lives on another engine,
 select that original engine and remove its obsolete parent-workspace mount before

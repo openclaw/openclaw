@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import net from "node:net";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -7,18 +6,13 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL } from "./constants.js";
-import {
-  DOCKER_SANDBOX_ENGINE,
-  execContainer,
-  SandboxContainerEngineNotFoundError,
-} from "./container-engine.js";
+import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
 import { retainSandboxContainerUsage, waitForSandboxContainerUsage } from "./container-usage.js";
 import { ensureSandboxWorkspaceForSession } from "./context.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import {
   bindPodmanSandboxEngine,
   resolvePodmanSandboxRuntimeInfo,
-  UnsupportedPodmanRemoteConnectionError,
   validateSandboxContainerEngineTarget,
 } from "./podman-runtime.js";
 import { acquireSandboxRuntimeUse, withSandboxRuntimePrune } from "./registry-lifecycle.js";
@@ -408,40 +402,6 @@ it.each(["docker", "podman"] as const)(
   },
 );
 
-it("does not mistake a reachable Docker socket for an absent daemon", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  config.agents!.defaults!.sandbox!.backend = "ssh";
-  const socketPath =
-    process.platform === "win32"
-      ? `\\\\.\\pipe\\openclaw-${path.basename(state.root)}`
-      : path.join(state.root, "engine.sock");
-  const endpoint =
-    process.platform === "win32"
-      ? `npipe://${socketPath.replaceAll("\\", "/")}`
-      : `unix://${socketPath}`;
-  const server = net.createServer((socket) => socket.destroy());
-  await new Promise<void>((resolve) => {
-    server.listen(socketPath, resolve);
-  });
-  const execute = vi.mocked(execContainer).getMockImplementation()!;
-  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
-    if (engine.id === "docker" && args[0] === "info") {
-      throw new Error(
-        `Cannot connect to the Docker daemon at ${endpoint}. Is the docker daemon running?`,
-      );
-    }
-    return await execute(engine, args, options);
-  });
-  try {
-    await expect(prepare()).rejects.toThrow("Cannot inspect a selected sandbox engine");
-  } finally {
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
-  }
-});
-
 it("recovers an unmarked primary workspace before restoring configured read-only access", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
@@ -532,91 +492,13 @@ function generatedDirectory() {
   }).sandboxWorkspaceDir;
 }
 
-it("ignores a positively identified unrelated remote Podman connection", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  legacyExists = false;
-  vi.mocked(resolvePodmanSandboxRuntimeInfo).mockRejectedValue(
-    new UnsupportedPodmanRemoteConnectionError(),
-  );
-  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
-  expect(vi.mocked(execContainer).mock.calls.some(([engine]) => engine.id === "podman")).toBe(
-    false,
-  );
-});
-
-it("retains the selected Podman backend's remote-target refusal", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  legacyExists = false;
-  config.agents!.defaults!.sandbox!.backend = "podman";
-  vi.mocked(resolvePodmanSandboxRuntimeInfo).mockRejectedValue(
-    new UnsupportedPodmanRemoteConnectionError(),
-  );
-  await expect(prepare()).rejects.toThrow("active Podman connection is remote");
-  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
-});
-
-it.each(["permission denied", "could not identify the active connection"])(
-  "keeps optional Podman discovery fail-closed for %s",
-  async (message) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
-    legacyExists = false;
-    vi.mocked(resolvePodmanSandboxRuntimeInfo).mockRejectedValue(new Error(message));
-    await expect(prepare()).rejects.toThrow("Cannot inspect a selected sandbox engine");
-    await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
-  },
-);
-
-it.each(["permission denied", "unauthorized", "unexpected engine failure"])(
-  "keeps admission blocked when optional Docker inspection reports %s",
-  async (message) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
-    config.agents!.defaults!.sandbox!.backend = "ssh";
-    const execute = vi.mocked(execContainer).getMockImplementation()!;
-    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
-      if (engine.id === "docker" && args[0] === "info") {
-        throw new Error(message);
-      }
-      return await execute(engine, args, options);
-    });
-    await expect(prepare()).rejects.toThrow("Cannot inspect a selected sandbox engine");
-    await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
-  },
-);
-
-it.each(["missing-command", "missing-socket", "docker-27"])(
-  "allows admission when the optional Docker endpoint is %s",
-  async (reason) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
-    config.agents!.defaults!.sandbox!.backend = "ssh";
-    legacyExists = false;
-    const execute = vi.mocked(execContainer).getMockImplementation()!;
-    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
-      if (engine.id === "docker" && args[0] === "info") {
-        throw reason === "missing-command"
-          ? new SandboxContainerEngineNotFoundError(engine, new Error("ENOENT"))
-          : new Error(
-              reason === "docker-27"
-                ? `Cannot connect to the Docker daemon at ${process.platform === "win32" ? `npipe:////./pipe/openclaw-absent-${path.basename(state.root)}` : `unix://${path.join(state.root, "absent.sock")}`}. Is the docker daemon running?`
-                : "dial unix /tmp/absent.sock: connect: no such file or directory",
-            );
-      }
-      return await execute(engine, args, options);
-    });
-    expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
-  },
-);
-
 it.each(["docker", "podman"] as const)(
   "does not infer %s bind separation from a matching Gateway path",
   async (backend) => {
     using owner = acquireSandboxGatewayOwner(state.root);
     owner.assertCurrent();
     legacyBackend = backend;
+    config.agents!.defaults!.sandbox!.backend = backend;
     const alias = path.join(state.root, "engine-alias");
     const unrelated = path.join(state.root, "unrelated");
     await fs.mkdir(unrelated);
@@ -624,66 +506,6 @@ it.each(["docker", "podman"] as const)(
     mounts[0]!.Source = alias;
     await expect(prepare()).rejects.toThrow("Cannot establish separation");
     expect(legacyExists).toBe(true);
-  },
-);
-
-it.each(["caller", "deadline", "resolution"] as const)(
-  "keeps admission blocked when an optional engine probe loses its %s",
-  async (reason) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
-    config.agents!.defaults!.sandbox!.backend = "ssh";
-    const controller = new AbortController();
-    const deadline = new AbortController();
-    const timeout =
-      reason !== "caller"
-        ? vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal)
-        : undefined;
-    const execute = vi.mocked(execContainer).getMockImplementation()!;
-    let seenInfo = 0;
-    let pending: AbortSignal | undefined;
-    let releaseResolution: (() => void) | undefined;
-    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
-      if (
-        engine.id === "docker" &&
-        args[0] === "info" &&
-        ++seenInfo === (reason === "resolution" ? 1 : 2)
-      ) {
-        pending = options?.signal;
-        if (reason === "resolution") {
-          return await new Promise((resolve) => {
-            releaseResolution = () =>
-              resolve({ code: 0, stdout: "migration-test-daemon", stderr: "" });
-          });
-        }
-        return await new Promise((_, reject) => {
-          pending!.addEventListener("abort", () => reject(new Error("probe aborted")), {
-            once: true,
-          });
-        });
-      }
-      return await execute(engine, args, options);
-    });
-    const result = assertLegacySharedWorkspaceRetired({
-      cfg: resolveSandboxConfigForAgent(config, "private"),
-      config,
-      rootDir: root,
-      workspaceDir: generatedDirectory(),
-      scopeKey: "agent:private",
-      assertCurrent: owner.assertCurrent,
-      signal: controller.signal,
-    });
-    const rejected = expect(result).rejects.toThrow();
-    await vi.waitFor(() => expect(pending).toBeDefined());
-    (reason === "caller" ? controller : deadline).abort();
-    try {
-      await rejected;
-    } finally {
-      releaseResolution?.();
-      timeout?.mockRestore();
-    }
-    expect(pending?.aborted).toBe(true);
-    expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "ps")).toBe(false);
   },
 );
 
@@ -1070,15 +892,69 @@ it("checks a read-only agent workspace beneath a historical shared root", async 
 });
 
 it.each(["docker", "podman"] as const)(
-  "finds an unregistered %s parent mount after switching to SSH",
+  "finds an unregistered parent mount on the configured %s backend",
   async (backend) => {
     using owner = acquireSandboxGatewayOwner(state.root);
     owner.assertCurrent();
     legacyBackend = backend;
-    config.agents!.defaults!.sandbox!.backend = "ssh";
+    config.agents!.defaults!.sandbox!.backend = backend;
     await expect(prepare()).rejects.toThrow("another or unfinished state owner");
     expect(legacyExists).toBe(true);
     expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["docker", "podman"],
+  ["podman", "docker"],
+  ["ssh", "docker"],
+  ["ssh", "podman"],
+] as const)("leaves unrecorded %s/%s runtimes to their original engine", async (backend, other) => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  legacyBackend = other;
+  config.agents!.defaults!.sandbox!.backend = backend;
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === other) {
+      throw new Error("unrelated engine must not be contacted");
+    }
+    return await execute(engine, args, options);
+  });
+  if (other === "podman") {
+    vi.mocked(resolvePodmanSandboxRuntimeInfo).mockRejectedValue(
+      new Error("unrelated SSH handshake timed out"),
+    );
+  }
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(true);
+  expect(vi.mocked(execContainer).mock.calls.some(([engine]) => engine.id === other)).toBe(false);
+  if (other === "podman") {
+    expect(vi.mocked(resolvePodmanSandboxRuntimeInfo)).not.toHaveBeenCalled();
+  }
+});
+
+it.each(["docker", "podman"] as const)(
+  "keeps an unavailable configured %s backend fail-closed",
+  async (backend) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    legacyExists = false;
+    config.agents!.defaults!.sandbox!.backend = backend;
+    const execute = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.id === backend && args[0] === "info") {
+        throw new Error("configured engine unavailable");
+      }
+      return await execute(engine, args, options);
+    });
+    if (backend === "podman") {
+      vi.mocked(resolvePodmanSandboxRuntimeInfo).mockRejectedValue(
+        new Error("configured engine unavailable"),
+      );
+    }
+    await expect(prepare()).rejects.toThrow("configured engine unavailable");
+    await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
 
