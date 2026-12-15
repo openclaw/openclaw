@@ -141,16 +141,6 @@ export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
   return readJson<Trial>(path.join(prefix, "releases", ".trial"));
 }
 
-export function activeTrialUpdateFailure(trial: Trial | null) {
-  return trial?.phase === "trial" || trial?.phase === "restoring"
-    ? {
-        reason: "update-running" as const,
-        message:
-          "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
-      }
-    : undefined;
-}
-
 export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {
   return atomicJson(path.join(prefix, "releases", ".trial"), trial);
 }

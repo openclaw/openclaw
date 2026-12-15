@@ -245,6 +245,12 @@ it.each([
     blocked: false,
   },
   {
+    label: "artifact preview names the exact Startup consumer",
+    target: "artifact-startup",
+    running: true,
+    blocked: false,
+  },
+  {
     label: "distinct Startup consumer for selected profile",
     target: "startup-other",
     running: true,
@@ -302,7 +308,11 @@ it.each([
         env: { USERPROFILE: home, OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway" },
       };
       const startup = resolveStartupEntryPaths(process.env)[0]!;
-      const startupCase = target === "startup-other" || target === "startup-selected";
+      const startupCase =
+        target === "startup-other" ||
+        target === "startup-selected" ||
+        target === "artifact-startup";
+      const artifact = target === "artifact" || target === "artifact-startup";
       const siblingBinding = {
         ...(startupCase ? { windowsStartupEntry: startup } : {}),
         scope: "system" as const,
@@ -365,10 +375,10 @@ it.each([
           switchToPackage: false,
           channel: "beta",
           storedChannel: "beta",
-          tag: target === "artifact" ? "./candidate.tgz" : "beta",
-          explicitTag: target === "artifact" ? "./candidate.tgz" : null,
+          tag: artifact ? "./candidate.tgz" : "beta",
+          explicitTag: artifact ? "./candidate.tgz" : null,
           currentVersion: "2026.11.20",
-          targetVersion: target === "artifact" ? null : "2026.11.21",
+          targetVersion: artifact ? null : "2026.11.21",
           packageAlreadyCurrent: false,
           downgradeRisk: false,
           previewFrontend: nodeOnly ? undefined : path.join(home, "npm", "openclaw"),
@@ -414,7 +424,9 @@ it.each([
               expect.objectContaining({
                 check: "shared-install-gateway",
                 code: "runtime-artifact-publication",
-                message: expect.stringContaining(description),
+                message: startupCase
+                  ? "Startup entry [redacted-path]"
+                  : expect.stringContaining(description),
               }),
             ]),
           }),
@@ -424,7 +436,8 @@ it.each([
         );
       } else {
         expect(preview.failures).toBeUndefined();
-        if (target === "artifact") {
+        if (artifact) {
+          expect(preview.notes).toContainEqual(expect.stringContaining(description));
           expect(preview.notes).toContainEqual(
             expect.stringContaining("If the target changes the serving release"),
           );

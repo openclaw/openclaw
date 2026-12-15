@@ -6,6 +6,7 @@ import {
 } from "../../daemon/constants.js";
 import { resolveLaunchAgentLabel } from "../../daemon/launchd-label.js";
 import {
+  describeManagedGatewayBinding,
   discoverManagedGatewayBindings,
   readManagedGatewayBindingState,
   type ManagedGatewayBinding,
@@ -268,7 +269,7 @@ async function readManagedGatewayConsumerState(
   return state;
 }
 
-export async function findLiveManagedGatewayConsumer(params: {
+async function findLiveManagedGatewayConsumer(params: {
   env: NodeJS.ProcessEnv;
   timeoutMs?: number;
   selection: { before?: PreManagedServiceStop } | { root: string };
@@ -345,6 +346,7 @@ export async function assertManagedGatewayArtifactPublication(params: {
   timeoutMs: number;
   assertCurrent: () => void;
   selected?: PreManagedServiceStop;
+  selectedRoot?: string;
   updateInstallKind: "git" | "package" | "unknown";
   shouldRestart: boolean;
   phase?: "before-stop" | "publication";
@@ -380,8 +382,9 @@ export async function assertManagedGatewayArtifactPublication(params: {
   const consumer = await findLiveManagedGatewayConsumer({
     env: params.env,
     timeoutMs: params.timeoutMs,
-    selection: { before },
-    allowMatchingPid: params.phase === "before-stop" && params.shouldRestart,
+    selection: params.selectedRoot ? { root: params.selectedRoot } : { before },
+    allowMatchingPid:
+      Boolean(params.selectedRoot) || (params.phase === "before-stop" && params.shouldRestart),
     assertCurrent: params.assertCurrent,
     overlaps: async (state) => {
       for (const root of params.roots) {
@@ -410,7 +413,10 @@ export async function assertManagedGatewayArtifactPublication(params: {
             : (state.runtime?.systemd?.unit ??
               binding.systemdReadTarget?.unitName ??
               resolveSystemdServiceName(binding.env)));
-    const message = `Gateway ${JSON.stringify(name)} still uses this installation.`;
+    const description = params.selectedRoot
+      ? describeManagedGatewayBinding(binding, state)
+      : `Gateway ${JSON.stringify(name)}`;
+    const message = `${description} still uses this installation.`;
     const nextAction = "Stop that Gateway, retry the update, then start it again.";
     throw new UpdatePreMutationError("runtime-artifact-publication", `${message} ${nextAction}`, {
       nextAction,

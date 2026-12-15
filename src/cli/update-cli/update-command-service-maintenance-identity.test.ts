@@ -23,7 +23,7 @@ import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import * as nativeExec from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
-import { findLiveSiblingManagedGatewayForSlot } from "../../update/serving-release.js";
+import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
 import { updateResult } from "./update-command-maintenance-fixtures.test-support.js";
 import { withUpdateInProgressEnv } from "./update-command-service-env.js";
 import {
@@ -609,12 +609,7 @@ describe("service fingerprint", () => {
       });
       await expect(
         prepared
-          ? findLiveSiblingManagedGatewayForSlot({
-              env,
-              prefix: home,
-              slot: path.join(home, "openclaw"),
-              resolvedRoot: root,
-            })
+          ? assertNoLiveSlotSibling(path.join(home, "openclaw"), env)
           : publish(env, {
               assertCurrent: () => {
                 if (revoked) {

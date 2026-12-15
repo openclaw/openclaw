@@ -44,7 +44,7 @@ import { writeLauncher } from "./launcher.js";
 import * as preparePackageModule from "./prepare-package.js";
 import { bin, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
-import { findLiveSiblingManagedGatewayForSlot } from "./serving-release.js";
+import { assertNoLiveSlotSibling } from "./serving-release.js";
 import { createTrialPending, readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
 import * as targets from "./target.js";
@@ -1054,7 +1054,6 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
 it("matches Windows extended-length slot paths and ignores lookalike sibling prefixes", async () => {
   const prefix = "C:\\Users\\Dev\\.openclaw\\git-install";
   const slot = `${prefix}\\openclaw`;
-  const resolvedRoot = `${prefix}\\releases\\serving\\openclaw`;
   const siblingBinding = {
     scope: "system" as const,
     env: {
@@ -1092,22 +1091,20 @@ it("matches Windows extended-length slot paths and ignores lookalike sibling pre
     },
   );
   await withMockedPlatform("win32", async () => {
-    const extendedConflict = await findLiveSiblingManagedGatewayForSlot({
-      slot: `\\\\?\\${slot}`,
-      resolvedRoot: `\\\\?\\${resolvedRoot}`,
-      prefix,
-      env: { USERPROFILE: "C:\\Users\\Dev" },
+    await expect(
+      assertNoLiveSlotSibling(`\\\\?\\${slot}`, { USERPROFILE: "C:\\Users\\Dev" }),
+    ).rejects.toMatchObject({
+      reason: "runtime-artifact-publication",
+      message:
+        'Scheduled Task "OpenClaw Gateway (sibling)" still uses this installation. Stop that Gateway, retry the update, then start it again.',
     });
-    expect(extendedConflict?.message).toBe(
-      'Scheduled Task "OpenClaw Gateway (sibling)" still uses this installation.',
-    );
     siblingEntrypoint = `${prefix}\\openclaw-extra\\dist\\index.js`;
-    const lookalikeConflict = await findLiveSiblingManagedGatewayForSlot({
-      slot,
-      resolvedRoot,
-      prefix,
-      env: { USERPROFILE: "C:\\Users\\Dev" },
-    });
-    expect(lookalikeConflict).toBeUndefined();
+    await expect(
+      assertNoLiveSlotSibling(slot, { USERPROFILE: "C:\\Users\\Dev" }),
+    ).resolves.toBeUndefined();
+    siblingEntrypoint = `${prefix}\\openclaw-launcher.mjs\\sidecar.js`;
+    await expect(
+      assertNoLiveSlotSibling(slot, { USERPROFILE: "C:\\Users\\Dev" }),
+    ).resolves.toBeUndefined();
   });
 });

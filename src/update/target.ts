@@ -103,11 +103,7 @@ export async function gitTargetIsCurrent(
   target: Pick<Extract<UpdateTarget, { kind: "git" }>, "sha" | "checkout" | "replayedRoot">,
   loaded: string | null,
   timeoutMs: number,
-  selection?: { explicitSha: boolean; pendingTrial: boolean; sourceRollback: boolean },
 ): Promise<boolean> {
-  if (selection?.explicitSha && (selection.pendingTrial || selection.sourceRollback)) {
-    return false;
-  }
   if (!loaded || !/^[0-9a-f]{7,64}$/iu.test(loaded)) {
     return false;
   }

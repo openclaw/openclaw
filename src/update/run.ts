@@ -26,7 +26,6 @@ import {
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
 } from "../infra/update-dev-target.js";
-import type { UpdateFailureFact } from "../infra/update-failure-facts.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import {
   canResolveRegistryVersionForPackageTarget,
@@ -70,16 +69,12 @@ import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
   captureServingRelease,
-  findLiveSiblingManagedGatewayForSlot,
-  hasKnownServingBuild,
   readReleaseSchemas,
-  ServingReleaseError,
   verifyServingRelease,
   type ServingRelease,
 } from "./serving-release.js";
 import {
   acquireUpdateLock,
-  activeTrialUpdateFailure,
   allocateStaging,
   createTrialPending,
   hasReleaseUpdateOwner,
@@ -176,7 +171,6 @@ export async function prepareUpdate(params: {
     reason: string,
     message: string,
     output?: string,
-    failureFacts?: readonly UpdateFailureFact[],
   ): Promise<UpdateRunOutcome> => {
     const detail = output
       ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
@@ -188,17 +182,7 @@ export async function prepareUpdate(params: {
           : "failed",
       reason,
       nextAction: message,
-      ...(detail || failureFacts?.length
-        ? {
-            diagnostics: {
-              failure: {
-                step: "outcome",
-                ...(detail ? { detail } : {}),
-                ...(failureFacts?.length ? { failureFacts: [...failureFacts] } : {}),
-              },
-            },
-          }
-        : {}),
+      ...(detail ? { diagnostics: { failure: { step: "outcome", detail } } } : {}),
     });
     return { status: "failed", reason, message, record };
   };
@@ -220,9 +204,11 @@ export async function prepareUpdate(params: {
     }
     try {
       const trial = await readTrial(prefix);
-      const trialFailure = activeTrialUpdateFailure(trial);
-      if (trialFailure) {
-        return await fail(trialFailure.reason, trialFailure.message);
+      if (trial?.phase === "trial" || trial?.phase === "restoring") {
+        return await fail(
+          "update-running",
+          "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
+        );
       }
       supersededTrial = trial?.phase === "pending" ? trial : undefined;
       const superseded = supersededTrial?.runId;
@@ -274,7 +260,9 @@ export async function prepareUpdate(params: {
         env,
       });
       const servingVersion = owner ? owner.version : serving.version;
-      const knownBuild = hasKnownServingBuild(serving, owner);
+      const knownBuild =
+        !owner ||
+        (serving.selection && owner.root === serving.root && servingVersion === serving.version);
       const servingSha = knownBuild ? serving.sha : null;
       const runningRoot = serving.root;
       if (pin || serving.selection) {
@@ -361,27 +349,6 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      const checkSharedSlotSibling = async (): Promise<UpdateRunOutcome | undefined> => {
-        if (!serving.selection) {
-          return undefined;
-        }
-        const conflict = await findLiveSiblingManagedGatewayForSlot({
-          slot: serving.selection.slot,
-          resolvedRoot: serving.root,
-          prefix,
-          env,
-          timeoutMs: Math.min(10_000, remainingMs()),
-        });
-        if (!conflict) {
-          return undefined;
-        }
-        return await fail(
-          "runtime-artifact-publication",
-          `${conflict.message} ${conflict.nextAction}`,
-          undefined,
-          conflict.failureFacts,
-        );
-      };
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
         : undefined;
@@ -449,19 +416,10 @@ export async function prepareUpdate(params: {
       if (
         !firstSwitch &&
         target.kind === "git" &&
-        (await gitTargetIsCurrent(target, servingSha, remainingMs(), {
-          explicitSha: Boolean(pin && params.sha),
-          pendingTrial: Boolean(superseded),
-          sourceRollback: serving.selection?.sourceRollback === true,
-        }))
+        !(pin && params.sha && (superseded || serving.selection?.sourceRollback)) &&
+        (await gitTargetIsCurrent(target, servingSha, remainingMs()))
       ) {
         return await current(target.version);
-      }
-      if (target.kind === "git" || canResolveRegistryVersionForPackageTarget(target.spec)) {
-        const siblingConflict = await checkSharedSlotSibling();
-        if (siblingConflict) {
-          return siblingConflict;
-        }
       }
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(
@@ -480,7 +438,12 @@ export async function prepareUpdate(params: {
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
-      await verifyServingRelease(serving);
+      await verifyServingRelease(
+        serving,
+        target.kind === "git" || canResolveRegistryVersionForPackageTarget(target.spec)
+          ? env
+          : undefined,
+      );
       if (target.kind === "git") {
         const supported = await gitTargetSupportsReleaseUpdates(
           target.checkout,
@@ -642,10 +605,7 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      const siblingConflictBeforeAttach = await checkSharedSlotSibling();
-      if (siblingConflictBeforeAttach) {
-        return siblingConflictBeforeAttach;
-      }
+      await verifyServingRelease(serving, env);
       const warnings: string[] = [];
       const { launcher, previous } = await attachLauncher({
         prefix,
@@ -754,9 +714,6 @@ export async function prepareUpdate(params: {
       }
     }
   } catch (error) {
-    if (error instanceof ServingReleaseError) {
-      return await fail(error.reason, error.message);
-    }
     return await fail(
       "update-failed",
       "The update failed before anything changed. The current version is still running.",

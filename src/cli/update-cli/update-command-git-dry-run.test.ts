@@ -125,6 +125,8 @@ it.each([
   { current: false, phase: "rolled-back", rollback: true, retry: true, siblingLive: false },
   { current: true, phase: "rolled-back", rollback: true },
   { current: false, unselected: true },
+  { current: false, phase: "pending", refusal: "release-selection-mismatch" },
+  { current: false, refusal: "installation-mismatch" },
 ] as const)(
   "previews a managed Git tag or commit with shared consumers (%j)",
   async ({
@@ -137,6 +139,7 @@ it.each([
     siblingLive = true,
     resolvedSibling = false,
     unselected = false,
+    refusal,
   }: {
     current: boolean;
     unknownServing?: boolean;
@@ -147,6 +150,7 @@ it.each([
     siblingLive?: boolean;
     resolvedSibling?: boolean;
     unselected?: boolean;
+    refusal?: "release-selection-mismatch" | "installation-mismatch";
   }) => {
     const home = tempDirs.make("git-sibling-preview-");
     const { checkout, source } = createGitFixture(home);
@@ -182,6 +186,15 @@ it.each([
       await updateStore.switchLink(path.relative(prefix, serving), prefix);
     }
     const slot = path.join(prefix, "openclaw");
+    if (refusal === "installation-mismatch") {
+      const foreignHome = path.join(home, "foreign");
+      fs.mkdirSync(foreignHome);
+      const foreign = createGitFixture(foreignHome);
+      const foreignRelease = path.join(prefix, "releases", "foreign", "openclaw");
+      fs.mkdirSync(path.dirname(foreignRelease), { recursive: true });
+      git(foreign.checkout, "worktree", "add", "--detach", foreignRelease);
+      await updateStore.switchLink(path.relative(prefix, foreignRelease), prefix);
+    }
     const active = phase === "trial" || phase === "restoring";
     if (phase) {
       const candidate = path.join(prefix, "releases", "candidate", "openclaw");
@@ -199,7 +212,10 @@ it.each([
           v: 2,
           runId: "existing-trial",
           phase,
-          previous: path.relative(prefix, serving),
+          previous: path.relative(
+            prefix,
+            refusal === "release-selection-mismatch" ? candidate : serving,
+          ),
           target: path.relative(prefix, candidate),
           version: "2026.9.2",
           createdAt: 1,
@@ -210,6 +226,10 @@ it.each([
       if (active || phase === "committed") {
         await updateStore.switchLink(path.relative(prefix, candidate), prefix);
       }
+    }
+    if (refusal === "release-selection-mismatch") {
+      const trial = (await updateStore.readTrial(prefix))!;
+      expect(fs.realpathSync(path.resolve(prefix, trial.previous))).not.toBe(fs.realpathSync(slot));
     }
     const trialFile = path.join(prefix, "releases", ".trial");
     const trialBytes = phase ? fs.readFileSync(trialFile, "utf8") : undefined;
@@ -263,7 +283,12 @@ it.each([
     const staging = vi.spyOn(updateStore, "allocateStaging");
     const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
     const selectedVersion = phase === "committed" ? "2026.9.2" : "2026.9.1";
-    const tag = retry ? "dev" : current || unknownServing ? `v${selectedVersion}` : "v2026.9.2";
+    const tag =
+      retry || refusal === "installation-mismatch"
+        ? "dev"
+        : current || unknownServing
+          ? `v${selectedVersion}`
+          : "v2026.9.2";
     const textOutput = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     if (unknownServing) {
       vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
@@ -273,10 +298,18 @@ it.each([
     }
     await previewUpdateCommand({
       runId: "git-sibling-preview",
-      opts: { dryRun: true, json, ...(retry ? { sha: servingSha, restart: false } : { tag }) },
+      opts: {
+        dryRun: true,
+        json,
+        ...(retry
+          ? { sha: servingSha, restart: false }
+          : refusal === "installation-mismatch"
+            ? {}
+            : { tag }),
+      },
       updateStepTimeoutMs: 10_000,
       target: {
-        root: rollback || unselected ? checkout : slot,
+        root: rollback || unselected || refusal === "installation-mismatch" ? checkout : slot,
         mode: "git",
         updateInstallKind: "git",
         switchToGit: false,
@@ -325,7 +358,21 @@ it.each([
     if (retry) {
       expect(preview.actions).toContain(`Select Git commit ${servingSha}`);
     }
-    if (active) {
+    if (refusal) {
+      expect(output).toHaveBeenCalledOnce();
+      expect(preview).toMatchObject({
+        failures: [
+          {
+            reason: refusal,
+            message:
+              refusal === "release-selection-mismatch"
+                ? "The selected release disagrees with the trial. Repair the release selection before updating."
+                : expect.stringContaining("not the invoking installation. Nothing changed."),
+          },
+        ],
+      });
+      expect(discover).not.toHaveBeenCalled();
+    } else if (active) {
       if (json) {
         expect(preview).toMatchObject({
           failures: [
