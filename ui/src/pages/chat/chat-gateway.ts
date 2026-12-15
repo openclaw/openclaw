@@ -27,6 +27,7 @@ import {
   setChatRunOwner,
   publishChatSessionProjection,
   reduceChatSessionProjection,
+  setActiveChatRun,
 } from "./history-merge.ts";
 import {
   adoptStartedChatRun,
@@ -363,7 +364,7 @@ export function handleChatGatewayEvent(
     if (payload.state === "status") {
       adoptStartedChatRun(state, payload.runId, Date.now());
     } else {
-      state.chatRunId = payload.runId;
+      setActiveChatRun(state, payload.runId);
       setChatRunOwner(state, payload.runId);
       state.chatRunError = null;
       state.chatStreamStartedAt ??= Date.now();

@@ -187,6 +187,9 @@ export async function dispatchCapturedChatSlashCommand(
   const pendingRunId = result.pendingInputRunId;
   if (pendingRunId && targetIsCurrent()) {
     const inputs = getChatPendingInputs(host)?.page.items;
+    if (requestOrder && host.chatRunId && host.chatRunId !== pendingRunId) {
+      requestOrder.targetRunId ??= host.chatRunId;
+    }
     const message = buildLocalUserMessage(
       {
         text: args,

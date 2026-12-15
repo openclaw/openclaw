@@ -19,6 +19,7 @@ import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 import { reconcileChatInputCustody, reduceChatSessionProjection } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
+import { adoptStartedChatRun } from "./run-lifecycle.ts";
 
 const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 
@@ -174,6 +175,7 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
 it.each([
   { initial: "prompt", beforeAck: true },
   { initial: "prompt", beforeAck: false },
+  { initial: "prompt", beforeAck: false, delta: true },
   { initial: "next", beforeAck: false },
   { initial: "next", beforeAck: false, plain: true },
   { initial: "next", beforeAck: false, paged: true },
@@ -185,7 +187,7 @@ it.each([
   { initial: "unknown target", beforeAck: false, second: true },
 ])(
   "keeps the correction between its prompt and a later turn %j",
-  async ({ initial, beforeAck, plain, paged, second }) => {
+  async ({ initial, beforeAck, plain, paged, second, delta }) => {
     const older = nativeMessage("user", "Older", 1, { idempotencyKey: "old:user", seq: 1 });
     const prompt = nativeMessage("user", "Prompt", 2, { idempotencyKey: "run:user", seq: 2 });
     const earlier = nativeMessage("user", "Earlier edit", 3, {
@@ -196,14 +198,26 @@ it.each([
     const reply = nativeMessage("assistant", "Reply", 4, { runId: "run", seq: 4 });
     const next = nativeMessage("user", "Next", 6, { idempotencyKey: "next:user", seq: 6 });
     let runId = "";
+    let cached: unknown[] | undefined;
     const unknown = initial === "unknown target";
     const turn = [...(unknown ? [older] : []), ...(paged ? [] : [prompt]), earlier, reply];
     const refresh = () => {
-      reduceChatSessionProjection(host, {
-        type: "snapshotLoaded",
-        messages: [...turn, next],
-      });
-      host.chatRunId = "run";
+      if (delta) {
+        for (const message of [earlier, reply, next]) {
+          reduceChatSessionProjection(host, { type: "messagePersisted", message });
+        }
+      } else {
+        reduceChatSessionProjection(host, {
+          type: "snapshotLoaded",
+          messages: [...turn, next],
+        });
+      }
+      if (unknown) {
+        if (!beforeAck && !second) {
+          cached = host.chatMessages;
+        }
+        adoptStartedChatRun(host, "run", 4);
+      }
     };
     const host = makeChatHost({
       chatMessages: initial === "next" ? [...turn, next] : [initial === "prompt" ? prompt : older],
@@ -235,9 +249,7 @@ it.each([
     const later = [next];
     const checkOrder = () => {
       const expected = [...turn, ...edits, ...later];
-      if (!unknown || edits.length > 1) {
-        expect(host.chatMessages).toMatchObject(expected);
-      }
+      expect(host.chatMessages).toMatchObject(expected);
       const items = buildItems({ messages: host.chatMessages, runId: host.chatRunId });
       expect(messagesOf(groupsOf(items))).toMatchObject(expected);
     };
@@ -258,6 +270,18 @@ it.each([
       checkOrder();
       host.chatRunId = "next";
       checkOrder();
+      const reopened = makeChatHost({
+        sessionKey: host.sessionKey,
+        chatRunId: "next",
+        client: host.client,
+        chatSubmissions: host.chatSubmissions,
+      });
+      reduceChatSessionProjection(reopened, {
+        type: "snapshotLoaded",
+        messages: cached ?? host.chatMessages,
+      });
+      expect(reopened.chatMessages).toMatchObject([...turn, ...edits, next]);
+      reopened.sessions.dispose();
     }
     reconcileChatInputCustody(host, undefined, [
       { runId, state: "consumed", consumedByEventId: "saved" },

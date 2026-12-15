@@ -51,10 +51,15 @@ export function insertSessionProjectionEntry(
   }
   if (runId && incoming.identity?.role === "user") {
     const run = runs?.[runId];
+    const target =
+      !incoming.pending && !incoming.identity.isImported
+        ? readRecord(readRecord(incoming.message)?.["__openclaw"])?.steerTargetRunId
+        : undefined;
     const belongsToRun = (entry: SessionProjectionEntry) =>
       (entry.identity?.role === "assistant" &&
         (entry.identity.runId === runId || entry.message === run?.message)) ||
-      isPendingSteerFor(entry, runId, run);
+      isPendingSteerFor(entry, runId, run) ||
+      (typeof target === "string" && isPendingSteerFor(entry, target, runs?.[target]));
     if (sequence !== undefined && sequence !== null) {
       const before: SessionProjectionEntry[] = [];
       const dependents: SessionProjectionEntry[] = [];
