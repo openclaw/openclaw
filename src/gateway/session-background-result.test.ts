@@ -115,22 +115,22 @@ it.each([
     const target = { ...scope, sessionKey: key };
     await upsertSessionEntryCore(scope, source);
     await upsertSessionEntryCore(target, entry);
-    const activate = (runId: string) => {
-      registerAgentRunContext(runId, {
+    const activate = (activeId: string) => {
+      registerAgentRunContext(activeId, {
         sessionKey,
         sessionId: source.sessionId,
         projectSessionActive: true,
       });
       recordRunSkillUsage({
-        runId,
+        runId: activeId,
         name: "workflow",
         source: "workspace",
         activation: "read",
         workflow: true,
       });
       onTestFinished(() => {
-        clearAgentRunContext(runId);
-        consumeRunSkillUsage(runId);
+        clearAgentRunContext(activeId);
+        consumeRunSkillUsage(activeId);
       });
     };
     activate(runId);
@@ -334,7 +334,7 @@ it.each([
     const visible = projectPublicSessionItems([
       { role: "assistant", content: "Ordinary copy reply" },
       ...delivered,
-      ...delivered.map((message) => ({ ...message, openclawAutomation: undefined })),
+      { ...delivered[0], openclawAutomation: undefined },
       {
         role: "assistant",
         content: "Previous workflow result",
