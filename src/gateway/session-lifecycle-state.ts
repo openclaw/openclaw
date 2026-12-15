@@ -299,8 +299,8 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           sessionEntry.agentId,
           sessionEntry.storePath,
           result,
-          params.assertCommitAllowed,
           sessionEntry.canonicalKey,
+          params.assertCommitAllowed,
         );
         if (!saved.ok) {
           logWarn("The workflow finished but its copy could not receive the result.");

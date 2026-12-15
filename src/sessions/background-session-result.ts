@@ -10,7 +10,6 @@ import {
   readTranscriptEventId,
   readTranscriptEventMessage,
 } from "../config/sessions/session-accessor.sqlite-read.js";
-import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import type { SessionTranscriptAssistantMessage } from "../config/sessions/transcript.js";
@@ -34,6 +33,43 @@ export type BackgroundSessionResultProvenance =
   | { kind: typeof SUBAGENT_COMPLETION_RESULT_KIND }
   | { kind: "session"; sessionKey: string };
 
+export function buildBackgroundResultMessage(params: {
+  agentId: string;
+  sessionKey: string;
+  sessionId: string;
+  storePath: string;
+  text: string;
+  idempotencyKey: string;
+  displayContent?: Record<string, unknown>[];
+  displayOnly?: boolean;
+  provenance?: BackgroundSessionResultProvenance;
+  stopReason?: "stop" | "aborted";
+}) {
+  const { storePath, sessionKey, sessionId, displayContent, text, idempotencyKey } = params;
+  return {
+    role: "assistant",
+    content: [{ type: "text", text }],
+    ...(displayContent ? { [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent } : {}),
+    api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+    provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+    model: AUTOMATION_RESULT_MODEL,
+    usage: makeZeroUsageSnapshot(),
+    stopReason: params.stopReason ?? "stop",
+    timestamp: Date.now(),
+    idempotencyKey,
+    ...(params.displayOnly
+      ? { excludeFromContext: true }
+      : isSessionControllerWorkActive(storePath, [sessionKey, sessionId], params.agentId)
+        ? { excludeFromContext: true, openclawModelPlacement: "pending" as const }
+        : {}),
+    ...(params.provenance ? { openclawAutomation: params.provenance } : {}),
+  } satisfies SessionTranscriptAssistantMessage & {
+    idempotencyKey: string;
+    openclawAutomation?: BackgroundSessionResultProvenance;
+    openclawModelPlacement?: "pending";
+  };
+}
+
 export async function commitBackgroundResultToSession(params: {
   agentId: string;
   sessionKey: string;
@@ -43,8 +79,6 @@ export async function commitBackgroundResultToSession(params: {
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
   displayOnly?: true;
-  expectedTarget?: { storePath: string; sessionId: string; lifecycleRevision?: string };
-  stopReason?: "stop" | "aborted";
   config: OpenClawConfig;
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -56,11 +90,9 @@ export async function commitBackgroundResultToSession(params: {
     return { ok: false, reason: "background session result is missing required data" };
   }
 
-  const storePath =
-    params.expectedTarget?.storePath ??
-    resolveSessionStorePathCore(params.config.session?.store, {
-      agentId: params.agentId,
-    });
+  const storePath = resolveSessionStorePathCore(params.config.session?.store, {
+    agentId: params.agentId,
+  });
 
   params.assertCurrent?.();
   return await runSessionMutation({
@@ -94,10 +126,6 @@ export async function commitBackgroundResultToSession(params: {
           if (!current?.sessionId) {
             return { ok: false, reason: `session deleted for sessionKey: ${sessionKey}` };
           }
-          const expected = params.expectedTarget;
-          if (expected && !isSameSessionOccurrence(expected, current)) {
-            return { ok: false, reason: "background result destination changed" };
-          }
           const sessionId = current.sessionId;
           const unavailable = resolveSessionWorkStartError(sessionKey, current, {
             expectedSessionId: sessionId,
@@ -126,28 +154,14 @@ export async function commitBackgroundResultToSession(params: {
           const displayContent = priorMessage
             ? undefined
             : (await params.prepareDisplayContent?.())?.map((block) => Object.assign({}, block));
-          const message = {
-            role: "assistant",
-            content: [{ type: "text", text }],
-            ...(displayContent ? { [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent } : {}),
-            api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-            provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-            model: AUTOMATION_RESULT_MODEL,
-            usage: makeZeroUsageSnapshot(),
-            stopReason: params.stopReason ?? "stop",
-            timestamp: Date.now(),
+          const message = buildBackgroundResultMessage({
+            ...scope,
+            text,
             idempotencyKey,
-            ...(params.displayOnly
-              ? { excludeFromContext: true }
-              : isSessionControllerWorkActive(storePath, [sessionKey, sessionId], params.agentId)
-                ? { excludeFromContext: true, openclawModelPlacement: "pending" as const }
-                : {}),
-            ...(params.provenance ? { openclawAutomation: params.provenance } : {}),
-          } satisfies SessionTranscriptAssistantMessage & {
-            idempotencyKey: string;
-            openclawAutomation?: BackgroundSessionResultProvenance;
-            openclawModelPlacement?: "pending";
-          };
+            displayContent,
+            displayOnly: params.displayOnly,
+            provenance: params.provenance,
+          });
           owner.assertCurrent();
           params.assertCurrent?.();
           const committed = await persistSessionTranscriptTurn(scope, {

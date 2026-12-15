@@ -174,26 +174,30 @@ it.each(["done", "stopped", "transcript-only"] as const)(
       expect(read()?.$backgroundTurn?.endedAt).toBe(200);
       const expected = status === "stopped" ? "workflow" : "complete";
       const result = await messages();
+      const replay = (outcome: string | { interrupted: string }) =>
+        saveWorkflowResult(route, agentId, storePath, outcome, sessionKey);
+      expect(
+        await replay(status === "stopped" ? { interrupted: expected } : expected),
+      ).toMatchObject({ ok: true });
       expect(result).toMatchObject([
         {
           message: {
             role: "assistant",
+            model: "automation-result",
+            openclawAutomation: { kind: "session", sessionKey },
             stopReason: status === "stopped" ? "aborted" : "stop",
             content: [{ type: "text", text: expected }],
           },
         },
       ]);
-      await settle(runId, "complete");
       expect(await messages()).toEqual(result);
-      const replay = saveWorkflowResult(route, agentId, storePath, "complete");
+      await settle(runId, "complete");
       if (status === "stopped") {
-        await expect(replay).rejects.toThrow("conflicts with the admitted message");
-      } else {
-        await expect(replay).resolves.toMatchObject({ ok: true });
+        await expect(replay("complete")).rejects.toThrow("conflicts with the admitted message");
       }
       expect(await messages()).toEqual(result);
       await upsertSessionEntryCore(target, { sessionId: "replacement", updatedAt: 300 });
-      expect((await saveWorkflowResult(route, agentId, storePath, "complete")).ok).toBe(false);
+      expect(await replay("complete")).toMatchObject({ ok: false, code: "session-rebound" });
     });
   },
 );

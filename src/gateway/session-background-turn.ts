@@ -1,7 +1,7 @@
 import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
-import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
+import { sessionEntryViewPrecondition } from "../config/sessions/session-entry-view.js";
 import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -142,26 +142,16 @@ export async function saveWorkflowResult(
   agentId: string,
   storePath: string,
   result: string | { interrupted: string } | { notice: string } | undefined,
+  sourceKey: string,
   assertCurrent?: () => void,
-  sourceKey?: string,
 ) {
-  const { commitBackgroundResultToSession } =
-    await import("../sessions/background-session-result.js");
-  const target = {
-    config: getRuntimeConfig(),
-    sessionKey: destination.key,
-    agentId,
-    expectedTarget: {
-      storePath,
-      sessionId: destination.sessionId,
-      lifecycleRevision: destination.lifecycleRevision,
-    },
-    idempotencyKey: "workflow-result:" + destination.runId,
-    assertCurrent,
-  };
+  const { appendExactAssistantMessageToSessionTranscript } =
+    await import("../config/sessions/transcript.runtime.js");
+  const { buildBackgroundResultMessage } = await import("../sessions/background-session-result.js");
+  const target = { sessionKey: destination.key, agentId, storePath };
   const isReply = typeof result !== "object";
   let text = isReply ? result : "interrupted" in result ? result.interrupted : result.notice;
-  if (sourceKey && isReply) {
+  if (isReply) {
     const { findTranscriptEvent } = await import("../config/sessions/session-transcript-match.js");
     const { extractStoredAssistantText } = await import("../agents/tools/chat-history-text.js");
     const { readTranscriptEventMessage } =
@@ -179,28 +169,18 @@ export async function saveWorkflowResult(
   if (!text) {
     return { ok: false, reason: "No visible workflow reply was saved." };
   }
-  const saved = await commitBackgroundResultToSession({
+  return appendExactAssistantMessageToSessionTranscript({
     ...target,
-    text,
-    ...(sourceKey ? { provenance: { kind: "session" as const, sessionKey: sourceKey } } : {}),
-    ...(isReply
-      ? {}
-      : {
-          displayOnly: true as const,
-          ...("interrupted" in result ? { stopReason: "aborted" as const } : {}),
-        }),
-  }).catch((error: unknown) => {
-    if (error instanceof Error && error.name === "TranscriptTurnAdmissionConflictError") {
-      throw error;
-    }
-    return undefined;
-  });
-  if (saved) {
-    return saved;
-  }
-  return commitBackgroundResultToSession({
-    ...target,
-    displayOnly: true,
-    text: "The workflow finished. Check the original chat for its outcome.",
+    ...sessionEntryViewPrecondition(destination),
+    assertCurrent,
+    message: buildBackgroundResultMessage({
+      ...target,
+      sessionId: destination.sessionId,
+      text,
+      idempotencyKey: "workflow-result:" + destination.runId,
+      provenance: { kind: "session", sessionKey: sourceKey },
+      displayOnly: !isReply,
+      stopReason: !isReply && "interrupted" in result ? "aborted" : "stop",
+    }),
   });
 }
