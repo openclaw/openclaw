@@ -498,7 +498,7 @@ struct ChatProTab: View {
         VStack(spacing: 10) {
             self.headerIdentityBadge(size: 80)
                 .allowsHitTesting(false)
-            if agents.count > 1 {
+            if agents.count > 1, viewModel.canChangeNewChatDraftAgent {
                 Menu {
                     Picker(selection: Binding(
                         get: { self.currentAgentID },

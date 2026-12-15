@@ -1278,6 +1278,9 @@ struct IOSGatewayChatTransportTests {
                 #expect(!model.isNewChatDraft)
             } else {
                 #expect(model.canSelectNewChatDraftProject)
+                #expect(!model.canChangeNewChatDraftAgent)
+                try #require(!model.startNewChatDraft(agentID: "other"))
+                #expect(model.sessionKey == key)
                 #expect(!model.canSend)
                 #expect(await !model.prepareNewChatDraftProjectForTurn(focusedSessionKey: key))
                 await model.send()?.value
@@ -1288,6 +1291,7 @@ struct IOSGatewayChatTransportTests {
                 model.selectNewChatDraftProject(destination == .project ? project : nil, for: key)
                 await model.composerDraftWrites?.value
                 await model.bootstrapTask?.value
+                #expect(model.canChangeNewChatDraftAgent == (destination == .workspace))
                 #expect(model.sessionKey != key)
                 #expect(model.input == text)
             }

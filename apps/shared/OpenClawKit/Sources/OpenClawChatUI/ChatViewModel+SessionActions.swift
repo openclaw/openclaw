@@ -1256,6 +1256,10 @@ extension OpenClawChatViewModel {
         self.newChatDraft?.key == self.sessionKey ? self.newChatDraft?.project : nil
     }
 
+    public var canChangeNewChatDraftAgent: Bool {
+        !self.requiresNewChatDestination && !self.isSubmittingDraft && self.newChatDraftProject == nil
+    }
+
     public var canSelectNewChatDraftProject: Bool {
         !self.isSubmittingDraft && (self.requiresNewChatDestination ||
             (self.isNewChatDraft && self.newChatDraft?.projectApplied == false))
@@ -1288,6 +1292,7 @@ extension OpenClawChatViewModel {
     @discardableResult
     public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
         guard !self.isCreatingSession, self.canCreateSessionForImmediateSwitch() else { return false }
+        guard agentID == nil || self.canChangeNewChatDraftAgent else { return false }
         let preservedInput = self.isNewChatDraft && agentID != nil ? self.input : nil
         let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
             ?? self.selectedAgentID
