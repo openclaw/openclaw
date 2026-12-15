@@ -79,11 +79,14 @@ it.each([
 
 it("lists Gateway-side processes for an OpenClaw session placed on a remote host", async () => {
   await withOpenClawTestState(stateOptions, async () => {
-    const cfg = {};
+    const cfg = { agents: { defaults: { model: { primary: "anthropic/claude-test" } } } };
     setRuntimeConfigSnapshot(cfg);
     const key = "agent:main:remote-process-test";
     const sessionId = "remote-process-test";
-    await upsertSessionEntryCore({ agentId: "main", sessionKey: key }, { sessionId, updatedAt: 1 });
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: key },
+      { sessionId, updatedAt: 1, providerOverride: "anthropic", modelOverride: "claude-test" },
+    );
     const record = createProcessSessionFixture({ id: "remote-build", backgrounded: true });
     record.scopeKey = key;
     record.agentId = "main";
