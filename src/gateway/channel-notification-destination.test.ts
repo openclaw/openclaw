@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CHANNEL_NOTIFICATION_PREFERENCES_KEY } from "../infra/notification-channel-preferences.js";
@@ -6,7 +6,10 @@ import { WEB_PUSH_USER_PREFERENCES_KEY } from "../infra/push-web-preferences.js"
 import { createChannelNotificationDestination } from "./channel-notification-destination.js";
 import { readChannelNotificationUnreachableReason } from "./channel-notification-reachability.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.js";
+import { createNotificationDelivery } from "./notification-delivery.js";
 import { openclawIdAttentionIntent, type NotificationIntent } from "./notification-intent.js";
+import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal.js";
+import { startPeerApprovalForNotification } from "./session-communication-approval.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(),
@@ -20,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   approvalVisible: vi.fn(() => true),
   nativeRoute: vi.fn(() => false),
   sessionLabel: undefined as string | undefined,
+  memberAccountId: undefined as string | undefined,
   residentEntry: undefined as Record<string, unknown> | undefined,
 }));
 
@@ -47,7 +51,13 @@ vi.mock("../state/user-profile-list.js", () => ({
   prepareUserProfileCatalog: async () => ({
     readCurrentIdentity: (profileId: string) =>
       mocks.links.has(profileId)
-        ? { profileId, role: null, githubLogin: null, aliases: new Set([profileId]) }
+        ? {
+            profileId,
+            role: mocks.memberAccountId ? "member" : null,
+            openclawIdAccountIds: mocks.memberAccountId ? [mocks.memberAccountId] : undefined,
+            githubLogin: null,
+            aliases: new Set([profileId]),
+          }
         : undefined,
     release: () => {},
   }),
@@ -196,6 +206,7 @@ describe("channel notification destination", () => {
     mocks.preferences.clear();
     mocks.sessions.clear();
     mocks.sessionLabel = undefined;
+    mocks.memberAccountId = undefined;
     mocks.residentEntry = undefined;
     mocks.nativeRoute.mockReturnValue(false);
     mocks.normalizeTarget.mockReturnValue(undefined);
@@ -241,69 +252,81 @@ describe("channel notification destination", () => {
   it.each([
     { state: "pending", send: true },
     { state: "answered", send: false },
-  ])("only hands off a detailed question DM if it is still pending ($state)", async ({ send }) => {
-    link("alice", SLACK);
-    enable("alice", [
-      [SLACK, { enabled: true, categories: { agentQuestion: true }, detailLevel: "detailed" }],
-    ]);
-    const preparing = createDeferred();
-    const summary = createDeferred<string>();
-    let pending = true;
-    const questionConfig: OpenClawConfig = {
-      gateway: {
-        publicOrigin: "https://claw.example",
-        roles: {
-          default: "member",
-          definitions: {
-            member: {
-              sessions: { others: "none" },
-              agents: "*",
-              scopes: ["operator.read", "operator.questions"],
+  ])(
+    "only hands off a detailed peer approval DM if it is still pending ($state)",
+    async ({ send }) => {
+      link("alice", SLACK);
+      const memberAccountId = "synthetic-peer-approver";
+      mocks.memberAccountId = memberAccountId;
+      setOpenClawIdMemberAccountLookup((id) => id === memberAccountId);
+      onTestFinished(() => setOpenClawIdMemberAccountLookup(undefined));
+      enable("alice", [
+        [
+          SLACK,
+          {
+            enabled: true,
+            categories: { agentQuestion: true },
+            detailLevel: "detailed",
+            sessionScope: "all",
+          },
+        ],
+      ]);
+      const preparing = createDeferred();
+      const summary = createDeferred<string>();
+      const questionConfig: OpenClawConfig = {
+        gateway: {
+          publicOrigin: "https://claw.example",
+          roles: {
+            definitions: {
+              member: {
+                sessions: { others: "none" },
+                agents: "*",
+                scopes: ["operator.read", "operator.questions"],
+              },
             },
           },
         },
-      },
-    };
-    createChannelNotificationDestination({ getRuntimeConfig: () => questionConfig }).deliver(
-      finishedIntent({
-        category: "agent-question",
-        title: "Agent question",
-        path: "ask/question-1",
-        requiredScopes: ["operator.read", "operator.questions"],
-        questionPending: () => pending,
-        readSummary: () => {
+      };
+      const delivery = createNotificationDelivery(
+        [createChannelNotificationDestination({ getRuntimeConfig: () => questionConfig })],
+        () => {
           preparing.resolve();
           return summary.promise;
         },
-      }),
-    );
-    await preparing.promise;
-    expect(mocks.send).not.toHaveBeenCalled();
-    pending = send;
-    // The destination awaits this same promise first and hands off synchronously on resume.
-    const afterSummaryHandoff = summary.promise.then(() =>
-      mocks.send.mock.calls.map(([params]) => params),
-    );
-    summary.resolve("Pick a drink.");
+      );
+      const { question, answer } = startPeerApprovalForNotification((event, payload, opts) =>
+        delivery.handleEvent(event, payload, opts),
+      );
+      await preparing.promise;
+      expect(mocks.send).not.toHaveBeenCalled();
+      if (!send) {
+        await answer();
+      }
+      // The destination awaits this same promise first and hands off synchronously on resume.
+      const afterSummaryHandoff = summary.promise.then(() =>
+        mocks.send.mock.calls.map(([params]) => params),
+      );
+      summary.resolve("Pick a drink.");
 
-    expect(await afterSummaryHandoff).toEqual(
-      send
-        ? [
-            expect.objectContaining({
-              channel: "slack",
-              to: "user:U1",
-              payloads: [
-                expect.objectContaining({
-                  text: expect.stringContaining(
-                    "Pick a drink.\nhttps://claw.example/ask/question-1",
-                  ),
-                }),
-              ],
-            }),
-          ]
-        : [],
-    );
-  });
+      expect(await afterSummaryHandoff).toEqual(
+        send
+          ? [
+              expect.objectContaining({
+                channel: "slack",
+                to: "user:U1",
+                payloads: [
+                  expect.objectContaining({
+                    text: expect.stringContaining(
+                      `Pick a drink.\nhttps://claw.example/ask/${question.id}`,
+                    ),
+                  }),
+                ],
+              }),
+            ]
+          : [],
+      );
+    },
+  );
 
   it("never sends without a direct-message target", async () => {
     link("alice", SLACK, TELEGRAM);

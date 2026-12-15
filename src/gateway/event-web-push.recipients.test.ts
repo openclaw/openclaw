@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
+import { startPeerApprovalForNotification } from "./session-communication-approval.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   subscriptions: vi.fn(),
@@ -183,36 +184,35 @@ it("uses one summary for detailed browsers and the identified copy for others", 
 it.each([
   { state: "pending", send: true },
   { state: "answered", send: false },
-])("only sends the detailed question if it is still pending ($state)", async ({ send }) => {
+])("only sends the detailed peer approval if it is still pending ($state)", async ({ send }) => {
   const laptop = browser("laptop", "detailed");
   laptop.devicePreferences.categories = { agentQuestion: true };
   setBrowsers(laptop);
   const preparing = createDeferred();
   const summary = createDeferred<string>();
   const published = createDeferred();
-  let pending = true;
-  createNotificationDelivery([createWebPushNotificationDestination(() => ({}))], () => {
-    preparing.resolve();
-    return summary.promise;
-  }).handleEvent(
-    "question.requested",
-    {
-      id: "question-1",
-      sessionKey: "agent:research:main",
-      questions: [{ question: "Tea or coffee?" }, { question: "With milk?" }],
+  const delivery = createNotificationDelivery(
+    [createWebPushNotificationDestination(() => ({}))],
+    () => {
+      preparing.resolve();
+      return summary.promise;
     },
-    { questionPending: () => pending },
+  );
+  const { question, answer } = startPeerApprovalForNotification((event, payload, opts) =>
+    delivery.handleEvent(event, payload, opts),
   );
   await preparing.promise;
   expect(mocks.send).not.toHaveBeenCalled();
   // Summary starts after the first publication; wait for the retry to reach handoff.
   mocks.publicationFinished.mockImplementationOnce(() => published.resolve());
-  pending = send;
+  if (!send) {
+    await answer();
+  }
   summary.resolve("Pick a drink.");
   await published.promise;
 
   expect(mocks.send.mock.calls.map(([params]) => params.payload)).toEqual(
-    send ? [expect.objectContaining({ body: "Pick a drink.", url: "ask/question-1" })] : [],
+    send ? [expect.objectContaining({ body: "Pick a drink.", url: `ask/${question.id}` })] : [],
   );
 });
 
