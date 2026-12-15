@@ -302,11 +302,19 @@ function buildGoogleLiveConnectConfig(
   const translating = isGoogleLiveTranslateModel(model);
   const voice = config.voice ?? (translating ? undefined : GOOGLE_REALTIME_DEFAULT_VOICE);
   const replicatedVoiceId = voice && isGoogleReplicatedVoiceId(voice) ? voice : undefined;
-  const ignoredReplicatedVoice = translating ? replicatedVoiceId : undefined;
+  const supportsReplicatedVoice = isGemini4LiveModel(model) && !translating;
+  const ignoredReplicatedVoice =
+    replicatedVoiceId && !supportsReplicatedVoice ? replicatedVoiceId : undefined;
   if (ignoredReplicatedVoice) {
-    warn(
-      "google realtime: Gemini Live Translate does not support replicated custom voice IDs; omitting speakerVoice",
-    );
+    if (translating) {
+      warn(
+        "google realtime: Gemini Live Translate does not support replicated custom voice IDs; omitting speakerVoice",
+      );
+    } else {
+      throw new Error(
+        `Google Live replicated custom voice IDs require model "gemini-4-live" (configured model: ${model}); select gemini-4-live or use a preset voice`,
+      );
+    }
   }
   const configuredVoice = ignoredReplicatedVoice ? undefined : voice;
   const audioConfig = {

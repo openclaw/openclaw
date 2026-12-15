@@ -267,14 +267,44 @@ describe("Google realtime voice public projection", () => {
       expect(
         projectRealtimeVoicePublicProjection({
           providerConfig: { voice },
-          config: { model: "gemini-4-live", voice, speakerVoice: voice },
+          config: { model: "gemini-4-live", voice, speakerVoice: voice, speakerVoiceId: voice },
         }),
       ).toEqual({ config: { model: "gemini-4-live" } });
     },
   );
 
+  it("strips whitespace-padded replicated voice aliases", () => {
+    const config = {
+      model: "gemini-4-live",
+      speakerVoice: "  voice_AbCd+Ef/Gh==\n",
+      speakerVoiceId: "\tvoicekey_AbCd+Ef/Gh==  ",
+    };
+    expect(
+      projectRealtimeVoicePublicProjection({
+        providerConfig: { voice: " voicekey_AbCd+Ef/Gh== " },
+        config,
+      }),
+    ).toEqual({ config: { model: "gemini-4-live" } });
+  });
+
+  it("strips a replicated top-level speakerVoiceId while preserving preset names", () => {
+    const config = {
+      model: "gemini-4-live",
+      speakerVoice: "Kore",
+      speakerVoiceId: " voicekey_AbCd+Ef/Gh== ",
+    };
+    expect(projectRealtimeVoicePublicProjection({ providerConfig: config, config })).toEqual({
+      config: { model: "gemini-4-live", speakerVoice: "Kore" },
+    });
+  });
+
   it("preserves preset voice names", () => {
-    const config = { model: "gemini-4-live", voice: "Sadachbia", speakerVoice: "Kore" };
+    const config = {
+      model: "gemini-4-live",
+      voice: "Sadachbia",
+      speakerVoice: "Kore",
+      speakerVoiceId: "Sadachbia",
+    };
     expect(projectRealtimeVoicePublicProjection({ providerConfig: config, config })).toEqual({
       config,
     });

@@ -28,28 +28,25 @@ export function isGoogleReplicatedVoiceId(voice: string): boolean {
   return GOOGLE_REPLICATED_VOICE_ID_RE.test(voice);
 }
 
+const REPLICATED_VOICE_FIELDS = ["voice", "speakerVoice", "speakerVoiceId"] as const;
+
 function isReplicatedVoiceValue(value: unknown): value is string {
-  return typeof value === "string" && isGoogleReplicatedVoiceId(value);
+  return typeof value === "string" && isGoogleReplicatedVoiceId(value.trim());
 }
 
 export function projectRealtimeVoicePublicProjection(ctx: {
   providerConfig: Record<string, unknown>;
   config: Record<string, unknown>;
 }): { config: Record<string, unknown> } {
-  const { voice, speakerVoice } = ctx.config;
-  const stripVoice = isReplicatedVoiceValue(voice);
-  const stripSpeakerVoice = isReplicatedVoiceValue(speakerVoice);
-  if (!stripVoice && !stripSpeakerVoice) {
-    return { config: ctx.config };
-  }
   const publicConfig = { ...ctx.config };
-  if (stripVoice) {
-    delete publicConfig.voice;
+  let stripped = false;
+  for (const field of REPLICATED_VOICE_FIELDS) {
+    if (isReplicatedVoiceValue(publicConfig[field])) {
+      delete publicConfig[field];
+      stripped = true;
+    }
   }
-  if (stripSpeakerVoice) {
-    delete publicConfig.speakerVoice;
-  }
-  return { config: publicConfig };
+  return stripped ? { config: publicConfig } : { config: ctx.config };
 }
 
 const audioFormats = [
