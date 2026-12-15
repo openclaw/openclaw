@@ -18,7 +18,10 @@ export type ConnectMachineRequest = {
 export class ConnectMachineSetupState {
   private openValue = false;
   private loadingValue = false;
-  private errorValue: string | null = null;
+  private errorValue: {
+    kind: "unavailable" | "missing-link" | "request";
+    message: string;
+  } | null = null;
   private setupValue: DevicePairJoinSetup | null = null;
   private requestId = 0;
   private request: ConnectMachineRequest | null = null;
@@ -86,7 +89,10 @@ export class ConnectMachineSetupState {
     }
     const { client, connected } = this.gateway();
     if (!connected || !client) {
-      this.errorValue = t("newSession.connectMachineUnavailable");
+      this.errorValue = {
+        kind: "unavailable",
+        message: t("newSession.connectMachineUnavailable"),
+      };
       this.changed();
       return Promise.resolve();
     }
@@ -102,7 +108,7 @@ export class ConnectMachineSetupState {
       isCurrent: () => this.loadingValue && this.stillCurrent(requestId, client),
       reportError: (error) => {
         if (this.stillCurrent(requestId, client)) {
-          this.errorValue = formatUiError(error);
+          this.errorValue = { kind: "request", message: formatUiError(error) };
           this.changed();
         }
       },
@@ -129,13 +135,16 @@ export class ConnectMachineSetupState {
       }
       if (!setup.joinUrl?.trim()) {
         this.setupValue = null;
-        this.errorValue = t("newSession.connectMachineMissingUrl");
+        this.errorValue = {
+          kind: "missing-link",
+          message: t("newSession.connectMachineMissingUrl"),
+        };
         return;
       }
       this.setupValue = setup;
     } catch (error) {
       if (this.stillCurrent(requestId, client)) {
-        this.errorValue = formatUiError(error);
+        this.errorValue = { kind: "request", message: formatUiError(error) };
       }
     } finally {
       if (requestId === this.requestId) {
