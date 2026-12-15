@@ -386,20 +386,25 @@ it("resumes speech idle when ordinary host speech fails without audio", async ()
   expect(endCall).not.toHaveBeenCalled();
   await expectReplyWindow(endCall);
 });
-it.each(["send", "failed", "incomplete"] as const)(
-  "ends the call when the check-in fails (%s)",
-  async (failure) => {
-    const triggerGreeting = () => {
+it("ends the call when the check-in cannot be sent", async () => {
+  const { endCall } = await startCheckIn({
+    triggerGreeting() {
       throw new Error("No active realtime bridge for call");
-    };
-    const { endCall, request } = await startCheckIn(failure === "send" ? { triggerGreeting } : {});
-    if (failure !== "send") {
-      request.onAudio(modelAudio(100));
-      expect(endCall).not.toHaveBeenCalled();
-      request.onResponseDone?.({ status: failure, message: "Provider response did not finish" });
-      await vi.advanceTimersByTimeAsync(0);
-    }
-    expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
+    },
+  });
+  expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
+});
+it.each(["failed", "incomplete"] as const)(
+  "keeps the full reply window after queued check-in audio (%s)",
+  async (status) => {
+    const { request, endCall, acknowledgePlayback, receivedAudio } = await startCheckIn();
+    request.onAudio(modelAudio(3_000));
+    request.onResponseDone?.({ status, message: "Provider response did not finish" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(endCall).not.toHaveBeenCalled();
+    await acknowledgePlayback();
+    expect(Buffer.concat(receivedAudio)).toHaveLength(24_000);
+    await expectReplyWindow(endCall);
   },
 );
 it("keeps an answering caller connected and asks again at every later silence", async () => {
@@ -422,6 +427,7 @@ it("keeps an answering caller connected and asks again at every later silence", 
     request.onResponseDone?.(
       round === 0 ? { status: "failed", message: "Response interrupted" } : { status: "cancelled" },
     );
+    await vi.advanceTimersByTimeAsync(100);
     request.onTranscript?.("user", "Yes, I am still here", true);
     expect(endCall).not.toHaveBeenCalled();
   }

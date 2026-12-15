@@ -1183,11 +1183,10 @@ export class RealtimeCallHandler {
       },
       onResponseDone: (outcome) => {
         audioController.finishGreeting();
-        if (outcome.status === "completed") {
+        if (outcome.status !== "cancelled") {
           hostSpeech.onResponseDone();
         }
         if (outcome.status === "failed" || outcome.status === "incomplete") {
-          hostSpeech.onResponseDone(new Error(outcome.message));
           console.warn(`[voice-call] realtime response ${outcome.status}: ${outcome.message}`);
         }
       },

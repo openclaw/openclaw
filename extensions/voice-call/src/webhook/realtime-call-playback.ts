@@ -248,11 +248,7 @@ export function createRealtimeCallPlayback(params: {
           finish();
         }
       },
-      onResponseDone(error?: Error) {
-        if (error && pending?.checkIn) {
-          finish(error);
-          return;
-        }
+      onResponseDone() {
         if (waitsForResponse()) {
           completePlayback(true);
         }
