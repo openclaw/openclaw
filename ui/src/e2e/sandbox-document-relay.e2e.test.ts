@@ -52,6 +52,7 @@ suite.define(() => {
             for(let id=0;id<256;id++)parent.postMessage({jsonrpc:'2.0',id,method:'tools/call'},'*');
             parent.postMessage({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:0}},'*');
             parent.postMessage({jsonrpc:'2.0',id:'host-request',result:{}},'*');
+            parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/request-teardown'},'*');
             parent.postMessage({jsonrpc:'2.0',id:256,method:'tools/call'},'*');
           }
           if(event.data?.id===256 && event.data?.error) top.postMessage({probe:'overload-error',error:event.data.error},'*');
@@ -89,6 +90,9 @@ suite.define(() => {
         await expect
           .poll(messages)
           .toContainEqual(expect.objectContaining({ id: "host-request", result: {} }));
+        await expect
+          .poll(messages)
+          .toContainEqual(expect.objectContaining({ method: "ui/notifications/request-teardown" }));
       },
     );
   });
@@ -128,8 +132,10 @@ suite.define(() => {
           );
         const app = `<script>
           addEventListener('message',event=>{
-            if(event.data?.probe==='flood')for(let id=0;id<=256;id++)
+            if(event.data?.probe!=='flood')return;
+            for(let id=0;id<256;id++)
               parent.postMessage({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:id}},'*');
+            parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/request-teardown'},'*');
           });
           top.postMessage({probe:'priority-app-ready'},'*');
         </script>`;

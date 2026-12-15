@@ -562,13 +562,15 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
       const data = event.data;
       const hasId = data?.jsonrpc === "2.0" && (typeof data.id === "string" || typeof data.id === "number" || data.id === null);
       const isRequest = hasId && typeof data.method === "string";
-      const isPriority = data?.method === "notifications/cancelled" || (hasId && typeof data.method !== "string");
+      const isPriority = data?.method === "notifications/cancelled" ||
+        data?.method === "ui/notifications/request-teardown" ||
+        (hasId && typeof data.method !== "string");
       const settleBusy = id => innerPort.postMessage({type:"openclaw:relay-delivery",origin:location.origin,data:{
         jsonrpc:"2.0",id,error:{code:-32000,message:"Sandbox relay is busy"},
       }});
       if (pendingInnerMessages.size >= 256) {
         if (isPriority) {
-          // Cancellation and host-request responses must not be lost behind
+          // Teardown, cancellation and host-request responses must not be lost behind
           // new requests. Evict one unforwarded request, bounded at 256.
           let evicted=false;
           for (const [pendingId,pending] of pendingInnerMessages) {
@@ -580,7 +582,7 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
             break;
           }
           if (!evicted) {
-            // No unforwarded request can make room for this completion.
+            // No unforwarded request can make room for this priority message.
             // Retire visibly so hosts abort pending work instead of hanging.
             event.ports[0]?.close();
             revokeBridge("overload");
