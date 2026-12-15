@@ -35,8 +35,12 @@ export function followingOperator(node: TreeSitterNode): ParsedEdge {
     while (operand?.type === "comment") {
       operand = operand.nextNamedSibling;
     }
-    const target = operand?.type === "pipeline" ? operand.firstNamedChild : operand;
-    return { nodeId: node.id, kind, targetId: target?.id };
+    // Branch entry belongs to the first command, not its enclosing syntax.
+    // The extractor still records indirect status for a negated result.
+    while (operand?.type === "pipeline" || operand?.type === "negated_command") {
+      operand = operand.firstNamedChild;
+    }
+    return { nodeId: node.id, kind, targetId: operand?.id };
   }
   return { nodeId: node.id };
 }

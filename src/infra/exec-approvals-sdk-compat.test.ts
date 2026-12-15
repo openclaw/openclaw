@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -74,53 +74,53 @@ it.each(readers)(
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "runs a saved v1 directory grant after a local command carrier",
-  async () => {
-    // Frozen pre-change record for /bin/pwd without arguments in /tmp.
-    await updateExecApprovals({
-      update: {
-        kind: "replace",
-        file: {
-          version: 1,
-          agents: {
-            main: {
-              allowlist: [
-                { pattern: "**/true" },
-                {
-                  pattern: "**/pwd",
-                  source: "allow-always",
-                  argPattern:
-                    "sha256:cwd-argv:v1:228bb99df892c8b9d3665ea681772168d500cd289b648a6241036d9b010c2310",
-                },
-              ],
-            },
+it.skipIf(process.platform === "win32").each([
+  ["command true && /bin/pwd", "allowlist", 0],
+  ["cd /dev/null || ! /bin/pwd", "safeBuiltins", 1],
+] as const)("runs a saved v1 directory grant with %s", async (command, firstMatch, status) => {
+  // Frozen pre-change record for /bin/pwd without arguments in /tmp.
+  await updateExecApprovals({
+    update: {
+      kind: "replace",
+      file: {
+        version: 1,
+        agents: {
+          main: {
+            allowlist: [
+              { pattern: "**/true" },
+              {
+                pattern: "**/pwd",
+                source: "allow-always",
+                argPattern:
+                  "sha256:cwd-argv:v1:228bb99df892c8b9d3665ea681772168d500cd289b648a6241036d9b010c2310",
+              },
+            ],
           },
         },
       },
-    });
-    await closeOpenClawStateDatabaseAsync();
-    openOpenClawStateDatabase();
-    const saved = await loadExecApprovalsReadOnlyAsync();
-    const result = await evaluateShellAllowlistWithAuthorization({
-      command: "command true && /bin/pwd",
-      cwd: "/tmp",
-      env: { PATH: "/bin" },
-      enforceDirectoryAtLaunch: true,
-      safeBins: new Set(),
-      allowlist: saved.agents?.main?.allowlist ?? [],
-    });
-    expect(result.segmentSatisfiedBy).toEqual(["allowlist", "allowlist"]);
-    const rendered = buildAuthorizedShellCommandFromPlan({
-      plan: expectDefined(result.authorizationPlan, "expected shell plan"),
-      mode: "enforced",
-      segmentSatisfiedBy: result.segmentSatisfiedBy,
-    });
-    if (!rendered.ok) {
-      throw new Error(rendered.reason);
-    }
-    expect(
-      execFileSync("/bin/sh", ["-c", rendered.command], { cwd: "/tmp", encoding: "utf8" }).trim(),
-    ).toBe(realpathSync("/tmp"));
-  },
-);
+    },
+  });
+  await closeOpenClawStateDatabaseAsync();
+  openOpenClawStateDatabase();
+  const saved = await loadExecApprovalsReadOnlyAsync();
+  const result = await evaluateShellAllowlistWithAuthorization({
+    command,
+    cwd: "/tmp",
+    env: { PATH: "/bin" },
+    enforceDirectoryAtLaunch: true,
+    safeBins: new Set(),
+    allowlist: saved.agents?.main?.allowlist ?? [],
+  });
+  expect(result.segmentSatisfiedBy).toEqual([firstMatch, "allowlist"]);
+  const rendered = buildAuthorizedShellCommandFromPlan({
+    plan: expectDefined(result.authorizationPlan, "expected shell plan"),
+    mode: "enforced",
+    segmentSatisfiedBy: result.segmentSatisfiedBy,
+  });
+  if (!rendered.ok) {
+    throw new Error(rendered.reason);
+  }
+  const run = spawnSync("/bin/sh", ["-c", rendered.command], { cwd: "/tmp", encoding: "utf8" });
+  expect(run.stdout.trim()).toBe(realpathSync("/tmp"));
+  expect(run.status).toBe(status);
+});
