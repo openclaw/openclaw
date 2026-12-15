@@ -159,9 +159,9 @@ publications, mailbox reads and sends, registration, a repeated unlink) is refus
 `unlinked` (410) carrying `unlink`, the stored ClawUnlink. The claw leaves every `listClaws`
 result. A Gateway that sent the unlink before (a pending unlink) treats `unlinked` as done.
 
-Part 2 (OCF-597) adds signers, not a new endpoint: the same body signed by R or a current owner
-device, checked against the stored descriptor's root and snapshot. This replaces
-`scripts/retire-claw.mjs` for owners.
+The v1 route accepts only the machine signature above. The [v2 lost-host proposal](v2-proposal.md#unlink-a-lost-host)
+requires separate account verification, explicit confirmation and proof from the external
+owner. It does not add another signer to this route.
 
 ### Claw addresses
 
@@ -323,8 +323,7 @@ an integrity error.
 - Device mail for `owners`: Discovery decides "is an owner device" from the snapshot's
   `owner_peer_keys` (or `owner_devices` and their caps for a certificate reader) and its own
   device bindings; withholding it only delays enrollment.
-- Claw retirement by the owner is unlinking (above). Retiring a claw whose owner can no longer
-  reach the machine is part 2 (OCF-597).
+- Claw retirement by the owner is unlinking (above). The v1 route still requires the machine signature.
 
 ## Accountless node authentication
 
