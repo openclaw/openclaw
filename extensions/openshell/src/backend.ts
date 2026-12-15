@@ -109,6 +109,7 @@ while True:
         missing.append(name)
         current = parent
     else:
+        os.stat(os.path.join(current, "."))
         sys.stdout.write(os.path.join(os.path.realpath(current, strict=True), *reversed(missing)))
         break
 `;

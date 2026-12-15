@@ -237,6 +237,12 @@ it.skipIf(process.platform !== "linux")(
         await expect(
           backend.resolveMemoryResource!(path.join(remoteRoot, "MEMORY.md")),
         ).rejects.toThrow("must use its resolved root");
+        const regularFile = path.join(physicalRoot, "regular-file");
+        await fs.writeFile(regularFile, "not a workspace");
+        configuredWorkspace.remoteRoot = regularFile;
+        await expect(
+          backend.resolveMemoryResource!(path.join(regularFile, "MEMORY.md")),
+        ).rejects.toThrow("Could not resolve");
         const inaccessible = path.join(physicalRoot, "inaccessible");
         await fs.mkdir(path.join(inaccessible, "child"), { recursive: true });
         configuredWorkspace.remoteRoot = path.join(inaccessible, "child");
@@ -247,6 +253,10 @@ it.skipIf(process.platform !== "linux")(
               backend.resolveMemoryResource!(
                 path.join(configuredWorkspace.remoteRoot, "MEMORY.md"),
               ),
+            ).rejects.toThrow("Could not resolve");
+            configuredWorkspace.remoteRoot = inaccessible;
+            await expect(
+              backend.resolveMemoryResource!(path.join(inaccessible, "MEMORY.md")),
             ).rejects.toThrow("Could not resolve");
           } finally {
             await fs.chmod(inaccessible, 0o700);
