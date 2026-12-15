@@ -529,6 +529,81 @@ async function readReadOnlyRuntimeTools(
   }
 }
 
+const CODEX_PLUGIN_READ_METHODS = new Set([
+  "plugin/search",
+  "plugin/read",
+  "plugin/installed",
+  "app/list",
+  "app/read",
+  "app/installed",
+  "config/read",
+  "configRequirements/read",
+]);
+
+export function isCodexPluginReadRequest(method: string, requestParams: unknown): boolean {
+  return (
+    CODEX_PLUGIN_READ_METHODS.has(method) ||
+    (method === "mcpServerStatus/list" &&
+      isJsonObject(requestParams) &&
+      requestParams.serverName === "codex_apps")
+  );
+}
+
+const APPROVAL_RANK: Record<CodexPluginDestructiveApprovalMode, number> = {
+  deny: 0,
+  ask: 1,
+  auto: 2,
+  allow: 3,
+};
+
+export function defaultApprovalMode(
+  entry: CodexAppPolicyContextEntry,
+): CodexPluginDestructiveApprovalMode {
+  return entry.destructiveApprovalMode ?? (entry.allowDestructiveActions ? "allow" : "deny");
+}
+
+export function stricterApprovalMode(
+  left: CodexPluginDestructiveApprovalMode,
+  right: CodexPluginDestructiveApprovalMode,
+): CodexPluginDestructiveApprovalMode {
+  return APPROVAL_RANK[left] <= APPROVAL_RANK[right] ? left : right;
+}
+
+export function intersectCodexPluginAppPolicyContext(
+  current: PluginAppPolicyContext,
+  saved: PluginAppPolicyContext,
+): PluginAppPolicyContext {
+  const apps: Record<string, CodexAppPolicyContextEntry> = {};
+  for (const [appId, currentApp] of Object.entries(current.apps)) {
+    const savedApp = saved.apps[appId];
+    if (!savedApp) {
+      continue;
+    }
+    const readOnlyTools = currentApp.readOnlyTools ?? savedApp.readOnlyTools;
+    apps[appId] = {
+      ...currentApp,
+      ...(readOnlyTools ? { readOnlyTools } : {}),
+      allowDestructiveActions:
+        currentApp.allowDestructiveActions && savedApp.allowDestructiveActions,
+      allowOpenWorld: currentApp.allowOpenWorld !== false && savedApp.allowOpenWorld !== false,
+      destructiveApprovalMode: stricterApprovalMode(
+        defaultApprovalMode(currentApp),
+        defaultApprovalMode(savedApp),
+      ),
+    };
+  }
+  return {
+    ...current,
+    apps,
+    pluginAppIds: Object.fromEntries(
+      Object.entries(current.pluginAppIds).map(([configKey, appIds]) => [
+        configKey,
+        appIds.filter((appId) => Object.hasOwn(apps, appId)),
+      ]),
+    ),
+  };
+}
+
 export async function refreshCodexPluginAppApprovalPolicy(params: {
   policyContext: PluginAppPolicyContext;
   request: CodexPluginRuntimeRequest;

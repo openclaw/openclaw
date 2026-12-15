@@ -73,8 +73,12 @@ import {
   resolveCodexNativeModelInputTools,
 } from "./native-model-input-tools.js";
 import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
+import { buildCodexPluginAppCacheKey } from "./plugin-app-cache-key.js";
 import {
+  buildCodexPluginThreadConfig,
   buildDisabledAppsConfigPatch,
+  intersectCodexPluginAppPolicyContext,
+  isCodexPluginReadRequest,
   refreshCodexPluginAppApprovalPolicy,
 } from "./plugin-thread-config.js";
 import {
@@ -107,6 +111,7 @@ import {
   resolveCodexSessionPermissionCwd,
 } from "./session-permission-policy.js";
 import {
+  readCodexAppServerClientDesktopGenerationFingerprint,
   releaseCodexAppServerClientLease,
   withCodexAppServerClientRequestScope,
   type CodexAppServerClientLease,
@@ -752,18 +757,54 @@ export async function runCodexAppServerSideQuestion(
               const executionCwd = sandboxEnvironment?.cwd ?? cwd;
               let pluginAppsConfigPatch: JsonObject | undefined;
               if (!denyToolCalls && binding.pluginAppPolicyContext) {
-                const refreshed = await refreshCodexPluginAppApprovalPolicy({
-                  policyContext: binding.pluginAppPolicyContext,
+                const currentAppPolicy = await buildCodexPluginThreadConfig({
+                  pluginConfig,
                   configCwd: executionCwd,
-                  request: (method, requestParams) => {
+                  appCacheKey: buildCodexPluginAppCacheKey({
+                    appServer,
+                    agentDir: params.agentDir,
+                    runtimeIdentity: forkClient.getRuntimeIdentity(),
+                    desktopGenerationFingerprint:
+                      readCodexAppServerClientDesktopGenerationFingerprint(forkClient),
+                  }),
+                  request: async (method, requestParams) => {
                     assertCurrentBinding();
+                    if (!isCodexPluginReadRequest(method, requestParams)) {
+                      throw new Error("Codex plugin setup is required before a side question.");
+                    }
                     return forkClient.request(method, requestParams, currentRequestOptions());
                   },
-                }).finally(assertCurrentBinding);
-                pluginAppPolicyContext = refreshed.policyContext;
-                pluginAppsConfigPatch = refreshed.configPatch;
-                for (const diagnostic of refreshed.diagnostics) {
+                }).catch((error: unknown) => {
+                  assertCurrentBinding();
+                  embeddedAgentLog.warn(
+                    `Codex side question runs without connected apps: ${String(error)}`,
+                  );
+                  return undefined;
+                });
+                assertCurrentBinding();
+                for (const diagnostic of currentAppPolicy?.diagnostics ?? []) {
                   embeddedAgentLog.warn(diagnostic.message);
+                }
+                if (currentAppPolicy?.enabled) {
+                  const refreshed = await refreshCodexPluginAppApprovalPolicy({
+                    policyContext: intersectCodexPluginAppPolicyContext(
+                      currentAppPolicy.policyContext,
+                      binding.pluginAppPolicyContext,
+                    ),
+                    configCwd: executionCwd,
+                    request: (method, requestParams) => {
+                      assertCurrentBinding();
+                      return forkClient.request(method, requestParams, currentRequestOptions());
+                    },
+                  }).finally(assertCurrentBinding);
+                  pluginAppPolicyContext = refreshed.policyContext;
+                  pluginAppsConfigPatch = refreshed.configPatch;
+                  for (const diagnostic of refreshed.diagnostics) {
+                    embeddedAgentLog.warn(diagnostic.message);
+                  }
+                } else {
+                  pluginAppPolicyContext = undefined;
+                  pluginAppsConfigPatch = buildDisabledAppsConfigPatch();
                 }
               } else if (!denyToolCalls) {
                 pluginAppsConfigPatch = buildDisabledAppsConfigPatch();

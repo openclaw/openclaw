@@ -19,7 +19,9 @@ import { toCodexPluginOwnedAccountApp } from "./plugin-inventory.js";
 import {
   buildCodexPluginAppsConfigPatchFromPolicyContext,
   buildPluginAppPolicyContext,
+  defaultApprovalMode,
   disableUnlistedCodexApps,
+  stricterApprovalMode,
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
 import { isJsonObject, type v2 } from "./protocol.js";
@@ -137,10 +139,6 @@ function normalizeApprovalMode(value: unknown): CodexPluginDestructiveApprovalMo
   return value === "allow" || value === "deny" || value === "auto" || value === "ask"
     ? value
     : undefined;
-}
-
-function defaultApprovalMode(entry: CodexAppPolicyContextEntry) {
-  return entry.destructiveApprovalMode ?? (entry.allowDestructiveActions ? "allow" : "deny");
 }
 
 function parseScheduledCodexAppAuthority(
@@ -377,20 +375,6 @@ class CodexScheduledAppAuthorityCaptureTimeoutError extends Error {
     super("Codex scheduled app authority capture deadline elapsed");
     this.name = "CodexScheduledAppAuthorityCaptureTimeoutError";
   }
-}
-
-const APPROVAL_RANK: Record<CodexPluginDestructiveApprovalMode, number> = {
-  deny: 0,
-  ask: 1,
-  auto: 2,
-  allow: 3,
-};
-
-function stricterApprovalMode(
-  left: CodexPluginDestructiveApprovalMode,
-  right: CodexPluginDestructiveApprovalMode,
-): CodexPluginDestructiveApprovalMode {
-  return APPROVAL_RANK[left] <= APPROVAL_RANK[right] ? left : right;
 }
 
 function appApprovalCeiling(mode: CodexPluginDestructiveApprovalMode): CodexAppToolApprovalMode {
