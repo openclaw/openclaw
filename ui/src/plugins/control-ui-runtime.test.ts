@@ -633,6 +633,31 @@ it("keeps a personal view over activation defaults only while it remains availab
   expect(selected()?.key).toBe("review/standard");
 });
 
+it("clears a plugin view when a Gateway module replaces its bundled owner", async () => {
+  const bundledDistribution = { packageName: "@example/review", packageVersion: "1.0.0" };
+  const bundled = { ...pluginDescriptor(), bundledDistribution };
+  packaged.push({ ...bundled, entry: "/assets/review.js", imports: [] });
+  let descriptor: PluginsControlUiCatalog["plugins"][number] = bundled;
+  const runtime = runtimeForRequest(async (method) =>
+    method === "plugins.controlUi.list" ? catalog([descriptor]) : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerReplacement({ ...view("personal"), surface: "workspace" });
+    host.ui.registerReplacement({ ...view("standard"), surface: "workspace" });
+    host.ui.selectReplacement("workspace", "standard");
+  });
+  runtime.start();
+  const selected = () => runtime.selectedReplacement("workspace");
+  await vi.waitFor(() => expect(selected()?.key).toBe("review/standard"));
+  runtime.selectReplacement("workspace", "review/personal");
+  const original = selected()!;
+  expect(original.key).toBe("review/personal");
+  descriptor = pluginDescriptor("two");
+  await runtime.refresh();
+  expect(original.signal.aborted).toBe(true);
+  expect(selected()?.key).toBe("review/standard");
+});
+
 it("keeps an explicit Built-in workspace through reloads until reconnect", async () => {
   let revision = "one";
   const context = connectedContext(

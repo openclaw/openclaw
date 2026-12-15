@@ -976,11 +976,11 @@ activation without retiring the preceding working UI.
 
 If **Customize UI** already shows the view you want, select **Keep on reload**
 beside it. Changing the selection also records your choice for this connection.
-If you choose **Built-in** or a plugin view, reloading
-plugins keeps your choice even when a plugin selects a different view during
-activation. Unregistering a selected plugin view or removing its plugin clears
-that selection. Reusing an ID does not restore it. Reconnecting clears all
-choices, including **Built-in**.
+Reloading plugins keeps your choice while the view remains available, even if
+a plugin selects a different view during activation. Removing the plugin,
+unregistering its view, or switching between bundled and Gateway-served plugin
+assets clears that plugin view selection. Choose the view again even if it
+has the same ID. Reconnecting clears all choices, including **Built-in**.
 
 Custom element definitions belong to the browser document. If a plugin changes
 an existing custom element class, reload the browser tab as well, or use a new

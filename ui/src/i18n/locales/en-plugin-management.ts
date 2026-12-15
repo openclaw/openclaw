@@ -23,7 +23,7 @@ const enPluginManagement = {
     builtin: "Built-in view",
     keepView: "Keep on reload",
     keepViewFor: "Keep on reload for {surface}",
-    viewKept: "This view will stay selected when plugins reload.",
+    viewKept: "This view will stay selected while it remains available on this connection.",
     retryView: en.pluginUi.retryView,
     inlineLoading: en.pluginUi.inlineLoading,
     inlineUnavailable: en.pluginUi.inlineUnavailable,
