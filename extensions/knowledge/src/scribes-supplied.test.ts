@@ -985,3 +985,59 @@ it.each([{ slug: "other" }, { registry: "https://other.example" }])(
     ]);
   },
 );
+
+it("sets up a replacement beside its paused predecessor and keeps it after the old job is removed", async () => {
+  const old = {
+    ...fieldNotesJob,
+    enabled: false,
+    name: "Knowledge scribe · Learn from notes",
+    declarationKey: "knowledge:scribe:knowledge:s-notes",
+    payload: {
+      ...fieldNotesJob.payload,
+      scribeReaders: { skills: ["notes"], clawhub: { registry: clawhub.registry, slug: "old" } },
+    },
+  };
+  const jobs: unknown[] = [old];
+  const w = fixture({
+    jobs,
+    sessions: { old: { key: old.sessionKey, displayName: "Old notes" } },
+    skills: [workspaceNotes],
+    assess: () => ({ worth: true, reason: "Notes", recipe: "Read notes." }),
+  });
+  const list = await w.render();
+  const notes = rows(list, "Learn from notes");
+  expect(notes).toHaveLength(2);
+  buttonNamed(
+    notes.find((row) => row.textContent?.includes("Set up…"))!,
+    "Set up…",
+  ).click();
+  await flush();
+  await approve(w.page.querySelector("dialog")!);
+  const added = writes(w.calls);
+  expect(added).toMatchObject([
+    [
+      "cron.add",
+      {
+        declarationKey: expect.any(String),
+        sessionKey: "agent:main:dock:new",
+        payload: {
+          toolsAllowExact: true,
+          scribeReaders: {
+            skills: ["notes"],
+            clawhub: { slug: clawhub.slug, registry: clawhub.registry },
+          },
+        },
+      },
+    ],
+  ]);
+  const replacement = added[0]![1]!;
+  expect(replacement.declarationKey).not.toBe(old.declarationKey);
+  jobs.push({ ...replacement, enabled: true, id: "new", state: {} });
+  w.ui.s.scribe = "";
+  expect(rows(await w.render(), "Learn from notes")).toHaveLength(2);
+  jobs.shift();
+  const remaining = rows(await w.render(), "Learn from notes");
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0]?.textContent).not.toContain("Set up…");
+  expect(writes(w.calls)).toEqual(added);
+});

@@ -32,6 +32,15 @@ const draftId = (kind: "p" | "s", id: string) => {
   const name = `${kind}-${escaped}`;
   return DRAFTED_PREFIX + (SCRIBE_NAME.test(name) ? name : `${kind}--h${sourceHash(id)}`);
 };
+const linkedPrefix = (name: string) => `${DRAFTED_PREFIX}s--c${sourceHash(name)}-`;
+const linkHash = (link: { registry: string; slug: string }) =>
+  sourceHash(JSON.stringify([link.registry, link.slug]));
+
+export function linkedDraftId(scribe: ScribeDefinition) {
+  const draft = scribe.drafted;
+  return draft?.clawhub ? linkedPrefix(draft.source) + linkHash(draft.clawhub) : undefined;
+}
+
 const label = (value: unknown) =>
   typeof value === "string" &&
   value.trim() &&
@@ -87,11 +96,9 @@ export function assessedScribe(
   recipe: string,
 ): ScribeDefinition {
   const { source, skills, tools, clawhub } = scribe.drafted;
-  let progress = scribeDeclarationKey(scribe.id);
-  if (clawhub) {
-    const identity = JSON.stringify([clawhub.registry, clawhub.slug]);
-    progress += `:${sourceHash(identity)}`;
-  }
+  const progress = clawhub
+    ? `${scribeDeclarationKey(draftId("s", source))}:${linkHash(clawhub)}`
+    : scribeDeclarationKey(scribe.id);
   const reads = [
     ...(skills.length
       ? [
@@ -276,9 +283,12 @@ export async function suggestScribes(
       if (!id.startsWith(`${DRAFTED_PREFIX}s-`) || !skills) {
         return false;
       }
+      const linked = id.startsWith(`${DRAFTED_PREFIX}s--c`);
       const current = skills.find(
         (skill) =>
-          isRecord(skill) && typeof skill.name === "string" && draftId("s", skill.name) === id,
+          isRecord(skill) &&
+          typeof skill.name === "string" &&
+          (linked ? id.startsWith(linkedPrefix(skill.name)) : draftId("s", skill.name) === id),
       );
       if (!isRecord(current)) {
         return status?.clawhubInventoryComplete === true;

@@ -553,7 +553,8 @@ Starting runs it now and schedules it daily at 7:00 AM.
   The approved names stay unchanged.
 - Each run checks item versions and records progress after verifying saved
   facts. Incomplete items stay pending. A different ClawHub registry or slug
-  starts fresh. Opening Scribes as an administrator pauses a removed or
+  starts fresh. You can set up a replacement with the same name without
+  losing the old schedule or its past runs. Opening Scribes as an administrator pauses a removed or
   replaced source, or one that now supplies its own scribe. An incomplete inventory alone cannot cause a pause.
   If a pause fails, the page says the scribe is still on. Past runs remain
   available.
