@@ -10,6 +10,7 @@ import { resolveAgentDir } from "../../../agents/agent-scope-config.js";
 import { AgentSelectionRequiredError } from "../../../agents/agent-scope.js";
 import { getRuntimeAuthProfileStoreCredentialsRevision } from "../../../agents/auth-profiles/runtime-snapshots.js";
 import { loadAuthProfileStoreForRuntimeAsync } from "../../../agents/auth-profiles/store-runtime.js";
+import { getPreparedModelFactsRevision } from "../../../agents/prepared-model-runtime.publication-events.js";
 import { signInNeedsApiKeyForVoice } from "../../../agents/voice-sign-in-policy.js";
 import { getRuntimeConfigSnapshotMetadata } from "../../../config/runtime-snapshot.js";
 import { resolveActiveTalkProviderConfig } from "../../../config/talk.js";
@@ -81,6 +82,11 @@ const talkCatalogs = new WeakMap<object, Map<string, TalkCatalogEntry>>();
 const CATALOG_REFRESH_MS = 30_000;
 const CATALOG_REFRESH_DEADLINE_MS = 5_000;
 
+function usesTranscriptionModelKey(config: OpenClawConfig): boolean {
+  const provider = config.talk?.transcription?.provider?.trim().toLowerCase();
+  return Boolean(provider && config.models?.providers?.[provider]?.apiKey);
+}
+
 function readTalkCatalog(
   context: GatewayRequestContext,
   config: OpenClawConfig,
@@ -127,6 +133,7 @@ function readTalkCatalog(
     getPluginRegistryVersion(registry),
     metadataSnapshot,
     getRuntimeAuthProfileStoreCredentialsRevision(),
+    usesTranscriptionModelKey(config) ? getPreparedModelFactsRevision() : undefined,
     getActiveSecretsRuntimeSnapshotRevisionState(),
     isSecretOwnerAvailable("capability", "talk:speech"),
     isSecretOwnerAvailable("capability", "talk:realtime"),
@@ -539,9 +546,13 @@ export const talkCatalogHandler: GatewayRequestHandler = async ({
         );
       }
     };
-    const awaitFirstSnapshot = async () => {
+    const awaitCatalog = async () => {
       const entry = readTalkCatalog(context, config, catalogParams);
-      if (entry && !entry.snapshot) {
+      if (
+        entry &&
+        (!entry.snapshot ||
+          (!entry.snapshot.transcription.ready && usesTranscriptionModelKey(config)))
+      ) {
         await entry.ready;
       }
     };
@@ -554,7 +565,7 @@ export const talkCatalogHandler: GatewayRequestHandler = async ({
         );
         return;
       }
-      await awaitFirstSnapshot();
+      await awaitCatalog();
       respondCatalog(catalogParams);
       return;
     }
@@ -569,7 +580,7 @@ export const talkCatalogHandler: GatewayRequestHandler = async ({
     }
     const sessionKey = catalogParams.sessionKey;
     const agentId = resolveTalkSessionAgentId(config, sessionKey);
-    await awaitFirstSnapshot();
+    await awaitCatalog();
     const resolveStarted = Date.now();
     await withPreparedSessionResolve(
       {

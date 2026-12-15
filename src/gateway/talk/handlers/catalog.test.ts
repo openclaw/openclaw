@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { notifyPreparedModelRuntimePublication } from "../../../agents/prepared-model-runtime.publication-events.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import {
   assertSecretInputResolved,
@@ -90,6 +91,33 @@ describe("talk.catalog handler", () => {
     mocks.listSpeechProviders.mockReturnValue([]);
     mocks.listRealtimeTranscriptionProviders.mockReturnValue([]);
     mocks.listRealtimeVoiceProviders.mockReturnValue([]);
+  });
+
+  it("reports dictation ready on the first read after Models publishes", async () => {
+    let published = false;
+    const config: OpenClawConfig = {
+      talk: { transcription: { provider: "stream" } },
+      models: {
+        providers: { stream: { baseUrl: "https://example.test", apiKey: "test", models: [] } },
+      },
+    };
+    const context = { getRuntimeConfig: () => config };
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "stream",
+        label: "Stream",
+        isConfigured: () => false,
+        isConfiguredAsync: async () => published,
+        createSession: () => {
+          throw new Error("Unexpected session");
+        },
+      },
+    ]);
+    const read = () => invokeTalkHandler("talk.catalog", { config, context });
+    expectRespondOk(await read(), { transcription: expect.objectContaining({ ready: false }) });
+    published = true;
+    notifyPreparedModelRuntimePublication({ phase: "published" });
+    expectRespondOk(await read(), { transcription: expect.objectContaining({ ready: true }) });
   });
 
   it("reports an explicit media path as unavailable without a configured audio model", async () => {
