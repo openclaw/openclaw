@@ -53,6 +53,27 @@ it("counts unique loaded files across repeated module evaluations", async ({ sig
   });
 });
 
+it("attributes source and built extension modules while preserving unique file counts", () => {
+  const urls = [
+    "file:///workspace/extensions/openai/index.ts",
+    "file:///workspace/extensions/openai/index.ts?generation=2",
+    "file:///workspace/dist/extensions/anthropic/index.js",
+    "file:///workspace/dist-runtime/extensions/google/index.js",
+    "file:///workspace/node_modules/.pnpm/dependency/node_modules/@example/plugin/index.js",
+  ];
+  expect(
+    summarizeGatewayModuleLoads(urls.map((url) => JSON.stringify({ url })).join("\n")),
+  ).toEqual({
+    files: 4,
+    groups: {
+      "extensions/openai": 1,
+      "extensions/anthropic": 1,
+      "extensions/google": 1,
+      "@example/plugin": 1,
+    },
+  });
+});
+
 it("runs startup benchmark help through a symlinked script directory", async ({ signal }) => {
   const root = tempDirs.make("openclaw-bench-symlink-");
   const scripts = path.join(root, "scripts");

@@ -1,6 +1,19 @@
 import { appendFileSync } from "node:fs";
 import module from "node:module";
 
+/** @param {string} url */
+export function classifyLoadedModule(url) {
+  const pathname = new URL(url).pathname;
+  const dependency = pathname.split("/node_modules/").at(-1);
+  if (dependency !== pathname) {
+    return dependency.startsWith("@")
+      ? dependency.split("/").slice(0, 2).join("/")
+      : dependency.split("/")[0];
+  }
+  const extension = pathname.match(/\/(?:dist\/|dist-runtime\/)?extensions\/([^/]+)\//u);
+  return extension ? `extensions/${extension[1]}` : "core";
+}
+
 /**
  * Counts loaded modules, not every filesystem read or native asset.
  * @param {string} text
@@ -11,16 +24,7 @@ export function summarizeGatewayModuleLoads(text) {
   for (const line of text.split("\n").filter(Boolean)) {
     const { url } = JSON.parse(line);
     const pathname = new URL(url).pathname;
-    const dependency = pathname.split("/node_modules/").at(-1);
-    const group =
-      dependency !== pathname
-        ? dependency.startsWith("@")
-          ? dependency.split("/").slice(0, 2).join("/")
-          : dependency.split("/")[0]
-        : pathname.includes("/dist/extensions/")
-          ? `extensions/${pathname.split("/dist/extensions/")[1].split("/")[0]}`
-          : "core";
-    modules.set(pathname, group);
+    modules.set(pathname, classifyLoadedModule(url));
   }
   /** @type {Record<string, number>} */
   const groups = {};
