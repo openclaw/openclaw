@@ -393,11 +393,11 @@ export function createAgentMemory(
       !showSwitch() ||
       !canCallDreamingMethod(dreaming, "config.patch", "operator.admin") ||
       dreaming.dreamingModeSaving ||
-      toggleRequest?.pending ||
       pendingToggle().enabled !== null
     ) {
       return;
     }
+    retireToggle();
     pendingToggle().enabled = enabled;
     dreaming.dreamingStatusError = null;
     clearSettledDreamingRead(dreaming, "dreamingStatus");

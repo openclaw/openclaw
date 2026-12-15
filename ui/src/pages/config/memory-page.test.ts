@@ -453,12 +453,14 @@ it("keeps live Dreaming status and refresh without offering an unsupported switc
   await waitForSolid(() => expect(element.querySelector("[role='switch']")).toBeNull());
   expect(element.textContent).toContain("Europe/Vienna");
   expect(element.querySelector("openclaw-modal-dialog")).toBeNull();
-  saveLookup.resolve(supported);
   publishPluginGeneration(5);
   await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
-  expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
   element.querySelector<HTMLInputElement>("[role='switch']")!.click();
-  await confirmButton();
+  const nextConfirm = await confirmButton();
+  saveLookup.resolve(supported);
+  await saveLookup.promise;
+  expect(await confirmButton()).toBe(nextConfirm);
+  expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
   expect(element.querySelector(".oc-dialog [role='alert']")).toBeNull();
 });
 
