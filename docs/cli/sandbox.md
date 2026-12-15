@@ -92,10 +92,11 @@ legacy runtime is unrelated. Resolve the recovery error before retrying.
 Recovery uses a temporary, network-disabled helper from a pinned image. If the
 engine cannot start the helper or capture the files, OpenClaw keeps the original
 runtime and resumes it if this recovery paused it.
-Bind and volume contents stay with their original external owner. If aliased or
-stacked mount destinations prevent OpenClaw from establishing that ownership,
-recover the runtime's files manually through its original engine before removing
-it and confirming stale cleanup.
+Bind and volume contents stay with their original external owner. Recover the
+runtime's files manually through its original engine if it uses a tmpfs-backed
+volume, or if aliased or stacked destinations prevent OpenClaw from establishing
+mount ownership. Remove it only after verifying the recovered data, then confirm
+stale cleanup.
 A stopped runtime with a writable root must be started on its original engine
 before recovery can independently capture those files. If it cannot be started,
 leave it intact, recover its files through that engine, and remove it only after

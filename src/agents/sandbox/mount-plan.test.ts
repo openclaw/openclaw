@@ -94,7 +94,7 @@ it("keeps external tmpfs-backed mounts out of recovery without dropping owned ch
       "3 2 0:3 /host /tmp/host ro - tmpfs tmpfs rw",
       "4 3 0:4 / /tmp/host/inherited ro - tmpfs tmpfs rw",
       "5 3 0:5 / /tmp/host/owned rw - tmpfs tmpfs rw",
-      "6 1 0:6 / /volume rw - tmpfs tmpfs rw",
+      "6 1 0:6 / /volume rw - ext4 /dev/root rw",
       "7 6 0:7 / /volume/owned rw - tmpfs tmpfs rw",
       "8 1 0:8 / /volume-sibling rw - tmpfs tmpfs rw",
     ].join("\n"),
@@ -117,6 +117,11 @@ it("keeps external tmpfs-backed mounts out of recovery without dropping owned ch
 });
 
 it.each([
+  {
+    name: "tmpfs-backed volume",
+    mounts: [{ type: "volume", source: "data", destination: "/volume", writable: true }],
+    entries: ["2 1 0:2 / /volume rw - tmpfs tmpfs rw"],
+  },
   {
     name: "configured alias",
     mounts: [namespaceBind("/host", "/var/run/data", false)],

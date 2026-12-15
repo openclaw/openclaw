@@ -183,7 +183,8 @@ export async function resolveSandboxRecoverableTmpfsMounts(params: {
       actual?.length !== 1 ||
       !entry ||
       !visible(entry) ||
-      (mount.type === "tmpfs" && entry.filesystem !== "tmpfs")
+      (mount.type === "tmpfs" && entry.filesystem !== "tmpfs") ||
+      (mount.type === "volume" && entry.filesystem === "tmpfs")
     ) {
       throw ambiguous();
     }
