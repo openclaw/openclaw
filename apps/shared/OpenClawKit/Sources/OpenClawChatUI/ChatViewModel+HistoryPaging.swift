@@ -209,8 +209,12 @@ extension OpenClawChatViewModel {
             ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID).map { ($0, message) }
         }, uniquingKeysWith: { first, _ in first })
         for message in provisional where message.isTruncated {
-            guard let id = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID),
-                  confirmed[id] != message else { continue }
+            guard let id = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) else { continue }
+            if let current = confirmed[id], current.role == message.role, current.isTruncated == message.isTruncated,
+               ChatMessageVisibleText.visibleText(in: current) == ChatMessageVisibleText.visibleText(in: message)
+            {
+                continue
+            }
             self.fullMessageRevisions[id] = UUID()
         }
     }
