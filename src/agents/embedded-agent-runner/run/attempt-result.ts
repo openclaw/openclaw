@@ -328,6 +328,7 @@ export function completeEmbeddedAttemptResult(
   const accessProgram = asOptionalRecord(
     sessionRuntime.transport.effectiveExtraParams.accessPrograms,
   )?.cyber;
+  const sentFastMode = sessionRuntime.transport.effectiveExtraParams.fastMode;
   const result: EmbeddedRunAttemptWithReceiptEvidence = {
     cyberAccessProgramFallback: readAccessProgramFallback(
       sessionRuntime.transport.effectiveExtraParams,
@@ -336,6 +337,9 @@ export function completeEmbeddedAttemptResult(
     accessProgram === "daybreak_blue" ||
     accessProgram === "daybreak_red"
       ? { cyberAccessProgram: accessProgram }
+      : {}),
+    ...(attempt.fastMode === "ultrafast" && typeof sentFastMode === "boolean"
+      ? { ultrafastFallback: sentFastMode ? ("fast" as const) : ("standard" as const) }
       : {}),
     ...(textToolCall ? { textToolCallAttempt: true, textToolCallName: textToolCall.name } : {}),
     ...state,

@@ -11,6 +11,7 @@ import type { MessagePresentation } from "../../../interactive/payload.js";
 import type { AssistantHistoryMessage, Model } from "../../../llm/types.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
 import type { AccessProgramFallback } from "../../../shared/access-program-notice.js";
+import type { UltrafastFallback } from "../../../shared/fast-mode.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { AgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -254,6 +255,7 @@ export type EmbeddedRunAttemptResult = {
   inputAlreadyDelivered?: true;
   cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
   cyberAccessProgramFallback?: AccessProgramFallback;
+  ultrafastFallback?: UltrafastFallback;
   cyberAccessProgramRepair?: {
     previous: "standard" | "daybreak_blue" | "daybreak_red";
     program: "standard" | "daybreak_blue" | "daybreak_red";

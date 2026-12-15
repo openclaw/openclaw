@@ -31,6 +31,7 @@ import {
 } from "../../infra/diagnostic-trace-context.js";
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
+import { formatUltrafastFallbackNotice } from "../../shared/fast-mode.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
@@ -417,6 +418,11 @@ export async function prepareReplyAgentPayloads(state: {
       ? providerPolicyRetry
       : undefined;
   const providerPolicyRetrySucceeded = successfulProviderPolicyRetry !== undefined;
+  const chatType = normalizeChatType(sessionCtx.ChatType);
+  const privateAudience =
+    chatType !== "group" &&
+    chatType !== "channel" &&
+    followupRun.providerFailureAudience !== "member";
   const fallbackNoticeChanged =
     !fallbackExhausted &&
     !preserveUserFacingSessionState &&
@@ -453,17 +459,18 @@ export async function prepareReplyAgentPayloads(state: {
           }
         : { phase: "fallback_cleared", ...models, previousActiveModel },
     });
-    const chatType = normalizeChatType(sessionCtx.ChatType);
-    if (
-      !providerPolicyRetrySucceeded &&
-      chatType !== "group" &&
-      chatType !== "channel" &&
-      followupRun.providerFailureAudience !== "member"
-    ) {
+    if (!providerPolicyRetrySucceeded && privateAudience) {
       fallbackNoticeText = fallbackTransitioned
         ? buildFallbackNotice({ ...models, attempts: fallbackAttempts, cfg })
         : buildFallbackClearedNotice({ selectedProvider, selectedModel, previousActiveModel });
     }
+  }
+  const ultrafastFallback = privateAudience
+    ? runResult.meta.agentMeta?.ultrafastFallback
+    : undefined;
+  if (ultrafastFallback) {
+    const speedNotice = `↪️ ${formatUltrafastFallbackNotice(ultrafastFallback, fallbackTransition.activeModelRef)}`;
+    fallbackNoticeText = fallbackNoticeText ? `${fallbackNoticeText}\n${speedNotice}` : speedNotice;
   }
   const fallbackNoticePayloads: ReplyPayload[] = fallbackNoticeText
     ? [
@@ -473,7 +480,9 @@ export async function prepareReplyAgentPayloads(state: {
             isFallbackNotice: true,
           }),
           !providerPolicyRetrySucceeded &&
-            runResult.meta.modelFallbackTranscriptToModel === fallbackTransition.activeModelRef
+            (fallbackNoticeChanged
+              ? runResult.meta.modelFallbackTranscriptToModel === fallbackTransition.activeModelRef
+              : ultrafastFallback !== undefined)
             ? { modelFallbackNotice: true }
             : {},
         ),

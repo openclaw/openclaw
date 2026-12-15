@@ -5,6 +5,7 @@ import { getActiveAgentRunDelegatedAuthority } from "../../infra/agent-run-regis
 import { captureAgentRunTerminalPersistence } from "../../infra/agent-run-terminal-writes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { AccessProgramFallback } from "../../shared/access-program-notice.js";
+import { formatUltrafastFallbackNotice, type UltrafastFallback } from "../../shared/fast-mode.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import {
   MODEL_FALLBACK_NOTICE_KIND,
@@ -93,10 +94,11 @@ export async function persistModelFallbackTranscriptNotice(
     reason?: FailoverReason;
     position: number;
     requestedFastMode?: ModelFallbackNotice["requestedFastMode"];
+    ultrafastFallback?: UltrafastFallback;
   },
   assertRunCurrent: () => void,
 ): Promise<boolean> {
-  const { from: fromModel, to: toModel, backup, reason } = notice;
+  const { from: fromModel, to: toModel, backup, reason, ultrafastFallback } = notice;
   if (
     !fromModel ||
     fromModel.length > 512 ||
@@ -130,21 +132,28 @@ export async function persistModelFallbackTranscriptNotice(
         config: params.selection.cfg,
         assertCurrent,
         idempotencyKey: `model-fallback:${transition}`,
-        text: backup
-          ? `This turn was routed back to ${formatInlineCodeSpan(toModel)} instead of using the configured backup ${formatInlineCodeSpan(backup)}.`
-          : `Model switched from ${fromModel} to ${toModel}${reason ? ` (${reason})` : ""}.`,
-        deliveryMirror: backup
-          ? { kind: MODEL_FALLBACK_NOTICE_KIND, runId: identity.runId, phase: "retry" }
-          : {
-              kind: MODEL_FALLBACK_NOTICE_KIND,
-              runId: identity.runId,
-              fromModel,
-              toModel,
-              ...(notice.requestedFastMode !== undefined
-                ? { requestedFastMode: notice.requestedFastMode }
-                : {}),
-              ...(reason ? { reason } : {}),
-            },
+        text: ultrafastFallback
+          ? formatUltrafastFallbackNotice(ultrafastFallback, toModel)
+          : backup
+            ? `This turn was routed back to ${formatInlineCodeSpan(toModel)} instead of using the configured backup ${formatInlineCodeSpan(backup)}.`
+            : `Model switched from ${fromModel} to ${toModel}${reason ? ` (${reason})` : ""}.`,
+        deliveryMirror:
+          ultrafastFallback || backup
+            ? {
+                kind: MODEL_FALLBACK_NOTICE_KIND,
+                runId: identity.runId,
+                phase: ultrafastFallback ? "speed" : "retry",
+              }
+            : {
+                kind: MODEL_FALLBACK_NOTICE_KIND,
+                runId: identity.runId,
+                fromModel,
+                toModel,
+                ...(notice.requestedFastMode !== undefined
+                  ? { requestedFastMode: notice.requestedFastMode }
+                  : {}),
+                ...(reason ? { reason } : {}),
+              },
       }),
     );
     if (result.ok) {

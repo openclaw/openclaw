@@ -6,7 +6,7 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import * as lightPolicy from "../plugins/provider-public-artifacts.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import * as extraParams from "./model-extra-params.js";
-import { createModelSpeedPolicyResolver } from "./model-fast-mode.js";
+import { createModelSpeedPolicyResolver, resolveUltrafastFallback } from "./model-fast-mode.js";
 import * as requestCapabilities from "./provider-attribution.js";
 
 const opus: ModelCatalogEntry = {
@@ -271,5 +271,51 @@ describe("speed policy context preparation", () => {
     expect(extra).toHaveBeenCalledTimes(4);
     expect(capabilities).toHaveBeenCalledTimes(4);
     expect(kind === "fast" ? fast : tiers).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("Ultrafast fallback", () => {
+  const model = (provider: string, api: string, baseUrl: string, tiers?: string[]) =>
+    ({
+      provider,
+      id: "speed-fixture",
+      api,
+      baseUrl,
+      ...(tiers ? { compat: { supportedServiceTiers: tiers } } : {}),
+    }) as never;
+  const platform = (tiers?: string[]) =>
+    model("openai", "openai-responses", "https://api.openai.com/v1", tiers);
+  it.each([
+    ["OpenAI with Fast only", platform(["default", "priority"]), "api_key", "fast"],
+    ["OpenAI with Standard only", platform(["default"]), "api_key", "standard"],
+    ["OpenAI with Ultrafast", platform(["default", "priority", "ultrafast"]), "api_key", undefined],
+    ["OpenAI with unknown tiers", platform(), "api_key", undefined],
+    [
+      "Google with Fast",
+      model("google", "google-interactions", "https://generativelanguage.googleapis.com"),
+      "api_key",
+      "fast",
+    ],
+    [
+      "Anthropic without Fast",
+      model("anthropic", "anthropic-messages", "https://api.anthropic.com"),
+      "oauth",
+      "standard",
+    ],
+    [
+      "a provider without speed policy",
+      model("fixture-local", "openai-completions", "http://127.0.0.1:1234/v1"),
+      "api_key",
+      undefined,
+    ],
+  ])("resolves %s", (_label, policyModel, authMode, expected) => {
+    expect(
+      resolveUltrafastFallback({
+        model: policyModel,
+        runtimeId: "openclaw",
+        params: {},
+        authMode,
+      }),
+    ).toBe(expected);
   });
 });

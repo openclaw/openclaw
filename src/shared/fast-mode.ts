@@ -150,3 +150,11 @@ export function formatFastModeCurrentStatus(params: {
     fastAutoOnSeconds: params.fastAutoOnSeconds,
   })}${formatFastModeSourceSuffix(params.source)}.`;
 }
+
+export type UltrafastFallback = "fast" | "standard";
+
+export function formatUltrafastFallbackNotice(fallback: UltrafastFallback, model: string): string {
+  return fallback === "fast"
+    ? `Speed switched from Ultrafast to Fast: ${model} does not support Ultrafast.`
+    : `Speed switched from Ultrafast to Standard: ${model} does not support Ultrafast or Fast.`;
+}

@@ -3859,6 +3859,45 @@ describe("runReplyAgent typing", () => {
     },
   );
 
+  it.each([
+    [
+      "direct",
+      "fast",
+      "↪️ Speed switched from Ultrafast to Fast: openai/gpt-5.5 does not support Ultrafast.",
+    ],
+    ["group", "fast", undefined],
+    ["direct", undefined, undefined],
+  ] as const)(
+    "delivers Ultrafast fallback notices in %s chats for %s",
+    async (chatType, ultrafastFallback, expectedNotice) => {
+      const { sessionEntry, sessionStore, storePath } = await makeSessionFixture({
+        modelProvider: "openai",
+        model: "gpt-5.5",
+      });
+      state.runEmbeddedAgentMock.mockResolvedValue({
+        payloads: [{ text: "final" }],
+        meta: { agentMeta: { provider: "openai", model: "gpt-5.5", ultrafastFallback } },
+      });
+      const { run } = createMinimalRun({
+        sessionEntry,
+        sessionStore,
+        sessionKey: "main",
+        storePath,
+        sessionCtx: { ChatType: chatType, Provider: "telegram" },
+        runOverrides: { provider: "openai", model: "gpt-5.5" },
+      });
+      const result = await run();
+      const payloads = Array.isArray(result) ? result : [result];
+      expect(payloads.map((payload) => payload?.text)).toEqual(
+        expectedNotice ? [expectedNotice, "final"] : ["final"],
+      );
+      if (expectedNotice) {
+        expect(payloads[0]).toMatchObject({ isFallbackNotice: true });
+        expect(getReplyPayloadMetadata(payloads[0] ?? {})?.modelFallbackNotice).toBe(true);
+      }
+    },
+  );
+
   it("does not report an interrupted policy retry as successful", async () => {
     const { sessionEntry, sessionStore, storePath } = await makeSessionFixture({
       modelProvider: "openai",

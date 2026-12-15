@@ -9,6 +9,7 @@ import type {
   SessionSystemPromptReport,
 } from "../../config/sessions/types.js";
 import type { AccessProgramFallback } from "../../shared/access-program-notice.js";
+import type { UltrafastFallback } from "../../shared/fast-mode.js";
 import type { AgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
 import type { AgentTerminalSnapshot } from "../agent-terminal-snapshot.js";
@@ -23,6 +24,7 @@ export type EmbeddedAgentMeta = {
   requestedFastMode?: FastMode;
   cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
   cyberAccessProgramFallback?: AccessProgramFallback;
+  ultrafastFallback?: UltrafastFallback;
   cyberAccessProgramRepair?: {
     previous: "standard" | "daybreak_blue" | "daybreak_red";
     program: "standard" | "daybreak_blue" | "daybreak_red";

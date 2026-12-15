@@ -55,12 +55,14 @@ describe("run entry durable fallback notices", () => {
       entry?: Partial<InternalSessionEntry>;
       repeatedRoute?: boolean;
       accessFallback?: boolean;
+      ultrafastFallback?: "fast" | "standard";
+      sessionKey?: string;
       onCandidate?: (provider: string, runId: string) => void;
     } = {},
   ) {
     const identity = {
       agentId: "main",
-      sessionKey: "agent:main:fallback-notice",
+      sessionKey: options.sessionKey ?? "agent:main:fallback-notice",
       sessionId: "fallback-notice-session",
       runId: "fallback-notice-run",
     };
@@ -144,6 +146,20 @@ describe("run entry durable fallback notices", () => {
               },
             });
           }
+          if (options.ultrafastFallback) {
+            return makeResult({
+              provider,
+              model,
+              meta: {
+                agentMeta: {
+                  sessionId: identity.sessionId,
+                  provider,
+                  model,
+                  ultrafastFallback: options.ultrafastFallback,
+                },
+              },
+            });
+          }
           if (provider === "openai") {
             throw new FailoverError("private provider error: synthetic-secret", {
               provider,
@@ -176,6 +192,32 @@ describe("run entry durable fallback notices", () => {
       }),
     ]);
   });
+
+  it.each([
+    ["agent:main:fallback-notice", "fast", "Fast: openai/gpt-4.1-mini does not support Ultrafast."],
+    [
+      "agent:main:cron:speed-job",
+      "standard",
+      "Standard: openai/gpt-4.1-mini does not support Ultrafast or Fast.",
+    ],
+  ] as const)(
+    "records one speed notice in %s for Ultrafast to %s",
+    async (sessionKey, to, text) => {
+      using f = await fixture({ sessionKey, ultrafastFallback: to });
+      expect((await f.run()).provider).toBe("openai");
+      const messages = (await loadTranscriptEvents(f.scope))
+        .map((event) => asOptionalRecord(event)?.message)
+        .filter(Boolean);
+      expect(messages).toMatchObject([
+        {
+          content: [{ text: `Speed switched from Ultrafast to ${text}` }],
+          openclawDeliveryMirror: { kind: "model-fallback", runId: f.scope.runId, phase: "speed" },
+        },
+      ]);
+      expect(readModelFallbackNotice(messages[0])).toBeUndefined();
+      expect(f.candidates).toEqual([primary]);
+    },
+  );
 
   it("persists a real transition once, preserving callbacks and source-session binding", async () => {
     using f = await fixture();

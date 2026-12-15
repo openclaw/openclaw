@@ -490,6 +490,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 model?: string;
                 requestedFastMode?: FastMode;
                 cyberAccessProgramFallback?: EmbeddedAgentMeta["cyberAccessProgramFallback"];
+                ultrafastFallback?: EmbeddedAgentMeta["ultrafastFallback"];
               }
             | undefined;
           try {
@@ -605,6 +606,18 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 ) {
                   recordedFallbackTarget = actual;
                 }
+              }
+              if (attempted.ultrafastFallback) {
+                await persistModelFallbackTranscriptNotice(
+                  params,
+                  {
+                    from: actual,
+                    to: actual,
+                    position: ++transition,
+                    ultrafastFallback: attempted.ultrafastFallback,
+                  },
+                  assertCurrent,
+                );
               }
               previousModel = actual;
             }
