@@ -1,6 +1,7 @@
 import Foundation
 import OpenClawKit
 import Testing
+import UIKit
 @preconcurrency import UserNotifications
 @testable import OpenClaw
 
@@ -32,6 +33,7 @@ struct SimulatorCapabilityFidelityTests {
     }
 
     @Test func `notification center delivery and removal`() async throws {
+        let hostState = try await self.waitForActiveHost()
         let center = UNUserNotificationCenter.current()
         let adapter = LiveNotificationCenter(center: center)
         let authorization = await NotificationOperationRunner.run(timeoutSeconds: 10) {
@@ -41,7 +43,13 @@ struct SimulatorCapabilityFidelityTests {
                     completionHandler: { @Sendable granted, _ in completion(granted) })
             }
         }
-        let granted = try authorization.get()
+        let granted: Bool
+        do {
+            granted = try authorization.get()
+        } catch {
+            Issue.record("Notification authorization failed; \(hostState); current \(self.hostState())")
+            throw error
+        }
         try #require(granted)
         let status = await adapter.authorizationStatus()
         guard case .provisional = status else {
@@ -86,6 +94,25 @@ struct SimulatorCapabilityFidelityTests {
 
     private struct HealthResponse: Decodable {
         let ok: Bool
+    }
+
+    private func waitForActiveHost() async throws -> String {
+        let initial = self.hostState()
+        do {
+            try await waitForCapability {
+                await MainActor.run { UIApplication.shared.applicationState == .active }
+            }
+        } catch {
+            Issue.record("Capability host did not become active; initial \(initial); current \(self.hostState())")
+            throw error
+        }
+        return "host initial \(initial); admitted \(self.hostState())"
+    }
+
+    private func hostState() -> String {
+        let application = UIApplication.shared
+        let scenes = application.connectedScenes.map(\.activationState.rawValue).sorted()
+        return "application=\(application.applicationState.rawValue) scenes=\(scenes)"
     }
 
     private func schedule(
