@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type * as TableRuntime from "openclaw/plugin-sdk/markdown-table-runtime";
 import type * as ChunkRuntime from "openclaw/plugin-sdk/reply-chunking";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
@@ -350,7 +351,7 @@ describe("sendMessageMatrix durable delivery", () => {
     expect(sendMessage.mock.calls[0]?.[2]).toMatch(/^oc_/);
   });
 
-  it("retries a stored partial-delivery plan with its fallback transaction ids", async () => {
+  it("retries a stored partial-delivery plan and settles partial instead of delivered", async () => {
     const deliveryIdentity = resolveMatrixDurableDeliveryIdentity({
       queueId: "queue-partial-retry",
       partIndex: 0,
@@ -409,18 +410,35 @@ describe("sendMessageMatrix durable delivery", () => {
         {},
       );
     mockDurableSend((transactionId) => `$${transactionId}`);
+    const onDeliveryResult = vi.fn();
 
-    const result = await send("answer", {
+    const error: unknown = await send("answer", {
       accountId: "default",
       deliveryQueueId: deliveryIdentity.queueId,
       deliveryPartIndex: deliveryIdentity.partIndex,
       deliveryPartCount: deliveryIdentity.partCount,
-    });
+      onDeliveryResult,
+    }).catch((caught: unknown) => caught);
 
+    const acceptedIds = plannedEvents.map((event) => `$${event.transactionId}`);
+    expect(isChannelPartialDeliveryError(error)).toBe(true);
+    if (!isChannelPartialDeliveryError(error)) {
+      throw new Error("expected typed partial-delivery error");
+    }
+    expect(error).toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      message: `Matrix attachment was not delivered (file not found); accepted events: ${acceptedIds.join(", ")}`,
+      deliveryResult: {
+        visibleReplySent: true,
+        messageIds: acceptedIds,
+        content: "answer\n[File not found.]",
+        receipt: { platformMessageIds: acceptedIds },
+      },
+    });
+    expect(onDeliveryResult.mock.calls.map(([result]) => result.messageId)).toEqual(acceptedIds);
     expect(
       sendMessage.mock.calls.map((call) => [requireRecord(call[1], "content").body, call[2]]),
     ).toEqual(plannedEvents.map((event) => [event.content.body, event.transactionId]));
-    expect(result.messageId).toBe(`$${plannedEvents[1]!.transactionId}`);
     await expect(loadMatrixDeliveryPlan(target)).resolves.toEqual(plan);
   });
 
