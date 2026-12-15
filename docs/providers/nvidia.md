@@ -241,6 +241,7 @@ If a configured model has been retired, select an active model from
             api: "openai-completions",
             apiKey: "NVIDIA_API_KEY",
             timeoutSeconds: 300,
+            models: [{ id: "meta/llama-3.1-70b-instruct", name: "Llama 3.1 70B Instruct" }],
           },
         },
       },

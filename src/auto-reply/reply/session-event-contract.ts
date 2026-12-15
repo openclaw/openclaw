@@ -53,6 +53,7 @@ export type SessionEventOutcome = {
       | "errorClassification"
       | "failureNotificationDetail"
       | "rateLimitResetAt"
+      | "terminalAuthRecovery"
     >;
   terminalOutcome?: AgentRunTerminalOutcome;
   interruptedByRestart?: boolean;

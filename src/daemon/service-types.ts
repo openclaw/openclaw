@@ -13,7 +13,7 @@ export type GatewayService = {
   unsupportedReason?: string;
   stage: (args: GatewayServiceInstallArgs) => Promise<void>;
   install: (args: GatewayServiceInstallArgs) => Promise<void>;
-  uninstall: (args: GatewayServiceManageArgs) => Promise<void>;
+  uninstall: (args: GatewayServiceManageArgs) => Promise<GatewayServiceUninstallResult>;
   start: (args: GatewayServiceControlArgs) => Promise<void>;
   stop: (args: GatewayServiceControlArgs) => Promise<void>;
   restart: (args: GatewayServiceControlArgs) => Promise<GatewayServiceRestartResult>;
@@ -58,6 +58,8 @@ export type GatewayServiceInstallArgs = {
 };
 
 export type GatewayServiceManageArgs = Pick<GatewayServiceInstallArgs, "env" | "stdout" | "warn">;
+
+export type GatewayServiceUninstallResult = "legacy-running" | void;
 
 export type GatewayServiceControlArgs = {
   updateUserUnit?: SystemdUserUnitIdentity;
