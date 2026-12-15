@@ -329,10 +329,23 @@ export async function recordPairedNodeDisconnection(params: {
 export function rebindPersonalNodeOwners(params: {
   fromProfileIds: string[];
   toProfileId: string;
+  isOwnerCurrent?: () => boolean;
   baseDir?: string;
 }): Promise<string[]> {
-  const { baseDir, ...input } = params;
-  return executeDevicePairingMutation({ type: "node.rebindPersonalOwner", input }, { baseDir });
+  const { baseDir, isOwnerCurrent, ...input } = params;
+  return executeDevicePairingMutation(
+    { type: "node.rebindPersonalOwner", input },
+    {
+      baseDir,
+      assertCurrent: () => {
+        if (isOwnerCurrent?.() === false) {
+          throw new DevicePairingAuthorityRefusedError(
+            "Personal node owner changed. Reconnect to retry.",
+          );
+        }
+      },
+    },
+  );
 }
 
 export function renamePairedNode(

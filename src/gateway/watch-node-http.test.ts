@@ -29,6 +29,8 @@ import {
 import { loadDevicePairSetupCompletionRecord } from "../infra/device-pairing-store.js";
 import { revokeDeviceToken, verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
+import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { listSystemPresence } from "../infra/system-presence.js";
 import {
   FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE,
@@ -1114,6 +1116,25 @@ it("reconnects a personal Watch as its surviving owner without replacing the ses
   {
     using _ = vi.spyOn(devicePairingNode, "rebindPersonalNodeOwners").mockResolvedValueOnce([]);
     await expectDeferred();
+  }
+
+  {
+    const owner = await profileAuthority.prepareUserProfileRoleAuthority(original.id);
+    if (!owner || owner.profileId !== survivor.id) {
+      throw new Error("expected the surviving Watch owner");
+    }
+    let current = true;
+    using preparedOwner = vi
+      .spyOn(profileAuthority, "prepareUserProfileRoleAuthority")
+      .mockResolvedValueOnce({ ...owner, isCurrent: () => current && owner.isCurrent() });
+    using _ = sqliteWorkerOwnerProbe.admission(workerAdmission, (request, grant, admit) => {
+      if (preparedOwner.mock.calls.length > 0 && request.stage === "commit") {
+        current = false;
+      }
+      admit(request, grant);
+    });
+    await expectDeferred();
+    expect(current).toBe(false);
   }
 
   const healed = await connect();

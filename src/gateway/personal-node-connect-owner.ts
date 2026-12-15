@@ -13,6 +13,7 @@ export async function preparePersonalNodeConnectOwner(
     await rebindPersonalNodeOwners({
       fromProfileIds: [storedProfileId],
       toProfileId: owner.profileId,
+      isOwnerCurrent: owner.isCurrent,
     });
   }
   return owner;

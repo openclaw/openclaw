@@ -4805,8 +4805,14 @@ class NodeRuntime internal constructor(
           operatorConnectOptions(auth, storedOperatorEntry),
           tls,
           onReady = { publishOperatorReadiness(connection) },
-          onFailure = { error, paused ->
-            if (gatewayConnectionProblem(error, paused).isPairingRequired) connection.nodeConnectGate.complete(Unit)
+          onFailure = { error, _ ->
+            val detailCode = error.details?.code ?: error.code
+            if (
+              detailCode == "PAIRING_REQUIRED" ||
+              (error.code == "FORBIDDEN" && detailCode == "OPERATOR_ACCESS_DENIED" && !error.retryable)
+            ) {
+              connection.nodeConnectGate.complete(Unit)
+            }
           },
         )
       }

@@ -195,7 +195,12 @@ class PersonalNodeEnrollmentRuntimeTest {
   }
 
   @Test
-  fun manualOperatorPairingStillAdmitsAnExistingSharedNode() =
+  fun manualOperatorPairingStillAdmitsAnExistingSharedNode() = verifySharedNodeAfterOperatorRefusal()
+
+  @Test
+  fun sharedNodeWaitsThroughRetryableOperatorDenialButConnectsAfterTerminalDenial() = verifySharedNodeAfterOperatorRefusal(sharedLogin = true)
+
+  private fun verifySharedNodeAfterOperatorRefusal(sharedLogin: Boolean = false) =
     runBlocking {
       val app = RuntimeEnvironment.getApplication()
       app
@@ -206,13 +211,20 @@ class PersonalNodeEnrollmentRuntimeTest {
       val prefs = SecurePrefs(app, securePrefsOverride = app.getSharedPreferences("shared-node-${UUID.randomUUID()}", 0))
       prefs.setManualTls(false)
       val runtime = NodeRuntime(app, prefs, initialReconnectSuppressed = true)
+      val sharedToken = if (sharedLogin) "shared-test-token" else null
+      val terminalAttempt = CompletableDeferred<GatewayWireRequest>()
+      val denied = ErrorShape("FORBIDDEN", "Operator access denied", GatewayErrorDetails("OPERATOR_ACCESS_DENIED", false, null))
       val requests = CopyOnWriteArrayList<GatewayWireRequest>()
       val wire =
         GatewayWireTestServer { request ->
           requests += request
           suspend {
             if (request.method == "connect" && request.params["role"]?.jsonPrimitive?.content == "operator") {
-              request.reject(ErrorShape("INVALID_REQUEST", "Pairing approval required", details = GatewayErrorDetails(code = "PAIRING_REQUIRED", canRetryWithDeviceToken = false, recommendedNextStep = null, pauseReconnect = true, requestId = "manual-operator", reason = "not-paired")))
+              when {
+                !sharedLogin -> request.reject(ErrorShape("INVALID_REQUEST", "Pairing approval required", details = GatewayErrorDetails(code = "PAIRING_REQUIRED", canRetryWithDeviceToken = false, recommendedNextStep = null, pauseReconnect = true, requestId = "manual-operator", reason = "not-paired")))
+                request.connection == 1 -> request.reject(denied.copy(retryable = true))
+                else -> terminalAttempt.complete(request)
+              }
             } else if (request.method == "connect") {
               request.reply("""{"server":{"host":"Shared node"},"auth":{"role":"node","scopes":[]}}""")
             } else {
@@ -221,11 +233,25 @@ class PersonalNodeEnrollmentRuntimeTest {
           }
         }
       try {
-        runtime.connect(wire.endpoint, NodeRuntime.GatewayConnectAuth(null, null, null))
+        runtime.connect(wire.endpoint, NodeRuntime.GatewayConnectAuth(sharedToken, null, null))
+        if (sharedLogin) {
+          val refusal = withTimeout(10_000) { terminalAttempt.await() }
+          assertEquals(2, refusal.connection)
+          assertEquals(2, wire.lastConnection)
+          assertFalse(runtime.nodeConnected.value)
+          assertTrue(refusal.reject(denied))
+        }
         await { runtime.nodeConnected.value }
         assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
         assertFalse(runtime.nodeIsPersonal.value)
-        assertEquals(listOf("operator", "node"), requests.filter { it.method == "connect" }.map { it.params["role"]?.jsonPrimitive?.content })
+        val connects = requests.filter { it.method == "connect" }
+        if (sharedToken == null) {
+          assertEquals(listOf("operator", "node"), connects.map { it.params["role"]?.jsonPrimitive?.content })
+        } else {
+          val node = connects.single { it.params["role"]?.jsonPrimitive?.content == "node" }
+          val login = node.params.getValue("auth").jsonObject
+          assertEquals(mapOf("token" to sharedToken), login.mapValues { it.value.jsonPrimitive.content })
+        }
         assertFalse(requests.any { it.method == "device.pair.approvePersonal" })
       } finally {
         closeNodeRuntimeTestFixture(runtime)

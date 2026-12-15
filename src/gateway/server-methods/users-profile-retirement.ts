@@ -30,6 +30,7 @@ export function prepareProfileRetirement(context: GatewayRequestContext) {
               (profileId) => profileId !== toProfileId,
             ),
             toProfileId,
+            isOwnerCurrent: () => authority?.profileId === toProfileId && authority.isCurrent(),
           }),
         )
         .catch((error: unknown) => {
