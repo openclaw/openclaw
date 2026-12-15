@@ -2,7 +2,7 @@ export type ProfileSource = readonly [
   exportStem: string,
   source: string,
   defaults?:
-    | { provider: string; model: string }
+    | { provider: string; model: string | readonly string[] }
     | { provider: string; task: "speech-synthesis" }
     | { provider: string; task: "transcription"; classId: string },
 ];
