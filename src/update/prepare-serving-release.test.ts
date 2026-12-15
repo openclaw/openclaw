@@ -18,6 +18,7 @@ import * as serviceLayout from "../daemon/service-layout.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
+import { readArchiveEntry } from "../infra/archive.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { toPublicUpdateRun } from "../infra/update-run-record.js";
@@ -950,25 +951,25 @@ describe("preparing the selected Git release", () => {
       };
       const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
       const staging = vi.spyOn(updateStore, "allocateStaging");
-      const preview = async (entry: string) => {
+      const preview = async (entry: string, archive?: { root: string; spec: string }) => {
         select(entry);
         output.mockClear();
         staging.mockClear();
         await previewUpdateCommand({
           runId: "linux-pin-preview",
-          opts: { dryRun: true, json: true },
+          opts: { dryRun: true, json: true, ...(archive ? { tag: archive.spec } : {}) },
           updateStepTimeoutMs: 10000,
           target: {
-            root: updater,
-            mode: "git",
-            updateInstallKind: "git",
+            root: archive?.root ?? updater,
+            mode: archive ? "npm" : "git",
+            updateInstallKind: archive ? "package" : "git",
             switchToGit: false,
             switchToPackage: false,
-            channel: "dev",
-            storedChannel: "dev",
-            tag: "dev",
-            explicitTag: null,
-            currentVersion: targetVersion,
+            channel: archive ? "stable" : "dev",
+            storedChannel: archive ? "stable" : "dev",
+            tag: archive?.spec ?? "dev",
+            explicitTag: archive?.spec ?? null,
+            currentVersion: archive ? servingVersion : targetVersion,
             targetVersion: null,
             packageAlreadyCurrent: false,
             downgradeRisk: false,
@@ -993,7 +994,7 @@ describe("preparing the selected Git release", () => {
           },
           prepared: {
             shouldRestart: false,
-            installKind: "git",
+            installKind: archive ? "package" : "git",
             requestedChannel: null,
             controlPlaneUpdateSentinelMeta: null,
             packageActivationNotes: [],
@@ -1005,7 +1006,7 @@ describe("preparing the selected Git release", () => {
             preflightFailures: [],
             service: undefined,
             gitPin: undefined,
-            gitTargetSha: targetSha,
+            gitTargetSha: archive ? undefined : targetSha,
             releaseVersion: undefined,
           },
         });
@@ -1071,6 +1072,66 @@ describe("preparing the selected Git release", () => {
         message: expect.stringContaining(cleanup.message),
       });
       expect(await readTrial()).toEqual(pending);
+
+      const packageRoot = path.join(prefix, "releases", "package", "openclaw");
+      await fs.mkdir(path.join(packageRoot, "dist"), { recursive: true });
+      await fs.writeFile(
+        path.join(packageRoot, "package.json"),
+        JSON.stringify({ name: "openclaw", version: servingVersion }),
+      );
+      await fs.copyFile(pinned, path.join(packageRoot, "dist", "index.js"));
+      await fs.copyFile(
+        path.join(serving, "dist", "build-info.json"),
+        path.join(packageRoot, "dist", "build-info.json"),
+      );
+      const archiveSource = path.join(root, "archive-source");
+      await fs.cp(packageRoot, path.join(archiveSource, "package"), { recursive: true });
+      const archive = path.join(root, "candidate.tgz");
+      await exec("tar", ["-czf", archive, "-C", archiveSource, "package"]);
+      expect(
+        await readArchiveEntry(archive, "package/dist/build-info.json", { maxBytes: 4096 }),
+      ).toEqual(await fs.readFile(path.join(packageRoot, "dist", "build-info.json")));
+      const packageSelection = path.relative(prefix, packageRoot);
+      await switchLink(packageSelection);
+      await writeTrial({
+        v: 2,
+        runId: "package-prior",
+        phase: "committed",
+        target: packageSelection,
+        previous: packageSelection,
+        version: servingVersion,
+        createdAt: 1,
+        attempts: 1,
+      });
+      const packageTrialBytes = await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8");
+      await executable("npm", 'console.log("10.0.0")');
+      const packageEntry = path.join(packageRoot, "dist", "index.js");
+      select(packageEntry);
+      const archiveRun = await createUpdateRunAsync({ trigger: "cli" });
+      const archiveResult = await prepareUpdate({
+        runId: archiveRun.runId,
+        runningRoot: packageRoot,
+        runningVersion: servingVersion,
+        channel: "stable",
+        tag: archive,
+        node,
+      });
+      assert(archiveResult.status === "failed");
+      expect(archiveResult.reason).toBe("service-pins-release");
+      expect((await getUpdateRunAsync(archiveRun.runId))?.target).toMatchObject({
+        kind: "package",
+        version: servingVersion,
+      });
+      const archivePreview = await preview(packageEntry, { root: packageRoot, spec: archive });
+      expect(archivePreview.document).toMatchObject({
+        failures: [{ reason: archiveResult.reason, message: archiveResult.message }],
+      });
+      expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(packageRoot));
+      expect(await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8")).toBe(
+        packageTrialBytes,
+      );
+      expect(await fs.readFile(sourcePath, "utf8")).toBe(baseUnit);
+      expect(await fs.readFile(dropIn, "utf8")).toBe(override);
     },
   );
 

@@ -198,9 +198,12 @@ export async function previewUpdateCommand(params: {
             ) {
               const pin = await systemdPinRefusal(prefix, previewEnv);
               if (pin) {
-                throw new UpdatePreMutationError(pin.reason, pin.message);
+                const { reason, message } = pin;
+                preflight.preflightFailures.push({ reason, message });
+                preflight.preflightNotes.push(`Would refuse update: ${message}`);
+              } else {
+                await assertNoLiveSlotSibling(serving.selection.slot, previewEnv);
               }
-              await assertNoLiveSlotSibling(serving.selection.slot, previewEnv);
             }
           }
         }

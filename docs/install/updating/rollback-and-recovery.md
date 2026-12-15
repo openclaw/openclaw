@@ -60,7 +60,10 @@ entrypoint and absolute resident-launcher path. Follow that refusal: restore the
 launcher path in the owning unit or drop-in, preserve its runtime and Gateway
 arguments, then reload the systemd manager before retrying. OpenClaw does not edit
 the unit or drop-in. This operator-owned pin is checked once at preflight; later
-sibling identity and liveness observations remain separate.
+sibling identity and liveness observations remain separate. This Linux check runs
+before local-archive preparation and build-ID comparison, so its refusal is definite
+for a local archive even when that archive contains the serving build. It is not
+the conditional sibling warning for an artifact whose identity is still unknown.
 
 On other platforms, a `service-pins-release` refusal means the selected service starts a release runtime
 directly instead of the resident launcher. Stopping that service does not change
