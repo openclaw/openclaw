@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/config.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
 import { contextBudgetStatusFixture } from "../../config/sessions/context-budget.test-support.js";
 import {
+  accountSessionGoalUsage,
   buildCreatedSessionGoal,
   captureSessionGoalBudget,
 } from "../../config/sessions/goals-transitions.js";
@@ -613,6 +614,39 @@ describe("updateSessionStoreAfterAgentRun", () => {
     });
     s.check({ totalTokens: 0, totalTokensFresh: false });
   });
+
+  it.for(["last-call", "prompt"] as const)(
+    "enforces an external harness Goal from fresh %s context without aggregate usage",
+    async (source, { s }) => {
+      const initial = await s.seed({ agentHarnessId: "codex" });
+      const goal = {
+        ...buildCreatedSessionGoal(
+          initial,
+          { objective: "Bound external work", tokenBudget: 10 },
+          1,
+        ),
+        tokenStart: 0,
+        tokenStartFresh: true,
+      };
+      await s.seed({ ...initial, goal });
+      await s.update({
+        result: runResult({
+          agentHarnessId: "codex",
+          ...(source === "last-call"
+            ? { lastCallUsage: { input: 12, output: 0, total: 12 } }
+            : { promptTokens: 12 }),
+        }),
+      });
+      s.check({ totalTokens: 12, totalTokensFresh: true });
+      for (const entry of [s.read(), s.sessionStore[sessionKey]]) {
+        expect(accountSessionGoalUsage(entry!, 2)).toMatchObject({
+          id: goal.id,
+          tokensUsed: 12,
+          status: "budget_limited",
+        });
+      }
+    },
+  );
 
   it("uses last-call context occupancy, not cumulative billing", async ({ s }) => {
     await s.seed();

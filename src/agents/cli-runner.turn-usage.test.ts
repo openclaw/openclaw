@@ -389,6 +389,7 @@ it.each([
     expect(resolveSettledSessionGoalTokens(diagnostic)).toBe(settledTokens);
     if (scenario === "aggregate without context") {
       expect(meta.agentMeta?.lastCallUsage).toBeUndefined();
+      expect(diagnostic).toMatchObject({ input: 30, output: 6, total: 36 });
     }
   },
 );

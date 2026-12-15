@@ -715,6 +715,11 @@ async function runPreparedCliAgentOwned(
         if (childUsage && runResult.meta.agentMeta) {
           const { totalTokens: _pricedTotal, ...buckets } = pricedUsage.usage;
           const parent = output.diagnosticUsage;
+          for (const key of USAGE_COST_COMPONENTS) {
+            buckets[key] =
+              (parent?.[key] ?? 0) +
+              childUsage.calls.reduce((sum, { usage }) => sum + (usage[key] ?? 0), 0);
+          }
           const totalTokens =
             Math.max(
               parent?.total ?? 0,

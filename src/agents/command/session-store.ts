@@ -169,7 +169,8 @@ export async function updateSessionStoreAfterAgentRun(params: {
     Object.assign(next, projectSessionUsageSnapshot(usage, runEstimatedCostUsd));
   }
   if (updatesContext) {
-    if (currentContextSnapshot || hasUsage) {
+    const goalUsesContext = next.goal && next.agentHarnessId && next.agentHarnessId !== "openclaw";
+    if (currentContextSnapshot || hasUsage || goalUsesContext) {
       const totalTokens = currentContextSnapshot
         ? currentContextSnapshot.tokens
         : deriveSessionTotalTokens({ lastCallUsage, contextTokens, promptTokens });
