@@ -114,44 +114,7 @@ async function readContainerMountInfo(params: {
   return entries;
 }
 
-export async function resolveSandboxRecoverableTmpfsMounts(params: {
-  engine: SandboxContainerEngine;
-  containerName: string;
-  mounts: readonly InspectedSandboxMount[];
-  mountInfoPath?: "/proc/1/mountinfo";
-  assertCurrent?: () => void;
-}): Promise<string[]> {
-  const entries = await readContainerMountInfo(params);
-  const owners = params.mounts.toSorted(
-    (left, right) => right.destination.length - left.destination.length,
-  );
-  return [
-    ...new Set(
-      [...entries.values()]
-        .filter((entry) => {
-          if (entry.filesystem !== "tmpfs") {
-            return false;
-          }
-          const owner = owners.find((mount) =>
-            isPathInsideContainerRoot(mount.destination, entry.destination),
-          );
-          return !owner || owner.type === "tmpfs";
-        })
-        .map((entry) => entry.destination),
-    ),
-  ];
-}
-
-export async function resolveSandboxContainerOnlyMounts(params: {
-  engine: SandboxContainerEngine;
-  containerName: string;
-  assertCurrent?: () => void;
-  mounts?: readonly InspectedSandboxMount[];
-}): Promise<string[]> {
-  params.assertCurrent?.();
-  const inspected = params.mounts ?? (await inspectSandboxMounts(params));
-  params.assertCurrent?.();
-  const entries = await readContainerMountInfo(params);
+function indexContainerMountInfo(entries: Map<string, ContainerMountInfo>) {
   const byDestination = new Map<string, ContainerMountInfo[]>();
   const byParent = new Map<string, ContainerMountInfo[]>();
   const covered = new Set<string>();
@@ -167,6 +130,9 @@ export async function resolveSandboxContainerOnlyMounts(params: {
     }
   }
   const visible = (entry: ContainerMountInfo) => {
+    if (covered.has(entry.id)) {
+      return false;
+    }
     const visited = new Set<string>();
     for (let current = entry; !visited.has(current.id);) {
       visited.add(current.id);
@@ -193,10 +159,71 @@ export async function resolveSandboxContainerOnlyMounts(params: {
     }
     return false;
   };
+  return { byDestination, visible };
+}
+
+export async function resolveSandboxRecoverableTmpfsMounts(params: {
+  engine: SandboxContainerEngine;
+  containerName: string;
+  mounts: readonly InspectedSandboxMount[];
+  mountInfoPath?: "/proc/1/mountinfo";
+  assertCurrent?: () => void;
+}): Promise<string[]> {
+  const entries = await readContainerMountInfo(params);
+  const { byDestination, visible } = indexContainerMountInfo(entries);
+  const ambiguous = () =>
+    new Error(
+      "Cannot establish legacy sandbox mount ownership from its live mount table. " +
+        "Runtime retained; recover it manually on its original engine before confirming cleanup.",
+    );
+  for (const mount of params.mounts) {
+    const actual = byDestination.get(mount.destination);
+    const entry = actual?.[0];
+    if (
+      actual?.length !== 1 ||
+      !entry ||
+      !visible(entry) ||
+      (mount.type === "tmpfs" && entry.filesystem !== "tmpfs")
+    ) {
+      throw ambiguous();
+    }
+  }
+  const owners = params.mounts.toSorted(
+    (left, right) => right.destination.length - left.destination.length,
+  );
+  const destinations = new Set<string>();
+  for (const entry of entries.values()) {
+    if (entry.filesystem !== "tmpfs") {
+      continue;
+    }
+    if (!visible(entry)) {
+      throw ambiguous();
+    }
+    const owner = owners.find((mount) =>
+      isPathInsideContainerRoot(mount.destination, entry.destination),
+    );
+    if (!owner || owner.type === "tmpfs") {
+      destinations.add(entry.destination);
+    }
+  }
+  return [...destinations];
+}
+
+export async function resolveSandboxContainerOnlyMounts(params: {
+  engine: SandboxContainerEngine;
+  containerName: string;
+  assertCurrent?: () => void;
+  mounts?: readonly InspectedSandboxMount[];
+}): Promise<string[]> {
+  params.assertCurrent?.();
+  const inspected = params.mounts ?? (await inspectSandboxMounts(params));
+  params.assertCurrent?.();
+  const entries = await readContainerMountInfo(params);
+  const { byDestination, visible } = indexContainerMountInfo(entries);
   const masks = new Set(byDestination.keys());
   for (const mount of inspected) {
     const group = byDestination.get(mount.destination) ?? [];
-    const tops = group.filter((entry) => !covered.has(entry.id) && visible(entry));
+    const tops = group.filter(visible);
     const top = tops[0];
     if (
       mount.type === "bind" &&

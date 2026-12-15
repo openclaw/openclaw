@@ -7,10 +7,7 @@ import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
 import { resolveSandboxRecoverableTmpfsMounts } from "./mount-plan.js";
 import type { SharedWorkspaceMigration } from "./shared-workspace-migration.types.js";
-import {
-  resolveSharedWorkspaceRecoveryMounts,
-  startSharedWorkspaceRecoveryHelper,
-} from "./shared-workspace-recovery-helper.js";
+import { startSharedWorkspaceRecoveryHelper } from "./shared-workspace-recovery-helper.js";
 import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 
 const archiveExit = vi.hoisted(() => ({ code: 1, wait: false, data: "" }));
@@ -18,11 +15,6 @@ const archiveArgs = vi.hoisted(() => [] as string[][]);
 const helperId = "2".repeat(64);
 vi.mock("./shared-workspace-recovery-helper.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared-workspace-recovery-helper.js")>()),
-  resolveSharedWorkspaceRecoveryMounts: vi.fn(
-    async (params: Parameters<typeof resolveSharedWorkspaceRecoveryMounts>[0]) => [
-      ...params.mounts,
-    ],
-  ),
   startSharedWorkspaceRecoveryHelper: vi.fn(async () => "2".repeat(64)),
 }));
 vi.mock("./container-engine.js", async (importOriginal) => ({
@@ -75,9 +67,6 @@ beforeEach(async () => {
   archiveExit.wait = false;
   archiveArgs.length = 0;
   vi.mocked(startSharedWorkspaceRecoveryHelper).mockReset().mockResolvedValue(helperId);
-  vi.mocked(resolveSharedWorkspaceRecoveryMounts)
-    .mockReset()
-    .mockImplementation(async (params) => [...params.mounts]);
   vi.mocked(resolveSandboxRecoverableTmpfsMounts).mockReset().mockResolvedValue([]);
   vi.mocked(execContainer).mockClear();
   migration = {
@@ -302,21 +291,17 @@ it("captures tmpfs through the trusted helper only after pausing the target", as
   if (!initial.exists) {
     throw new Error("Missing recovery fixture runtime");
   }
-  const inspectedMounts = [
+  const mounts = [
     { type: "tmpfs", source: "", destination: "/tmp", writable: true },
-    { type: "bind", source: "/dev/shm/host", destination: "/var/tmp/host", writable: false },
+    { type: "bind", source: "/dev/shm/host", destination: "/tmp/host", writable: false },
     { type: "volume", source: "data", destination: "/tmp/volume", writable: true },
     { type: "bind", source: "/host", destination: "/external", writable: false },
   ];
-  const mounts = inspectedMounts.map((mount) => ({
-    ...mount,
-    destination: mount.destination.replace("/var/tmp/", "/tmp/"),
-  }));
   vi.mocked(containerState).mockResolvedValue({
     ...initial,
     running: true,
     readOnlyRoot: false,
-    mounts: inspectedMounts,
+    mounts,
   });
   const events: string[] = [];
   vi.mocked(startSharedWorkspaceRecoveryHelper).mockImplementationOnce(async () => {
@@ -327,11 +312,6 @@ it("captures tmpfs through the trusted helper only after pausing the target", as
     expect(args).toEqual(["pause", migration.id]);
     events.push("pause");
     return { code: 0, stdout: "", stderr: "" };
-  });
-  vi.mocked(resolveSharedWorkspaceRecoveryMounts).mockImplementationOnce(async (params) => {
-    expect(params).toMatchObject({ helperId, mounts: inspectedMounts });
-    events.push("destinations");
-    return mounts;
   });
   vi.mocked(resolveSandboxRecoverableTmpfsMounts).mockImplementationOnce(async (params) => {
     expect(params).toMatchObject({
@@ -366,7 +346,6 @@ it("captures tmpfs through the trusted helper only after pausing the target", as
   expect(events).toEqual([
     "helper",
     "pause",
-    "destinations",
     "mountinfo",
     "receipt",
     "cleanup",
@@ -420,6 +399,35 @@ it("retains a stopped writable root until trusted capture is possible", async ()
     }),
   ).rejects.toThrow("stopped writable root");
   expect(remove).not.toHaveBeenCalled();
+  expect(archiveArgs).toEqual([]);
+});
+
+it("resumes and retains a runtime whose mount ownership cannot be established", async () => {
+  const initial = await containerState(DOCKER_SANDBOX_ENGINE, migration.id);
+  if (!initial.exists) {
+    throw new Error("Missing recovery fixture runtime");
+  }
+  vi.mocked(containerState).mockResolvedValue({ ...initial, running: true });
+  vi.mocked(resolveSandboxRecoverableTmpfsMounts).mockRejectedValueOnce(
+    new Error("Cannot establish legacy sandbox mount ownership"),
+  );
+  const remove = vi.fn();
+  const resume = vi.fn(async () => {});
+  const cleanupHelper = vi.fn(async () => {});
+  await expect(
+    preserveSharedWorkspaceRuntime({
+      engine: DOCKER_SANDBOX_ENGINE,
+      migration,
+      assertCurrent: () => {},
+      recovered: async () => {},
+      remove,
+      resume,
+      cleanupHelper,
+    }),
+  ).rejects.toThrow("Cannot establish legacy sandbox mount ownership");
+  expect(remove).not.toHaveBeenCalled();
+  expect(resume).toHaveBeenCalledWith(expect.objectContaining({ pausedByMigration: false }));
+  expect(cleanupHelper).toHaveBeenCalledWith(helperId);
   expect(archiveArgs).toEqual([]);
 });
 

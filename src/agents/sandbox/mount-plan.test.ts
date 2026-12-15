@@ -116,6 +116,44 @@ it("keeps external tmpfs-backed mounts out of recovery without dropping owned ch
   ).toEqual(["/tmp", "/tmp/host/owned", "/volume/owned", "/volume-sibling"]);
 });
 
+it.each([
+  {
+    name: "configured alias",
+    mounts: [namespaceBind("/host", "/var/run/data", false)],
+    entries: ["2 1 0:2 /host /run/data ro - tmpfs tmpfs rw"],
+  },
+  {
+    name: "changed alias",
+    mounts: [namespaceBind("/host", "/current/data", false)],
+    entries: ["2 1 0:2 /host /releases/a/data ro - tmpfs tmpfs rw"],
+  },
+  {
+    name: "stacked destination",
+    mounts: [{ type: "tmpfs", source: "", destination: "/run/data", writable: true }],
+    entries: [
+      "2 1 0:2 /host /run/data ro - tmpfs tmpfs rw",
+      "3 2 0:3 / /run/data rw - tmpfs tmpfs rw",
+    ],
+  },
+  {
+    name: "covered child",
+    mounts: [namespaceBind("/host", "/nested", false)],
+    entries: [
+      "2 1 0:2 / /nested/child rw - tmpfs tmpfs rw",
+      "3 1 0:3 /host /nested ro - ext4 /dev/root rw",
+    ],
+  },
+])("retains recovery when mount ownership is ambiguous: $name", async ({ mounts, entries }) => {
+  vi.mocked(execContainer).mockResolvedValue({
+    stdout: ["1 0 0:1 / / rw - overlay overlay rw", ...entries].join("\n"),
+    stderr: "",
+    code: 0,
+  });
+  await expect(
+    resolveSandboxRecoverableTmpfsMounts({ engine, containerName: "retained", mounts }),
+  ).rejects.toThrow("recover it manually on its original engine");
+});
+
 async function expectMounts(
   plan: Awaited<ReturnType<typeof prepareSandboxMountPlan>>,
   mounts: { Type: string; Source: string; Destination: string; RW: boolean }[],
