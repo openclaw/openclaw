@@ -84,6 +84,24 @@ describe("Models provider login", () => {
     );
   });
 
+  it("warns before replacing a provider settings key through Add account", async () => {
+    const { context } = loginHarness({
+      providers: createAuthStatus([
+        { provider: "example", apiKey: { source: "config" }, profiles: [] },
+      ]).providers,
+    });
+    const page = appendPage(context);
+    await openPicker(page);
+    const row = await expandProvider(page, "example");
+    click(row, "[data-models-connect-provider]");
+    await page.updateComplete;
+    click(page, "[data-models-login-api-key]");
+    await page.updateComplete;
+    expect(page.querySelector("[data-models-key-dialog] button.primary")?.textContent?.trim()).toBe(
+      "Replace API key",
+    );
+  });
+
   it("connects either member of a combined provider card through its own auth owner", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     const { context, request, cancel } = loginHarness({

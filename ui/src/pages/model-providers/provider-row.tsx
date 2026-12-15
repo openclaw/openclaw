@@ -222,7 +222,7 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
     ];
   });
   const [choice, setChoice] = createSignal<string | undefined>((previous) =>
-    provider() ? (previous ?? (keys().length === 1 ? keys()[0]!.profileId : undefined)) : undefined,
+    provider() ? (previous ?? (keys().length === 1 ? keys()[0]!.value : undefined)) : undefined,
   );
   const selected = createMemo(() => keys().find((key) => key.value === choice()));
   const needsChoice = () => !selected() && (keys().length > 1 || choice() !== undefined);
