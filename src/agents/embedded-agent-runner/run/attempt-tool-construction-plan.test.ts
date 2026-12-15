@@ -149,6 +149,17 @@ describe("applyEmbeddedAttemptToolsAllow", () => {
 });
 
 describe("resolveEmbeddedAttemptToolConstructionPlan", () => {
+  it("limits a normalized exact read grant to core tools", () => {
+    const plan = resolveEmbeddedAttemptToolConstructionPlan({
+      toolsAllow: { mode: "exact", allow: [" READ "] },
+    });
+    expect(plan.codingToolConstructionPlan).toMatchObject({
+      includeBaseCodingTools: true,
+      includePluginTools: false,
+      includeChannelTools: false,
+    });
+  });
+
   it("builds all tool families when no runtime allowlist is present", () => {
     expectConstructionPlan(resolveEmbeddedAttemptToolConstructionPlan({}), {
       constructTools: true,

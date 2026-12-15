@@ -4,6 +4,7 @@ import { isLocalModelLeanEnabled } from "../agents/local-model-lean.js";
 import { withLegacySessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store-legacy.js";
 import { copyToolGrant } from "../agents/tool-policy-shared.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
+import { isExactToolGrant } from "../shared/tool-grant.js";
 
 export { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 export { normalizeAgentToolResultMiddlewareRuntimeIds } from "../plugins/agent-tool-result-middleware.js";
@@ -105,10 +106,13 @@ export function createAgentHarnessToolSurfaceRuntime(
 
 export function createAgentHarnessToolSurfaceRuntimeAsync<
   Grant extends ToolSurfaceParams["runtimeToolAllowlist"] = undefined,
+  Selection extends ToolSurfaceParams["toolsAllow"] = undefined,
 >(
-  params: ToolSurfaceParams & { runtimeToolAllowlist?: Grant },
+  params: ToolSurfaceParams & { runtimeToolAllowlist?: Grant; toolsAllow?: Selection },
 ): Promise<
-  Grant extends readonly string[] | undefined ? AgentHarnessToolSurfaceRuntime : ToolSurfaceRuntime
+  Grant | Selection extends readonly string[] | undefined
+    ? AgentHarnessToolSurfaceRuntime
+    : ToolSurfaceRuntime
 >;
 export function createAgentHarnessToolSurfaceRuntimeAsync(
   params: AgentHarnessToolSurfaceRuntimeParams,
@@ -116,6 +120,9 @@ export function createAgentHarnessToolSurfaceRuntimeAsync(
 export async function createAgentHarnessToolSurfaceRuntimeAsync(
   params: ToolSurfaceParams,
 ): Promise<ToolSurfaceRuntime> {
+  const runtimeToolAllowlist =
+    params.runtimeToolAllowlist ??
+    (isExactToolGrant(params.toolsAllow) ? params.toolsAllow : undefined);
   const profile = isLocalModelLeanEnabled(params)
     ? await prepareConversationCapabilityProfile({
         config: params.config,
@@ -123,13 +130,14 @@ export async function createAgentHarnessToolSurfaceRuntimeAsync(
         sessionKey: params.sessionKey,
         modelProvider: params.modelProvider,
         modelId: params.modelId,
-        runtimeToolAllowlist: copyToolGrant(params.runtimeToolAllowlist),
+        runtimeToolAllowlist: copyToolGrant(runtimeToolAllowlist),
         scheduledToolPolicy: params.scheduledToolPolicy,
       })
     : undefined;
   return projectToolSurfaceRuntime(
     createAgentHarnessToolSurfaceRuntimeCore({
       ...params,
+      runtimeToolAllowlist,
       preparedToolOverrideAllowlist: profile?.policy.explicitToolOverrideAllowlist ?? [],
     }),
   );

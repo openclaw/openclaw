@@ -218,20 +218,11 @@ it.each([false, true])(
       executeTool: execute,
     });
     onTestFinished(runtime.cleanup);
-    expect(runtime.toolSearchControlsEnabled).toBe(false);
-    expect(
-      runtime
-        .compactTools([
-          {
-            name: "read",
-            label: "read",
-            description: "read",
-            parameters: Type.Object({}),
-            execute,
-          },
-        ])
-        .tools.map((tool) => tool.name),
-    ).toEqual(["read"]);
+    const selected = filterRunTools(
+      ["read", "skills_read", "write"].map(createStubTool),
+      runtime.runtimeToolAllowlist,
+    );
+    expect(runtime.compactTools(selected).tools.map((tool) => tool.name)).toEqual(["read"]);
   },
 );
 

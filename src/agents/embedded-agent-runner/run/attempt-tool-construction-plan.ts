@@ -166,7 +166,7 @@ function resolveCodingToolConstructionPlanForAllowlist(
   }
   const constructionEntries = restrictions?.flat() ?? toolGrantNames(toolsAllow);
   const normalized = isExactToolGrant(toolsAllow)
-    ? toolsAllow.allow
+    ? toolsAllow.allow.map(normalizeConcreteToolName)
     : normalizeToolList(expandToolGroups(expandShippedCoreToolPolicyNames(constructionEntries)));
   const constructionMatchers = (restrictions ?? [toolsAllow]).map((restriction) =>
     createRuntimeToolMatcher(
