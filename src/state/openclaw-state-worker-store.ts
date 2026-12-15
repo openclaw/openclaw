@@ -1,8 +1,7 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
 import { runPluginSharedStateWork } from "../plugins/plugin-shared-state-admission.js";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { isStagingUpdateChannel } from "../update/channel-write.js";
 import {
   getOpenClawStateDatabaseTerminalFailureAsync,
   recordOpenClawStateDatabaseOpenFailure,
@@ -28,15 +27,6 @@ import { getOpenClawStateWorkerOwner as owner } from "./openclaw-state-worker-ow
 import type { DomainScope } from "./openclaw-state-worker-store.types.js";
 
 export type { OpenClawStateWorkerLease } from "./openclaw-state-worker-lease.js";
-
-const configWriteSchema = resolveGlobalSingleton(
-  Symbol.for("openclaw.configWriteSchema"),
-  () => new AsyncLocalStorage<"existing">(),
-);
-
-export function withExistingConfigWriteSchema<T>(operation: () => T): T {
-  return configWriteSchema.run("existing", operation);
-}
 
 export function openOpenClawStateWorkerCleanupStore(
   databasePath: string,
@@ -104,8 +94,7 @@ export async function runOpenClawStateWorkerOperation<T>(
         context.admission.assertCurrent();
         options?.assertCurrent?.();
         const preserveSchema =
-          configWriteSchema.getStore() === "existing" &&
-          context.admission.identity.key.startsWith("file:");
+          isStagingUpdateChannel() && context.admission.identity.key.startsWith("file:");
         const store = await owner().open(
           context,
           preserveSchema ? { ...options, existingOnly: true } : options,

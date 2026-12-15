@@ -446,7 +446,12 @@ describe("preparing the selected Git release", () => {
     vi.stubEnv("GIT_COMMIT", "a".repeat(40));
     const configPath = path.join(root, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-    await fs.writeFile(configPath, JSON.stringify({ update: { channel: "stable" } }));
+    const previous = {
+      meta: { lastTouchedVersion: "2026.11.13" },
+      tools: { allow: ["skill_workshop"] },
+      update: { channel: "stable" },
+    };
+    await fs.writeFile(configPath, JSON.stringify(previous));
     const { checkout, sha } = await repository(false, ">=1", true);
     vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(checkout);
     const file = resolveOpenClawStateSqlitePath();
@@ -471,12 +476,12 @@ describe("preparing the selected Git release", () => {
 
     expect(await readTrial()).toMatchObject({ phase: "pending", attempts: 0 });
     const raw = await fs.readFile(configPath, "utf8");
-    expect(JSON.parse(raw)).toMatchObject({ update: { channel: "dev" } });
     using db = new DatabaseSync(file, { readOnly: true });
     expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 40 });
     expect(
       db.prepare("SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'").get(),
     ).toEqual({ schema_version: 40 });
+    expect(JSON.parse(raw)).toEqual({ ...previous, update: { channel: "dev" } });
     const hash = hashConfigRaw(raw);
     expect(
       db

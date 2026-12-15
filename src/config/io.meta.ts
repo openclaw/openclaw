@@ -9,6 +9,7 @@ import {
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { writeConfigMachineStateAsync } from "../state/config-machine-state-async.js";
+import { isStagingUpdateChannel } from "../update/channel-write.js";
 import { VERSION } from "../version.js";
 import { getConfigValueAtPath, unsetConfigValueAtPath } from "./config-paths.js";
 import { resolveConfigWriteTouchedVersion } from "./implicit-primary-era.js";
@@ -74,6 +75,9 @@ export function stampConfigWriteMetadata(
   previousConfig?: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): OpenClawConfig {
+  if (isStagingUpdateChannel()) {
+    return cfg;
+  }
   const migrationStamped =
     previousConfig === undefined
       ? cfg
