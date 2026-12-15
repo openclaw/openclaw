@@ -154,6 +154,7 @@ it("distinguishes a failed receipt attestation from plugin npm reconciliation", 
   for (const [result, expected] of [
     ["true", "verified exact bytes"],
     ["false", "not visible"],
+    ["404", "not visible"],
     ["error", "unresolved"],
     ["timeout", "unresolved"],
   ]) {
@@ -166,6 +167,10 @@ it("distinguishes a failed receipt attestation from plugin npm reconciliation", 
     }
     node() {
       [[ "$1 $2" == "scripts/plugin-npm-prepared-release.mjs registry" ]] || exit 99
+      if [[ "$READBACK" == 404 ]]; then
+        [[ " $* " == *" --route npm-readback "* ]] || { echo "obtain an explicitly approved bootstrap" >&2; return 1; }
+        READBACK=false
+      fi
       [[ "$READBACK" != error ]] || { echo "registry unavailable" >&2; return 1; }
       echo "qualified artifact ready for publication"
       echo "already_published=$READBACK" > "\${!#}"
@@ -185,6 +190,8 @@ it("distinguishes a failed receipt attestation from plugin npm reconciliation", 
     });
     expect(check.status, check.stderr).toBe(0);
     expect(check.stdout).not.toContain("ready for publication");
+    expect(check.stderr).not.toContain("approved bootstrap");
+    expect(readFileSync(summary, "utf8")).toContain("npm-oidc publish step failed");
     if (result === "error") {
       expect(check.stderr).toContain("registry unavailable");
     }
