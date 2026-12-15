@@ -14,6 +14,39 @@ import * as workflow from "./ci-workflow.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+it.each([
+  ["ffmpeg ffprobe", "", 0],
+  ["", "ffmpeg ffprobe", 0],
+  ["ffprobe", "", 1],
+  ["ffmpeg", "", 1],
+] as const)(
+  "requires both media tools (present: %s, installed: %s)",
+  (present, installed, status) => {
+    const root = tempDirs.make("openclaw-media-tools-");
+    const tools = (names: string) => names.split(" ").filter(Boolean);
+    for (const name of tools(present)) {
+      workflow.writeExecutable(path.join(root, name), ["#!/bin/bash", "exit 0"]);
+    }
+    const result = workflow.runWorkflowShellScript(
+      `PATH=${workflow.quoteShell(root)}
+       sudo() {
+         echo "$*" >&2
+         if [[ "$2" == install ]]; then
+           for name in $INSTALL; do /bin/ln -s /bin/bash "$PATH/$name"; done
+         fi
+       }
+       ${readFileSync("scripts/ci-install-ui-media.sh", "utf8")}`,
+      { env: { ...process.env, INSTALL: installed }, linuxWorkflow: true },
+    );
+    expect(result.status, result.stderr).toBe(status);
+    expect(result.stderr).toBe(
+      present === "ffmpeg ffprobe"
+        ? ""
+        : "apt-get update\napt-get install -y --no-install-recommends ffmpeg\n",
+    );
+  },
+);
+
 it("installs WebKit once when its suites fit together and splits a WebKit-only selection", () => {
   const suites = [
     "ui/src/pages/workboard/workboard-native-bundle.e2e.test.ts",

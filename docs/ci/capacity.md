@@ -1042,6 +1042,11 @@ incomplete inventory cannot become pruning evidence by changing their order.
 Profiles with fewer complete-inventory contributing runs retain all previous
 keys; missing or unparseable logs do not count toward the threshold. Removals
 remain explicit in the dry-run and PR change tables.
+Compact and runtime-placement costs retain the largest completed native test-runner
+duration reported for the same active group as a lower bound. This prevents buffered
+GitHub log timestamps from understating execution time while preserving larger outer
+spans that include setup and cleanup. Groups without a matched native duration retain
+their outer-span timing; overlapping invocation durations are not added together.
 Samples above 2.5 times the key's median are discarded before taking the median,
 and existing weights stay unchanged when the new median is within 15%. UI E2E
 overhead is the median shard `(wall - body) / fileCount`, clamped to 0–5 seconds.

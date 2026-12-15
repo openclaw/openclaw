@@ -112,15 +112,9 @@ async function stagingLinks(staging: Staging) {
 }
 
 async function readJson<T>(file: string): Promise<T | null> {
-  try {
-    // SAFETY: these files are written only by this module's own writers for the same type.
-    return JSON.parse(await fs.readFile(file, "utf8")) as T;
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return null;
-    }
-    throw error;
-  }
+  const raw = await fs.readFile(file, "utf8").catch(ignoreMissingPath);
+  // SAFETY: these files are written only by this module's own writers for the same type.
+  return raw === undefined ? null : (JSON.parse(raw) as T);
 }
 
 async function atomicJson(file: string, value: unknown): Promise<void> {
