@@ -51,10 +51,15 @@ function Meter(props: {
       ? Math.min(1, Math.max(0, props.used / props.total))
       : 0;
   return (
-    <div class="systems-meter" data-tone={props.tone}>
+    <div class="systems-meter">
       <span class="systems-meter__label">{props.label}</span>
       <span class="systems-meter__track" aria-hidden="true">
-        <span style={{ width: `${(fraction() * 100).toFixed(1)}%` }} />
+        <span
+          style={{
+            width: `${(fraction() * 100).toFixed(1)}%`,
+            background: `var(--systems-${props.tone})`,
+          }}
+        />
       </span>
       <span class="systems-meter__value systems-num">{props.value}</span>
     </div>

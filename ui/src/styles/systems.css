@@ -3,6 +3,7 @@ openclaw-systems-page {
 }
 .systems-workspace {
   --systems-load: var(--text-strong);
+  --systems-muted: var(--muted);
   --systems-memory: color-mix(in srgb, var(--chart-series-1) 55%, var(--text));
   --systems-disk: color-mix(in srgb, var(--chart-series-5) 40%, var(--text));
   --systems-network: color-mix(in srgb, var(--chart-series-3) 60%, var(--text));
@@ -255,11 +256,7 @@ button.systems-card:hover {
     display: block;
     height: 100%;
     border-radius: inherit;
-    background: var(--systems-memory);
   }
-}
-.systems-meter[data-tone="disk"] .systems-meter__track > span {
-  background: var(--systems-disk);
 }
 .systems-meter__value {
   color: var(--text);
@@ -523,21 +520,6 @@ button.systems-card:hover {
   stroke-opacity: 0.45;
   stroke-dasharray: 2 4;
 }
-.systems-chart__series {
-  color: var(--systems-load);
-}
-.systems-chart__series--memory {
-  color: var(--systems-memory);
-}
-.systems-chart__series--disk {
-  color: var(--systems-disk);
-}
-.systems-chart__series--network {
-  color: var(--systems-network);
-}
-.systems-chart__series--muted {
-  color: var(--muted);
-}
 .systems-chart__line {
   fill: none;
   stroke: currentColor;
@@ -769,6 +751,10 @@ button.systems-card:hover {
 }
 @media (max-width: 640px) {
   .systems-workspace {
+    padding-inline: 16px;
+  }
+  openclaw-systems-page
+    .content-header.hub-page-header.hub-page-header--stacked.sessions-hub-header {
     padding-inline: 16px;
   }
   .systems-band__stats {

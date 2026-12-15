@@ -176,7 +176,7 @@ export function SystemsChart(props: ChartProps) {
           </defs>
           <For each={props.lines}>
             {(line) => (
-              <g class={`systems-chart__series systems-chart__series--${line.tone}`}>
+              <g class="systems-chart__series" style={{ color: `var(--systems-${line.tone})` }}>
                 <Show when={line.fill}>
                   <path d={areaPath(scale(), line.points)} fill={`url(#${gradientId})`} />
                 </Show>
