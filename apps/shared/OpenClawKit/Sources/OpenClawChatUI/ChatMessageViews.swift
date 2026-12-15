@@ -7,6 +7,49 @@ struct ChatSystemNoticeRow: View {
     // periphery:ignore - Read and written through $isExpanded; Xcode 27 omits the projected-binding reference.
     @State private var isExpanded = false
 
+    #if os(iOS)
+    @Environment(\.openClawAssistantIdentity) private var identity
+    private var column = ChatTranscriptIconColumn()
+
+    var body: some View {
+        if self.notice.collapsesBody {
+            DisclosureGroup(isExpanded: self.$isExpanded) {
+                Text(verbatim: self.notice.body)
+                    .font(OpenClawChatTypography.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, self.column.width + self.column.spacing)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(OpenClawChatTheme.divider)
+                            .frame(width: 1)
+                            .frame(width: self.column.width)
+                            .accessibilityHidden(true)
+                    }
+            } label: {
+                Text("Background task")
+            }
+            .disclosureGroupStyle(ChatInlineDisclosureStyle(header: .systemNotice))
+        } else if self.notice.kind == .generic {
+            self.systemNotice
+        } else {
+            ChatToolRowLabel(symbol: "arrow.clockwise") {
+                self.noticeText
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var noticeText: Text {
+        guard self.notice.kind == .restartRecovery else { return Text(verbatim: self.notice.body) }
+        if let name = self.identity.recoveryName {
+            return Text(verbatim: String(
+                format: String(localized: "Gateway restarted mid-reply. %@ was asked to finish the response."),
+                name))
+        }
+        return Text("Gateway restarted mid-reply. The agent was asked to finish the response.")
+    }
+    #else
     var body: some View {
         if self.notice.collapsesBody {
             DisclosureGroup(isExpanded: self.$isExpanded) {
@@ -19,34 +62,31 @@ struct ChatSystemNoticeRow: View {
                     systemImage: self.notice.systemImage,
                     label: self.notice.label,
                     metric: nil)
-                    #if os(iOS)
-                        .labelContent
-                    #endif
             }
             .foregroundStyle(.secondary)
             .tint(.secondary)
-            #if os(iOS)
-            // Inside the iOS List a default DisclosureGroup turns into an outline row that the
-            // label tap does not toggle; keep the inline label + chevron behaviour.
-            .disclosureGroupStyle(ChatInlineDisclosureStyle(header: .systemNotice))
-            #endif
             .padding(.vertical, 4)
         } else {
-            VStack(spacing: 8) {
-                ChatSystemLine(
-                    systemImage: self.notice.systemImage,
-                    label: self.notice.label,
-                    metric: nil)
-                Text(self.notice.body)
-                    .font(OpenClawChatTypography.footnote)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-            }
-            .foregroundStyle(.secondary)
-            .padding(.vertical, 4)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: "\(self.notice.label), \(self.notice.body)"))
+            self.systemNotice
         }
+    }
+    #endif
+
+    private var systemNotice: some View {
+        VStack(spacing: 8) {
+            ChatSystemLine(
+                systemImage: self.notice.systemImage,
+                label: self.notice.label,
+                metric: nil)
+            Text(self.notice.body)
+                .font(OpenClawChatTypography.footnote)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(self.notice.label), \(self.notice.body)"))
     }
 }
 
@@ -67,7 +107,11 @@ struct ChatInlineDisclosureStyle: DisclosureGroupStyle {
         }
 
         var symbol: String? {
-            self == .activity ? "rectangle.stack" : nil
+            switch self {
+            case .activity: "rectangle.stack"
+            case .systemNotice: "cpu"
+            case .plain, .toolGroup, .reasoning: nil
+            }
         }
     }
 
@@ -100,19 +144,12 @@ private struct ChatInlineDisclosure: View {
                     readingPosition?.disclosureDidSettle()
                 }
             } label: {
-                let label = ChatToolRowLabel(
+                ChatToolRowLabel(
                     asset: self.header.asset,
                     symbol: self.header.symbol,
                     disclosure: .degrees(self.configuration.isExpanded ? 90 : 0))
                 {
                     self.configuration.label
-                }
-                Group {
-                    if self.header == .systemNotice {
-                        ChatSystemRules { label }
-                    } else {
-                        label
-                    }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
@@ -422,6 +459,7 @@ struct ChatAssistantAvatar: View {
 /// label read it; rows never take it as an input.
 struct ChatAssistantIdentity: Equatable {
     var name: String?
+    var recoveryName: String?
     var avatarText: String?
     var avatarTint: Color?
 }
