@@ -7,6 +7,7 @@ import { resolveAgentConfig } from "../../agents/agent-scope-config.js";
 import { readToolStringParam } from "../../agents/tools/common.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
+import { resolveChannelPluginRegistration } from "../../channels/plugins/registry.js";
 import { resolveSessionConversation } from "../../channels/plugins/session-conversation.js";
 import type {
   ChannelId,
@@ -195,8 +196,18 @@ function resolveDeniedThreadPlacement(
     return undefined;
   }
   if (MESSAGE_WRITE_ACTIONS.has(params.action)) {
-    // Core cannot tell which thread holds a message without asking the provider, so a thread turn
-    // may only change the messages it knows are in its thread: the thread root and its own.
+    // A bundled handler that confirms the message is in the current thread before acting owns this
+    // check: Telegram's needs a provider-observed binding to the turn's account, chat and topic
+    // (#112794) and refuses a message without one.
+    const registration = resolveChannelPluginRegistration(params.channel);
+    if (
+      registration?.origin === "bundled" &&
+      registration.plugin.actions?.providerOwnedThreadMembership?.includes(params.action)
+    ) {
+      return undefined;
+    }
+    // Otherwise core cannot tell which thread holds a message without asking the provider, so a
+    // thread turn may only change the messages it knows are in its thread: the root and its own.
     // Every reference a handler may act on must be known: Matrix and iMessage vote on `pollId`
     // ahead of `messageId`, so a vote naming both cannot pass on one and act on the other.
     const references = [

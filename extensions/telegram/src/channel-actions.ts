@@ -243,6 +243,10 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
   providerOwnedReadGates: ["react", "edit", "delete", "emoji-list", "read"],
   readAuthorityActions: ["read"],
   writeAuthorityActions: ["delete", "edit"],
+  // From a topic turn, resolveTelegramMessageMutationChatId lets these change only the message
+  // that started the turn or one a provider-observed binding puts in the same account, chat and
+  // topic.
+  providerOwnedThreadMembership: ["react", "edit", "delete"],
   resolveExecutionMode: () => "gateway",
   messageActionTargetAliases: {
     read: { aliases: ["messageId"], deliveryTargetAliases: [] },

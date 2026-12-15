@@ -1148,6 +1148,18 @@ a request still waiting in a rate-limit queue or retry backoff. A provider reque
 already dispatched must still settle and keep its outcome, so an accepted write is
 never reported as unsent or replayed.
 
+## Thread membership of message changes
+
+`ChannelMessageActionAdapter` also exposes the optional
+`providerOwnedThreadMembership?: readonly ChannelMessageActionName[]` declaration.
+List an action there only when its handler confirms, before calling the provider,
+that the message it names is in the caller's current thread or topic, and refuses
+a message it cannot place there. When `tools.message.crossContext` restricts a turn
+inside a thread, the host otherwise lets edits, deletes, pins, reactions and similar
+changes reach only the thread's root and the message that started the turn. For a
+listed action on a bundled registration, it leaves that check to the handler.
+Telegram declares `react`, `edit`, and `delete`, which its topic binding covers.
+
 ## Advanced topics
 
 <CardGroup cols={2}>

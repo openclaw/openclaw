@@ -626,6 +626,12 @@ export type ChannelMessageActionAdapter = {
   providerOwnedReadGates?: true | readonly ChannelMessageActionName[];
   readAuthorityActions?: readonly ChannelMessageActionName[];
   writeAuthorityActions?: readonly ChannelMessageActionName[];
+  /**
+   * Actions on a message named by id whose handler confirms, before any provider call, that the
+   * message is in the caller's current thread or topic and refuses one it cannot place there.
+   * Core's cross-context policy leaves that membership to the handler for bundled registrations.
+   */
+  providerOwnedThreadMembership?: readonly ChannelMessageActionName[];
   supportsAction?: (params: { action: ChannelMessageActionName }) => boolean;
   resolveExecutionMode?: (params: {
     action: ChannelMessageActionName;

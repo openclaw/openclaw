@@ -1,3 +1,6 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { buffer } from "node:stream/consumers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { jsonResult } from "../../agents/tools/common.js";
 import type {
@@ -5,12 +8,17 @@ import type {
   ChannelPlugin,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { resolveSessionStorePathCore as resolveStorePath } from "../../config/sessions/paths.js";
+import { createPluginStateKeyedStoreForTests } from "../../plugin-sdk/plugin-state-test-runtime.js";
+import { createPluginRuntimeMock } from "../../plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
-import { runMessageAction } from "./message-action-runner.js";
+import { getToolResult, runMessageAction } from "./message-action-runner.js";
 import { registerSlackTextPlugin } from "./message-action-runner.test-support.js";
 
 const ttsMocks = vi.hoisted(() => ({
@@ -20,6 +28,21 @@ const ttsMocks = vi.hoisted(() => ({
 vi.mock("../../tts/tts.runtime.js", () => ({
   maybeApplyTtsToPayload: ttsMocks.maybeApplyTtsToPayload,
 }));
+
+type TelegramTestApi = {
+  createTelegramMessageCache: (params: { scope: string }) => {
+    record: (params: {
+      accountId: string;
+      chatId: number;
+      msg: Record<string, unknown>;
+      threadId: number;
+      providerObservedThread?: { scope: "forum"; id: number };
+    }) => Promise<unknown>;
+  };
+  resolveTelegramMessageCacheScope: (storePath: string) => string;
+  clearTelegramRuntimeForTest: () => void;
+  resetTelegramMessageCacheForTest: () => void;
+};
 
 const slackConfig = {
   channels: {
@@ -830,69 +853,237 @@ describe("runMessageAction core send routing", () => {
     await expect(sticker).resolves.toMatchObject({ channel: "discord" });
   });
 
-  // Telegram edits and deletes by chat and message id, whatever topic holds the message. A binding
-  // can name its topic with a separate thread id or only in its target.
-  it.each([
-    { action: "edit" as const, messageId: 500 },
-    { action: "delete" as const, messageId: "500" },
-    { action: "react" as const, messageId: 500 },
-  ])(
-    "refuses a restricted topic turn's $action of a message outside its topic",
-    async (scenario) => {
-      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
-        pluginId: "telegram",
-        artifactBasename: "api.ts",
-      });
-      setActivePluginRegistry(
-        createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
-      );
-      const outcomes: string[] = [];
-      for (const binding of [{ currentThreadTs: "42" }, {}]) {
-        for (const crossContext of [
-          {},
-          { confineChatTypes: ["group" as const] },
-          { allowWithinProvider: false },
-        ]) {
-          const run = runMessageAction({
-            cfg: {
-              channels: { telegram: { botToken: "123:test" } },
-              tools: { message: { crossContext } },
+  // Telegram changes a message by chat and message id, whatever topic holds it. From a topic turn
+  // its handler changes an earlier message only once a provider-observed binding puts it in that
+  // topic (#112794), so a restriction leaves that check to the handler.
+  it("leaves a restricted Telegram topic turn's message changes to its topic binding", async () => {
+    await withOpenClawTestState(
+      { label: "telegram-topic-mutations", layout: "state-only" },
+      async () => {
+        const [{ telegramPlugin }, { setTelegramRuntime }, telegramTest] = await Promise.all([
+          loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+            pluginId: "telegram",
+            artifactBasename: "api.ts",
+          }),
+          loadBundledPluginFacade<{ setTelegramRuntime: (runtime: PluginRuntime) => void }>({
+            pluginId: "telegram",
+            artifactBasename: "runtime-setter-api.ts",
+          }),
+          loadBundledPluginFacade<TelegramTestApi>({
+            pluginId: "telegram",
+            artifactBasename: "test-api.ts",
+          }),
+        ]);
+        setTelegramRuntime(
+          createPluginRuntimeMock({
+            state: {
+              openKeyedStore: (options) => createPluginStateKeyedStoreForTests("telegram", options),
             },
-            action: scenario.action,
-            params: {
-              channel: "telegram",
-              target: "-1001234567890:topic:42",
-              messageId: scenario.messageId,
-              message: "edited",
-              emoji: "eyes",
-            },
-            toolContext: {
-              currentChannelProvider: "telegram",
-              currentChannelId: "telegram:-1001234567890:topic:42",
-              ...binding,
-              currentMessageId: "77",
-              currentChatType: "group",
-            },
-            requesterAccountId: "default",
-            dryRun: true,
+          }),
+        );
+        const botApiCalls: Array<Record<string, unknown>> = [];
+        const server = createServer((request, response) => {
+          void buffer(request).then((body) => {
+            const fields = JSON.parse(body.toString("utf8") || "{}") as Record<string, unknown>;
+            botApiCalls.push(fields);
+            // An edited topic message comes back with its topic, which Telegram records again.
+            const result = request.url?.endsWith("/editMessageText")
+              ? {
+                  message_id: fields.message_id,
+                  message_thread_id: 42,
+                  is_topic_message: true,
+                  date: 1,
+                  chat: { id: Number(fields.chat_id), type: "supergroup", is_forum: true },
+                  text: fields.text,
+                }
+              : true;
+            response.setHeader("content-type", "application/json");
+            response.setHeader("connection", "close");
+            response.end(JSON.stringify({ ok: true, result }));
           });
-          outcomes.push(
-            await run.then(
-              () => "allowed",
-              (error: unknown) =>
-                error instanceof MessageActionDeniedError ? error.reasonCode : String(error),
+        });
+        await new Promise<void>((resolve) => {
+          server.listen(0, "127.0.0.1", resolve);
+        });
+        const handleAction = vi.fn(telegramPlugin.actions!.handleAction!);
+        try {
+          const { port } = server.address() as AddressInfo;
+          const cfg: OpenClawConfig = {
+            channels: {
+              telegram: { botToken: "123:test", apiRoot: `http://127.0.0.1:${port}` },
+            },
+          };
+          const cache = telegramTest.createTelegramMessageCache({
+            scope: telegramTest.resolveTelegramMessageCacheScope(
+              resolveStorePath(cfg.session?.store, { agentId: "main" }),
             ),
+          });
+          // One chat per action: Telegram spaces calls into the same group a second apart.
+          const actions = [
+            ["edit", -1001234567890],
+            ["delete", -1001234567891],
+            ["react", -1001234567892],
+          ] as const;
+          for (const [, chatId] of actions) {
+            // 500 was seen in the turn's topic; 600 was cached without a topic binding.
+            for (const [id, observed] of [
+              [500, true],
+              [600, false],
+            ] as const) {
+              await cache.record({
+                accountId: "default",
+                chatId,
+                msg: {
+                  message_id: id,
+                  message_thread_id: 42,
+                  is_topic_message: true,
+                  date: 1,
+                  chat: { id: chatId, type: "supergroup", title: "QA", is_forum: true },
+                  text: "earlier",
+                },
+                threadId: 42,
+                ...(observed ? { providerObservedThread: { scope: "forum", id: 42 } } : {}),
+              });
+            }
+          }
+          const register = (origin?: "bundled") =>
+            setActivePluginRegistry(
+              createTestRegistry([
+                {
+                  pluginId: "telegram",
+                  plugin: {
+                    ...telegramPlugin,
+                    actions: { ...telegramPlugin.actions!, handleAction },
+                  },
+                  source: "test",
+                  ...(origin ? { origin } : {}),
+                },
+              ]),
+            );
+          const change = (params: {
+            action: (typeof actions)[number][0];
+            chatId: number;
+            messageId: number;
+            crossContext: NonNullable<
+              NonNullable<OpenClawConfig["tools"]>["message"]
+            >["crossContext"];
+            binding?: { currentThreadTs?: string };
+            targetTopic?: number;
+            dryRun?: boolean;
+          }) =>
+            runMessageAction({
+              cfg: { ...cfg, tools: { message: { crossContext: params.crossContext } } },
+              action: params.action,
+              params: {
+                channel: "telegram",
+                target: `${params.chatId}:topic:${params.targetTopic ?? 42}`,
+                messageId: params.messageId,
+                message: "edited",
+                emoji: "👀",
+              },
+              toolContext: {
+                currentChannelProvider: "telegram",
+                currentChannelId: `telegram:${params.chatId}:topic:42`,
+                ...(params.binding ?? { currentThreadTs: "42" }),
+                currentMessageId: "77",
+                currentChatType: "group",
+              },
+              requesterAccountId: "default",
+              dryRun: params.dryRun ?? false,
+            }).then(
+              (result) =>
+                (getToolResult(result)?.details as { ok?: boolean } | undefined)?.ok === false
+                  ? "refused by Telegram"
+                  : "changed",
+              (error: unknown) =>
+                error instanceof MessageActionDeniedError
+                  ? error.reasonCode
+                  : String(error).includes("provider-observed binding")
+                    ? "refused by Telegram"
+                    : String(error),
+            );
+          register("bundled");
+          // Both restrictions and both binding shapes now leave an earlier message to Telegram.
+          const planned: string[] = [];
+          for (const crossContext of [
+            { confineChatTypes: ["group" as const] },
+            { allowWithinProvider: false },
+          ]) {
+            for (const binding of [{ currentThreadTs: "42" }, {}]) {
+              for (const [action, chatId] of actions) {
+                planned.push(
+                  await change({
+                    action,
+                    chatId,
+                    messageId: 500,
+                    crossContext,
+                    binding,
+                    dryRun: true,
+                  }),
+                );
+              }
+            }
+          }
+          expect(planned).toEqual(Array.from({ length: 12 }, () => "changed"));
+          // Delivered, Telegram changes the bound message and refuses the unbound one before the
+          // Bot API is called.
+          const outcomes: string[] = [];
+          for (const [action, chatId] of actions) {
+            for (const messageId of [500, 600]) {
+              const calls = botApiCalls.length;
+              const outcome = await change({
+                action,
+                chatId,
+                messageId,
+                crossContext: { confineChatTypes: ["group"] },
+              });
+              const reached = botApiCalls
+                .slice(calls)
+                .map((fields) => `${String(fields.chat_id)}/${String(fields.message_id)}`);
+              outcomes.push(`${action} ${messageId}: ${outcome} [${reached.join(",")}]`);
+            }
+          }
+          expect(outcomes).toEqual(
+            actions.flatMap(([action, chatId]) => [
+              `${action} 500: changed [${chatId}/500]`,
+              `${action} 600: refused by Telegram []`,
+            ]),
           );
+          expect(handleAction).toHaveBeenCalledTimes(6);
+          // Another topic is still refused by the policy, and so is an earlier message through an
+          // unverified registration, which keeps the policy's own rule.
+          const restricted = { allowWithinProvider: false };
+          const [[, chatId]] = actions;
+          await expect(
+            change({
+              action: "edit",
+              chatId,
+              messageId: 500,
+              crossContext: restricted,
+              targetTopic: 43,
+              dryRun: true,
+            }),
+          ).resolves.toBe("message_cross_context_denied");
+          register();
+          await expect(
+            change({
+              action: "edit",
+              chatId,
+              messageId: 500,
+              crossContext: restricted,
+              dryRun: true,
+            }),
+          ).resolves.toBe("message_cross_context_denied");
+        } finally {
+          await new Promise<void>((resolve) => {
+            server.close(() => resolve());
+          });
+          telegramTest.clearTelegramRuntimeForTest();
+          telegramTest.resetTelegramMessageCacheForTest();
         }
-      }
-      const perBinding = [
-        "allowed",
-        "message_cross_context_denied",
-        "message_cross_context_denied",
-      ];
-      expect(outcomes).toEqual([...perBinding, ...perBinding]);
-    },
-  );
+      },
+    );
+  });
 
   it("refuses a fractional Telegram thread id before the topic edit reaches the handler", async () => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
