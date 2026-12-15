@@ -12,8 +12,9 @@ vi.mock("./server-methods/wizard.js", async (importOriginal) => {
   wizard.loadHandlers();
   return importOriginal<typeof import("./server-methods/wizard.js")>();
 });
-// mock-isolation: exercise both default runner paths without configuring local providers or channels.
+// mock-isolation: exercise the default setup runner without configuring local providers.
 vi.mock("../wizard/setup.js", () => ({ runSetupWizard: wizard.setup }));
+// mock-isolation: exercise the default channel runner without configuring channel accounts.
 vi.mock("../commands/channels/add-wizard.js", () => ({ runChannelsSetupWizard: wizard.channels }));
 
 it("loads wizard handlers on the first wizard request", { timeout: 90_000 }, async () => {
