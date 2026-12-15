@@ -3,13 +3,10 @@ import {
   parseStrictPositiveInteger,
 } from "@openclaw/normalization-core/number-coercion";
 import { Option, type Command } from "commander";
-import {
-  GATEWAY_CLIENT_MODES,
-  GATEWAY_CLIENT_NAMES,
-} from "../../../packages/gateway-protocol/src/client-info.js";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { channelDisabledReason } from "../../channels/account-config-enabled.js";
+import { listExplicitlyDisabledChannelIdsForConfig } from "../../channels/config-presence.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/types.public.js";
 import { parseAccountSelector } from "../../commands/channels/account-selector.js";
@@ -63,16 +60,9 @@ type OfflineSendOwner = Extract<MessageSendOwner, { assertCurrent: () => void }>
 async function requestExplicitGateway<R>(
   method: string,
   params: Record<string, unknown>,
-  options?: Parameters<OwnerRequest>[2],
 ): Promise<R> {
-  const { callGatewayLeastPrivilege } = await import("../../gateway/call.js");
-  return callGatewayLeastPrivilege<R>({
-    method,
-    params,
-    ...options,
-    clientName: GATEWAY_CLIENT_NAMES.CLI,
-    mode: GATEWAY_CLIENT_MODES.CLI,
-  });
+  const { callMessageGateway } = await import("../../infra/outbound/message.js");
+  return callMessageGateway<R>({ method, params });
 }
 
 const STRICT_POSITIVE_INTEGER_OPTIONS = new Map([
@@ -276,11 +266,13 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
             await ensureReady(true);
             explicitConfig = await readCommandConfig();
             const config = explicitConfig;
-            const [{ acquirePluginRegistryForInspection }, { resolveMessageChannelSelection }] =
-              await Promise.all([
-                import("../../plugins/loader.js"),
-                import("../../infra/outbound/channel-selection.js"),
-              ]);
+            const [
+              { acquirePluginRegistryForInspection },
+              { resolveMessageChannelSelection, NoConfiguredMessageChannelError },
+            ] = await Promise.all([
+              import("../../plugins/loader.js"),
+              import("../../infra/outbound/channel-selection.js"),
+            ]);
             const inspection = await acquirePluginRegistryForInspection(registryOptions(config));
             try {
               delegateToExplicitGateway = await withPluginRuntimeRegistryScope(
@@ -288,18 +280,30 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                 async () => {
                   const channel = typeof opts.channel === "string" ? opts.channel : scopedChannel;
                   const named = normalizeMessageChannel(channel);
-                  const disabled = named && channelDisabledReason(config, named);
-                  const plugin =
-                    named && disabled
-                      ? getChannelPlugin(named)
-                      : (
-                          await resolveMessageChannelSelection({
-                            cfg: config,
-                            channel,
-                            accountResolution: "read_only",
-                            allowBootstrap: false,
-                          })
-                        ).plugin;
+                  let disabled = named && channelDisabledReason(config, named);
+                  let plugin: ReturnType<typeof getChannelPlugin>;
+                  if (named && disabled) {
+                    plugin = getChannelPlugin(named);
+                  } else {
+                    try {
+                      ({ plugin } = await resolveMessageChannelSelection({
+                        cfg: config,
+                        channel,
+                        accountResolution: "read_only",
+                        allowBootstrap: false,
+                      }));
+                    } catch (error) {
+                      if (channel || !(error instanceof NoConfiguredMessageChannelError)) {
+                        throw error;
+                      }
+                      const [only, other] = listExplicitlyDisabledChannelIdsForConfig(config);
+                      if (!only || other) {
+                        throw error;
+                      }
+                      plugin = getChannelPlugin(only);
+                      disabled = error.message;
+                    }
+                  }
                   const delegated =
                     plugin?.actions?.resolveExecutionMode?.({
                       action: "send",

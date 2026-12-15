@@ -140,6 +140,8 @@ export async function listConfiguredMessageChannels(cfg: OpenClawConfig): Promis
   return (await listConfiguredMessageChannelPlugins(cfg)).map((plugin) => plugin.id);
 }
 
+export class NoConfiguredMessageChannelError extends Error {}
+
 export async function resolveMessageChannelSelection(params: {
   cfg: OpenClawConfig;
   channel?: string | null;
@@ -206,7 +208,7 @@ export async function resolveMessageChannelSelection(params: {
         `Channel is required (no available channels detected). ${formatMissingOfficialExternalChannelsMessage(repairHints)}`,
       );
     }
-    throw new Error(
+    throw new NoConfiguredMessageChannelError(
       "Channel is required (no configured channels detected). " +
         "Run openclaw channels add to configure one, or pass --channel <channel> after enabling a channel. " +
         "Use openclaw channels list --all to see available channel ids.",

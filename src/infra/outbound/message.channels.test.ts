@@ -397,6 +397,38 @@ describe("sendPoll channel normalization", () => {
     },
   );
 
+  it.each([true, false])(
+    "reconciles an explicit Gateway send only after dispatch (%s)",
+    async (requestSent) => {
+      const { callMessageGateway } = await import("./message.js");
+      const timeout = new GatewayProtocolRequestTimeoutError({
+        method: "message.action",
+        timeoutMs: 10_000,
+        requestSent,
+      });
+      callGatewayMock.mockRejectedValueOnce(timeout);
+      if (requestSent) {
+        callGatewayMock.mockResolvedValueOnce({ messageId: "settled" });
+      }
+      const params = { channel: "telegram", action: "send", idempotencyKey: "original-send" };
+      const result = callMessageGateway({ method: "message.action", params });
+      if (requestSent) {
+        await expect(result).resolves.toEqual({ messageId: "settled" });
+        expect(callGatewayMock).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({ params, timeoutMs: 60_000 }),
+        );
+      } else {
+        await expect(result).rejects.toBe(timeout);
+      }
+      expect(callGatewayMock).toHaveBeenCalledTimes(requestSent ? 2 : 1);
+      expect(callGatewayMock).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ params, timeoutMs: 10_000 }),
+      );
+    },
+  );
+
   it("reattaches a send whose Gateway request timed out after dispatch", async () => {
     setDemoPollRegistry({ deliveryMode: "gateway" });
     const gateway: OutboundMessageGatewayOptionsInput = {

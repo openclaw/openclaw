@@ -199,7 +199,7 @@ function normalizeMessagePollDeliveryResult(
   };
 }
 
-async function callMessageGateway<T>(params: {
+export async function callMessageGateway<T>(params: {
   gateway?: OutboundMessageGatewayOptionsInput;
   method: string;
   params: Record<string, unknown>;
@@ -232,7 +232,13 @@ async function callMessageGateway<T>(params: {
   try {
     return await request(gateway.timeoutMs);
   } catch (error) {
-    if (params.method !== "send" || !(await isUnsettledGatewayRequestTimeout(error))) {
+    const send =
+      params.method === "send" ||
+      (params.method === "message.action" &&
+        params.params.action === "send" &&
+        typeof params.params.idempotencyKey === "string" &&
+        params.params.idempotencyKey.trim().length > 0);
+    if (!send || !(await isUnsettledGatewayRequestTimeout(error))) {
       throw error;
     }
     assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);

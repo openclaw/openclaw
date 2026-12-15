@@ -45,7 +45,7 @@ vi.mock("../../../config/gateway-dispatch-config.js", () => ({
 const readCommandConfigSnapshot = vi.fn(async () => ({ snapshot: { config: {} } }));
 const requestGateway = vi.fn();
 // mock-isolation: Exercise explicit Gateway selection without opening a connection.
-vi.mock("../../../gateway/call.js", () => ({ callGatewayLeastPrivilege: requestGateway }));
+vi.mock("../../../infra/outbound/message.js", () => ({ callMessageGateway: requestGateway }));
 // mock-isolation: Parser fixtures do not load operator config or publish plugin metadata.
 vi.mock("../../command-config-snapshot.js", () => ({
   readCommandConfigSnapshot,
@@ -65,8 +65,10 @@ const resolveMessageChannelSelectionMock = vi.fn(async ({ channel }: { channel: 
   channel,
   plugin: getChannelPluginMock(channel),
 }));
+class NoConfiguredMessageChannelError extends Error {}
 // mock-isolation: Parser fixtures select only synthetic channel registrations.
 vi.mock("../../../infra/outbound/channel-selection.js", () => ({
+  NoConfiguredMessageChannelError,
   resolveMessageChannelSelection: resolveMessageChannelSelectionMock,
 }));
 // mock-isolation: Message helper fixtures use empty config without reading operator state.
@@ -333,6 +335,25 @@ describe("message actions through the CLI parser", () => {
       }
     },
   );
+
+  it("leaves an omitted channel to the selected Gateway when its only adapter is disabled locally", async () => {
+    readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+    readCommandConfigSnapshot.mockResolvedValueOnce({
+      snapshot: { config: { channels: { telegram: { enabled: false } } } },
+    });
+    resolveMessageChannelSelectionMock.mockRejectedValueOnce(
+      new NoConfiguredMessageChannelError("No local channel"),
+    );
+    await runSendAction({ channel: undefined });
+    expect(stateOwnerMock).not.toHaveBeenCalled();
+    expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+    expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+      expect.not.objectContaining({ channel: expect.any(String) }),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ requestOwner: expect.any(Function) }),
+    );
+  });
 
   it("uses the send arguments to classify explicit Gateway delegation", async () => {
     readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
