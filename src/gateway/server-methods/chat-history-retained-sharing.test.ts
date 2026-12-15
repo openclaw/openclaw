@@ -84,7 +84,7 @@ describe("retained transcript sharing", () => {
               chatHistoryHandlers[method],
               "history handler",
             )({
-              params: { ...scope, ...(anchored ? { messageId } : {}) },
+              params: anchored ? { ...scope, messageId } : { sessionKey: scope.sessionKey },
               client,
               context,
               respond,
@@ -129,8 +129,8 @@ describe("retained transcript sharing", () => {
               },
             });
             const transcript = async () => {
-              const [ok, page] = await call(false);
-              expect(ok).toBe(true);
+              const [ok, page, error] = await call(false);
+              expect(ok, JSON.stringify(error)).toBe(true);
               expect(JSON.stringify(page)).toContain("Invitation-only message");
               return JSON.stringify(page);
             };

@@ -165,6 +165,7 @@ it.each([
           : "complete";
     const settle = (id: string, text: string, endedAt = 200) =>
       persistGatewaySessionLifecycleEvent({
+        recordFailureNotice: false,
         sessionKey,
         agentId,
         event: {
