@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import type { AgentProfileV2Requirements } from "agentprofiles";
 import {
   getConfiguredDecisionProviderIds,
   resolveDecisionModelSetting,
 } from "../agents/decision-model-setting.js";
+import { recordModelFallbackStop } from "../agents/model-fallback-stop.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../config/types.plugins.js";
@@ -27,6 +30,7 @@ import {
 import type { DecisionEvaluateOptionsV2, PrepareDecisionState } from "./execution-types.js";
 import type { PreparedDecisionBillingFacts } from "./host-billing.js";
 import type { DecisionOutcome, DecisionOutcomeV2, UnavailableReason } from "./host-outcomes.js";
+import type { DecisionReasoning } from "./input-types.js";
 import type { ProviderFailureReason } from "./provider-outcomes.js";
 import type { DecisionProviderV2, DecisionProviderV1 } from "./provider-types.js";
 import type { DecisionBatchV2 } from "./types-v2.js";
@@ -36,6 +40,60 @@ import { validateDecisionBatch, validateDecisionResult } from "./validation.js";
 type Options = DecisionEvaluateOptionsV2;
 type Batch = DecisionBatch | DecisionBatchV2;
 type Outcome = DecisionOutcome | DecisionOutcomeV2;
+
+export type DecisionProfileRoute = {
+  config: OpenClawConfig;
+  canonicalModelId: string;
+  supportsRoute: (route: NonNullable<AgentProfileV2Requirements["route"]>) => boolean;
+  supportsReasoning: (reasoning: DecisionReasoning) => boolean;
+};
+
+async function prepareDecisionReasoning(
+  providerId: string,
+  options: Options,
+  onProfileError: (error: Error) => void,
+) {
+  const [{ resolveModelProfileSelection }, { resolveBuiltInModelProfile }] = await Promise.all([
+    import("../agents/model-profile-selection.js"),
+    import("../agents/model-profiles/built-in.js"),
+  ]);
+  return (candidate: DecisionProfileRoute) => {
+    try {
+      const profile = resolveBuiltInModelProfile(
+        {
+          task: "decision",
+          runtime: "embedded",
+          providerId,
+          canonicalModelId: candidate.canonicalModelId,
+        },
+        {
+          ...resolveModelProfileSelection(candidate.config, options.agentId),
+          supportsRequirements: ({ capabilities, route }) =>
+            !capabilities?.some((capability) => capability !== "decision") &&
+            (!route || candidate.supportsRoute(route)),
+        },
+      );
+      if (options.reasoning !== undefined) {
+        return options.reasoning;
+      }
+      const reasoning = profile.behavior?.reasoning;
+      if (reasoning !== undefined && !candidate.supportsReasoning(reasoning)) {
+        const error = new Error(
+          `The selected decision route does not support model profile ${profile.profileId} reasoning "${reasoning}" for this input.`,
+        );
+        recordModelFallbackStop(error);
+        throw error;
+      }
+      return reasoning;
+    } catch (error) {
+      if (error instanceof Error) {
+        onProfileError(error);
+      }
+      throw error;
+    }
+  };
+}
+
 const FAILURE_REASONS = new Set<ProviderFailureReason>([
   "credentials-unavailable",
   "authentication",
@@ -376,8 +434,20 @@ export class DecisionProviderHost {
           outcome = await instance.runInRegistry(
             registry,
             async () => {
-              facts.dispatched = true;
+              const resolveReasoning = await prepareDecisionReasoning(
+                provider.id,
+                options,
+                (error) => {
+                  // V2 resolves the profile after route preparation. A rejected
+                  // profile never reaches the provider and must escape unchanged.
+                  facts.dispatched = false;
+                  preparationError = { error };
+                },
+              );
               if (provider.contractVersion === 1) {
+                if (!admissible()) {
+                  return { status: "unavailable", reason: "unsupported-input" } as const;
+                }
                 const state = prepare ? await prepare(undefined, signal) : v1Batch!.state;
                 if (state === undefined) {
                   return { status: "unavailable", reason: "unsupported-input" } as const;
@@ -389,6 +459,13 @@ export class DecisionProviderHost {
                 if (prepare && !admissible()) {
                   return { status: "unavailable", reason: "unsupported-input" } as const;
                 }
+                resolveReasoning({
+                  config,
+                  canonicalModelId: splitTrailingAuthProfile(model).model,
+                  supportsRoute: () => false,
+                  supportsReasoning: (reasoning) => reasoning === "auto",
+                });
+                facts.dispatched = true;
                 return provider.evaluate(prepared, {
                   model,
                   ...(options.agentId ? { agentId: options.agentId } : {}),
@@ -404,6 +481,7 @@ export class DecisionProviderHost {
               if (!admissible()) {
                 return { status: "unavailable" as const, reason: "unsupported-input" as const };
               }
+              facts.dispatched = true;
               return executePreparedDecision({
                 provider,
                 registration: this.registration,
@@ -414,6 +492,7 @@ export class DecisionProviderHost {
                 signal,
                 deadlineMonotonicMs,
                 isAdmissible: admissible,
+                resolveReasoning,
                 onPreparedBilling,
                 prepareState: prepare,
               });
