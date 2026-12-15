@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { buildSandboxHostPath } from "../../../src/agents/sandbox-host.js";
 import { useCanvasSandboxFixture } from "./canvas-sandbox.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -6,6 +7,78 @@ const suite = createControlUiE2eSuite({ name: "Sandbox document relay" });
 
 suite.define(() => {
   const sandbox = useCanvasSandboxFixture();
+  it("returns an explicit JSON-RPC error when admission is saturated", async () => {
+    await suite.withPage(
+      { serviceWorkers: "block", permissions: ["local-network-access"] },
+      async ({ page }) => {
+        // Hold challenge acknowledgments, leaving exactly 256 requests pending.
+        await page.addInitScript(() => {
+          const post = MessagePort.prototype.postMessage;
+          Object.defineProperty(MessagePort.prototype, "postMessage", {
+            value(this: MessagePort, ...args: unknown[]) {
+              if ((args[0] as { type?: string })?.type === "openclaw:relay-response") {
+                return;
+              }
+              return Reflect.apply(post, this, args);
+            },
+          });
+        });
+        const metadata = sandbox("");
+        const source = new URL(metadata.sandboxUrl, suite.server.baseUrl);
+        source.port = String(metadata.sandboxPort);
+        await page.route("**/document-relay-overload", (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: `<iframe id="sandbox" src="${source.href}"></iframe><script>
+            window.received=[];
+            addEventListener('message',event=>received.push(event.data));
+          </script>`,
+          }),
+        );
+        await page.goto(new URL("document-relay-overload", suite.server.baseUrl).href);
+        const messages = () =>
+          page.evaluate(() => (window as unknown as Window & { received: unknown[] }).received);
+        await expect
+          .poll(messages)
+          .toContainEqual(
+            expect.objectContaining({ method: "ui/notifications/sandbox-proxy-ready" }),
+          );
+        const app = `<script>
+        addEventListener('message',event=>{
+          if(event.data?.probe==='flood')for(let id=0;id<=256;id++)parent.postMessage({jsonrpc:'2.0',id,method:'tools/call'},'*');
+          if(event.data?.id===256 && event.data?.error) top.postMessage({probe:'overload-error',error:event.data.error},'*');
+        });
+        top.postMessage({probe:'overload-app-ready'},'*');
+      </script>`;
+        await page.locator("#sandbox").evaluate(
+          (frame, html) =>
+            (frame as HTMLIFrameElement).contentWindow?.postMessage(
+              {
+                method: "ui/notifications/sandbox-resource-ready",
+                params: { html, renderId: "overload" },
+              },
+              "*",
+            ),
+          app,
+        );
+        await expect
+          .poll(messages)
+          .toContainEqual(expect.objectContaining({ probe: "overload-app-ready" }));
+        await page
+          .locator("#sandbox")
+          .evaluate((frame) =>
+            (frame as HTMLIFrameElement).contentWindow?.postMessage({ probe: "flood" }, "*"),
+          );
+        await expect.poll(messages).toContainEqual(
+          expect.objectContaining({
+            probe: "overload-error",
+            error: expect.objectContaining({ code: -32000 }),
+          }),
+        );
+      },
+    );
+  });
+
   it("delivers to the installed App but not a replacement document", async () => {
     await suite.withPage(
       { serviceWorkers: "block", permissions: ["local-network-access"] },
@@ -15,8 +88,18 @@ suite.define(() => {
           Object.defineProperty(Crypto.prototype, "randomUUID", { value: undefined });
         });
         const metadata = sandbox("");
-        const source = new URL(metadata.sandboxUrl, suite.server.baseUrl);
+        const source = new URL(
+          buildSandboxHostPath({
+            blockDescendantFrames: true,
+            frameDomains: [new URL(suite.server.baseUrl).origin],
+          }),
+          suite.server.baseUrl,
+        );
         source.port = String(metadata.sandboxPort);
+        const sandboxResponse = await page.request.get(source.href);
+        expect(sandboxResponse.headers()["content-security-policy"]).toContain(
+          `frame-src ${new URL(suite.server.baseUrl).origin}`,
+        );
         await page.route("**/document-relay-proof", (route) =>
           route.fulfill({
             contentType: "text/html",
@@ -26,13 +109,17 @@ suite.define(() => {
             </script>`,
           }),
         );
-        await page.route("**/document-relay-replacement", (route) =>
+        await page.route("**/document-relay-replacement*", (route) =>
           route.fulfill({
             contentType: "text/html",
             body: `<script>
-              parent.postMessage({probe:'replacement-ready'},'*');
-              addEventListener('message',e=>parent.postMessage({probe:'replacement-received',data:e.data},'*'));
-              parent.postMessage({jsonrpc:'2.0',id:'replacement-request',method:'tools/call'},'*');
+              if (location.search.includes('control')) {
+                parent.postMessage({probe:'control-replacement-ready'},'*');
+              } else {
+                parent.postMessage({probe:'replacement-ready'},'*');
+                addEventListener('message',e=>parent.postMessage({probe:'replacement-received',data:e.data},'*'));
+                parent.postMessage({jsonrpc:'2.0',id:'replacement-request',method:'tools/call'},'*');
+              }
             </script>`,
           }),
         );
@@ -44,6 +131,17 @@ suite.define(() => {
           .toContainEqual(
             expect.objectContaining({ method: "ui/notifications/sandbox-proxy-ready" }),
           );
+        // Positive control: this destination runs in an opaque script-enabled
+        // frame, and the proxy's frame-src above explicitly permits its origin.
+        await page.evaluate((url) => {
+          const control = document.createElement("iframe");
+          control.sandbox.add("allow-scripts");
+          control.src = url;
+          document.body.append(control);
+        }, new URL("document-relay-replacement?control=1", suite.server.baseUrl).href);
+        await expect
+          .poll(messages)
+          .toContainEqual(expect.objectContaining({ probe: "control-replacement-ready" }));
         const app = `<script>
           const nativeDispatch=window.dispatchEvent;
           window.dispatchEvent=function(event){
@@ -56,7 +154,7 @@ suite.define(() => {
             return new NativeMessageEvent(type,options);
           };
           addEventListener('message',e=>{
-            parent.postMessage({probe:'app-received',data:e.data,sourceIsParent:e.source===parent},'*');
+            parent.postMessage({probe:'app-received',data:e.data,sourceIsParent:e.source===parent,origin:e.origin},'*');
             if(e.data?.probe==='navigate')location=${JSON.stringify(new URL("document-relay-replacement", suite.server.baseUrl).href)};
           });
           parent.postMessage({probe:'app-ready'},'*');
@@ -87,6 +185,7 @@ suite.define(() => {
             probe: "app-received",
             data: { probe: "original-reply" },
             sourceIsParent: true,
+            origin: source.origin,
           }),
         );
         expect(await messages()).not.toContainEqual(

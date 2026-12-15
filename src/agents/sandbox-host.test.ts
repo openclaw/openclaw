@@ -24,7 +24,7 @@ describe("buildSandboxHostProxyHtml", () => {
     // so queued replies die with the document instead of reaching a
     // replacement document after navigation.
     expect(html).toContain("openclaw:sandbox-inner-port");
-    expect(html).toContain("innerPort?.postMessage(event.data)");
+    expect(html).toContain('innerPort?.postMessage({type:"openclaw:relay-delivery"');
     // Private widget credentials never enter authored-observable window events.
     expect(html).toContain("registerPrivateHostMessage");
     expect(html).toContain("openclaw:widget-board-host");

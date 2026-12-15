@@ -60,16 +60,18 @@ function buildSandboxInnerPortBridgeHtml(): string {
     const channel=new MessageChannel();
     channel.port1.onmessage=(event)=>{
       try{
-        const data=apply(portDataGetter,event,[]);
-        if(data?.type==="openclaw:relay-challenge"){
-          channel.port1.postMessage({type:"openclaw:relay-response",id:data.id});
+        const packet=apply(portDataGetter,event,[]);
+        if(packet?.type==="openclaw:relay-challenge"){
+          channel.port1.postMessage({type:"openclaw:relay-response",id:packet.id});
           return;
         }
+        if(packet?.type!=="openclaw:relay-delivery")return;
+        const data=packet.data;
         if(data?.type==="openclaw:widget-board-host"||data?.type==="openclaw:widget-shortcut-host"||data?.type==="openclaw:widget-shortcut-focus"){
           for(let index=0;index<privateHostMessages.length;index++)privateHostMessages[index](data);
           return;
         }
-        const message=new MessageEvent("message",{data,source:parentRef});
+        const message=new MessageEvent("message",{data,source:parentRef,origin:packet.origin});
         windowRef.dispatchEvent(message);
       }catch{}
     };
@@ -513,7 +515,7 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
       // document instead of reaching whatever document currently occupies the
       // frame. Before a port is offered there is no App SDK to receive
       // anything, so dropping is fail-closed.
-      innerPort?.postMessage(event.data);
+      innerPort?.postMessage({type:"openclaw:relay-delivery",data:event.data,origin:location.origin});
       return;
     }
     if (event.source === inner.contentWindow) {
@@ -547,7 +549,19 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
       }
       // The frame WindowProxy survives navigation, so its identity alone is
       // insufficient. Only the installed document can answer on its port.
-      if (!innerPort || pendingInnerMessages.size >= 256) {
+      if (!innerPort) {
+        event.ports[0]?.close();
+        return;
+      }
+      if (pendingInnerMessages.size >= 256) {
+        // Settle overloaded JSON-RPC requests instead of leaving the App
+        // waiting for a host reply that will never be forwarded.
+        const request = event.data;
+        if (request?.jsonrpc === "2.0" && (typeof request.id === "string" || typeof request.id === "number" || request.id === null)) {
+          innerPort.postMessage({type:"openclaw:relay-delivery",origin:location.origin,data:{
+            jsonrpc:"2.0",id:request.id,error:{code:-32000,message:"Sandbox relay is busy"},
+          }});
+        }
         event.ports[0]?.close();
         return;
       }
