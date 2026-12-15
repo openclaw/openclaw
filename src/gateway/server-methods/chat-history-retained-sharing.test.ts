@@ -54,8 +54,17 @@ describe("retained transcript sharing", () => {
             sessionKey: "agent:main:invited-history",
             sessionId: "invited-history",
           };
+          const source = { ...scope, sessionKey: "agent:main:original", sessionId: "original" };
+          await upsertSessionEntryCore(source, {
+            sessionId: source.sessionId,
+            updatedAt: 1,
+            visibility: "shared",
+            createdActor: { type: "human", source: "profile", id: "creator" },
+          });
           await upsertSessionEntryCore(scope, {
             sessionId: scope.sessionId,
+            forkSource: { sessionId: source.sessionId, sessionKey: source.sessionKey },
+            parentSessionKey: source.sessionKey,
             updatedAt: 1,
             visibility: "shared",
             createdActor: { type: "human", source: "profile", id: "creator" },
@@ -69,13 +78,13 @@ describe("retained transcript sharing", () => {
             getRuntimeConfig: () => cfg,
             readChatStartupProjection: async () => undefined,
           });
-          const call = async () => {
+          const call = async (anchored = true) => {
             const respond = vi.fn<RespondFn>();
             await expectDefined(
               chatHistoryHandlers[method],
               "history handler",
             )({
-              params: { ...scope, messageId },
+              params: { ...scope, ...(anchored ? { messageId } : {}) },
               client,
               context,
               respond,
@@ -105,6 +114,32 @@ describe("retained transcript sharing", () => {
           await hidden();
           await upsertSessionEntryCore(scope, { visibility: "shared" });
           await visible("after restoring shared visibility");
+          if (!narrow) {
+            await appendTranscriptMessage(scope, {
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: "Workflow receipt" }],
+                api: "openclaw-transcript",
+                provider: "openclaw",
+                model: "automation-result",
+                timestamp: 2,
+                idempotencyKey: "workflow-result:fixture",
+                provenance: { kind: "inter_session", sourceSessionKey: source.sessionKey },
+                openclawAutomation: { kind: "session", sessionKey: source.sessionKey },
+              },
+            });
+            const transcript = async () => {
+              const [ok, page] = await call(false);
+              expect(ok).toBe(true);
+              expect(JSON.stringify(page)).toContain("Invitation-only message");
+              return JSON.stringify(page);
+            };
+            expect(await transcript(), "copy alone").not.toContain("Workflow receipt");
+            await addSessionMember(source, { identityId: viewer, addedBy: "creator" });
+            expect(await transcript(), "both chats").toContain("Workflow receipt");
+            await removeSessionMember(source, viewer);
+            expect(await transcript(), "source access removed").not.toContain("Workflow receipt");
+          }
           await removeSessionMember(scope, viewer);
           await hidden();
         },

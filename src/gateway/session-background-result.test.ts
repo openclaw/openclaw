@@ -96,6 +96,9 @@ it.each([
   "ellipsis",
   "retry",
   "next move",
+  "missing",
+  "stop overlap",
+  "error overlap",
   "read failure",
 ] as const)("delivers a %s workflow once without making the original a child", async (status) => {
   await withOpenClawTestState({}, async (state) => {
@@ -171,11 +174,13 @@ it.each([
           data: {
             phase: "end",
             endedAt,
-            ...(status === "stopped"
+            ...(status === "stopped" || status === "stop overlap"
               ? { aborted: true, stopReason: "aborted" }
-              : status === "transcript-only"
-                ? {}
-                : { terminalReply: sanitizeAgentRunTerminalReply(text) }),
+              : status === "error overlap"
+                ? { stopReason: "error", error: "unavailable" }
+                : status === "transcript-only" || status === "missing"
+                  ? {}
+                  : { terminalReply: sanitizeAgentRunTerminalReply(text) }),
           },
         },
       });
@@ -215,11 +220,47 @@ it.each([
         fault.mockRestore();
       }
     }
-    if (status === "next move") {
+    if (status === "missing") {
+      await settle(runId, answer);
+      using projection = await createTestProjection({ cfg, modelCatalog: [] });
+      await projection.ensureMaterialized();
+      expect(
+        prepareProjectedSessionPresentation(projection).snapshot({ key, agentId }).row
+          ?.workflowResultUnavailable,
+        "no final must leave a notice",
+      ).toBe(true);
+    }
+    if (status === "stop overlap" || status === "error overlap") {
+      const runtime = await import("../config/sessions/transcript.runtime.js");
+      let reserved: boolean | undefined;
+      const fault = vi
+        .spyOn(runtime, "appendExactAssistantMessageToSessionTranscript")
+        .mockImplementationOnce(async () => {
+          reserved = hasBackgroundTurnOwner(read()!);
+          throw new Error("Write failed");
+        });
+      try {
+        await settle(runId, answer);
+        expect(reserved, "reserve while writing the outcome").toBe(true);
+      } finally {
+        fault.mockRestore();
+      }
+    }
+    if (["next move", "missing", "stop overlap", "error overlap"].includes(status)) {
       const next = "agent:main:dashboard:next";
       const nextEntry = { ...entry, sessionId: "second-copy" };
       await upsertSessionEntryCore({ ...scope, sessionKey: next }, nextEntry);
       activate("second");
+      await persistGatewaySessionLifecycleEvent({
+        sessionKey,
+        agentId,
+        event: {
+          runId: "second",
+          sessionId: source.sessionId,
+          ts: 250,
+          data: { phase: "start", startedAt: 250 },
+        },
+      });
       await bind("second", next, nextEntry);
       using reloaded = await createTestProjection({ cfg, modelCatalog: [] });
       await reloaded.ensureMaterialized();
