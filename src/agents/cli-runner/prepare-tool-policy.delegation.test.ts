@@ -293,7 +293,7 @@ it.each<[string, Overrides, string[], string?]>([
     const backend = { ...createClaudeMcpCliBackend(), id: request.backendId, bundleMcp: true };
     const restriction = resolveAgentHarnessSessionExecutionRestriction({
       harness: cliRuntimeExecutionMetadata(backend, {
-        nativeTools: result.params.cliToolAvailability?.native,
+        nativeTools: result.nativeExecutionTools,
       }),
       cfg: result.params.config ?? {},
       agentId: request.policyAgentId,
@@ -307,7 +307,22 @@ it.each<[string, Overrides, string[], string?]>([
 it.each([
   ["claude-cli", ["WebSearch", "Read"]],
   ["fixture-cli", ["WebSearch"]],
-] as const)("does not classify %s native tools %j as sandbox mediation", (id, nativeTools) => {
-  const backend = { ...createClaudeMcpCliBackend(), id, bundleMcp: true };
-  expect(cliRuntimeExecutionMetadata(backend, { nativeTools }).toolExecutionMediated).toBe(false);
-});
+] as const)(
+  "does not classify %s native tools %j as sandbox mediation",
+  async (id, nativeTools) => {
+    const result = await resolveCliRuntimeToolPolicy(
+      makeInput(
+        {
+          backendId: id,
+          params: { cliToolAvailability: { native: [...nativeTools], openClaw: [] } },
+        },
+        ordinary,
+      ),
+    );
+    const backend = { ...createClaudeMcpCliBackend(), id, bundleMcp: true };
+    expect(
+      cliRuntimeExecutionMetadata(backend, { nativeTools: result.nativeExecutionTools })
+        .toolExecutionMediated,
+    ).toBe(false);
+  },
+);

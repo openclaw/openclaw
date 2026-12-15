@@ -346,7 +346,7 @@ async function prepareCliRunContextWithinReadFence(
     isSideQuestion && backendResolved.sideQuestionToolMode === "disabled";
   await assertAgentHarnessExecutionEnvironment(
     cliRuntimeExecutionMetadata(backendResolved, {
-      nativeTools: params.cliToolAvailability?.native,
+      nativeTools: toolPolicy.nativeExecutionTools,
       toolsDisabled: sideQuestionDisablesNativeTools,
       nodePlacement: nodeClaudePlacement,
     }),

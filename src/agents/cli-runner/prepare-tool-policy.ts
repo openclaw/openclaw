@@ -31,6 +31,7 @@ export async function resolveCliRuntimeToolPolicy(input: {
   params: RunCliAgentParams;
   runtimeToolsAllowPolicy: string[] | undefined;
   managedNativeTools: readonly string[];
+  nativeExecutionTools: readonly string[] | undefined;
 }> {
   let { params } = input;
   let runtimeToolsAllowPolicy: string[] | undefined;
@@ -166,7 +167,14 @@ export async function resolveCliRuntimeToolPolicy(input: {
       );
     }
     if (params.cliMcpStartup) {
-      return { params, runtimeToolsAllowPolicy: undefined, managedNativeTools };
+      return {
+        params,
+        runtimeToolsAllowPolicy: undefined,
+        managedNativeTools,
+        nativeExecutionTools: params.cliToolAvailability?.native.filter(
+          (name) => !input.bundleMcp || !isClaudeServerSideTool(input.backendId, name),
+        ),
+      };
     }
     managedNativeTools =
       params.cliToolAvailability === undefined &&
@@ -201,7 +209,14 @@ export async function resolveCliRuntimeToolPolicy(input: {
       cliToolAvailability: { native: managedNativeTools, openClaw: exactWorkspaceTools ?? [] },
     };
   }
-  return { params, runtimeToolsAllowPolicy, managedNativeTools };
+  return {
+    params,
+    runtimeToolsAllowPolicy,
+    managedNativeTools,
+    nativeExecutionTools: params.cliToolAvailability?.native.filter(
+      (name) => !input.bundleMcp || !isClaudeServerSideTool(input.backendId, name),
+    ),
+  };
 }
 
 export function resolveCliBootstrapFileAccess(input: {

@@ -5,7 +5,7 @@ import {
   resolveCliBackendConfig,
   type ResolvedCliBackend,
 } from "./cli-backends.js";
-import { detectNodeClaudePlacement, isClaudeServerSideTool } from "./cli-runner/prepare-claude.js";
+import { detectNodeClaudePlacement } from "./cli-runner/prepare-claude.js";
 import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-runtime.js";
 import type { AgentHarnessExecutionMetadata } from "./harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "./harness/registry.js";
@@ -25,10 +25,7 @@ export function cliRuntimeExecutionMetadata(
   const toolExecutionMediated =
     execution.toolsDisabled === true ||
     backend.nativeToolMode === "none" ||
-    (exactToolAvailability &&
-      execution.nativeTools?.every(
-        (name) => backend.bundleMcp && isClaudeServerSideTool(backend.id, name),
-      ));
+    (exactToolAvailability && execution.nativeTools?.length === 0);
   return {
     id: backend.id,
     label: backend.id,
