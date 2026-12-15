@@ -486,6 +486,8 @@ it.each([
   "outbound",
   "inbound",
   "estimated inbound",
+  "overlapping inbound",
+  "unannounced inbound",
   "incomplete inbound",
   "undelivered inbound",
   "playing inbound",
@@ -495,11 +497,17 @@ it.each([
   "retains caller presence and unanswered check-ins when an %s call changes streams",
   async (scenario) => {
     const continuous = scenario === "continuous inbound";
-    const delivered = scenario === "inbound" || scenario === "estimated inbound";
+    const overlap = scenario === "overlapping inbound";
+    const unannounced = scenario === "unannounced inbound";
+    const delivered =
+      scenario === "inbound" || scenario === "estimated inbound" || overlap || unannounced;
     const direction = scenario === "outbound" ? "outbound" : "inbound";
     const first = await connectCall("CA-replacement", {
       call: makeCall("CA-replacement", { direction }),
-      bridge: continuous ? { outputAudioMode: "continuous" } : {},
+      bridge: {
+        outputAudioMode: continuous ? "continuous" : "response",
+        announcesResponseStart: !unannounced,
+      },
       idleHangupMs: 1_000,
     });
     const { triggerGreeting, endCall, request: firstRequest } = first;
@@ -508,16 +516,19 @@ it.each([
       await vi.advanceTimersByTimeAsync(1_000);
       expect(triggerGreeting).toHaveBeenCalledOnce();
       if (delivered || continuous || scenario === "incomplete inbound") {
-        firstRequest.onAudio(modelAudio(100));
+        firstRequest.onAudio(overlap ? modelAudio(3_000).fill(0xff, 0, 1_600) : modelAudio(100));
         if (scenario === "incomplete inbound") {
           firstRequest.onResponseDone?.({ status: "incomplete", message: "Cut short" });
         } else if (!continuous) {
           firstRequest.onResponseDone?.({ status: "completed" });
         }
+        if (overlap) {
+          firstRequest.onEvent?.({ direction: "server", type: "response.created" });
+        }
         if (scenario === "estimated inbound") {
           await vi.advanceTimersByTimeAsync(3_200);
         } else {
-          await vi.advanceTimersByTimeAsync(1_700);
+          await vi.advanceTimersByTimeAsync(overlap ? 3_200 : 1_700);
           await first.acknowledgePlayback();
         }
       } else if (scenario === "playing inbound") {

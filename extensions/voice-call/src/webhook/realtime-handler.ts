@@ -1131,9 +1131,6 @@ export class RealtimeCallHandler {
         }
       },
       onEvent: (event) => {
-        if (event.direction === "server" && event.type === "response.created") {
-          hostSpeech.onResponseStart();
-        }
         if (event.direction === "client" && event.type === "session.continuity.reset") {
           audioController.finishGreeting();
           const turnId = harness.talk.activeTurnId;

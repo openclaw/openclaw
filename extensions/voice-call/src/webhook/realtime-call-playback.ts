@@ -105,14 +105,8 @@ export function createRealtimeCallPlayback(params: {
       | undefined;
     let quietTimer: ReturnType<typeof setTimeout> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
-    const waitsForResponse = () => {
-      const bridge = params.getSession()?.bridge;
-      return (
-        Boolean(pending?.checkIn) &&
-        bridge?.outputAudioMode !== "continuous" &&
-        bridge?.announcesResponseStart !== false
-      );
-    };
+    const hasResponseTurns = () =>
+      Boolean(pending?.checkIn) && params.getSession()?.bridge.outputAudioMode !== "continuous";
     const finish = (error?: Error) => {
       const current = pending;
       pending = undefined;
@@ -145,35 +139,22 @@ export function createRealtimeCallPlayback(params: {
         finishPlayback();
       }
     };
-    const armPlaybackFallback = () => {
-      if (pending?.playbackMark && pending.checkIn?.audible) {
-        clearTimeout(deadline);
-        deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();
-      }
-    };
     const markPlayback = (completed: boolean) => {
       const current = pending;
-      if (
-        !current?.checkIn ||
-        current.playbackMark ||
-        (!current.checkIn.audible && !audioPacer.hasPendingAudio())
-      ) {
+      if (!current?.checkIn || current.playbackMark) {
         return;
       }
-      const markName = `openclaw-host-speech-${randomUUID()}`;
-      current.playbackMark = { name: markName, completed };
-      pendingMarkAcks.set(markName, () => {
-        if (pending !== current || current.playbackMark?.name !== markName) {
-          return;
+      audioPacer.sendMark(() => {
+        if (pending !== current || !current.checkIn?.audible || current.playbackMark) {
+          return undefined;
         }
-        if (!current.checkIn?.audible) {
-          current.playbackMark = undefined;
-          return;
-        }
-        finishPlayback();
+        const name = `openclaw-host-speech-${randomUUID()}`;
+        current.playbackMark = { name, completed };
+        pendingMarkAcks.set(name, finishPlayback);
+        clearTimeout(deadline);
+        deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();
+        return name;
       });
-      audioPacer.sendMark(markName);
-      armPlaybackFallback();
     };
     return {
       isActive: () => Boolean(pending),
@@ -226,11 +207,10 @@ export function createRealtimeCallPlayback(params: {
         if (!pending) {
           return;
         }
-        if (pending.checkIn && !pending.checkIn.audible) {
+        if (pending.checkIn) {
           pending.checkIn.audible = true;
-          armPlaybackFallback();
         }
-        if (!waitsForResponse()) {
+        if (!hasResponseTurns() || params.getSession()?.bridge.announcesResponseStart === false) {
           const current = pending;
           if (current.playbackMark) {
             pendingMarkAcks.delete(current.playbackMark.name);
@@ -255,14 +235,8 @@ export function createRealtimeCallPlayback(params: {
           finish();
         }
       },
-      onResponseStart() {
-        if (pending?.playbackMark && !pending.checkIn?.audible) {
-          pendingMarkAcks.delete(pending.playbackMark.name);
-          pending.playbackMark = undefined;
-        }
-      },
       onResponseDone(completed: boolean) {
-        if (waitsForResponse()) {
+        if (hasResponseTurns()) {
           markPlayback(completed);
         }
       },

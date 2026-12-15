@@ -9,6 +9,8 @@ const QUEUE_COMPACT_HEAD_THRESHOLD = 256;
 const MAX_PLAYBACK_SEGMENTS = 128;
 const MAX_PENDING_MARK_BOUNDARIES = 64;
 
+type RealtimePlaybackMark = string | (() => string | undefined);
+
 type RealtimeAudioQueueItem =
   | {
       chunk: Buffer;
@@ -17,7 +19,7 @@ type RealtimeAudioQueueItem =
       type: "audio";
     }
   | {
-      name: string;
+      name: RealtimePlaybackMark;
       type: "mark";
     };
 
@@ -106,7 +108,7 @@ export class RealtimeAudioPacer {
     }));
   }
 
-  sendMark(name: string): void {
+  sendMark(name: RealtimePlaybackMark): void {
     if (this.closed || !name) {
       return;
     }
@@ -302,7 +304,11 @@ export class RealtimeAudioPacer {
     return this.sendMarkItem(`${this.playbackMarkPrefix}-${this.playbackMarkSequence}`);
   }
 
-  private sendMarkItem(name: string): boolean {
+  private sendMarkItem(mark: RealtimePlaybackMark): boolean {
+    const name = typeof mark === "string" ? mark : mark();
+    if (!name) {
+      return true;
+    }
     const sent = this.params.send(this.params.serializer.serializeMark(name));
     if (sent) {
       this.markBoundaries.push({
