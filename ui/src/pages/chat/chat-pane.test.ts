@@ -232,6 +232,27 @@ describe("chat pane header state", () => {
     }
   });
 
+  it("detaches a surviving chat from its archived parent when assigning it independently", async () => {
+    const patch = vi.fn(async () => ({}));
+    const session = {
+      ...workspaceSession,
+      sessionId: "surviving-chat",
+      sidebarParentKey: "agent:main:earlier",
+      visibleSidebarParentKey: null,
+    };
+    const sessions = createSessionCapabilityFixture({
+      patch,
+      state: { error: null, groups: ["Projects"], result: sessionsResult([session]) },
+    });
+    const { pane } = createTestChatPane({ sessions });
+    await runPaneHeaderAction(pane, { kind: "move-to-group", category: "Projects" }, session);
+    expect(patch).toHaveBeenCalledWith(
+      session.key,
+      { category: "Projects", sidebarRoot: true },
+      expect.objectContaining({ expectedSessionId: session.sessionId }),
+    );
+  });
+
   it("skips a no-ID group move after its row was removed", async () => {
     const patch = vi.fn(async () => ({}));
     const session = { ...workspaceSession };

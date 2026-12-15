@@ -368,6 +368,7 @@ export async function runHeaderSessionMutation(
         sharingRole: actionRow.sharingRole,
         label,
         pinned: actionRow.pinned === true,
+        pinnable: isPinnableUiSessionRow(actionRow),
         unread: actionRow.unread === true,
         archived: actionRow.archived === true,
         category: actionRow.category,

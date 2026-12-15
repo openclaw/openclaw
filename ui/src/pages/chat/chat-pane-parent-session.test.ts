@@ -183,6 +183,18 @@ it("follows placement changes without losing the original conversation", async (
   changed({ ...child, updatedAt: 4, sidebarRoot: false, sidebarParentKey: parent.key });
   await vi.dynamicImportSettled();
   expect(draw()?.textContent).toContain("Updated notes");
+  changed({ ...parent, archived: true, updatedAt: 5 });
+  changed({ ...child, updatedAt: 6, sidebarParentKey: parent.key, visibleSidebarParentKey: null });
+  await vi.dynamicImportSettled();
+  expect(draw()).toBeNull();
+  changed({
+    ...child,
+    updatedAt: 7,
+    displayName: "Edited child",
+    sidebarParentKey: parent.key,
+    visibleSidebarParentKey: null,
+  });
+  expect(draw()).toBeNull();
   changed(parent, "delete");
   expect(origin()).toBeNull();
   expect(draw()).toBeNull();
