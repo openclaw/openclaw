@@ -24,20 +24,20 @@ struct OpenClawIDClientRecoveryKitTests {
         Context(role: role, clawID: clawID, generation: generation, rootPin: rootPin, accountID: accountID)
     }
 
-    @Test func matchesTypeScriptSeeds() throws {
+    @Test func `matches TypeScript seeds`() throws {
         let owner = try self.context(.owner).withRecoverySeed(from: self.ownerKit) { OpenClawIDNodeIdentity.hex($0) }
         let member = try self.context(.member).withRecoverySeed(from: self.memberKit) { OpenClawIDNodeIdentity.hex($0) }
         #expect(owner == "a393ed77ca3dd73886f4274cf92d23daaeec73420d445ab686b0075c4468ccf8")
         #expect(member == "aba37ab7dd922daba937bc0c293050859f9f0e02bb9e1c13036c94e1c45a02f9")
     }
 
-    @Test func propagatesConsumerFailure() {
+    @Test func `propagates consumer failure`() {
         #expect(throws: CancellationError.self) {
             try self.context(.owner).withRecoverySeed(from: self.ownerKit) { _ in throw CancellationError() }
         }
     }
 
-    @Test func requiresOriginalTrustContext() {
+    @Test func `requires original trust context`() {
         for expected in [
             self.context(.owner),
             self.context(.member, clawID: "other"),
@@ -50,7 +50,7 @@ struct OpenClawIDClientRecoveryKitTests {
         self.expectRejection(self.ownerKit, expected: self.context(.member))
     }
 
-    @Test func rejectsNoncanonicalDamagedAndLegacyKits() {
+    @Test func `rejects noncanonical damaged and legacy kits`() {
         for text in [
             "OCK1", "OCM1", " " + self.ownerKit, String(repeating: " ", count: 8193),
             self.ownerKit.replacingOccurrences(of: #""v":2"#, with: #""v":1"#),
