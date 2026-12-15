@@ -1067,7 +1067,8 @@ dispatch on `main`. When weights change, it updates the single
 the complete report and generated JSON artifact, retained for 30 days. The JSON
 is captured after successful replay, before planner admission or publication,
 so rejected or deferred candidates remain available for diagnosis. Failed
-collection retains only the report. The full changed-entry table
+collection retains only its report; later checkout or setup failures also retain
+that collection report. The full changed-entry table
 stays in that file instead of step outputs or the publisher's environment;
 invalid or oversized run-ID summaries fail publication without truncating the
 report. It never pushes to `main`; unchanged weights produce no commit or PR

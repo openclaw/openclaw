@@ -1252,20 +1252,25 @@ AFTER_CD
       expect(evaluate(publish)).toBe(shouldPublish);
       expect(evaluate(report)).toBe(true);
     }
-    const failedReport = requiredWorkflowStep(steps, "Upload failed timing collection report");
-    for (const [outcome, cancelled, expected] of [
-      ["failure", false, true],
-      ["success", false, false],
-      ["skipped", false, false],
-      ["failure", true, false],
+    const failedReport = requiredWorkflowStep(steps, "Upload collection report after failure");
+    for (const [outcome, failed, cancelled, expected] of [
+      ["failure", true, false, true],
+      ["success", true, false, true],
+      ["success", false, false, false],
+      ["skipped", true, false, false],
+      ["failure", true, true, false],
+      ["success", true, true, false],
     ] as const) {
       expect(
         runInNewContext(failedReport.if!.replace(/^\$\{\{|\}\}$/gu, ""), {
+          failure: () => failed,
           cancelled: () => cancelled,
           steps: { collect: { outcome } },
         }),
       ).toBe(expected);
     }
+    expect(steps.indexOf(failedReport)).toBeGreaterThan(steps.indexOf(retry));
+    expect(failedReport.with?.path).not.toContain("capture.jsonl");
   });
 
   it.skipIf(process.platform === "win32")(
@@ -1699,6 +1704,18 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         ["mergeCalls", "--disable-auto"],
         ["summary", "Preserved stale generated pull request"],
       ],
+    },
+    {
+      name: "defers timing snapshot conflicts before stale-input retries",
+      invalidationOwner: [CI_TEST_TIMINGS_REFIT_ACTION],
+      options: {
+        updateSource: "config/ci-test-timings.json",
+        noGeneratedChange: true,
+        generatedPaths: "config/ci-test-timings.json",
+        generatedFiles: { "config/ci-test-timings.json": "desired timings\n" },
+      },
+      expected: { branchExists: false, outputs: "deferred-reason=overlap\n" },
+      contains: [["summary", staleInputs]],
     },
     ...[
       "scripts/lib/ci-node-test-groups-codec.mts",
