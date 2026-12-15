@@ -1,9 +1,8 @@
-import { dirname } from "node:path";
 import { listAgentIds, resolveAgentDir } from "../agents/agent-scope.js";
 import {
   buildAuthHealthSummary,
-  DEFAULT_OAUTH_WARN_MS,
   formatRemainingShort,
+  formatOAuthSignInDeadline,
   type AuthHealthSummary,
 } from "../agents/auth-health.js";
 import {
@@ -16,6 +15,7 @@ import {
   resolveApiKeyForProfile,
 } from "../agents/auth-profiles.js";
 import { formatAuthDoctorHint } from "../agents/auth-profiles/doctor.js";
+import { prepareOAuthRefreshConfigured } from "../agents/auth-profiles/oauth-provider-operations.js";
 import {
   buildAuthProfileUnusableHint,
   buildOAuthRefreshFailureLoginCommand,
@@ -23,25 +23,24 @@ import {
   type OAuthRefreshFailureReason,
 } from "../agents/auth-profiles/oauth-refresh-failure.js";
 import { shouldUseMainOwnerForLocalOAuthCredential } from "../agents/auth-profiles/ownership.js";
-import {
-  prepareSharedAuthStoreOwnership,
-  resolveSharedAuthStorePath,
-} from "../agents/auth-profiles/path-resolve.js";
-import { resolveAuthStorePathForDisplay } from "../agents/auth-profiles/paths.js";
+import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
+import { resolveSharedAuthStorePath } from "../agents/auth-profiles/path-resolve.js";
+import { resolveAuthStorePathForDisplayAsync } from "../agents/auth-profiles/paths.js";
 import { withAuthProfileReaderCleanup } from "../agents/auth-profiles/reader-cleanup.js";
 import { prepareAgentAuthProfileRowsRead } from "../agents/auth-profiles/sqlite-read.js";
-import {
-  resolveAuthProfileDatabasePath,
-  resolveAuthProfileDatabaseOwnerId,
-} from "../agents/auth-profiles/sqlite.js";
+import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import { buildProviderAuthRecoveryHint } from "../agents/provider-auth-recovery-hint.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatInlineCodeSpan } from "../shared/markdown-code.js";
 import { readConfigMachineStateAsync } from "../state/config-machine-state-async.js";
 import { updateConfigMachineState } from "../state/config-machine-state-write.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { isRecord } from "../utils.js";
+import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 import { listUnavailableAuthProfiles } from "./models/auth-unavailability.js";
 
@@ -55,11 +54,10 @@ const DOCTOR_REAUTH_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
   [LEGACY_CODEX_PROVIDER_ID]: OPENAI_PROVIDER_ID,
 };
 
-/** Explain the retired ambient-token activation once per state directory. */
-export async function collectCopilotAmbientTokenFindings(
+async function isCopilotAmbientTokenNoticePending(
   cfg: OpenClawConfig,
-  env = process.env,
-): Promise<readonly HealthFinding[]> {
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
   if (
     !(env.GH_TOKEN?.trim() || env.GITHUB_TOKEN?.trim()) ||
     env.COPILOT_GITHUB_TOKEN?.trim() ||
@@ -69,7 +67,7 @@ export async function collectCopilotAmbientTokenFindings(
     ) ||
     (await readConfigMachineStateAsync<boolean>(COPILOT_NOTICE_KEY, { env }))
   ) {
-    return [];
+    return false;
   }
   const agentDirs = [undefined, ...listAgentIds(cfg).map((id) => resolveAgentDir(cfg, id, env))];
   for (const agentDir of agentDirs) {
@@ -79,8 +77,18 @@ export async function collectCopilotAmbientTokenFindings(
       env,
     );
     if (Object.values(store.profiles).some((profile) => profile.provider === "github-copilot")) {
-      return [];
+      return false;
     }
+  }
+  return true;
+}
+
+export async function collectCopilotAmbientTokenFindings(
+  cfg: OpenClawConfig,
+  env = process.env,
+): Promise<readonly HealthFinding[]> {
+  if (!(await isCopilotAmbientTokenNoticePending(cfg, env))) {
+    return [];
   }
   let claimed = false;
   updateConfigMachineState<boolean>(
@@ -107,7 +115,6 @@ export async function collectCopilotAmbientTokenFindings(
   return [];
 }
 
-/** Surface the one-time relocation while the legacy shared owner is still active. */
 export async function collectSharedAuthStoreFindings(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<readonly HealthFinding[]> {
@@ -115,9 +122,8 @@ export async function collectSharedAuthStoreFindings(
     return [];
   }
   const databasePath = resolveSharedAuthStorePath(env);
-  const source = prepareAgentAuthProfileRowsRead({
+  const source = await prepareAgentAuthProfileRowsRead({
     databasePath,
-    agentId: resolveAuthProfileDatabaseOwnerId(dirname(databasePath)),
     env,
   });
   const readable = await withAuthProfileReaderCleanup(
@@ -253,6 +259,7 @@ type AuthIssue = AuthHealthSummary["profiles"][number];
 
 type AuthProfileHealthTarget = {
   label: string;
+  agentId?: string;
   agentDir?: string;
 };
 
@@ -271,7 +278,7 @@ async function listAuthProfileHealthTargets(
     const agentDir = resolveAgentDir(cfg, agentId);
     const databasePath = resolveAuthProfileDatabasePath(agentDir);
     if (!targets.has(databasePath) && (await hasLocalAuthProfileStoreSourceAsync(agentDir))) {
-      targets.set(databasePath, { label: `Agent ${agentId}`, agentDir });
+      targets.set(databasePath, { label: `Agent ${agentId}`, agentId, agentDir });
     }
   }
 
@@ -331,7 +338,6 @@ async function collectAuthProfileCooldowns(store: AuthProfileStore) {
           hint: buildAuthProfileUnusableHint({
             kind,
             reason,
-            // Local cooldowns can refer to shared credentials, whose expiry is checked separately.
             provider:
               provider ??
               (await findPersistedAuthProfileCredentialAsync({ profileId }))?.provider ??
@@ -360,8 +366,6 @@ async function loadAuthProfileHealth(params: {
   allowKeychainPrompt: boolean;
   readOnly?: boolean;
 }) {
-  // Same-store inheritance keeps local cooldowns and CLI overlays. Credential health follows
-  // canonical OAuth ownership, so stale local copies cannot refresh shared credentials twice.
   const store = await loadAuthProfileStoreForRuntimeAsync(params.target.agentDir, {
     inheritedAuthDir: params.target.agentDir,
     allowKeychainPrompt: params.allowKeychainPrompt,
@@ -382,12 +386,16 @@ async function loadAuthProfileHealth(params: {
     }
     profiles[profileId] = local;
   }
+  const oauthRefreshConfigured = await prepareOAuthRefreshConfigured(
+    Object.entries(profiles),
+    params.cfg,
+  );
   return {
     store,
     summary: buildAuthHealthSummary({
       store: { ...store, profiles },
       cfg: params.cfg,
-      warnAfterMs: DEFAULT_OAUTH_WARN_MS,
+      oauthRefreshConfigured,
     }),
   };
 }
@@ -401,7 +409,34 @@ async function collectAuthProfileTargetFindings(params: {
 }): Promise<HealthFinding[]> {
   const findings: HealthFinding[] = [];
   const owner = params.labelStores ? `${params.target.label} auth profile` : "Auth profile";
-  const path = resolveAuthStorePathForDisplay(params.target.agentDir);
+  const path = await resolveAuthStorePathForDisplayAsync(params.target.agentDir);
+  const orderedProfiles = new Map(
+    Object.entries(params.store.order ?? {}).flatMap(([provider, profileIds]) =>
+      profileIds.map((profileId) => [profileId, provider] as const),
+    ),
+  );
+  for (const [profileId, provider] of orderedProfiles) {
+    if (
+      params.store.profiles[profileId] ||
+      (await findPersistedAuthProfileCredentialAsync({
+        agentDir: params.target.agentDir,
+        profileId,
+      }))
+    ) {
+      continue;
+    }
+    findings.push({
+      checkId: AUTH_PROFILES_CHECK_ID,
+      severity: "warning",
+      category: "fix-now",
+      message: `${owner} ${profileId} is referenced by saved ${provider} account order but has no effective credential.`,
+      path,
+      target: profileId,
+      requirement: "missing_ordered_profile",
+      fixHint: `Inspect available accounts with openclaw models auth list${params.target.agentId ? ` --agent ${quoteCliArg(params.target.agentId)}` : ""} --provider ${quoteCliArg(provider)}. Restore the missing credential or explicitly change the saved account order.`,
+      docsUrl: "https://docs.openclaw.ai/concepts/oauth",
+    });
+  }
   for (const cooldown of await collectAuthProfileCooldowns(params.store)) {
     findings.push({
       checkId: AUTH_PROFILES_CHECK_ID,
@@ -414,26 +449,33 @@ async function collectAuthProfileTargetFindings(params: {
       docsUrl: "https://docs.openclaw.ai/concepts/oauth",
     });
   }
-  for (const issue of params.summary.profiles.filter(isAuthProfileHealthIssue)) {
+  for (const issue of params.summary.profiles) {
+    const healthIssue = isAuthProfileHealthIssue(issue);
+    const deadline = formatOAuthSignInDeadline(issue);
+    if (!healthIssue && !deadline) {
+      continue;
+    }
     const remaining =
       issue.remainingMs !== undefined ? ` (${formatRemainingShort(issue.remainingMs)})` : "";
     const reason = issue.reasonCode ? ` [${issue.reasonCode}]` : "";
     findings.push({
       checkId: AUTH_PROFILES_CHECK_ID,
-      severity: "warning",
-      category: issue.status === "expiring" ? "recommended" : "fix-now",
-      message: `${owner} ${issue.profileId} is ${issue.status}${reason}${remaining}.`,
+      severity: healthIssue ? "warning" : "info",
+      category:
+        issue.status === "expired" || issue.status === "missing" ? "fix-now" : "recommended",
+      message: `${owner} ${issue.profileId} is ${issue.status}${reason}${remaining}.${deadline ? ` ${deadline}` : ""}`,
       path,
       target: issue.profileId,
       ...(issue.reasonCode ? { requirement: issue.reasonCode } : {}),
-      fixHint: await resolveAuthIssueHint(issue, params.cfg, params.store),
+      fixHint: healthIssue
+        ? await resolveAuthIssueHint(issue, params.cfg, params.store)
+        : undefined,
       docsUrl: "https://docs.openclaw.ai/concepts/oauth",
     });
   }
   return findings;
 }
 
-/** Collects read-only structured findings for auth profile health. */
 export async function collectAuthProfileHealthFindings(params: {
   cfg: OpenClawConfig;
   allowKeychainPrompt?: boolean;
@@ -459,7 +501,59 @@ export async function collectAuthProfileHealthFindings(params: {
   return [...findings, ...(await collectLegacyCodexProviderOverrideFindings(params.cfg))];
 }
 
-/** Aggregate normal Doctor output; lint retains each store's location and finding. */
+function listAuthProfileRefreshTargets(
+  summary: Awaited<ReturnType<typeof loadAuthProfileHealth>>["summary"],
+) {
+  return summary.profiles
+    .filter(isAuthProfileHealthIssue)
+    .filter((issue) => issue.type === "oauth");
+}
+
+export async function checkAuthProfileRefreshPending(params: {
+  cfg: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+  inspectProfiles: boolean;
+}): Promise<DoctorMaintenancePending> {
+  const env = params.env ?? process.env;
+  const notice = await decideFromHeldAuthStores(params.cfg, env, async () =>
+    (await isCopilotAmbientTokenNoticePending(params.cfg, env)) ? "work" : "none",
+  );
+  if (notice !== "none" || !params.inspectProfiles) {
+    return notice;
+  }
+  return decideFromHeldAuthStores(params.cfg, process.env, async () => {
+    for (const target of await listAuthProfileHealthTargets(params.cfg)) {
+      const { summary } = await loadAuthProfileHealth({
+        cfg: params.cfg,
+        target,
+        allowKeychainPrompt: false,
+        readOnly: true,
+      });
+      if (listAuthProfileRefreshTargets(summary).length > 0) {
+        return "work";
+      }
+    }
+    return "none";
+  });
+}
+
+async function decideFromHeldAuthStores(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  decide: () => Promise<DoctorMaintenancePending>,
+): Promise<DoctorMaintenancePending> {
+  const stores = [
+    resolveOpenClawStateSqlitePath(env),
+    ...listAgentIds(cfg).map((agentId) =>
+      resolveAuthProfileDatabasePath(resolveAgentDir(cfg, agentId, env)),
+    ),
+  ];
+  return decideDoctorPendingFromLiveStores(stores, async () => {
+    await prepareSharedAuthStoreOwnership(env);
+    return decideDoctorPendingFromLiveStores([resolveSharedAuthStorePath(env)], decide);
+  });
+}
+
 export async function inspectAuthProfileHealth(params: {
   cfg: OpenClawConfig;
   prompter: DoctorPrompter;
@@ -470,9 +564,7 @@ export async function inspectAuthProfileHealth(params: {
   for (const target of targets) {
     const { cfg, prompter, allowKeychainPrompt } = params;
     let { store, summary } = await loadAuthProfileHealth({ cfg, target, allowKeychainPrompt });
-    const refreshTargets = summary.profiles
-      .filter(isAuthProfileHealthIssue)
-      .filter((issue) => issue.type === "oauth");
+    const refreshTargets = listAuthProfileRefreshTargets(summary);
     const refreshErrors = new Map<string, string>();
     const shouldRefresh =
       refreshTargets.length > 0 &&

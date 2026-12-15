@@ -19,6 +19,8 @@ import { resolveCodexAppServerRuntimeOptions, type CodexPluginConfig } from "./c
 import { createCodexElicitationResponse } from "./elicitation-response.js";
 import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import type { CodexUsageProjection } from "./event-projector-usage.js";
+import type { CodexInferenceStreamParams } from "./inference-context.js";
+import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-metadata.js";
 import { readCodexAppServerConfigOptions, resolveCodexPrivateLauncher } from "./launch-args.js";
 import { readModelListResult, type CodexAppServerModel } from "./models.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
@@ -44,7 +46,9 @@ import {
   buildCodexRingZeroThreadConfigPatch,
   readCodexInheritedMcpServerNames,
 } from "./thread-requests.js";
-import { resolveCodexPromptError } from "./usage-limit-error.js";
+import { readCodexRuntimeUpdateFacts, resolveCodexPromptError } from "./usage-limit-error.js";
+
+const loadInferenceRouting = createLazyRuntimeModule(() => import("./inference-routing.js"));
 
 const loadSharedClient = createLazyRuntimeModule(() => import("./shared-client.js"));
 
@@ -106,6 +110,8 @@ type CodexBoundedTurnParams = {
   authRequirement?: CodexAppServerAuthRequirement;
   timeoutMs: number;
   thinkLevel?: Parameters<typeof resolveCodexAppServerReasoningEffort>[0]["thinkLevel"];
+  supportedReasoningEfforts?: readonly string[];
+  streamParams?: CodexInferenceStreamParams;
   signal?: AbortSignal;
   assertCurrent?: () => void;
   agentDir?: string;
@@ -120,7 +126,7 @@ type CodexBoundedTurnParams = {
   threadConfig?: JsonObject;
   historyItems?: JsonValue[];
   requireNoExternalCapabilities?: boolean;
-  /** Preserve a completed turn when the caller's contract accepts no visible answer. */
+  requireInferenceRoute?: boolean;
   allowEmptyText?: boolean;
 };
 
@@ -172,9 +178,6 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   }
   params.assertCurrent?.();
   const agentDir = params.agentDir?.trim() || undefined;
-  // Hosted search needs a private Codex home and cwd so inherited native tools
-  // cannot escape the bounded turn. Media calls retain configured transport
-  // compatibility while still using an isolated ephemeral thread.
   const startOptions = workspace.codexHome
     ? buildPrivateCodexAppServerStartOptions(
         appServer.start,
@@ -203,6 +206,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     }),
   );
   const abortController = new AbortController();
+  let releaseInferenceContext: (() => void) | undefined;
   let activeThreadId: string | undefined;
   let activeTurnId = "";
   let interruptPromise: Promise<boolean> | undefined;
@@ -210,8 +214,6 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     if (!activeThreadId || interruptPromise) {
       return;
     }
-    // Codex serializes start/interrupt per thread; an empty turn id is its
-    // explicit startup-interrupt contract while turn/start is still resolving.
     interruptPromise = interruptCodexTurnAndWaitBestEffort(client, {
       threadId: activeThreadId,
       turnId: activeTurnId,
@@ -275,17 +277,45 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         abortController.signal,
       ));
     }
-    const threadConfig = buildCodexRuntimeThreadConfig(
+    let threadConfig = buildCodexRuntimeThreadConfig(
       resolveBoundedThreadConfig(params, workspace, inheritedMcpServerNames, enableManagedHooks),
       { nativeCodeModeEnabled: false },
     );
+    const inference = params.requireInferenceRoute
+      ? await (
+          await loadInferenceRouting()
+        ).prepareCodexInferenceThreadConfig({
+          client,
+          clientId: client.getInstanceId(),
+          binding: undefined,
+          cwd: workspace.cwd,
+          config: threadConfig,
+          modelProvider: params.modelProvider,
+          boundedModel: modelSelection.model,
+          signal: abortController.signal,
+          assertCurrent: () => {
+            abortController.signal.throwIfAborted();
+            params.assertCurrent?.();
+          },
+        })
+      : undefined;
+    if (params.requireInferenceRoute && !inference) {
+      throw new Error(
+        "Prepared Codex request requires an owned inference relay; no direct fallback was attempted.",
+      );
+    }
+    threadConfig = inference?.config ?? threadConfig;
+    const modelProvider =
+      typeof threadConfig.model_provider === "string"
+        ? threadConfig.model_provider
+        : params.modelProvider;
     params.assertCurrent?.();
     const thread = assertCodexThreadStartResponse(
       await client.request<unknown>(
         "thread/start",
         {
           model: modelSelection.model,
-          ...(params.modelProvider ? { modelProvider: params.modelProvider } : {}),
+          ...(modelProvider ? { modelProvider } : {}),
           cwd: workspace.cwd,
           approvalPolicy: "on-request",
           sandbox: "read-only",
@@ -306,8 +336,6 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       requestInterrupt();
     }
     if (params.requireNoExternalCapabilities) {
-      // Attest the started thread before injecting historical tool evidence.
-      // Otherwise inherited MCP state could act on a finalization-only turn.
       await attestCodexRestrictedToolSurfaceMcpServersDisabled(
         client,
         thread.thread.id,
@@ -322,6 +350,19 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         requestOptions,
       );
     }
+    const registration = await inference?.route.context.register({
+      threadId: thread.thread.id,
+      text: "",
+      signal: abortController.signal,
+      assertCurrent: () => {
+        abortController.signal.throwIfAborted();
+        params.assertCurrent?.();
+      },
+      retainPrefix: false,
+      denyToolCalls: params.requireNoExternalCapabilities,
+      streamParams: params.streamParams,
+    });
+    releaseInferenceContext = registration?.release;
     params.assertCurrent?.();
     const collector = new CodexEphemeralTurn(client, thread.thread.id, {
       textMode: "all",
@@ -329,13 +370,18 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     });
     try {
       const turn = assertCodexTurnStartResponse(
-        // Inherit the admitted model and empty environment; another model/cwd
-        // override would replace the native selection or recreate native tools.
         await client.request<unknown>(
           "turn/start",
           {
             threadId: thread.thread.id,
             input: params.input,
+            ...(registration
+              ? {
+                  responsesapiClientMetadata: {
+                    [CODEX_INFERENCE_GENERATION_KEY]: registration.generation,
+                  },
+                }
+              : {}),
             approvalPolicy: "on-request",
             effort:
               params.thinkLevel === undefined
@@ -343,7 +389,8 @@ async function runBoundedCodexAppServerTurnInWorkspace(
                 : resolveCodexAppServerReasoningEffort({
                     thinkLevel: params.thinkLevel,
                     modelId: modelSelection.model,
-                    supportedReasoningEfforts: modelSelection.supportedReasoningEfforts,
+                    supportedReasoningEfforts:
+                      params.supportedReasoningEfforts ?? modelSelection.supportedReasoningEfforts,
                   }),
             ...(params.outputSchema ? { outputSchema: params.outputSchema } : {}),
           } satisfies CodexTurnStartParams,
@@ -360,10 +407,20 @@ async function runBoundedCodexAppServerTurnInWorkspace(
           resolveCodexBoundedTurnAbortError(abortController.signal, params.taskLabel, timeoutError),
       });
       if (result.error || result.turn?.status === "failed") {
-        const source = result.error
+        const notification = result.error
           ? readCodexErrorNotification(result.error)?.error
-          : result.turn?.error;
-        const failure = source ? resolveCodexPromptError(source) : undefined;
+          : undefined;
+        const runtime = { model: thread.model, ...readCodexRuntimeUpdateFacts(client) };
+        const priorFailure = notification
+          ? resolveCodexPromptError(notification, runtime)
+          : undefined;
+        const completed = result.turn?.error;
+        const retainPrior =
+          priorFailure !== undefined &&
+          completed?.codexErrorInfo == null &&
+          (!completed?.message || completed.message === notification?.message);
+        const failure =
+          completed && !retainPrior ? resolveCodexPromptError(completed, runtime) : priorFailure;
         throw failure instanceof Error
           ? failure
           : new Error(failure ?? `codex app-server ${params.taskLabel} turn failed`);
@@ -376,8 +433,6 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       const lastHookPrompt = enableManagedHooks
         ? result.items.findLastIndex((item) => item.type === "hookPrompt")
         : -1;
-      // A policy-requested revision supersedes the draft before its hook prompt.
-      // Never recover that rejected draft when the revised answer is absent.
       const text =
         lastHookPrompt < 0
           ? result.text
@@ -426,12 +481,12 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       },
     ];
   } finally {
+    releaseInferenceContext?.();
     clearTimeout(timeout);
     params.signal?.removeEventListener("abort", abortFromCaller);
     await interruptPromise;
     await closeCodexStartupClientBestEffort(client);
   }
-  // Retry only after the rejected client's cleanup, within the original deadline.
   return await runBoundedCodexAppServerTurnInWorkspace(
     { ...params, input: fallbackInput, outputSchema: undefined },
     appServer,
@@ -459,8 +514,6 @@ function resolveBoundedThreadConfig(
         true,
         inheritedMcpServerNames,
       ),
-      // Native administrator hooks remain active; the private process has no
-      // operator/project hook sources or model-callable tools to inherit.
       enableManagedHooks ? { "features.hooks": true } : undefined,
     );
   }
@@ -479,8 +532,6 @@ function buildPrivateCodexAppServerStartOptions(
     args: start.args,
     cwd: launchCwd,
   });
-  // Provider identity and model catalogs must survive isolation; hooks, MCP,
-  // sandbox policy, and other process overrides must not cross that boundary.
   const providerArgs = readCodexAppServerConfigOptions(nativeArgs).flatMap(({ name, value }) =>
     (name === "-c" || name === "--config") &&
     value &&
@@ -503,8 +554,6 @@ function buildPrivateCodexAppServerStartOptions(
       !path.isAbsolute(start.command) && /[\\/]/u.test(start.command)
         ? path.resolve(launchCwd, start.command)
         : start.command,
-    // A fresh private home has no native account; bridge OpenClaw auth even
-    // when the operator's ordinary harness uses their native Codex home.
     homeScope: "agent",
     cwd,
     args: [
@@ -535,7 +584,6 @@ function resolvePrivateProviderOverride(override: string, launchCwd: string): st
   try {
     catalogPath = parseToml(`path = ${rawPath}`).path;
   } catch {
-    // Codex preserves unparseable CLI values as strings.
     catalogPath = rawPath;
   }
   return typeof catalogPath === "string" && catalogPath && !path.isAbsolute(catalogPath)
@@ -584,8 +632,6 @@ async function resolveCodexBoundedTurnModel(params: {
     "model/list",
     { limit: null, cursor: null, includeHidden: params.selection.mode === "required" },
     {
-      // Native cold discovery can spend five seconds refreshing before returning its catalog.
-      // The enclosing turn deadline already bounds this request.
       timeoutMs: params.timeoutMs,
       signal: params.signal,
       assertCurrent: params.assertCurrent,
@@ -629,8 +675,6 @@ function resolveCodexBoundedTurnAbortError(
   taskLabel: string,
   timeoutError: CodexBoundedTurnTimeoutError,
 ): Error {
-  // Only this owner can classify its deadline as a timeout. Caller cancellation
-  // reasons remain behind the established Error-shaped aborted-turn boundary.
   return signal.reason === timeoutError
     ? timeoutError
     : new Error(`codex app-server ${taskLabel} turn aborted`);

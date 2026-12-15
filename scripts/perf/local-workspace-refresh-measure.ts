@@ -1,17 +1,3 @@
-/**
- * Measure base-refresh reservations through projectionOperations and the real SQLite writer.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-refresh-measure.ts
- *   --output .local/refresh-candidate --iterations 2048 --workspaces 128 --active 16 --paths 1000
- * Add --revision <base-sha> for the original local-workspace-state.ts producer.
- * Run fresh processes in AB/BA order, with --instrument allocation in separate passes.
- * Source hooks supply an already-read synthetic Git snapshot and count writer commands;
- * they do not replace the reservation producer, store, authority, or SQLite operations.
- * Stop after its real reservation commit, then clear that receipt through store.update.
- * Timing/allocation include acquisition and this reset; command counts separate them.
- * Idle rows receive one acquisition each. Active rows rotate through unchanged-admission
- * refreshes. Counts/minute use the declared --refreshes-per-minute rate, not elapsed time.
- * This owner microbenchmark has no Gateway clients/model turns and makes no Team claims.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -178,6 +164,7 @@ const refreshRef = `refs/openclaw/workspace-base-refresh/${"a".repeat(64)}`;
 async function refresh(owner: LocalWorkspaceOwner) {
   phase = "acquisition";
   await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async (store) => {
+    const projectionPath = await localWorkspaceProjectionPath(owner);
     const operations = projectionOperations(
       owner,
       {
@@ -188,6 +175,7 @@ async function refresh(owner: LocalWorkspaceOwner) {
         },
       },
       store.get(),
+      projectionPath,
     );
     phase = "refresh";
     await assert.rejects(operations.applyBaseRefresh(refreshRef), (error) => error === reserved);
@@ -210,14 +198,14 @@ try {
     });
   }
   for (const owner of owners) {
-    await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, (store) =>
+    await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async (store) =>
       store.create({
         worktree_id: owner.worktree.id,
         agent_id: owner.agentId,
         session_key: owner.sessionKey,
         session_id: owner.sessionId,
         lifecycle_revision: null,
-        projection_path: localWorkspaceProjectionPath(owner),
+        projection_path: await localWorkspaceProjectionPath(owner),
         base_commit: baseCommit,
         source_paths_json: sourcePaths,
         source_paths_digest: null,

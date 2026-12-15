@@ -1,13 +1,3 @@
-/**
- * GitHub JSON owner proof with a loopback mock server, 40 resources and two credentials.
- * node --import ./scripts/tsx.mjs scripts/perf/github-conditional-json-measure.ts <module.ts> [3000] [--allocations]
- * Run base/candidate in AB/BA order. Warm each representation before measuring.
- * Acceptance: identical results, zero warm 304 body/parse/quota work, lower CPU and
- * sampled allocation per poll. Allocation passes are separate from timing/GC passes.
- * The mock models authenticated GitHub 304 primary-quota exemption, not live billing.
- * Optional --expose-gc reports post-work retained heap in a separate run.
- * No Gateway/Team load or real credentials; server and client CPU are both included.
- */
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";

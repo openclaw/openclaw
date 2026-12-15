@@ -1,46 +1,54 @@
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
-// Curated Talk home: realtime provider/model/voice pickers driven by
-// talk.catalog, above the embedded talk schema editor (see memory.ts for the
-// same curated-rows-above-schema shape). The pickers and the raw form patch the
-// same config draft, so both stay in sync without narrowing the schema.
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { JSX } from "@solidjs/web";
-import { createMemo, Errored, Loading, Show } from "solid-js";
+import { createMemo, createSignal, Errored, Loading, Show } from "solid-js";
 import type {
   NativeDeviceSettingsSnapshot,
   NativeDeviceSettingsCapability,
 } from "../../app/native-device-settings.ts";
+import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
+import { Picker } from "../../components/select-picker.ts";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
+import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
+import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
   SettingsPage,
   SettingsRow,
   SettingsSection,
-  SettingsSegmented,
   SettingsStatus,
-  SettingsValue,
+  SettingsToggleRow,
+  SettingsUnavailable,
 } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
+import { configSettingId } from "../../lib/config-setting-id.ts";
+import { formatUiError } from "../../lib/format-error.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { liveValue } from "../../lib/reactive/live-value.ts";
+import { projectTheme } from "../../lib/reactive/theme.ts";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
 import { DeviceTalk, VoiceWakeEditor, type VoiceWakeEditorState } from "./talk-device.tsx";
 import { resolveTalkModelFamilySettings, type TalkRealtimeSelection } from "./talk-schema.ts";
+import { talkProviderStatus, talkProviderStatusLabel } from "./talk-status.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
 export type TalkRealtimeProviderOption = TalkCatalogResult["realtime"]["providers"][number];
 
-/**
- * Catalog as the page knows it. `loading`/`unavailable` keep an unread catalog
- * from rendering as a decided "not configured"; only `ready` makes claims.
- */
+export type TalkTranscriptionParts = { talk: boolean; voiceNotes: boolean };
+
 export type TalkCatalogState =
   | { kind: "loading" }
   | { kind: "unavailable" }
+  | { kind: "failed"; error: unknown }
   | {
       kind: "ready";
       ready: boolean;
       activeProvider: string | null;
       providers: readonly TalkRealtimeProviderOption[];
+      transcription?: TalkCatalogResult["transcription"];
+      speech?: TalkCatalogResult["speech"];
     };
 
 type TalkViewProps = {
@@ -50,26 +58,32 @@ type TalkViewProps = {
   voiceWake?: {
     readState: () => VoiceWakeEditorState;
     scope?: object | null;
+    readPending: boolean;
     saving: boolean;
-    readWriteResult: () => void;
-    onInput: (text: string) => void;
+    canRetry: boolean;
     onRetry: () => void;
+    onInput: (text: string) => void;
+    onRefresh: () => boolean;
   };
   selection: TalkRealtimeSelection;
   catalog: TalkCatalogState;
   catalogScope?: object | null;
   modelDefaultPending?: boolean;
   configBusy: boolean;
+  settingsDisclosed?: boolean;
+  agentSettings?: JSX.Element;
+  splitVoice?: (catalog: () => TalkCatalogState) => JSX.Element;
+  liveTuning?: JSX.Element;
+  onModeChange?: (mode: "realtime" | "stt-tts" | "transcription") => void;
   onProviderChange: (providerId: string | null) => void;
   onModelChange: (model: string | null) => void;
   onVoiceChange: (voice: string | null) => void;
-  /** Embedded schema editor for the full `talk` section. */
+  transcription?: (catalog: () => TalkCatalogState, parts: TalkTranscriptionParts) => JSX.Element;
   editor: JSX.Element;
 };
 
 const TALK_PICKER_UNSET = "";
 
-/** Config may name a provider by alias; pickers always speak canonical ids. */
 function findProviderOption(
   providers: readonly TalkRealtimeProviderOption[],
   providerId: string | null,
@@ -82,13 +96,6 @@ function findProviderOption(
   );
 }
 
-/**
- * The provider whose models/voices the pickers offer: the explicitly
- * configured one, else the catalog's credential-based auto-selection. An
- * explicit provider the catalog cannot resolve returns no option — falling
- * back to the active provider would offer another provider's models and let a
- * "Provider default" reset clear that unrelated provider's entry.
- */
 export function selectedTalkProviderOption(
   catalog: TalkCatalogState,
   selection: TalkRealtimeSelection,
@@ -99,11 +106,6 @@ export function selectedTalkProviderOption(
   return findProviderOption(catalog.providers, selection.provider || catalog.activeProvider);
 }
 
-/**
- * Raw config keys under talk.realtime.providers that belong to the selected
- * provider: the configured spelling plus the canonical id and its aliases.
- * Used both to read effective fallback values and to clear them on reset.
- */
 export function talkProviderConfigKeys(
   selection: TalkRealtimeSelection,
   option: TalkRealtimeProviderOption | undefined,
@@ -115,7 +117,6 @@ export function talkProviderConfigKeys(
   );
 }
 
-/** Effective model/voice: top-level override, else the provider entry value. */
 export function effectiveTalkValues(
   selection: TalkRealtimeSelection,
   option: TalkRealtimeProviderOption | undefined,
@@ -130,41 +131,115 @@ export function effectiveTalkValues(
   return { model, speakerVoice };
 }
 
-function StatusRow(props: TalkViewProps) {
+type ReadinessGroup = {
+  ready?: boolean;
+  activeProvider?: string;
+  providers: readonly { id: string; label?: string; configured?: boolean }[];
+};
+
+function ReadinessRow(props: {
+  title: string;
+  generalRoute?: boolean;
+  catalog: TalkCatalogState;
+  group: (catalog: Extract<TalkCatalogState, { kind: "ready" }>) => ReadinessGroup | undefined;
+}) {
   const status = () => {
     const catalog = props.catalog;
     if (catalog.kind !== "ready") {
       return {
         description:
-          catalog.kind === "unavailable" ? t("talkPage.status.unavailableHint") : undefined,
+          catalog.kind === "failed"
+            ? formatUiError(catalog.error, t("talkPage.status.catalogFailedHint"))
+            : catalog.kind === "unavailable"
+              ? t("talkPage.status.unavailableHint")
+              : undefined,
         kind: "muted" as const,
         label: t(catalog.kind === "loading" ? "common.loading" : "talkPage.status.unavailable"),
       };
     }
+    const group = props.group(catalog);
+    const active = group?.activeProvider;
+    if (!active && group && props.generalRoute) {
+      return {
+        description: undefined,
+        kind: "muted" as const,
+        label: t("talkPage.revamp.generalSpeech"),
+      };
+    }
+    const entry = group?.providers.find(({ id }) => id === active);
+    const name = active ? (entry?.label ?? providerDisplayLabel(active)) : undefined;
+    const state = entry
+      ? talkProviderStatus(group, entry)
+      : group?.ready
+        ? "ready"
+        : "notConfigured";
+    const ready = state === "ready" || state === "configured";
     return {
-      description: catalog.activeProvider
-        ? t("talkPage.status.activeProvider", { provider: catalog.activeProvider })
-        : t("talkPage.status.noProvider"),
-      kind: catalog.ready ? ("ok" as const) : ("warn" as const),
-      label: t(catalog.ready ? "talkPage.status.ready" : "talkPage.status.notReady"),
+      description: undefined,
+      kind: ready ? ("ok" as const) : ("warn" as const),
+      label: name ? `${name} · ${talkProviderStatusLabel(state)}` : talkProviderStatusLabel(state),
     };
   };
-  // The first catalog reply supplies this line without moving the schema editor below it.
   return (
     <SettingsRow
-      title={t("talkPage.status.title")}
-      description={status().description ?? "\u00a0"}
+      info
+      title={props.title}
+      description={status().description}
       control={<SettingsStatus kind={status().kind} label={status().label} />}
     />
   );
 }
 
-function ConfiguredTalkValue(props: { field: "provider" | "model" | "voice"; value: string }) {
+function TalkSettingRow(props: {
+  field: "provider" | "model" | "voice";
+  description?: JSX.Element;
+  info?: true;
+  control: JSX.Element;
+}) {
   return (
     <SettingsRow
+      setting={
+        props.info
+          ? undefined
+          : props.field === "voice"
+            ? "talk.realtime.speakerVoice"
+            : props.field === "model"
+              ? "talk.realtime.model"
+              : "talk.realtime.provider"
+      }
+      info={props.info}
       title={t(`talkPage.${props.field}.title`)}
-      description={t(`talkPage.${props.field}.description`)}
-      control={<SettingsValue mono value={props.value} />}
+      description={
+        props.description ?? (props.field === "voice" ? t("talkPage.voice.description") : undefined)
+      }
+      control={props.control}
+    />
+  );
+}
+
+function TalkTextRow(props: {
+  field: "provider" | "model" | "voice";
+  value: string | null;
+  placeholder: string;
+  disabled: boolean;
+  description?: JSX.Element;
+  onChange: (value: string | null) => void;
+}) {
+  const value = createMemo(() => props.value ?? "");
+  return (
+    <TalkSettingRow
+      field={props.field}
+      description={props.description}
+      control={
+        <input
+          aria-label={t(`talkPage.${props.field}.title`)}
+          class="settings-input"
+          disabled={props.disabled}
+          ref={liveValue(value)}
+          placeholder={props.placeholder}
+          onChange={(event) => props.onChange(event.currentTarget.value.trim() || null)}
+        />
+      }
     />
   );
 }
@@ -172,37 +247,87 @@ function ConfiguredTalkValue(props: { field: "provider" | "model" | "voice"; val
 function ProviderRow(props: TalkViewProps) {
   const providers = () => (props.catalog.kind === "ready" ? props.catalog.providers : []);
   const selected = () => findProviderOption(providers(), props.selection.provider);
-  // A disabled plugin's configured id must stay visible rather than becoming Auto.
   const unknownConfigured = () =>
     props.selection.provider && !selected() ? props.selection.provider : null;
+  const activeLabel = () =>
+    props.catalog.kind === "ready"
+      ? findProviderOption(providers(), props.catalog.activeProvider)?.label
+      : undefined;
+  const autoLabel = () =>
+    activeLabel()
+      ? t("talkPage.provider.autoNamed", { provider: activeLabel()! })
+      : t("talkPage.provider.auto");
+  const route = () => {
+    const option = selectedTalkProviderOption(props.catalog, props.selection);
+    const authRoute = option?.authRoute;
+    if (!authRoute) {
+      return undefined;
+    }
+    const model = effectiveTalkValues(props.selection, option).model ?? option?.defaultModel;
+    const label = t(
+      authRoute === "api-key" ? "talkPage.provider.routeApiKey" : "talkPage.provider.routeSignIn",
+    );
+    return model ? `${label} · ${model}` : label;
+  };
+  const [editingCustom, setEditingCustom] = createSignal(false);
+  const customValue = "\0custom";
   const options = createMemo(() => [
-    ...providers().map((provider) => ({ value: provider.id, label: provider.label })),
-    ...(unknownConfigured() ? [{ value: unknownConfigured()!, label: unknownConfigured()! }] : []),
-    { value: TALK_PICKER_UNSET, label: t("talkPage.provider.auto") },
+    { value: TALK_PICKER_UNSET, label: autoLabel() },
+    ...providers().map((provider) => ({
+      value: provider.id,
+      label: provider.label,
+      description: talkProviderStatusLabel(
+        talkProviderStatus(
+          props.catalog.kind === "ready"
+            ? { ready: props.catalog.ready, activeProvider: props.catalog.activeProvider }
+            : undefined,
+          provider,
+        ),
+      ),
+    })),
+    { value: customValue, label: t("talkPage.provider.custom") },
   ]);
   return (
     <>
-      {providers().length === 0 ? (
-        <ConfiguredTalkValue
+      <Show when={providers().length > 0}>
+        <TalkSettingRow
           field="provider"
-          value={props.selection.provider ?? t("talkPage.provider.auto")}
-        />
-      ) : (
-        <SettingsRow
-          title={t("talkPage.provider.title")}
-          description={t("talkPage.provider.description")}
-          stacked
+          info={editingCustom() || unknownConfigured() ? true : undefined}
+          description={route() ?? "\u00a0"}
           control={
-            <SettingsSegmented
-              value={selected()?.id ?? unknownConfigured() ?? TALK_PICKER_UNSET}
-              options={options()}
-              disabled={props.configBusy}
-              ariaLabel={t("talkPage.provider.title")}
-              onChange={(value) => props.onProviderChange(value || null)}
+            <Picker
+              params={{
+                label: t("talkPage.provider.title"),
+                value:
+                  editingCustom() || unknownConfigured()
+                    ? customValue
+                    : (selected()?.id ?? TALK_PICKER_UNSET),
+                options: options(),
+                disabled: props.configBusy,
+                onChange: (value) => {
+                  setEditingCustom(value === customValue);
+                  if (value !== customValue) {
+                    props.onProviderChange(value || null);
+                  }
+                },
+              }}
             />
           }
         />
-      )}
+      </Show>
+      <Show when={providers().length === 0 || editingCustom() || unknownConfigured()}>
+        <TalkTextRow
+          field="provider"
+          value={props.selection.provider}
+          description={providers().length === 0 ? "\u00a0" : undefined}
+          placeholder={t("talkPage.provider.auto")}
+          disabled={props.configBusy}
+          onChange={(value) => {
+            setEditingCustom(false);
+            props.onProviderChange(value);
+          }}
+        />
+      </Show>
     </>
   );
 }
@@ -235,21 +360,31 @@ function ModelRow(props: TalkViewProps) {
   return (
     <>
       {provider() ? (
-        <SettingsRow
-          title={t("talkPage.model.title")}
-          description={t("talkPage.model.description")}
+        <TalkSettingRow
+          field="model"
           control={
             <ModelPicker
               label={t("talkPage.model.title")}
               value={model() ?? TALK_PICKER_UNSET}
               options={options()}
               disabled={props.configBusy}
+              custom={{
+                label: t("talkPage.model.custom"),
+                placeholder: provider()?.defaultModel ?? "",
+                commit: "change",
+              }}
               onChange={(value) => props.onModelChange(value || null)}
             />
           }
         />
       ) : (
-        <ConfiguredTalkValue field="model" value={model() ?? t("talkPage.model.default")} />
+        <TalkTextRow
+          field="model"
+          value={model()}
+          placeholder={t("talkPage.model.default")}
+          disabled={props.configBusy}
+          onChange={props.onModelChange}
+        />
       )}
     </>
   );
@@ -259,7 +394,6 @@ function VoiceRow(props: TalkViewProps) {
   const state = createMemo(() => {
     const provider = selectedTalkProviderOption(props.catalog, props.selection);
     const { model, speakerVoice: voice } = effectiveTalkValues(props.selection, provider);
-    // Explicit reset uses public defaults until the config revision acknowledges it.
     const publicModel = props.modelDefaultPending ? provider?.defaultModel : model;
     const publicVoices = provider?.voicesByModel?.[publicModel ?? ""];
     const family = resolveTalkModelFamilySettings(provider, model);
@@ -295,19 +429,30 @@ function VoiceRow(props: TalkViewProps) {
   return (
     <>
       {state().voices.length === 0 ? (
-        <ConfiguredTalkValue field="voice" value={state().voice ?? t("talkPage.voice.default")} />
+        <TalkTextRow
+          field="voice"
+          value={state().voice}
+          placeholder={t("talkPage.voice.default")}
+          disabled={props.configBusy}
+          onChange={props.onVoiceChange}
+        />
       ) : (
-        <SettingsSelectRow
-          title={t("talkPage.voice.title")}
+        <TalkSettingRow
+          field="voice"
           description={
             state().unsupported
               ? t("talkPage.voice.unsupportedDefault")
               : t("talkPage.voice.description")
           }
-          value={state().voice ?? TALK_PICKER_UNSET}
-          options={state().options}
-          disabled={props.configBusy}
-          onChange={(value) => props.onVoiceChange(value || null)}
+          control={
+            <SettingsSelect
+              aria-label={t("talkPage.voice.title")}
+              value={state().voice ?? TALK_PICKER_UNSET}
+              options={state().options}
+              disabled={props.configBusy}
+              onChange={(event) => props.onVoiceChange(event.currentTarget.value || null)}
+            />
+          }
         />
       )}
     </>
@@ -325,6 +470,7 @@ function ModelFamilyRow(props: TalkViewProps) {
     <Show when={settings()}>
       {(family) => (
         <SettingsRow
+          info
           title={t(family().hint.titleKey)}
           description={t(family().hint.descriptionKey)}
           control={
@@ -344,7 +490,6 @@ function ModelFamilyRow(props: TalkViewProps) {
 function TalkCatalogRows(props: TalkViewProps) {
   return (
     <>
-      <StatusRow {...props} />
       <ProviderRow {...props} />
       <ModelRow {...props} />
       <VoiceRow {...props} />
@@ -353,10 +498,160 @@ function TalkCatalogRows(props: TalkViewProps) {
   );
 }
 
+function scrollToExpandedTalkContent(event: MouseEvent) {
+  const summary = event.target instanceof Element ? event.target.closest("summary") : null;
+  const disclosure = summary?.parentElement;
+  if (!(disclosure instanceof HTMLDetailsElement) || disclosure.open) {
+    return;
+  }
+  requestAnimationFrame(() => {
+    if (disclosure.open && disclosure.isConnected) {
+      summary?.nextElementSibling?.scrollIntoView({
+        block: "nearest",
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "instant"
+          : "smooth",
+      });
+    }
+  });
+}
+
 export function Talk(props: TalkViewProps) {
+  const application = useOptionalApplication();
+  const theme = application?.theme ? projectTheme(application.theme) : undefined;
+  const [standalone, setChimes] = createSignal(loadSettings());
+  const chimes = () => (theme ? theme.preferences.read() : standalone());
+  const updateChime = (
+    key: "talkChimeStart" | "talkChimeEnd" | "talkChimeReply",
+    enabled: boolean,
+  ) => {
+    const patch = { [key]: enabled };
+    patchSettings(patch);
+    setChimes((current) => ({ ...current, ...patch }));
+  };
+  const splitMode = createMemo(() => props.selection.mode === "stt-tts");
+  const speechToTextMode = createMemo(
+    () => splitMode() || props.selection.mode === "transcription",
+  );
+  const readinessRows = () => (
+    <Errored fallback={(error) => readinessFor({ kind: "failed", error: error() })}>
+      <Loading on={props.catalogScope} fallback={readinessFor({ kind: "loading" })}>
+        {readinessFor(props.catalog)}
+      </Loading>
+    </Errored>
+  );
+  const readinessFor = (catalog: TalkCatalogState) =>
+    speechToTextMode() ? (
+      <>
+        <ReadinessRow
+          title={t("talkPage.transcription.title")}
+          catalog={catalog}
+          group={(ready) => ready.transcription}
+        />
+        <Show when={splitMode()}>
+          <ReadinessRow
+            title={t("talkPage.revamp.voice")}
+            catalog={catalog}
+            generalRoute
+            group={(ready) => ready.speech}
+          />
+        </Show>
+      </>
+    ) : (
+      <ReadinessRow
+        title={t("talkPage.revamp.hearingVoice")}
+        catalog={catalog}
+        group={(ready) => ({
+          ready: ready.ready,
+          activeProvider: ready.activeProvider ?? undefined,
+          providers: ready.providers,
+        })}
+      />
+    );
+  const liveVoiceSettings = () => (
+    <SettingsSection title={t("talkPage.voiceSection.title")}>
+      <Errored
+        fallback={(error) => (
+          <TalkCatalogRows {...props} catalog={{ kind: "failed", error: error() }} />
+        )}
+      >
+        <Loading
+          on={props.catalogScope}
+          fallback={<TalkCatalogRows {...props} catalog={{ kind: "loading" }} />}
+        >
+          <TalkCatalogRows {...props} />
+        </Loading>
+      </Errored>
+      {props.liveTuning}
+    </SettingsSection>
+  );
+  const transcriptionSection = (parts: TalkTranscriptionParts) =>
+    props.transcription && (
+      <Errored
+        fallback={(error) =>
+          props.transcription!(() => ({ kind: "failed", error: error() }), parts)
+        }
+      >
+        <Loading
+          on={props.catalogScope}
+          fallback={props.transcription(() => ({ kind: "loading" }), parts)}
+        >
+          {props.transcription(() => props.catalog, parts)}
+        </Loading>
+      </Errored>
+    );
+  const voiceSection = () =>
+    props.splitVoice && (
+      <Errored fallback={() => props.splitVoice!(() => ({ kind: "unavailable" }))}>
+        <Loading on={props.catalogScope} fallback={props.splitVoice(() => ({ kind: "loading" }))}>
+          {props.splitVoice(() => props.catalog)}
+        </Loading>
+      </Errored>
+    );
+  const liveSettings = () => (
+    <>
+      {liveVoiceSettings()}
+      {transcriptionSection({ talk: false, voiceNotes: true })}
+    </>
+  );
+  const splitSettings = (voiceNotes: boolean, speak: boolean) => (
+    <>
+      {transcriptionSection({ talk: true, voiceNotes })}
+      {speak && voiceSection()}
+    </>
+  );
   return (
-    <section class="talk-page">
+    <section class="talk-page" onClick={scrollToExpandedTalkContent}>
       <SettingsPage>
+        <Show
+          when={props.settingsDisclosed !== false}
+          fallback={
+            <SettingsSection>
+              <SettingsUnavailable message={t("configView.readRestricted")} />
+            </SettingsSection>
+          }
+        >
+          <SettingsSection title={t("talkPage.revamp.modeSection")}>
+            <SettingsSelectRow
+              setting={configSettingId(["talk", "realtime", "mode"])}
+              title={t("talkPage.revamp.mode")}
+              value={props.selection.mode ?? "realtime"}
+              options={[
+                { value: "realtime", label: t("talkPage.revamp.live") },
+                { value: "stt-tts", label: t("talkPage.revamp.split") },
+                { value: "transcription", label: t("talkPage.transcription.title") },
+              ]}
+              disabled={props.configBusy || !props.onModeChange}
+              onChange={(mode) => {
+                if (mode === "realtime" || mode === "stt-tts" || mode === "transcription") {
+                  props.onModeChange?.(mode);
+                }
+              }}
+            />
+            {readinessRows()}
+          </SettingsSection>
+          {props.agentSettings}
+        </Show>
         <DeviceTalk
           capability={props.nativeDeviceSettings}
           snapshot={props.nativeDeviceSnapshot}
@@ -366,29 +661,57 @@ export function Talk(props: TalkViewProps) {
           <VoiceWakeEditor
             readState={props.voiceWake.readState}
             scope={props.voiceWake.scope}
+            readPending={props.voiceWake.readPending}
             saving={props.voiceWake.saving}
-            readWriteResult={props.voiceWake.readWriteResult}
-            onInput={props.voiceWake.onInput}
+            canRetry={props.voiceWake.canRetry}
             onRetry={props.voiceWake.onRetry}
+            onInput={props.voiceWake.onInput}
+            onRefresh={props.voiceWake.onRefresh}
           />
         )}
-        <SettingsSection
-          title={t("talkPage.voiceSection.title")}
-          description={t("talkPage.voiceSection.description")}
-        >
-          <Errored
-            fallback={(_error) => <TalkCatalogRows {...props} catalog={{ kind: "unavailable" }} />}
+        <Show when={props.settingsDisclosed !== false}>
+          <Show when={speechToTextMode()} fallback={liveSettings()}>
+            {splitSettings(true, splitMode())}
+          </Show>
+          <SettingsDisclosure
+            info
+            sections
+            title={t(speechToTextMode() ? "talkPage.voiceSection.title" : "talkPage.revamp.split")}
           >
-            <Loading
-              on={props.catalogScope}
-              fallback={<TalkCatalogRows {...props} catalog={{ kind: "loading" }} />}
-            >
-              <TalkCatalogRows {...props} />
-            </Loading>
-          </Errored>
+            <Show when={speechToTextMode()} fallback={splitSettings(false, true)}>
+              {liveVoiceSettings()}
+            </Show>
+          </SettingsDisclosure>
+        </Show>
+        <SettingsSection title={t("talkPage.chimesSection.title")}>
+          <SettingsToggleRow
+            setting="local.talkChimeStart"
+            title={t("talkPage.chimeStart")}
+            checked={chimes().talkChimeStart === true}
+            onChange={(enabled) => updateChime("talkChimeStart", enabled)}
+          />
+          <SettingsToggleRow
+            setting="local.talkChimeEnd"
+            title={t("talkPage.chimeEnd")}
+            checked={chimes().talkChimeEnd === true}
+            onChange={(enabled) => updateChime("talkChimeEnd", enabled)}
+          />
+          {}
+          <SettingsToggleRow
+            setting="local.talkChimeReply"
+            title={t("talkPage.chimeReply")}
+            description={splitMode() ? undefined : t("talkPage.chimeReplyLive")}
+            checked={splitMode() && chimes().talkChimeReply === true}
+            disabled={!splitMode()}
+            onChange={(enabled) => updateChime("talkChimeReply", enabled)}
+          />
         </SettingsSection>
       </SettingsPage>
-      {props.editor}
+      <Show when={props.settingsDisclosed !== false}>
+        <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>
+          {props.editor}
+        </SettingsDisclosure>
+      </Show>
     </section>
   );
 }

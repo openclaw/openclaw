@@ -544,8 +544,6 @@ async function runVitestJsonReport(params: RunVitestParams) {
     env: {
       ...process.env,
       ...params.env,
-      // The JSON reporter can stay silent for the entire config. The profiler
-      // owns the wall-clock timeout and process-group cleanup for this child.
       OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS: "0",
     },
     killGraceMs: params.killGraceMs,
@@ -741,16 +739,22 @@ function withUniqueLabels<Plan extends { label: string }>(plans: Plan[]) {
     totals.set(plan.label, (totals.get(plan.label) ?? 0) + 1);
   }
   const seen = new Map<string, number>();
+  const reserved = new Set(totals.keys());
   return plans.map((plan) => {
     const total = totals.get(plan.label) ?? 0;
     if (total <= 1) {
       return plan;
     }
-    const index = (seen.get(plan.label) ?? 0) + 1;
+    let index = seen.get(plan.label) ?? 0;
+    let label: string;
+    do {
+      label = `${plan.label}-${++index}`;
+    } while (reserved.has(label));
     seen.set(plan.label, index);
+    reserved.add(label);
     return {
       ...plan,
-      label: `${plan.label}-${index}`,
+      label,
     };
   });
 }
@@ -773,21 +777,20 @@ export function resolveRunPlans(args: TestGroupReportArgs): TestGroupRunPlan[] {
   if (args.reports.length > 0) {
     return [];
   }
-  if (args.fullSuite) {
-    return withUniqueLabels(
-      buildFullSuiteLeafRunPlans().map((plan) => ({
-        config: plan.config,
-        forwardedArgs: plan.forwardedArgs ?? [],
-        label: normalizeConfigLabel(plan.config),
-      })),
-    );
-  }
   const configs = args.configs.length > 0 ? args.configs : ["test/vitest/vitest.unit.config.ts"];
-  return configs.map((config) => ({
-    config,
-    forwardedArgs: [],
-    label: normalizeConfigLabel(config),
-  }));
+  return withUniqueLabels(
+    args.fullSuite
+      ? buildFullSuiteLeafRunPlans().map((plan) => ({
+          config: plan.config,
+          forwardedArgs: plan.forwardedArgs ?? [],
+          label: normalizeConfigLabel(plan.config),
+        }))
+      : configs.map((config) => ({
+          config,
+          forwardedArgs: [],
+          label: normalizeConfigLabel(config),
+        })),
+  );
 }
 
 export function resolveFullSuiteVitestEnv(
@@ -830,11 +833,6 @@ function hasExplicitIsolationArg(args: string[]) {
   );
 }
 
-/**
- * Gives full-suite duration reports one process lifetime per test file.
- * This prevents unrelated retained module graphs and GC pauses from being
- * attributed to whichever assertion happens to run next in a shared worker.
- */
 export function resolveReportVitestArgs(
   args: Pick<TestGroupReportArgs, "fullSuite" | "vitestArgs">,
 ) {
@@ -901,11 +899,11 @@ export async function runReportPlans(params: {
 
   const results = await pMap(
     runSpecs,
-    async (plan) => {
+    async (plan, index) => {
       if (exitCode !== 0) {
         return null;
       }
-      const slug = sanitizePathSegment(plan.label);
+      const slug = `${index + 1}-${sanitizePathSegment(plan.label)}`;
       const run = await runVitest({
         ...plan,
         logPath: path.join(params.logDir, `${slug}.log`),
@@ -997,9 +995,14 @@ async function main() {
   let failed = false;
   let exitCode = 0;
 
-  for (const reportPath of args.reports) {
+  for (const { reportPath, label } of withUniqueLabels(
+    args.reports.map((inputPath) => ({
+      reportPath: inputPath,
+      label: normalizeConfigLabel(path.basename(inputPath).replace(/\.json$/u, "")),
+    })),
+  )) {
     runEntries.push({
-      config: path.basename(reportPath).replace(/\.json$/u, ""),
+      config: label,
       reportPath: path.resolve(reportPath),
     });
   }

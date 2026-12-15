@@ -69,7 +69,6 @@ test("dock creation retains human access and sandboxing through discovery and ex
   });
   await request("sessions.get", { key: dockKey });
 
-  // Adoption cannot rewrite either a legacy conversation or a dock's creation stamp.
   for (const [key, createdSurface] of [
     [normalKey, undefined],
     [dockKey, "plugin-dock"],

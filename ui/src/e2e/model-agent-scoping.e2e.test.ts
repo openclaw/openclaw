@@ -1,4 +1,3 @@
-// Control UI browser proof covers explicit agent ownership for automatic model reads.
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { installMockGateway, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
@@ -54,13 +53,10 @@ suite.define(() => {
 
       await page.goto(`${suite.server.baseUrl}debug`);
       await gateway.waitForRequest("connect");
-      // A cold shell needs hello before it can commit the Debug route.
       await gateway.resolveDeferred("connect");
       await waitForControlUiRoute(page, { pathname: "/debug", routeId: "debug" });
       expect(await gateway.getRequests("connect")).toHaveLength(1);
       await gateway.waitForRequest("models.list");
-      const modelsListCount = (await gateway.getRequests("models.list")).length;
-      const authStatusCount = (await gateway.getRequests("models.authStatus")).length;
       await evaluateControlUiContext(page, (context) => {
         context.navigate("model-providers", {
           pathname: "/settings/model-providers",
@@ -70,12 +66,13 @@ suite.define(() => {
         pathname: "/settings/model-providers",
         routeId: "model-providers",
       });
-      await expect
-        .poll(async () => (await gateway.getRequests("models.authStatus")).length)
-        .toBeGreaterThan(authStatusCount);
-      await expect
-        .poll(async () => (await gateway.getRequests("models.list")).length)
-        .toBeGreaterThan(modelsListCount);
+      await gateway.waitForRequest("models.authStatus");
+      const primaryModel = page
+        .locator(".model-providers__defaults .picker-select__trigger")
+        .first();
+      await primaryModel.click();
+      await page.locator('[role="option"][data-value="openai/writer-model"]').waitFor();
+      await page.keyboard.press("Escape");
 
       const modelRequests = [
         ...(await gateway.getRequests("models.list")),

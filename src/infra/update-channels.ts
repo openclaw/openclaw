@@ -1,47 +1,30 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { parse as parseSemver, type SemVer } from "semver";
-import { compareOpenClawReleaseVersions } from "./npm-registry-spec.js";
-import { compareValidSemver, normalizeLegacyDotBetaVersion } from "./semver.js";
+import { compareSemverStrings } from "./npm-registry-spec.js";
+import { normalizeLegacyDotBetaVersion } from "./semver.js";
 import type { UpdateInstallKind } from "./update-install-kind.js";
 
 const UPDATE_CHANNELS = ["stable", "extended-stable", "beta", "dev"] as const;
 
-/** Release stream used to choose registry tags and update policy defaults. */
 export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
-/** Evidence source that decided the effective update channel. */
 type UpdateChannelSource = "config" | "git-tag" | "git-branch" | "installed-version" | "default";
 
-/** Default channel for npm/package installs when no config or version signal overrides it. */
 export const DEFAULT_PACKAGE_CHANNEL: UpdateChannel = "stable";
-/** Default channel for source installs where branch metadata is unavailable. */
 export const DEFAULT_GIT_CHANNEL: UpdateChannel = "dev";
-/** Machine-readable validation failure when a tag override conflicts with the exact extended-stable contract. */
-export const EXTENDED_STABLE_TAG_UNSUPPORTED_REASON = "extended-stable-tag-unsupported";
-/**
- * Env var carrying the *effective* update channel into `openclaw update finalize`
- * (e.g. the git/dev channel a source update actually ran on) without making it a
- * *requested* channel. Convergence uses it as a fallback; it is never persisted
- * to `update.channel`. Mirrors the CLI post-core resume's effective/requested
- * channel split (`OPENCLAW_UPDATE_POST_CORE_CHANNEL` vs `…_REQUESTED_CHANNEL`).
- */
 export const UPDATE_EFFECTIVE_CHANNEL_ENV = "OPENCLAW_UPDATE_EFFECTIVE_CHANNEL";
-/** Git branch that represents the development update stream. */
 export const DEV_BRANCH = "main";
 
-/** Normalizes config or CLI channel input to a supported update channel. */
 export function normalizeUpdateChannel(value?: string | null): UpdateChannel | null {
   const normalized = normalizeOptionalLowercaseString(value);
   return UPDATE_CHANNELS.find((channel) => channel === normalized) ?? null;
 }
 
-/** Maps an OpenClaw update channel to the npm dist-tag used for package lookups. */
 export function channelToNpmTag(channel: UpdateChannel): string {
   return channel === "extended-stable" || channel === "beta" || channel === "dev"
     ? channel
     : "latest";
 }
 
-/** Beta follows the newest published beta or stable version, including plugin packages. */
 export function selectNpmChannelVersion<T extends { version: string | null }>(
   beta: T,
   latest: T,
@@ -52,21 +35,14 @@ export function selectNpmChannelVersion<T extends { version: string | null }>(
   if (!beta.version) {
     return latest;
   }
-  const comparison =
-    compareOpenClawReleaseVersions(beta.version, latest.version) ??
-    compareValidSemver(
-      normalizeLegacyDotBetaVersion(beta.version),
-      normalizeLegacyDotBetaVersion(latest.version),
-    );
+  const comparison = compareSemverStrings(beta.version, latest.version);
   return comparison !== null && comparison < 0 ? latest : beta;
 }
 
-/** Returns whether a version/tag explicitly targets the beta stream. */
 export function isBetaTag(tag: string): boolean {
   return /(?:^|[.-])beta(?:[.-]|$)/i.test(tag);
 }
 
-/** Monthly patches 33+ are reserved, including unsupported correction/build variants. */
 function hasExtendedStablePatch(parsed: SemVer | null): parsed is SemVer {
   return (
     parsed !== null &&
@@ -78,7 +54,6 @@ function hasExtendedStablePatch(parsed: SemVer | null): parsed is SemVer {
   );
 }
 
-/** Returns whether a final monthly release belongs to the extended-stable line. */
 function isExtendedStableReleaseVersion(version: string): boolean {
   const parsed = parseSemver(version.trim());
   return (
@@ -86,7 +61,6 @@ function isExtendedStableReleaseVersion(version: string): boolean {
   );
 }
 
-/** Detects prerelease tags, including legacy dot-beta tags and named prerelease channels. */
 function isPrereleaseTag(tag: string): boolean {
   const parsed = parseSemver(normalizeLegacyDotBetaVersion(tag));
   if (parsed) {
@@ -97,12 +71,10 @@ function isPrereleaseTag(tag: string): boolean {
   );
 }
 
-/** Returns whether a tag should be treated as a stable release candidate for updates. */
 export function isStableTag(tag: string): boolean {
   return !hasExtendedStablePatch(parseSemver(tag.trim())) && !isPrereleaseTag(tag);
 }
 
-/** Resolves registry update channel for package checks, preserving beta installs by default. */
 export function resolveRegistryUpdateChannel(params: {
   configChannel?: UpdateChannel | null;
   currentVersion?: string | null;
@@ -119,14 +91,12 @@ export function resolveRegistryUpdateChannel(params: {
   return params.configChannel ?? DEFAULT_PACKAGE_CHANNEL;
 }
 
-/** Resolves the effective channel and the signal that selected it. */
 export function resolveEffectiveUpdateChannel(params: {
   configChannel?: UpdateChannel | null;
   currentVersion?: string | null;
   installKind: UpdateInstallKind;
   git?: { tag?: string | null; branch?: string | null };
 }): { channel: UpdateChannel; source: UpdateChannelSource } {
-  // A one-off package tag does not replace the operator's saved update policy.
   if (params.configChannel) {
     return { channel: params.configChannel, source: "config" };
   }
@@ -166,7 +136,6 @@ export function resolveEffectiveUpdateChannel(params: {
   return { channel: DEFAULT_PACKAGE_CHANNEL, source: "default" };
 }
 
-/** Resolves channel metadata plus display label for status and update UIs. */
 export function resolveUpdateChannelDisplay(params: {
   configChannel?: UpdateChannel | null;
   currentVersion?: string | null;

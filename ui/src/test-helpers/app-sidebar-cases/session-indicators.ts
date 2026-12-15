@@ -4,6 +4,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { reconcileSessionChanged } from "../../lib/sessions/reconcile.ts";
 import { createGatewayHarness, createSessionsHarness, mountSidebar } from "../app-sidebar.ts";
+import { sessionListResult } from "../chat-model.ts";
 import { settleLitElement } from "../lit-settle.ts";
 import { waitForFast } from "../wait-for.ts";
 import { settleRoster } from "./roster.test-support.ts";
@@ -48,16 +49,9 @@ describe("AppSidebar session indicators", () => {
     const svgKey = "agent:main:svg";
     const svgIcon = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>')}`;
     const sessions = createSessionsHarness("main", [glyphKey, emojiKey, svgKey]);
-    const result = sessions.sessions.state.result;
-    if (!result) {
-      throw new Error("expected session list");
-    }
-    const glyph = result.sessions.find((row) => row.key === glyphKey);
-    const emoji = result.sessions.find((row) => row.key === emojiKey);
-    const svg = result.sessions.find((row) => row.key === svgKey);
-    if (!glyph || !emoji || !svg) {
-      throw new Error("expected icon sessions");
-    }
+    const glyph = sessions.row(glyphKey);
+    const emoji = sessions.row(emojiKey);
+    const svg = sessions.row(svgKey);
     glyph.icon = "braces";
     emoji.icon = "🦞";
     svg.icon = svgIcon;
@@ -93,10 +87,7 @@ describe("AppSidebar session indicators", () => {
     const avatarKey = "agent:main:channel-avatar";
     const ownerKey = "agent:main:owner-fallback";
     const sessions = createSessionsHarness("main", [iconKey, avatarKey, ownerKey]);
-    const result = sessions.sessions.state.result;
-    if (!result) {
-      throw new Error("expected session list");
-    }
+    const result = sessions.result;
     for (const row of result.sessions) {
       row.createdActor = { type: "human", id: "profile-ada", label: "Ada" };
       row.owner = { actor: row.createdActor };
@@ -104,10 +95,7 @@ describe("AppSidebar session indicators", () => {
         row.channelAvatarUrl = `/__openclaw__/channel-avatar/${encodeURIComponent(row.key)}`;
       }
     }
-    const iconRow = result.sessions.find((row) => row.key === iconKey);
-    if (!iconRow) {
-      throw new Error("expected icon row");
-    }
+    const iconRow = sessions.row(iconKey);
     iconRow.icon = "🦞";
     result.owners = [
       { type: "human", id: "profile-ada", label: "Ada" },
@@ -168,14 +156,8 @@ describe("AppSidebar session indicators", () => {
     const missingUrl = `/__openclaw__/channel-avatar/${encodeURIComponent(avatarKey)}?v=old`;
     const restoredUrl = `/__openclaw__/channel-avatar/${encodeURIComponent(avatarKey)}?v=new`;
     const sessions = createSessionsHarness("main", [avatarKey]);
-    const result = sessions.sessions.state.result;
-    if (!result) {
-      throw new Error("expected session list");
-    }
-    const row = result.sessions.find((sessionRow) => sessionRow.key === avatarKey);
-    if (!row) {
-      throw new Error("expected avatar row");
-    }
+    const result = sessions.result;
+    const row = sessions.row(avatarKey);
     row.channelAvatarUrl = missingUrl;
     row.createdActor = { type: "human", id: "profile-ada", label: "Ada" };
     row.owner = { actor: row.createdActor };
@@ -207,8 +189,6 @@ describe("AppSidebar session indicators", () => {
     gatewayHarness.gateway.connection.token = "avatar-token";
     const { sidebar } = await mountSidebar(gatewayHarness.gateway, sessions.sessions);
 
-    // The pruned avatar 404s and its absence is cached under the old URL; the
-    // owner chip must keep the lead slot occupied instead of an empty circle.
     await waitForFast(() => {
       expect(fetchMock).toHaveBeenCalled();
     });
@@ -218,8 +198,6 @@ describe("AppSidebar session indicators", () => {
       expect(missingRow?.querySelector(".session-owner-chip")).not.toBeNull();
     });
 
-    // A restored/replaced backing image arrives as a new route revision; the
-    // mounted row must fetch the new URL instead of reusing the sticky 404.
     sessions.publish({
       result: reconcileSessionChanged(sessions.sessions.state.result, {
         sessionKey: avatarKey,
@@ -239,7 +217,6 @@ describe("AppSidebar session indicators", () => {
       restoredUrl,
       expect.objectContaining({ headers: { Authorization: "Bearer avatar-token" } }),
     );
-    // Once the avatar renders, the chip fallback yields to the real image.
     expect(
       sidebar.querySelector<HTMLElement>(
         `[data-session-key="${avatarKey}"] openclaw-channel-avatar > span`,
@@ -250,14 +227,8 @@ describe("AppSidebar session indicators", () => {
   it("keeps the owner chip when avatar auth is not ready", async () => {
     const avatarKey = "agent:main:avatar-auth-pending";
     const sessions = createSessionsHarness("main", [avatarKey]);
-    const result = sessions.sessions.state.result;
-    if (!result) {
-      throw new Error("expected session list");
-    }
-    const row = result.sessions.find((sessionRow) => sessionRow.key === avatarKey);
-    if (!row) {
-      throw new Error("expected avatar row");
-    }
+    const result = sessions.result;
+    const row = sessions.row(avatarKey);
     row.channelAvatarUrl = `/__openclaw__/channel-avatar/${encodeURIComponent(avatarKey)}`;
     row.createdActor = { type: "human", id: "profile-ada", label: "Ada" };
     row.owner = { actor: row.createdActor };
@@ -268,8 +239,6 @@ describe("AppSidebar session indicators", () => {
 
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
-    // No handshake and no token/password: the loader must not fetch, and the
-    // row must show the owner chip rather than an empty circle.
     const gatewayHarness = createGatewayHarness({} as GatewayBrowserClient);
     const pendingSnapshot = gatewayHarness.gateway.snapshot as { hello: unknown };
     pendingSnapshot.hello = null;
@@ -290,10 +259,7 @@ describe("AppSidebar session indicators", () => {
       const mainKey = "agent:main:main";
       const workingKey = "agent:main:working";
       const sessions = createSessionsHarness("main", [mainKey, workingKey]);
-      const result = sessions.sessions.state.result;
-      if (!result) {
-        throw new Error("expected session list");
-      }
+      const result = sessions.result;
       for (const row of result.sessions) {
         row.hasActiveRun = true;
         row.status = status;
@@ -345,12 +311,8 @@ describe("AppSidebar session indicators", () => {
     const openPullRequestKey = "agent:main:open-pr-child";
     const mergedPullRequestKey = "agent:main:merged-pr-child";
     const sessions = createSessionsHarness("main", [parentKey]);
-    sessions.list.mockResolvedValue({
-      ts: 2,
-      path: "",
-      count: 5,
-      defaults: { modelProvider: null, model: null, contextTokens: null },
-      sessions: [
+    sessions.list.mockResolvedValue(
+      sessionListResult(2, [
         {
           key: pinnedKey,
           spawnedBy: parentKey,
@@ -413,8 +375,8 @@ describe("AppSidebar session indicators", () => {
           updatedAt: 2,
           worktree: { id: "wt-merged", branch: "feature/merged", repoRoot: "/repo" },
         },
-      ],
-    });
+      ]),
+    );
     const gatewayHarness = createGatewayHarness({} as GatewayBrowserClient);
     gatewayHarness.publish({
       hello: {
@@ -423,6 +385,7 @@ describe("AppSidebar session indicators", () => {
       } as ApplicationGatewaySnapshot["hello"],
     });
     const { sidebar } = await mountSidebar(gatewayHarness.gateway, sessions.sessions);
+    sidebar.setSessionSortMode("created");
     sessions.publishList({
       result: {
         ts: 2,
@@ -447,9 +410,7 @@ describe("AppSidebar session indicators", () => {
       },
     });
     await settleLitElement(sidebar);
-    expect(
-      sidebar.querySelector("[data-child-session-toggle]")?.getAttribute("aria-expanded"),
-    ).toBe("true");
+    sidebar.querySelector<HTMLButtonElement>("[data-child-session-toggle]")!.click();
     await waitForFast(() =>
       expect(sidebar.querySelectorAll(".sidebar-recent-session--child")).toHaveLength(4),
     );
@@ -477,8 +438,6 @@ describe("AppSidebar session indicators", () => {
         ),
       ).not.toBeNull();
     });
-    // Pinning is not a status: a pinned child must lead exactly like an
-    // unpinned child in the same run/unread state.
     const pinnedRow = sidebar.querySelector(`[data-session-key="${pinnedKey}"]`);
     const runningRow = sidebar.querySelector(`[data-session-key="${runningKey}"]`);
     const pinnedLead = pinnedRow?.querySelector(".sidebar-session-indicator");
@@ -536,10 +495,7 @@ describe("AppSidebar session indicators", () => {
       mergedPullRequest: "agent:main:merged-pr",
     };
     const sessions = createSessionsHarness("main", Object.values(keys));
-    const result = sessions.sessions.state.result;
-    if (!result) {
-      throw new Error("expected session list");
-    }
+    const result = sessions.result;
     for (const row of result.sessions) {
       if (row.key === keys.forked) {
         row.forkSource = { sessionKey: "agent:main:main", sessionId: "source-session" };
@@ -577,8 +533,6 @@ describe("AppSidebar session indicators", () => {
       expect(sidebar.querySelector('[data-pull-request-state="open"]')).not.toBeNull();
       expect(sidebar.querySelector('[data-pull-request-state="merged"]')).not.toBeNull();
     });
-    // Opening chat hydrates its detailed summary from the same last-known snapshot.
-    // It must not add a second PR icon beside the sidebar's existing indicator.
     sessions.sessions.setPullRequestSummary(keys.openPullRequest, { numbers: [1], state: "open" });
     await sidebar.updateComplete;
     expect(

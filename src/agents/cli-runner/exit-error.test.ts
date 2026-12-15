@@ -9,9 +9,6 @@ const context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane"> 
   lane: "run",
 };
 
-// Production wiring: the Anthropic backend's resumeAtArg is the option name
-// (--resume-session-at), while the checkpoint uuid travels as the value the run
-// actually sent. Claude Code names that uuid when the transcript lost it.
 const RESUME_AT_ARG = "--resume-session-at";
 const CHECKPOINT_UUID = "11111111-2222-3333-4444-555555555555";
 
@@ -74,5 +71,19 @@ describe("createCliExitFailoverError resume rejection", () => {
       resumeCheckpointId: CHECKPOINT_UUID,
     });
     expect(error.reason).toBe("unknown");
+  });
+});
+
+describe("createCliExitFailoverError Claude Code login", () => {
+  it("classifies a Claude Code login that reached its time limit as an auth failure", () => {
+    const error = createCliExitFailoverError({
+      context: { ...context, provider: "claude-cli" },
+      candidates: [
+        "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs",
+      ],
+      retryEmptyFailure: false,
+    });
+    expect(error.reason).toBe("auth");
+    expect(error.status).toBe(401);
   });
 });

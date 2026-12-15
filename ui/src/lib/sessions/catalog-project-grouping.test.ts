@@ -1,10 +1,10 @@
 import { expect, it } from "vitest";
 import type { SessionCatalogSession } from "../../../../packages/gateway-protocol/src/index.ts";
+import { normalizeCatalogProjectGrouping } from "./catalog-project-grouping.ts";
 import {
   groupCatalogSessionsByPerson,
   groupCatalogSessionsByProject,
-  normalizeCatalogProjectGrouping,
-} from "./catalog-project-grouping.ts";
+} from "./catalog-session-groups.ts";
 
 type Actor = NonNullable<SessionCatalogSession["createdActor"]>;
 function attributed(

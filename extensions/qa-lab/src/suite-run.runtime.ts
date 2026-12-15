@@ -15,9 +15,8 @@ import {
   isRuntimeParityResultPass,
   runRuntimeParityScenario,
   runtimeParityCellStatus,
-  type RuntimeParityCell,
-  type RuntimeParityResult,
 } from "./runtime-parity.js";
+import type { RuntimeParityCell, RuntimeParityResult } from "./runtime-parity.types.js";
 import { readQaBootstrapScenarioCatalog } from "./scenario-catalog.js";
 import { expandQaScenarioExecutionCells } from "./scenario-lane.js";
 import { invalidateQaSuiteArtifactGeneration } from "./suite-artifacts.js";
@@ -114,7 +113,6 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
       }),
     }),
   };
-  // Preparation copies params, so carry the child's publication ownership to the new object.
   if (isQaSuiteNestedRun(params)) {
     markQaSuiteNestedRun(preparedParams);
   }
@@ -179,7 +177,6 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
     const parityParams = {
       ...preparedParams,
       ...context,
-      // Each parity child adds its scenario plugins during its own preparation.
       enabledPluginIds: params.enabledPluginIds,
       runtimePair: params.runtimePair,
     };
@@ -212,8 +209,6 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
     const startedScenarioIndexes = new Set<number>();
     try {
       if (parityParams.channelDriver === "live") {
-        // The parent only contributes aggregate metadata; release its exclusive
-        // live credential before runtime cells acquire the same transport lease.
         await transportFactoryResult.cleanupWithoutGateway();
         parentTransportCleaned = true;
       }
@@ -236,8 +231,6 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
             anchor.id,
             comparisonId,
           );
-          // Each comparison owns two independent runtime instances. Its retry
-          // retires this whole bundle without rewriting captured child history.
           const cells = await createQaSuiteEvidenceInvocation(
             {
               evidenceAnchors: parityParams.runtimePair.map(() => ({
@@ -277,8 +270,6 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
                     cellIndex,
                     rebaseQaSuiteEvidence(childEvidence, cellOutputDir, comparisonDir),
                   );
-                  // A callback can capture an unfinished child with no selection.
-                  // Admit that pending history too before an exception unwinds it.
                   cells.invocation.select(cellIndex, selected);
                   return selected;
                 };
@@ -316,6 +307,7 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
                       mutateConfig: parityParams.mutateConfig,
                       sutOpenClawCommand: parityParams.sutOpenClawCommand,
                       forcedRuntime: runtime,
+                      runtimeSelection: parityParams.runtimeSelection,
                       captureRuntimeParityCell: true,
                       writeEvidenceFile: parityParams.writeEvidenceFile,
                       evidenceAnchors: [cells.invocation.anchors[cellIndex]!],
@@ -367,10 +359,14 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
                   runtimeErrorClass: "capture-missing",
                   bootStateLines: [],
                 } satisfies RuntimeParityCell;
+                const cell: RuntimeParityCell = cellResult.runtimeParityCell ?? fallbackCell;
+                if (scenarioResult.restartTrace) {
+                  cell.restartTrace = scenarioResult.restartTrace;
+                }
                 return {
                   status: scenarioResult.status,
                   details: scenarioResult.details,
-                  cell: cellResult.runtimeParityCell ?? fallbackCell,
+                  cell,
                 };
               },
             });
@@ -408,8 +404,6 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
             );
             return parityScenarioResult;
           } catch (error) {
-            // A comparison failure owns a separate zero-claim diagnostic; already
-            // captured child observations survive without inventing a child result.
             if (!recordingComparison) {
               const details = formatErrorMessage(error);
               try {
@@ -492,7 +486,6 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
     : await runQaFlowSuiteStandard(preparedParams, context, runQaSuiteScenarioDefinitionForRuntime);
 }
 
-// QA Lab projects canonical runtime-pair results into suite scenario results.
 function formatRuntimeParityCellDetails(cell: RuntimeParityCell) {
   const errors = [cell.transportErrorClass, cell.runtimeErrorClass].filter(Boolean).join(", ");
   const sentinels = cell.sentinelFindings?.map((finding) => finding.kind).join(", ");

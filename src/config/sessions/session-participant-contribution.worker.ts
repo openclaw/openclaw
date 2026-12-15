@@ -1,11 +1,7 @@
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { withSqliteDatabaseWriteScope } from "../../infra/sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
-import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
-import {
-  deferOpenClawAgentPostCommitPublication,
-  type OpenClawAgentDatabase,
-} from "../../state/openclaw-agent-db.js";
+import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import { sessionEntryCaches } from "./session-accessor.sqlite-entry-cache-state.js";
 import {
@@ -23,7 +19,6 @@ import {
 } from "./session-participant-identity.js";
 import type { SessionParticipantRecordInput } from "./session-sharing-store.types.js";
 
-/** A resident contribution changes one row; aliases, new participants and reordering keep the transaction. */
 export function prepareSessionParticipantContribution(
   database: OpenClawAgentDatabase,
   scope: SessionAccessScope,
@@ -102,14 +97,6 @@ export function prepareSessionParticipantContribution(
         },
         invalidate: () => sessionEntryCaches.delete(database.db),
       });
-      deferOpenClawAgentPostCommitPublication(database, () =>
-        emitSessionLifecycleEvent({
-          agentId: resolved.agentId,
-          sessionKey: resolved.sessionKey,
-          reason: "participants",
-          scope: "session-entry",
-        }),
-      );
     },
     statement: () =>
       withSqliteDatabaseWriteScope(database.db, [resolved.sessionKey], () =>

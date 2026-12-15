@@ -139,7 +139,6 @@ describe("GPT-Live Gateway direct transport", () => {
           expect(boundAttempts).toEqual([2]);
           expect(Atomics.load(new Int32Array(state), 0)).toBe(0);
         }
-        // The other row replays readiness buffered in the open handoff.
         emitSideband(adopted, { type: "session.started", session: {} });
         await connecting;
         expect(onReady).toHaveBeenCalledOnce();
@@ -306,7 +305,6 @@ describe("GPT-Live Gateway direct transport", () => {
 
       bridge.sendAudio(Buffer.from([0x01, 0x02]));
       vi.useFakeTimers();
-      // Keep the second-granularity expiry a full second away during delegation.
       vi.setSystemTime(new Date("2026-09-12T00:00:00Z"));
       emitSideband(connectedSocket, {
         type: "session.started",

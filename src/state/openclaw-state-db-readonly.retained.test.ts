@@ -128,7 +128,7 @@ it("retains failed preparation custody through a pending close and canonical ret
     await firstStarted.promise;
     expectCalls(0, settled, mapError, released);
     expect(startClose).toHaveBeenCalledOnce();
-    expect(taskCount).toBe(1); // Admission only; preparation never yielded a query location.
+    expect(taskCount).toBe(1);
     maintenanceClose = maintenance.close();
     expect(handleClosed).not.toHaveBeenCalled();
 

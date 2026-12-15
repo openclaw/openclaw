@@ -1,4 +1,3 @@
-// Default status imports must not pull in the broad plugin diagnostics/runtime graph.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -49,7 +48,6 @@ describe("status cold imports", () => {
       nodeService: expect.objectContaining({ label: "node" }),
     });
 
-    // Usage collection must preserve its failure without breaking pure text formatting.
     await expect(resolveStatusRuntimeSnapshot({ ...params, usage: true })).rejects.toMatchObject({
       cause: usageImportFailure,
     });

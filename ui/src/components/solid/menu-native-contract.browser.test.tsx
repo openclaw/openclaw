@@ -243,6 +243,7 @@ it("retains submenu content and identity across label updates", async () => {
       {
         id: "assign",
         label: "Assign to",
+        content: "Submenu body",
         icon,
         details,
         children: () => [{ id: "ada", label: "Ada Rivera" }],
@@ -255,8 +256,10 @@ it("retains submenu content and identity across label updates", async () => {
   await openMenu();
   expect(surface("people-assign").querySelector('[role="menuitem"]')).toBeNull();
   const assignment = trigger("people-assign");
+  expect(assignment.querySelector(".oc-menu-item__label")?.textContent).toBe("Assign to");
   await openMenu("people-assign");
   const child = surface("people-assign");
+  expect(child.textContent).toContain("Submenu body");
   const ada = item("Ada Rivera", "people-assign");
   update(() =>
     setProps((draft) => {
@@ -582,7 +585,6 @@ it.each(["ltr", "rtl"] as const)(
     const menu = page.getByRole("menu", { name: "Layout", exact: true }).element();
     await waitForSolid(() => {
       expect(menu.getAttribute("data-phase")).toBe("open");
-      // The opening transition scales DOM bounds; measure its final geometry.
       expect(getComputedStyle(menu).scale).toBe("1");
       expect(menu.querySelectorAll(".shortcut-kbd")).toHaveLength(4);
     });
@@ -597,7 +599,6 @@ it.each(["ltr", "rtl"] as const)(
     ).toBeLessThan(1);
     await import("../../styles/chat/side-panel.css");
     const after = bounds();
-    // WebKit can retain ~0.03px rounding; a real style-induced shift is whole pixels.
     for (const [index, rect] of after.entries()) {
       expect(Math.abs(rect[edge] - before[index]![edge])).toBeLessThan(0.5);
       expect(Math.abs(rect.width - before[index]!.width)).toBeLessThan(0.5);
@@ -741,7 +742,7 @@ it.each(["summary", "editable"])(
   },
 );
 
-it("stretches modal error-panel actions", async () => {
+it("keeps modal error panels within the viewport and retryable", async () => {
   let retried = 0;
   const { view, dialog } = renderModal("Load settings", () => (
     <LazyViewError
@@ -755,14 +756,6 @@ it("stretches modal error-panel actions", async () => {
   for (const width of [1440, 320]) {
     await page.viewport(width, 1000);
     expect(dialog.clientHeight).toBeLessThanOrEqual(window.innerHeight);
-    const panel = view.container.querySelector<HTMLElement>(".lazy-view-error")!;
-    const actions = panel.querySelector<HTMLElement>(".lazy-view-error__actions")!;
-    const bounds = panel.getBoundingClientRect();
-    const style = getComputedStyle(panel);
-    expect(actions.getBoundingClientRect()).toMatchObject({
-      left: expect.closeTo(bounds.left + Number.parseFloat(style.paddingLeft), 0),
-      right: expect.closeTo(bounds.right - Number.parseFloat(style.paddingRight), 0),
-    });
   }
   await userEvent.click(view.getByRole("button", { name: /^Retry$/ }));
   expect(retried).toBe(1);

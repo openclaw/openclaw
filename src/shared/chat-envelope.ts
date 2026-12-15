@@ -24,14 +24,12 @@ function looksLikeEnvelopeHeader(header: string): boolean {
   return ENVELOPE_CHANNELS.some((label) => header.startsWith(`${label} `));
 }
 
-/** Removes recognized channel/timestamp prefixes while preserving user-authored bracket text. */
 export function stripEnvelope(text: string): string {
   const match = text.match(ENVELOPE_PREFIX);
   if (!match) {
     return text;
   }
   const header = match[1] ?? "";
-  // Only strip known generated envelopes; arbitrary `[name]` text may be part of the message.
   if (!looksLikeEnvelopeHeader(header)) {
     return text;
   }

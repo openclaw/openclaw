@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawnOwnedVitestProcess } from "../../scripts/lib/vitest-process.mts";
+import type { VitestWorkerRun } from "../../scripts/lib/vitest-worker-run.mts";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import {
   fixtureReceiptClientSource,
   type FixtureReceiptChannel,
@@ -14,7 +16,6 @@ const configs = [
   "test/vitest/vitest.unit-fast-isolated.config.ts",
   "test/vitest/vitest.agents-embedded-agent.config.ts",
 ];
-// Cross Telegram's ten-file process boundary without adding another config.
 export const reportChunkTestFiles: readonly string[] = Array.from(
   { length: 11 },
   (_, index) => `extensions/telegram/src/owned-${String(index).padStart(2, "0")}.test.ts`,
@@ -63,12 +64,12 @@ export type ReportFixtureMode =
   | "dotted"
   | "chunks";
 
-/** Tiny native configs shared by regression tests and retained operator proofs. */
 export function createVitestReportFixture(
   root: string,
   observation: { receipts: FixtureReceiptChannel; signal: AbortSignal },
   evidence = path.join(root, "reports"),
   compileCache = path.join(root, "node-compile-cache"),
+  workers?: VitestWorkerRun,
 ) {
   fs.mkdirSync(root, { recursive: true });
   fs.mkdirSync(evidence, { recursive: true });
@@ -77,8 +78,6 @@ export function createVitestReportFixture(
     fs.writeFileSync(file, contents);
   };
   const writeConfig = (file: string, name: string, source: string, fsModuleCache = false) => {
-    // Vitest initializes root caches even when every leaf disables caching, and
-    // --clearCache deletes configured paths regardless of the enable flag.
     write(
       file,
       `${source}
@@ -111,6 +110,8 @@ export default config;`,
     FORCE_COLOR: "0",
     TZ: "UTC",
     OPENCLAW_TEST_PROJECTS_TIMINGS: "0",
+    OPENCLAW_VITEST_RUNTIME: process.versions.bun ? "bun" : "node",
+    ...(process.versions.bun ? { OPENCLAW_BUN_PATH: process.execPath } : {}),
     OPENCLAW_VITEST_MAX_WORKERS: "1",
     OPENCLAW_VITEST_FS_MODULE_CACHE_PATH: path.join(root, "cache"),
     OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS: "20000",
@@ -139,7 +140,6 @@ export default config;`,
       ["config-load-once", "serial", "grouped", "grouped-conflict"].includes(mode) ||
       mode.startsWith("nested-shared-leaf")
     ) {
-      // Cache regressions must never use the checkout as their deletion target.
       const modules = path.join(root, "node_modules");
       fs.mkdirSync(modules);
       fs.symlinkSync(
@@ -162,6 +162,8 @@ export default config;`,
       );
     }
     const output = path.join(evidence, "result.json");
+    const entryHooks: string[] = [];
+    const entrySetup: string[] = [];
     if (options.finalIndexFailure) {
       const preload = path.join(root, "final-index-failure.mjs");
       write(
@@ -178,7 +180,7 @@ fs.writeFileSync = (file, data, ...args) => {
 };
 syncBuiltinESMExports();`,
       );
-      env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href}`;
+      entryHooks.push(preload);
     }
     const ready = path.join(root, "ready");
     if (options.configOutput) {
@@ -186,7 +188,6 @@ syncBuiltinESMExports();`,
     }
     if (mode === "watchdog") {
       const preload = path.join(root, "watchdog-startup.mjs");
-      // Exercise a first attempt killed before its config can record any state.
       write(
         preload,
         `import fs from 'node:fs';import path from 'node:path';
@@ -221,7 +222,6 @@ if(output&&path.basename(path.dirname(output))==='1'&&process.argv.some(arg=>arg
           ]
         : ["alpha.test.ts", "beta.test.ts"];
     const mergeAfterJoins = path.join(evidence, "merge-after-joins");
-    // Report paths identify the first attempt before config startup can record state.
     for (const [index, name] of ["alpha", "beta"].entries()) {
       const prelude = `import fs from 'node:fs';
 ${mode === "watchdog" ? "import path from 'node:path';" : ""}
@@ -358,8 +358,6 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
       write(env.OPENCLAW_VITEST_INCLUDE_FILE, JSON.stringify(files));
       targets = ["test/vitest/vitest.extension-telegram.config.ts"];
     }
-    // Generated configs need no transforms. The real-home case imports the
-    // repository config and retains its source-aware loader.
     const configLoader = `--configLoader=${realHomeReplay ? "runner" : "native"}`;
     const args = [
       "--reporter=verbose",
@@ -425,22 +423,14 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
         })),
       };
       const owner = pathToFileURL(path.join(repoRoot, "scripts/lib/extension-test-plan.mts")).href;
-      const fixture = pathToFileURL(path.join(root, "batch-plan.mjs")).href;
-      write(
-        path.join(root, "batch-plan.mjs"),
-        `export * from ${JSON.stringify(owner)};
-export function resolveExtensionBatchPlan() { return ${JSON.stringify(plan)}; }`,
-      );
-      const preload = path.join(root, "batch-plan-loader.mjs");
-      write(
-        preload,
-        `import { registerHooks } from "node:module";
-registerHooks({ resolve(specifier, context, nextResolve) {
-  const resolved = nextResolve(specifier, context);
-  return resolved.url === ${JSON.stringify(owner)} && context.parentURL !== ${JSON.stringify(fixture)} ? {...resolved, url: ${JSON.stringify(fixture)}} : resolved;
-}});`,
-      );
-      env.NODE_OPTIONS += ` --import=${pathToFileURL(preload).href}`;
+      entrySetup.push(`const planModule = await import(${JSON.stringify(owner)});
+mockNativeModuleExports(${JSON.stringify(owner)}, {
+  ...planModule,
+  resolveExtensionBatchPlan() {
+    fs.writeFileSync(${JSON.stringify(path.join(root, "batch-plan-used"))}, "used");
+    return ${JSON.stringify(plan)};
+  },
+});`);
     }
     if (options.entry === "batch-cli") {
       command = [
@@ -457,7 +447,6 @@ registerHooks({ resolve(specifier, context, nextResolve) {
         hasTests: true,
         testFileCount: 2,
         planGroups: configs.map((config, i) => ({
-          // Real-home admission needs a canonical live-aware owner, not custom fixture configs.
           config: realHomeReplay
             ? path.join(repoRoot, "test/vitest/vitest.tooling-isolated.config.ts")
             : path.join(root, config),
@@ -474,9 +463,56 @@ registerHooks({ resolve(specifier, context, nextResolve) {
       );
       command = ["--import", path.join(repoRoot, "node_modules/tsx/dist/loader.mjs"), entry];
     }
+    if (options.finalIndexFailure) {
+      const sourceEntry = path.join(
+        repoRoot,
+        options.entry === "projects"
+          ? "scripts/test-projects.mts"
+          : options.entry === "batch-cli"
+            ? "scripts/test-extension-batch.mts"
+            : "scripts/run-vitest.mjs",
+      );
+      const entry = path.join(root, "report-entry.mjs");
+      const importHooks = entryHooks
+        .map((hook) => `await import(${JSON.stringify(pathToFileURL(hook).href)});`)
+        .join("\n");
+      if (!options.entry) {
+        const childEntry = path.join(root, "report-child-entry.mjs");
+        const childSource = path.join(repoRoot, "scripts/run-vitest-child.mts");
+        write(
+          childEntry,
+          `process.argv[1] = ${JSON.stringify(childSource)};
+${importHooks}
+await import(${JSON.stringify(pathToFileURL(childSource).href)});`,
+        );
+        const shimUrl = pathToFileURL(path.join(repoRoot, "scripts/lib/tsx-cli-shim.mjs")).href;
+        entrySetup.push(`const shim = await import(${JSON.stringify(shimUrl)});
+const runNodeCliShim = shim.runNodeCliShim;
+mockNativeModuleExports(${JSON.stringify(shimUrl)}, {
+  ...shim,
+  runNodeCliShim: (url, options) => {
+    fs.writeFileSync(${JSON.stringify(path.join(root, "shim-entry-used"))}, "used");
+    return runNodeCliShim(url, {
+      ...options, implementation: ${JSON.stringify(pathToFileURL(childEntry).href)},
+    });
+  },
+});`);
+      }
+      write(
+        entry,
+        `import fs from "node:fs";
+import { mockNativeModuleExports } from ${JSON.stringify(pathToFileURL(path.join(repoRoot, "test/helpers/native-module-mock.ts")).href)};
+process.argv[1] = ${JSON.stringify(sourceEntry)};
+${options.entry ? importHooks : ""}
+${entrySetup.join("\n")}
+await import(${JSON.stringify(pathToFileURL(sourceEntry).href)});`,
+      );
+      command = [
+        "--experimental-test-module-mocks",
+        ...command.map((argument) => (argument === sourceEntry ? entry : argument)),
+      ];
+    }
     if (mode === "automatic") {
-      // Only the fixture parent gets a qualified-host observation. Native selection,
-      // report ownership and child joins still execute their real implementations.
       const preload = path.join(root, "automatic-host.mjs");
       write(
         preload,
@@ -486,7 +522,6 @@ registerHooks({ resolve(specifier, context, nextResolve) {
     }
     const childEnv = testRunnerFixtureEnv(
       {
-        // V8 coverage needs fresh compilation; other phases can share private bytecode.
         NODE_DISABLE_COMPILE_CACHE: ["metadata", "coverage-missing"].includes(mode)
           ? "1"
           : undefined,
@@ -503,25 +538,43 @@ registerHooks({ resolve(specifier, context, nextResolve) {
       },
       env,
     );
-    let executable = process.execPath;
+    const nodeExecutable = resolveTestNodeExecPath();
+    let executable = nodeExecutable;
+    if (realHomeReplay && workers) {
+      command.splice(
+        2,
+        0,
+        path.join(repoRoot, "scripts/lib/vitest-worker-bootstrap.mts"),
+        workers.descriptor.directory,
+        ...(workers.descriptor.preset && workers.descriptor.preset !== "full"
+          ? [`--worker-preset=${workers.descriptor.preset}`]
+          : []),
+      );
+    }
     if (process.platform === "linux" && options.crashSignal === "SIGABRT") {
-      // Preserve an inherited zero hard limit; raising it needs OS authority we do not own.
       const hasZeroHardCoreLimit = /^Max core file size\s+\S+\s+0\s/mu.test(
         fs.readFileSync("/proc/self/limits", "utf8"),
       );
       if (!hasZeroHardCoreLimit) {
-        // Linux reserves one byte to suppress piped core collectors too; zero does not.
-        // Inherit it through wrappers that re-raise the fixture's intentional signal.
         executable = "prlimit";
-        command = ["--core=1:1", "--", process.execPath, ...command];
+        command = ["--core=1:1", "--", nodeExecutable, ...command];
       }
     }
-    const { child, completion } = spawnOwnedVitestProcess({
+    const { child, completion: childCompletion } = spawnOwnedVitestProcess({
       command: executable,
       args: command,
       homeMode: realHomeReplay ? "live-aware" : undefined,
-      options: { cwd: root, env: childEnv, stdio: ["ignore", "pipe", "pipe"] },
+      options: {
+        cwd: root,
+        env: childEnv,
+        stdio:
+          realHomeReplay && workers
+            ? ["ignore", "pipe", "pipe", "ipc"]
+            : ["ignore", "pipe", "pipe"],
+      },
     });
+    const completion =
+      realHomeReplay && workers ? workers.borrow(child, childCompletion) : childCompletion;
     let stdout = "",
       stderr = "";
     child.stdout!.on("data", (chunk) => {
@@ -536,8 +589,6 @@ registerHooks({ resolve(specifier, context, nextResolve) {
     );
     try {
       if (releaseAfterBeta) {
-        // A deliberate early crash still returns its native outcome. Successful
-        // beta writes its durable record first, even if completion overtakes its receipt.
         await withinTest(
           Promise.race([observation.receipts.waitFor(done, "done"), completion]),
           observation.signal,
@@ -553,7 +604,6 @@ registerHooks({ resolve(specifier, context, nextResolve) {
             : Number.NaN;
           return Number.isInteger(pid) && pid > 0;
         };
-        // The durable PID precedes the receipt; command completion may overtake delivery.
         const settled = completion.then(
           () => {
             if (!readyWasWritten()) {

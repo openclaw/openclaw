@@ -39,6 +39,16 @@ export function renderReviewMarkdown(review) {
   for (const branch of review.behavioralSweep.branches) {
     lines.push(`- ${branch.path}: ${branch.decision} → ${branch.outcome}`);
   }
+  const simplification = review.simplification;
+  if (simplification) {
+    lines.push(
+      "",
+      `Simplification: performed=${simplification.performed}, head=${simplification.head}. ${simplification.summary}`,
+      ...simplification.evidence.map((evidence) => `- ${evidence}`),
+    );
+  } else {
+    lines.push("", "Simplification: not recorded.");
+  }
   lines.push("", `Tests: ${review.tests.result}`);
   if (review.tests.preExistingCi) {
     const ci = review.tests.preExistingCi;
@@ -81,6 +91,12 @@ export function createReviewArtifactTemplate({ number, headSha }) {
     pr: { number, headSha },
     recommendation: "NEEDS WORK",
     findings: [],
+    simplification: {
+      performed: false,
+      head: headSha,
+      summary: "",
+      evidence: [],
+    },
     behavioralSweep: {
       performed: false,
       status: "needs_work",
@@ -112,7 +128,11 @@ function jsonValue(value) {
   return JSON.stringify(value === undefined ? null : value);
 }
 
-export function validateReviewArtifacts({ review, prMeta }) {
+export function validateReviewArtifacts({
+  review,
+  prMeta,
+  requireSimplification = review?.recommendation === "READY FOR /prepare-pr",
+}) {
   const violations = [];
   const add = (message) => {
     if (!violations.includes(message)) {
@@ -275,13 +295,34 @@ export function validateReviewArtifacts({ review, prMeta }) {
         "Invalid nit sweep in .local/review.json: nitSweep.status is has_nits but no NIT findings exist",
       );
     }
+    // Fresh templates omit the optional sweep; name both ways out for a partial one.
     requireType(
-      typeof nitSweep.summary === "string",
-      "Invalid nit sweep summary in .local/review.json: nitSweep.summary must be a string",
+      isNonEmptyString(nitSweep.summary),
+      'Invalid nit sweep summary in .local/review.json: nitSweep.summary must be a non-empty string describing the sweep result (for example "No nits."); remove nitSweep if no nit sweep was performed',
     );
-    if (typeof nitSweep.summary === "string" && !isNonEmptyString(nitSweep.summary)) {
-      add(
-        "Invalid nit sweep summary in .local/review.json: nitSweep.summary must be a non-empty string",
+  }
+
+  const simplification = value.simplification;
+  if (simplification !== undefined || requireSimplification) {
+    const simplificationIsValid =
+      isObject(simplification) &&
+      typeof simplification.performed === "boolean" &&
+      typeof simplification.head === "string" &&
+      typeof simplification.summary === "string" &&
+      Array.isArray(simplification.evidence) &&
+      simplification.evidence.every(isNonEmptyString);
+    requireType(
+      simplificationIsValid,
+      "Invalid simplification in .local/review.json: record performed, head, summary, and an evidence array of non-empty strings",
+    );
+    if (simplificationIsValid && (requireSimplification || simplification.performed)) {
+      requireType(
+        simplification.performed === true &&
+          /^[0-9a-f]{40}$/u.test(simplification.head) &&
+          simplification.head === stamp?.headSha &&
+          isNonEmptyString(simplification.summary) &&
+          simplification.evidence.length > 0,
+        "Incomplete simplification in .local/review.json: complete pr-simplify, bind this review head, and record the reduction or justified no-change result with evidence before READY or proof publication",
       );
     }
   }

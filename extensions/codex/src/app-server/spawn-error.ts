@@ -2,7 +2,6 @@ import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration
 import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 
-// Keep failed launch facts across plugin module replacement and config reload.
 const failures = resolveGlobalSingleton<{
   commands: Map<string, CodexAppServerSpawnError>;
   errors: WeakMap<Error, CodexAppServerSpawnError>;
@@ -13,7 +12,6 @@ const failures = resolveGlobalSingleton<{
   reported: new Set(),
 }));
 
-/** Also accepts the command runner's sanitized launch code (without syscall/errno). */
 function codexSpawnFailureReason(error: unknown): string | undefined {
   if (!(error instanceof Error)) {
     return undefined;
@@ -44,7 +42,7 @@ export class CodexAppServerSpawnError extends Error {
     cause: unknown,
   ) {
     super(
-      `Codex catalog updater cannot run: ${command} ${reason}. Repair the executable or working directory and restart the Gateway.`,
+      `Codex cannot run: ${command} ${reason}. Repair the executable or working directory and restart the Gateway.`,
       { cause },
     );
     this.name = "CodexAppServerSpawnError";

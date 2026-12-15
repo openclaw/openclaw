@@ -6,9 +6,8 @@ import { registerModelControlsEnglish } from "../i18n/locales/en-model-controls.
 
 registerModelControlsEnglish();
 
-// Known models.list runtime ids; mirrors src/status/agent-runtime-label.ts,
-// which cannot be imported here (it drags terminal sanitizers into the bundle).
 const AGENT_RUNTIME_LABELS = new Map([
+  ["agentsapi", "Agents API"],
   ["claude-cli", "Claude CLI"],
   ["codex", "Codex"],
   ["codex-cli", "Codex"],
@@ -24,10 +23,6 @@ function formatAgentRuntimeLabel(id: string): string {
   );
 }
 
-/**
- * Route label for a model on a runtime: Anthropic's API/Claude CLI routes get
- * their billing-aware labels, other known runtimes their display name.
- */
 export function formatModelRuntimeLabel(
   provider: string,
   runtimeId: string | undefined,
@@ -43,10 +38,8 @@ export function formatModelRuntimeLabel(
   return runtimeId ? { label: formatAgentRuntimeLabel(runtimeId) } : undefined;
 }
 
-/** A completion route as the Gateway reports it (system.info, models.list). */
 export type CompletionRoute = Static<typeof GatewayCompletionRouteSchema>;
 
-/** Provider-neutral route label and billing note for a Gateway-reported completion route. */
 export function formatCompletionRoute(
   route: CompletionRoute | undefined,
 ): { label: string; detail: string } | undefined {

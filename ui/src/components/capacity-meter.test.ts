@@ -5,6 +5,7 @@ import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { CapacityMeter } from "./solid/capacity-meter.tsx";
 import { workerCapacityPresentation } from "./solid/worker-capacity.tsx";
 
+const unavailableLabel = "Couldn’t load device capacity. Try again.";
 const renderCapacity = (params: Parameters<typeof workerCapacityPresentation>[0]) =>
   mountSolid(() => workerCapacityPresentation(params)?.meter).container;
 it("resizes filled pips while preserving retained slots", () => {
@@ -37,7 +38,6 @@ it("resizes filled pips while preserving retained slots", () => {
 });
 
 it.each([
-  // total, available, unavailable, filled pips, bar width, tone
   [8, 8, false, 0, undefined, "accent"],
   [8, 5, false, 3, undefined, "accent"],
   [8, 0, false, 8, undefined, "warn"],
@@ -58,9 +58,8 @@ it.each([
     expect(container.querySelectorAll(".capacity-meter-pips__pip--filled")).toHaveLength(filled);
     expect(fill?.style.width).toBe(width);
     expect(meter?.classList.contains(`session-context-meter--${tone}`)).toBe(true);
-    expect(meter?.getAttribute("aria-label")).toBe(
-      unavailable ? "Slot utilization unavailable" : `${total - available} of ${total} slots busy`,
-    );
+    const label = unavailable ? unavailableLabel : `${total - available} of ${total} slots busy`;
+    expect(meter?.getAttribute("aria-label")).toBe(label);
   },
 );
 

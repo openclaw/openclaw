@@ -1,7 +1,21 @@
 import path from "node:path";
+import { onTestFinished, vi } from "vitest";
 import { createCombinedSessionMcpRuntime } from "./agent-bundle-mcp-combined.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { writeListToolsMcpServer } from "./agent-bundle-mcp-stdio.test-support.js";
+
+export function useMcpHandshakeClock() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
+    return controller.signal;
+  });
+  onTestFinished(() => {
+    timeout.mockRestore();
+    vi.useRealTimers();
+  });
+}
 
 export async function createConnectionInvalidationMcpFixture(
   tempDir: string,
@@ -50,7 +64,6 @@ export async function createConnectionInvalidationMcpFixture(
       },
     },
   };
-  // Keep the production composition, with visible owners for client-side invalidation.
   const invalidatingRuntime = createSessionMcpRuntime({
     ...runtimeParams,
     includeServerNames: new Set([invalidatingServer.serverName]),

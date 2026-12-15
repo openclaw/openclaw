@@ -145,7 +145,6 @@ it.each([true, false])(
             .get("session-1"),
         ).toEqual({ event_json: null, compressed: 1 });
         if (complete) {
-          // Verification must stop after proving the retained source, before decoding newer history.
           expect(
             database
               .prepare(`UPDATE transcript_events SET event_zstd = x'010203'

@@ -6,11 +6,11 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import { projectMemoryFlushWriteTool } from "./agent-tools.memory-flush.test-support.js";
 import {
   createSandboxedEditTool,
   createSandboxedReadTool,
   createSandboxedWriteTool,
-  wrapToolMemoryFlushAppendOnlyWrite,
   wrapToolWorkspaceRootGuardWithOptions,
 } from "./agent-tools.read.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
@@ -35,7 +35,6 @@ const updateFile = (file: string, oldText: string, newText: string, moveTo?: str
   `+${newText}`,
 ];
 
-// GNU shell operations need Linux; the portable row runs the same scenario everywhere.
 const fixtures = process.platform === "linux" ? ["portable", "Linux shell"] : ["portable"];
 it.each(fixtures)("leading-@ remote paths (%s)", async (fixture) => {
   const stateDir = await fs.realpath(tempDirs.make("openclaw-at-remote-"));
@@ -89,7 +88,6 @@ it.each(fixtures)("leading-@ remote paths (%s)", async (fixture) => {
             const resolved = resolvePath({ filePath, cwd });
             return { ...resolved, hostPath: path.join(remoteRoot, resolved.relativePath) };
           }, remoteBridge.pathMappings),
-          // Keep public resolution remote; only backing operations may use host paths.
           resolvePath,
         }
       : remoteBridge;
@@ -159,7 +157,7 @@ it.each(fixtures)("leading-@ remote paths (%s)", async (fixture) => {
   const journal = "memory/2026-08-25.md";
   await fs.writeFile(remoteFile(journal), "allowed", "utf8");
   await fs.writeFile(remoteFile(`@${journal}`), "literal", "utf8");
-  const memoryWriteTool = wrapToolMemoryFlushAppendOnlyWrite(writeTool, {
+  const memoryWriteTool = projectMemoryFlushWriteTool(writeTool, {
     root: hostRoot,
     relativePath: journal,
     sandbox: patchSandbox,
@@ -223,7 +221,7 @@ it.each(fixtures)("leading-@ remote paths (%s)", async (fixture) => {
         memoryWriteProvenance,
       });
       await expectQuarantine("patched");
-      await wrapToolMemoryFlushAppendOnlyWrite(memoryWrite, {
+      await projectMemoryFlushWriteTool(memoryWrite, {
         root: hostRoot,
         relativePath,
         containerWorkdir,

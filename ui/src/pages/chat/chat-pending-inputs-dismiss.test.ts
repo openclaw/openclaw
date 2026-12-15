@@ -10,6 +10,7 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -28,23 +29,18 @@ type PageItem = ChatPendingInputsPage["items"][number];
 
 const sessionKey = "agent:main:retired-inputs";
 const sessionId = "retired-input-session";
-const retained = (
-  id: string,
-  state: PageItem["state"],
-  content: unknown,
-  acceptedAt: number,
-): PageItem => ({
+const cancelledInput = (id: string, content: string, acceptedAt: number): PageItem => ({
   id,
   runId: `${id}-run`,
   acceptedAt,
-  state,
+  state: "cancelled",
   message: { role: "user", content, timestamp: acceptedAt },
 });
 const page: ChatPendingInputsPage = {
   total: 2,
   items: [
-    retained("first-input", "cancelled", "Draft the release notes", 100),
-    retained("cancelled-input", "cancelled", "Rename the staging bucket", 101),
+    cancelledInput("first-input", "Draft the release notes", 100),
+    cancelledInput("cancelled-input", "Rename the staging bucket", 101),
   ],
 };
 const tombstone = (input: PageItem): PageItem => ({
@@ -98,7 +94,6 @@ async function setup(
     currentSessionId: sessionId,
     requestHandlers: {
       "chat.pendingInputs.dismiss": dismiss,
-      // An overlapping refresh may still return the pre-dismissal page.
       "chat.history": () => ({ sessionId, pendingInputs: initial }),
     },
   });
@@ -113,7 +108,9 @@ async function setup(
     canDismissPendingInputs: options.canDismissPendingInputs ?? true,
   };
   const container = renderChatView(overrides);
-  const viewport = transcript.scrollElement!;
+  const viewport = await waitForSolid(() =>
+    expectDefined(transcript.scrollElement, "transcript viewport"),
+  );
   Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 600 });
   for (const observer of resizeObservers) {
     observer.emitTarget(viewport, 800, 600);
@@ -163,21 +160,45 @@ const cancelledLabel = "Dismiss unsent message: Rename the staging bucket";
 
 describe("cancelled pending input dismissal", () => {
   it("keeps individual dismissal available to a writer when sending is unavailable", async () => {
-    const writer = await setup(() => dismissed([]), { canSend: false });
+    const writer = await setup(() => dismissed([]), {
+      canSend: false,
+      noticeCount: 2,
+      retained: {
+        total: page.items.length + 1,
+        items: [
+          ...page.items,
+          {
+            ...cancelledInput("user-stopped", "Keep my stopped request", 104),
+            endCause: "user-stop",
+          },
+        ],
+      },
+    });
     expect(writer.dismissButtons()).toHaveLength(2);
+    expect(writer.text()).toContain("Keep my stopped request");
     expect(writer.named(firstLabel)).not.toBeNull();
     expect(writer.text()).not.toContain("Dismiss all");
-    const viewer = await setup(() => dismissed([]), { canDismissPendingInputs: false });
+    const viewer = await setup(() => dismissed([]), {
+      canSend: false,
+      canDismissPendingInputs: false,
+    });
     expect(viewer.dismissButtons()).toHaveLength(0);
+    expect(viewer.text()).toContain("Canceled");
+    expect(viewer.text()).not.toMatch(/send it again/i);
   });
 
   it("hides a dismissed row at once and keeps it hidden after the Gateway confirms", async () => {
     const reply = createDeferred<ChatPendingInputsDismissResult>();
-    const view = await setup(() => reply.promise);
+    const requested = createDeferred();
+    const view = await setup(() => {
+      requested.resolve();
+      return reply.promise;
+    });
     view.rowButton(firstLabel).click();
     view.rerender();
     expect(view.hasRow("first-input")).toBe(false);
     expect(view.hasRow("cancelled-input")).toBe(true);
+    await requested.promise;
     view.expectDismiss(["first-input"]);
     reply.resolve(dismissed(["first-input"]));
     await view.refreshed();
@@ -199,6 +220,8 @@ describe("cancelled pending input dismissal", () => {
     view.rowButton(cancelledLabel).click();
     view.rerender();
     expect(view.dismissButtons()).toHaveLength(0);
+    await vi.waitFor(() => view.expectDismiss(["first-input"]));
+    await vi.waitFor(() => view.expectDismiss(["cancelled-input"]));
     first.reject(new Error("Dismissal failed"));
     await vi.waitFor(() => {
       view.rerender();
@@ -215,10 +238,43 @@ describe("cancelled pending input dismissal", () => {
     const view = await setup(() => reply.promise);
     view.admitCopy("replacement-copy", "first-input-run");
     view.rowButton(firstLabel).click();
+    await vi.waitFor(() => view.expectDismiss(["first-input"]));
     view.historyState.client = createTestGatewayClient(view.historyState.request);
     reply.resolve(dismissed(["first-input"]));
     await vi.waitFor(() => expect(view.historyState.chatPendingInputs?.dismissing?.size).toBe(0));
     expect(view.outboxIds()).toEqual(["replacement-copy"]);
+  });
+
+  it("does not dispatch a dismissal after its connection changes while loading the action", async () => {
+    const view = await setup(() => dismissed(["first-input"]));
+    view.rowButton(firstLabel).click();
+    view.historyState.client = createTestGatewayClient(view.historyState.request);
+    await vi.waitFor(() => expect(view.historyState.chatPendingInputs?.dismissing?.size).toBe(0));
+    expect(
+      view.historyState.request.mock.calls.some(
+        ([method]) => method === "chat.pendingInputs.dismiss",
+      ),
+    ).toBe(false);
+    view.rerender();
+    expect(view.hasRow("first-input")).toBe(true);
+  });
+
+  it("restores the row and shows an action module loading failure", async () => {
+    // mock-isolation: fail the lazy import without evaluating the real request module.
+    vi.doMock("./chat-pending-inputs.runtime.ts", () => {
+      throw new Error("Could not load pending input actions");
+    });
+    try {
+      const view = await setup(() => dismissed(["first-input"]));
+      view.rowButton(firstLabel).click();
+      await vi.waitFor(() => {
+        view.rerender();
+        expect(view.text()).toContain("Could not load pending input actions");
+      });
+      expect(view.hasRow("first-input")).toBe(true);
+    } finally {
+      vi.doUnmock("./chat-pending-inputs.runtime.ts");
+    }
   });
 
   it("does not resend a copy after history confirms another client dismissed it", async () => {

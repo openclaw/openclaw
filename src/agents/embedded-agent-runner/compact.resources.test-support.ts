@@ -4,7 +4,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createColdPluginFixture } from "../../plugins/test-helpers/cold-plugin-fixtures.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 
-/** Shared real provider package; each suite adds its own lifecycle behavior. */
 export function createCompactionResourceProvider(options: {
   pluginRoot: string;
   providerId: string;

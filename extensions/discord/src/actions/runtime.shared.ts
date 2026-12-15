@@ -2,6 +2,7 @@ import {
   parseAvailableTags,
   readNonNegativeIntegerParam,
   readPositiveIntegerParam,
+  readStringArrayParam,
   readStringParam,
 } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -12,7 +13,6 @@ import type {
   DiscordChannelMove,
 } from "../send.types.js";
 
-/** Discord REST auto_archive_duration allowlist (minutes). */
 const DISCORD_AUTO_ARCHIVE_MINUTES = new Set([60, 1440, 4320, 10080]);
 
 export function readDiscordParentIdParam(
@@ -23,10 +23,6 @@ export function readDiscordParentIdParam(
     : readStringParam(params, "parentId");
 }
 
-/**
- * Reads Discord auto-archive duration minutes and rejects values Discord will
- * not accept, so thread/channel edits fail closed before the REST call.
- */
 export function readDiscordAutoArchiveDurationParam(
   params: Record<string, unknown>,
   key: string,
@@ -71,6 +67,7 @@ export function readDiscordChannelCreateParams(
 
 export function readDiscordChannelEditParams(params: Record<string, unknown>): DiscordChannelEdit {
   const parentId = readDiscordParentIdParam(params);
+  const appliedTags = readStringArrayParam(params, "appliedTags", { allowEmpty: true });
   return {
     channelId: readStringParam(params, "channelId", { required: true }),
     name: readStringParam(params, "name"),
@@ -83,6 +80,7 @@ export function readDiscordChannelEditParams(params: Record<string, unknown>): D
     locked: asBoolean(params.locked),
     autoArchiveDuration: readDiscordAutoArchiveDurationParam(params, "autoArchiveDuration"),
     availableTags: parseAvailableTags(params.availableTags),
+    appliedTags,
   };
 }
 

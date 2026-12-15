@@ -1,7 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-/** An ended proposal is a recorded non-mutation, never execution authority. */
 export const CronStreamApprovalEndedSchema = Type.Object(
   {
     code: Type.Literal("CRON_STREAM_APPROVAL_ENDED"),

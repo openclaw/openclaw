@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { setImmediate } from "node:timers/promises";
+import { expectCollected } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { terminateCodexAppServerOrphan } from "./transport-process-containment.js";
 import {
@@ -24,9 +26,9 @@ const state = vi.hoisted(() => ({
 vi.mock("openclaw/plugin-sdk/plugin-state-store-runtime", () => ({
   createPluginStateKeyedStore: () => state,
 }));
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-  spawn: state.spawn,
+// mock-isolation: explicit child events exercise durable registration settlement.
+vi.mock("./stdio-worker.js", () => ({
+  spawnCodexStdio: state.spawn,
 }));
 vi.mock("./transport-process-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./transport-process-snapshot.js")>()),
@@ -101,7 +103,6 @@ it("starts process inspection after a slow durable registration read", async (ct
   };
   state.rows.set("live-owner", existing);
   state.entries.mockReturnValue(reading.promise);
-  // Advance the owner's clock to prove durable reads do not consume its inspection budget.
   let now = performance.now();
   vi.spyOn(performance, "now").mockImplementation(() => now);
   const spawned = createRegistrationChild(ctx);
@@ -139,6 +140,26 @@ it("keeps startup pending until the durable registration commits", async (ctx) =
   expect(state.rows.size).toBe(1);
   exit(spawned);
   await closeCodexAppServerTransportAndWait(spawned);
+  expect(state.rows.size).toBe(0);
+});
+
+it("releases the launch scope while the child registration remains live", async (ctx) => {
+  const spawned = createRegistrationChild(ctx);
+  const context = new AsyncLocalStorage<object>();
+  async function registerInTurn() {
+    const turn = {};
+    const { registered } = await context.run(turn, () => startRegistration(spawned));
+    await registered;
+    return new WeakRef(turn);
+  }
+  try {
+    await expectCollected(await registerInTurn());
+    expect(state.rows.size).toBe(1);
+    expect(spawned.exitCode).toBeNull();
+  } finally {
+    exit(spawned);
+    await closeCodexAppServerTransportAndWait(spawned);
+  }
   expect(state.rows.size).toBe(0);
 });
 

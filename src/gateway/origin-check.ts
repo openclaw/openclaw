@@ -16,12 +16,19 @@ import {
   normalizeHostHeader,
   resolveHostName,
 } from "./net.js";
+import { isOpenClawIdClawOrigin } from "./openclaw-id/claw-origin.js";
 import type {
   GatewayWsBrowserOrigin,
   RemoteControlUiIngressContext,
 } from "./server/client-identity-types.js";
 
-export function checkGatewayWsBrowserOrigin(origin: GatewayWsBrowserOrigin, cfg: OpenClawConfig) {
+export function checkGatewayWsBrowserOrigin(
+  origin: GatewayWsBrowserOrigin,
+  cfg: OpenClawConfig,
+): OriginCheckResult {
+  if (origin.openclawIdTunnel === true && isOpenClawIdClawOrigin(origin.origin)) {
+    return { ok: true, matchedBy: "openclaw-id-claw" };
+  }
   return checkBrowserOrigin({
     ...origin,
     allowedOrigins: resolveControlUiAllowedOrigins(cfg),
@@ -33,7 +40,12 @@ export function checkGatewayWsBrowserOrigin(origin: GatewayWsBrowserOrigin, cfg:
 type OriginCheckResult =
   | {
       ok: true;
-      matchedBy: "allowlist" | "host-header-fallback" | "private-same-origin" | "local-loopback";
+      matchedBy:
+        | "allowlist"
+        | "host-header-fallback"
+        | "private-same-origin"
+        | "local-loopback"
+        | "openclaw-id-claw";
     }
   | { ok: false; reason: string };
 
@@ -46,7 +58,6 @@ export type BrowserOriginPolicy = {
   remoteControlUiIngress?: RemoteControlUiIngressContext;
 };
 
-/** Gather the canonical Gateway browser-origin policy inputs for one HTTP request. */
 export function resolveBrowserOriginPolicy(params: {
   req: IncomingMessage;
   cfg?: OpenClawConfig;
@@ -69,8 +80,6 @@ function parseOrigin(
   if (!trimmed || trimmed === "null") {
     return null;
   }
-  // URL parsing collapses dot segments. Reject non-origin suffixes before
-  // canonicalization so a path cannot inherit its authority's grant.
   if (!/^[a-z][a-z0-9+.-]*:\/\/[^/?#\\]+\/?$/i.test(trimmed)) {
     return null;
   }
@@ -78,7 +87,6 @@ function parseOrigin(
   if (!url || url.username || url.password || !url.protocol || !url.host) {
     return null;
   }
-  // Hosted app schemes have an opaque URL.origin but a stable authority.
   const origin = url.origin === "null" ? `${url.protocol}//${url.host}` : url.origin;
   return {
     origin: normalizeLowercaseStringOrEmpty(origin),
@@ -88,7 +96,6 @@ function parseOrigin(
   };
 }
 
-/** Whether a browser document was loaded from the Gateway's advertised HTTP host. */
 export function isGatewayHostBrowserOrigin(params: {
   requestHost?: string;
   origin?: string;
@@ -98,7 +105,6 @@ export function isGatewayHostBrowserOrigin(params: {
   return Boolean(parsedOrigin && requestHost && parsedOrigin.host === requestHost);
 }
 
-/** Return a canonical Chrome extension origin for pairing-bound authorization. */
 export function normalizeChromeExtensionOrigin(originRaw?: string): string | undefined {
   const parsed = parseOrigin(originRaw);
   return parsed?.protocol === "chrome-extension:" && /^[a-p]{32}$/u.test(parsed.hostname)
@@ -106,7 +112,6 @@ export function normalizeChromeExtensionOrigin(originRaw?: string): string | und
     : undefined;
 }
 
-/** Validate a browser Origin against explicit allowlist, same-host, and local dev rules. */
 export function checkBrowserOrigin(params: {
   requestHost?: string;
   origin?: string;
@@ -147,7 +152,6 @@ export function checkBrowserOrigin(params: {
     return { ok: true, matchedBy: "private-same-origin" };
   }
 
-  // Dev fallback only for genuinely local socket clients, not Host-header claims.
   if (params.isLocalClient && isLoopbackHost(parsedOrigin.hostname)) {
     return { ok: true, matchedBy: "local-loopback" };
   }
@@ -155,7 +159,6 @@ export function checkBrowserOrigin(params: {
   return { ok: false, reason: "origin not allowed" };
 }
 
-/** Return the request Origin only when the Gateway's canonical browser policy accepts it. */
 export function resolveAcceptedBrowserOrigin(params: {
   req: IncomingMessage;
   cfg?: OpenClawConfig;

@@ -9,9 +9,7 @@ export function restartResumeConfig(
   const base = restartModelConfig(model, undefined, {
     maxConcurrent: 12,
     compaction: {
-      mode: "default",
       keepRecentTokens: 1,
-      recentTurnsPreserve: 0,
       memoryFlush: { enabled: false },
     },
   });
@@ -25,7 +23,7 @@ export function restartResumeConfig(
     ...(store ? { session: { store } } : {}),
     messages: { queue: { mode: "followup" } },
     tools: {
-      allow: ["exec", "process", "sessions_spawn", "sessions_list"],
+      allow: ["exec", "process", "sessions_spawn", "sessions_list", "sessions_yield"],
       codeMode: { enabled: false },
       exec: { host: "gateway", security: "full", ask: "off" },
     },

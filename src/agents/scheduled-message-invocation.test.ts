@@ -12,7 +12,6 @@ import { createOpenClawTools } from "./openclaw-tools.js";
 describe("scheduled message invocation admission", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
-    // Synchronous tool assembly consumes the runtime owner’s prepared consent facts.
     (await prepareTemplateInstallSchemaVersions({ artifactPreservingReadOnly: false })).publish();
   });
   afterEach(() => clearRuntimeConfigSnapshot());
@@ -57,7 +56,6 @@ describe("scheduled message invocation admission", () => {
                 sessionKey: "agent:main:cron:execution",
                 runtimePolicyAgentId: "reader",
                 runtimePolicySessionKey: "agent:reader:cron:policy",
-                gatewayRequestedTools: ["message"],
                 disablePluginTools: true,
               })
             ).tools;

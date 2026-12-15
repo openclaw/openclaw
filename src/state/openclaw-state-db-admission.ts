@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import {
   requireNativeDatabaseFile,
   getPostgresPhysicalFacts,
@@ -7,6 +8,7 @@ import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   getSqliteDatabaseAdmission,
   hasPendingSqliteDatabaseSchemaMutation,
+  peekSqliteDatabaseAdmissionForPath,
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
@@ -18,6 +20,7 @@ import {
   isSqliteSchemaAdmissionCold,
 } from "../infra/sqlite-schema-facts.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 
 function getStateSchemaFacts(database: EngineConnection) {
   return isPostgresSqlConnection(database)
@@ -25,7 +28,6 @@ function getStateSchemaFacts(database: EngineConnection) {
     : getAdmittedSqliteSchemaFacts(database);
 }
 
-/** PostgreSQL admits the current schema; SQLite may still expose a pre-feature version. */
 export function isStateSchemaVersionAtLeast(database: EngineConnection, version: number): boolean {
   return (
     isPostgresSqlConnection(database) ||
@@ -33,7 +35,11 @@ export function isStateSchemaVersionAtLeast(database: EngineConnection, version:
   );
 }
 
-export type StateSchemaVersionFacts = { userVersion: number; contentVersion: number };
+export type StateSchemaVersionFacts = {
+  userVersion: number;
+  contentVersion: number;
+  minReader?: number;
+};
 
 const versionKey: SqliteDatabaseAdmissionKey<StateSchemaVersionFacts> = {
   name: "state.schema-version",
@@ -46,9 +52,16 @@ const versionKey: SqliteDatabaseAdmissionKey<StateSchemaVersionFacts> = {
       "userVersion" in value &&
       typeof value.userVersion === "number" &&
       "contentVersion" in value &&
-      typeof value.contentVersion === "number"
+      typeof value.contentVersion === "number" &&
+      (!("minReader" in value) || typeof value.minReader === "number")
     ) {
-      return { userVersion: value.userVersion, contentVersion: value.contentVersion };
+      return {
+        userVersion: value.userVersion,
+        contentVersion: value.contentVersion,
+        ...("minReader" in value && typeof value.minReader === "number"
+          ? { minReader: value.minReader }
+          : {}),
+      };
     }
     return undefined;
   },
@@ -59,7 +72,6 @@ type StateSchemaAdmission<Value> = {
   admissionId: string;
 };
 
-/** Row-backed metadata is valid only for its admitted schema, even if replacement DDL has the same shape. */
 export function createStateSchemaAdmission<Value>(
   name: string,
   read: SqliteDatabaseAdmissionKey<Value>["read"],
@@ -84,6 +96,11 @@ export function createStateSchemaAdmission<Value>(
     },
   };
   return {
+    peek(pathname: string): Value | undefined {
+      const admitted = peekSqliteDatabaseAdmissionForPath(pathname, key);
+      const schema = peekSqliteDatabaseAdmissionForPath(pathname, schemaAdmission);
+      return admitted?.admissionId === schema?.admissionId ? admitted?.value : undefined;
+    },
     get(database: EngineConnection): Value | undefined {
       if (hasPendingSqliteDatabaseSchemaMutation(database)) {
         return undefined;
@@ -174,7 +191,6 @@ export function getStateSchemaVersionAdmission(database: EngineConnection) {
     !isPostgresSqlConnection(database) &&
     currentSchema?.admissionId !== schema.admissionId
   ) {
-    // An unknown or historical snapshot cannot borrow the current catalog's marker.
     return undefined;
   }
   const facts = history ?? getSqliteDatabaseAdmission(database, versionKey);
@@ -187,7 +203,6 @@ export function getStateSchemaVersionAdmission(database: EngineConnection) {
   return facts;
 }
 
-/** A cold snapshot may discover historical facts without replacing a newer publication. */
 export function rememberStateSchemaVersionAdmission(
   database: EngineConnection,
   facts: StateSchemaVersionFacts,
@@ -219,9 +234,29 @@ export function publishStateSchemaVersionAdmission(
   }
 }
 
-/** Runtime shape and integrity are physical-file facts, independent of live write authority. */
+export function adoptPeerPublishedStateSchemaVersion(
+  database: DatabaseSync,
+  metadata: { schema_version?: unknown } | undefined,
+): boolean {
+  if (
+    metadata?.schema_version !== OPENCLAW_STATE_SCHEMA_VERSION ||
+    readSqliteUserVersion(database) !== OPENCLAW_STATE_SCHEMA_VERSION
+  ) {
+    return false;
+  }
+  publishStateSchemaVersionAdmission(database, {
+    userVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+    contentVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+  });
+  return true;
+}
+
 export function getStateRuntimeSchemaAdmission(database: EngineConnection) {
   return runtimeAdmission.get(database);
+}
+
+export function isStateRuntimeSchemaReadyAtPath(pathname: string): boolean {
+  return runtimeAdmission.peek(pathname)?.startupReady === true;
 }
 
 export function publishStateRuntimeSchemaAdmission(

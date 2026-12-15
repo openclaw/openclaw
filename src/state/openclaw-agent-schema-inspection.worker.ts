@@ -6,10 +6,15 @@ import {
   type DatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
-import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
+import {
+  isSqliteDatabaseBoundToPath,
+  readSqliteDatabaseIntegrityVerification,
+} from "../infra/sqlite-database-admission.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
+import { readSqliteSchemaCookie } from "../infra/sqlite-pinned-read-snapshot.js";
 import { tryInspectSqliteReadOnlyInProcess } from "../infra/sqlite-readonly-inspection.js";
 import { withSqliteSourceReadDatabase } from "../infra/sqlite-source-handle.js";
+import { readSqliteSourceFileRevision } from "../infra/sqlite-source-revision.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readExistingAgentSchemaMeta } from "./openclaw-agent-db-metadata.js";
 import { withFreshOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly-open.js";
@@ -20,6 +25,7 @@ import {
 } from "./openclaw-agent-schema-inspection-response.js";
 import type { AgentSchemaInspectionSnapshot } from "./openclaw-agent-schema-inspection-worker.js";
 import type { AgentSchemaInspectionInput } from "./openclaw-agent-schema-inspection.js";
+import { sqliteDatabaseSealSchemaFor } from "./openclaw-database-seal-schema.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 import type { StateSchemaInspectionInput } from "./openclaw-state-schema-preflight.js";
 
@@ -28,6 +34,10 @@ if (!process.send || !process.disconnect) {
 }
 const send = (response: AgentSchemaInspectionResponse) => process.send?.(response);
 const disconnect = process.disconnect.bind(process);
+const preparedStateSchema = process.argv.includes("--preload-state-schema")
+  ? import("./openclaw-state-schema-preflight.js")
+  : undefined;
+void preparedStateSchema?.catch(() => undefined);
 type InspectionRequest =
   | {
       type: "inspect";
@@ -48,8 +58,16 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
   try {
     if (request.type === "inspect-state") {
       const { input, snapshot } = request;
-      const { inspectStateDatabaseSchema } = await import("./openclaw-state-schema-preflight.js");
-      const inspect = (database: DatabaseSync) => inspectStateDatabaseSchema(database, input);
+      const { inspectStateDatabaseSchema } = await (preparedStateSchema ??
+        import("./openclaw-state-schema-preflight.js"));
+      const inspect = (database: DatabaseSync) =>
+        inspectStateDatabaseSchema(
+          database,
+          input,
+          input.purpose === "runtime" && !snapshot
+            ? () => send({ requestId, stateIntegrityCheck: true })
+            : undefined,
+        );
       let inspection;
       if (snapshot) {
         readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
@@ -67,8 +85,37 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
         inspection = withSqliteSourceReadDatabase(
           input.pathname,
           "source",
-          (database) => runSqliteReadSnapshotSync(database, () => inspect(database)),
-          { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
+          (database) => {
+            const fileRevision = input.requireStartupMigrationReadiness
+              ? readSqliteSourceFileRevision(input.pathname)
+              : undefined;
+            return runSqliteReadSnapshotSync(database, () => {
+              const inspected = inspect(database);
+              if (
+                fileRevision &&
+                inspected.freshFullVerificationAt !== undefined &&
+                isSqliteDatabaseBoundToPath(database, input.pathname)
+              ) {
+                const schemaCookie = readSqliteSchemaCookie(database);
+                const schemaIdentity = sqliteDatabaseSealSchemaFor("state")?.schemaIdentity;
+                if (
+                  typeof schemaCookie === "number" &&
+                  schemaIdentity &&
+                  readSqliteSourceFileRevision(input.pathname) === fileRevision
+                ) {
+                  inspected.startupVerification = {
+                    pathname: input.pathname,
+                    fileRevision,
+                    schemaCookie,
+                    schemaIdentity,
+                    verifiedAt: inspected.freshFullVerificationAt,
+                  };
+                }
+              }
+              return inspected;
+            });
+          },
+          { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS, waitForAdmission: true },
         );
       } else {
         inspection = tryInspectSqliteReadOnlyInProcess(input.pathname, inspect)?.value;
@@ -97,15 +144,21 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
       if (!agentId) {
         throw new Error("PostgreSQL schema inspection requires an established agent owner");
       }
-      // Inspection establishes runtime admission, so it cannot borrow a runtime writer.
       const inspected = withDatabaseEngineSelection(request.databaseEngineSelection, () =>
         withEngineStoreAdmission(() =>
           withFreshOpenClawAgentDatabaseReadOnly(
-            ({ db }) => ({
-              version: readAgentDatabaseSchemaVersion(db),
-              integrityGateOutcome: "healthy" as const,
-              agentSchemaMeta: readExistingAgentSchemaMeta(db),
-            }),
+            ({ db }) => {
+              const metadata = readExistingAgentSchemaMeta(db);
+              const version = readAgentDatabaseSchemaVersion(db);
+              const minReader =
+                metadata?.minReader ?? Math.max(metadata?.schemaVersion ?? 0, version);
+              return {
+                version,
+                ...(minReader !== version ? { minReader } : {}),
+                integrityGateOutcome: "healthy" as const,
+                agentSchemaMeta: metadata,
+              };
+            },
             { agentId, path: input.pathname, env: input.env },
           ),
         ),
@@ -113,7 +166,6 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
       send({ requestId, ok: true, inspection: inspected.found ? inspected.value : null });
       return;
     }
-    // PostgreSQL inspection does not need the SQLite migration and integrity graph.
     const [{ inspectAgentDatabaseSchema }, { configureSqliteMaintenanceCache }] = await Promise.all(
       [
         import("./openclaw-agent-schema-inspection.js"),
@@ -136,7 +188,6 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
     };
     let inspection;
     if (snapshot) {
-      // The parent retains its prepared copy until this reader closes the native handle.
       readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
       inspection = withSqliteSourceReadDatabase(snapshot.pathname, "snapshot", (database) => {
         readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
@@ -146,6 +197,8 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
     } else {
       inspection = tryInspectSqliteReadOnlyInProcess(input.pathname, inspect, {
         allowClosedWal: input.allowClosedWal || readVerification() !== undefined,
+        preserveSourceArtifacts: input.preserveSourceArtifacts,
+        snapshotAfterClosedWalFailure: input.snapshotAfterClosedWalFailure,
       })?.value;
     }
     send({

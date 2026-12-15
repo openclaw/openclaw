@@ -5,19 +5,23 @@ import { readCommittedPluginStateNamespace } from "./plugin-state-namespace-owne
 import {
   assertPluginStatePublicationSettled,
   assertPluginStatePublicationPreserves,
+  isPluginStatePublicationUnavailable,
   pluginStatePublication,
   pluginStatePublicationKey,
+  reconcilePluginStatePublication,
 } from "./plugin-state-publication.js";
 import type { PluginStateReadRow } from "./plugin-state-store.kernel.js";
 import type { capturePluginStateNativeBindingStore } from "./plugin-state-store.native-binding.js";
-import { observePluginStateRowInWorker } from "./plugin-state-worker-client.js";
+import {
+  confirmPluginStateCommittedInWorker,
+  observePluginStateRowInWorker,
+} from "./plugin-state-worker-client.js";
 
 export type PluginStatePinnedEntry = {
   read(): unknown;
   release(): void;
 };
 
-/** One held native lease pins its committed row until settlement, independently of the read LRU. */
 export async function capturePluginStateNativeBindingFacts(
   store: NonNullable<ReturnType<typeof capturePluginStateNativeBindingStore>>,
   key: string,
@@ -75,7 +79,6 @@ export async function capturePluginStateNativeBindingFacts(
       assertActive: store.assertCurrent,
       sessionEntryCurrent: store.sessionEntryCurrent,
     });
-    // A concurrent receipt wins over the read that was already in flight.
     if (!loaded) {
       const observed = readCommittedPluginStateNamespace(identity(), scope);
       row = observed ? observed.get(toUSVString(key)) : observation.row;
@@ -87,6 +90,11 @@ export async function capturePluginStateNativeBindingFacts(
   };
   try {
     if (authority) {
+      if (isPluginStatePublicationUnavailable(identity())) {
+        await reconcilePluginStatePublication(identity(), () =>
+          confirmPluginStateCommittedInWorker(context, scope),
+        );
+      }
       assertPublicationCurrent();
     }
     const cached = readCommittedPluginStateNamespace(identity(), scope);

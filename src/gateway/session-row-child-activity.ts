@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { readSwarmReservationRevision } from "../agents/subagents/swarm/swarm-scheduler.js";
 import { readAgentRunIndexVersion } from "../infra/agent-run-registry.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
+import { MAX_SESSION_ROW_AUDIENCES } from "../shared/session-list-limits.js";
 import { createSessionRowChildVisibility } from "./session-row-child-visibility.js";
 import {
   identity,
@@ -12,20 +13,29 @@ import {
   type SnapshotOptions,
 } from "./session-row-projection-record.js";
 import type { SessionChildActivity, SessionListRowContext } from "./session-utils-contracts.js";
-import { sessionChildLinkExpiresAt } from "./session-utils-core.js";
-import { projectPreparedSessionChild } from "./session-utils-display.js";
+import { sessionChildLinkExpiresAt, type SessionChildLink } from "./session-utils-core.js";
+import {
+  projectPreparedSessionChild,
+  projectSessionChildContribution,
+} from "./session-utils-display.js";
+import { projectSessionRowChildLinks } from "./session-utils-projection.js";
 
 type Link = NonNullable<MaterializedRow["materialized"]["source"]["childLinks"]>[number];
+type ChildIdentity = Pick<Link, "key" | "agentId" | "storePath">;
+type CanReadChild = Parameters<ReturnType<typeof createSessionRowChildVisibility>["read"]>[2];
+type RunningChild = (link: Link, parentKey: string) => boolean;
 type Contribution = {
   link: Link;
   included: boolean;
   active: boolean | undefined;
+  directActive: boolean;
   expires: number;
   volatile: boolean;
 };
 type View = {
   excluded?: ReadonlySet<string>;
   active: number;
+  directActive: number;
   keys?: string[];
   keysDirty: boolean;
   value?: SessionChildActivity;
@@ -46,14 +56,94 @@ const EMPTY: SessionChildActivity = {
   childSessions: undefined,
   hasActiveSubagentRun: false,
 };
-const childId = (link: Link) => `${link.agentId ?? ""}\0${link.storePath ?? ""}\0${link.key}`;
+const childId = (link: ChildIdentity) =>
+  `${link.agentId ?? ""}\0${link.storePath ?? ""}\0${link.key}`;
 
-/** The resident projection updates child contributions; consumers reuse their visible aggregate. */
-export function createSessionRowChildActivity() {
+export function createSessionRowChildActivity(
+  readChildren: (link: ChildIdentity) => readonly Link[],
+) {
   const parents = new Map<string, Parent>();
   const dependents = new Map<string, Set<Parent>>();
   let agentRevision = readAgentRunIndexVersion();
   let reservationRevision = readSwarmReservationRevision();
+  function readableLinks(links: readonly Link[], canRead?: CanReadChild) {
+    if (!canRead || !links.length) {
+      return links;
+    }
+    const hidden = new Set<string>();
+    for (const link of links) {
+      if (!canRead(link.key, link.entry, link.agentId, link.storePath)) {
+        hidden.add(link.key);
+      }
+    }
+    return hidden.size ? links.filter((link) => !hidden.has(link.key)) : links;
+  }
+  function projectChild(
+    link: Link,
+    parentKey: string,
+    context: SessionListRowContext,
+    now: number,
+    path: Set<string>,
+    canRead?: CanReadChild,
+    runningChild?: RunningChild,
+    executionOnly = false,
+  ): Omit<Contribution, "link"> {
+    const id = childId(link);
+    if (path.has(id)) {
+      return {
+        included: false,
+        active: false,
+        directActive: false,
+        expires: Infinity,
+        volatile: false,
+      };
+    }
+    path.add(id);
+    let activeDescendant = false;
+    let expires = Math.min(
+      context.subagentRuns.nextChangeAt(link.key, Boolean(canRead)),
+      sessionChildLinkExpiresAt(link.key, link.entry, context.subagentRuns, now),
+    );
+    let volatile = context.subagentRuns.hasUnendedRuns(link.key);
+    for (const child of readableLinks(readChildren(link), canRead)) {
+      const descendant = projectChild(
+        child,
+        link.key,
+        context,
+        now,
+        path,
+        canRead,
+        runningChild,
+        executionOnly,
+      );
+      activeDescendant ||= descendant.included && descendant.active === true;
+      expires = Math.min(expires, descendant.expires);
+      volatile ||= descendant.volatile;
+    }
+    path.delete(id);
+    const executing = runningChild?.(link, parentKey) === true;
+    return {
+      ...(!executionOnly
+        ? projectPreparedSessionChild(
+            link,
+            parentKey,
+            now,
+            context,
+            activeDescendant || executing,
+            Boolean(canRead),
+          )
+        : projectSessionChildContribution(
+            link,
+            parentKey,
+            now,
+            context,
+            activeDescendant || executing,
+            executing,
+          )),
+      expires,
+      volatile,
+    };
+  }
   function invalidate(key?: string) {
     for (const parent of key === undefined ? parents.values() : (dependents.get(key) ?? [])) {
       if (key === undefined) {
@@ -81,6 +171,38 @@ export function createSessionRowChildActivity() {
     parents.delete(id);
   }
   return {
+    readLinkedSubagentWork(
+      this: void,
+      parent: ChildIdentity,
+      context: SessionListRowContext,
+      now: number,
+      canRead?: CanReadChild,
+      publishedLinks?: readonly Link[],
+      runningChild?: RunningChild,
+      executionOnly = false,
+    ) {
+      let active = false;
+      let expiresAt = Infinity;
+      const path = new Set([childId(parent)]);
+      for (const link of publishedLinks ?? readableLinks(readChildren(parent), canRead)) {
+        const child = projectChild(
+          link,
+          parent.key,
+          context,
+          now,
+          path,
+          canRead,
+          runningChild,
+          executionOnly,
+        );
+        active ||= child.included && child.active === true;
+        expiresAt = Math.min(expiresAt, child.expires);
+        if (active && publishedLinks) {
+          break;
+        }
+      }
+      return { active, expiresAt };
+    },
     invalidate,
     invalidateRuntime(keys?: Iterable<string>) {
       if (keys) {
@@ -153,6 +275,7 @@ export function createSessionRowChildActivity() {
             link,
             included: false,
             active: undefined,
+            directActive: false,
             expires: Infinity,
             volatile: false,
           };
@@ -179,6 +302,7 @@ export function createSessionRowChildActivity() {
             for (const view of parent.views.values()) {
               if (child.included && child.active && !view.excluded?.has(child.link.key)) {
                 view.active--;
+                view.directActive -= Number(child.directActive);
               }
             }
           }
@@ -217,19 +341,36 @@ export function createSessionRowChildActivity() {
           }
         }
       }
-      const subagentRuns = context.subagentRuns.atTime(now);
       if (parent.dirty.size) {
+        const subagentRuns = context.subagentRuns.atTime(now);
         let recomputeExpiry = now < parent.sampledAt || now > parent.nextExpiry;
         for (const key of parent.dirty) {
           for (const child of parent.byKey.get(key) ?? []) {
             const { link } = child;
-            const { included, active: propagated } = projectPreparedSessionChild(
+            const {
+              included,
+              active: propagated,
+              directActive,
+              expires: expiry,
+              volatile,
+            } = projectChild(
               link,
               record.key,
-              now,
               { ...context, subagentRuns },
+              now,
+              new Set([
+                childId({
+                  key: record.key,
+                  agentId: record.agentId,
+                  storePath: record.storeTarget.storePath,
+                }),
+              ]),
             );
-            if (included !== child.included || propagated !== child.active) {
+            if (
+              included !== child.included ||
+              propagated !== child.active ||
+              directActive !== child.directActive
+            ) {
               parent.revision = {};
               for (const view of parent.views.values()) {
                 if (view.excluded?.has(link.key)) {
@@ -237,6 +378,8 @@ export function createSessionRowChildActivity() {
                 }
                 view.active +=
                   (included && propagated ? 1 : 0) - (child.included && child.active ? 1 : 0);
+                view.directActive +=
+                  Number(included && directActive) - Number(child.included && child.directActive);
                 if (included !== child.included) {
                   view.keysDirty = true;
                 }
@@ -244,16 +387,13 @@ export function createSessionRowChildActivity() {
             }
             child.included = included;
             child.active = propagated;
-            const expiry = Math.min(
-              subagentRuns.nextChangeAt(link.key),
-              sessionChildLinkExpiresAt(link.key, link.entry, subagentRuns, now),
-            );
+            child.directActive = directActive;
             if (child.expires === parent.nextExpiry && expiry !== child.expires) {
               recomputeExpiry = true;
             }
             child.expires = expiry;
             parent.nextExpiry = Math.min(parent.nextExpiry, expiry);
-            child.volatile = subagentRuns.hasUnendedRuns(link.key);
+            child.volatile = volatile;
           }
         }
         if (recomputeExpiry) {
@@ -267,14 +407,14 @@ export function createSessionRowChildActivity() {
       parent.sampledAt = now;
       let view = parent.views.get(viewKey);
       if (!view) {
-        // Match the bounded audience history of child authorization; never retain clients.
-        if (parent.views.size === 64) {
+        if (parent.views.size === MAX_SESSION_ROW_AUDIENCES) {
           parent.views.delete(parent.views.keys().next().value);
         }
-        view = { excluded, active: 0, keysDirty: true };
+        view = { excluded, active: 0, directActive: 0, keysDirty: true };
         for (const child of parent.children.values()) {
           if (child.included && child.active && !excluded?.has(child.link.key)) {
             view.active++;
+            view.directActive += Number(child.directActive);
           }
         }
         parent.views.set(viewKey, view);
@@ -294,6 +434,7 @@ export function createSessionRowChildActivity() {
           revision: parent.revision,
           childSessions: view.keys,
           hasActiveSubagentRun: view.active > 0,
+          hasDirectlyWorkingChild: view.directActive > 0,
         };
       }
       return view.value;
@@ -301,13 +442,17 @@ export function createSessionRowChildActivity() {
   };
 }
 
-/** Bind derived child facts to the resident projection's publications and disposal. */
 export function createSessionRowChildProjection(params: {
   context(): SessionListRowContext;
   matching(query: Query, kind?: string): Row[];
   referenced(reference: string): Row | undefined;
+  readChildLinks(row: Row): readonly SessionChildLink[];
 }) {
-  const activity = createSessionRowChildActivity();
+  const readChildren = (link: ChildIdentity) =>
+    params
+      .matching({ key: link.key, agentId: link.agentId, storePath: link.storePath })
+      .flatMap((row) => projectSessionRowChildLinks(params.readChildLinks(row)) ?? []);
+  const activity = createSessionRowChildActivity(readChildren);
   const visibility = createSessionRowChildVisibility();
   function clear() {
     activity.clear();
@@ -343,7 +488,7 @@ export function createSessionRowChildProjection(params: {
     excluded?: ReadonlySet<string>,
     revision?: object,
   ) => {
-    const owner = record.privateSource ? createSessionRowChildActivity() : activity;
+    const owner = record.privateSource ? createSessionRowChildActivity(readChildren) : activity;
     return owner.read(record, params.context(), now, excluded, revision);
   };
   return {
@@ -357,7 +502,6 @@ export function createSessionRowChildProjection(params: {
     replace(row: Row) {
       invalidate(row.key);
       if (row.entry?.archivedAt !== undefined && !row.materialized) {
-        // Archive pages release display custody independently of the stored row generation.
         activity.remove(row);
         visibility.remove(row);
       }
@@ -365,6 +509,14 @@ export function createSessionRowChildProjection(params: {
     mark(change: SessionRowChange) {
       if (!("all" in change)) {
         invalidate(change.sessionKey);
+        if (change.scope === "runtime") {
+          if (change.runtimeSession) {
+            for (const row of params.matching({ key: change.runtimeSession.sessionId }, "id")) {
+              invalidate(row.key);
+            }
+          }
+          activity.invalidateRuntime([]);
+        }
         return;
       }
       if (change.factsInvalidated) {
@@ -392,6 +544,7 @@ export function createSessionRowChildProjection(params: {
       }
     },
     readers: {
+      readLinkedSubagentWork: activity.readLinkedSubagentWork,
       readChildVisibility: (...args: Parameters<typeof visibility.read>) => {
         const owner = args[0].privateSource ? createSessionRowChildVisibility() : visibility;
         return owner.read(...args);

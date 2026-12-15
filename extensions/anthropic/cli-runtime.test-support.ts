@@ -14,13 +14,17 @@ import { buildAnthropicCliBackend } from "./cli-backend.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { executeClaudeCli } from "./cli.runtime.js";
 
+export function withClaudeCliTestDeadline(context: CliBackendExecuteContext) {
+  return { ...context, abortSignal: context.abortSignal ?? AbortSignal.timeout(10_000) };
+}
+
 export async function collectClaudeCli(
   context: CliBackendExecuteContext,
   secretInput?: Parameters<typeof executeClaudeCli>[1],
   execute = executeClaudeCli,
 ) {
   const records: Record<string, unknown>[] = [];
-  for await (const record of execute(context, secretInput)) {
+  for await (const record of execute(withClaudeCliTestDeadline(context), secretInput)) {
     records.push(record);
   }
   return records;
@@ -56,7 +60,6 @@ export function createCliTestHarness(prefix = "openclaw-claude-stderr-") {
         modelId: "claude-sonnet-4-6",
         useResume: false,
         timeoutMs: 10_000,
-        abortSignal: AbortSignal.timeout(10_000),
         requestToolPermission: async () => ({ behavior: "deny", message: "No tools." }),
         requestUserInput: async () => ({ status: "cancelled", message: "No input in this probe." }),
         ...overrides,
@@ -110,8 +113,8 @@ export function createCliTestHarness(prefix = "openclaw-claude-stderr-") {
 export async function prepareClaudeCli(
   context: CliBackendExecuteContext,
   authCredential: { type: "token"; token: string } | { type: "api_key"; key: string },
-  backend = buildAnthropicCliBackend(),
 ) {
+  const backend = buildAnthropicCliBackend();
   const prepared = (await backend.prepareExecution?.({
     workspaceDir: context.cwd,
     provider: "claude-cli",
@@ -139,7 +142,6 @@ export function recordCredentialBuffers(input: ClaudeCliSecretInput) {
   return buffers;
 }
 
-// The transport joins its root and signal dispatch, not foreign descendant extinction.
 export async function waitForProcessExit(pids: number[], signal: AbortSignal): Promise<void> {
   while (pids.some(running)) {
     await waitForProcessTick(10, undefined, { signal });

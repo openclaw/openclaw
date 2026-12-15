@@ -52,6 +52,7 @@ const mocks = vi.hoisted(() => ({
     coordinationKey: databasePath,
     databasePath,
     identity: mocks.sourceIdentity,
+    isCurrent: () => true,
     assertCurrent() {},
   }),
   forbidden: vi.fn(() => {
@@ -64,7 +65,6 @@ type Read = (
   authority: OpenClawStateReadAuthority,
 ) => Promise<OpenClawStateReadOutcome>;
 
-// Synthetic files and captured exit callbacks must not reuse another file's native cleanup owner.
 vi.mock("../shared/global-singleton.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../shared/global-singleton.js")>();
   return {
@@ -278,7 +278,7 @@ async function duringCleanup(
 
 it.each([
   { capable: false, failure: "busy", succeeds: true },
-  { capable: true, failure: "busy", succeeds: false },
+  { capable: true, failure: "busy", succeeds: true },
   { capable: false, failure: "permission", succeeds: false },
   { capable: false, failure: "read", succeeds: false },
   { capable: false, failure: "native close", succeeds: false },
@@ -291,6 +291,7 @@ it.each([
     });
     const busy = Object.assign(new Error("private SQLite file is still open"), {
       code: failure === "permission" ? "EACCES" : "EBUSY",
+      syscall: "rmdir",
     });
     mocks.prepare.mockImplementation(async () => location(true));
     mocks.removeAsync.mockRejectedValue(busy);
@@ -585,7 +586,6 @@ it("retains tracked abort-listener cleanup when a snapshot callback completes no
   });
   try {
     await expectEntered(listener.entered, operation);
-    // Let the fake close/removal promise chain settle while the listener tail stays held.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });

@@ -19,7 +19,6 @@ import {
 import type { SessionActorStorageAuthority } from "./session-actor-storage-contract.js";
 import type { SessionEntryProjection } from "./session-entry-snapshot-values.js";
 
-/** A caller-selected memory owner; resolving a binding never acquires another backend. */
 export type SessionActorStorageBinding = {
   actor: SessionActor;
   authority: SessionActorStorageAuthority;
@@ -65,7 +64,10 @@ export function runWithSessionActorStorage<T>(
   return currentBinding.run(binding, run);
 }
 
-/** Borrow the selected actor for an exact logical session, never a native fallback. */
+export function runWithoutSessionActorStorage<T>(run: () => T): T {
+  return currentBinding.exit(run);
+}
+
 export function getSessionActorStorageBinding(
   scope: SessionActorStorageScope,
 ): SelectedSessionActorStorageBinding | undefined {
@@ -108,7 +110,6 @@ export type CapturedSessionActorStorageOwner = {
   path: string;
 };
 
-/** Capture an existing namespace; absence is a fact, never permission to open SQLite. */
 export function captureSessionActorStorageOwner(
   scope: SessionActorStorageScope,
 ): (CapturedSessionActorStorageOwner & { binding: SessionActorStorageBinding }) | undefined;
@@ -155,6 +156,11 @@ export function captureSessionActorStorageOwner(
   const currentAuthority =
     authority && selected
       ? {
+          workspaceEvidence: [
+            ...(caller.workspaceEvidence ?? []),
+            ...(authority.workspaceEvidence ?? []),
+          ],
+          readCustody: [...(caller.readCustody ?? []), ...(authority.readCustody ?? [])],
           authorize: (...args: Parameters<typeof caller.authorize>) => caller.authorize(...args),
           assertCurrent() {
             caller.assertCurrent();
@@ -174,7 +180,6 @@ export function captureSessionActorStorageOwner(
   };
 }
 
-/** Read the captured namespace, including directly constructed selected owners. */
 export function readCapturedSessionActorEntry(
   captured: CapturedSessionActorStorageOwner,
   sessionKey: string,
@@ -196,7 +201,6 @@ export function readCapturedSessionActorEntry(
   );
 }
 
-/** Enumerate the already-selected memory namespace without opening another backend. */
 export function readCapturedSessionActorEntries(
   captured: CapturedSessionActorStorageOwner,
   projection?: SessionEntryProjection,

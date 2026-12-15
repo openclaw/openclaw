@@ -23,7 +23,12 @@ it("shared search/get/health roundtrip uses native publication, provenance and r
     candidates: ["trigger", "project"],
     projectFilter: false,
   });
-  const result = await provider.search({ query: "Orchid" });
+  const literal = await provider.search({ query: "Orchid" });
+  const result = await provider.search({ query: "Orchid fertilizer" });
+  expect(literal.warning).not.toContain("retried");
+  expect(result.warning).toBe(
+    `${literal.warning} No record matched every search word; retried with any non-stopword.`,
+  );
   expect(result.hits.length).toBe(1);
   const hit = result.hits[0];
   expect(hit.reference).toStrictEqual({
@@ -43,7 +48,7 @@ it("shared search/get/health roundtrip uses native publication, provenance and r
   await provider.close();
   await provider.close();
   await expect(provider.search({ query: "Orchid" })).rejects.toThrow(/closed/);
-  expect((await f.service.record({ id: saved.id }, f.tool)).record!.id).toBe(saved.id);
+  expect((await f.service.record_detail({ id: saved.id }, f.tool)).record!.id).toBe(saved.id);
 });
 
 it("ungranted conversation audiences never acquire private scope", async () => {
@@ -112,8 +117,6 @@ it("host status receives health only and every other host purpose is denied", as
   }
 });
 
-// Storage runs in a worker, so these drive the provider over a stub storage client
-// (only the Stores members the provider uses): its own fencing must hold.
 async function stubProvider(
   call: (op: string) => unknown,
   authority: any,
@@ -133,7 +136,9 @@ async function stubProvider(
     policy: { operatorRead: false },
     incarnation: 0,
     assertLive(_epoch: number) {},
+    recallRead: async (_vaultId: string, op: string) => call(op),
     async ensure() {},
+    prepareStorageCode() {},
     async open(principal: any, _options: { provision: boolean }): Promise<unknown> {
       const access = { ...principal(), assertCurrent: () => principal() };
       return { kind: "ready", runtime, access };
@@ -279,7 +284,6 @@ it("cursor preserves query/scope/snapshot and revision fences reject stale reads
       },
     }),
   ).rejects.toThrow(/changed/);
-  // A reference minted by another store never resolves here.
   await expect(
     provider.get({
       reference: {
@@ -316,7 +320,7 @@ it("unsupported corpus/project filters are explicit, mixed corpus is partial", a
   await f.save("Orchid note");
   const { provider } = await f.open();
   await expect(provider.search({ query: "Orchid", sources: ["sessions"] })).rejects.toThrow(
-    /transcripts/,
+    "Knowledge does not search chat history; use conversation-history tools.",
   );
   await expect(provider.search({ query: "Orchid", activeProjectKeys: ["x"] })).rejects.toThrow(
     /project/,
@@ -351,7 +355,6 @@ it("knowledge_recall sets and clears service approval with exact replay", async 
   expect(receipt.revision).toBe(before.revision + 1);
   expect(await f.service.recall(input, f.tool)).toStrictEqual(receipt);
   let current = await f.current(saved.id, { includeMetadata: true });
-  // Envelope keeps authored recall blocks unvalidated; this one is the service-issued approval.
   const recall = current.metadata!.recall as Recall;
   expect(recall.approved_by).toBe("owner-private");
   expect(Number.isFinite(Date.parse(recall.approved_at))).toBeTruthy();
@@ -499,7 +502,7 @@ it("automatic candidates exclude withdrawn, superseded and invalid recall blocks
 
   const { provider } = await f.open();
   expect((await provider.candidates({ kind: "trigger" })).hits).toStrictEqual([]);
-  const inspected = await f.service.record({ id: invalid.id }, f.tool);
+  const inspected = await f.service.record_detail({ id: invalid.id }, f.tool);
   expect(inspected.record).toBeTruthy();
   expect(inspected.record!.valid).toBe(true);
   expect(inspected.issues.some((issue) => issue.code === "invalid-recall")).toBeTruthy();

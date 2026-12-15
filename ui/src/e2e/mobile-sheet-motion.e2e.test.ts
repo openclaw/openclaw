@@ -36,7 +36,6 @@ async function openPanels(page: Page) {
   await settle(page);
 }
 
-/** Waits for the real sheet motion and gesture-release override to finish. */
 async function settle(page: Page) {
   await page.evaluate(async () => {
     await Promise.all(
@@ -73,7 +72,6 @@ async function shellState(page: Page) {
   });
 }
 
-/** Samples the actual spring timeline before browser round trips can outlast it. */
 async function sampleSheetTransition(
   page: Page,
   time: number,
@@ -115,7 +113,6 @@ async function sampleSheetTransition(
             animation.pause();
             animation.currentTime = sampleTime;
           }
-          // Sample in this frame: pausing CSS does not pause the owner's exit timer.
           const style = getComputedStyle(shell);
           const bounds = shell.getBoundingClientRect();
           const region = shell.parentElement!.getBoundingClientRect();
@@ -162,10 +159,6 @@ async function sampleSheetTransition(
 
 const lastGestureTime = new WeakMap<Page, number>();
 
-/**
- * Input timestamps preserve velocity and pauses without pacing the host. Keep later
- * gestures ahead of the previous release even when logical time outruns wall time.
- */
 async function drag(
   page: Page,
   origin: { x: number; y: number },
@@ -201,7 +194,6 @@ async function drag(
   }
 }
 
-/** Defaults to the existing 96 ms flick; slow placements pause before lifting. */
 async function dragGrabber(page: Page, dy: number, options = { steps: 6, stepMs: 16, pauseMs: 4 }) {
   const box = await page.locator(".chat-mobile-host__grabber").boundingBox();
   if (!box) {
@@ -214,7 +206,6 @@ suite.define(() => {
   it("presents and dismisses the Panels sheet with the sheet spring", async () => {
     await suite.withPage(mobile, async ({ page }) => {
       await openSession(page);
-      // The sheet enters from below the viewport instead of fading in place.
       await sampleSheetTransition(
         page,
         40,
@@ -234,11 +225,9 @@ suite.define(() => {
         60,
         () => page.locator(".chat-mobile-host__header .chat-mobile-host__circle").first().click(),
         (leaving) => {
-          // Hidden immediately for focus and accessibility, but still sliding out on screen.
           expect(leaving.hidden).toBe(true);
           expect(leaving.visibility).toBe("visible");
           expect(leaving.top).toBeGreaterThan(open.top + 10);
-          // The page it showed slides away with it instead of blanking first.
           expect(leaving.launcherVisible).toBe(true);
         },
       );
@@ -266,7 +255,6 @@ suite.define(() => {
       expect(expanded.mode).toBe("expanded");
       const detent = Math.min(expanded.regionHeight * 0.85, expanded.regionHeight - 24);
       expect(Math.abs(expanded.height - detent)).toBeLessThan(2);
-      // The velocity curve is released once the spring has settled.
       expect(
         await page
           .locator(".sidebar-region")
@@ -299,7 +287,6 @@ suite.define(() => {
       await openPanels(page);
       const dock = await shellState(page);
 
-      // A slow drag with a pause before lifting carries no momentum.
       await dragGrabber(page, -120, { steps: 12, stepMs: 40, pauseMs: 150 });
       await settle(page);
       const placed = await shellState(page);
@@ -314,7 +301,6 @@ suite.define(() => {
         );
       expect(minimum).not.toBe("");
 
-      // A short pull below the minimum springs back instead of closing.
       const before = await shellState(page);
       await dragGrabber(page, before.height - 150, { steps: 16, stepMs: 40, pauseMs: 150 });
       await settle(page);
@@ -322,7 +308,6 @@ suite.define(() => {
       expect(back.hidden).toBe(false);
       expect(Math.abs(back.top + back.height - back.regionBottom)).toBeLessThan(1.5);
 
-      // Pulled most of the way out, the same slow release dismisses.
       await dragGrabber(page, back.height - 40, { steps: 20, stepMs: 40, pauseMs: 150 });
       await settle(page);
       expect((await shellState(page)).visibility).toBe("hidden");
@@ -341,18 +326,28 @@ suite.define(() => {
       if (!header || !close) {
         throw new Error("header is not visible");
       }
-      // Between the close button and the segmented control.
       const x = close.x + close.width + 10;
       const y = header.y + header.height / 2;
       await drag(page, { x, y }, -150, { steps: 6, stepMs: 16, pauseMs: 0 });
       await settle(page);
       expect((await shellState(page)).mode).toBe("expanded");
 
-      // The segmented control's thumb slides to the pressed segment.
       const thumb = () =>
         page
           .locator(".chat-mobile-host__segments")
           .evaluate((segments) => getComputedStyle(segments, "::before").insetInlineStart);
+      const surface = await page.locator(".chat-mobile-host__segments").evaluate((segments) => {
+        const reference = document.createElement("span");
+        reference.style.background = "var(--surface-selected)";
+        segments.append(reference);
+        const selectedSurface = getComputedStyle(reference).backgroundColor;
+        reference.remove();
+        return {
+          thumb: getComputedStyle(segments, "::before").backgroundColor,
+          selectedSurface,
+        };
+      });
+      expect(surface.thumb).toBe(surface.selectedSurface);
       const panelsThumb = await thumb();
       await page.getByRole("button", { name: "Details", exact: true }).click();
       await expect
@@ -398,7 +393,6 @@ suite.define(() => {
       await panel.waitFor();
       await settle(page);
       await page.mouse.click(195, 40);
-      // The sheet is still leaving the screen right after the tap.
       await page.waitForTimeout(60);
       expect(await panel.count()).toBe(1);
       await expect.poll(() => panel.count()).toBe(0);
@@ -429,7 +423,6 @@ suite.define(() => {
       await openSession(page);
       await openPanels(page);
       const shell = page.locator(".chat-mobile-host");
-      // Detail pages lead with Back; Close is the labelled control on every page.
       const close = shell
         .locator(".chat-mobile-host__header")
         .getByRole("button", { name: "Close", exact: true });
@@ -444,7 +437,6 @@ suite.define(() => {
         () => close.click(),
         (leaving) => {
           expect(leaving.hidden).toBe(true);
-          // Closed for focus and accessibility, but the panel slides out with the sheet.
           expect(leaving.contentVisible).toBe(true);
         },
         { content: '[data-panel-slot="workspace"]' },
@@ -468,7 +460,6 @@ suite.define(() => {
       await settle(page);
       expect(await outputs.isVisible()).toBe(false);
 
-      // Reopening mid-exit cancels the pending close instead of hiding the page later.
       await page.getByRole("button", { name: "Panels", exact: true }).first().click();
       await outputs.waitFor();
       await close.click();

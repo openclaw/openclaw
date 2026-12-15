@@ -27,7 +27,6 @@ export class PersonalGitHubStateError extends Error {
   }
 }
 
-/** Private GitHub aggregate only; identity secrets have no generic reader or projection. */
 export function readPersonalGitHubSecret(
   db: EngineConnection,
   profileId: string,
@@ -61,7 +60,6 @@ export function readPersonalGitHubSecret(
   }, undefined);
 }
 
-/** The caller owns the synchronous profile/connection transaction and its preconditions. */
 export function writePersonalGitHubSecret(
   db: EngineConnection,
   profileId: string,

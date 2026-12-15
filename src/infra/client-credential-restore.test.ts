@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { StatementSync } from "node:sqlite";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import { backupRestoreCommand } from "../commands/backup-restore.js";
 import { parseBackupManifest, type BackupManifest } from "../commands/backup-verify-manifest.js";
@@ -79,7 +79,6 @@ describe("whole-archive credential relocation", () => {
           // oxlint-disable-next-line typescript/unbound-method -- Forwarded with its native statement receiver.
           const originalRun = prototype.run;
           let interruptedAfterSourceCommit = false;
-          // Inject the write fault after admission without changing the accepted schema.
           const completion = vi.spyOn(prototype, "run").mockImplementation(
             new Proxy(originalRun, {
               apply(run, statement: StatementSync, args) {
@@ -396,8 +395,6 @@ describe("whole-archive credential relocation", () => {
             expect(original.prepare("SELECT device_id FROM device_identities").get()).toEqual({
               device_id: identity.deviceId,
             });
-            // Archive relocation exercises the real restore owner after an explicitly
-            // captured fixture migration, not the pending installed-driver hook.
             maintenance!.run(() => {
               const scope = getOpenClawDatabaseMaintenanceScope();
               if (!scope) {
@@ -460,7 +457,6 @@ describe("whole-archive credential relocation", () => {
             await tar.c({ file: archivePath, gzip: true, cwd: extracted }, [backup.archiveRoot]);
           }
           if (alias) {
-            // Restore must use captured identity even when neither source spelling exists.
             fs.unlinkSync(sharedPath);
             fs.unlinkSync(physicalSharedPath);
             expect(fs.existsSync(sharedPath)).toBe(false);

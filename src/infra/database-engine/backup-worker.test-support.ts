@@ -7,8 +7,6 @@ const backup = vi.hoisted(
   } => ({}),
 );
 
-// Exercise the real backup wrappers and handler on owned fixtures. Native
-// process custody and snapshot isolation have their own integration suites.
 vi.mock("../worker-task-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../worker-task-server.js")>()),
   serveWorkerTasks: (handle: NonNullable<typeof backup.handle>) => {
@@ -20,7 +18,8 @@ vi.mock("../sqlite-snapshot-source.js", async (importOriginal) => {
   const copy = await import("../sqlite-readonly-location.js");
   return {
     ...actual,
-    prepareSqliteReadOnlyLocationSync: copy.prepareSqliteReadOnlyLocationSyncInProcess,
+    prepareSqliteReadOnlyLocationSync: (pathname: string) =>
+      copy.prepareSqliteReadOnlyLocationSyncInProcess(pathname),
     prepareSqliteReadOnlyLocation: (pathname: string) =>
       copy.prepareSqliteReadOnlyCopyInProcess(pathname),
   };
@@ -34,7 +33,6 @@ vi.mock("../worker-task-pool.js", async (importOriginal) => {
     ...actual,
     WorkerTaskPool: new Proxy(actual.WorkerTaskPool, {
       construct(Target, args: ConstructorParameters<typeof actual.WorkerTaskPool>) {
-        // Retain real PG discovery without loading source TypeScript inside the test deadline.
         if (/\/update-candidate-state\.postgres\.worker\.[jt]s$/.test(args[0].workerUrl.pathname)) {
           return new Target({
             ...args[0],
@@ -46,7 +44,7 @@ vi.mock("../worker-task-pool.js", async (importOriginal) => {
         }
         return {
           async run(input: unknown, options: { signal?: AbortSignal } = {}) {
-            if (!backup.handle) {
+            if (typeof backup.handle !== "function") {
               throw new Error("Backup worker handler was not registered");
             }
             return backup.handle(structuredClone(input), undefined, {

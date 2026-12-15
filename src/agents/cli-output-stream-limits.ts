@@ -1,7 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-// Stream-json output limits and raw-line framing for the CLI streaming parser.
-// Kept beside `cli-output-stream.ts` so the parser stays within the file-size
-// budget; the limits are process constants, not per-backend configuration.
 import { normalizeClaudeCliStreamJsonRecord } from "./cli-output-echoed-binary.js";
 import { readClaudeAttributedSubagentProgressId } from "./cli-output-records.js";
 
@@ -13,9 +10,6 @@ export const CLI_STREAM_JSON_OUTPUT_LIMITS = Object.freeze({
   maxTurnLines: CLI_STREAM_JSON_DEFAULT_MAX_TURN_LINES,
 });
 
-// Claude Code attaches `api_message_id` to every partial frame and the
-// `thinking_display` display setting to thinking frames. The parser reads
-// neither; both stay bounded, and `thinking_display` only on thinking deltas.
 const PARTIAL_RECORD_METADATA_LIMITS = {
   uuid: 128,
   session_id: 128,
@@ -30,11 +24,9 @@ const PARTIAL_RECORD_KEYS = new Set([
 ]);
 const PARTIAL_EVENT_KEYS = new Set(["type", "index", "delta"]);
 
-/** Discount recognized token envelopes, retaining payload, padding, and a per-frame budget. */
-function measureClaudePartialMessage(
+function readBoundedStreamEvent(
   parsed: Record<string, unknown>,
-  rawLine: string,
-): number | undefined {
+): Record<string, unknown> | undefined {
   if (
     parsed.type !== "stream_event" ||
     !isRecord(parsed.event) ||
@@ -48,13 +40,25 @@ function measureClaudePartialMessage(
       return undefined;
     }
   }
-  const event = parsed.event;
+  const index = parsed.event.index;
   if (
-    event.type !== "content_block_delta" ||
+    index !== undefined &&
+    (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0)
+  ) {
+    return undefined;
+  }
+  return parsed.event;
+}
+
+function measureClaudePartialMessage(
+  parsed: Record<string, unknown>,
+  rawLine: string,
+): number | undefined {
+  const event = readBoundedStreamEvent(parsed);
+  if (
+    event?.type !== "content_block_delta" ||
     !isRecord(event.delta) ||
-    Object.keys(event).some((key) => !PARTIAL_EVENT_KEYS.has(key)) ||
-    (event.index !== undefined &&
-      (typeof event.index !== "number" || !Number.isSafeInteger(event.index) || event.index < 0))
+    Object.keys(event).some((key) => !PARTIAL_EVENT_KEYS.has(key))
   ) {
     return undefined;
   }
@@ -88,13 +92,6 @@ function measureClaudePartialMessage(
   ) {
     return undefined;
   }
-  // The fixed charge bounds tiny delta floods and retained chunk bookkeeping:
-  // the smallest frame costs 36 characters with its newline, so the 8 MiB
-  // budget admits at most 233,016 partial frames. Metadata is not charged: the
-  // per-field caps allow up to 480 characters of values per frame, so a flood
-  // can pass more raw bytes through the parser than the budget counts. Empty
-  // deltas, unknown fields, and oversized metadata keep the ordinary raw/frame
-  // limits.
   return (
     JSON.stringify(payload).length +
     32 +
@@ -105,47 +102,98 @@ function measureClaudePartialMessage(
   );
 }
 
-/** Discount tool-result payloads, which are handed to consumers and never retained. */
-function measureClaudeToolResultMessage(
+const CONTROL_FRAME_EVENT_KEYS = new Map<unknown, ReadonlySet<string>>([
+  ["content_block_start", new Set(["type", "index", "content_block"])],
+  ["content_block_delta", new Set(["type", "index", "delta"])],
+  ["content_block_stop", new Set(["type", "index"])],
+  ["message_stop", new Set(["type"])],
+  ["message_delta", new Set(["type", "delta", "usage", "context_management"])],
+]);
+const PROGRESS_DELTA_KEYS = new Set(["type", "thinking", "estimated_tokens"]);
+const SIGNATURE_DELTA_KEYS = new Set(["type", "signature"]);
+const CONTROL_FRAME_DISCARDED_ALLOWANCE_CHARS = 8 * 1024;
+
+function measureClaudeStreamControlFrame(
   parsed: Record<string, unknown>,
   rawLine: string,
 ): number | undefined {
+  const event = readBoundedStreamEvent(parsed);
+  const eventKeys = event ? CONTROL_FRAME_EVENT_KEYS.get(event.type) : undefined;
+  if (!event || !eventKeys || Object.keys(event).some((key) => !eventKeys.has(key))) {
+    return undefined;
+  }
+  const delta = isRecord(event.delta) ? event.delta : {};
+  const progressTokens = delta.estimated_tokens;
+  const progress =
+    delta.type === "thinking_delta" &&
+    delta.thinking === "" &&
+    (progressTokens === null ||
+      (typeof progressTokens === "number" && Number.isFinite(progressTokens))) &&
+    Object.keys(delta).every((key) => PROGRESS_DELTA_KEYS.has(key));
+  const signature =
+    delta.type === "signature_delta" &&
+    typeof delta.signature === "string" &&
+    delta.signature.length > 0 &&
+    Object.keys(delta).every((key) => SIGNATURE_DELTA_KEYS.has(key));
+  if (
+    (event.type === "content_block_delta" && !progress && !signature) ||
+    (event.type === "content_block_start" && !isRecord(event.content_block)) ||
+    (parsed.thinking_display != null && !progress)
+  ) {
+    return undefined;
+  }
+  const discarded = signature || event.type === "message_delta";
+  const padding = Math.max(0, rawLine.length - JSON.stringify(parsed).length);
+  if (discarded) {
+    const overflow = rawLine.length - CONTROL_FRAME_DISCARDED_ALLOWANCE_CHARS;
+    return 32 + Math.max(padding, overflow);
+  }
+  const retainedChars = progress
+    ? JSON.stringify({ estimated_tokens: progressTokens }).length
+    : event.type === "content_block_start"
+      ? JSON.stringify(event.content_block).length
+      : 0;
+  return 32 + retainedChars + padding;
+}
+
+function measureClaudeRequestEnvelope(
+  parsed: Record<string, unknown>,
+  rawLine: string,
+): number | undefined {
+  const envelope =
+    (parsed.type === "stream_event" &&
+      isRecord(parsed.event) &&
+      parsed.event.type === "message_start") ||
+    (parsed.type === "system" && parsed.subtype === "status");
+  return envelope
+    ? 32 + Math.max(0, rawLine.length - CONTROL_FRAME_DISCARDED_ALLOWANCE_CHARS)
+    : undefined;
+}
+
+function measureClaudeAssistantMessage(parsed: Record<string, unknown>): number | undefined {
+  const content = isRecord(parsed.message) ? parsed.message.content : undefined;
+  return parsed.type === "assistant" && Array.isArray(content)
+    ? 32 + JSON.stringify(content).length
+    : undefined;
+}
+
+function measureClaudeToolResultMessage(parsed: Record<string, unknown>): number | undefined {
   const content = isRecord(parsed.message) ? parsed.message.content : undefined;
   if (parsed.type !== "user" || !Array.isArray(content) || content.length === 0) {
     return undefined;
   }
-  // Both payload copies are discarded; IDs, metadata, padding, and frames stay charged.
-  // Re-encode numbers as one character because e.g. `1e20` otherwise grows to 21 digits.
-  // This lower bound cannot discount more than the original wire payload.
-  let payloadChars = 0;
-  try {
-    for (const block of content) {
-      if (!isRecord(block) || block.type !== "tool_result") {
-        return undefined;
-      }
-      if (block.content !== undefined) {
-        payloadChars += JSON.stringify(block.content, minimalNumberEncoding).length;
-      }
+  let idChars = 0;
+  for (const block of content) {
+    if (!isRecord(block) || block.type !== "tool_result" || typeof block.tool_use_id !== "string") {
+      return undefined;
     }
-    if (parsed.tool_use_result !== undefined) {
-      payloadChars += JSON.stringify(parsed.tool_use_result, minimalNumberEncoding).length;
-    }
-  } catch {
-    // A payload too deep to re-serialize falls back to raw accounting.
-    return undefined;
+    idChars += block.tool_use_id.length;
   }
-  return Math.max(32, rawLine.length - payloadChars);
+  return 32 + idChars;
 }
 
-function minimalNumberEncoding(_key: string, value: unknown): unknown {
-  return typeof value === "number" ? 0 : value;
-}
-
-// Forwarded child message payloads are discarded; only their progress id survives.
-// Stream events can retain text even with child attribution, so keep their full charge.
 const CLAUDE_SUBAGENT_RECORD_CHARS = 64;
 
-/** Fixed charge only for child message records the parser discards. */
 function measureClaudeSubagentRecord(parsed: Record<string, unknown>): number | undefined {
   if ((parsed.type !== "assistant" && parsed.type !== "user") || parsed.item != null) {
     return undefined;
@@ -157,31 +205,32 @@ function measureClaudeSubagentRecord(parsed: Record<string, unknown>): number | 
   return CLAUDE_SUBAGENT_RECORD_CHARS;
 }
 
-/** Budget charge for one Claude stream-json line, and whether it is a partial-message frame. */
+const UNCOUNTED_FRAME_MAX_UNCHARGED_CHARS = 1024;
+
 export function chargeClaudeStreamJsonLine(
   record: Record<string, unknown> | undefined,
   rawLine: string,
-): { chars: number; partialMessage: boolean } {
-  const partialChars = record ? measureClaudePartialMessage(record, rawLine) : undefined;
-  const subagentChars = record ? measureClaudeSubagentRecord(record) : undefined;
-  // Measured before media normalization rewrites the record in place.
-  const toolResultChars =
-    record && subagentChars === undefined
-      ? measureClaudeToolResultMessage(record, rawLine)
+): { chars: number; countsFrame: boolean } {
+  let discountedChars: number | undefined;
+  try {
+    discountedChars = record
+      ? (measureClaudeSubagentRecord(record) ??
+        measureClaudePartialMessage(record, rawLine) ??
+        measureClaudeStreamControlFrame(record, rawLine) ??
+        measureClaudeRequestEnvelope(record, rawLine) ??
+        measureClaudeAssistantMessage(record) ??
+        measureClaudeToolResultMessage(record))
       : undefined;
+  } catch {}
   const normalized = record ? normalizeClaudeCliStreamJsonRecord(record) : undefined;
-  // Neither media omission nor envelope/payload discounts may erase wire whitespace.
   const chars =
-    subagentChars ??
-    partialChars ??
-    toolResultChars ??
+    discountedChars ??
     (normalized
       ? Math.max(normalized.line.length, rawLine.length - normalized.omittedRawChars)
       : rawLine.length);
-  return { chars, partialMessage: partialChars !== undefined };
+  return { chars, countsFrame: rawLine.length - chars > UNCOUNTED_FRAME_MAX_UNCHARGED_CHARS };
 }
 
-/** Frames arbitrary stdout chunks while bounding each individual raw JSONL line. */
 export function frameBoundedCliJsonlChunk(
   state: { pending: string },
   chunk: string,
@@ -199,7 +248,6 @@ export function frameBoundedCliJsonlChunk(
       return true;
     }
     const line = state.pending;
-    // Control-response writes can synchronously reenter stdout framing.
     state.pending = "";
     offset = newlineIndex + 1;
     if (onLine(line) === false) {

@@ -5,6 +5,7 @@ import { resolveConfigPath } from "../config/paths.js";
 import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-source-conflict.js";
 import { callGateway, isImplicitLocalGatewayTarget } from "../gateway/call.js";
 import { resolveOsSummary } from "../infra/os-summary.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveMemoryPluginStatus } from "../status/memory-plugin.js";
 import type { StatusSummary } from "../status/summary.js";
 import {
@@ -18,7 +19,6 @@ import {
 } from "./status.scan.bootstrap-shared.js";
 import { resolveGatewayProbeSnapshot, type GatewayProbeSnapshot } from "./status.scan.shared.js";
 
-/** The running Gateway owns fleet admission and status; local discovery is the offline fallback. */
 export async function scanStatusJsonGateway(
   opts: StatusGatewayProbeBudget & {
     all?: boolean;
@@ -47,6 +47,7 @@ export async function scanStatusJsonGateway(
   if (!gatewaySnapshot.gatewayReachable) {
     return { gatewaySnapshot };
   }
+  const signal = getAsyncWorkSignal();
   const status = await measureCliCommandStartup(
     "status.gateway-projection",
     () => {
@@ -61,7 +62,9 @@ export async function scanStatusJsonGateway(
         method: "status",
         params: { includeChannelSummary: false, includeCliProjection: true },
         timeoutMs,
+        signal,
       }).catch((error: unknown) => {
+        signal?.throwIfAborted();
         projectionError = error instanceof Error ? error.message : String(error);
         return null;
       });
@@ -107,7 +110,6 @@ export async function scanStatusJsonGateway(
     bootstrapPendingCount: null,
   };
   const localGateway = await isImplicitLocalGatewayTarget({ config: cfg });
-  // Update checks describe this CLI installation, not an explicitly selected remote Gateway.
   const statusConfig =
     localGateway && cliProjection?.updateChannel
       ? { ...cfg, update: { channel: cliProjection.updateChannel } }
@@ -187,7 +189,9 @@ export async function scanStatusJsonGateway(
                   "agents.agents.*.name",
                   "updateChannel",
                 ],
-                reason: "This Gateway does not expose the CLI configuration projection.",
+                reason: status
+                  ? "This Gateway does not expose the CLI configuration projection."
+                  : projectionError,
               },
             ]
           : []),

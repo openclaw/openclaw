@@ -147,7 +147,7 @@ it("keeps complete canonical user and tool-result images through the installed h
             imageBlock(` ${jpegData.slice(0, 80)}\n${jpegData.slice(80)} `, "image/png"),
           ],
         }),
-        ...toolExchange(toolImageContent(imageBlock(pngData.replace(/=+$/, ""), "image/jpeg"))),
+        ...toolExchange(toolImageContent(imageBlock(pngData.replace(/[=]+$/, ""), "image/jpeg"))),
       ],
     },
     { ...anthropicModel, input: ["text", "image"] },
@@ -214,7 +214,7 @@ it("carries original tool results into Anthropic and OpenAI-compatible payloads"
 });
 
 it.each(
-  ["EAI_AGAIN", "CERT_REVOKED"].flatMap((code) =>
+  ["EAI_AGAIN", "CERT_REVOKED", "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"].flatMap((code) =>
     [false, true].map((registered) => ({ code, registered })),
   ),
 )("redacts nested fetch $code only when registered ($registered)", ({ code, registered }) => {
@@ -255,12 +255,9 @@ it("requires managed fetch only inside a request-owned egress guard", async () =
     await Promise.resolve();
     expect(host.requiresManagedTransport(model, "fetch")).toBe(true);
   });
-  // The concurrent unguarded caller keeps its ordinary transport selection.
   expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
   await guarded;
   expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
-  // Native session forks already carry a send-time lifecycle assertion; that
-  // lifetime-only scope must not disable their independent WebSocket transport.
   await withGuardedFetchRequestAuthority(guard, async () => {
     expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
     await withGuardedFetchBeforeRequest(guard, async () => {
@@ -271,7 +268,5 @@ it("requires managed fetch only inside a request-owned egress guard", async () =
     });
     expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
   });
-  // Selecting a transport is not itself a physical submission.
-  // The two lifetime entries assert; no transport-selection call does.
   expect(guard).toHaveBeenCalledTimes(2);
 });

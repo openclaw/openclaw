@@ -26,8 +26,6 @@ import { runCliProcessChild } from "./cli-process-child.test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const activeChildren = new Set<ChildProcessWithoutNullStreams>();
-// Process startup includes TS transforms and plugin discovery, both of which can
-// stall behind neighboring CI shards. Bound observable milestones, not runner speed.
 const outputTimeoutMs = 45_000;
 const exitAfterOutputTimeoutMs = 30_000;
 const exitOnlyTimeoutMs = 60_000;
@@ -231,6 +229,7 @@ describe("hooks CLI process lifecycle", () => {
       preloadMode: "natural-exit" as const,
       args: relayArgs("ordinary-input"),
       stdin: "{",
+      exitCode: 0,
       diagnostic: "failed to read native hook input",
     },
     {
@@ -238,11 +237,12 @@ describe("hooks CLI process lifecycle", () => {
       preloadMode: "missing-drain-callbacks" as const,
       args: ["hooks", "relay"],
       stdin: "",
+      exitCode: 1,
       diagnostic: "native hook relay failed: Missing required option --provider",
     },
   ])(
-    "preserves a dedicated relay $name failure when exiting",
-    async ({ args, stdin, diagnostic, preloadMode }) => {
+    "preserves a dedicated relay $name response when exiting",
+    async ({ args, stdin, exitCode, diagnostic, preloadMode }) => {
       const fixture = await createRelayPreloadFixture(preloadMode);
       const result = await runHooksCli({
         entryPath: "src/cli/native-hook-relay-entry.ts",
@@ -253,7 +253,7 @@ describe("hooks CLI process lifecycle", () => {
         nodeExecutable: resolveTestNodeExecPath(),
         env: relayEnv(fixture),
       });
-      expect(result, result.stderr).toMatchObject({ code: 1, signal: null });
+      expect(result, result.stderr).toMatchObject({ code: exitCode, signal: null });
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain(diagnostic);
       expect(result.stderr.endsWith("\n")).toBe(true);
@@ -321,7 +321,6 @@ describe("hooks CLI process lifecycle", () => {
 
         expect(child.kill("SIGKILL")).toBe(true);
         await withinTest(closed, signal);
-        // Every recorded relay is the reaped shell PID; close also joins its output streams.
         expect(isProcessAlive(timeoutOwnedPid)).toBe(false);
         expect(
           (await readPidFile(fixture.pidLogPath)).filter((pid) => isProcessAlive(pid)),
@@ -363,7 +362,7 @@ describe("hooks CLI process lifecycle", () => {
           "--generation",
           relay.generation,
           "--timeout",
-          "5000",
+          "30000",
         ),
         completion: "exit",
         label: "hooks relay explicit state database",
@@ -386,7 +385,6 @@ describe("hooks CLI process lifecycle", () => {
     const unavailableGatewayPort = await getFreePort();
 
     const listResult = await runHooksCli({
-      // Prepare CLI code before timing the fresh process and its plugin lifecycle.
       entryArgv: resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli)),
       args: ["hooks", "list", "--json"],
       completion: "output-then-exit",

@@ -59,7 +59,6 @@ export function createCiRunReader(repo: string, headSha: string, readOptions: Re
     try {
       output = execPrGh(args, { ...options, encoding: "utf8" });
     } catch (error) {
-      // Native gh reports a bodyless 304 as exit 1, not a successful API read.
       if (
         error instanceof Error &&
         "status" in error &&
@@ -92,7 +91,6 @@ export function createCiRunReader(repo: string, headSha: string, readOptions: Re
     if (run.id !== runId || run.head_sha !== headSha) {
       throw new Error("GitHub returned CI evidence for another run or head");
     }
-    // Completed run status is sufficient; job rows only explain active progress.
     if (run.status === "completed") {
       return run;
     }

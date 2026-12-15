@@ -8,7 +8,6 @@ import {
 } from "./config.js";
 import { ensureExtensionRelayToken } from "./extension-relay/relay-auth.js";
 
-/** Gateway route for extension pairing that must wake Browser control. */
 const GATEWAY_EXTENSION_RELAY_PATH = "/browser/extension";
 
 type BrowserExtensionPairing = {
@@ -17,7 +16,6 @@ type BrowserExtensionPairing = {
   topology: "local" | "browser-node" | "direct-remote";
 };
 
-/** Resolve a safe Gateway relay URL with the v2-bound route path. */
 function buildGatewayExtensionRelayUrl(raw: string): URL {
   const url = URL.parse(raw.trim());
   if (!url) {
@@ -40,11 +38,6 @@ function buildGatewayExtensionRelayUrl(raw: string): URL {
   return url;
 }
 
-/**
- * Build the canonical host-owned extension pairing used by both the CLI and
- * native bootstrap. A direct remote pairing is opt-in because its key belongs
- * to the remote Gateway rather than the browser host.
- */
 export async function buildBrowserExtensionPairing(params: {
   cfg: OpenClawConfig;
   gatewayUrl?: string;
@@ -67,8 +60,6 @@ export async function buildBrowserExtensionPairing(params: {
   }
   const gatewayHint =
     gateway || configuredRemote || `ws://127.0.0.1:${resolveGatewayPort(params.cfg)}`;
-  // Native local bootstrap needs the Gateway to wake Browser control. Manual
-  // local pairing and browser nodes target an already-running host relay.
   const relayUrl =
     gateway || (!configuredRemote && params.localTransport === "gateway")
       ? buildGatewayExtensionRelayUrl(gatewayHint)

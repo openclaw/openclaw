@@ -265,11 +265,11 @@ class WearChatFlowTest {
       val result =
         when (request.method) {
           WearRpcMethod.ProxyStatus -> {
-            Json.parseToJsonElement("""{"connected":true,"activeAgentId":"main","activeSessionKey":"agent:main:proof","selectedModelRef":"openai/gpt-4o","capabilities":["reply-text"]}""")
+            Json.parseToJsonElement("""{"connected":true,"gatewayRoute":"fixture","activeAgentId":"main","activeSessionKey":"agent:main:proof","selectedModelRef":"openai/gpt-4o","capabilities":["reply-text"]}""")
           }
 
           WearRpcMethod.SessionsList -> {
-            Json.parseToJsonElement("""{"sessions":[{"key":"agent:main:proof","displayName":"Test chat","agentId":"main","modelRef":"openai/gpt-4o","hasActiveRun":false}]}""")
+            Json.parseToJsonElement("""{"gatewayRoute":"fixture","sessions":[{"key":"agent:main:proof","displayName":"Test chat","agentId":"main","modelRef":"openai/gpt-4o","hasActiveRun":false}]}""")
           }
 
           WearRpcMethod.ReplyText -> {

@@ -17,10 +17,10 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasProviderBrandIcon } from "../../components/provider-icon-data.ts";
 import { Icon } from "../../components/solid/icon.tsx";
-import { ProviderBrandIcon } from "../../components/solid/provider-icon.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
-  SettingsEmpty,
+  RetryAction,
   SettingsSection,
   SettingsStatus,
   SettingsToggleRow,
@@ -34,6 +34,7 @@ import { projectGateway } from "../../lib/reactive/application.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
+import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
 import {
   modelProviderConfigBusy,
   modelProviderConfigMutationBlockedReason,
@@ -42,21 +43,10 @@ import {
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
 import type { ModelProviderCard } from "./data.ts";
+import { installedAgentStatus, type InstalledAgent } from "./installed-agent-status.ts";
+import { InstalledAgentsEmpty } from "./installed-agents-empty.tsx";
 
 const INSTALLED_AGENTS_METHOD = "acpx.agents.list";
-
-type InstalledAgent = {
-  id: string;
-  name: string;
-  runtimeId: string;
-  installation: "installed" | "missing" | "unverified";
-  enabled: boolean;
-};
-
-const INSTALLATION_STATUS = {
-  installed: { kind: "muted", labelKey: "modelProviders.installedAgents.status.installed" },
-  unverified: { kind: "warn", labelKey: "modelProviders.installedAgents.status.unverified" },
-} as const;
 
 type InstalledInventory = {
   agents: InstalledAgent[] | null;
@@ -89,6 +79,7 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     value: { agents: installed },
   };
   let finishListRead: ((outcome: InstalledInventory) => void) | undefined;
+  let rediscoverCatalog: (() => void) | undefined;
   const currentList = () =>
     listClient !== null &&
     listClient !== undefined &&
@@ -111,7 +102,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
       finishListRead = undefined;
     },
   });
-  // Admission stays synchronous; expected values belong to each row's presentation.
   const pending = new Set<string>();
   let presentationLifetime = Promise.withResolvers<void>();
   let presentationIdentity = {
@@ -227,7 +217,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
 
   function cancel(): void {
     listRequest.cancel();
-    // Retire the display even when the canceled transport never settles.
     finishListRead?.({ agents: installed });
     finishListRead = undefined;
     inventory = { value: { agents: installed } };
@@ -258,7 +247,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     });
   }
 
-  /** Writes from a previous connection cannot settle here, so their state goes too. */
   function reset(resetOptions: { preserveVisibleData?: boolean } = {}): void {
     closeEnablement();
     cancel();
@@ -273,10 +261,12 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     notify();
   }
 
+  function owns(providerId: string): boolean {
+    return Boolean(projection.read().agents?.some((agent) => agent.runtimeId === providerId));
+  }
+
   function filterProviders(cards: ModelProviderCard[]): ModelProviderCard[] {
-    return cards.filter(
-      (card) => !projection.read().agents?.some((agent) => agent.runtimeId === card.id),
-    );
+    return cards.filter((card) => !owns(card.id));
   }
 
   function available(): boolean {
@@ -309,7 +299,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
   }
 
   function closeEnablement(): void {
-    // Retirement must precede publication; pending actions park reactive cleanup.
     presentationLifetime.resolve();
     presentationLifetime = Promise.withResolvers<void>();
     const target = enablement;
@@ -333,6 +322,9 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
       await context.runtimeConfig.refresh();
       if (isCurrentEnablement(target)) {
         await load(target.client, target.epoch);
+        if (phase === "done") {
+          rediscoverCatalog?.();
+        }
       }
     } catch (error) {
       if (isCurrentEnablement(target)) {
@@ -366,7 +358,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     }
     const retired = presentationLifetime.promise;
     const presentAdmitted = async (operation: Promise<unknown>, isCurrent: () => boolean) => {
-      // The owner publishes admission before Solid opens its presentation lane.
       await Promise.resolve();
       return present(operation, enabled, isCurrent, retired);
     };
@@ -395,7 +386,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
       void presentAdmitted(operation, () => isCurrentEnablement(target));
       return true;
     }
-    // The post-write read retires any list request started before this mutation.
     pending.add(agent.id);
     const isCurrent = () => options.gateway.isCurrent(scope);
     const isCurrentAgent = () =>
@@ -439,6 +429,7 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
   function renderAgent(
     props: { agent: InstalledAgent },
     getCards: () => readonly ModelProviderCard[],
+    catalogDiscovering: () => boolean,
   ) {
     const view = createMemo(() => {
       const snapshot = projection.read();
@@ -447,38 +438,22 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
       const entries = asRecord(asRecord(configObject?.plugins)?.entries);
       const nativeConfig = asRecord(asRecord(entries?.acpx)?.config);
       const configuredEnabled = asRecord(nativeConfig?.nativeAgents)?.[agent.id];
-      // The admitted wizard retains its enabled intent at human-input checkpoints.
       const enabling = snapshot.enablement?.agent.id === agent.id && snapshot.pending.has(agent.id);
       const enabled =
         enabling || (typeof configuredEnabled === "boolean" ? configuredEnabled : agent.enabled);
       const card = getCards().find((entry) => entry.id === agent.runtimeId);
-      // Rows render only for detected apps; missing ones share one line below the list.
-      let status: { kind: "ok" | "muted" | "warn" | "danger"; labelKey: string } =
-        INSTALLATION_STATUS[agent.installation === "unverified" ? "unverified" : "installed"];
-      let hint = "";
-      if (agent.installation === "unverified") {
-        hint = t("modelProviders.installedAgents.unverifiedHint");
-      } else if (!enabled) {
-        hint = t("modelProviders.installedAgents.disabledHint");
-      } else if (card?.catalogStatus === "auth-rejected") {
-        status = { kind: "danger", labelKey: "modelProviders.installedAgents.status.signIn" };
-        hint = t("modelProviders.installedAgents.signInHint", { name: agent.name });
-      } else if (card?.catalogStatus === "unavailable") {
-        status = { kind: "warn", labelKey: "modelProviders.status.modelsUnavailable" };
-        hint = t("modelProviders.installedAgents.discoveryHint", { name: agent.name });
-      } else if (card?.checkingModels) {
-        status = { kind: "muted", labelKey: "modelProviders.installedAgents.status.discovering" };
-      } else if (card && card.availableModelCount > 0) {
-        status = { kind: "ok", labelKey: "modelProviders.installedAgents.status.modelsAvailable" };
-      } else {
-        hint = t("modelProviders.installedAgents.signInHint", { name: agent.name });
-      }
+      const row = installedAgentStatus({
+        agent,
+        enabled,
+        configuredEnabled,
+        card,
+        discovering: catalogDiscovering,
+      });
       return {
         agent,
         pending: snapshot.pending.has(agent.id),
         enabled,
-        status,
-        hint,
+        ...row,
         blocked:
           blockedReason() !== null || modelProviderConfigBusy(context) || enablement !== null,
         message: snapshot.messages.get(agent.id),
@@ -517,6 +492,7 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     return (
       <div class="model-providers__installed-agent" data-installed-agent={props.agent.id}>
         <SettingsToggleRow
+          setting={`modelProviders.installedAgents.${props.agent.id}`}
           icon={
             <Show
               when={hasProviderBrandIcon(view().agent.id)}
@@ -526,7 +502,7 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
                 </span>
               }
             >
-              <ProviderBrandIcon provider={view().agent.id} class="model-providers__icon" />
+              <ModelProviderIcon provider={view().agent.id} class="model-providers__icon" />
             </Show>
           }
           title={view().agent.name}
@@ -551,22 +527,48 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
             return setEnabled(props.agent, checked, (...args) => presentToggle(display, ...args));
           }}
         />
+        {}
+        <Show when={view().canSignIn && !busy()}>
+          <button
+            type="button"
+            class="btn btn--sm model-providers__installed-agent-sign-in"
+            disabled={view().blocked}
+            onClick={() => {
+              const display = presentation();
+              setEnabled(props.agent, true, (...args) => presentToggle(display, ...args));
+            }}
+          >
+            {t("modelProviders.installedAgents.signIn", { name: view().agent.name })}
+          </button>
+        </Show>
         <Show when={view().message}>
           {(message) => (
-            <div
-              class={["callout", message().kind, "model-providers__installed-agent-message"]}
-              role={message().kind === "error" ? "alert" : "status"}
+            <InlineAlert
+              tone={
+                message().kind === "error"
+                  ? "danger"
+                  : message().kind === "warning"
+                    ? "warning"
+                    : "success"
+              }
+              class="model-providers__installed-agent-message"
             >
               {message().text}
-            </div>
+            </InlineAlert>
           )}
         </Show>
       </div>
     );
   }
 
-  function render(getCards: () => readonly ModelProviderCard[], retryDiscovery: () => void) {
-    const AgentRow = (props: { agent: InstalledAgent }) => renderAgent(props, getCards);
+  function render(
+    getCards: () => readonly ModelProviderCard[],
+    retryDiscovery: () => void,
+    catalogDiscovering: () => boolean,
+  ) {
+    rediscoverCatalog = retryDiscovery;
+    const AgentRow = (props: { agent: InstalledAgent }) =>
+      renderAgent(props, getCards, catalogDiscovering);
     const InstalledAgents = () => {
       const view = createMemo(() => ({
         ...projection.read(),
@@ -611,14 +613,10 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
       };
       const InventoryContent = () => {
         const read = createMemo(() => view().inventory);
-        // Refresh may retain rows, but must not hold scope retirement or live config updates.
         const displayedInventory = createDeferred(() => read().value);
         const checking = () => isPending(displayedInventory);
         const detected = createMemo(() =>
           (displayedInventory().agents ?? []).filter((agent) => agent.installation !== "missing"),
-        );
-        const missing = createMemo(() =>
-          (displayedInventory().agents ?? []).filter((agent) => agent.installation === "missing"),
         );
         const outcome = createMemo(() => {
           const failure = displayedInventory().failure;
@@ -632,16 +630,14 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
             <Errored
               fallback={(error) => (
                 <Show when={!checking()}>
-                  <div class="settings-row">
+                  <div data-settings-info class="settings-row">
                     <div class="settings-row__text">
                       <span class="settings-row__desc provider-usage__error" role="alert">
                         {modelProviderErrorMessage(error())}
                       </span>
                     </div>
                     <div class="settings-row__control">
-                      <button class="btn btn--sm" onClick={() => void load()}>
-                        {t("common.retry")}
-                      </button>
+                      <RetryAction onRetry={() => void load()} />
                     </div>
                   </div>
                 </Show>
@@ -650,26 +646,14 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
               {outcome()}
             </Errored>
             <Show when={view().agents !== null}>
+              {}
               <For
                 each={detected()}
                 keyed={(agent) => agent.id}
-                fallback={
-                  <Show when={missing().length === 0}>
-                    <SettingsEmpty message={t("modelProviders.installedAgents.empty")} />
-                  </Show>
-                }
+                fallback={<InstalledAgentsEmpty apps={displayedInventory().agents ?? []} />}
               >
                 {(agent) => <AgentRow agent={agent()} />}
               </For>
-              <Show when={missing().length > 0}>
-                <p class="model-providers__agents-missing" data-installed-agents-missing>
-                  {t("modelProviders.installedAgents.notDetected", {
-                    names: missing()
-                      .map((agent) => agent.name)
-                      .join(", "),
-                  })}
-                </p>
-              </Show>
             </Show>
           </InventorySection>
         );
@@ -713,6 +697,7 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     synchronize,
     subscribe,
     reset,
+    owns,
     filterProviders,
     available,
     render,

@@ -54,8 +54,6 @@ export function readLogTextWindow(
   const fd = openSync(logPath, "r");
   try {
     const buffer = Buffer.alloc(length);
-    // Each release lane runs this harness without installed repository packages.
-    // Fill the bounded window here so log diagnostics stay dependency-free.
     let bytesRead = 0;
     while (bytesRead < length) {
       const count = fs.readSync(fd, buffer, bytesRead, length - bytesRead, start + bytesRead);

@@ -1,5 +1,3 @@
-// Serves a workspace directory's own project icon so the Control UI can render
-// real project identity instead of a generic folder glyph.
 import { close } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
@@ -22,17 +20,16 @@ import {
   type HttpImageRepresentation,
 } from "./http-image-response.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
-import { authorizeControlUiSessionOwnerReadRequestOrReply } from "./http-utils.js";
+import {
+  authorizeControlUiReadRequestOrReply,
+  authorizeControlUiSessionOwnerReadRequestOrReply,
+} from "./http-utils.js";
+import { projectRequesterForProfile, resolveRequesterProject } from "./project-access.js";
 import { withReadySessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
 import { resolveSessionWorkspaceRoots } from "./session-workspace-roots.js";
 
-/**
- * Conventional project icon locations in deterministic product precedence.
- * Resolution stops at the first valid hit, so this fixed list is the whole
- * filesystem cost of opening a workspace and never becomes a recursive scan.
- */
 const WORKSPACE_ICON_RELATIVE_PATHS = [
   "favicon.svg",
   "favicon.ico",
@@ -65,15 +62,12 @@ const WORKSPACE_ICON_RELATIVE_PATHS = [
   "assets/logo.png",
 ] as const;
 
-/** Icons are small by construction; anything larger is not a favicon. */
 export const WORKSPACE_ICON_MAX_BYTES = HTTP_IMAGE_MAX_BYTES;
-/** Vector icons are markup the renderer must parse, so they get a tighter cap. */
 export const SVG_ICON_MAX_BYTES = HTTP_SVG_MAX_BYTES;
 const WORKSPACE_ICON_CACHE_MAX_ENTRIES = 32;
 const closeFileDescriptor = promisify(close);
 type WorkspaceIcon = HttpImageRepresentation;
 
-/** `null` records a resolved absence so a workspace without an icon never re-scans. */
 type WorkspaceIconResolution = WorkspaceIcon | null;
 
 const workspaceIconCache = new LruCache<Promise<WorkspaceIconResolution>>(
@@ -108,11 +102,6 @@ async function scanWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIconRe
   return null;
 }
 
-/**
- * Reuses immutable icon bytes while the workspace remains in the bounded cache.
- * Only cold/evicted roots scan the fixed candidate list; ordinary requests never
- * freshness-poll project files.
- */
 export function resolveWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIconResolution> {
   const cacheKey = path.resolve(workspaceRoot);
   const cached = workspaceIconCache.get(cacheKey);
@@ -124,6 +113,20 @@ export function resolveWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIc
   return pending;
 }
 
+function localWorkspaceRoot(root: string | undefined): string | undefined {
+  if (!root) {
+    return undefined;
+  }
+  try {
+    return getAgentWorkspaceAccess(root) ? undefined : root;
+  } catch (error) {
+    if (!isWorkspaceAccessUnavailableError(error)) {
+      throw error;
+    }
+    return undefined;
+  }
+}
+
 function respondWorkspaceIconUnavailable(res: ServerResponse) {
   res.statusCode = 503;
   res.setHeader("cache-control", "no-store");
@@ -131,11 +134,6 @@ function respondWorkspaceIconUnavailable(res: ServerResponse) {
   res.end("workspace icon snapshot is not ready");
 }
 
-/**
- * Resolve cold and evicted icons through the existing prepared session-row owner.
- * Store reads stay in its worker; bounded filesystem reads are asynchronous and
- * the current session/root and request authority fence publication of the bytes.
- */
 export async function handleWorkspaceIconHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -162,7 +160,6 @@ export async function handleWorkspaceIconHttpRequest(
   if (!requestAuth) {
     return true;
   }
-  requestAuth.assertCurrent();
 
   if (!parsed.value) {
     res.setHeader("cache-control", "no-store");
@@ -187,21 +184,7 @@ export async function handleWorkspaceIconHttpRequest(
       row && entry?.sessionId && !entry.execNode && !entry.repositoryWorkspaceId
         ? resolveSessionWorkspaceRoots(read.state.cfg, row.agentId, entry).root
         : undefined;
-    let localRoot = root;
-    if (localRoot) {
-      try {
-        if (getAgentWorkspaceAccess(localRoot)) {
-          localRoot = undefined;
-        }
-      } catch (error) {
-        if (!isWorkspaceAccessUnavailableError(error)) {
-          throw error;
-        }
-        // A stopped remote owner must never expose a coincident local path.
-        localRoot = undefined;
-      }
-    }
-    // An unknown session stays an ordinary miss; a known one must be visible to the profile.
+    const localRoot = localWorkspaceRoot(root);
     const visible = entry ? requestAuth.canReadSession(query.key, entry) : true;
     return {
       generation: row?.generation,
@@ -211,10 +194,8 @@ export async function handleWorkspaceIconHttpRequest(
     };
   };
   const selected = await withReadySessionRows(projection, queries, select);
-  requestAuth.assertCurrent();
   const icon = selected.root ? await resolveWorkspaceIcon(selected.root) : null;
   await withReadySessionRows(projection, queries, (read) => {
-    requestAuth.assertCurrent();
     const current = select(read);
     if (
       current.generation !== selected.generation ||
@@ -233,5 +214,52 @@ export async function handleWorkspaceIconHttpRequest(
       sendHttpImageResponse({ req, res, image: icon, filename: "workspace-icon" });
     }
   });
+  return true;
+}
+
+export async function handleProjectIconHttpRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  opts: GatewayHttpRequestAuthOptions & { config: OpenClawConfig; basePath?: string },
+): Promise<boolean> {
+  const pathname = req.url ? new URL(req.url, "http://localhost").pathname : undefined;
+  const parsed = parseControlUiResourcePath("projectIcon", pathname, opts.basePath);
+  if (!parsed.matched) {
+    return false;
+  }
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    sendMethodNotAllowed(res, "GET, HEAD");
+    return true;
+  }
+  const auth = await authorizeControlUiReadRequestOrReply({
+    ...opts,
+    req,
+    res,
+    cfg: opts.cfg ?? opts.config,
+    requiredOperatorMethod: "projects.list",
+  });
+  if (!auth) {
+    return true;
+  }
+  const project = parsed.value
+    ? await resolveRequesterProject(
+        opts.config,
+        parsed.value,
+        projectRequesterForProfile(
+          opts.config,
+          auth.operatorScopes,
+          auth.authenticatedUserProfile?.profileId,
+        ),
+      )
+    : undefined;
+  const root = localWorkspaceRoot(project?.repoRoot);
+  const icon = root ? await resolveWorkspaceIcon(root) : null;
+  if (!icon) {
+    res.setHeader("cache-control", root ? "private, max-age=60" : "no-store");
+    res.setHeader("vary", "Authorization, Cookie");
+    respondNotFound(res);
+    return true;
+  }
+  sendHttpImageResponse({ req, res, image: icon, filename: "project-icon" });
   return true;
 }

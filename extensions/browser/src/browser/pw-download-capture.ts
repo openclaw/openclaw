@@ -34,7 +34,6 @@ function buildManagedDownloadPath(rootDir: string, fileName: string): string {
   return path.join(rootDir, `${id}-${safeName}`);
 }
 
-/** Validate metadata and atomically save one Playwright download. */
 export async function saveBrowserDownload(
   download: Download,
   opts: BrowserDownloadCaptureOptions = {},
@@ -66,8 +65,6 @@ export async function saveBrowserDownload(
       onReadyToPublish?.();
     },
   }).catch((error: unknown) => {
-    // Admission failures can belong to a superseded waiter. Only failed saves
-    // cancel here; an aborted capture already owns its cancellation.
     if (!opts.signal?.aborted) {
       void download.cancel().catch(() => {});
     }
@@ -76,7 +73,6 @@ export async function saveBrowserDownload(
   return { ...candidate, path: savedPath };
 }
 
-/** Arm one page download while maintaining explicit/passive ownership depth. */
 export function createDownloadCaptureForPage(
   page: BrowserDownloadPage,
   state: BrowserDownloadCaptureState,
@@ -87,8 +83,6 @@ export function createDownloadCaptureForPage(
   promise: Promise<BrowserDownloadResult>;
   cancel: () => void;
 } {
-  // Passive action capture yields to an explicit wait/download owner. Explicit
-  // waiters may overlap; their arm id decides which one is allowed to save.
   if (opts.mode !== "explicit" && state.downloadWaiterDepth > 0) {
     return {
       armed: false,
@@ -110,7 +104,6 @@ export function createDownloadCaptureForPage(
     if (handler) {
       state.downloadWaiterDepth = Math.max(0, state.downloadWaiterDepth - 1);
       page.off("download", handler);
-      // An accepted transfer can outlive its page; close only interrupts the event wait.
       page.off("close", onClose);
       handler = undefined;
     }
@@ -145,8 +138,6 @@ export function createDownloadCaptureForPage(
       activeDownload = download;
       releaseWaiter();
       void saveBrowserDownload(activeDownload, { ...opts, signal: operation.signal }, () => {
-        // Atomic publication cannot be revoked, so a later abort must not
-        // report cancellation while its completed file is being published.
         opts.signal?.removeEventListener("abort", abort);
         retireDeadline();
       })
@@ -161,8 +152,7 @@ export function createDownloadCaptureForPage(
         rejectCapture(new Error(opts.timeoutMessage ?? "Timeout waiting for download"));
       },
       Math.max(1, timeoutMs),
-    );
-    timer.unref?.();
+    ).unref();
     abort = () => {
       const reason = opts.signal?.reason;
       rejectCapture(reason instanceof Error ? reason : new Error("Download wait was cancelled"));

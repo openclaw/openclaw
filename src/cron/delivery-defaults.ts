@@ -1,11 +1,61 @@
-/** Shared create- and run-time defaults for cron result delivery. */
+import {
+  normalizeOptionalString,
+  normalizeOptionalThreadValue,
+} from "@openclaw/normalization-core/string-coerce";
+import {
+  sessionCreatorProfileId,
+  type SessionCreatedActor,
+} from "../config/sessions/session-entry-provenance.js";
+import { normalizeMessageChannel } from "../utils/message-channel-core.js";
+import { tryResolveCronJobEffectiveAgentId } from "./agent-id.js";
+import type { CronDeliveryDefaultsScope } from "./delivery-config-defaults.js";
+import { hasExplicitCronDeliveryTarget } from "./delivery-target-validation.js";
 import { assertCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
+import type { CronAgentScope } from "./types-shared.js";
 import type { CronDelivery, CronJob } from "./types.js";
 
-/**
- * Keep create-time normalization, direct service persistence, and run-time
- * planning on one target policy; disagreement silently drops cron results.
- */
+export {
+  resolveCronDefaultDeliveryDestination,
+  resolveCronFailureAlertDefaults,
+  type CronDeliveryDefaultsScope,
+} from "./delivery-config-defaults.js";
+
+export function resolveCronDeliveryDefaultsScope(
+  cronConfig: CronDeliveryDefaultsScope["cronConfig"],
+  job: CronAgentScope & { createdActor?: SessionCreatedActor },
+  defaultAgentId: string | undefined,
+): CronDeliveryDefaultsScope {
+  return {
+    cronConfig,
+    agentId: tryResolveCronJobEffectiveAgentId(job, defaultAgentId),
+    creatorProfileId: sessionCreatorProfileId(job.createdActor),
+  };
+}
+
+type CronDeliveryRouteFields = Partial<
+  Record<"target" | "channel" | "to" | "threadId" | "accountId", unknown>
+>;
+
+export function cronDeliveryUsesDefaultDestination(
+  job: { delivery?: CronDeliveryRouteFields },
+  mode: CronDelivery["mode"],
+): boolean {
+  if (mode !== "announce") {
+    return false;
+  }
+  const delivery = job.delivery;
+  return (
+    !delivery ||
+    !hasExplicitCronDeliveryTarget({
+      target: delivery.target === "owner" ? "owner" : undefined,
+      channel: normalizeMessageChannel(normalizeOptionalString(delivery.channel)),
+      to: normalizeOptionalString(delivery.to),
+      threadId: normalizeOptionalThreadValue(delivery.threadId),
+      accountId: normalizeOptionalString(delivery.accountId),
+    })
+  );
+}
+
 export function shouldDefaultCronDeliveryToAnnounce(params: {
   payloadKind: unknown;
   sessionTarget: unknown;
@@ -24,7 +74,6 @@ export function shouldDefaultCronDeliveryToAnnounce(params: {
   );
 }
 
-/** Resolves the configured mode without loading runtime destination routing. */
 export function resolveCronDeliveryMode(
   job: Pick<CronJob, "delivery"> & Partial<Pick<CronJob, "payload" | "sessionTarget">>,
 ): CronDelivery["mode"] {

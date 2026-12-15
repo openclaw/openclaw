@@ -11,6 +11,11 @@ import {
   sessionFilePreviewBinding,
 } from "../artifact-download-grants.js";
 import {
+  MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE,
+  resolveSandboxOrigin,
+  usesClawSandbox,
+} from "../sandbox-view.js";
+import {
   analyzeSessionHtmlPreview,
   analyzeSessionHtmlPreviewCss,
   createSessionHtmlPreviewPaths,
@@ -18,7 +23,6 @@ import {
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 type Asset = Extract<SessionsFilesAssetsResult["assets"][number], { content: string }>;
-/** Compose the existing bounded asset reader with the existing retained-grant lifetime. */
 export async function respondSessionFilePreview({
   options,
   params,
@@ -29,7 +33,7 @@ export async function respondSessionFilePreview({
 }: {
   options: GatewayRequestHandlerOptions;
   params: SessionsFilesPreviewParams;
-  readAssets: (refs: string[]) => Promise<SessionsFilesAssetsResult>;
+  readAssets: (refs: string[], signal?: AbortSignal) => Promise<SessionsFilesAssetsResult>;
   assertCurrent: () => void;
   release: () => void;
   onGrantCreated: () => void;
@@ -97,7 +101,6 @@ export async function respondSessionFilePreview({
     }
   }
   await load(nested);
-  // CSS resources remain image/media reads; no import/font/code edge acquires a grant.
   for (const ref of nested) {
     const asset = loaded.get(ref);
     if (asset && !/^(?:image|audio|video)\//.test(asset.mimeType)) {
@@ -124,6 +127,10 @@ export async function respondSessionFilePreview({
     } satisfies SessionsFilesPreviewResult);
     return;
   }
+  if (usesClawSandbox(options.client)) {
+    unsupported();
+    return;
+  }
   const resources = new Map<string, { ref: string; mimeType: string; digest: string }>();
   for (const [ref, asset] of loaded) {
     const path = paths.paths.get(ref)!;
@@ -143,12 +150,12 @@ export async function respondSessionFilePreview({
     documentPath: paths.documentPath,
     assertCurrent,
     release,
-    read: async (path) => {
+    read: async (path, signal) => {
       const resource = resources.get(path);
       if (!resource) {
         return undefined;
       }
-      const result = await readAssets([resource.ref]);
+      const result = await readAssets([resource.ref], signal);
       assertCurrent();
       const asset = result.assets[0];
       if (!asset || !("content" in asset) || asset.mimeType !== resource.mimeType) {
@@ -164,10 +171,20 @@ export async function respondSessionFilePreview({
   onGrantCreated();
   try {
     assertCurrent();
+    const sandboxOrigin =
+      options.client?.remoteControlUiIngress?.sandboxOrigin ??
+      resolveSandboxOrigin(
+        options.context.getRuntimeConfig().mcp?.apps?.sandboxOrigin,
+        options.client?.browserOrigin?.managedTailscaleServe,
+      );
+    if (sandboxOrigin === null) {
+      throw new Error(MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE);
+    }
     options.respond(true, {
       status: "ready",
       html: params.html,
       omitted: omitted.size,
+      ...(sandboxOrigin ? { sandboxOrigin } : {}),
       previewId: grant.previewId,
       sandboxPath: grant.sandboxPath,
     } satisfies SessionsFilesPreviewResult);

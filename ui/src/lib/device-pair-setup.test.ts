@@ -234,8 +234,11 @@ describe("device pairing setup state", () => {
     closeDevicePairSetup(state);
   });
 
-  it("keeps the selected access when setup creation fails", async () => {
-    const request = vi.fn().mockRejectedValue(new Error("setup unavailable"));
+  it("keeps the selected access and the failure when setup creation fails", async () => {
+    const failure = Object.assign(new Error("setup unavailable"), {
+      details: { code: "DEVICE_PAIR_GATEWAY_LOOPBACK_ONLY" },
+    });
+    const request = vi.fn().mockRejectedValue(failure);
     const state = stateWithClient({ request } as unknown as DevicePairSetupState["client"]);
 
     await refreshDevicePairSetup(state);
@@ -244,7 +247,10 @@ describe("device pairing setup state", () => {
       phase: "error",
       source: "create",
       access: "full",
-      message: "setup unavailable",
+      error: expect.objectContaining({
+        message: "setup unavailable",
+        details: { code: "DEVICE_PAIR_GATEWAY_LOOPBACK_ONLY" },
+      }),
     });
     expect(state.devicePairSetupExpiryTimer).toBeNull();
   });
@@ -264,8 +270,7 @@ describe("device pairing setup state", () => {
       phase: "error",
       source: "create",
       access: "full",
-      message:
-        "Gateway does not provide pairing lifecycle metadata. Update the Gateway and try again.",
+      error: new Error("Couldn’t track this connection. Update the Gateway and try again."),
     });
     expect(state.devicePairSetupExpiryTimer).toBeNull();
   });
@@ -298,8 +303,6 @@ describe("device pairing setup state", () => {
     expect(completeDevicePairSetup(state, completion("active-setup"))).toBe(false);
   });
 
-  // The modal keeps only what it renders; correlation and presentation fields
-  // survive, the rest of the event is dropped rather than carried as dead state.
   it("keeps only the rendered fields of the completion payload", () => {
     expect(
       parseDevicePairSetupCompletion({
@@ -406,8 +409,6 @@ describe("device pairing setup state", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // The completion broadcast is droppable, so expiry has to ask the gateway
-  // before it can claim the credential was never used.
   it("reconciles a missed completion at expiry instead of showing expired", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -477,7 +478,7 @@ describe("device pairing setup state", () => {
     [
       "the recorded completion belongs to another setup",
       async () => ({ completion: completion("other-setup") }),
-      "Invalid setup status response",
+      "Couldn’t read the connection status. Try again.",
     ],
   ] as const)(
     "keeps an unknown outcome recoverable when %s",
@@ -572,7 +573,6 @@ describe("device pairing setup state", () => {
     );
 
     await refreshDevicePairSetup(state);
-    // Even an already-lapsed credential reconciles first; expiry lands one turn later.
     await vi.advanceTimersByTimeAsync(0);
 
     expect(state.devicePairSetupLifecycle).toEqual({ phase: "expired", access: "full" });

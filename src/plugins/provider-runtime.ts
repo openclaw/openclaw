@@ -5,17 +5,23 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { resolveGpt5SystemPromptContribution } from "../agents/gpt5-prompt-overlay.js";
 import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
+import {
+  prepareModelProfilePrompt,
+  resolveModelProfilePrompt,
+} from "../agents/model-profile-prompt.js";
+import { resolveModelProfileSelection } from "../agents/model-profile-selection.js";
+import type { PreparedModelProfile } from "../agents/model-profile.types.js";
+import { resolveBuiltInModelProfile } from "../agents/model-profiles/built-in.js";
 import {
   applyPluginTextReplacements,
   mergePluginTextTransforms,
 } from "../agents/plugin-text-transforms.js";
+import { resolveProviderDisplayName } from "../agents/provider-display-name.js";
 import type { StreamFn } from "../agents/runtime/index.js";
 import type { ProviderSystemPromptContribution } from "../agents/system-prompt-contribution.js";
 import type { ModelProviderConfig } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { providerUsageLabel } from "../infra/provider-usage.shared.js";
 import type { UsageProviderId } from "../infra/provider-usage.types.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import type { PluginManifestRegistry } from "./manifest-registry.js";
@@ -124,7 +130,6 @@ function toolSchemaHook<K extends "normalizeToolSchemas" | "inspectToolSchemas">
         : ensureProviderRuntimePluginHandle(params).plugin;
     // SAFETY: Hook derives both argument and result from the selected tool-schema method.
     const hook = plugin?.[name] as ((context: Parameters<Hook>[0]) => ReturnType<Hook>) | undefined;
-    // Avoid invoking the managed function's own call wrapper.
     return hook ? (Reflect.apply(hook, plugin, [params.context]) ?? undefined) : undefined;
   };
 }
@@ -149,7 +154,6 @@ function matchesAnyProviderPluginRef(provider: ProviderPlugin, providerRefs: rea
 export {
   resolveProviderAuthProfileId,
   resolveProviderFollowupFallbackRoute,
-  resolveProviderRuntimePlugin,
   wrapProviderSimpleCompletionStreamFn,
 };
 
@@ -158,24 +162,41 @@ export const runProviderDynamicModel = normalizedRuntimeHook("resolveDynamicMode
 export function resolveProviderSystemPromptContribution(
   params: ProviderRuntimeLookup & {
     runtimeHandle?: ProviderRuntimePluginHandle;
+    modelProfile?: PreparedModelProfile;
     context: ProviderSystemPromptContributionContext;
   },
 ): ProviderSystemPromptContribution | undefined {
   const plugin = ensureProviderRuntimePluginHandle(params).plugin;
-  const baseOverlay = resolveGpt5SystemPromptContribution({
-    config: params.context.config ?? params.config,
-    providerId: params.context.provider ?? params.provider,
-    modelId: params.context.modelId,
-    trigger: params.context.trigger,
-  });
+  const profile = Object.hasOwn(params, "modelProfile")
+    ? params.modelProfile
+    : resolveBuiltInModelProfile(
+        {
+          providerId: params.context.provider ?? params.provider,
+          canonicalModelId: params.context.modelId,
+          runtime: "embedded",
+          task: "chat",
+        },
+        resolveModelProfileSelection(
+          params.context.config ?? params.config,
+          params.context.agentId,
+        ),
+      );
+  // Resolved values are the input contract; callers need no duplicate prompt metadata.
+  const prompt = profile ? prepareModelProfilePrompt(profile.resolved) : undefined;
+  const baseOverlay = resolveModelProfilePrompt(
+    prompt,
+    params.context.config ?? params.config,
+    params.context.provider ?? params.provider,
+  );
+  const context = { ...params.context, profilePromptOrigins: prompt?.origins ?? {} };
   const providerOverlay =
     plugin?.resolvePromptOverlay?.({
-      ...params.context,
+      ...context,
       baseOverlay,
     }) ?? undefined;
   return mergeProviderSystemPromptContributions(
     mergeProviderSystemPromptContributions(baseOverlay, providerOverlay),
-    plugin?.resolveSystemPromptContribution?.(params.context) ?? undefined,
+    plugin?.resolveSystemPromptContribution?.(context) ?? undefined,
   );
 }
 
@@ -237,6 +258,11 @@ export function providerOwnsDynamicModelPreparation(params: ProviderRuntimeLooku
   return resolveProviderRuntimePlugin(params)?.prepareDynamicModel !== undefined;
 }
 
+export function providerOwnsCustomTransport(params: ProviderRuntimeLookup): boolean {
+  const plugin = resolveProviderRuntimePlugin(params);
+  return plugin?.createStreamFn !== undefined && plugin.transportIgnoresBaseUrl === true;
+}
+
 export function shouldPreferProviderRuntimeResolvedModel(
   params: ProviderRuntimeLookup & {
     context: ProviderPreferRuntimeResolvedModelContext;
@@ -264,20 +290,23 @@ function completeProviderRuntimeContext<
 export function normalizeProviderResolvedModelWithPlugin(
   params: ProviderRuntimeLookup & {
     pluginMetadataSnapshot?: PluginMetadataRegistryView;
+    runtimeHandle?: ProviderRuntimePluginHandle;
     context: ProviderNormalizeResolvedModelContext;
   },
 ): ProviderRuntimeModel | undefined {
   const context = completeProviderRuntimeContext(params);
   return (
-    resolveProviderRuntimePlugin({
+    ensureProviderRuntimePluginHandle({
       ...params,
       modelId: params.context.modelId,
-    })?.normalizeResolvedModel?.(context) ?? undefined
+    }).plugin?.normalizeResolvedModel?.(context) ?? undefined
   );
 }
 
 export function applyProviderResolvedTransportWithPlugin(
   params: ProviderRuntimeLookup & {
+    runtimeHandle?: ProviderRuntimePluginHandle;
+    resolveFallbackPlugins?: () => readonly ProviderPlugin[];
     context: ProviderNormalizeResolvedModelContext;
   },
 ): ProviderRuntimeModel | undefined {
@@ -288,6 +317,8 @@ export function applyProviderResolvedTransportWithPlugin(
     config,
     workspaceDir,
     env: params.env,
+    runtimeHandle: params.runtimeHandle,
+    resolveFallbackPlugins: params.resolveFallbackPlugins,
     modelId: params.context.modelId,
     context: {
       ...(config !== undefined ? { config } : {}),
@@ -319,6 +350,8 @@ export function applyProviderResolvedTransportWithPlugin(
 export function normalizeProviderTransportWithPlugin(
   params: ProviderRuntimeLookup & {
     modelId?: string | null;
+    runtimeHandle?: ProviderRuntimePluginHandle;
+    resolveFallbackPlugins?: () => readonly ProviderPlugin[];
     context: ProviderNormalizeTransportContext;
   },
 ): { api?: string | null; baseUrl?: string } | undefined {
@@ -335,11 +368,10 @@ export function normalizeProviderTransportWithPlugin(
     return undefined;
   }
 
-  // Other plugins may only tidy a transport within its origin; another origin would receive
-  // this provider's credential.
   const origin = (url?: string) => (url ? URL.parse(url)?.origin : undefined);
   const requestOrigin = origin(params.context.baseUrl);
-  for (const candidate of resolveProviderPluginsForHooks(params)) {
+  for (const candidate of params.resolveFallbackPlugins?.() ??
+    resolveProviderPluginsForHooks(params)) {
     const normalized =
       candidate === matchedPlugin ? undefined : candidate.normalizeTransport?.(context);
     const keepsOrigin =
@@ -393,7 +425,6 @@ export function resolveProviderStreamFn(
     context: ProviderCreateStreamFnContext;
   },
 ): StreamFn | undefined {
-  // Transport families may explicitly ask for a different fallback owner.
   const plugin =
     params.runtimeHandle?.provider === params.provider
       ? ensureProviderRuntimePluginHandle(params).plugin
@@ -438,13 +469,7 @@ export function resolveProviderTransportTurnStateWithPlugin(
   };
 }
 
-export {
-  loginProviderOAuthWithPlugin,
-  prepareProviderRuntimeAuth,
-  refreshProviderOAuthCredentialWithPlugin,
-  resolveProviderOAuthCredentialWithPlugin,
-  resolveProviderOAuthRefreshCapabilityWithPlugin,
-} from "./provider-runtime-auth.js";
+export { prepareProviderRuntimeAuth } from "./provider-runtime-auth.js";
 
 const resolveUsageAuth = asyncRuntimeHook("resolveUsageAuth");
 export const resolveProviderUsageAuthWithPlugin = async (
@@ -464,8 +489,6 @@ export async function resolveProviderUsageSnapshotWithPlugin(
     }
   }
 
-  // A distinct hook owner is an explicit synthetic contribution route. Avoid
-  // probing harness manifests for ordinary provider usage misses.
   if (params.provider === params.context.provider) {
     return undefined;
   }
@@ -505,15 +528,11 @@ export type ProviderUsagePluginDescriptor = {
   displayName: string;
 };
 
-/** Lists provider plugins that own the complete usage auth + fetch lifecycle. */
 export function listProviderUsagePluginDescriptors(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
 }): ProviderUsagePluginDescriptor[] {
-  // Manifest contracts own usage discovery. Materializing plugin runtime here loads
-  // every bundled provider plugin on cold status RPCs; fetch-time resolution stays
-  // the runtime authority for plugins that fail to implement their declared hooks.
   const descriptors = new Map<string, ProviderUsagePluginDescriptor>();
   for (const contract of resolveUsageHookProviderPluginContracts(params)) {
     for (const declaredProviderId of contract.providerIds) {
@@ -523,22 +542,16 @@ export function listProviderUsagePluginDescriptors(params: {
       }
       descriptors.set(provider, {
         provider,
-        displayName: providerUsageLabel(provider) ?? provider,
+        displayName: resolveProviderDisplayName(provider, { config: params.config }),
       });
     }
   }
   return [...descriptors.values()].toSorted((a, b) => a.provider.localeCompare(b.provider));
 }
 
-export { classifyProviderFailoverSignalWithPlugin } from "./provider-failover.js";
-
-export const formatProviderAuthProfileApiKeyWithPlugin = runtimeHook("formatApiKey");
-
 export const resolveProviderCacheTtlEligibility = runtimeHook("isCacheTtlEligible");
+export const resolveProviderPromptCacheLifetimeMs = runtimeHook("resolvePromptCacheLifetimeMs");
 
-export const resolveProviderModernModelRef = runtimeHook("isModernModelRef");
-
-/** Returns provider-owned profile ids retired from generic credential resolution. */
 export function resolveProviderDeprecatedAuthProfileIds(
   params: ProviderRuntimeLookup,
 ): readonly string[] {
@@ -620,9 +633,6 @@ function* resolveSyntheticAuthProviders(
     }
   }
   if (discoveryPluginIds.length === 0 && providerRefs.length === 1) {
-    // Last-resort match for custom provider ids with no resolvable owning plugin (e.g. Ollama
-    // aliases). Entry modules only: a full plugin-runtime sweep here costs seconds per ref on
-    // source checkouts and belongs to explicit control-plane loads.
     const fallbackProvider = discover();
     if (fallbackProvider) {
       yield fallbackProvider;
@@ -685,7 +695,6 @@ export async function prepareProviderSyntheticAuthWithPlugin(
 }
 
 function resolveExternalSyntheticAuthProviders(params: ProviderSyntheticAuthParams) {
-  // Instance-owned credentials cannot become transferable worker bearer facts.
   if (resolveProviderAuthScope(params) === "plugin") {
     return [];
   }
@@ -693,7 +702,6 @@ function resolveExternalSyntheticAuthProviders(params: ProviderSyntheticAuthPara
   return providers.some((provider) => provider.prepareSyntheticAuth) ? providers : [];
 }
 
-/** Prepare external checks without evaluating pure-only hooks before their synchronous read. */
 export async function prepareProviderExternalAuthWithPlugin(
   params: ProviderSyntheticAuthPreparationParams,
 ) {
@@ -707,7 +715,6 @@ export async function prepareProviderExternalAuthWithPlugin(
     : await prepareSyntheticAuthProviders(resolveExternalSyntheticAuthProviders(params), params);
 }
 
-/** Capture a fresh, complete external-auth generation before dispatching read-only worker work. */
 export async function captureProviderSyntheticAuthFacts(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -751,8 +758,6 @@ export async function captureProviderSyntheticAuthFacts(params: {
   return Object.freeze(facts);
 }
 
-export { resolveExternalAuthProfilesWithPlugins } from "./provider-external-auth.js";
-
 export function shouldDeferProviderSyntheticProfileAuthWithPlugin(
   params: ProviderRuntimeLookup & {
     context: ProviderDeferSyntheticProfileAuthContext;
@@ -775,5 +780,3 @@ export function shouldDeferProviderSyntheticProfileAuthWithPlugin(
   }
   return undefined;
 }
-
-export { augmentModelCatalogWithProviderPlugins } from "./provider-catalog-augment.js";

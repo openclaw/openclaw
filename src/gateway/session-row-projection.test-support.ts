@@ -35,12 +35,11 @@ import { createSessionRowChildVisibility } from "./session-row-child-visibility.
 import { createSessionRowModelFactsReader } from "./session-row-projection-materialize.js";
 import {
   create as createSessionRow,
-  selectionRow,
   sort as sortSessionRows,
 } from "./session-row-projection-record.js";
 import { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
 import { createSessionRowProjection, type SessionRowProjection } from "./session-row-projection.js";
-import { createSessionRowSelection } from "./session-row-selection.js";
+import { selectUniqueSessionRow } from "./session-row-selection.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { deriveSessionTitle } from "./session-utils-core.js";
@@ -152,7 +151,6 @@ export function requestSessionRow(
   });
 }
 
-/** Synthetic owner state; tests publish changes explicitly through setEntry. */
 export function createSessionRowProjectionFixture(params: {
   cfg: OpenClawConfig;
   store: Record<string, SessionEntry>;
@@ -164,13 +162,20 @@ export function createSessionRowProjectionFixture(params: {
   titleFieldsBySessionKey?: ReadonlyMap<string, SessionTitleFields>;
 }) {
   const { cfg, modelCatalog } = params;
-  const storePath = params.storePath ?? "";
+  const storePath = params.storePath ?? "/synthetic/session-row-projection.sqlite";
   const rowContext = params.rowContext ?? buildSessionListRowMetadataContext({ now: Date.now() });
   const rows = new Map<string, Row>();
-  const childActivity = createSessionRowChildActivity();
+  const childActivity = createSessionRowChildActivity((link) =>
+    matching({ key: link.key, agentId: link.agentId, storePath: link.storePath }).flatMap(
+      (row) => row.materialized?.source.childLinks ?? [],
+    ),
+  );
   const childVisibility = createSessionRowChildVisibility();
-  const revisions = createSessionRowProjectionRevisions(rows, new Map());
+  const revisions = createSessionRowProjectionRevisions(rows, new Map(), (at) =>
+    rowContext.subagentRuns.atTime(at),
+  );
   const store = { ...params.store };
+  let disposed = false;
   let revision = 0;
   let revisionToken = {};
   const id = (row: Pick<Row, "agentId" | "key" | "storeTarget">) =>
@@ -211,9 +216,9 @@ export function createSessionRowProjectionFixture(params: {
     revision++;
     revisionToken = {};
     revisions.publishSelection();
-    revisions.publishFacts();
     if (!entry || entry.incognito || isIncognitoSessionKey(key)) {
       rows.delete(id(fields));
+      revisions.publishFacts(fields);
       return;
     }
     store[key] = entry;
@@ -260,6 +265,7 @@ export function createSessionRowProjectionFixture(params: {
           ? previous.generation
           : Symbol("fixture-row"),
     });
+    revisions.publishFacts(fields);
   }
   for (const [key, entry] of Object.entries(store)) {
     setEntry(key, entry);
@@ -287,7 +293,9 @@ export function createSessionRowProjectionFixture(params: {
     return sortSessionRows(selected, query.sortBy);
   };
   const projection: SessionRowProjection = {
+    readRestoredCompletion: () => undefined,
     readChildVisibility: (...args) => childVisibility.read(...args),
+    readLinkedSubagentWork: childActivity.readLinkedSubagentWork,
     readChildActivity: (record, now, excluded, token) =>
       childActivity.read(record, rowContext, now, excluded, token),
     findUrlCandidates(selection, agentId) {
@@ -315,7 +323,12 @@ export function createSessionRowProjectionFixture(params: {
     async readLookup() {
       throw new Error("Indexed lookup requires a real session row projection");
     },
+    readLinkedWorkParents: (row) =>
+      Array.from(row.parents, (ref) => matching({ key: ref })[0]).filter(
+        (parent) => parent !== undefined,
+      ),
     onSelectionChange: revisions.onSelectionChange,
+    onMembershipChange() {},
     onFactsChange: revisions.onFactsChange,
     readTaskPublicationRevision: revisions.taskPublication,
     hasLogicalChildEntries: (parent) => selectEntries({ parentSessionKey: parent }).length > 0,
@@ -323,8 +336,8 @@ export function createSessionRowProjectionFixture(params: {
     readPreparedSpawnedBy(query) {
       const row = describe(query);
       return row
-        ? projectGatewaySessionRunState({ key: row.key, now: Date.now(), rowContext })
-            .subagentOwner || row.storedEntry?.spawnedBy
+        ? projectGatewaySessionRunState({ key: row.key, now: Date.now(), rowContext }).subagent
+            ?.ownerSessionKey || row.storedEntry?.spawnedBy
         : undefined;
     },
     capture: describe,
@@ -338,14 +351,17 @@ export function createSessionRowProjectionFixture(params: {
           (!query.storePath || row.storeTarget.storePath === query.storePath),
       ),
     describe,
+    async recoverMissingWorktree() {
+      throw new Error("Worktree recovery requires a real session row projection");
+    },
     readPreview: () => undefined,
     readSource: () => undefined,
     readMembership: (query) => describe(query)?.membership,
-    // This row-only fixture cannot certify the resident owner's complete ancestry graph.
     ancestorRows: () => undefined,
     setArchivePageSize: () => {},
     ...createSessionRowModelFactsReader({
       rows: () => rows.values(),
+      rowsForKey: (key) => matching({ key }),
       lookup: describe,
       dirty: new Set(),
       onFactsChange: revisions.onFactsChange,
@@ -362,6 +378,7 @@ export function createSessionRowProjectionFixture(params: {
         now,
         subagentRuns: options?.subagentRuns ?? rowContext.subagentRuns.atTime(now),
         activeModel: record.fallbackModel,
+        preparedRunState: options?.preparedRunState,
         excludedChildKeys: options?.excludedChildKeys,
         childActivity:
           options?.childActivity ??
@@ -432,6 +449,7 @@ export function createSessionRowProjectionFixture(params: {
       const target = projection.sharingTarget(query);
       return target ? { status: "ready", target } : { status: "missing" };
     },
+    memberAccess: () => undefined,
     hasMembership: (path, key, identity) =>
       [...rows.values()].some(
         (row) =>
@@ -442,9 +460,18 @@ export function createSessionRowProjectionFixture(params: {
     },
     dirtyRowCount: 0,
     needsMaterialization: false,
+    membershipPublished: true,
     getPolicyConfig: () => cfg,
+    exactSharingTarget(config, query) {
+      return !disposed && config === cfg
+        ? (projection.sharingTarget(query) ?? undefined)
+        : undefined;
+    },
     get sharingRevision() {
       return revisionToken;
+    },
+    get disclosureRevision() {
+      return disposed ? undefined : revisions.disclosure();
     },
     physicalPaths: (locator) => [locator],
     state: {
@@ -459,6 +486,11 @@ export function createSessionRowProjectionFixture(params: {
       scope: (options) => {
         const ownerAgentIds = new Set(listAgentIds(cfg));
         return {
+          targets: [
+            ...new Map(
+              [...rows.values()].map((row) => [JSON.stringify(row.storeTarget), row.storeTarget]),
+            ).values(),
+          ],
           paths: new Map(
             [...rows.values()].map((row, index) => [row.storeTarget.storePath, index]),
           ),
@@ -471,18 +503,15 @@ export function createSessionRowProjectionFixture(params: {
     },
     isCurrent: (row) => rows.get(id(row))?.generation === row.generation,
     selectEntries,
-    async projectRecentCandidates(profileIds) {
-      const selection = createSessionRowSelection(
-        cfg,
-        projection.state.scope({}),
-        false,
-        () => rowContext,
-        true,
-      );
-      for (const row of rows.values()) {
-        selection.add(selectionRow(row)!);
-      }
-      return selection.createdEntries(profileIds);
+    residentAgentIds: () => new Set(Array.from(rows.values(), (row) => row.agentId)).keys(),
+    withExactEntrySelection(consume) {
+      const scope = projection.state.scope({});
+      return consume((key, agentQualified) => {
+        const matches = selectEntries({ key, sortBy: null });
+        return agentQualified && matches[0]?.selection.parsedKey === null
+          ? undefined
+          : selectUniqueSessionRow(cfg, scope, matches);
+      });
     },
     listCreatedActors: () =>
       selectEntries({ sortBy: null }).flatMap((row) =>
@@ -495,6 +524,7 @@ export function createSessionRowProjectionFixture(params: {
         : { row: null };
     },
     dispose: () => {
+      disposed = true;
       revision++;
       revisionToken = {};
       rows.clear();
@@ -506,7 +536,6 @@ export function createSessionRowProjectionFixture(params: {
   return Object.assign(projection, { setEntry });
 }
 
-/** One actual owner per isolated state scope, retained across warm reads and writes. */
 export function createResidentSessionRowReader() {
   let pending: Promise<SessionRowProjection> | undefined;
   const ready = () =>

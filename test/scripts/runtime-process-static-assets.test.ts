@@ -16,19 +16,23 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it("retains declared copied process assets without compiling them a second time", () => {
-  const rootDir = fileURLToPath(new URL("../../", import.meta.url));
-  const runtimeRoot = tempDirs.make("static-process-entries-");
-  fs.mkdirSync(path.join(runtimeRoot, "dist", "extensions"), { recursive: true });
-  const assets = discoverStaticExtensionAssets({ rootDir, includeExternalPlugins: true });
-  copyStaticExtensionAssetsToRuntimeOverlay({
-    rootDir,
-    runtimeRoot: path.join(runtimeRoot, "dist"),
-    assets,
+it("stages compiled process entries and retains genuinely static launchers", () => {
+  const checkoutRoot = fileURLToPath(new URL("../../", import.meta.url));
+  const rootDir = tempDirs.make("static-process-entries-");
+  const runtimeRoot = tempDirs.make("static-process-overlay-");
+  const assets = discoverStaticExtensionAssets({
+    rootDir: checkoutRoot,
+    includeExternalPlugins: true,
   });
-
+  const processAssets: typeof assets = [];
   const names = new Set<string>();
   const plugins = new Set<string>();
+  const expected = new Map<string, Buffer>();
+  const compiledNames: Record<string, true> = {
+    onePasswordSecretResolver: true,
+    vaultSecretResolver: true,
+  };
+  fs.mkdirSync(path.join(runtimeRoot, "dist", "extensions"), { recursive: true });
   for (const [name, entry] of Object.entries(pluginRuntimeProcessManifest)) {
     if (!("build" in entry)) {
       continue;
@@ -43,9 +47,32 @@ it("retains declared copied process assets without compiling them a second time"
     if (!asset) {
       throw new Error(`Missing copy declaration for ${name}`);
     }
-    expect(fs.readFileSync(path.join(runtimeRoot, output))).toEqual(
-      fs.readFileSync(path.join(rootDir, asset.src)),
-    );
+    processAssets.push(asset);
+    for (const file of [
+      asset.src,
+      `extensions/${entry.plugin}/package.json`,
+      `extensions/${entry.plugin}/openclaw.plugin.json`,
+    ]) {
+      fs.mkdirSync(path.dirname(path.join(rootDir, file)), { recursive: true });
+      fs.copyFileSync(path.join(checkoutRoot, file), path.join(rootDir, file));
+    }
+    const contents = compiledNames[name]
+      ? Buffer.from("export const compiledProcess = true;\n")
+      : fs.readFileSync(path.join(checkoutRoot, asset.src));
+    expected.set(output, contents);
+    if (compiledNames[name]) {
+      const compiled = path.join(rootDir, output);
+      fs.mkdirSync(path.dirname(compiled), { recursive: true });
+      fs.writeFileSync(compiled, contents);
+    }
+  }
+  copyStaticExtensionAssetsToRuntimeOverlay({
+    rootDir,
+    runtimeRoot: path.join(runtimeRoot, "dist"),
+    assets: processAssets,
+  });
+  for (const [output, contents] of expected) {
+    expect(fs.readFileSync(path.join(runtimeRoot, output))).toEqual(contents);
   }
   expect(names.size).toBeGreaterThan(0);
   const declarations = createStandaloneRuntimeProcessEntrypoints(import.meta.url, [...plugins]);

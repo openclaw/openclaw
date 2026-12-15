@@ -1,20 +1,19 @@
-import { fork } from "node:child_process";
+import { execFile, fork } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as sqlite from "../infra/node-sqlite.js";
 import * as sqliteInspection from "../infra/sqlite-readonly-worker.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
 import { createAgentSchemaInspectionWorker } from "./openclaw-agent-schema-inspection-worker.js";
 import { preflightAgentDatabasesBounded } from "./openclaw-database-preflight-agent-scheduler.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
-import {
-  closeOpenClawStateDatabaseForTest,
-  openOpenClawStateDatabase,
-} from "./openclaw-state-db.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -36,6 +35,33 @@ function observeChild() {
   return { child, closed };
 }
 
+it("reads the agent floor without projecting ownership for a newer store", async () => {
+  const supportedVersion = OPENCLAW_AGENT_SCHEMA_VERSION;
+  const pathname = createSource(`CREATE TABLE schema_meta (
+    meta_key TEXT PRIMARY KEY, role TEXT, schema_version INTEGER,
+    agent_id TEXT, app_version TEXT, min_reader INTEGER);
+    INSERT INTO schema_meta VALUES ('primary', 'agent', ${supportedVersion + 1}, 'main', 'future', ${supportedVersion});
+    PRAGMA user_version = ${supportedVersion + 1};`);
+  await using reader = createAgentSchemaInspectionWorker();
+  expect(await reader.inspect({ pathname, supportedVersion, inspectOwnership: false })).toEqual({
+    version: supportedVersion + 1,
+    minReader: supportedVersion,
+    writerAppVersion: "future",
+  });
+});
+
+it("selects the standalone image for its embedded child over Bun's disk runner", async () => {
+  vi.stubGlobal("__openclawStandaloneIsEmbeddedModule", () => true);
+  vi.mocked(fork).mockClear();
+  try {
+    await using reader = createAgentSchemaInspectionWorker();
+    reader.prestart();
+    expect(vi.mocked(fork).mock.lastCall?.[2]?.env).toMatchObject({ BUN_BE_BUN: "0" });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("hands its prestarted child to the first scheduler slot without spending inspection time", async () => {
   const pathname = createSource("CREATE TABLE probe(value TEXT); PRAGMA user_version = 1;");
   await using reader = createAgentSchemaInspectionWorker();
@@ -48,7 +74,6 @@ it("hands its prestarted child to the first scheduler slot without spending insp
   try {
     reader.prestart();
     const { child, closed } = observeChild();
-    // Discovery can outlast an inspection's entire budget; only the eventual read spends it.
     await vi.advanceTimersByTimeAsync(10_000);
     expect(child.killed).toBe(false);
     let available: typeof reader | undefined = reader;
@@ -80,17 +105,49 @@ it("hands its prestarted child to the first scheduler slot without spending insp
   }
 });
 
-it("reads closed live state in cold children without copying or executing comparison DDL", async () => {
-  const directory = tempDirs.make("state-schema-contract-transfer-");
-  const pathname = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: directory } }).path;
-  closeOpenClawStateDatabaseForTest();
-  const ddlLog = path.join(directory, "comparison-ddl.log");
-  const preload = path.join(directory, "observe-comparison-ddl.cjs");
-  fs.writeFileSync(ddlLog, "");
-  fs.writeFileSync(
-    preload,
-    `const fs = require('node:fs');
-const { DatabaseSync } = require('node:sqlite');
+it.each([false, true])(
+  "reports cold state seal admission (prior schema=%s)",
+  async (priorSchema) => {
+    const directory = tempDirs.make("state-schema-contract-transfer-");
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        ...(process.versions.bun ? ["--no-install"] : ["--import", import.meta.resolve("tsx")]),
+        "--input-type=module",
+        "--eval",
+        `import { registerHooks } from 'node:module';
+       import { readFileSync } from 'node:fs';
+       const schemaUrl = ${JSON.stringify(new URL("./openclaw-state-schema.ts", import.meta.url).href)};
+       if (${priorSchema}) registerHooks({ load(url, context, nextLoad) {
+         if (url !== schemaUrl) return nextLoad(url, context);
+         const sql = readFileSync(${JSON.stringify(fileURLToPath(new URL("./openclaw-state-schema.sql", import.meta.url)))}, 'utf8').replace('  bootstrap_deferred INTEGER,\\n', '');
+         return { format: 'module', shortCircuit: true, source: 'export const OPENCLAW_STATE_SCHEMA_SQL = ' + JSON.stringify(sql) };
+       }});
+       const { openOpenClawStateDatabase, closeOpenClawStateDatabaseAsync } = await import(${JSON.stringify(new URL("./openclaw-state-db.ts", import.meta.url).href)});
+       const state = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: ${JSON.stringify(directory)} } });
+       await closeOpenClawStateDatabaseAsync();
+       console.log(state.path);`,
+      ],
+      { timeout: 30_000 },
+    );
+    const pathname = stdout.trim();
+    expect(fs.existsSync(`${pathname}.seal`)).toBe(true);
+    const ddlLog = path.join(directory, "comparison-ddl.log");
+    const preload = path.join(directory, "observe-comparison-ddl.cjs");
+    fs.writeFileSync(ddlLog, "");
+    fs.writeFileSync(
+      preload,
+      `const fs = require('node:fs');
+const { DatabaseSync, StatementSync } = require('node:sqlite');
+for (const method of ['all', 'get', 'iterate']) {
+  const read = StatementSync.prototype[method];
+  StatementSync.prototype[method] = function(...args) {
+    if (/^PRAGMA (?:integrity|quick|foreign_key)_check/i.test(this.sourceSQL)) {
+      fs.appendFileSync(${JSON.stringify(ddlLog)}, this.sourceSQL + '\\n');
+    }
+    return read.apply(this, args);
+  };
+}
 const exec = DatabaseSync.prototype.exec;
 DatabaseSync.prototype.exec = function(sql) {
   if (this.location() === null && /CREATE TABLE/i.test(sql)) {
@@ -98,25 +155,61 @@ DatabaseSync.prototype.exec = function(sql) {
   }
   return exec.call(this, sql);
 };`,
-  );
-  await withEnvAsync(sqliteWorkerPreloadEnv(preload), async () => {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    );
+    await withEnvAsync(sqliteWorkerPreloadEnv(preload), async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await using reader = createAgentSchemaInspectionWorker();
+        const result = await reader.inspectState(
+          {
+            pathname,
+            supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+            verifyCurrentSchemaShape: true,
+            requireStartupMigrationReadiness: true,
+            purpose: "runtime",
+            scope: "state",
+          },
+          undefined,
+        );
+        expect(result?.schemas).toEqual({ incompatible: [], indeterminate: [] });
+        if (priorSchema) {
+          expect(fs.readFileSync(ddlLog, "utf8")).toContain("PRAGMA integrity_check");
+          expect(result?.startupMetrics).toEqual({
+            stateIntegrityCheckCount: 1,
+            stateIntegrityMs: expect.any(Number),
+            stateSealCount: 0,
+            stateIntegrityReason: "schema-mismatch",
+          });
+        } else {
+          expect(fs.readFileSync(ddlLog, "utf8")).toBe("");
+          expect(result?.startupMetrics).toEqual({
+            stateIntegrityCheckCount: 0,
+            stateIntegrityMs: 0,
+            stateSealCount: 1,
+          });
+        }
+      }
+      using writer = new (sqlite.requireNodeSqlite().DatabaseSync)(pathname);
+      writer.exec(`PRAGMA foreign_keys=OFF;
+      INSERT INTO acp_replay_events
+        (session_id, seq, at, session_key, run_id, update_json, estimated_bytes)
+        VALUES ('missing-session', 1, 10, 'session', NULL, '{}', 0)`);
       await using reader = createAgentSchemaInspectionWorker();
-      const result = await reader.inspectState(
-        {
-          pathname,
-          supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
-          verifyCurrentSchemaShape: true,
-          purpose: "runtime",
-          scope: "state",
-        },
-        undefined,
-      );
-      expect(result?.schemas).toEqual({ incompatible: [], indeterminate: [] });
-      expect(fs.readFileSync(ddlLog, "utf8")).toBe("");
-    }
-  });
-});
+      await expect(
+        reader.inspectState(
+          {
+            pathname,
+            supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+            requireStartupMigrationReadiness: true,
+            purpose: "runtime",
+            scope: "state",
+          },
+          undefined,
+        ),
+      ).rejects.toThrow(/foreign_key_check/);
+      expect(fs.readFileSync(ddlLog, "utf8")).toContain("PRAGMA integrity_check");
+    });
+  },
+);
 
 it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   "agentSchemaInspection child names a native snapshot-open refusal and reuses a healthy replacement",
@@ -172,7 +265,6 @@ it("agentSchemaInspection carries a Proxy env across IPC and retains typed migra
   const inspection = await reader.inspect({
     pathname,
     supportedVersion: 21,
-    // Windows config environments are Proxies, which advanced IPC cannot clone.
     env: new Proxy({ OPENCLAW_STATE_DIR: path.dirname(pathname) }, {}),
     requireStartupMigrationReadiness: true,
   });

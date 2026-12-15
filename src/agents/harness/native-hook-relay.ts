@@ -1,4 +1,3 @@
-/** Native harness hook event relay and public Plugin SDK facade. */
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
@@ -23,13 +22,20 @@ import {
 } from "./native-hook-relay-bridge.js";
 import {
   normalizeNativeHookInvocation,
-  normalizeNativeHookToolName,
   readNativeHookRelayApprovalMode,
+  resolveNativeHookToolName,
 } from "./native-hook-relay-codec.js";
-import {
-  processNativeHookRelayInvocation,
-  snapshotNativeHookRelayExecutionAdmission,
-} from "./native-hook-relay-events.js";
+import type {
+  ActiveNativeHookRelayRegistration,
+  ActiveNativeHookRelayRegistrationHandle,
+  NativeHookRelayOwnerOptions,
+  NativeHookRelayRegistration,
+  OwnedNativeHookRelayParams,
+  OwnedNativeHookRelayRegistrationHandle,
+  RegisterNativeHookRelayParams,
+  RelayLifetime,
+} from "./native-hook-relay-contexts.js";
+import { processNativeHookRelayInvocation } from "./native-hook-relay-events.js";
 import {
   clearNativeHookRelayPermissionsForTests,
   permissionRequestContentFingerprintForTests,
@@ -45,18 +51,10 @@ import {
   nativeHookRelayState,
 } from "./native-hook-relay-state.js";
 import type {
-  ActiveNativeHookRelayRegistration,
-  ActiveNativeHookRelayRegistrationHandle,
   InvokeNativeHookRelayParams,
   NativeHookRelayEvent,
   NativeHookRelayInvocation,
-  NativeHookRelayOwnerOptions,
   NativeHookRelayProcessResponse,
-  NativeHookRelayRegistration,
-  OwnedNativeHookRelayParams,
-  OwnedNativeHookRelayRegistrationHandle,
-  RegisterNativeHookRelayParams,
-  RelayLifetime,
 } from "./native-hook-relay-types.js";
 import { NATIVE_HOOK_RELAY_EVENTS } from "./native-hook-relay-types.js";
 import {
@@ -79,8 +77,8 @@ export type {
   NativeHookRelayEvent,
   NativeHookRelayProcessResponse,
   NativeHookRelayProvider,
-  NativeHookRelayRegistrationHandle,
 } from "./native-hook-relay-types.js";
+export type { NativeHookRelayRegistrationHandle } from "./native-hook-relay-contexts.js";
 
 const DEFAULT_RELAY_TTL_MS = 30 * 60 * 1000;
 const log = createSubsystemLogger("agents/harness/native-hook-relay");
@@ -154,7 +152,6 @@ export function registerNativeHookRelay(
   return registerNativeHookRelayInternal(params);
 }
 
-/** Private-local bundled runtime entrypoint; not exported through the public SDK. */
 export function registerOwnedNativeHookRelay(
   params: OwnedNativeHookRelayParams,
 ): OwnedNativeHookRelayRegistrationHandle {
@@ -168,14 +165,18 @@ function registerNativeHookRelayInternal(
   if (params.requirePreToolUse && !params.runBeforeToolCall) {
     throw new Error("Required native PreToolUse relay needs a host runBeforeToolCall capability.");
   }
-  const { retention, approvalHost } = owner ?? {};
-  const executionAdmission = snapshotNativeHookRelayExecutionAdmission(owner?.executionAdmission);
-  const postToolUse = owner?.postToolUse
-    ? {
-        toolNames: [...new Set(owner.postToolUse.toolNames.map(normalizeNativeHookToolName))],
-        observe: owner.postToolUse.observe,
-      }
-    : undefined;
+  const { retention, approvalHost, nativeToolNames } = owner ?? {};
+  const resolveToolNames = (names: readonly string[]) => [
+    ...new Set(names.map((name) => resolveNativeHookToolName(nativeToolNames, name))),
+  ];
+  const executionAdmission = owner?.executionAdmission && {
+    toolNames: resolveToolNames(owner.executionAdmission.toolNames),
+    admit: owner.executionAdmission.admit,
+  };
+  const postToolUse = owner?.postToolUse && {
+    toolNames: resolveToolNames(owner.postToolUse.toolNames),
+    observe: owner.postToolUse.observe,
+  };
   const postToolUseWork = new Set<Promise<void>>();
   pruneExpiredNativeHookRelays();
   pruneNativeHookRelayPermissionAllowAlways();
@@ -226,7 +227,6 @@ function registerNativeHookRelayInternal(
       ...(params.requester ? { requester: params.requester } : {}),
       ...(params.approvalContext ? { approvalContext: params.approvalContext } : {}),
       allowedEvents,
-      preToolUseLoopDetection: params.preToolUseLoopDetection !== false,
       requirePreToolUse: params.requirePreToolUse,
       expiresAtMs,
       preToolUseFailureProjections: new Map(),
@@ -253,6 +253,7 @@ function registerNativeHookRelayInternal(
       ...(retention ? { retention } : {}),
       ...(executionAdmission ? { executionAdmission } : {}),
       ...(postToolUse ? { postToolUse } : {}),
+      ...(nativeToolNames ? { nativeToolNames } : {}),
       postToolUseWork,
     });
     if (params.signal) {
@@ -269,7 +270,6 @@ function registerNativeHookRelayInternal(
     scheduleNativeHookRelayExpiry(relayId, registration);
     let pendingRenewal = Promise.resolve();
     const ready = Promise.all([bridge.ready, policyReady]).then(() => undefined);
-    // Component owners report failure even when a public synchronous caller never awaits readiness.
     void ready.catch(() => undefined);
     const handle: OwnedNativeHookRelayRegistrationHandle = {
       ...registration,
@@ -308,7 +308,6 @@ function registerNativeHookRelayInternal(
         }
         assertNativeHookRelayForegroundCurrent(registration, lifetime);
         await policyReady;
-        // Only direct transport failure may use the existing Gateway route.
         await bridge.ready.catch(() => undefined);
         assertNativeHookRelayForegroundCurrent(registration, lifetime);
       },
@@ -390,8 +389,6 @@ function unregisterNativeHookRelay(
   }
   const lifetime = readRelayLifetime(registration);
   const bridge = relayBridges.get(relayId);
-  // Detach first: owner cleanup may register a same-id successor, which must
-  // never be removed by this registration's later resource cleanup.
   if (relays.get(relayId) === registration) {
     relays.delete(relayId);
   }
@@ -435,13 +432,10 @@ function deactivateNativeHookRelayForeground(
     } catch (error) {
       try {
         log.warn("native hook relay retention predicate failed", { error, relayId });
-      } catch {
-        // A logging failure cannot make a throwing retention predicate retain authority.
-      }
+      } catch {}
     }
   }
   if (shouldRetain) {
-    // Retention covers child PreToolUse only; foreground approval authority ends now.
     removeNativeHookRelayPermissionState(relayId);
     return;
   }
@@ -524,12 +518,9 @@ export async function invokeNativeHookRelay(
   }
   recordNativeHookRelayInvocation(normalized);
   const lifetime = readRelayLifetime(registration);
-  if (
-    event === "post_tool_use" &&
-    lifetime?.postToolUse?.toolNames.includes(normalizeNativeHookToolName(normalized.toolName))
-  ) {
+  const toolName = resolveNativeHookToolName(lifetime?.nativeToolNames, normalized.toolName);
+  if (event === "post_tool_use" && lifetime?.postToolUse?.toolNames.includes(toolName)) {
     assertExecutionAdmissionCurrent();
-    // Once accepted, the owner's write must settle even if the hook transport disconnects.
     const observation = Promise.resolve(
       lifetime.postToolUse.observe(normalized, assertExecutionAdmissionCurrent),
     );
@@ -542,13 +533,12 @@ export async function invokeNativeHookRelay(
     processNativeHookRelayInvocation({
       registration: effectiveRegistration,
       invocation: normalized,
-      executionAdmission: readRelayLifetime(registration)?.executionAdmission,
+      toolName,
+      executionAdmission: lifetime?.executionAdmission,
       assertExecutionAdmissionCurrent,
     }),
     signal,
   );
-  // Policy and approval callbacks may yield while their admitted run closes.
-  // Never let a late allow cross back into the native runtime.
   if (event === "pre_tool_use" || event === "permission_request") {
     await effectiveRegistration.assertActiveAsync?.();
     effectiveRegistration.assertActive?.();
@@ -559,7 +549,7 @@ export async function invokeNativeHookRelay(
     readNativeHookRelayApprovalMode(normalized.rawPayload) !== "report"
   ) {
     projectNativeHookRelayPreToolUseFailure(registration, {
-      toolName: normalizeNativeHookToolName(normalized.toolName),
+      toolName,
       toolCallId: normalized.toolUseId,
       disposition: response.failureDisposition,
       durationMs: Date.now() - startedAt,
@@ -697,7 +687,6 @@ export const testing = {
   setNativeHookRelayDeferredToolApprovalRequesterForTests,
 } as const;
 
-/** Token-scoped dedicated-harness callback; never accepts Gateway operator credentials. */
 export async function dispatchNativeHookRelayHttpCallback(
   req: IncomingMessage,
   res: ServerResponse,
@@ -711,6 +700,7 @@ export async function dispatchNativeHookRelayHttpCallback(
     return;
   }
   if (!registration || !bridge?.remoteEnabled) {
+    log.warn("native hook remote callback refused", { relayId, status: 403 });
     res.writeHead(403).end();
     return;
   }

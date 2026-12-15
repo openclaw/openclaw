@@ -23,6 +23,7 @@ it.each<[string[], RegExp?]>([
   [['oc://"C:\\\\Windows\\\\System32"/section'], /Absolute file slot/],
   [['oc://"../foo"/section', 'oc://"foo/../bar"/section'], /Parent-directory/],
   [["oc://X.jsonc/items/[]"]],
+  [["oc://X.json/nested..name", "oc://./section"], /Empty dotted/],
   [["oc://X/[=foo]", "oc://X/[id=]"], /Malformed predicate/],
   [["oc://X/{}"], /Empty union/],
   [["oc://X/{a,,b}"], /Empty alternative/],
@@ -37,7 +38,6 @@ it("strips leading UTF-8 BOM from path string", () => {
 });
 
 it("negative numeric key on object resolves as literal key (openclaw#59934)", () => {
-  // Telegram supergroup IDs are negative numbers used as map keys.
   const ast = parseJsonc('{"groups":{"-5028303500":{"requireMention":false}}}');
   const m = resolveOcPath(ast, parseOcPath("oc://config/groups.-5028303500.requireMention"));
   expect(m?.kind).toBe("leaf");
@@ -71,7 +71,6 @@ it("preserves raw Unicode at the byte limit and rejects the next byte", () => {
 });
 
 it("walker depth cap fires on synthetic deeply-nested AST", () => {
-  // Bypasses parser depth cap so the walker defense fires in isolation.
   type V = import("../../jsonc/ast.js").JsoncValue;
   let leaf: V = { kind: "string", value: "x", line: 1 };
   for (let i = 0; i < MAX_TRAVERSAL_DEPTH + 50; i++) {

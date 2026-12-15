@@ -521,7 +521,6 @@ function sanitizeDiagnosticEvent(event: DiagnosticEventPayload): DiagnosticStabi
       assignReasonCode(record, event.reason);
       break;
     default:
-      // Other event families are excluded by the recorder subscription.
       break;
   }
 
@@ -564,7 +563,6 @@ function upsertExporterRecord(record: DiagnosticStabilityEventRecord): void {
   state.exporterRecords.set(key, record);
 }
 
-/** Records a trusted diagnostics-exporter health transition outside the public event contract. */
 export function recordDiagnosticExporterHealth(
   exporter: string,
   update: DiagnosticExporterHealthUpdate,
@@ -606,7 +604,6 @@ function listRecords(): DiagnosticStabilityEventRecord[] {
   const state = getDiagnosticStabilityState();
   const records: DiagnosticStabilityEventRecord[] = [];
   const start = state.count < state.capacity ? 0 : state.nextIndex;
-  // Capture the ordered view before query normalization or summary getters can re-enter.
   for (let offset = 0; offset < state.count; offset += 1) {
     const record = state.records[(start + offset) % state.capacity];
     if (record !== undefined) {
@@ -713,7 +710,7 @@ export function startDiagnosticStabilityRecorder(): void {
   state.unsubscribe = onInternalDiagnosticEvent(
     (event) => appendRecord(sanitizeDiagnosticEvent(event)),
     {
-      includePromptStats: false, // Recovery consumes lifecycle facts, not prompt sizes.
+      includePromptStats: false,
       includeTrusted: ["model.call.started", "model.call.completed", "model.call.error"],
       exclude: [
         "log.record",
@@ -762,7 +759,6 @@ export function getDiagnosticStabilitySnapshot(options?: {
   };
 }
 
-/** Applies filtering/limits to an existing snapshot without mutating its source records. */
 export function selectDiagnosticStabilitySnapshot(
   snapshot: DiagnosticStabilitySnapshot,
   options?: {
@@ -791,4 +787,3 @@ export function resetDiagnosticStabilityRecorderForTest(): void {
   };
   globalStore["__openclawDiagnosticStabilityState"] = createState(state.capacity);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

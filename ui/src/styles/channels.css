@@ -1,18 +1,3 @@
-/* Channels hub extras on top of settings.css: art tiles in rows, the channel
-   detail overlay, and the guided setup wizard dialog. Everything else uses the
-   shared settings design language. */
-
-/* Compact refresh actions should not retain the spacing reserved for settings
-   headers with full-size controls. Actions are direct children or have one tooltip/form
-   wrapper; bounded child paths avoid scanning large section lists. */
-.settings-section:has(
-  > * > .settings-section__actions > .btn--xs.btn--icon,
-  > * > .settings-section__actions > * > .btn--xs.btn--icon,
-  > * > .settings-section__actions > * > .refresh-button
-) {
-  gap: var(--space-2);
-}
-
 .channels-empty {
   display: grid;
   place-items: center;
@@ -28,116 +13,128 @@
   text-align: left;
 }
 
-.channels-tile {
-  display: grid;
-  width: var(--channels-art-size, 44px);
-  height: var(--channels-art-size, 44px);
-  flex: 0 0 var(--channels-art-size, 44px);
-  place-items: center;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
+.oc-modal-dialog:has(> .oc-modal-dialog__body > .channels-detail) {
+  margin-block: max(24px, calc((100dvh - 680px) / 2)) auto;
 }
 
-.channels-tile img,
-.channels-cover img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+.oc-dialog.channels-detail {
+  max-height: min(680px, var(--openclaw-modal-height-limit));
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
 }
 
-.channels-tile--fallback {
-  border-color: transparent;
-  background: linear-gradient(135deg, var(--channels-art-a), var(--channels-art-b));
-  color: rgb(255 255 255 / 92%);
-  font-family: var(--mono);
-  font-size: var(--control-ui-text-sm);
-  font-weight: 700;
-  text-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+@media (max-width: 640px) {
+  .oc-modal-dialog:has(> .oc-modal-dialog__body > .channels-detail) {
+    margin-block: 24px auto;
+  }
+
+  .oc-dialog.channels-detail {
+    max-height: var(--openclaw-modal-height-limit);
+  }
 }
 
-.channels-cover {
-  display: grid;
-  width: 100%;
-  aspect-ratio: 32 / 9;
-  place-items: center;
-  overflow: hidden;
-  background: var(--bg-elevated);
+.channels-detail .oc-dialog__header {
+  align-items: start;
+  padding-block-end: var(--space-2);
 }
 
-.channels-cover--icon img {
-  width: 96px;
-  height: 96px;
-  border-radius: var(--radius-lg);
+.channels-detail .oc-dialog__body {
+  padding-block-start: var(--space-1);
 }
 
-.channels-cover--fallback {
-  background: linear-gradient(135deg, var(--channels-art-a), var(--channels-art-b));
-  color: rgb(255 255 255 / 92%);
-  font-family: var(--mono);
-  font-size: 22px;
-  font-weight: 700;
-  text-shadow: 0 1px 3px rgb(0 0 0 / 25%);
+.channels-detail .oc-dialog__title {
+  align-items: flex-start;
+  padding-block: calc((var(--overlay-modal-close-size) - 24px) / 2);
+  line-height: 24px;
+  overflow-wrap: anywhere;
 }
 
-.channels-detail {
+.channels-detail .oc-dialog__title .channels-tile {
+  border-radius: var(--radius-sm);
+}
+
+.oc-dialog__description.channels-detail__status {
   display: flex;
-  flex-direction: column;
-  width: 100%;
-  overflow-y: auto;
-  max-height: min(85dvh, 860px, var(--openclaw-modal-height-limit));
-}
-
-.channels-detail__header {
-  position: relative;
-  flex: 0 0 auto;
-}
-
-.channels-detail__header-actions {
-  position: absolute;
-  top: var(--space-3);
-  right: var(--space-3);
-  z-index: 2;
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  justify-content: space-between;
+  gap: 0 var(--space-3);
 }
 
-.channels-detail__header-actions .btn {
-  background: color-mix(in srgb, var(--bg) 55%, transparent);
-  backdrop-filter: blur(4px);
-}
-
-.channels-detail__close {
-  width: var(--overlay-modal-close-size);
-  height: var(--overlay-modal-close-size);
-  padding: 0;
-}
-
-.channels-detail__close svg {
-  stroke-width: 2;
-  width: 14px;
-  height: 14px;
+.channels-detail__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-2);
+  min-width: 0;
 }
 
 .channels-detail__body {
+  align-content: start;
+}
+
+.channels-detail__body > .callout {
+  overflow-wrap: anywhere;
+}
+
+.channels-detail__issue + .channels-detail__issue {
+  margin-block-start: var(--space-2);
+}
+
+.channels-detail__form {
   display: grid;
-  min-height: 0;
-  overflow-y: auto;
-  gap: var(--space-3);
-  padding: var(--space-4) var(--space-4) var(--space-5);
+  gap: var(--space-2);
+  min-width: 0;
 }
 
-.channels-detail__footer {
-  flex-wrap: wrap;
-  padding: var(--space-4);
-  border-top: 1px solid var(--border);
+.channels-detail .settings-group {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
-.channels-detail__status {
+.channels-detail .settings-row {
+  padding-inline: 0;
+}
+
+.channels-detail .settings-kv {
+  padding: var(--space-2) 0;
+}
+
+.channels-detail .settings-disclosure__summary {
+  width: calc(100% + 2 * var(--space-2));
+  margin-inline: calc(-1 * var(--space-2));
+  padding-inline: var(--space-2);
+  border-radius: var(--menu-item-radius);
+}
+
+.channels-detail .channels-pairing-help {
+  margin: 0;
+  padding: 0 0 var(--space-1);
+}
+
+.channels-detail__form:has(.settings-disclosure) + .settings-disclosure,
+.channels-detail .settings-disclosure + .settings-disclosure {
+  margin-block-start: calc(-1 * var(--space-3));
+}
+
+.channels-detail .qr-wrap {
+  display: grid;
+  justify-items: center;
+}
+
+.channels-detail .qr-wrap img {
+  width: min(260px, 100%);
+  aspect-ratio: 1;
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--qr-bg);
+}
+
+.channels-detail__footer .channels-detail__status {
+  flex: 1 1 0;
   color: var(--muted);
-  font-size: var(--control-ui-text-xs);
+  font-size: var(--control-ui-text-sm);
 }
 
 .channels-detail__decide {
@@ -151,11 +148,10 @@
   gap: var(--space-2);
   max-height: 30dvh;
   overflow-y: auto;
-  padding: var(--space-3) var(--space-4) 0;
+  padding: var(--space-2) var(--overlay-modal-padding) 0;
   overflow-wrap: anywhere;
 }
 
-/* A conflict's choice drops under its message once the dialog is too narrow for both. */
 .channels-detail__feedback .settings-save-indicator {
   flex-wrap: wrap;
 }
@@ -234,6 +230,12 @@
   margin-top: 3px;
 }
 
+.channels-pairing-dialog__link label {
+  display: grid;
+  gap: var(--space-1);
+  color: var(--text);
+}
+
 @media (max-width: 640px) {
   .channels-pairing-request__main {
     align-items: stretch;
@@ -276,7 +278,7 @@
   line-height: 1.4;
 }
 
-.channels-wizard__options {
+.channels-wizard__options[role="radiogroup"] {
   display: grid;
   gap: var(--space-2);
 }
@@ -304,7 +306,8 @@
   box-shadow: var(--focus-ring);
 }
 
-.channels-wizard__option[aria-pressed="true"] {
+.channels-wizard__option[aria-pressed="true"],
+.channels-wizard__option[aria-checked="true"] {
   background: var(--surface-selected);
 }
 
@@ -326,8 +329,7 @@
   font-weight: 620;
 }
 
-.channels-wizard__option-hint,
-.channels-wizard__spinner {
+.channels-wizard__option-hint {
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
 }
@@ -338,23 +340,130 @@
   gap: var(--space-2);
 }
 
-.channels-wizard__qr {
+.whatsapp-link {
   display: grid;
-  gap: var(--space-2);
-  justify-items: center;
-  padding: var(--space-2) 0;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-5);
 }
 
-.channels-wizard__qr img {
-  width: min(260px, 100%);
-  flex: none;
+.whatsapp-link__code img,
+.whatsapp-link__placeholder {
+  display: grid;
+  width: 184px;
   aspect-ratio: 1;
+  place-items: center;
   border-radius: var(--radius-md);
-  background: var(--qr-bg);
-  padding: var(--space-2);
 }
 
-/* Text/tile area of an available row doubles as the detail opener. */
+.whatsapp-link__code img {
+  border: 1px solid var(--border);
+  padding: var(--space-2);
+  background: var(--qr-bg);
+}
+
+.whatsapp-link__placeholder {
+  background: var(--bg-hover);
+}
+
+.whatsapp-link__steps {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: whatsapp-step;
+  color: var(--text);
+  font-size: var(--control-ui-text-md);
+  line-height: 1.4;
+}
+
+.whatsapp-link__steps li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: var(--space-2);
+  counter-increment: whatsapp-step;
+}
+
+.whatsapp-link__steps li::before {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: var(--radius-full);
+  background: var(--bg-hover);
+  color: var(--muted);
+  content: counter(whatsapp-step);
+  font-size: var(--control-ui-text-xs);
+  font-weight: 620;
+}
+
+.whatsapp-setup__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  color: var(--text-strong);
+  font-size: var(--control-ui-text-sm);
+  font-weight: 560;
+}
+
+.whatsapp-setup__detail {
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+  font-weight: 400;
+}
+
+.whatsapp-setup__status--ended,
+.whatsapp-setup__status--done,
+.whatsapp-setup__linked-text {
+  display: grid;
+  gap: 2px;
+}
+
+.whatsapp-setup__linked,
+.whatsapp-setup__request {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.whatsapp-setup__check {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  place-items: center;
+  border-radius: var(--radius-full);
+  background: var(--ok-subtle);
+  color: var(--ok);
+}
+
+.whatsapp-setup__check svg {
+  width: 16px;
+  height: 16px;
+}
+
+.whatsapp-setup__request {
+  justify-content: space-between;
+  border-radius: var(--menu-item-radius);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  background: var(--bg-hover);
+  color: var(--text);
+  font-size: var(--control-ui-text-sm);
+}
+
+@media (max-width: 560px) {
+  .whatsapp-link {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+
+  .whatsapp-link__steps {
+    justify-self: stretch;
+  }
+}
+
 .channels-item__detail {
   display: flex;
   flex: 1;
@@ -364,7 +473,6 @@
 }
 
 @media (max-width: 640px) {
-  /* Refresh shares the section label's row instead of taking one of its own. */
   .settings-section__header.settings-section__header:has(.channels-refresh) {
     flex-direction: row;
     align-items: center;
@@ -379,7 +487,6 @@
     min-width: 44px;
   }
 
-  /* Set up stays beside its channel, where connected rows keep their status. */
   .settings-row.channels-item:has(> .channels-item__detail) {
     flex-wrap: nowrap;
   }

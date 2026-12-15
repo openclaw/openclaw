@@ -239,7 +239,6 @@ describe("watch node HTTP transport", () => {
       expect(disconnectResponse.status).toBe(200);
       await expect(readJson(disconnectResponse)).resolves.toEqual({ ok: true });
       expect(nodeRegistry.get(identity.deviceId)).toBeUndefined();
-      // Presence/subscription retirement must not wait for the unrelated history write.
       expect(disconnectedNodes).toEqual([
         { nodeId: identity.deviceId, reason: "watch disconnected" },
       ]);
@@ -272,13 +271,10 @@ describe("watch node HTTP transport", () => {
   it.each([{ destroyTarget: "socket", delivery: "raw" }] as const)(
     "rejects $delivery delivery when the active watch poll $destroyTarget is destroyed",
     async ({ destroyTarget, delivery }) => {
-      let resolvePollReady: (response: ServerResponse) => void = () => undefined;
-      const pollReady = new Promise<ServerResponse>((resolve) => {
-        resolvePollReady = resolve;
-      });
+      const pollReady = createDeferred<ServerResponse>();
       const { identity, issued, nodeRegistry, disconnectedNodes, runtime, baseUrl } =
         await createWatchNodeFixture("openclaw-watch-node-destroyed-poll-", {
-          onPollReady: resolvePollReady,
+          onPollReady: pollReady.resolve,
         });
       const connectResponse = await connectWatchNode({
         baseUrl,
@@ -303,7 +299,7 @@ describe("watch node HTTP transport", () => {
         request.end();
       });
       try {
-        const response = await pollReady;
+        const response = await pollReady.promise;
         const socket = response.socket;
         expect(socket).not.toBeNull();
         if (destroyTarget === "socket") {
@@ -393,8 +389,6 @@ describe("watch node HTTP transport", () => {
       ).toBe(true);
 
       const checkCurrentPairing = nodeRegistry.isConnectionCurrentPairingState.bind(nodeRegistry);
-      // A concurrent revoke can retire the connection after a real pairing
-      // verdict resolves but before the awaiting HTTP handler uses it.
       vi.spyOn(nodeRegistry, "isConnectionCurrentPairingState").mockImplementationOnce(
         async (connId) => {
           const wasCurrent = await checkCurrentPairing(connId);
@@ -437,7 +431,6 @@ describe("watch node HTTP transport", () => {
       bootstrapToken: issued.token,
     });
     const connected = await readJson(connectResponse);
-    // Prepare the pending pairing request before dispatching the invocation.
     const paired = await getPairedDevice(identity.deviceId, baseDir);
     const repair = await requestDevicePairing(
       {
@@ -452,8 +445,6 @@ describe("watch node HTTP transport", () => {
     const invoke = nodeRegistry.invoke({
       nodeId: identity.deviceId,
       command: "device.info",
-      // Pairing revocation must settle this call; an unrelated wall-clock
-      // deadline can win while the real database and HTTP operations finish.
       timeoutMs: 0,
     });
     const pollResponse = await fetch(`${baseUrl}/poll`, {
@@ -893,7 +884,6 @@ describe("watch node HTTP transport", () => {
     });
     expect(stalePollResponse.status).toBe(401);
 
-    // Keep real pairing-worker latency out of this delivery assertion.
     const invokeNow = performance.now();
     using _ = vi.spyOn(performance, "now").mockReturnValue(invokeNow);
     const invoke = nodeRegistry.invoke({

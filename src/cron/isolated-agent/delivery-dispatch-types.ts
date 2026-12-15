@@ -33,11 +33,10 @@ export type DispatchCronDeliveryParams = {
   runStartedAt: number;
   timeoutMs: number;
   resolvedDelivery: DeliveryTargetResolution;
-  /** Preserve prepared intent instead of rereading job configuration after inference. */
   deliveryPlan: CronDeliveryPlan;
   deliveryRequested: boolean;
-  /** Finalizer-owned execution status if delivery cannot recover a presentation warning. */
   undeliveredRunStatus: "ok" | "error";
+  executionReplyAlreadyVisible?: boolean;
   skipDelivery?: NormalizeReplySkipReason;
   spawnOnlyHandoff: boolean;
   sourceDeliveryOutcome: SourceDeliveryOutcome;
@@ -56,7 +55,6 @@ export type CronDeliveryDisposition =
   | { kind: "suppressed" | "pending" }
   | { kind: "error"; error: string; errorKind?: "delivery-target"; delivered?: false };
 
-/** Mutable delivery-dispatch accumulator returned to the isolated cron runner. */
 export type DispatchCronDeliveryState = {
   disposition?: CronDeliveryDisposition;
   deliveryState: CronResolvedDeliveryState;

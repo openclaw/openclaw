@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, test, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { withWorkerPreload } from "../../../test/helpers/runtime-preload.js";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -106,20 +107,16 @@ const waitFor = <T>(promise: Promise<T>, label: string) =>
 
 vi.mock("../../infra/worker-cpu.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../infra/worker-cpu.js")>();
-  // The same-version claim regression needs one clock across the host and real workers.
+  const { workerScriptName } = await import("../../infra/worker-diagnostic-script.js");
   const preload = `Date.now = () => ${fixedNow};`;
   return {
     ...actual,
     createCpuTrackedWorker(...args: Parameters<typeof actual.createCpuTrackedWorker>) {
       const [filename, options] = args;
-      return actual.createCpuTrackedWorker(filename, {
-        ...options,
-        execArgv: [
-          ...(options?.execArgv ?? []),
-          "--import",
-          `data:text/javascript,${encodeURIComponent(preload)}`,
-        ],
-      });
+      if (workerScriptName(filename) === "gateway-state-owner-heartbeat.worker.js") {
+        return actual.createCpuTrackedWorker(...args);
+      }
+      return actual.createCpuTrackedWorker(filename, withWorkerPreload(options, preload));
     },
   };
 });
@@ -250,13 +247,13 @@ test.each(["later-read", "delivered-event", "ui-patch", "title-event", "clear-ev
         lowListPublished.resolve(undefined);
       }
     });
+    let creation: ReturnType<typeof sessions.createResult> | undefined;
     try {
       await initializeSessionReadContext(context);
-      // Thinking reconciliation needs compact detail facts, not the sidebar display projection.
       await refresh();
       expect(row()).toBeUndefined();
       const created = await waitFor(
-        sessions.createResult(
+        (creation = sessions.createResult(
           {
             key,
             agentId: "main",
@@ -265,7 +262,7 @@ test.each(["later-read", "delivered-event", "ui-patch", "title-event", "clear-ev
             message: "/think low",
           },
           { reconciliation: "background" },
-        ),
+        )),
         "create response",
       );
       if (titleFixture) {
@@ -337,11 +334,9 @@ test.each(["later-read", "delivered-event", "ui-patch", "title-event", "clear-ev
         expect(sessions.think(key, "main")).toBe("low");
         releaseFirstList.resolve(undefined);
         await waitFor(secondListRead.promise, "successor low list");
-        // Hold canonical low until the older high response has faced the newer event claim.
         expect(row()).toMatchObject(highEntry);
         expect(sessions.think(key, "main")).toBe("low");
         if (titleFixture) {
-          // The independent title task publishes its real settled snapshot after the old row.
           releasingTitle = true;
           titleFixture.release.resolve(undefined);
           await waitFor(titleDelivered.promise, "title settlement publication");
@@ -354,7 +349,6 @@ test.each(["later-read", "delivered-event", "ui-patch", "title-event", "clear-ev
         await waitFor(lowListPublished.promise, "canonical low publication");
       } else if (mode === "ui-patch") {
         const patched = sessions.patch(key, { thinkingLevel: "low" }, { agentId: "main" });
-        // Observe the real PATCH acknowledgement, not a polling deadline before it settles.
         await requests.mock.results.at(-1)?.value;
         expect(sessions.think(key, "main")).toBeUndefined();
         releaseFirstList.resolve(undefined);
@@ -376,6 +370,7 @@ test.each(["later-read", "delivered-event", "ui-patch", "title-event", "clear-ev
       releaseReply.resolve(undefined);
       releaseFirstList.resolve(undefined);
       try {
+        await creation?.catch(() => undefined);
         await settleWorkspaceRuns(context, storePath, key, true);
         if (clearPatched) {
           await waitFor(lowListPublished.promise, "clear canonical cleanup");

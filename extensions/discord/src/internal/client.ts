@@ -17,7 +17,7 @@ import { BaseMessageInteractiveComponent, parseCustomId } from "./components.bas
 import type { Modal } from "./components.modal.js";
 import { dispatchInteraction } from "./interaction-dispatch.js";
 import type { GatewayPluginContract, VoicePluginContract } from "./plugin-contract.js";
-import { RequestClient, type RequestClientOptions } from "./rest.js";
+import { DiscordError, RequestClient, type RequestClientOptions } from "./rest.js";
 import { Guild, GuildMember, User, channelFactory } from "./structures.js";
 
 type CacheEntry<T> = {
@@ -46,6 +46,7 @@ const CACHE_KIND_BY_EVENT = new Map<string, "channel" | "guild" | "guild-emojis"
 type SerializedCommand = ReturnType<BaseCommand["serialize"]>;
 
 const DISCORD_APPLICATION_COMMAND_LIMIT_REACHED = 30032;
+const DISCORD_UNKNOWN_APPLICATION_COMMAND = 10063;
 
 function stableCommandKey(command: { name: string; type?: ApplicationCommandType }) {
   return `${command.type ?? ApplicationCommandType.ChatInput}:${command.name}`;
@@ -138,10 +139,6 @@ function stableComparableObject(value: unknown, pathValue: string[] = []): unkno
   );
 }
 
-/**
- * Normalize descriptions to match Discord's server-side storage semantics.
- * Discord collapses whitespace and removes whitespace between CJK characters.
- */
 function normalizeDescriptionForComparison(description: string): string {
   const collapsed = description.replace(/\s+/g, " ");
   const cjkBoundaryWhitespace =
@@ -374,12 +371,9 @@ export class Client {
     this.commandDeployHash = hash;
     try {
       await this.options.commandDeployHashStore?.register(this.commandDeployCacheKey, hash);
-    } catch {
-      // Cache persistence must not turn a successful Discord deploy into a startup failure.
-    }
+    } catch {}
   }
 
-  // Shared stores must not let one application's hash suppress another's deploy (#77359).
   private get commandDeployCacheKey(): string {
     return `app:${this.options.clientId}:global:reconcile`;
   }
@@ -426,8 +420,6 @@ export class Client {
         ) {
           throw error;
         }
-        // Reconcile cannot create before deleting at Discord's hard cap. Bulk
-        // overwrite replaces the complete set without an unsafe delete gap.
         await this.requestCommandDeploy(
           "put",
           Routes.applicationCommands(this.options.clientId),
@@ -438,10 +430,22 @@ export class Client {
     }
     for (const command of existing) {
       if (!desiredKeys.has(stableCommandKey(command))) {
-        await this.requestCommandDeploy(
-          "delete",
-          Routes.applicationCommand(this.options.clientId, command.id),
-        );
+        try {
+          await this.requestCommandDeploy(
+            "delete",
+            Routes.applicationCommand(this.options.clientId, command.id),
+          );
+        } catch (error) {
+          if (
+            !(
+              error instanceof DiscordError &&
+              error.status === 404 &&
+              error.discordCode === DISCORD_UNKNOWN_APPLICATION_COMMAND
+            )
+          ) {
+            throw error;
+          }
+        }
       }
     }
   }
@@ -455,9 +459,7 @@ export class Client {
       this.commandDeployHash = await this.options.commandDeployHashStore?.lookup(
         this.commandDeployCacheKey,
       );
-    } catch {
-      // Cache lookup failure is a miss. Reconcile repairs the canonical row after success.
-    }
+    } catch {}
   }
 
   private async requestCommandDeploy(
@@ -473,7 +475,6 @@ export class Client {
         ? await rest[method](path)
         : await rest[method](path, { body });
     } catch (error) {
-      // Annotate only this owner's requests; concurrent startup REST traffic is unrelated.
       if (error && typeof error === "object") {
         if (
           body !== undefined &&

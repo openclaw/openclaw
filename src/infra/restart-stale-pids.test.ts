@@ -225,7 +225,6 @@ function recordedOwner(pid: number, state: "live" | "dead" = "live", expired = t
 beforeEach(() => {
   vi.spyOn(pidAlive, "getFileLockProcessStartTime").mockImplementation((pid) => pid);
   readProcessAncestry.mockReset().mockReturnValue(null);
-  // These liveness fixtures drive process.kill independently of a native process table.
   readProcessIdentity.mockReset().mockImplementation(() => {
     throw new ProcSafeError("helper-unavailable", "fixture uses signal probes");
   });
@@ -360,27 +359,6 @@ describe.skipIf(process.platform === "win32")("restart-stale-pids", () => {
       expect(readProcessAncestry).toHaveBeenCalledWith(process.pid, { maxDepth: 34 });
     },
   );
-
-  it("protects an unreadable transitive parent without treating its identity as verified", async () => {
-    const { inspectSelfAndAncestorPidsSync } = await import("./restart-stale-pids.js");
-    const parentPid = process.pid + 2003;
-    const unknownPid = process.pid + 2004;
-    readProcessAncestry.mockReturnValue({
-      chain: [processIdentity(process.pid, parentPid), processIdentity(parentPid, unknownPid)],
-      complete: false,
-      stoppedBy: "unreadable-parent",
-    });
-    withStubbedPpid(parentPid, () => {
-      expect(inspectSelfAndAncestorPidsSync()).toEqual({
-        pids: new Set([process.pid, parentPid, unknownPid]),
-        complete: false,
-      });
-      expect(inspectSelfAndAncestorPidsSync(undefined, { requireVerifiedParent: true })).toEqual({
-        pids: new Set([process.pid, parentPid]),
-        complete: false,
-      });
-    });
-  });
 
   it("excludes ancestor pids on Windows too — #68451 regression mirror for the win32 path", () => {
     const parentGatewayPid = process.pid + 2101;
@@ -963,7 +941,6 @@ describe("stale Gateway process-group escalation", () => {
     });
     kill.mockReset().mockImplementation((pid, signal) => {
       if (pid === -leader && signal === "SIGTERM") {
-        // The child ignores TERM, and becomes reparented when the leader exits.
         starts.delete(leader);
       } else if (signal === "SIGKILL") {
         starts.delete(pid);

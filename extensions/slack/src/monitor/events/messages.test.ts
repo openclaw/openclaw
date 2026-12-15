@@ -56,12 +56,6 @@ vi.mock("openclaw/plugin-sdk/conversation-runtime", async (importOriginal) => {
 });
 let registerSlackMessageEvents: typeof import("./messages.js").registerSlackMessageEvents;
 
-function inboundLogLines(): string[] {
-  return inboundInfoSpy.mock.calls
-    .map((call) => call[0])
-    .filter((line): line is string => typeof line === "string" && line.startsWith("Inbound "));
-}
-
 type MessageHandler = (args: {
   event: Record<string, unknown>;
   body: unknown;
@@ -72,7 +66,7 @@ type RegisteredEventName = "message" | "app_mention";
 
 function createHandlers(eventName: RegisteredEventName, overrides?: SlackSystemEventTestOverrides) {
   const harness = createSlackSystemEventTestHarness(overrides);
-  const handleSlackMessage = vi.fn<SlackMessageHandler>(async () => {});
+  const handleSlackMessage = vi.fn<SlackMessageHandler>(async () => false);
   registerSlackMessageEvents({
     ctx: harness.ctx,
     handleSlackMessage,
@@ -254,7 +248,6 @@ describe("registerSlackMessageEvents", () => {
     });
 
     expect(handleSlackMessage).not.toHaveBeenCalled();
-    expect(inboundLogLines()).toEqual([]);
   });
 
   it("passes enterprise thread_broadcast through listener-scoped dispatch", async () => {
@@ -387,7 +380,7 @@ describe("registerSlackMessageEvents", () => {
         threadInheritParent: false,
         recallSlackChannelType: () => channelType,
       });
-      registerSlackMessageEvents({ ctx: harness.ctx, handleSlackMessage: async () => {} });
+      registerSlackMessageEvents({ ctx: harness.ctx, handleSlackMessage: async () => false });
 
       const threadTs = "1712345678.123456";
       const channelId = channelType === "im" ? "D123" : channelType === "mpim" ? "G123" : "C123";
@@ -466,7 +459,7 @@ describe("registerSlackMessageEvents", () => {
       cfg: { channels: { slack } },
       defaultRequireMention: false,
     });
-    const handleSlackMessage = vi.fn(async () => {});
+    const handleSlackMessage = vi.fn(async () => false);
     registerSlackMessageEvents({ ctx, handleSlackMessage });
     const handler = requireMessageHandler(handlers.message ?? null);
     const emit = (event: Record<string, unknown>) =>
@@ -531,7 +524,6 @@ describe("registerSlackMessageEvents", () => {
       );
     } else {
       expect(handleSlackMessage).not.toHaveBeenCalled();
-      expect(inboundLogLines()).toEqual([]);
     }
     if (mode === "remembered MPIM") {
       expect(resolveChannelName).not.toHaveBeenCalled();
@@ -542,23 +534,5 @@ describe("registerSlackMessageEvents", () => {
       );
       expect(JSON.stringify(inboundInfoSpy.mock.calls)).not.toMatch(/private|hello/);
     }
-  });
-
-  it.each([
-    [
-      "text",
-      "Inbound app_mention slack:T_TEST:channel:C123:user:U1 -> bot:U_BOT (channel, 0 chars)",
-    ],
-    [
-      "user",
-      "Inbound app_mention slack:T_TEST:channel:C123:user:unknown -> bot:U_BOT (channel, 14 chars)",
-    ],
-  ])("logs channel app_mention receipts when %s is absent", async (field, receipt) => {
-    const handleSlackMessage = await dispatch("app_mention", {
-      ...makeAppMentionEvent(),
-      [field]: undefined,
-    });
-    expect(handleSlackMessage).toHaveBeenCalledTimes(1);
-    expect(inboundLogLines()).toEqual([receipt]);
   });
 });

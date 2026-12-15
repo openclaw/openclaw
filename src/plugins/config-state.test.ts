@@ -81,7 +81,6 @@ describe("normalizePluginsConfig", () => {
         expect(Object.isFrozen(value)).toBe(true);
       }
     }
-    // Mutable sources can change in place, so every read normalizes again.
     const mutable = { entries: { "voice-call": { enabled: true } } };
     expect(normalizePluginsConfig(mutable)).not.toBe(normalizePluginsConfig(mutable));
   });
@@ -110,14 +109,16 @@ describe("normalizePluginsConfig", () => {
     [
       "valid flags and timeouts",
       {
-        allowPromptInjection: false,
+        allowPromptModification: false,
         allowConversationAccess: true,
+        allowModelRequest: true,
         timeoutMs: 250,
         timeouts: { before_prompt_build: 90_000, agent_end: 60_000 },
       },
       {
-        allowPromptInjection: false,
+        allowPromptModification: false,
         allowConversationAccess: true,
+        allowModelRequest: true,
         timeoutMs: 250,
         timeouts: { before_prompt_build: 90_000, agent_end: 60_000 },
       },
@@ -125,8 +126,9 @@ describe("normalizePluginsConfig", () => {
     [
       "invalid flags and timeouts",
       {
-        allowPromptInjection: "nope",
+        allowPromptModification: "nope",
         allowConversationAccess: "nope",
+        allowModelRequest: "yes",
         timeoutMs: 0,
         timeouts: { before_prompt_build: 900_000 },
       },
@@ -194,7 +196,6 @@ describe("resolveEffectivePluginActivationState", () => {
   it.each([
     ["multi-channel", false, true, true],
     ["multi-channel", false, undefined, true],
-    // Manifest ownership overrides the same-named built-in channel.
     ["telegram", false, false, false],
     ["telegram", undefined, undefined, true],
   ] as const)(

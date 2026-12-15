@@ -37,8 +37,6 @@ async function extractTimestamp(params: {
   memorySourceMtimes?: ReadonlyMap<string, number | undefined>;
 }): Promise<Date | null> {
   if (params.source === "sessions") {
-    // Session paths are logical SQLite identities, not workspace files. Ranking
-    // uses the indexed source activity, never a same-named filesystem artifact.
     const mtime = params.sessionSourceMtimes?.get(params.filePath);
     return mtime !== undefined && Number.isFinite(mtime) ? new Date(mtime) : null;
   }
@@ -55,8 +53,6 @@ async function extractTimestamp(params: {
     canonicalPath === "USER.md" ||
     canonicalPath.startsWith("memory/");
 
-  // Selective reference policy changes ranking only; canonical notes retain
-  // their embedded-date semantics and sessions retain indexed activity time.
   if (
     params.source === "memory" &&
     !isCanonicalMemoryPath &&
@@ -85,7 +81,6 @@ async function extractTimestamp(params: {
     }
   }
 
-  // Memory root/topic files are evergreen knowledge and should not decay.
   if (
     params.source === "memory" &&
     (normalized === "MEMORY.md" ||
@@ -96,7 +91,6 @@ async function extractTimestamp(params: {
   }
 
   if (params.source === "memory" && params.memorySourceMtimes) {
-    // Remote files use the host metadata already recorded by indexing, never Gateway paths.
     const mtime = params.memorySourceMtimes.get(params.filePath);
     return mtime !== undefined && Number.isFinite(mtime) ? new Date(mtime) : null;
   }

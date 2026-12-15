@@ -140,7 +140,8 @@ it.each(["allowed", "assigned-noncreator", "reassigned", "profile-revoked", "rep
           }
           releaseWriter.resolve();
           const response = await pending;
-          const archiveAllowed = scenario === "allowed" || scenario === "reassigned";
+          const archiveAllowed =
+            scenario === "allowed" || scenario === "reassigned" || scenario === "profile-revoked";
           expect(response, JSON.stringify(response)).toMatchObject({
             result: { isError: !archiveAllowed },
           });

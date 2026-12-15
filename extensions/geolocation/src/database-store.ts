@@ -1,7 +1,3 @@
-/**
- * Owns the on-disk MMDB copy: downloads it on first use, reuses it until it
- * ages past the refresh window, and releases the opened reader between bursts.
- */
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -15,10 +11,6 @@ import { expandDatabaseUrls, type GeolocationSettings } from "./config.js";
 
 const gunzipAsync = promisify(gunzip);
 
-// A city-level MMDB is ~125 MB today and its gzip is ~20 MB. Both ceilings are
-// enforced while reading, not after: a replaced or compromised source must not
-// be able to allocate an unbounded body, and a compression bomb must not be able
-// to inflate past the on-disk ceiling either.
 const MAX_COMPRESSED_BYTES = 256 * 1024 * 1024;
 const MAX_DATABASE_BYTES = 512 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
@@ -38,8 +30,6 @@ type StoreDeps = {
 };
 
 function databasePath(stateDir: string, databaseUrl: string): string {
-  // The URL is part of the name so switching sources cannot silently reuse the
-  // previous provider's data under the new provider's attribution.
   const digest = createHash("sha256").update(databaseUrl).digest("hex").slice(0, 12);
   return path.join(stateDir, "geolocation", `ip-city-${digest}.mmdb`);
 }
@@ -72,14 +62,9 @@ async function downloadDatabase(deps: StoreDeps, target: string): Promise<Databa
         maxBytes: MAX_COMPRESSED_BYTES,
         onOverflow: ({ maxBytes }) => new Error(`response exceeded the ${maxBytes} byte cap`),
       });
-      // maxOutputLength makes zlib stop inflating at the ceiling rather than
-      // allocating whatever the compressed stream claims to expand into.
-      const body = url.endsWith(".gz")
+      const body = new URL(url).pathname.endsWith(".gz")
         ? await gunzipAsync(raw, { maxOutputLength: MAX_DATABASE_BYTES })
         : raw;
-      // Parse before publishing so a truncated or HTML error body never replaces
-      // a working database on disk. The reader is returned so the caller does
-      // not read and parse the same bytes a second time.
       const reader = new Reader<CityResponse>(body);
       let cached = false;
       try {
@@ -109,10 +94,6 @@ async function downloadDatabase(deps: StoreDeps, target: string): Promise<Databa
   throw new Error(`geolocation database download failed: ${failures.join("; ")}`);
 }
 
-/**
- * Returns a reader, downloading or refreshing the database as needed. A stale
- * copy is preferred over failing: a refresh error must not take lookups down.
- */
 export function createGeolocationDatabaseStore(deps: StoreDeps) {
   const target = databasePath(deps.stateDir, deps.settings.databaseUrl);
   let opened: Reader<CityResponse> | undefined;
@@ -135,8 +116,6 @@ export function createGeolocationDatabaseStore(deps: StoreDeps) {
       try {
         downloaded = await downloadDatabase(deps, target);
       } catch (err) {
-        // A refresh failure must not take lookups down; the cached copy is old
-        // but still answers.
         deps.logger?.warn(
           `geolocation: refresh failed, serving the cached database: ${coerceErrorMessage(err)}`,
         );
@@ -147,13 +126,10 @@ export function createGeolocationDatabaseStore(deps: StoreDeps) {
       cached: true,
     };
     opened = reader;
-    // Idle eviction must neither retry a failed refresh early nor extend its backoff.
     if (refreshDue) {
       refreshAfter = Date.now() + deps.settings.refreshMs;
     }
     clearTimeout(idleTimer);
-    // A failed publication leaves memory as the only usable copy. Otherwise the
-    // disk cache can reopen this large buffer after a minute without lookups.
     idleTimer = cached ? setTimeout(releaseReader, READER_IDLE_MS).unref() : undefined;
     return { lookup: (ip: string) => reader.get(ip) };
   };
@@ -165,7 +141,6 @@ export function createGeolocationDatabaseStore(deps: StoreDeps) {
         idleTimer?.refresh();
         return { lookup: (ip: string) => current.get(ip) };
       }
-      // One download at a time: concurrent first lookups must not each fetch.
       inFlight ??= openFromDisk().finally(() => {
         inFlight = undefined;
       });

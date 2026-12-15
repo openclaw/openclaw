@@ -1,5 +1,48 @@
-/* Profile settings page: authenticated user profile and identity controls.
-   Structural surfaces come from settings.css. */
+openclaw-profile-page [id^="settings-profile-"] {
+  scroll-margin-block-start: var(--space-4);
+}
+
+.profile-discord-reservation {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .profile-discord-description {
+    display: grid;
+
+    > span {
+      grid-area: 1 / 1;
+    }
+  }
+
+  .profile-discord-reservation {
+    display: block;
+    visibility: hidden;
+  }
+
+  :is(.shell--settings, .shell--embed-settings)
+    .settings-row:has(> .settings-row__text .profile-discord-description) {
+    flex-wrap: wrap;
+
+    > .settings-row__control {
+      width: 100%;
+      max-width: 100%;
+      min-height: var(--settings-control-height);
+      justify-content: flex-start;
+    }
+  }
+}
+
+.profile-channel-code {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.profile-channel-code__value {
+  font-family: var(--mono);
+  user-select: all;
+}
 
 .identity-emails {
   display: flex;
@@ -8,7 +51,14 @@
   min-width: 0;
 }
 
-/* An account's identity under its title: an address, an id or a handle. */
+.content-header--settings:has(> .page-header-actions .profile-refresh) {
+  flex-wrap: nowrap;
+}
+
+.page-header-actions:has(.profile-refresh) {
+  flex-shrink: 0;
+}
+
 .identity-account {
   min-width: 0;
   color: var(--text-strong);
@@ -78,17 +128,13 @@
 
 .profile-hero__badge {
   flex: 0 0 auto;
-}
-
-.profile-hero__badge,
-.model-accounts__provider {
   font-size: var(--control-ui-text-xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--accent);
   background: var(--accent-subtle);
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border: 1px solid var(--border);
   border-radius: var(--radius-full);
   padding: 2px 8px;
 }
@@ -103,7 +149,6 @@
 .personal-instructions__editor {
   width: 100%;
   max-width: none;
-  /* The seven-row default stays fixed as content grows; only the native handle resizes it. */
   resize: vertical;
   overflow-y: auto;
   font-family: var(--mono);
@@ -115,19 +160,7 @@
   overflow-wrap: anywhere;
 }
 
-.model-accounts__id {
-  font-family: var(--mono);
-  font-size: var(--control-ui-text-sm);
-  color: var(--text-strong);
-}
-
-.model-accounts__provider {
-  margin-left: var(--space-2);
-  vertical-align: middle;
-}
-
-.model-accounts-flow,
-.model-accounts-choice {
+.model-accounts-flow {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -148,16 +181,27 @@
   min-width: 0;
 }
 
+.model-accounts-form .btn {
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  :is(.shell--settings, .shell--embed-settings)
+    .settings-row:has(> .settings-row__control .profile-auth-account-picker) {
+    flex-wrap: nowrap;
+
+    > .settings-row__control {
+      width: auto;
+      flex: 0 1 64%;
+      flex-wrap: nowrap;
+    }
+  }
+}
+
 .model-accounts-error .settings-row__desc {
   color: var(--danger);
 }
 
-/* A name reads from its start; settings numbers and short values stay end-aligned. */
-.settings-row__control .identity-name-control input.settings-input:not(.picker-select__search) {
-  text-align: start;
-}
-
-/* A handle reads as plain text in the meta line; a long one truncates, full handle in its title. */
 .identity-github-login {
   overflow: hidden;
   max-width: 100%;
@@ -171,12 +215,10 @@
   text-decoration: underline;
 }
 
-/* The link wraps as one piece after its sentence. */
 .identity-attribution-link {
   white-space: nowrap;
 }
 
-/* The avatar and its button sit at the row's end on phones too. */
 @media (max-width: 640px) {
   :is(.shell--settings, .shell--embed-settings)
     .settings-row:has(> .settings-row__control > .identity-avatar-control) {

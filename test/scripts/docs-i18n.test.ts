@@ -1,4 +1,3 @@
-// Docs i18n tests cover the Go module and behavior fixtures backing docs translation.
 import { execFile, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,8 +21,6 @@ describe.skipIf(!hasGoToolchain)("docs-i18n Go module", () => {
     const result = spawnSync("go", ["test", "-modcacherw", "-c", "-o", binaryPath, "."], {
       cwd: "scripts/docs-i18n",
       encoding: "utf8",
-      // Go's default read-only module directories prevent recursive teardown.
-      // Keep this build's writable module cache inside the suite-owned root.
       env: {
         ...process.env,
         GOMODCACHE: path.join(tempDir, "gomodcache"),
@@ -50,7 +47,6 @@ describe.skipIf(!hasGoToolchain)("docs-i18n Go module", () => {
     await execFileAsync(binaryPath, ["-test.count=1", `-test.run=${pattern}`], {
       cwd: "scripts/docs-i18n",
       encoding: "utf8",
-      // The user cache can be under /tmp when the test invocation owns it.
       env: { ...process.env, XDG_CACHE_HOME: path.join(tempDir, "cache", partition) },
     });
   });

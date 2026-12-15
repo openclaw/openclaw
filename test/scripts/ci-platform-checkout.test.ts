@@ -32,8 +32,6 @@ import {
   registerWindowsCensusTests,
 } from "./ci-windows-process-census.test-support.js";
 
-// Each case owns its checkout and process trees. Overlap their real deadline
-// and drain waits while keeping subprocess pressure bounded within one worker.
 beforeAll(() => {
   vi.setConfig({ maxConcurrency: 2 });
   return () => vi.resetConfig();
@@ -49,8 +47,6 @@ function expectFiles(directory: string, files: Record<string, string>) {
   }
 }
 
-// Workflow consumers define the required files; the real Git fixture below
-// checks both index exports and sparse fetches against the owner, not a copied list.
 const harnessReferences = new Map<string, Map<string, string>>();
 const workflowDefinition = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as {
   jobs: Record<
@@ -92,7 +88,6 @@ for (const [jobId, job] of Object.entries(workflowDefinition.jobs)) {
         ).toBe(true);
       }
     });
-    // Preflight uses the owner's index export when workflow and target match.
     if (kind !== "preflight") {
       continue;
     }
@@ -104,17 +99,15 @@ for (const [jobId, job] of Object.entries(workflowDefinition.jobs)) {
   harnessReferences.set(kind, required);
 }
 
-// Execute both workflow policies against the same owned tree fixture. A leader's
-// exit must not authorize workspace deletion, Git reuse, or final success.
 const platformCases = [
   { scenario: "timeouts-exhausted", attempts: 3, code: 124, checkout: false },
+  { scenario: "receive-reset", attempts: 3, code: 0, checkout: true },
   { scenario: "recovery", attempts: 4, code: 0, checkout: true },
   { scenario: "early-leader-exit", attempts: 2, code: 0, checkout: true },
   { scenario: "harness-timeout", attempts: 2, code: 124, checkout: true },
   { scenario: "git-failure", attempts: 1, code: 23, checkout: false },
   { scenario: "git-exit-124", attempts: 1, code: 124, checkout: false },
   { scenario: "pre-existing-lock", attempts: 1, code: 128, checkout: false },
-  // Windows has no POSIX signals/ps boundary; native Job cancellation proof is separate.
   ...(process.platform === "win32" ? [] : ["SIGTERM", "SIGINT", "SIGHUP"]).map((signal, index) => ({
     scenario: `cancel-${signal}`,
     attempts: 1,
@@ -149,7 +142,13 @@ it.concurrent.for([
   { timeout: 55_000 },
   async ({ scenario, attempts, code, checkout, linux, deletions }, { signal: testSignal }) => {
     const setupFailure = scenario.startsWith("non-executable-");
-    const run = readCiCheckoutStep(linux ? "checks-fast-core" : "checks-windows").run;
+    const run = readCiCheckoutStep(
+      linux
+        ? "checks-fast-core"
+        : scenario === "receive-reset"
+          ? "ios-screenshot-capture"
+          : "checks-windows",
+    ).run;
 
     const policyScenario = `${linux ? "linux:" : ""}${scenario}`;
     await withCiCheckoutFixture(
@@ -158,7 +157,6 @@ it.concurrent.for([
       (root) => {
         const workspace = path.join(root, "workspace");
         if (scenario === "cancel-SIGTERM") {
-          // One slow-start proof per policy; all signals share the same readiness path.
           writeFileSync(
             path.join(root, "fixture-config.json"),
             JSON.stringify({ initDelayMs: 4_100 }),
@@ -168,21 +166,17 @@ it.concurrent.for([
           writeFileSync(path.join(workspace, ".previous-checkout"), "stale\n");
         }
         if (scenario === "recovery") {
-          // Reproduce startup beyond the old wall-clock budget without delaying other consumers.
           writeFileSync(path.join(root, "tree-start-delay-3.json"), "2100");
         }
         if (scenario === "git-exit-124") {
-          // Slow child startup must not replace Git's injected exit with a fixture timeout.
           writeFileSync(path.join(root, "tree-start-delay-1.json"), "4100");
         }
         const accelerated = renderGitTestClock(run, { realDrain: scenario.startsWith("cancel-") });
         expect(accelerated).not.toBe(run);
-        // A broken preflight must never let these negative fixture tests run real Git.
         writeFileSync(
           path.join(root, "checkout.sh"),
           setupFailure ? "printf 'unexpected workflow invocation\\n' >&2\nexit 99\n" : accelerated,
         );
-        // A slow census witness must not replace the workflow's real outcome.
         const slowWitness = [
           "timeouts-exhausted",
           "recovery",
@@ -231,7 +225,6 @@ syncFixtureBuiltinExports();
       },
       (report, result, stderr, root) => {
         const workspace = path.join(root, "workspace");
-        // Emit evidence before assertions; it remains available even for this deliberately red test.
         console.log(`${scenario}: ${JSON.stringify(report)}`);
         if (setupFailure) {
           expect(report.cleanupRemaining, "fixture cleanup left owned processes").toEqual([]);
@@ -336,6 +329,11 @@ syncFixtureBuiltinExports();
             ).toBe(true);
           }
           expect(candidateFetch.cwd).toBe(workspace);
+          if (scenario === "receive-reset") {
+            expect(fetches[1]).toEqual(candidateFetch);
+            expect(report.output).toContain("curl 56 Recv failure: Connection reset by peer");
+            expect(report.output).toContain("checkout fetch failed on attempt 1; retrying");
+          }
           expect(fetches.at(-1)?.cwd).toBe(path.join(workspace, ".ci-harness"));
           for (const { args } of fetches) {
             expect(args).toEqual(
@@ -440,13 +438,20 @@ it.concurrent.for([
       "scripts/ci-static-step.sh": "workflow static-step script\n",
       "scripts/ci-collect-checks.sh": "workflow collect-checks script\n",
       "scripts/macos-native-runtime-artifact.mjs": "workflow native runtime artifact script\n",
+      ...readFiles([
+        "scripts/lib/process-memory.mts",
+        "packages/normalization-core/src/mountinfo-path.ts",
+      ]),
     };
     const nodeSetupScripts = readFiles(["scripts/lib/pnpm-lockfile-documents.mjs"]);
     const platformScripts = {
       "scripts/lib/swift-toolchain.sh": "workflow Swift toolchain helper\n",
       "scripts/ci-xcodebuild.py": "workflow Xcode diagnostics helper\n",
     };
-    const preflightScripts = readFiles(["scripts/ci-build-manifest.mjs"]);
+    const preflightScripts = readFiles([
+      "scripts/ci-build-manifest.mjs",
+      "scripts/lib/ci-blacksmith-capacity.mjs",
+    ]);
     const simulatorScripts = readFiles(["scripts/lib/ci-ios-smoke-plan.mjs"]);
     const releasePolicy = readFiles([
       "scripts/lib/release-context.mjs",
@@ -537,7 +542,6 @@ it.concurrent.for([
           mkdirSync(path.dirname(path.join(source, name)), { recursive: true });
           writeFileSync(path.join(source, name), contents);
         }
-        // Archive export would omit or rewrite these trusted action bytes.
         writeFileSync(path.join(source, ".gitattributes"), "* -text export-ignore export-subst\n");
         if (posix) {
           chmodSync(path.join(source, executable), 0o755);
@@ -598,7 +602,6 @@ it.concurrent.for([
         let configuredGit = git;
         if (kind === "linux-node" && workflow === "same") {
           configuredGit = path.join(root, "configured-git");
-          // Bound re-entry so a leaked fixture PATH fails instead of spawning recursively.
           writeFileSync(
             configuredGit,
             '#!/bin/sh\n[ "${CI_FIXTURE_GIT_FORWARDING:-}" != 1 ] || exit 87\nexport CI_FIXTURE_GIT_FORWARDING=1\nexec git "$@"\n',
@@ -675,7 +678,6 @@ it.concurrent.for([
         }
         expect(readFileSync(path.join(workspace, action), "utf8")).toBe(candidateAction);
         if (preflight && workflow !== "same") {
-          // A different workflow revision stays with the pinned Actions checkout.
           expect(existsSync(harness)).toBe(false);
           return;
         }
@@ -747,7 +749,6 @@ it.concurrent.for([
           expect(resolved.stdout.trim()).toBe("openclaw@2026.9.2");
         }
         if (posix) {
-          // Git tracks only executable state; checkout materialization applies the process umask.
           expect(statSync(path.join(harness, executable)).mode & 0o111).not.toBe(0);
           expect(readlinkSync(path.join(harness, link))).toBe("line\nbreak.sh");
         }
@@ -852,7 +853,6 @@ if (process.argv[2] === "supervise") {
   syncFixtureBuiltinExports();
 }
 `;
-    // Use the actual outer namespace owner, including its cleanup on exit code 1.
     const { child, completion } = spawnOwnedVitestProcess({
       command: process.execPath,
       args: [
@@ -984,7 +984,6 @@ process.exitCode = 1;
         expect(evidence.failure).toContain("owning test cancelled the supervised run");
         expect(existsSync(path.join(evidence.root, "report.json"))).toBe(false);
       } else if (fault === "cancel") {
-        // The detached shell group died, so the live supervisor ran its own cleanup.
         expect(evidence.pids).toHaveLength(3);
         expect(evidence.failure).toContain("owning test cancelled the supervised run");
         expect(
@@ -995,7 +994,6 @@ process.exitCode = 1;
         expect(readFileSync(path.join(evidence.root, "report.json"), "utf8")).toBe("null");
       }
     } finally {
-      // Completion already joined the outer group; the fixture joined its detached owners.
       expect(evidence.pids.every((pid) => !isProcessAlive(pid))).toBe(true);
       rmSync(evidence.root, { recursive: true, force: true });
     }
@@ -1049,6 +1047,8 @@ it("does not revive a terminated fixture instance when its PID is reused", () =>
       String.raw`
 import contextlib, json, os, pathlib, runpy, subprocess, sys, tempfile
 
+fixture_lifetime_fds = ((7,) if os.environ.get("OPENCLAW_PR_LIFETIME_FILE") else ()) + tuple(
+    item["fd"] for item in json.loads(os.environ.get("OPENCLAW_PR_LIFETIME_ANCESTORS", "[]")))
 with tempfile.TemporaryDirectory(prefix="checkout-pid-reuse-") as directory:
     root = pathlib.Path(directory).resolve()
     workspace = root / "workspace"
@@ -1086,7 +1086,7 @@ cp.spawnSync = (command, args, options) => {
                           stdin=subprocess.PIPE) as child, contextlib.ExitStack() as cleanup:
         lease_owner = cleanup.enter_context(subprocess.Popen([
             sys.argv[1], sys.argv[2], "lease-owner", str(root), "standalone"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, pass_fds=fixture_lifetime_fds))
         def close_lease_owner():
             lease_owner.communicate(timeout=4)
             assert lease_owner.returncode == 0, "lease owner failed during retirement"
@@ -1103,7 +1103,7 @@ try {
   console.log("ready");
   await new Promise(resolve => { process.stdin.once("end", resolve); process.stdin.resume(); });
 } finally { await owner.close(); }
-""", sys.argv[4], str(root)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
+""", sys.argv[4], str(root)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, pass_fds=fixture_lifetime_fds))
             # EOF retires the broker and sampler before the Python namespace owner leaves.
             cleanup.callback(lambda: broker.communicate(timeout=4))
             assert broker.stdout.readline().strip() == "ready", "census owner failed to initialize"
@@ -1123,7 +1123,7 @@ try {
 
         def observe():
             subprocess.run([sys.argv[1], "--require", str(guard), sys.argv[2], "git", str(root), "early-leader-exit",
-                            "-C", str(workspace), "checkout"], cwd=workspace, check=True)
+                            "-C", str(workspace), "checkout"], cwd=workspace, check=True, pass_fds=fixture_lifetime_fds)
             observed = json.loads((root / "events.jsonl").read_text().splitlines()[-1])
             assert observed["sentinelAlive"], "unrelated live sentinel was lost"
             return observed["alive"]
@@ -1167,9 +1167,11 @@ it.skipIf(process.platform === "win32")(
         String.raw`
 import ast, contextlib, errno, io, json, os, pathlib, re, signal, subprocess, sys, tempfile, time
 
+fixture_lifetime_fds = ((7,) if os.environ.get("OPENCLAW_PR_LIFETIME_FILE") else ()) + tuple(
+    item["fd"] for item in json.loads(os.environ.get("OPENCLAW_PR_LIFETIME_ANCESTORS", "[]")))
 # Load only the actual boundary functions; never execute checkout or real Git.
 functions = [node for node in ast.parse(sys.stdin.read()).body
-             if isinstance(node, ast.FunctionDef) and node.name in ("group_alive", "group_signal", "group_states", "drain")]
+             if isinstance(node, ast.FunctionDef) and node.name in ("lifetime_fds", "group_alive", "group_signal", "group_states", "drain")]
 exec(compile(ast.Module(body=functions, type_ignores=[]), "checkout-owner.py", "exec"))
 cleanup_seconds = 10
 
@@ -1193,7 +1195,7 @@ with subprocess.Popen([sys.executable, "-I", "-S", "-c", "pass"], start_new_sess
         (root / "lease").write_text("owned")
         lease_owner = cleanup.enter_context(subprocess.Popen([
             sys.argv[1], sys.argv[2], "lease-owner", str(root), "standalone"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, pass_fds=fixture_lifetime_fds))
         def close_lease_owner():
             lease_owner.communicate(timeout=4)
             assert lease_owner.returncode == 0, "lease owner failed during retirement"
@@ -1202,7 +1204,7 @@ with subprocess.Popen([sys.executable, "-I", "-S", "-c", "pass"], start_new_sess
         for pid, role, attempt in [(child.pid, "grandchild", 1), (os.getpid(), "sentinel", 0)]:
             (root / "pids" / f"{pid}.json").write_text(json.dumps(dict(pid=pid, role=role, attempt=attempt, instance=str(pid))))
         subprocess.run([sys.argv[1], sys.argv[2], "git", str(root), "early-leader-exit",
-                        "-C", str(root / "workspace"), "checkout"], cwd=root / "workspace", check=True)
+                        "-C", str(root / "workspace"), "checkout"], cwd=root / "workspace", check=True, pass_fds=fixture_lifetime_fds)
         observed = json.loads((root / "events.jsonl").read_text())
         assert observed["alive"] == [], "fixture counted a terminated zombie as a live writer"
         assert observed["sentinelAlive"]

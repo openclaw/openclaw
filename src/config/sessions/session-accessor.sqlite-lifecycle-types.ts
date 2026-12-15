@@ -4,6 +4,7 @@ import type {
   OpenClawAgentDatabase,
   OpenClawAgentDatabaseOptions,
 } from "../../state/openclaw-agent-db.js";
+import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-identity.types.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
 import type {
   SessionLifecycleArchivedTranscript,
@@ -37,13 +38,11 @@ import type {
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import type { SessionCreationOperation } from "./session-creation-operation.js";
 import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
+import type { SessionMcpStoreSource } from "./session-mcp-store-admission.js";
 import type { SessionMaintenancePreservationSnapshot } from "./store-maintenance-preserve-snapshot.types.js";
 import type { ResolvedSessionMaintenanceConfig } from "./store-maintenance.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-// Shared plan shapes only. Runtime ownership stays in maintenance and lifecycle-state.
-
-/** Transportable planning facts; live guards and native identity remain with their owners. */
 type SessionDeletionPlanningParams = Omit<
   DeleteSessionEntryLifecycleParams,
   "commitGuard" | "env" | "expectedDatabaseIdentity"
@@ -66,6 +65,8 @@ export type SessionEntryDeletionPlanResult =
         current: SqliteLifecycleTargetSnapshot[number];
         entryPlans: SessionStateDeletePlan[];
         historicalGenerationIds: string[];
+        purgeOwnedGenerationIds?: readonly string[];
+        admissionSessionIds: string[];
         targetSnapshot: SqliteLifecycleTargetSnapshot;
       };
     };
@@ -122,6 +123,7 @@ export type ProjectedLifecycleCommitResult = {
   removedSessionKeys: string[];
   pendingArchives: boolean;
   progressCardResetKeys?: string[];
+  publicShareRevokedKeys?: string[];
   projectionReconcileSessionIds?: string[];
 };
 
@@ -153,22 +155,13 @@ export type SessionEntryLifecycleMutationParams = {
   maintenanceOverride?: Partial<ResolvedSessionMaintenanceConfig>;
   skipMaintenance?: boolean;
   captureArtifactCleanupError?: boolean;
-  /** Doctor-only bypass while exact malformed rows are removed in the same transaction. */
   allowCanonicalRepair?: boolean;
-  /** Doctor-only synchronous state transfer that commits with the destination entry. */
   afterUpsertsInTransaction?: (database: OpenClawAgentDatabase) => void;
   creation?: SessionLifecycleCreation;
-  /**
-   * Revalidate caller and external lifecycle owners at each synchronous deletion boundary.
-   * Must not write the deleting agent database: its Worker may hold the transaction lock.
-   */
   commitGuard?: () => void;
-  /** Synchronous caller-authority guard checked immediately before lifecycle writes. */
   beforeCommitInTransaction?: () => void;
-  /** Retain source authority around the final writer, after projection and native preparation. */
   withCommit?: SessionEntryCreateWithTranscriptOptions["withCommit"];
-  /** Non-throwing notification after outer COMMIT, before lifecycle publication and owner cleanup. */
-  onLifecycleCommitted?: () => void;
+  onLifecycleCommitted?: (source?: AgentDatabaseExecutionFileIdentity) => void;
   afterCommitted?: (context: SessionEntryCommitContext) => Promise<void>;
 };
 
@@ -178,6 +171,7 @@ export type ReclamationDatabaseOptions = OpenClawAgentDatabaseOptions & {
 };
 
 export type SqliteSessionReclamationCallbacks = {
+  preparedReferenceOwners?: (sessionKey: string) => Map<string, string> | undefined;
   beforeMutation?: () => void;
   onCommit?: (database: OpenClawAgentDatabase, result?: SqliteSessionReclamationResult) => void;
   afterCommit?: () => void;
@@ -188,7 +182,6 @@ export type ReclamationDeleteParams = Omit<
   "commitGuard" | "env"
 >;
 
-/** Internal scope: a historical request cannot authorize whole-entry reclamation. */
 export type SqliteSessionDeletionScope =
   | { kind: "entry"; phase: "plan" | "commit" }
   | { kind: "historical-generation"; phase: "plan" | "commit"; sessionId: string };
@@ -197,9 +190,7 @@ export type SessionEntryMaintenanceInput = {
   activeSessionKeys?: readonly string[];
   archiveDirectory: string;
   forceMaintenance?: boolean;
-  /** Automatic cap work yields between operations; inline cleanup remains exhaustive. */
   maxCapEntries?: number;
-  /** Automatic age scans resume after each settled page, before cap cleanup. */
   maxAgeEntries?: number;
   ageContinuation?: SessionMaintenanceAgeContinuation;
   maintenance: ResolvedSessionMaintenanceConfig;
@@ -245,6 +236,11 @@ export type SessionMaintenanceMetadataResult =
       ageFact?: SessionEntryMaintenanceAgeFact;
     };
 
+export type SessionMaintenanceMcpRelease = {
+  sessionIds: string[];
+  source: SessionMcpStoreSource;
+};
+
 export type SqliteSessionReclamationPlan =
   | (SessionReclamationPlanBase & {
       kind: "lifecycle-projection-plan";
@@ -259,6 +255,7 @@ export type SqliteSessionReclamationPlan =
       kind: "archive-publish-prepare";
       archiveDirectory: string;
       requested: readonly Pick<TranscriptArchivePublishPlan, "sessionId" | "generation">[];
+      recoverySessionKeys?: readonly string[];
     })
   | (SessionReclamationPlanBase & {
       kind: "archive-publish-record";
@@ -271,11 +268,13 @@ export type SqliteSessionReclamationPlan =
       agentId: string;
       entries: SessionEntryRemovalPlan[];
       kind: "maintenance-finalize";
+      retainedMcpSessionIds?: readonly string[];
     })
   | (SessionReclamationPlanBase & {
       deleteParams: ReclamationDeleteParams;
       kind: "entry";
       preparedTargetSnapshot: SqliteLifecycleTargetSnapshot;
+      purgeOwnedGenerationIds?: readonly string[];
     })
   | (SessionReclamationPlanBase & {
       agentId: string;
@@ -316,8 +315,8 @@ type SqliteSessionReclamationValue =
       kind: "maintenance-finalize";
       value: {
         archivedTranscripts: SessionLifecycleArchivedTranscript[];
-        /** Positions in the captured plan; never echo its saved entry snapshots. */
         committedEntryIndices: number[];
+        mcpRelease?: SessionMaintenanceMcpRelease;
       };
     }
   | {
@@ -358,10 +357,8 @@ type SessionEntryMaintenanceCounts = {
 };
 export type SessionEntryMaintenancePlan = SessionEntryMaintenanceCounts & {
   ageContinuation?: SessionMaintenanceAgeContinuation;
-  /** An exhaustive over-cap scan found only durable protection, without runtime/recent guards. */
   durableNoCandidates?: true;
-  /** Exact rows written by planning; parent publication must not rescan the store. */
-  archivedEntries: Array<{ sessionKey: string; sessionId?: string }>;
+  archivedEntries: Array<{ sessionKey: string; sessionId?: string; hasWorktree?: true }>;
   entryRemovals: SessionEntryRemovalPlan[];
   stateDeletePlans: SessionStateDeletePlan[];
 };

@@ -1,7 +1,3 @@
-/**
- * Parses OpenAI-style patch envelopes and applies add/update/delete/move hunks
- * through guarded host or sandbox filesystem operations.
- */
 import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -90,9 +86,11 @@ export function createApplyPatchTool(
     root?: string;
     sandbox?: SandboxApplyPatchConfig;
     workspaceOnly?: boolean;
+    strictWorkspaceRoot?: boolean;
     containmentSource?: ApplyPatchContainmentSource;
     abortSignal?: AbortSignal;
     memoryWriteProvenance?: MemoryWriteProvenanceObserver;
+    prepareHostFileMutation?: ApplyPatchFileOptions["prepareHostFileMutation"];
   } = {},
 ): AgentTool<typeof applyPatchSchema, ApplyPatchToolDetails> {
   const cwd = options.cwd ?? process.cwd();
@@ -126,7 +124,9 @@ export function createApplyPatchTool(
           root,
           sandbox,
           workspaceOnly,
+          strictWorkspaceRoot: options.strictWorkspaceRoot,
           memoryWriteProvenance: options.memoryWriteProvenance,
+          prepareHostFileMutation: options.prepareHostFileMutation,
           signal: executionSignal,
         });
       } catch (error) {
@@ -137,8 +137,6 @@ export function createApplyPatchTool(
         );
       }
 
-      // A no-op patch is not terminal — the model may still be mid-task and
-      // needs a continuation, not an ended turn.
       return {
         content: [{ type: "text", text: result.text }],
         details: { summary: result.summary },
@@ -157,20 +155,16 @@ async function applyPatch(input: string, options: ApplyPatchOptions): Promise<Ap
     ...options,
     patchInputPaths: await resolvePatchInputPaths(parsedHunks, options),
   };
-  // Targets resolve against the patch's initial filesystem snapshot, like its input paths.
   const resolution = resolvePatchHunks(parsedHunks, patchOptions);
-  // Hold every path the envelope touches for the whole run, so the preflight
-  // reads the same state the commit pass mutates.
   return await withFileMutationQueueKeysResolution(
     resolution.then((hunks) => hunks.flatMap(({ keys }) => keys)),
     async () => {
       const hunks = await resolution;
-      // Acquire only after queue admission, before the first read, so root I/O cannot
-      // reorder source calls. Retain the same owner across hunks.
       const fileOps = await resolvePatchFileOps(patchOptions);
       await preflightUpdateHunks(hunks, fileOps, patchOptions.signal);
       return await commitPatchHunks(hunks, fileOps, patchOptions);
     },
+    options.signal,
   );
 }
 
@@ -179,36 +173,25 @@ type ResolvedHunk = {
   hunk: Hunk;
   target: PatchTarget;
   moveTarget?: PatchTarget;
-  /** Preflight state keys; see `preflightUpdateHunks`. Commit compares them to detect moves. */
   stage: string;
   moveStage?: string;
-  /** Queue identities held for the run, including a path's identity once a link on it is gone. */
   keys: string[];
-  /** Moving the source removes its contents, not only a final link to them. */
   removesContents: boolean;
-  /** Snapshot admission refused a path an earlier removal frees; admission repeats in commit order. */
   readmit?: true;
-  /** The preflight cannot read the source before the commit pass admits it. */
   unread?: true;
-  /** Shared stage of an unrestricted host hardlink, whose names have separate queue keys. */
   contentStage?: string;
 };
 
 type OrderedTarget = Pick<ResolvedHunk, "target" | "stage" | "keys" | "readmit" | "unread"> & {
-  /** An earlier removal of this path, or of a link above it, that it stages by. */
   removed?: UnlinkedPath;
 };
 
-/** A path a delete or move removes, and whether it was a symlink rather than the file it names. */
 type UnlinkedPath = {
   path: string;
   key: string;
   stage: string;
-  /** The path was a symlink or lies under a removed path, so later hunks stage it by spelling. */
   link: boolean;
-  /** Host `dev:ino` of a hardlinked file; strict admission refuses its other names until then. */
   inode?: string;
-  /** Host `dev:ino` of the removed symlink entry, so another spelling of it can match. */
   entry?: string;
 };
 
@@ -227,7 +210,6 @@ async function resolvePatchHunks(
         unlinked,
         PATH_ALIAS_POLICIES.unlinkTarget,
       );
-      // A path an earlier hunk already frees keeps that staging; otherwise inspect the entry.
       const removed =
         target.removed && (target.removed.link || target.readmit)
           ? target.removed
@@ -251,13 +233,10 @@ async function resolvePatchHunks(
     let removesContents = true;
     if (moveTarget && moveTarget.stage !== target.stage) {
       const source = await resolveUnlinkedPath(hunk.path, target.target, target.stage, options);
-      // Only a snapshot link still names its target; a spelling stage is a regular file by now.
       removesContents = !source.link || target.stage !== target.target.queueKey;
       unlinked.push(source);
       target.keys.push(source.key);
     }
-    // Unrestricted host writes rewrite a file in place, so every hardlink name sees them;
-    // strict admission and the sandbox helpers refuse or split hardlinks instead.
     const inode =
       hunk.kind === "update" && !options.sandbox && options.workspaceOnly === false
         ? hardlinkInode(await fs.stat(target.target.resolved).catch(() => undefined))
@@ -280,11 +259,6 @@ async function resolvePatchHunks(
 const PATH_STAGE = "\0path\0";
 const INODE_STAGE = "\0inode\0";
 
-/**
- * Queue identity follows a final symlink to the file it names, so a link and
- * its target share one key, but removing the link leaves that file in place.
- * Such a path stages by its spelling instead, apart from the file it named.
- */
 async function resolveUnlinkedPath(
   rawFilePath: string,
   target: PatchTarget,
@@ -292,7 +266,6 @@ async function resolveUnlinkedPath(
   options: ApplyPatchOptions,
 ): Promise<UnlinkedPath> {
   const key = await resolvePathKey(target, options);
-  // The host checks the entry itself; spelling case can differ from the realpath key.
   const stat = options.sandbox ? undefined : await lstatHostPath(target.resolved);
   const link = options.sandbox ? key !== target.queueKey : stat?.isSymbolicLink() === true;
   const lexical = await resolveLexicalPatchPath(rawFilePath, options);
@@ -303,12 +276,10 @@ async function resolveUnlinkedPath(
     stage: link ? PATH_STAGE + lexical : stage,
     link,
     ...(inode ? { inode } : {}),
-    // A hardlinked symlink's identity names its other entries too, so only a single link counts.
     ...(stat?.isSymbolicLink() && stat.nlink === 1 ? { entry: `${stat.dev}:${stat.ino}` } : {}),
   };
 }
 
-/** Queue identity of the directory entry itself, not the file a final link names. */
 async function resolvePathKey(
   target: Pick<PatchTarget, "resolved">,
   options: ApplyPatchOptions,
@@ -336,7 +307,6 @@ async function resolvePatchFilePath(rawFilePath: string, options: ApplyPatchOpti
   );
 }
 
-/** The unadmitted spelling of a patch path, for matching it against earlier removals. */
 async function resolveLexicalPatchPath(
   rawFilePath: string,
   options: ApplyPatchOptions,
@@ -347,14 +317,6 @@ async function resolveLexicalPatchPath(
     : resolvePathFromInput(filePath, options.cwd);
 }
 
-/**
- * Admission sees the snapshot, so a path at or under a link an earlier hunk
- * unlinks (for example `Delete File: link` then `Add File: link`) still names
- * the link here; it stages by spelling, apart from the link target. When an
- * earlier removal changes what admission sees (a link or file replaced by a
- * directory, the other name of a hardlink), a refused path is admitted again
- * in commit order instead, so the link target is never used.
- */
 async function resolveOrderedPatchPath(
   rawFilePath: string,
   options: ApplyPatchOptions,
@@ -411,11 +373,6 @@ async function resolveOrderedPatchPath(
     : { target, stage: target.queueKey, keys: [target.queueKey] };
 }
 
-/**
- * The filesystem decides which spellings name one entry (case-insensitive
- * volumes, for example). Rewrite a path at or under a host symlink an earlier
- * hunk removes to that removal's spelling, matched by the link entry's identity.
- */
 async function spellLikeRemovedLink(
   lexical: string,
   unlinked: readonly UnlinkedPath[],
@@ -442,7 +399,6 @@ async function spellLikeRemovedLink(
   }
 }
 
-/** Another name of a host hardlink an earlier hunk removes; admission waits for commit order. */
 async function resolveFreedHardlink(
   rawFilePath: string,
   options: ApplyPatchOptions,
@@ -459,7 +415,6 @@ async function resolveFreedHardlink(
   const stat = target && (await lstatHostPath(target.resolved));
   const inode = hardlinkInode(stat);
   const removedNames = unlinked.filter((entry) => inode && entry.inode === inode).length;
-  // Strict admission accepts it only once every other name is gone.
   return stat && removedNames > 0 && stat.nlink - removedNames === 1 ? target : undefined;
 }
 
@@ -471,10 +426,6 @@ function hardlinkInode(stat: Stats | undefined): string | undefined {
   return stat?.isFile() && stat.nlink > 1 ? `${stat.dev}:${stat.ino}` : undefined;
 }
 
-/**
- * The latest removal of this path itself, matched by spelling or entry
- * identity, or of a path above it.
- */
 function findUnlinkedPath(
   unlinked: readonly UnlinkedPath[],
   entryPath: { lexical: string; key?: string },
@@ -502,18 +453,11 @@ function findUnlinkedPath(
 
 const REMOVED = Symbol("removed");
 
-/**
- * Reject predictable update failures (missing file, context mismatch, invalid
- * UTF-8) before any hunk mutates the workspace. Staged contents follow earlier
- * adds, updates, deletes, and moves by physical identity. A path at a removed
- * link, or under a removed path, stages by spelling and starts out removed.
- */
 async function preflightUpdateHunks(
   hunks: ResolvedHunk[],
   fileOps: PatchFileOps,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  // Absent: read the file; null: the commit pass admits and reads it first.
   const staged = new Map<string, string | null | typeof REMOVED>();
   for (const entry of hunks) {
     throwIfPatchAborted(signal);
@@ -522,7 +466,6 @@ async function preflightUpdateHunks(
       staged.set(entry.stage, hunk.kind === "add" ? hunk.contents : REMOVED);
       continue;
     }
-    // A hardlink name shares its file's contents until this patch removes that name.
     const stage =
       entry.contentStage && !staged.has(entry.stage) && !entry.stage.startsWith(PATH_STAGE)
         ? entry.contentStage
@@ -547,6 +490,7 @@ async function preflightUpdateHunks(
                       throw error;
                     })
                 : async () => readStaged(current),
+            staged: current !== undefined,
           }).catch((error: unknown) => {
             if (unreadable && hasCaseVariant(staged, stage)) {
               return null;
@@ -555,7 +499,6 @@ async function preflightUpdateHunks(
           });
     if (moveStage !== undefined && moveStage !== entry.stage) {
       if (removesContents) {
-        // Moving one name away leaves the other names of a hardlink in place.
         staged.set(entry.stage, REMOVED);
       }
       staged.set(moveStage, applied);
@@ -565,11 +508,6 @@ async function preflightUpdateHunks(
   }
 }
 
-/**
- * A missing path keeps its spelling in its identity, so on a case-insensitive
- * filesystem a file an earlier hunk creates can stage under another spelling.
- * Leave such an unreadable path to the commit pass.
- */
 function hasCaseVariant(staged: ReadonlyMap<string, unknown>, stage: string): boolean {
   const folded = stage.toLowerCase();
   for (const key of staged.keys()) {
@@ -632,7 +570,6 @@ async function commitPatchHunks(
     if (moveTarget) {
       await ensureDir(moveTarget.resolved, fileOps);
     }
-    // Container aliases can name the same file; stages follow physical identity.
     if (moveTarget && entry.moveStage !== entry.stage) {
       noOpPaths.delete(target.display);
       await createPatchTarget({
@@ -696,8 +633,6 @@ async function resolvePatchInputPaths(
   }
   const resolved = new Map<string, string>();
   for (const rawPath of rawPaths) {
-    // Literal-@ meaning belongs to the patch's initial filesystem snapshot.
-    // Resolving after an earlier hunk mutates state can silently retarget later hunks.
     resolved.set(
       rawPath,
       options.sandbox
@@ -750,8 +685,6 @@ async function resolvePatchPath(
         );
       }
       if (resolved.hostPath) {
-        // Descriptor-less SDK bridges retain their published host-root admission.
-        // A declared mapping miss above must never enter that compatibility path.
         const root = legacyBridge ? options.sandbox.root : workspaceMapping!.mapping.hostRoot;
         await assertSandboxPath({
           filePath: resolved.hostPath,
@@ -763,8 +696,6 @@ async function resolvePatchPath(
       }
     }
     return {
-      // Keep the admitted namespace: another bind can share this host source
-      // with a different destination or permission. Queue identity stays physical.
       resolved: resolved.containerPath,
       queueKey: await resolveSandboxFileMutationQueueKey({
         bridge: options.sandbox.bridge,
@@ -784,7 +715,7 @@ async function resolvePatchPath(
           filePath,
           cwd: options.cwd,
           root: options.root ?? options.cwd,
-          allowLinkedWorktrees: true,
+          allowLinkedWorktrees: !options.strictWorkspaceRoot,
           allowFinalSymlinkForUnlink: aliasPolicy.allowFinalSymlinkForUnlink,
           allowFinalHardlinkForUnlink: aliasPolicy.allowFinalHardlinkForUnlink,
         })

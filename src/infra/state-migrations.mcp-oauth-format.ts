@@ -126,6 +126,5 @@ export function parseLegacyMcpOAuthStore(value: unknown): Record<string, unknown
       result[key] = parseSafeUrl(value[key], `legacy MCP OAuth ${label}`);
     }
   }
-  // `state` was persisted but never read. Doctor deliberately leaves it retired.
   return result;
 }

@@ -7,9 +7,10 @@ harness.installPwToolsCoreTestHooks();
 const {
   getConsoleMessagesViaPlaywright: readConsole,
   getNetworkRequestsViaPlaywright: readRequests,
+  getPageErrorsViaPlaywright: readErrors,
   getPageTextViaPlaywright: readText,
 } = await import("./pw-tools-core.activity.js");
-const target = { cdpUrl: "http://127.0.0.1:18792" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792" };
 const session = harness.getPwToolsCoreSessionMocks();
 
 function installTextPage(
@@ -73,6 +74,26 @@ it.each([
   expect(await readText({ ...target, selector, maxChars })).toEqual({ text, truncated });
 });
 
+it("rejects text the locator read from a document that replaced the page", async () => {
+  const mainFrame = {};
+  const listeners: Array<(frame: object) => void> = [];
+  harness.setPwToolsCoreCurrentPage({
+    mainFrame: () => mainFrame,
+    on: (_event: string, listener: (frame: object) => void) => listeners.push(listener),
+    locator: () => ({
+      first: () => ({
+        innerText: async () => {
+          for (const listener of listeners) {
+            listener(mainFrame);
+          }
+          return "Next page";
+        },
+      }),
+    }),
+  });
+  await expect(readText({ ...target, selector: "#total" })).rejects.toThrow(/Frame changed/);
+});
+
 it("filters by URL or resource type and clears the full network buffer", async () => {
   harness.setPwToolsCoreCurrentPage({});
   const byUrl = { id: "1", url: "https://x/fetch", resourceType: "document" };
@@ -80,22 +101,65 @@ it("filters by URL or resource type and clears the full network buffer", async (
   const requests = [byUrl, byType, { id: "3", url: "https://x/logo", resourceType: "image" }];
   const state = {
     ...session.ensurePageState(),
-    requests: new Map(requests.map((request) => [request.id, request])),
-    requestIds: new WeakMap(),
+    readNetworkRequests: vi.fn(() =>
+      requests.map((request) => Object.assign({}, request, { observationSource: ["about:blank"] })),
+    ),
   };
   session.ensurePageState.mockReturnValueOnce(state);
   expect(await readRequests({ ...target, filter: "fetch", clear: true })).toEqual({
     requests: [byUrl, byType],
   });
-  expect(state.requests).toEqual(new Map());
+  expect(state.readNetworkRequests).toHaveBeenCalledWith(true);
 });
 
 it("treats warn as warning priority", async () => {
   harness.setPwToolsCoreCurrentPage({});
   session.ensurePageState.mockReturnValueOnce({
     ...session.ensurePageState(),
-    console: ["error", "warning", "info"].map((type) => ({ type, text: type, timestamp: "1" })),
+    console: ["error", "warning", "info"].map((type) => ({
+      type,
+      text: type,
+      timestamp: "1",
+      observationSource: ["about:blank"],
+    })),
   });
   const messages = await readConsole({ ...target, level: "warn" });
   expect(messages.map((message) => message.type)).toEqual(["error", "warning"]);
+});
+
+it("admits retained activity by its source and strips internal provenance", async () => {
+  harness.setPwToolsCoreCurrentPage({});
+  const allowed = { observationSource: ["https://93.184.215.14"] };
+  const denied = { observationSource: ["http://127.0.0.1:8080"] };
+  const state = {
+    ...session.ensurePageState(),
+    console: [
+      { type: "log", text: "allowed", timestamp: "1", ...allowed },
+      { type: "log", text: "denied", timestamp: "2", ...denied },
+      { type: "log", text: "unknown", timestamp: "3" },
+    ],
+    errors: [
+      { message: "allowed error", timestamp: "1", ...allowed },
+      { message: "denied error", timestamp: "2", ...denied },
+    ],
+    readNetworkRequests: () => [
+      { id: "1", url: "http://127.0.0.1/allowed-page-fetch", ...allowed },
+      { id: "2", url: "https://93.184.215.14/denied-page-fetch", ...denied },
+    ],
+  };
+  session.ensurePageState.mockReturnValue(state);
+  expect(await readConsole(target)).toEqual([{ type: "log", text: "allowed", timestamp: "1" }]);
+  expect(await readErrors({ ...target, clear: true })).toEqual({
+    errors: [{ message: "allowed error", timestamp: "1" }],
+  });
+  expect(state.errors).toEqual([]);
+  expect(await readRequests(target)).toEqual({
+    requests: [{ id: "1", url: "http://127.0.0.1/allowed-page-fetch" }],
+  });
+  expect(
+    await readConsole({ ...target, ssrfPolicy: { dangerouslyAllowPrivateNetwork: true } }),
+  ).toEqual([
+    { type: "log", text: "allowed", timestamp: "1" },
+    { type: "log", text: "denied", timestamp: "2" },
+  ]);
 });

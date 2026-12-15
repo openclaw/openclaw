@@ -1,4 +1,5 @@
-import { visitTextDiff, type DiffLine } from "./tool-call-diff.ts";
+import { visitTextDiff } from "../text-diff.ts";
+import type { DiffLine } from "./tool-call-diff.ts";
 
 export type SessionSplitDiffRow =
   | { kind: "pair"; left?: DiffLine; right?: DiffLine }
@@ -6,12 +7,9 @@ export type SessionSplitDiffRow =
 
 export type DiffChangeRange = { from: number; to: number };
 
-// Presentation is optional: oversized runs retain positional pairing, and long
-// or token-dense lines retain their whole-line color without inline decoration.
 const MAX_PAIR_CELLS = 4096;
 const PAIR_WORK_BUDGET = 262144;
 
-/** Shared by all files/hunks displayed together; never stored across renders. */
 export function createDiffPairingBudget() {
   return { remaining: PAIR_WORK_BUDGET };
 }
@@ -30,7 +28,6 @@ function bigrams(text: string): Map<string, number> {
   return counts;
 }
 
-/** Align adjacent changes by similarity without reordering either source side. */
 export function pairSessionDiffLines(
   lines: readonly DiffLine[],
   budget = createDiffPairingBudget(),
@@ -59,9 +56,6 @@ export function pairSessionDiffLines(
     const cells = deletions.length * additions.length;
     const oldChars = deletions.reduce((sum, line) => sum + line.text.length, 0);
     const newChars = additions.reduce((sum, line) => sum + line.text.length, 0);
-    // Each old character can produce at most one gram visited for each addition.
-    // Include gram construction and matrix work, before allocating either. This
-    // conservative estimate also bounds repetitive/whitespace-heavy input.
     const work = cells + oldChars * additions.length + oldChars + newChars;
     if (
       !cells ||
@@ -90,7 +84,6 @@ export function pairSessionDiffLines(
           shared += Math.min(count, newGrams[j]!.get(gram) ?? 0);
         }
         const size = oldSizes[i]! + newSizes[j]!;
-        // Weak similarities should not consume a better match later in the run.
         const similarity = size ? (2 * shared) / size : 1;
         const weight = similarity >= 0.5 ? similarity : 0;
         const offset = i * stride + j;
@@ -135,7 +128,6 @@ function appendRange(ranges: DiffChangeRange[], from: number, to: number) {
   }
 }
 
-/** Inline ranges use source offsets, independently of optional syntax tokens. */
 export function diffLineChangeRanges(rows: readonly SessionSplitDiffRow[]) {
   const changes = new Map<DiffLine, DiffChangeRange[]>();
   let budget = INLINE_CELL_BUDGET;

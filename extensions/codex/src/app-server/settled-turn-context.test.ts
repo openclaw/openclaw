@@ -175,8 +175,6 @@ it("captures source selection and the exact settled branch", async () => {
 });
 
 it("captures a turn whose internal prompt was never mirrored, anchored at its first tool call", async () => {
-  // A stranded-reply retry suppresses its system prompt and carries no recorder, so the
-  // transcript holds no `turn-2:prompt` row; the turn's evidence starts at its tool call.
   const prior = [
     user("Send the update to Alice.", "turn-1:prompt"),
     message(

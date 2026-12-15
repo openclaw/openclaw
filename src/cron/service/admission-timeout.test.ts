@@ -94,7 +94,6 @@ function stallCronHostCallbacks() {
           receiver.paused &&
           (request.stage === "transaction" || request.stage === "commit")
         ) {
-          // Delay the real admission decision without replacing the transport or SQLite worker.
           delayed.push(() => admit(request, grant));
           held.resolve();
         } else {
@@ -158,7 +157,6 @@ it("finishes startup and writes update history while cron host callbacks are sta
         ),
         signal,
       );
-      // Update history uses the shared-state writer that a pending cron response must not hold.
       recordUpdateRunStep(
         update.runId,
         { step: "cron-independent-history", status: "completed", endedAtMs: now },

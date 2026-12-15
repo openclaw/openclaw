@@ -1,4 +1,5 @@
 import type { RecoveryCleanupReport } from "../commands/doctor-session-sqlite-recovery-inventory.js";
+import { settleWithCleanup } from "../infra/error-graph-internal.js";
 import { captureStateDatabaseAccess } from "../infra/gateway-state-owner.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
@@ -13,7 +14,6 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 
 const pending = new Map<string, Promise<unknown>>();
 
-/** Serving-state cleanup stays with its real owner and off the Gateway main thread. */
 function runGatewayRecoveryCleanup<T>(
   selection: Pick<AutomaticCleanupInput, "runId" | "dryRun">,
   env: NodeJS.ProcessEnv,
@@ -59,18 +59,21 @@ function runGatewayRecoveryCleanup<T>(
         maxPendingTasks: 1,
         restartOnError: false,
       });
-      try {
-        return await pool.run(
-          { ...selection, env: { ...env }, authority: admission.port },
-          { transferList: (input) => [input.authority], signal: owner.signal },
-        );
-      } finally {
-        try {
-          await pool.close();
-        } finally {
-          admission.finish();
-        }
-      }
+      return settleWithCleanup(
+        (async () => {
+          return await pool.run(
+            { ...selection, env: { ...env }, authority: admission.port },
+            { transferList: (input) => [input.authority], signal: owner.signal },
+          );
+        })(),
+        () =>
+          settleWithCleanup(
+            (async () => pool.close())(),
+            () => admission.finish(),
+            "Recovery worker and admission cleanup failed",
+          ),
+        "Recovery operation and cleanup failed",
+      );
     })();
     return settle ? settle(work, assertCurrent) : work;
   });
@@ -100,7 +103,6 @@ export async function cleanupGatewayUpdateRecovery(
   ).catch(automaticRecoveryCleanupWarning);
 }
 
-/** Explicit cleanup uses manual verification and never invents a successful update run. */
 export function cleanupGatewayRecovery(
   dryRun: boolean,
   env: NodeJS.ProcessEnv,

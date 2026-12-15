@@ -8,7 +8,6 @@ import type { GatewayServiceCommandConfig } from "./service-types.js";
 export type GatewayServiceRebindReceipt = {
   before: string;
   after: string;
-  /** This receiver observed its rewrite, even if installer compensation restored A. */
   mutated?: true;
   runtimePinBefore?: string;
   runtimePinAfter?: string;
@@ -22,7 +21,6 @@ type RebindCapture = {
 };
 const captures = new AsyncLocalStorage<RebindCapture>();
 
-/** Content/identity evidence only. Neither a digest nor a receipt grants mutation authority. */
 export async function fingerprintGatewayServiceDefinition(
   command: GatewayServiceCommandConfig | null,
 ): Promise<string> {
@@ -44,7 +42,6 @@ export async function fingerprintGatewayServiceDefinition(
   return sha256Hex(stableStringify({ command, files }));
 }
 
-/** Installed only inside an admitted receiver's live executor, never from a saved receipt. */
 export async function withGatewayServiceRebindCapture<T>(
   before: string,
   operation: () => Promise<T>,
@@ -63,7 +60,6 @@ export function currentGatewayServiceRebindReceipt(): GatewayServiceRebindReceip
   return captures.getStore()?.receipt;
 }
 
-/** Called under the final native operation lock, including the failing-install path. */
 export async function captureGatewayServiceRebind<T>(
   read: () => Promise<GatewayServiceCommandConfig | null>,
   assertCurrent: () => void,
@@ -85,7 +81,6 @@ export async function captureGatewayServiceRebind<T>(
     throw new Error("Original runtime intent changed before rebind.");
   }
   capture.refresh = async (assertFinalCurrent) => {
-    // A failed read must never leave an earlier pre-compensation receipt usable.
     capture.receipt = undefined;
     assertFinalCurrent();
     const after = await fingerprintGatewayServiceDefinition(await read());
@@ -109,8 +104,6 @@ export async function captureGatewayServiceRebind<T>(
   }
 }
 
-/** The installer may compensate outside the inner service writer. Observe its
- * final definition under the surrounding native lock, before emitting a receipt. */
 export async function settleGatewayServiceRebind<T>(
   assertCurrent: () => void,
   operation: () => Promise<T>,

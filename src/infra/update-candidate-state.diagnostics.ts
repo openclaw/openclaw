@@ -1,4 +1,4 @@
-import { writeSync } from "node:fs";
+import fs from "node:fs";
 import type { BackupProgressInfo } from "node:sqlite";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
@@ -26,15 +26,12 @@ export function formatUpdateStateInspectionError(error: unknown): string {
   const code = causes
     .map(extractErrorCode)
     .findLast((value) => value && isPublicUpdateFailureCode(value));
-  // Put the recognized cause before message paths, whose private suffixes are discarded.
   const detail = `${code ? `${code}\n` : ""}${formatErrorMessageWithCode(error)}`;
-  // The update ledger retains the final diagnostic line within its existing bound.
   const message =
     causes.length > 1
       ? `${detail}\nCaused by: ${formatErrorMessageWithCode(causes.at(-1))}`
       : detail;
   const space = findUpdateCaptureSpaceError(error);
-  // Keep measured capacity across the subprocess without changing released stdout contracts.
   return space ? `${CAPTURE_SPACE_PREFIX}${JSON.stringify(space.capacity)}\n${message}` : message;
 }
 
@@ -96,7 +93,6 @@ export function createUpdateStateSnapshotReporter(
   };
 }
 
-/** Stderr leaves the released worker's stdout JSON contract unchanged. */
 export function createUpdateStateInspectionReporter(legacy = false) {
   let emittedBytes = 0;
   let exhausted = false;
@@ -107,15 +103,13 @@ export function createUpdateStateInspectionReporter(legacy = false) {
     let line = `${UPDATE_STATE_INSPECTION_PROGRESS_PREFIX}${JSON.stringify(progress)}\n`;
     const omitDetails = legacy && emittedBytes + Buffer.byteLength(line) > 12_000;
     if (omitDetails) {
-      // Released parents cap stderr at 20 KB; reserve room for the worker's final error.
       line = `${UPDATE_STATE_INSPECTION_PROGRESS_PREFIX}${JSON.stringify({ phase: "schema inspection; detailed progress omitted" })}\n`;
     }
     try {
-      writeSync(2, line);
+      fs.writeSync(2, line);
       emittedBytes += Buffer.byteLength(line);
       exhausted = omitDetails;
     } catch (error) {
-      // Advisory progress must not fail inspection when the nonblocking pipe is full.
       const code = extractErrorCode(error);
       if (code !== "EAGAIN" && code !== "EWOULDBLOCK") {
         throw error;
@@ -124,7 +118,6 @@ export function createUpdateStateInspectionReporter(legacy = false) {
   };
 }
 
-/** Keep the last source independently of diagnostic output volume and child lifetime. */
 export function createUpdateStateInspectionDiagnostics(params: {
   operation: "State schema inspection" | "State schema inventory" | "State snapshot";
   phase: string;
@@ -162,17 +155,13 @@ export function createUpdateStateInspectionDiagnostics(params: {
             capacity.data,
           );
         }
-      } catch {
-        // Malformed metadata remains ordinary stderr, never a classified refusal.
-      }
+      } catch {}
     }
     if (line.startsWith(UPDATE_STATE_INSPECTION_PROGRESS_PREFIX)) {
       let decoded: unknown;
       try {
         decoded = JSON.parse(line.slice(UPDATE_STATE_INSPECTION_PROGRESS_PREFIX.length));
-      } catch {
-        // Malformed diagnostics remain ordinary stderr; stdout owns the result.
-      }
+      } catch {}
       const value = ProgressSchema.safeParse(decoded);
       if (value.success) {
         progress = value.data;
@@ -207,7 +196,6 @@ export function createUpdateStateInspectionDiagnostics(params: {
       const detail = formatErrorMessageWithCode(reason ?? "").trim();
       const outputLimited =
         termination === "output-limit" || termination?.startsWith("output-limit,");
-      // Worker causes may follow warnings or a generic first line. Promote only closed public facts.
       const summary = outputLimited
         ? "Worker output exceeded its capture limit"
         : detail
@@ -219,7 +207,6 @@ export function createUpdateStateInspectionDiagnostics(params: {
       const source =
         progress.path ?? `source scope [${scope}${params.paths.length > 3 ? ", …" : ""}]`;
       const signaled = termination === "signal" || termination?.startsWith("signal,");
-      // Storage remediation and retries are next steps only for callers that stop on failure.
       const advice = outputLimited
         ? params.retryAdvice === false
           ? ""
@@ -231,7 +218,6 @@ export function createUpdateStateInspectionDiagnostics(params: {
           : signaled
             ? " The worker was terminated by a signal during the reported step. Check the host crash report or process supervisor, then retry the update."
             : " Check access to the reported source, free space, and storage performance, then retry the update.";
-      // Path redaction discards raw detail; only the closed summary precedes source context.
       const error = new Error(
         `${params.operation} failed${termination ? ` (${termination})` : ""}: ${summary}; after ${elapsed.toFixed(3)} seconds during ${progress.phase} for ${source} (scope: ${params.paths.length} source paths): ${detail}.${advice}\nLast progress ${idle.toFixed(3)} seconds ago: ${formatUpdateStateInspectionProgress(progress)}${lastSnapshot && lastSnapshot !== progress ? `\nLast snapshot: ${formatUpdateStateInspectionProgress(lastSnapshot)}` : ""}`,
         reason instanceof Error
@@ -240,8 +226,6 @@ export function createUpdateStateInspectionDiagnostics(params: {
             ? { cause: captureSpaceFailure }
             : undefined,
       );
-      // The supervisor's SIGTERM is a consequence of this recorded stop reason.
-      // Keep the public code even when warning text and private paths are redacted.
       return outputLimited ? Object.assign(error, { code: "output-limit" }) : error;
     },
   };

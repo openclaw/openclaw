@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
+import { ToolActivityPresentation } from "./tool-activity-presentation.js";
 
 export function createContext(
   lastAssistant: unknown,
@@ -12,7 +13,6 @@ export function createContext(
     resolveTerminalStopReason?: () => string | undefined;
   },
 ): EmbeddedAgentSubscribeContext {
-  // Terminal handlers finalize activity even when the run never started a tool.
   const hasOnBlockReplyOverride = Boolean(overrides && "onBlockReply" in overrides);
   const onBlockReply = hasOnBlockReplyOverride ? overrides?.onBlockReply : vi.fn();
   const emitBlockReply = vi.fn();
@@ -31,6 +31,8 @@ export function createContext(
     state: {
       assistantTexts: [],
       toolMetas: [],
+      toolMetaById: new Map(),
+      toolActivityPresentation: new ToolActivityPresentation(),
       itemActiveIds: new Set(),
       itemStartedCount: 0,
       itemCompletedCount: 0,
@@ -47,7 +49,12 @@ export function createContext(
     } satisfies Partial<EmbeddedAgentSubscribeContext["state"]> &
       Pick<
         EmbeddedAgentSubscribeContext["state"],
-        "toolMetas" | "itemActiveIds" | "itemStartedCount" | "itemCompletedCount"
+        | "toolMetas"
+        | "toolMetaById"
+        | "toolActivityPresentation"
+        | "itemActiveIds"
+        | "itemStartedCount"
+        | "itemCompletedCount"
       >,
     log: {
       debug: vi.fn(),

@@ -12,6 +12,7 @@ type NativeHookRelayCliTestDeps = {
   stderr?: NodeJS.WritableStream;
   invokeBridge?: typeof bridge.invokeNativeHookRelayBridge;
   callGateway?: typeof import("../gateway/call.js").callGateway;
+  processAgeMs?: number;
 };
 
 async function withRelayTestDeps(
@@ -20,6 +21,17 @@ async function withRelayTestDeps(
 ): Promise<number> {
   const restore: Array<() => void> = [];
   try {
+    const clock = Object.getOwnPropertyDescriptor(performance, "now");
+    const now = performance.now.bind(performance);
+    const origin = now() - (deps.processAgeMs ?? 0);
+    Object.defineProperty(performance, "now", { configurable: true, value: () => now() - origin });
+    restore.push(() => {
+      if (clock) {
+        Object.defineProperty(performance, "now", clock);
+      } else {
+        Reflect.deleteProperty(performance, "now");
+      }
+    });
     if (deps.invokeBridge) {
       const spy = vi
         .spyOn(bridge, "invokeNativeHookRelayBridge")

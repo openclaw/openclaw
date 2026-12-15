@@ -1,6 +1,7 @@
 import { redactCdpUrl } from "../cdp.helpers.js";
 import { snapshotAria } from "../cdp.js";
 import { getChromeMcpPid, takeChromeMcpSnapshot } from "../chrome-mcp.js";
+import { getBrowserExecutableError } from "../chrome.executable-probe.js";
 import { resolveBrowserExecutableForPlatform } from "../chrome.executables.js";
 import { getCachedChromeGraphicsDiagnostics } from "../chrome.graphics.js";
 import { resolveManagedBrowserHeadlessMode } from "../config.js";
@@ -111,7 +112,6 @@ async function buildBrowserStatus(
   } else {
     cdpReady = await profileCtx.isTransportAvailable(STATUS_CDP_TRANSPORT_TIMEOUT_MS, signal);
     cdpHttp = cdpReady;
-    // Passive status observes HTTP/relay availability; deep doctor performs the live probe.
     pageReady = cdpReady;
   }
 
@@ -298,6 +298,13 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
             if (route === "/") {
               return status;
             }
+            const capabilities = getBrowserProfileCapabilities(profileCtx.profile);
+            if (capabilities.browserFilesystemLocal && status.detectedExecutablePath) {
+              status.detectError = await getBrowserExecutableError(
+                status.detectedExecutablePath,
+                signal,
+              );
+            }
             const relay = ctx.state().extensionRelays?.get(profileCtx.profile.name);
             const identity =
               relay?.ownership === "borrowed"
@@ -318,6 +325,11 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
       );
     });
   }
+
+  registerBasicProfilePost(app, ctx, "/prewarm", async ({ req, res, profileCtx }) => {
+    await profileCtx.ensureBrowserAvailable({ prewarm: true, signal: req.signal });
+    res.json({ ok: true });
+  });
 
   registerBasicProfilePost(app, ctx, "/start", async ({ req, res, profileCtx }) => {
     let headless: boolean | undefined;
@@ -405,8 +417,6 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
 
   app.post("/profiles/import", async (req, res) => {
     const body = readBody(req);
-    // Fail closed on a malformed domain filter: a caller that meant to scope
-    // the import must never silently import every cookie instead.
     let domains: string[] | undefined;
     try {
       domains = parseSystemProfileDomains(body.domains);

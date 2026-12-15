@@ -177,8 +177,6 @@ describe("gateway restart readiness preflight", () => {
   );
 
   it("prepares outside the restart-signal fence so lease holders can finish", async () => {
-    // A config reload holds the plugin lifecycle lease and needs root admission
-    // before it can release it; restart preparation waits for that lease.
     const holderGate = Promise.withResolvers<void>();
     const lease = Promise.withResolvers<void>();
     void holderGate.promise.then(() =>

@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { readSessionArchiveContentSync } from "../config/sessions/archive-compression.js";
 import {
   loadExactSessionEntryReadOnly,
   loadTranscriptEvents,
@@ -23,13 +23,11 @@ it.each([false, true])(
   "preserves history through case-variant agent paths (foreign winner: %s)",
   async (foreignWinner) => {
     await withOpenClawTestState({ prefix: "doctor-agent-path-alias-" }, async (state) => {
-      // Seed deletion history first; aliases in fresh state correctly block maintenance.
       openOpenClawStateDatabase({ env: state.env });
       const agentPath = (id: string, ...parts: string[]) => state.statePath("agents", id, ...parts);
       const upperDirectory = agentPath("BA-EA");
       const lowerDirectory = agentPath("ba-ea");
       fs.mkdirSync(upperDirectory, { recursive: true });
-      // Exercise native case aliases on macOS and the same physical alias on case-sensitive hosts.
       if (!fs.existsSync(lowerDirectory)) {
         fs.symlinkSync(upperDirectory, lowerDirectory, "junction");
       }
@@ -73,7 +71,7 @@ it.each([false, true])(
           .readdirSync(directory)
           .filter((name) => name.startsWith("older-history.jsonl.deleted."))
           .map((name) =>
-            readSessionArchiveContentSync(path.join(directory, name))
+            readSessionArchiveText(path.join(directory, name))
               .trim()
               .split("\n")
               .map((line) => JSON.parse(line)),

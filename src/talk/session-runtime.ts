@@ -4,11 +4,11 @@ import {
   buildRealtimeVoiceAgentControlSpeechMessage,
   REALTIME_VOICE_AGENT_CONTROL_FAILURE_MESSAGE,
 } from "./agent-run-control-shared.js";
+import type { RealtimeVoiceBridgeCreateRequest } from "./provider-contexts.js";
 import type { InternalRealtimeVoiceProviderCapabilities } from "./provider-internal.js";
 import type {
   RealtimeVoiceBridge,
   RealtimeVoiceBridgeCallbacks,
-  RealtimeVoiceBridgeCreateRequest,
   RealtimeVoiceAudioClearReason,
   RealtimeVoiceBargeInOptions,
   RealtimeVoiceToolCallEvent,
@@ -23,14 +23,8 @@ export type RealtimeVoiceAudioSink = {
   sendMark?: RealtimeVoiceBridgeCallbacks["onMark"];
 };
 
-/**
- * Controls how provider playback marks are bridged to transports that may or may not ack marks.
- */
 type RealtimeVoiceMarkStrategy = "transport" | "ack-immediately" | "ignore";
 
-/**
- * Stable session facade handed to gateway code and provider tool callbacks.
- */
 export type RealtimeVoiceBridgeSession = Pick<
   RealtimeVoiceBridge,
   "acknowledgeMark" | "close" | "connect" | "sendAudio" | "setMediaTimestamp" | "submitToolResult"
@@ -52,7 +46,6 @@ export type RealtimeVoiceBridgeSessionParams = Omit<
   initialGreetingInstructions?: string;
   markStrategy?: RealtimeVoiceMarkStrategy;
   triggerGreetingOnReady?: boolean;
-  /** Admit a host-requested response before the provider can complete it synchronously. */
   onResponseRequest?: () => void;
   onToolCall?: (
     event: RealtimeVoiceToolCallEvent,
@@ -70,8 +63,6 @@ export function createRealtimeVoiceBridgeSession(
   const handleDelegationInput = params.handleDelegationInput;
   const runAgentConsult = params.runAgentConsult;
   const getPlaybackState = params.audioSink.getPlaybackState;
-  // Local disposal owns provider cleanup. Only a terminal callback fired before bridge
-  // adoption may reopen; adopted bridges own reconnects and stale-event fencing internally.
   let phase: RealtimeVoiceSessionPhase = "admitting";
   let terminalBeforeBridgeAdoption = false;
   let closeReported = false;
@@ -89,13 +80,10 @@ export function createRealtimeVoiceBridgeSession(
       return;
     }
     params.onResponseRequest?.();
-    // Admission callbacks can close the session before the provider receives the request.
     if (isAdmitting()) {
       send();
     }
   };
-  // The provider may call callbacks during createBridge(); keep the public session facade
-  // stable while blocking use until the bridge object has actually been returned.
   const session: RealtimeVoiceBridgeSession = {
     capabilities: params.capabilities,
     get bridge() {
@@ -188,20 +176,14 @@ export function createRealtimeVoiceBridgeSession(
       requestResponse(bridge.triggerGreeting?.bind(bridge, instructions));
     },
   };
-  // Session inactivity is the shared admission boundary for both audio directions.
-  // Provider and transport callbacks may still race after close, but cannot retain new audio.
   const canSendAudio = () => isAdmitting() && (params.audioSink.isOpen?.() ?? true);
   const reportCallbackError = (error: unknown) => {
-    // Async tool handlers can settle after the provider closes. Once inactive, no
-    // callback may report stale failures into the next session lifecycle.
     if (!isAdmitting()) {
       return;
     }
     try {
       params.onError?.(error instanceof Error ? error : new Error(String(error)));
-    } catch {
-      // An error callback is the terminal boundary for provider callback failures.
-    }
+    } catch {}
   };
   const bridgeCallbacks: RealtimeVoiceBridgeCallbacks &
     Pick<RealtimeVoiceBridgeCreateRequest, "runAgentConsult"> = {
@@ -214,7 +196,6 @@ export function createRealtimeVoiceBridgeSession(
             request.signal?.throwIfAborted();
             const result = await runAgentConsult(request);
             request.signal?.throwIfAborted();
-            // Replacement retires the transport, not work admitted before the handoff.
             if (!isAdmitting() && !detached) {
               throw new Error("Realtime voice session is closed");
             }
@@ -244,8 +225,6 @@ export function createRealtimeVoiceBridgeSession(
       }
     },
     onMark: (markName, acknowledge) => {
-      // Some transports send mark acks, some need immediate provider acks, and some ignore
-      // playback marks entirely. Keep that policy centralized at the bridge boundary.
       if (!canSendAudio() || params.markStrategy === "ignore") {
         return;
       }
@@ -347,8 +326,6 @@ export function createRealtimeVoiceBridgeSession(
       params.onClose?.(reason);
     },
   };
-  // Only callbacks re-enter the transport plugin. Request data stays plain because providers
-  // pass it to core config and worker boundaries, which structured-clone it.
   const bridge = params.provider.createBridge({
     cfg: params.cfg,
     agentId: params.agentId,

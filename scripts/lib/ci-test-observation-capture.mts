@@ -2,7 +2,9 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { collectTestObservations } from "./ci-test-observations.mjs";
+import { captureAdaptiveGraphDecision } from "./ci-adaptive-decision.mts";
+import { readCiTestLaunchInputs } from "./ci-test-launch-inputs.mts";
+import { collectTestObservations, compactTestObservations } from "./ci-test-observations.mjs";
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const semanticEnv = [
@@ -83,13 +85,10 @@ function graphInputs(root: string, configuration: GraphConfiguration, env: NodeJ
       ]),
     };
   } catch {
-    // Unknown graph inputs must not discard otherwise usable exact-run observations.
     return null;
   }
 }
 
-// The reporter supplies native callbacks, not lines that tests can print to stdout.
-// This is an optional exchange artifact; failure must not change the test outcome.
 export function createCiTestObservationCapture(options: {
   repositoryRoot: string;
   cacheDirectory: string;
@@ -98,13 +97,22 @@ export function createCiTestObservationCapture(options: {
   graphConfiguration?: GraphConfiguration;
   env?: NodeJS.ProcessEnv;
 }) {
-  // Test code may change process.env; retain the invocation's original identity.
   const env = { ...(options.env ?? process.env) };
   const directory = env.OPENCLAW_VITEST_OBSERVATION_DIR;
   if (!directory) {
     return undefined;
   }
+  const auditOnly = env.OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY === "1";
+  const auditConfig = env.OPENCLAW_VITEST_OBSERVATION_AUDIT_CONFIG;
+  if (
+    auditOnly &&
+    auditConfig &&
+    options.configFiles[0] !== path.resolve(options.repositoryRoot, auditConfig)
+  ) {
+    return undefined;
+  }
   const startedAt = new Date().toISOString();
+  const launchInputs = readCiTestLaunchInputs(directory);
   const records: string[] = [];
   let bytes = 0;
   let disabled = false;
@@ -114,6 +122,8 @@ export function createCiTestObservationCapture(options: {
         recordedAt: string;
         observations: ReturnType<typeof collectTestObservations>;
         graphInputs: ReturnType<typeof graphInputs>;
+        launchInputs: ReturnType<typeof readCiTestLaunchInputs>;
+        decision: ReturnType<typeof captureAdaptiveGraphDecision> | undefined;
       }
     | undefined;
   const warn = () => console.warn("[adaptive-ci] observation export unavailable; tests unchanged");
@@ -175,26 +185,35 @@ export function createCiTestObservationCapture(options: {
             ]),
           };
           const observations = collectTestObservations(records.join("\n"), context);
+          const recordedAt = new Date().toISOString();
           preExecution = {
-            recordedAt: new Date().toISOString(),
+            recordedAt,
             observations,
-            graphInputs: options.graphConfiguration
-              ? graphInputs(root, options.graphConfiguration, env)
-              : null,
+            launchInputs,
+            graphInputs:
+              !auditOnly && options.graphConfiguration
+                ? graphInputs(root, options.graphConfiguration, env)
+                : null,
+            decision: auditOnly
+              ? undefined
+              : captureAdaptiveGraphDecision({
+                  repositoryRoot: root,
+                  observations,
+                  env,
+                  recordedAt,
+                }),
           };
         }
         if (!preExecution) {
           throw new Error("Observation completion without inventory");
         }
         let dependencies: unknown = null;
-        if (kind === "run") {
+        if (kind === "run" && !auditOnly) {
           try {
             dependencies = JSON.parse(
               readBounded(path.join(options.cacheDirectory, "dependencies.json")),
             );
-          } catch {
-            // Missing native records are a data gap, never an empty impact set.
-          }
+          } catch {}
         }
         const observations =
           kind === "inventory"
@@ -217,14 +236,18 @@ export function createCiTestObservationCapture(options: {
             exportedAt: new Date().toISOString(),
           },
           preExecution,
-          // Excludes serialization/write, native recording, and cache misses.
           capturePreparationMs: captureMs + preparedAt - started,
           observations,
         };
         let output = JSON.stringify(exported);
         let omittedDependencies = false;
         if (kind === "run" && Buffer.byteLength(output) > MAX_BYTES) {
-          // Native indexes can expand far beyond their on-disk size. Keep outcomes usable.
+          output = JSON.stringify({
+            ...exported,
+            observations: compactTestObservations(observations),
+          });
+        }
+        if (kind === "run" && Buffer.byteLength(output) > MAX_BYTES) {
           for (const invocation of observations.invocations) {
             for (const file of invocation.files) {
               file.dependencies = null;

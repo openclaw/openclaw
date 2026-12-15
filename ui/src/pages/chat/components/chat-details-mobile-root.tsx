@@ -15,14 +15,11 @@ import {
 import { chatPullRequestId } from "./chat-pull-requests.ts";
 import "../../../styles/chat/details-mobile-root.css";
 
-/** Presentation supplied by the domain owner; marks/metadata are noninteractive. */
 export type ChatDetailsMobileEntry = {
   label: string;
   description?: string;
   descriptionLeading?: JSX.Element;
-  /** Supplementary status rendered by the domain owner. */
   status?: JSX.Element;
-  /** Note-only progress is the one root summary that uses ellipsis. */
   truncateDescription?: boolean;
   accessibleLabel?: string;
   leading?: JSX.Element;
@@ -32,12 +29,9 @@ export type ChatDetailsMobileEntry = {
 type ChatDetailsMobileItem<T> = ChatDetailsMobileEntry & { value: T };
 
 type ChatDetailsMobileCollection<T> = {
-  /** Native order, including settled items; never a second roster or query. */
   items: readonly ChatDetailsMobileItem<T>[];
-  /** Authoritative total, including pages not loaded. Undefined means unknown. */
   total?: number;
   summary: ChatDetailsMobileEntry;
-  /** Owner-rendered loading/error/retry; retained rows remain available. */
   notice?: JSX.Element;
 };
 
@@ -55,7 +49,6 @@ type ChatDetailsMobileRootDestination =
   | { kind: "versions" };
 
 export type ChatDetailsMobileRootProps = {
-  /** The mobile host owns hidden/inert, mounting, scroll, focus and navigation retention. */
   presented: boolean;
   labels: Record<
     | "people"
@@ -70,24 +63,17 @@ export type ChatDetailsMobileRootProps = {
     string
   >;
   people?: ChatDetailsMobileEntry;
-  /** The native Sharing control, including its value, glyph and action. */
   sharingOptions?: JSX.Element;
-  /** The progress owner supplies current position, not the completed-step count from the pill. */
   taskProgress?: ChatDetailsMobileEntry;
   taskProgressNotice?: JSX.Element;
   subagents?: Omit<ChatDetailsSubagentsProps, "mobile" | "collapsed">;
-  /** Complete Processes section; its owner retains the empty exit envelope. */
   processes?: JSX.Element;
-  /** The complete mobile Environment section, including its own heading and group. */
   environment?: JSX.Element;
   pullRequests?: ChatPullRequestMobileCollectionProps & { summary: ChatDetailsMobileEntry };
-  /** Native publication/recovery can exist without any attached PR. */
   publication?: JSX.Element;
-  /** The publication entry presentation; opening review is navigation, never publication. */
   publicationEntry?: ChatDetailsMobileEntry;
   automations?: ChatDetailsMobileCollection<CronCompactJob["id"]>;
   outputs?: ChatDetailsMobileEntry;
-  /** Supply even for one version; omission is not a greater-than-one policy. */
   versions?: ChatDetailsMobileEntry;
   onNavigate: (
     destination: ChatDetailsMobileRootDestination,
@@ -178,7 +164,6 @@ function RootEntry(props: {
   );
 }
 
-/** Mobile root only. Domain owners supply facts; the mobile host records every transition. */
 export function ChatDetailsMobileRoot(props: ChatDetailsMobileRootProps) {
   const pullRequestsTotal = () => props.pullRequests?.pullRequests.length ?? 0;
   const automationsTotal = () => props.automations?.total ?? props.automations?.items.length ?? 0;
@@ -211,7 +196,13 @@ export function ChatDetailsMobileRoot(props: ChatDetailsMobileRootProps) {
           {props.taskProgressNotice}
         </RootGroup>
       </Show>
-      <Show when={props.subagents && props.subagents.rows.length > 0 && props.subagents}>
+      <Show
+        when={
+          props.subagents &&
+          props.subagents.rows.some((row) => row.listed !== false) &&
+          props.subagents
+        }
+      >
         {(subagents) => (
           <section
             class="chat-details-mobile-root__section"

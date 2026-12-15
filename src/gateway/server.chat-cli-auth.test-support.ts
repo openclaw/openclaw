@@ -54,7 +54,6 @@ export function createClaudeCliGatewayConfig(
   } satisfies OpenClawConfig;
 }
 
-// Synthetic Claude executable for the Gateway account-continuity scenarios.
 export const createClaudeAuthFixture = (workspaceDir: string, projectDir: string) => String.raw`
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
@@ -65,7 +64,7 @@ const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const nativeRoot = process.env.CLAUDE_CONFIG_DIR;
 const nativeLogin = existsSync(join(nativeRoot, ".credentials.json"));
 if (process.argv.includes("--version")) {
-  process.stdout.write("2.1.226 (Claude Code fixture)\n");
+  process.stdout.write("2.1.299 (Claude Code)\n");
   process.exit(0);
 }
 if (process.argv.includes("auth")) {
@@ -73,8 +72,11 @@ if (process.argv.includes("auth")) {
   send({ loggedIn: nativeLogin });
   process.exit(0);
 }
-appendFileSync(join(nativeRoot, "execution-launches.log"), "launch\n");
 const descriptor = process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR;
+// Exclude native discovery; every saved-credential launch still counts.
+if (descriptor !== undefined || process.argv.includes("--session-id") || process.argv.includes("--resume")) {
+  appendFileSync(join(nativeRoot, "execution-launches.log"), descriptor === undefined ? "native\n" : "saved\n");
+}
 let credential = nativeLogin
   ? JSON.parse(readFileSync(join(nativeRoot, ".credentials.json"), "utf8")).claudeAiOauth?.accessToken
   : undefined;

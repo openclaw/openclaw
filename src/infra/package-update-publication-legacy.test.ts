@@ -8,7 +8,6 @@ import { createPackagePublicationTreeMatcher } from "./package-update-publicatio
 import { writePackageRoot } from "./package-update-steps.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-// Published npm tarball helper, not a version inferred from the installed package.
 const helperDigest = "e08dfc1fb3ba7962f9e01d7a6770117c6cd77406b3fa4f7ba94788a670030ba0";
 const legacyWarning =
   "legacy package record settled by identity and version; content could not be re-verified";
@@ -63,11 +62,7 @@ it.skipIf(process.platform === "win32").each(["previous", "candidate", "current"
       expect(warning).not.toHaveBeenCalled();
     } else {
       await expect(matches()).resolves.toBe(true);
-      expect(warning.mock.calls).toEqual(
-        selected === "previous"
-          ? [[legacyWarning]]
-          : [[expect.stringContaining("Repaired permissions on")]],
-      );
+      expect(warning.mock.calls).toEqual(selected === "previous" ? [[legacyWarning]] : []);
     }
   },
 );

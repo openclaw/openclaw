@@ -50,6 +50,18 @@ function renderSecurity(
 }
 
 describe("Security", () => {
+  it("describes all reviewer outcomes for the resolved Auto command policy", () => {
+    const security = extractQuickSettingsSecurity(
+      { tools: { exec: { mode: "auto" } } },
+      { execApprovalDefaults: { security: "full", ask: "off" } },
+    );
+    const row = expectRowByTitle(renderSecurity(security).container, "Gateway command defaults");
+    expect(row.querySelector(".settings-row__control")?.textContent).toBe("Auto");
+    expect(row.querySelector(".settings-row__desc")?.textContent).toBe(
+      "A reviewer may allow or deny commands outside the allowlist, or ask for your approval.",
+    );
+  });
+
   it("locks settings while config is busy but keeps every way out", () => {
     const { container } = renderSecurity({}, { configBusy: true });
     expect(expectRowByTitle(container, "Browser tools").querySelector("input")?.disabled).toBe(
@@ -58,7 +70,9 @@ describe("Security", () => {
     expect(expectRowByTitle(container, "Available tools").querySelector("select")?.disabled).toBe(
       true,
     );
-    expect(expectRowByTitle(container, "Exec policy").matches("button:not(:disabled)")).toBe(true);
+    expect(
+      expectRowByTitle(container, "Gateway command defaults").matches("button:not(:disabled)"),
+    ).toBe(true);
     expect(expectRowByTitle(container, "Devices").matches("button:not(:disabled)")).toBe(true);
   });
 
@@ -70,7 +84,10 @@ describe("Security", () => {
     ["unknown", "Unknown", false],
     ["hand-edited", "hand-edited", false],
   ])("shows %s auth without vouching for it", (gatewayAuth, label, warns) => {
-    const row = expectRowByTitle(renderSecurity({ gatewayAuth }).container, "Gateway auth");
+    const row = expectRowByTitle(
+      renderSecurity({ gatewayAuth }).container,
+      "Gateway authentication",
+    );
     expect(row.querySelector(".settings-row__control")?.textContent?.trim()).toBe(label);
     expect(row.querySelector(".settings-status")?.className).toBe(
       warns ? "settings-status settings-status--warn" : undefined,
@@ -89,7 +106,7 @@ describe("Security", () => {
     [
       { kind: "custom", host: "gw.example.test" },
       "token",
-      "Custom host",
+      "Custom address",
       "gw.example.test, as configured. A startup flag can override this.",
       false,
     ],
@@ -109,7 +126,6 @@ describe("Security", () => {
         "Network access",
       );
       expect(row.querySelector(".settings-row__control")?.textContent?.trim()).toBe(label);
-      // Config can't vouch for the running Gateway, so a dot here is only ever a warning.
       expect(row.querySelector(".settings-status")?.className).toBe(
         warns ? "settings-status settings-status--warn" : undefined,
       );
@@ -156,10 +172,10 @@ describe("Security", () => {
   });
 
   it.each([
-    ["Gateway auth", "onOpenGatewaySettings"],
+    ["Gateway authentication", "onOpenGatewaySettings"],
     ["Network access", "onOpenGatewaySettings"],
     ["Devices", "onOpenDevices"],
-    ["Exec policy", "onOpenDevices"],
+    ["Gateway command defaults", "onOpenDevices"],
     ["Approvals", "onOpenApprovals"],
   ] as const)("opens the owner of %s", (title, handler) => {
     const open = vi.fn();
@@ -167,6 +183,26 @@ describe("Security", () => {
     expectRowByTitle(container, title).click();
     expect(open).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    [
+      "full",
+      "Full",
+      "No routine approval prompts. Additional security checks can still require approval.",
+    ],
+    ["deny", "Deny", "Commands are blocked by default."],
+  ] as const)(
+    "identifies %s as Gateway defaults rather than every agent's permissions",
+    (security, label, description) => {
+      const policy = extractQuickSettingsSecurity(
+        { tools: { exec: { mode: "full", strictInlineEval: true } } },
+        { execApprovalDefaults: { security, ask: "off" } },
+      );
+      const row = expectRowByTitle(renderSecurity(policy).container, "Gateway command defaults");
+      expect(row.querySelector(".settings-row__control")?.textContent).toBe(label);
+      expect(row.querySelector(".settings-row__desc")?.textContent).toBe(description);
+    },
+  );
 
   it("hands the schema editor its section titles and switch summaries", () => {
     const { container } = renderSecurity(
@@ -234,7 +270,6 @@ describe("extractQuickSettingsSecurity", () => {
     [{ security: "allowlist", ask: "always" }, {}, "ask"],
     [{ security: "full", ask: "on-miss" }, {}, "full"],
     [{ security: "deny" }, {}, "deny"],
-    // Host approvals only ever tighten what tools.exec requests.
     [{}, { security: "allowlist", ask: "off" }, "allowlist"],
     [{}, { security: "deny", ask: "off" }, "deny"],
     [{}, { security: "allowlist", ask: "on-miss" }, "ask"],
@@ -271,7 +306,6 @@ describe("extractQuickSettingsSecurity", () => {
     [{ tailscale: { mode: "serve" } }, null, { kind: "serve" }],
     [{ bind: "lan", tailscale: { mode: "funnel" } }, null, { kind: "funnel" }],
     [{ tailscale: { mode: "off" } }, null, { kind: "default" }],
-    // A loopback bind seen from elsewhere means a proxy or a command-line override.
     [{ bind: "loopback" }, "gw.example.test", { kind: "via", host: "gw.example.test" }],
     [{}, "192.0.2.10", { kind: "via", host: "192.0.2.10" }],
   ])("resolves gateway %j reached at %s", (gateway, connectedHost, expected) => {
@@ -280,7 +314,6 @@ describe("extractQuickSettingsSecurity", () => {
     );
   });
 
-  // `gateway run --bind lan` leaves config untouched, and over loopback the URL looks the same.
   it.each([
     [{}, "Default"],
     [{ bind: "loopback" }, "Loopback"],
@@ -295,12 +328,12 @@ describe("extractQuickSettingsSecurity", () => {
     expect(row.querySelector(".settings-status")).toBeNull();
     expect(row.querySelector(".settings-row__control")?.textContent?.trim()).toBe(label);
     expect(row.querySelector(".settings-row__desc")?.textContent).toBe(CONFIGURED);
-    expect(row.textContent).not.toContain("This device only");
+    expect(row.textContent).not.toContain("This computer only");
   });
 
   it.each([
-    [{ kind: "reportedLoopback" }, "token", "This device only", undefined, "ok"],
-    [{ kind: "reportedLoopback" }, "none", "This device only", undefined, "ok"],
+    [{ kind: "reportedLoopback" }, "token", "This computer only", undefined, "ok"],
+    [{ kind: "reportedLoopback" }, "none", "This computer only", undefined, "ok"],
     [{ kind: "reportedAllInterfaces" }, "token", "All interfaces", undefined, null],
     [{ kind: "reportedAllInterfaces" }, "none", "All interfaces", undefined, "warn"],
     [
@@ -313,7 +346,7 @@ describe("extractQuickSettingsSecurity", () => {
     [
       { kind: "reportedHost", host: "192.0.2.10" },
       "token",
-      "Custom host",
+      "Custom address",
       "Listening on 192.0.2.10.",
       null,
     ],
@@ -345,21 +378,17 @@ describe("extractQuickSettingsSecurity", () => {
     ["127.0.0.1", "off", null, { kind: "reportedLoopback" }],
     ["127.0.0.1", "off", "localhost", { kind: "reportedLoopback" }],
     ["::1", "off", "[::1]", { kind: "reportedLoopback" }],
-    // The flag case: config is silent, the browser is on loopback, the Gateway is on the LAN.
     ["0.0.0.0", "off", "127.0.0.1", { kind: "reportedAllInterfaces" }],
     ["::", "off", "127.0.0.1", { kind: "reportedAllInterfaces" }],
     ["100.100.1.2", "off", null, { kind: "reportedTailnet", host: "100.100.1.2" }],
     ["100.128.0.1", "off", null, { kind: "reportedHost", host: "100.128.0.1" }],
     ["192.0.2.10", "off", null, { kind: "reportedHost", host: "192.0.2.10" }],
-    // Tailscale keeps a loopback bind, so the bind alone would wrongly reassure.
     ["127.0.0.1", "funnel", "127.0.0.1", { kind: "reportedFunnel" }],
     ["127.0.0.1", "serve", "gw.example.test", { kind: "reportedServe" }],
-    // A proxy or tunnel in front of loopback is still not "this device only".
     ["127.0.0.1", "off", "gw.example.test", { kind: "via", host: "gw.example.test" }],
   ])(
     "reads a report of %s with Tailscale %s at %s",
     (bindHost, tailscaleMode, connectedHost, expected) => {
-      // Config is deliberately the opposite, because the report has to outrank it.
       const gateway = { bind: "tailnet", tailscale: { mode: "off" } };
       expect(
         extractQuickSettingsSecurity({ gateway }, { bindHost, tailscaleMode, connectedHost })
@@ -375,7 +404,7 @@ describe("extractQuickSettingsSecurity", () => {
   ])("vouches for %s auth once the Gateway really reports it", (gatewayAuth, label) => {
     const row = expectRowByTitle(
       renderSecurity({ gatewayAuth, gatewayAuthReported: true }).container,
-      "Gateway auth",
+      "Gateway authentication",
     );
     expect(row.querySelector(".settings-status")?.className).toBe(
       "settings-status settings-status--ok",
@@ -386,7 +415,7 @@ describe("extractQuickSettingsSecurity", () => {
   it("still warns about no auth when the Gateway reports it", () => {
     const row = expectRowByTitle(
       renderSecurity({ gatewayAuth: "none", gatewayAuthReported: true }).container,
-      "Gateway auth",
+      "Gateway authentication",
     );
     expect(row.querySelector(".settings-status")?.className).toBe(
       "settings-status settings-status--warn",
@@ -429,7 +458,7 @@ describe("extractQuickSettingsSecurity", () => {
       "Network access",
     );
     expect(row.querySelector(".settings-status")).toBeNull();
-    expect(row.textContent).not.toContain("This device only");
+    expect(row.textContent).not.toContain("This computer only");
   });
 
   it("claims nothing about config it has not read", () => {
@@ -464,7 +493,7 @@ it.each([["operator.admin"], ["operator.read"]])(
       />
     ));
     await waitForSolid(() => {
-      const row = expectRowByTitle(container, "Exec policy");
+      const row = expectRowByTitle(container, "Gateway command defaults");
       expect(row.querySelector(".settings-row__control")?.textContent).toBe("Unknown");
       expect(row.querySelector(".settings-row__desc")).toBeNull();
     });
@@ -505,7 +534,8 @@ it("retires host policy reads across reconnects of the same client", async () =>
   await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
   currentRead.resolve({ resolvedDefaults: { security: "deny", ask: "off" } });
   const policy = () =>
-    expectRowByTitle(container, "Exec policy").querySelector(".settings-row__control")?.textContent;
+    expectRowByTitle(container, "Gateway command defaults").querySelector(".settings-row__control")
+      ?.textContent;
   await waitForSolid(() => expect(policy()).toBe("Deny"));
   oldRead.resolve({ resolvedDefaults: { security: "full", ask: "off" } });
   await oldRead.promise;

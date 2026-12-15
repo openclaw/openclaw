@@ -3,10 +3,10 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import { createPluginRuntimeStore } from "../plugin-sdk/runtime-store.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
+import type { RealtimeVoiceBridgeCreateRequest } from "./provider-contexts.js";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
   type RealtimeVoiceBridgeCallbacks,
-  type RealtimeVoiceBridgeCreateRequest,
 } from "./provider-types.js";
 import {
   createRealtimeVoiceBridgeSession,
@@ -516,7 +516,6 @@ describe("native delegation session facade", () => {
     );
     try {
       expect(Object.hasOwn(request, "handleDelegationInput")).toBe(true);
-      // Buffered native input can arrive after adoption but before any ready event.
       expect(request.handleDelegationInput?.("status", respond)).toBe("control");
       expect(handleDelegationInput).toHaveBeenCalledTimes(1);
       expect(respond).not.toHaveBeenCalled();

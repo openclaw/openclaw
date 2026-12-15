@@ -19,7 +19,7 @@ function resolveComputerCaller(
   ownerSignal?: AbortSignal;
   assertCurrent: () => void;
 } {
-  const { client, context, hasCurrentClientAuthority, sessionMutationCommitGuard } = options;
+  const { client, context, sessionMutationCommitGuard } = options;
   const identity = client?.internal?.agentRuntimeIdentity;
   const principal = client?.internal?.remoteIngressPrincipal;
   const discovery = purpose === "status" && client?.internal?.syntheticClient === true;
@@ -48,16 +48,10 @@ function resolveComputerCaller(
     assertCurrent: () => {
       sessionMutationCommitGuard?.();
       signal?.throwIfAborted();
-      if (client.invalidated || hasCurrentClientAuthority?.() === false) {
-        throw new Error("Gateway computer requester authority is no longer current");
-      }
       if (principal && !hasCurrentPersonalGatewaySource(client, context)) {
         throw new Error("Gateway computer requester grant is no longer current");
       }
       if (identity && purpose === "invoke") {
-        if (context.validateAgentRuntimeApprovalAuthority?.(identity) !== true) {
-          throw new Error("Gateway computer agent run authority is no longer current");
-        }
         client.internal?.agentToolCaller?.assertCurrent?.();
       } else if (
         !client.internal?.syntheticClient &&
@@ -101,15 +95,12 @@ export const computerHandlers: GatewayRequestHandlers = {
       return;
     }
     await respondUnavailableOnThrow(respond, async () => {
-      // Closing can only retire this caller's existing execution; the service
-      // verifies its owner and never grants fresh input authority from cleanup.
       const purpose =
         params.command === "computer.act" && params.params.action === "__close_execution"
           ? "close"
           : "invoke";
       const caller = resolveComputerCaller(options, purpose);
       caller.assertCurrent();
-      // The service composes this guard into its final dispatch after preparing the desktop.
       const payload = await service.invoke({ ...params, ...caller });
       respond(true, { payload });
     });

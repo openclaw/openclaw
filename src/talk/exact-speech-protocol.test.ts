@@ -56,8 +56,6 @@ describe("realtime voice exact-speech protocol", () => {
   });
 
   it("routes an unretained marker call to a normal consult", () => {
-    // Regression: the marker is untrusted model text; without a retained
-    // session fact it must not select the privileged replay path.
     expect(
       classifyRealtimeVoiceConsultToolCall(
         {

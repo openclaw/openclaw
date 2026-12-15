@@ -5,7 +5,7 @@ import type {
   agentSessionSetPromptPreparation,
 } from "../../sessions/agent-session-prompting.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
-import type { CreateAgentSessionOptions } from "../../sessions/index.js";
+import type { CreateAgentSessionOptions } from "../../sessions/sdk.js";
 
 export type MutableSession = {
   sessionId: string;
@@ -14,7 +14,13 @@ export type MutableSession = {
   isCompacting: boolean;
   isStreaming: boolean;
   subscribe: AgentSession["subscribe"];
-  agent: {
+  agent: Pick<
+    Agent,
+    | "hasPendingSteeringMessage"
+    | "getToolInterruptionStatus"
+    | "interruptTools"
+    | "subscribeToolInterruptionStatus"
+  > & {
     convertToLlm: Agent["convertToLlm"];
     prompt?: (...args: unknown[]) => Promise<unknown>;
     streamFn?: (...args: Parameters<StreamFn>) => Promise<unknown>;
@@ -43,7 +49,6 @@ export type MutableSession = {
 type PromptPreparation = Parameters<AgentSession[typeof agentSessionSetPromptPreparation]>[0];
 type PromptContext = Parameters<AgentSession[typeof agentSessionQueuePromptContext]>[0];
 
-/** Cancel unsent context; admitted prompts consume it once into their retained history. */
 export function createTestPromptContextQueue(append: (message: PromptContext) => void) {
   const pending = new Set<PromptContext>();
   function queue(message: PromptContext): () => void;
@@ -68,7 +73,6 @@ export function createTestPromptContextQueue(append: (message: PromptContext) =>
   };
 }
 
-/** The fake session consumes the host admission before entering its composed prompt. */
 export async function runPreparedTestPrompt(
   getPreparation: () => PromptPreparation,
   run: () => Promise<void>,
@@ -90,7 +94,6 @@ export async function runPreparedTestPrompt(
     commit?.();
     assertCurrent();
     running = run();
-    // Observe rejection while admission settles; await the original promise below.
     void running.catch(() => {});
   };
   try {

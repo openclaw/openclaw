@@ -7,7 +7,6 @@ import { transcriptMessageSourceKey } from "./chat-thread-items.ts";
 
 type RenderChatItem = ReturnType<typeof buildChatItems>[number];
 type SameChatItem = (previous: RenderChatItem, next: RenderChatItem) => boolean;
-/** Build facts; source keys are counted on the first prepend that needs them. */
 export type PrependFacts = ChatItemsFacts & { sourceKeys?: Map<string | null, number> };
 
 function isIdleTranscript(input: BuildChatItemsProps): boolean {
@@ -27,7 +26,6 @@ function isIdleTranscript(input: BuildChatItemsProps): boolean {
   );
 }
 
-/** A prompt every pass treats as a turn start: grouping, tool bundles, handoffs, canvases, streaks. */
 function personPrompt(item: RenderChatItem | undefined): MessageGroup["messages"][number] | null {
   const entry = item?.kind === "group" && item.role === "user" ? item.messages[0] : undefined;
   const record = asRecord(entry?.message);
@@ -48,29 +46,14 @@ function countSourceKeys(history: readonly unknown[], counts = new Map<string | 
   return counts;
 }
 
-/**
- * Builds recreate display-only messages (canvas cards, bundled tool calls), so
- * equal rows need not share objects. Retained groups and compaction dividers
- * keep the key stabilization gave them.
- */
 function sameSeamItem(previous: RenderChatItem, next: RenderChatItem, same: SameChatItem): boolean {
-  const rekeyed =
-    next.kind === "group" || (next.kind === "divider" && next.compactionId)
-      ? { ...next, key: previous.key }
-      : next;
+  const rekeyed = next.kind === "group" ? { ...next, key: previous.key } : next;
   return same(previous, rekeyed) || JSON.stringify(previous) === JSON.stringify(rekeyed);
 }
 
 const promptIndex = (items: readonly RenderChatItem[], message: unknown) =>
   items.findIndex((item) => item.kind === "group" && item.messages[0]?.message === message);
 
-/**
- * An older page only prepends history. Rebuild the page with the first retained
- * turn as its seam (the next turn as right context) and keep every later row,
- * while nothing transcript-wide can change: display order, row keys, first
- * canvas/inline owners, indexed dividers, model-selection state, participants
- * and run prompts. Otherwise, and for live runs, return null for the full build.
- */
 export function prependOlderChatItems(
   previous: { messages: readonly unknown[]; items: readonly RenderChatItem[]; facts: PrependFacts },
   input: BuildChatItemsProps,
@@ -95,7 +78,6 @@ export function prependOlderChatItems(
     }
   }
   const cuts = anchors.map(({ prompt }) => retained.indexOf(prompt.message));
-  // The retained head holds a prompt, so the seam turn enters with settled model state.
   const [, turn, next] = anchors;
   if (
     !turn ||
@@ -125,7 +107,6 @@ export function prependOlderChatItems(
   const seamFacts: ChatItemsFacts = { firsts: new Map(), indexedDividers: [], probe };
   const pageFacts: ChatItemsFacts = { firsts: new Map(), indexedDividers: [], probe };
   const ledger: ChatInputOrderState = { keys: [] };
-  // Seeding every counted participant keeps reply attribution transcript-wide.
   const before = buildChatItems(
     { ...input, messages: seam, replyPeople },
     { keys: [] },
@@ -173,13 +154,15 @@ export function prependOlderChatItems(
         !sameSeamItem(retainedItems[turn.index + index]!, item, same),
     ) ||
     pageFacts.modelBefore !== seamFacts.modelBefore ||
+    pageFacts.fallbackBefore !== seamFacts.fallbackBefore ||
+    [...(pageFacts.completionIds ?? [])].some(
+      (id) => facts.completionIds?.has(id) && !seamFacts.completionIds?.has(id),
+    ) ||
     [...pageFacts.firsts].some(
       ([key, message]) => pageMessages.has(message) && facts.firsts.has(key),
     ) ||
     facts.indexedDividers.some((message) => !headMessages.has(message)) ||
-    // A second participant turns on reply attribution for every retained row.
     (pageFacts.people?.size ?? 0) >= 2 !== (facts.people?.size ?? 0) >= 2 ||
-    // Replies to the current prompt resolve against every prompt of their run.
     [...(pageFacts.currentReplies ?? [])].some(
       (runId) =>
         count(facts.prompts, runId) !== count(seamFacts.prompts, runId) &&
@@ -217,6 +200,9 @@ export function prependOlderChatItems(
     facts: {
       ...facts,
       history,
+      completionIds: new Set([...(facts.completionIds ?? []), ...(pageFacts.completionIds ?? [])]),
+      hasContentBeforeProgress:
+        pageFacts.hasContentBeforeProgress === true || facts.hasContentBeforeProgress === true,
       indexedDividers: [
         ...pageFacts.indexedDividers.filter((message) => pageMessages.has(message)),
         ...facts.indexedDividers,

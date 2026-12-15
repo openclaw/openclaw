@@ -1,7 +1,4 @@
 /* @vitest-environment node */
-// Regression coverage for the non-isolated runner's cross-file cleanup. Keep
-// every producer/observer pair in one child run: the contract is file-to-file
-// cleanup, not five independent Vitest process boots.
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -22,8 +19,10 @@ import {
 import { gatewayWorkerLifetimeFixtureFiles } from "./non-isolated-runner.gateway-lifecycle-fixtures.ts";
 import { mcpManagerFixtureFiles } from "./non-isolated-runner.mcp-fixtures.ts";
 import { mockResolutionFixtureFiles } from "./non-isolated-runner.mock-resolution-fixtures.ts";
+import { placementAdmissionFixtureFiles } from "./non-isolated-runner.placement-fixtures.ts";
 import { solidFixtureFiles } from "./non-isolated-runner.solid-fixtures.ts";
 import { testApiLifecycleFixtureFiles } from "./non-isolated-runner.test-api-fixtures.ts";
+import { transportHostFixtureFiles } from "./non-isolated-runner.transport-host-fixtures.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const sequencerSource = `import { BaseSequencer } from "vitest/node";
@@ -56,7 +55,12 @@ function childEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-const fixtureWorkers = createVitestWorkerRun(childEnv());
+const fixtureWorkers = createVitestWorkerRun(
+  childEnv(),
+  undefined,
+  undefined,
+  resolveTestNodeExecPath(),
+);
 afterAll(() => fixtureWorkers.dispose());
 try {
   await fixtureWorkers.prepare();
@@ -130,8 +134,8 @@ it("starts with an empty, attribute-free body and native default focus", () => {
 function fixtureFiles(fixtureRoot: string): Record<string, string> {
   const sourcePath = (name: string) => JSON.stringify(path.join(repoRoot, "src", name));
   const payloadImports = `import { createRequire } from "node:module";
-import { queryObjects } from "node:v8";
-const { ManualPayload, AutoPayload } = createRequire(import.meta.url)("./mock-payloads.cjs");`;
+import { expectCollected, expectLiveObjects } from ${sourcePath("test-utils/retention.ts")};
+const { ManualPayload, AutoPayload, manualRefs, autoRefs } = createRequire(import.meta.url)("./mock-payloads.cjs");`;
 
   return {
     "runner.ts": `import Runner from ${JSON.stringify(path.join(repoRoot, "test", "non-isolated-runner.ts"))};
@@ -169,6 +173,11 @@ export default class FixtureRunner extends Runner {
       : Runner.prototype.onAfterRunFiles;
     await cleanup.call(this, files);
     expect(vi.resetModules, "file cleanup restores the native module reset").toBe(resetModules);
+    if (files.some(file => file.filepath.includes("00-resource-free-"))) {
+      for (const name of ["agentDatabaseReaders", "agentDatabaseAsyncResources"]) {
+        expect(Object.hasOwn(globalThis, Symbol.for("openclaw." + name)), "empty file cleanup must not initialize " + name).toBe(false);
+      }
+    }
   }
 }
 `,
@@ -190,14 +199,28 @@ it("applies the first file's mock before loading its production importer", async
   await expect(resolveOpenClawPackageRoot({ cwd: root })).resolves.toBe(root);
 });
 `,
+    "00-resource-free-node.test.ts": `/* @vitest-environment node */
+import { expect, it } from "vitest";
+it("runs a node file without initializing agent database owners", () => {
+  for (const name of ["agentDatabaseReaders", "agentDatabaseAsyncResources"]) {
+    expect(Object.hasOwn(globalThis, Symbol.for("openclaw." + name))).toBe(false);
+  }
+});
+`,
+    "00-resource-free-jsdom.test.ts": `/* @vitest-environment jsdom */
+import { expect, it } from "vitest";
+it("runs a jsdom file without initializing agent database owners", () => {
+  for (const name of ["agentDatabaseReaders", "agentDatabaseAsyncResources"]) {
+    expect(Object.hasOwn(globalThis, Symbol.for("openclaw." + name))).toBe(false);
+  }
+});
+`,
     "01-dep.ts": 'export function flavor(): string {\n  return "real";\n}\n',
     "01-mid.ts": `import { flavor } from "./01-dep.js";
 export function describeFlavor(): string {
   return \`flavor:\${flavor()}\`;
 }
 `,
-    // Evaluate the real importer graph, then fail collection. The following
-    // file must still apply its mock after onAfterRunFiles cleanup.
     "01-a-crash.test.ts": `import "./01-mid.js";
 import { expect } from "vitest";
 await import(${sourcePath("logging/secret-redaction-registry.ts")});
@@ -388,9 +411,6 @@ it("latches console capture and stderr routing", () => {
   expect(process.listeners("warning")).toEqual(warningListeners);
 });
 `,
-    // Production never unwinds those latches: a stdio MCP server or a `--json`
-    // one-shot owns the console until the process exits. The next file must still
-    // see its own console.error spy, not the previous file's stderr forwarder.
     "06-b-console-routing.test.ts": `import { enableConsoleCapture } from ${sourcePath("logging/console.ts")};
 import { loggingState } from ${sourcePath("logging/state.ts")};
 import { expect, it, vi } from "vitest";
@@ -405,14 +425,15 @@ it("starts from unrouted, unpatched console state", () => {
   spy.mockRestore();
 });
 `,
-    // Native require keeps only the constructors stable across module resets.
-    // Plain factory closures avoid vi.fn's separate process-lifetime mock set.
-    // Each census collects and traverses the heap. Run this chain after the
-    // collection-failure pair, before unrelated fixtures grow the shared heap;
-    // keep both presence and release checks without pre-allocation scans.
-    "mock-payloads.cjs": `class ManualPayload { value = "manual"; }
-class AutoPayload extends Date {}
-module.exports = { ManualPayload, AutoPayload };
+    "mock-payloads.cjs": `const manualRefs = [], autoRefs = [];
+class ManualPayload {
+  value = "manual";
+  constructor() { manualRefs.push(new WeakRef(this)); }
+}
+class AutoPayload extends Date {
+  constructor(...args) { super(...args); autoRefs.push(new WeakRef(this)); }
+}
+module.exports = { ManualPayload, AutoPayload, manualRefs, autoRefs };
 `,
     "07-manual-dep.ts": `export function flavor() { return "real"; }
 export const untouched = "original";
@@ -426,13 +447,13 @@ vi.mock("./07-manual-dep.js", () => {
 it("creates a file-owned manual mock payload", async () => {
   const { flavor } = await import("./07-manual-dep.js");
   expect(flavor()).toBe("manual");
-  expect(queryObjects(ManualPayload)).toBe(1);
+  await expectLiveObjects(manualRefs, 1);
 });
 `,
     "01-d-manual-release.test.ts": `import { expect, it } from "vitest";
 ${payloadImports}
 it("releases the previous file manual mock payload", async () => {
-  expect(queryObjects(ManualPayload)).toBe(0);
+  await expectCollected(...manualRefs);
   const { flavor, untouched } = await import("./07-manual-dep.js");
   expect(flavor()).toBe("real");
   expect(untouched).toBe("original");
@@ -468,13 +489,13 @@ vi.mock("./08-auto-dep.js");
 it("creates a file-owned automock payload", async () => {
   const { payload } = await import("./08-auto-dep.js");
   expect(payload.getTime()).toBe(1234);
-  expect(queryObjects(AutoPayload)).toBe(1);
+  await expectLiveObjects(autoRefs, 1);
 });
 `,
     "01-h-auto-release.test.ts": `import { expect, it } from "vitest";
 ${payloadImports}
 it("releases the previous file automock payload", async () => {
-  expect(queryObjects(AutoPayload)).toBe(0);
+  await expectCollected(...autoRefs);
   const { payload } = await import("./08-auto-dep.js");
   expect(payload.getTime()).toBe(1234);
 });
@@ -502,7 +523,9 @@ it(${JSON.stringify(title)}, () => {
     ...mockResolutionFixtureFiles,
     ...mcpManagerFixtureFiles(repoRoot),
     ...controllerStorageFixtureFiles(repoRoot),
+    ...placementAdmissionFixtureFiles(repoRoot),
     ...testApiLifecycleFixtureFiles(repoRoot),
+    ...transportHostFixtureFiles(repoRoot, fixtureRoot),
     ...documentFocusFixtureFiles(),
     ...domResourceFixtureFiles,
     ...agentReaderFixtureFiles(repoRoot, fixtureRoot),
@@ -553,8 +576,6 @@ async function assertCompletion(
 ) {
   expect(child).toMatchObject({ code: 1, exitCode: 1, signalCode: null, killed: false });
 
-  // JSON success/suite totals are not completion evidence: skips look like passed
-  // files, and unhandled errors or process teardown timeouts need native hooks.
   const capture: VitestReportCapture = JSON.parse(
     await fs.readFile(`${expected.reportPath}.capture.json`, "utf8"),
   );
@@ -575,7 +596,7 @@ async function assertCompletion(
     pid: expected.pid,
     root: expected.root,
     processTimedOut: false,
-    ended: { reason: "failed", unhandledErrors: 0, failedModules: 6, suiteErrors: 6 },
+    ended: { reason: "failed", unhandledErrors: 0, failedModules: 7, suiteErrors: 6 },
   });
   const project = {
     name: "non-isolated-runner",
@@ -592,10 +613,10 @@ async function assertCompletion(
 
   expect(report.testResults.map((file) => file.name).toSorted()).toEqual(expected.files);
   expect(report).toMatchObject({
-    numTotalTests: 80,
-    numPassedTests: 79,
+    numTotalTests: 87,
+    numPassedTests: 85,
     numPendingTests: 1,
-    numFailedTests: 0,
+    numFailedTests: 1,
     numTodoTests: 0,
   });
   for (const file of report.testResults) {
@@ -610,9 +631,15 @@ async function assertCompletion(
     const lifecycle = ["09-d-test-api-producer.test.ts", "09-e-test-api-observer.test.ts"].includes(
       name,
     );
+    const timedOut = name === "10-placement-a-timeout.test.ts";
     const count = crashed ? 0 : lifecycle ? 2 : 1;
     expect(file.status, name).toBe(
-      crashed || uncertainMcp || mockedMcpDisposer || failedRunCancellation || failedControllerWrite
+      crashed ||
+        uncertainMcp ||
+        mockedMcpDisposer ||
+        failedRunCancellation ||
+        failedControllerWrite ||
+        timedOut
         ? "failed"
         : "passed",
     );
@@ -638,8 +665,8 @@ async function assertCompletion(
     for (const test of file.assertionResults) {
       expect(test, name).toMatchObject({
         fullName: expect.stringMatching(/\S/u),
-        status: skipped ? "skipped" : "passed",
-        failureMessages: [],
+        status: timedOut ? "failed" : skipped ? "skipped" : "passed",
+        failureMessages: timedOut ? [expect.stringContaining("Test timed out in 50ms")] : [],
       });
     }
   }
@@ -657,7 +684,6 @@ async function verifyRunnerCleanup(signal: AbortSignal) {
       await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
       await fs.writeFile(path.join(root, name), content, "utf8");
     }
-    // External source imports retain their native generation across file cleanup.
     await fs.writeFile(
       path.join(root, "vitest.config.ts"),
       `import { sharedVitestConfig } from ${JSON.stringify(path.join(repoRoot, "test", "vitest", "vitest.shared.config.ts"))};
@@ -704,8 +730,6 @@ export default defineConfig({
       throw error;
     }
 
-    // Replay faults against this one completed child, not new fixture executions.
-    // The same assertion path must reject incomplete proof even with a good summary.
     const capturePath = `${reportPath}.capture.json`;
     const artifacts = [reportPath, capturePath];
     const originals = await Promise.all(artifacts.map((artifact) => fs.readFile(artifact, "utf8")));
@@ -726,8 +750,6 @@ export default defineConfig({
     type Replay = { child: ChildCompletion; report: JsonTestResults; capture: VitestReportCapture };
     const passedFile = ({ report }: Replay) =>
       report.testResults.find((file) => file.status === "passed")!;
-    // Native report-owner tests cover malformed reports and process outcomes.
-    // Keep controls for this fixture's identity, completion, and exact-case proof.
     const faults: [string, (replay: Replay) => void][] = [
       [
         "wrong module project",
@@ -774,8 +796,6 @@ export default defineConfig({
 
 it("cleans every shared runner surface between files", (context) => {
   const run = verifyRunnerCleanup(context.signal);
-  // Timeout rejects Vitest's wrapper before this promise settles. Join it again
-  // at completion so cancellation and fixture writes cannot cross file cleanup.
   context.onTestFinished(() => run);
   return run;
 });

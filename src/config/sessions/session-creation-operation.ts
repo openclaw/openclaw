@@ -1,4 +1,3 @@
-/** Internal creation intent; the Gateway binds the public key to its authenticated namespace. */
 export type SessionCreationOperation = {
   digest: string;
   fingerprint: string;
@@ -13,3 +12,9 @@ export type SessionCreationReceipt = {
   authorization: SessionCreationOperation["authorization"];
   expiresAt: number;
 };
+
+export class SessionEntryCreationNotCommittedError extends Error {
+  constructor(cause: unknown) {
+    super("session entry creation did not commit", { cause });
+  }
+}

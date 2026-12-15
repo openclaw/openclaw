@@ -20,7 +20,6 @@ const tableBlock = {
 };
 const fallbackPayload = {
   text: "Model: anthropic/claude-haiku-4-5\nUptime: 42s\nReference UTC: 12:00",
-  presentation: { title: "Status", blocks: [tableBlock] },
   presentationTextMode: "fallback" as const,
 };
 
@@ -82,6 +81,26 @@ describe("renderPresentationForDelivery", () => {
     expect(rendered).toStrictEqual({ text: fallbackPayload.text });
     expect(handler.renderPresentation).not.toHaveBeenCalled();
   });
+
+  it.each(["", " \t"])(
+    "generates fallback text when native rendering declines a blank authored fallback (%j)",
+    async (text) => {
+      const handler = {
+        presentationCapabilities: { tables: true },
+        renderPresentation: () => null,
+      };
+
+      expect(
+        await renderPresentationForDelivery(handler, {
+          ...fallbackPayload,
+          text,
+          presentation: { title: "Status", blocks: [tableBlock] },
+        }),
+      ).toEqual({
+        text: "Status\n\nSession status (table)\n- Item: Model; Value: anthropic/claude-haiku-4-5",
+      });
+    },
+  );
 
   it.each([true, false])("renders natively with table support: %s", async (tables) => {
     const handler = createHandler({ tables, buttons: true });

@@ -32,7 +32,6 @@ type StateWriteAdmissionOptions = {
   openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission;
 };
 
-/** Check write admission; callers may defer orphan-sidecar recovery until mutation is certain. */
 export function assertOpenClawStateWriteAllowedAtPath(
   options: StateWriteAdmissionOptions,
 ): Promise<void> {
@@ -64,7 +63,6 @@ async function assertWriteAllowed(options: StateWriteAdmissionOptions): Promise<
     assertOwnershipAllowsWrite(read?.ownership ?? null, databasePath, env);
     return;
   }
-  // Offline admission belongs to this process; a child cannot borrow its schema lease.
   if (
     !isLiveStateRead() &&
     !options.openStateSchemaReadAdmission &&
@@ -84,12 +82,12 @@ async function assertWriteAllowed(options: StateWriteAdmissionOptions): Promise<
     );
     return;
   }
-  // Gateway maintenance reads through SQLite itself; only offline inspection preserves artifacts.
   const prepared = isLiveStateRead()
     ? undefined
     : await prepareSqliteReadOnlyLocation(databasePath, {
         preserveSourceArtifacts: true,
         signal: options.signal,
+        reuse: true,
       });
   let readSucceeded = false;
   try {

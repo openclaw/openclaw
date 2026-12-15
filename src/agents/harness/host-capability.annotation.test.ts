@@ -246,7 +246,6 @@ describe("host-owned current admission annotation", () => {
         const unsubscribe = onInternalSessionTranscriptUpdate(updates);
         const pending = f.annotate();
         try {
-          // Publish only after the real selector captured authority, before the real SQLite rewrite.
           await Promise.race([entered.promise, pending]);
           expect(rewriteCall).toHaveBeenCalledOnce();
           await upsertSessionEntryCore(base, {
@@ -375,7 +374,7 @@ describe("host-owned current admission annotation", () => {
         } finally {
           host?.close();
           for (const source of sources) {
-            source.finishPendingInput?.("interrupted");
+            source.finishPendingInput?.("interrupted", "failed");
           }
         }
       },
@@ -707,7 +706,11 @@ describe("host-owned current admission annotation", () => {
           sessionKey: f.target.sessionKey,
           operationalRunInstance: f.admittedRunContext.operationalRunInstance,
           workerTurnClaim: claim,
-          receiptAuthority: () => placements.validateTurnClaim(claim),
+          receiptAuthority: () => {
+            if (!placements.validateTurnClaim(claim)) {
+              throw new Error("worker turn claim is no longer current");
+            }
+          },
         },
         () => f.createHost(),
       );

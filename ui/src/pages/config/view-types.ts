@@ -6,7 +6,6 @@ import type { SettingsMediaDeviceState } from "./view-state.ts";
 import type { TabIconViewProps } from "./view-tab-icon.tsx";
 
 type ConfigPageProps = ReturnType<ReturnType<typeof createConfigPage>["configProps"]>;
-// Async presenters retain their owners' admitted completions.
 type ConfigData = {
   [Key in keyof ConfigPageProps]: Key extends
     | "onSave"
@@ -34,7 +33,8 @@ type ConfigViewOptions = Partial<
     ConfigData,
     | "schemaRead"
     | "onRetrySchema"
-    | "appearanceDisplayReady"
+    | "configReadAccess"
+    | "appearanceDataRequested"
     | "onAppearanceDataNeeded"
     | "mutationAllowed"
     | "openFileAllowed"
@@ -74,6 +74,8 @@ type ConfigViewOptions = Partial<
     | "nativeNotifications"
     | "onNativeNotificationsRequestPermission"
     | "onNativeNotificationsSendTest"
+    | "notificationAgents"
+    | "onNotificationAgentsLoad"
     | "onWebPushSubscribe"
     | "onWebPushUnsubscribe"
     | "onWebPushTest"
@@ -101,15 +103,12 @@ type ConfigViewOptions = Partial<
   webPush?: WebPushSnapshot;
   includeSections?: readonly string[];
   excludeSections?: readonly string[];
-  /** Embedded schema editors can provide their own section chrome. */
   embeddedEditor?: boolean;
-  /** Append Advanced sections without blocking one browser task. */
+  sectionTitle?: string;
   progressive?: boolean;
   sectionPrelude?: JSX.Element;
   renderSection?: (editor: JSX.Element) => JSX.Element;
-  /** `stack` shows every included section on one page, with no section navigation. */
   settingsLayout?: "tabs" | "accordion" | "stack";
-  /** Sections a curated page titles itself; see ConfigFormProps. */
   curatedSections?: ConfigFormProps["curatedSections"];
 };
 

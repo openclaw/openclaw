@@ -1,10 +1,3 @@
-// Suggests changes to the curated recommended-models list: prints a markdown
-// review report ending in a unified diff against the list file.
-//   node --import ./scripts/tsx.mjs scripts/suggest-recommended-models.mts [--list <path>]
-// OPENROUTER_API_KEY enables the usage signal. The ranking is LMArena Agent
-// Arena score, then OpenRouter 30-day usage; the newest served family member
-// without its own Arena row takes the slot of its newest ranked older sibling.
-// NVIDIA's featured list is reported, never ranked; its fetch may fail.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -20,14 +13,11 @@ import { resolveRepoRoot } from "./lib/repo-root.mjs";
 
 const SCRIPT_LABEL = "suggest-recommended-models";
 const DEFAULT_LIST_PATH = "scripts/lib/recommended-models.json";
-// A daily run with a week of overlap, so a skipped day loses nothing.
 const NEW_MODEL_DAYS = 7;
 const NEW_CLASS_PRICE_RATIO = 2;
 const LIST_KEY = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
 const NON_CHAT =
   /embed|(^|[^a-z])tts([^a-z]|$)|transcri|whisper|speech|audio|realtime|moderation|rerank|(^|[-/ .])image|dall-e|imagen|flux|video|(^|[-/])veo|sora|hailuo|(^|[-/])ocr|voice|voxtral|sonic|music|lyria|guard/;
-// Catalog provider that releases each model line. When every one of its rows
-// for a model is deprecated or replaced, the model is retired on every host.
 const FIRST_PARTY_PROVIDERS: Array<[RegExp, string]> = [
   [/^claude-/, "anthropic"],
   [/^(gpt|o\d)/, "openai"],
@@ -86,7 +76,6 @@ const openRouterModelsSchema = z.object({
   data: z.array(
     z.object({
       id: z.string(),
-      // "Vendor: Model"; rankings-daily permaslugs name models by canonical_slug.
       name: z.string(),
       canonical_slug: z.string(),
       created: z.number().optional(),
@@ -119,7 +108,6 @@ const nvidiaFeaturedSchema = z.object({
 type ArenaRow = z.infer<typeof arenaSchema>["rows"][number]["row"];
 type ModelPrice = { input: number; output: number };
 
-/** Every run fetches fresh; a failed or malformed response fails the run. */
 async function fetchJson<T>(
   url: string,
   schema: z.ZodType<T>,
@@ -179,7 +167,6 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
     .map(({ row }) => row)
     .filter((row) => row.category === "overall");
 
-  // Display names resolve dated aliases (mistral-small-2603 is Mistral Small 4).
   const catalogRows = catalog.models.map((model) => ({
     ...model,
     key: canonicalModelKey(model.id, model.name),
@@ -213,8 +200,6 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
     }
   }
 
-  // Gateways label output modality; one non-text label excludes the model
-  // everywhere because catalog rows only carry ids and names.
   const nonChat = new Set([
     ...openRouterModels
       .filter((model) => model.architecture.output_modalities.join(",") !== "text")
@@ -228,7 +213,6 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
       !nonChat.has(key) &&
       !retired.has(key) &&
       LIST_KEY.test(key) &&
-      // Moving aliases name no fixed model.
       !key.endsWith("-latest")
     ) {
       candidates.add(key);
@@ -243,8 +227,6 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
     addCandidate(model.key, model.id);
   }
 
-  // List prices per 1M tokens: the first party's catalog row, else OpenRouter.
-  // Free tiers (zero) say nothing about a model's class.
   const prices = new Map<string, ModelPrice>();
   const notePrice = (key: string, input = 0, output = 0) => {
     if (input > 0 && output > 0 && !prices.has(key)) {
@@ -257,7 +239,6 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
     }
   }
   for (const model of openRouterModels) {
-    // Variant ids (:free, :nitro) carry promotional prices.
     if (model.pricing && !model.id.includes(":")) {
       notePrice(model.key, model.pricing.prompt * 1e6, model.pricing.completion * 1e6);
     }
@@ -279,7 +260,6 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
   const arena = new Map<string, ArenaRow>();
   for (const row of arenaRows) {
     const key = canonicalModelKey(row.model_name);
-    // Effort variants (High, Max) collapse into one model; the best score counts.
     if (!(row.score <= (arena.get(key)?.score ?? -Infinity))) {
       arena.set(key, row);
     }
@@ -301,6 +281,25 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
   }
   const newestOf = (keys: string[]) =>
     keys.reduce((newest, key) => (compareModelRecency(key, newest, releasedAt) > 0 ? key : newest));
+  const known = [...new Set([...candidates, ...curated])];
+  const successors = new Map<string, string>();
+  for (const [family, keys] of families) {
+    const versioned = keys.filter((key) => canonicalModelFamily(key).version.length > 0);
+    if (versioned.length === 0) {
+      continue;
+    }
+    const latest = newestOf(versioned);
+    for (const key of known) {
+      const identity = canonicalModelFamily(key);
+      if (
+        identity.name === family &&
+        identity.version.length > 0 &&
+        compareModelRecency(latest, key, releasedAt) > 0
+      ) {
+        successors.set(key, latest);
+      }
+    }
+  }
   const inherits = new Map<string, string>();
   const effectiveUsage = new Map(usage);
   for (const keys of families.values()) {
@@ -312,17 +311,14 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
     if (arena.has(latest) || ranked.length === 0) {
       continue;
     }
-    const sibling = newestOf(ranked);
-    // A successor with no Arena row of its own takes an Arena-ranked sibling's
-    // slot; with no usage yet, it also takes a usage-ranked sibling's slot. It
-    // counts the sibling's usage too, so it ties at least level and sorts first.
+    const arenaRanked = ranked.filter((key) => arena.has(key));
+    const sibling = newestOf(arenaRanked.length > 0 ? arenaRanked : ranked);
     if (arena.has(sibling) || !usage.has(latest)) {
       inherits.set(latest, sibling);
       effectiveUsage.set(latest, Math.max(usage.get(latest) ?? 0, usage.get(sibling) ?? 0));
     }
   }
   const arenaRowOf = (key: string) => arena.get(inherits.get(key) ?? key);
-  // Usage breaks ties, then successors sort ahead of the sibling they inherit from.
   const byUsage = (a: string, b: string) =>
     (effectiveUsage.get(b) ?? 0) - (effectiveUsage.get(a) ?? 0) ||
     Number(!inherits.has(a)) - Number(!inherits.has(b)) ||
@@ -331,13 +327,14 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
     .filter((key) => arenaRowOf(key))
     .toSorted((a, b) => arenaRowOf(b)!.score - arenaRowOf(a)!.score || byUsage(a, b));
   const scoredKeys = new Set(scored);
-  // Without usage data, curated entries the Arena does not rank keep their order.
   const unscored = rankings
     ? [...candidates]
         .filter((key) => !scoredKeys.has(key) && effectiveUsage.get(key))
         .toSorted(byUsage)
-    : curated.filter((key) => candidates.has(key) && !scoredKeys.has(key));
-  const suggested = [...scored, ...unscored];
+    : [...new Set(curated.map((key) => successors.get(key) ?? key))].filter(
+        (key) => candidates.has(key) && !scoredKeys.has(key),
+      );
+  const suggested = [...scored, ...unscored].filter((key) => !successors.has(key));
 
   const signalOf = (key: string) => {
     const via = inherits.has(key) ? ` via ${inherits.get(key)}` : "";
@@ -388,7 +385,6 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
       "| --- | --- | --- | --- | --- | --- | --- |",
     );
   }
-  const known = [...new Set([...candidates, ...curated])];
   for (const key of newModels) {
     const family = canonicalModelFamily(key).name;
     const older = known.filter(
@@ -423,7 +419,6 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
   if (typeof nvidia === "string") {
     lines.push("Unavailable; see Sources.");
   } else {
-    // Featured ids drop the vendor or dash the version (z-ai/glm-5-3); keys fold both.
     const featured = nvidia["featured-models"]
       .map((model) => ({
         id: model.model,
@@ -441,8 +436,6 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
     }
   }
 
-  // Rank among the entries both lists keep, so additions and removals alone
-  // move nothing; the largest moves come first.
   const kept = curated.filter((key) => suggestedKeys.has(key));
   const keptSuggested = suggested.filter((key) => curatedKeys.has(key));
   const shift = (key: string) => Math.abs(kept.indexOf(key) - keptSuggested.indexOf(key));
@@ -467,16 +460,18 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
   }
 
   const dropped = curated.filter((key) => !suggestedKeys.has(key));
-  lines.push("", "## Gone or deprecated", "");
+  lines.push("", "## Superseded, gone, or deprecated", "");
   if (dropped.length === 0) {
     lines.push("None.");
   }
   for (const key of dropped) {
-    const reason = retired.has(key)
-      ? `retired by its first-party provider${retired.get(key) ? `; replaced by ${retired.get(key)}` : ""}`
-      : candidates.has(key)
-        ? "no Arena score and no OpenRouter usage in the window"
-        : "no host serves it";
+    const reason = successors.has(key)
+      ? `superseded by ${successors.get(key)}; retain only with a specific independent recommendation reason`
+      : retired.has(key)
+        ? `retired by its first-party provider${retired.get(key) ? `; replaced by ${retired.get(key)}` : ""}`
+        : candidates.has(key)
+          ? "no Arena score and no OpenRouter usage in the window"
+          : "no host serves it";
     lines.push(`- ${key}: ${reason}`);
   }
 
@@ -504,7 +499,6 @@ export async function suggestRecommendedModels(args: string[]): Promise<void> {
       listText,
       suggestedText,
     );
-    // Drop jsdiff's "=====" separator so the block reads as a plain unified diff.
     lines.push("```diff", patch.slice(patch.indexOf("---")).trimEnd(), "```");
   }
   process.stdout.write(`${lines.join("\n")}\n`);

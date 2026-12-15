@@ -64,6 +64,27 @@ afterEach(() => {
 });
 
 describe("Gateway self-profile ownership", () => {
+  it("keeps verified GitHub names consistent after loading the editable self profile", async () => {
+    const person: UserProfile = {
+      ...profile,
+      displayName: null,
+      githubIdentity: {
+        login: "octocat",
+        profileUrl: "https://github.com/octocat",
+        avatarUrl: "https://avatars.githubusercontent.com/u/42?v=4",
+      },
+    };
+    gateway.start();
+    current().request.mockResolvedValue({ profile: person });
+    current().testOptions.onHello?.(hello());
+    expect(await gateway.loadSelfProfile()).toEqual(person);
+    expect(gateway.snapshot.selfUser).toMatchObject({
+      name: "octocat",
+      identity: { type: "profile", id: person.id },
+    });
+    expect(person.displayName).toBeNull();
+  });
+
   it.each([false, true])(
     "retains only resolved profileless identity through same-connection drops (retry: %s)",
     async (willRetry) => {
@@ -191,6 +212,32 @@ describe("Gateway self-profile ownership", () => {
       expect((await queued())?.sender).toBeUndefined();
     },
   );
+
+  it("retries a timed-out profile read in the same connection without a user action", async () => {
+    gateway.start();
+    current()
+      .request.mockRejectedValueOnce(
+        new GatewayRequestError({
+          code: "UNAVAILABLE",
+          message: "Request start timed out",
+          retryable: true,
+          retryAfterMs: 45_000,
+        }),
+      )
+      .mockResolvedValue({ profile });
+    current().testOptions.onHello?.(hello());
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(current().request.mock.calls.filter(([method]) => method === "users.self")).toHaveLength(
+      1,
+    );
+    expect(gateway.snapshot.selfUser).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(gateway.snapshot.selfUser?.id).toBe(profile.id);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(current().request.mock.calls.filter(([method]) => method === "users.self")).toHaveLength(
+      2,
+    );
+  });
 
   it.each(["FORBIDDEN", "UNAVAILABLE"])(
     "keeps self reads unidentified on %s and permits retry",

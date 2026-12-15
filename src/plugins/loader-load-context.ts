@@ -10,6 +10,7 @@ import {
   applyTestPluginDefaults,
   createPluginActivationSource,
   normalizePluginsConfig,
+  resolvePreparedPluginRegistrationConfigKey,
   resolveEligibleContextEngineDeclaredOwners,
   resolveEligibleContextEngineOwnerIds,
   withContextEngineOwner,
@@ -19,13 +20,13 @@ import {
 } from "./config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "./installed-plugin-index-install-records.js";
-import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-records.js";
-import { resolvePluginRegistrationConfigKey } from "./loader-registration-config.js";
+import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-record-reader.js";
 import type { PluginLoadOptions, PluginRuntimeSubagentMode } from "./loader-types.js";
 import { getPluginCache } from "./plugin-cache.js";
 import { resolvePluginDiscoveryContext } from "./plugin-control-plane-context.js";
 import { resolvePluginRuntimeArtifactPreference } from "./plugin-runtime-artifact-selection.js";
 import { normalizePluginIdScope } from "./plugin-scope.js";
+import { inheritPreparedSyntheticAuthScope } from "./provider-synthetic-auth.js";
 import { getPluginLoaderCacheState } from "./registry-lifecycle.js";
 import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import { getActivePluginRegistry, getPluginRegistryForContext } from "./runtime.js";
@@ -52,8 +53,6 @@ function buildActivationMetadataHash(params: {
   activationSource: PluginActivationConfigSource;
   autoEnabledReasons: Readonly<Record<string, string[]>>;
 }): string {
-  // Both sides of channels.<id>.enabled steer activation, so an added or flipped
-  // flag must miss the cache instead of reusing a registry built without it.
   const sourceChannelEnablement = Object.entries(
     (params.activationSource.rootConfig?.channels as Record<string, unknown>) ?? {},
   )
@@ -65,7 +64,6 @@ function buildActivationMetadataHash(params: {
       return typeof enabled === "boolean" ? [[channelId, enabled] as const] : [];
     })
     .toSorted(([left], [right]) => left.localeCompare(right));
-  // Registration inputs are keyed separately; source enablement still steers activation.
   const pluginEntryInputs = Object.entries(params.activationSource.plugins.entries)
     .map(([pluginId, { enabled }]) => [pluginId, enabled] as const)
     .toSorted(([left], [right]) => left.localeCompare(right));
@@ -164,7 +162,6 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
       }) as OpenClawConfig)
     : rawActivationSourceConfig;
   const normalized = normalizePluginsConfig(runtimeConfig.plugins);
-  // Identical plugin inputs may share facts; source channel policy keeps its own root config.
   const activationSource = createPluginActivationSource({
     config: activationConfig,
     plugins: runtimeConfig.plugins === activationConfig.plugins ? normalized : undefined,
@@ -191,9 +188,6 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     ? getPluginRegistryRuntime(activeRegistry)
     : undefined;
   const coreGatewayMethodNames = resolveCoreGatewayMethodNames(options);
-  // Config identity cannot prove a custom profile's environment. Only borrow
-  // the process-owned generation; full snapshots cover narrower loads, while
-  // scoped snapshots must match exactly to protect activation boundaries.
   const currentMetadataSnapshot =
     options.metadataSnapshot ??
     (options.installRecords === undefined &&
@@ -214,7 +208,6 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
             })
           : undefined))
       : undefined);
-  // Manifest projections select plugins; the prepared inventory still owns their install ledger.
   const installRecords = {
     ...(options.installRecords ??
       (currentMetadataSnapshot
@@ -227,12 +220,11 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     loadPaths: trustNormalized.loadPaths,
     env,
   });
-  const registrationConfigKey = resolvePluginRegistrationConfigKey({
-    runtimeEntries: normalized.entries,
-    sourceEntries: activationSource.plugins.entries,
+  const registrationConfigKey = resolvePreparedPluginRegistrationConfigKey({
+    runtimeConfig: runtimeConfig.plugins,
+    sourceConfig: activationConfig.plugins,
   });
   const shouldActivate = options.mode !== "cli-metadata" && options.activate !== false;
-  // Staged runtime registration is independent of publishing the process registry.
   const runtimeSideEffects = options.runtimeSideEffects ?? shouldActivate;
   const registrationConfigOrigin = options.registrationConfigOrigin;
   const registrationGeneration =
@@ -270,8 +262,6 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     },
     registrationConfigKey,
     installs,
-    // Supplied candidates own physical source selection even when ids/config match.
-    // Keep the selection facts in the loader key instead of a second hook cache.
     discoverySources: (options.manifestRegistry ? undefined : options.discovery)?.candidates.map(
       (candidate) => [
         candidate.effectivePluginId ?? candidate.idHint,
@@ -312,7 +302,6 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
       modelConfig: resolveRuntimeBindingCacheId(options.runtimeOptions?.modelConfig),
       nodes: resolveRuntimeBindingCacheId(options.runtimeOptions?.nodes),
       subagent: resolveRuntimeBindingCacheId(options.runtimeOptions?.subagent),
-      // Root publication becomes the next donor; only caller-owned handles track donor changes.
       borrowedGatewayRuntime: shouldActivate
         ? undefined
         : resolveRuntimeBindingCacheId(borrowedGatewayRuntime),
@@ -330,7 +319,6 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     ? [activationConfigFingerprint(runtimeConfig), activationConfigFingerprint(activationConfig)]
     : undefined;
   const requestIdentity = JSON.stringify(cacheIdentity);
-  // Routine provider lookups share captured inputs; explicit workspace owners stay distinct.
   const preparedIdentity = registrationSnapshots
     ? JSON.stringify({
         ...cacheIdentity,
@@ -360,7 +348,6 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
       )
       .digest("hex");
   const cacheKey = resolveManifestCacheKey(manifestRegistry);
-  // Cache probes need selection facts only. Capture callbacks' immutable inputs on a miss.
   let captured:
     | {
         cfg: OpenClawConfig;
@@ -372,8 +359,10 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
   const capture = () => {
     if (!captured) {
       const cfg = captureRuntimeConfig(runtimeConfig);
+      if (!shouldResolveRawConfigEnvVars) {
+        inheritPreparedSyntheticAuthScope(rawConfig, cfg);
+      }
       if (registrationGeneration !== undefined && cfg !== runtimeConfig) {
-        // api.config reentry belongs to the load already registering this generation.
         runtimeBindingCacheIds.set(cfg, registrationGeneration);
       }
       const activationSourceConfig =
@@ -412,15 +401,10 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     get activationSource() {
       return capture().activationSource;
     },
-    /** Admits the selected engine's unique eligible owner before any plugin module imports. */
     selectContextEngineOwner(
       manifestPlugins: readonly ContextEngineOwnerMetadata[],
     ): PluginRuntimeLoadContextState["selectedContextEngine"] {
-      const records =
-        currentMetadataSnapshot?.registryIndex.plugins.map((plugin) => ({
-          id: plugin.pluginId,
-          contextEngineIds: plugin.contextEngineIds,
-        })) ?? manifestPlugins;
+      const records = currentMetadataSnapshot?.registryIndex.plugins ?? manifestPlugins;
       const current = capture();
       const engineId = current.normalized.slots.contextEngine;
       const eligibleOwners = resolveEligibleContextEngineOwnerIds(
@@ -445,7 +429,6 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
         plugins: withContextEngineOwner(current.activationSource.plugins, records),
       };
       const selectedOwner = eligibleOwners[0];
-      // Preserve an unresolved declaration without hiding ordinary missing-engine diagnostics.
       return engineId &&
         (current.normalized.contextEngineOwnerId ||
           records.some((plugin) => plugin.contextEngineIds?.includes(engineId)))

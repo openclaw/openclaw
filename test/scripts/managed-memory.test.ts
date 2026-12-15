@@ -83,7 +83,6 @@ it.for([
   if (params.kind === "abort") {
     abort.abort();
   } else {
-    // Invoke only this command's listener; never signal the shared test process.
     const handler = process.listeners("SIGTERM").find((fn) => !previousListeners.has(fn));
     expect(handler).toBeTypeOf("function");
     handler!("SIGTERM");
@@ -243,7 +242,7 @@ it("bounds arguments and preloads without owning deadlines", async () => {
     contained(run, {
       timeoutMs: 1_001,
       args: ["$LITERAL"],
-      env: { NODE_OPTIONS: "--require=workload" },
+      env: { NODE_OPTIONS: "--require=workload", OPENCLAW_MANAGED_MEMORY_SCOPE: "untrusted" },
     }),
   ).resolves.toBe(0);
   expect(run).toHaveBeenCalledWith(

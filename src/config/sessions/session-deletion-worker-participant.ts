@@ -6,7 +6,6 @@ import type { AgentHarnessSessionDeletionMutation } from "../../agents/harness/t
 import { getChildLogger } from "../../logging/logger.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 
-/** Preserve typed participants; adapt legacy cleanup to the acknowledged worker commit. */
 export function resolveSessionDeletionWorkerParticipant(
   mutation: AgentHarnessSessionDeletionMutation,
   sessionKey: string,

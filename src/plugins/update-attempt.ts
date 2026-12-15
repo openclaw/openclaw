@@ -15,7 +15,6 @@ import {
 import { installPluginFromNpmSpec } from "./install.js";
 import { installPluginFromMarketplace } from "./marketplace.js";
 import {
-  formatBetaChannelFallbackOutcomeSuffix,
   resolveExactNpmSpecVersion,
   resolveNewerExactPinnedClawHubDefaultLine,
   resolveNewerExactPinnedNpmDefaultLine,
@@ -118,13 +117,6 @@ export function isClawHubTrustSkippedOutcome(outcome: { status: string; code?: s
   );
 }
 
-type PluginUpdateSpecPlan = {
-  installSpec?: string;
-  recordSpec?: string;
-  fallbackSpec?: string;
-  fallbackLabel?: string;
-};
-
 type PluginUpdateInstallResult =
   | Awaited<ReturnType<typeof installPluginFromNpmSpec>>
   | Awaited<ReturnType<typeof installPluginFromClawHub>>
@@ -152,7 +144,7 @@ type PluginUpdateSuccess = Extract<PluginUpdateInstallResult, { ok: true }>;
 type PluginUpdateAttemptState = {
   activeClawHubInstallSpec?: string;
   npmFallbackSpec?: string;
-  channelFallbackSuffix: string;
+  sourceFallbackSuffix: string;
 };
 
 type PluginUpdateAttemptResult = {
@@ -166,7 +158,7 @@ type PluginUpdateVersionOutcomeParams = {
   result: PluginUpdateSuccess;
   currentVersion?: string;
   nextVersion?: string;
-  channelFallbackSuffix: string;
+  sourceFallbackSuffix: string;
   checkNewerExactPinnedClawHubDefaultLine?: boolean;
   updateChannel?: UpdateChannel;
   timeoutMs?: number;
@@ -259,7 +251,7 @@ export async function buildPluginUpdateVersionOutcome(
     status: unchanged ? "unchanged" : "updated",
     currentVersion: params.currentVersion,
     nextVersion: newer?.version ?? params.nextVersion,
-    message: message + params.channelFallbackSuffix,
+    message: message + params.sourceFallbackSuffix,
   };
 }
 
@@ -274,9 +266,11 @@ export async function runPluginUpdateAttempt(params: {
   timeoutMs?: number;
   workTimeoutMs?: number | null;
   onInstallPolicyWarning?: InstallSafetyOverrides["onInstallPolicyWarning"];
+  onPluginArtifactAccept?: PluginInstallArtifactConsentHandler;
   onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
   expectedIntegrity?: string;
-  clawhubSpecs?: PluginUpdateSpecPlan;
+  retainInstalled?: Parameters<typeof installPluginFromClawHub>[0]["retainInstalled"];
+  clawhubFallbackSpec?: string;
   officialNpmFallback?: { installSpec: string; recordSpec: string; expectedIntegrity?: string };
   trustedSourceLinkedOfficialInstall: boolean;
   expectedReplacementPluginId?: string;
@@ -293,6 +287,7 @@ export async function runPluginUpdateAttempt(params: {
     workTimeoutMs: params.workTimeoutMs,
     ...dryRunOption,
     onInstallPolicyWarning: params.onInstallPolicyWarning,
+    onPluginArtifactAccept: params.onPluginArtifactAccept,
     onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
     expectedPluginId: params.pluginId,
     logger: params.logger,
@@ -300,9 +295,7 @@ export async function runPluginUpdateAttempt(params: {
   if (params.record.source === "npm" && !params.dryRun) {
     params.onNpmInstall();
   }
-  const clawhubFallbackSpec = params.clawhubSpecs?.fallbackSpec;
-  let activeClawHubInstallSpec = params.effectiveSpec;
-  let channelFallbackSuffix = "";
+  let activeClawHubInstallSpec: string | undefined;
   const result: PluginUpdateInstallResult =
     params.record.source === "npm"
       ? await installPluginFromNpmSpec({
@@ -334,25 +327,17 @@ export async function runPluginUpdateAttempt(params: {
       : params.record.source === "clawhub"
         ? await installWithChannelFallback({
             installSpec: params.effectiveSpec ?? `clawhub:${params.record.clawhubPackage!}`,
-            fallbackSpec: clawhubFallbackSpec,
-            install: (spec) =>
-              installPluginFromClawHub({
+            fallbackSpec: params.clawhubFallbackSpec,
+            install: (spec) => {
+              activeClawHubInstallSpec = spec;
+              return installPluginFromClawHub({
                 spec,
                 baseUrl: params.record.clawhubUrl,
+                retainInstalled: params.retainInstalled,
                 ...commonInstallOptions,
-              }),
-            isRetryable: (attempt) => !attempt.ok && isUnavailableClawHubTarget(attempt),
-            onFallback: () => {
-              channelFallbackSuffix = formatBetaChannelFallbackOutcomeSuffix({
-                fallbackLabel: params.clawhubSpecs?.fallbackLabel ?? params.effectiveSpec,
-                fallbackSpec: clawhubFallbackSpec,
-                verb: params.dryRun ? "would use" : "used",
               });
-              params.logger.info?.(
-                `Plugin "${params.pluginId}" has no beta ClawHub release for ${params.clawhubSpecs?.fallbackLabel ?? params.effectiveSpec}; using ${clawhubFallbackSpec} instead. Core update can still complete.`,
-              );
-              activeClawHubInstallSpec = clawhubFallbackSpec;
             },
+            isRetryable: (attempt) => !attempt.ok && isUnavailableClawHubTarget(attempt),
           })
         : params.record.source === "git"
           ? await installPluginFromGitSpec({
@@ -369,12 +354,13 @@ export async function runPluginUpdateAttempt(params: {
     kind: "result",
     result,
     activeClawHubInstallSpec,
-    channelFallbackSuffix,
+    sourceFallbackSuffix: "",
   };
   const fallback = params.officialNpmFallback;
   if (params.record.source !== "clawhub" || !fallback || !activeClawHubInstallSpec) {
     return attempt;
   }
+  let sourceFallbackSuffix = "";
   const selected = await installWithSourceFallback<PluginUpdateAttemptResult>({
     sources: [
       { source: "clawhub", spec: activeClawHubInstallSpec },
@@ -395,11 +381,11 @@ export async function runPluginUpdateAttempt(params: {
           officialNpmFallback: undefined,
         }),
       );
-      return { ...npmAttempt, npmFallbackSpec: fallback.recordSpec, channelFallbackSuffix };
+      return { ...npmAttempt, npmFallbackSpec: fallback.recordSpec, sourceFallbackSuffix };
     },
     result: (entry) => entry.result,
     onFallback: (message) => {
-      channelFallbackSuffix += ` ${message}`;
+      sourceFallbackSuffix = ` ${message}`;
       params.logger.warn?.(message);
     },
   });

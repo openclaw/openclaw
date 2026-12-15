@@ -5,8 +5,8 @@ import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-sup
 import {
   controlUiBundledSettingsStorageKey,
   controlUiE2eWaitTimeoutMs,
-  installMockGateway,
 } from "../../test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
 import { createWorkboardProof, button, makeBoard, makeCard } from "./workboard.e2e.test-support.ts";
 
@@ -76,7 +76,6 @@ suite.define(() => {
         captureMode: engine,
       });
       for (const view of views) {
-        // Native behavior covers both layouts; visual proof keeps every theme/layout pair.
         const themes =
           process.env.OPENCLAW_CAPTURE_UI_PROOF === "1"
             ? (["light", "dark"] as const)
@@ -105,7 +104,7 @@ suite.define(() => {
               },
               { key: controlUiBundledSettingsStorageKey(suite.server.baseUrl), theme },
             );
-            const gateway = await installMockGateway(page, {
+            const gateway = await installNativePluginMockGateway(page, {
               ...workboardUi,
               methodResponses: {
                 "workboard.boards.list": { boards: [board] },
@@ -187,7 +186,6 @@ suite.define(() => {
             );
             await rowActions.click();
             await rowMenu.waitFor({ state: "hidden" });
-            // Pointer focus follows the platform; keyboard toggles retain the trigger.
             await rowActions.focus();
             await rowActions.press("Enter");
             await rowMenu.waitFor({ state: "visible" });
@@ -306,7 +304,7 @@ suite.define(() => {
           cards: windowCards.toSorted((left, right) => left.position - right.position),
           statuses: ["todo"],
         });
-        const gateway = await installMockGateway(page, {
+        const gateway = await installNativePluginMockGateway(page, {
           ...workboardUi,
           methodResponses: {
             "workboard.boards.list": { boards: [windowBoard] },
@@ -369,7 +367,6 @@ suite.define(() => {
         ).toBeCloseTo(toolbarTop, 0);
 
         const settleMeasurements = async () => {
-          // Let real resize and scroll events settle before comparing visual positions.
           for (let frame = 0; frame < 8; frame++) {
             await settleWindow();
           }
@@ -385,7 +382,6 @@ suite.define(() => {
         });
         await settleMeasurements();
         const bottomOffset = await lastCardOffset();
-        // The pinned first card can resize while offscreen without losing the visible bottom card.
         await windowCard("window-0").evaluate((element) => {
           element.style.minHeight = "1000px";
         });
@@ -466,7 +462,6 @@ suite.define(() => {
           await retainedCard.dispose();
         }
 
-        // Reachable same-column gaps exercise logical order; this does not test edge autoscroll.
         for (const drop of [
           { source: "window-27", after: "window-29", before: "window-30", position: 30500 },
           { source: "window-57", after: "window-59", before: null, position: 61000 },
@@ -497,7 +492,6 @@ suite.define(() => {
             const visible = scrollport.getBoundingClientRect();
             return { x: visible.width / 2, y: bounds.bottom - visible.top + 6 };
           });
-          // Both endpoints are visible; scrolling the target rect can move the source under the pointer.
           await sourceCard.dragTo(viewport, { targetPosition, scroll: "none" });
           const request = await gateway.waitForRequest("workboard.cards.move", {
             after: beforeMoves,
@@ -507,7 +501,6 @@ suite.define(() => {
             status: "todo",
             position: drop.position,
           });
-          // Reordering can move the source out of the current rendered window.
           await revealWindowCard(drop.source);
           await expect
             .poll(async () => {

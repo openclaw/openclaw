@@ -3,13 +3,14 @@ import type { DiscordAccountConfig, OpenClawConfig } from "openclaw/plugin-sdk/c
 import { resolveRealtimeVoiceAgentContextInstructions } from "openclaw/plugin-sdk/realtime-bootstrap-context";
 import type { RealtimeVoiceSelectionHandle } from "openclaw/plugin-sdk/realtime-voice";
 import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Client } from "../internal/discord.js";
-import { formatMention } from "../mentions.js";
 import { normalizeDiscordSlug } from "../monitor/allow-list.js";
 import { buildDiscordGroupSystemPrompt } from "../monitor/inbound-context.js";
 import type { DiscordLivePolicyReader } from "../monitor/live-policy.js";
 import { getDiscordRuntime } from "../runtime.js";
+import { formatMention } from "../target-parsing.js";
 import { authorizeDiscordVoiceIngress } from "./access.js";
 import type { VoiceRealtimeSpeakerContext, VoiceSessionEntry } from "./session.js";
 import type { DiscordVoiceSpeakerContextResolver } from "./speaker-context.js";
@@ -40,6 +41,7 @@ function summarizeAgentTurnPayloads(
 
 export async function resolveDiscordVoiceIngressContext(params: {
   readPolicy?: DiscordLivePolicyReader;
+  accountId: string;
   entry: VoiceSessionEntry;
   userId: string;
   cfg: OpenClawConfig;
@@ -75,10 +77,38 @@ export async function resolveDiscordVoiceIngressContext(params: {
   if (!access.ok) {
     return null;
   }
+  const policySpeaker = await params.speakerContext
+    .resolvePolicyIdentity(entry.agentSessionContext.groupSpace, userId)
+    .catch(async (error: unknown) => {
+      logger.warn(`discord voice: policy identity lookup failed: ${formatErrorMessage(error)}`);
+      try {
+        const { sendMessageDiscord } = await import("../send.outbound.js");
+        await sendMessageDiscord(
+          `channel:${entry.channelId}`,
+          `${formatMention({ userId })}, I couldn’t verify your Discord identity for this conversation, so I didn’t process your voice request. Try again. If it keeps happening, ask an admin to check the bot’s access to the destination.`,
+          {
+            cfg: params.cfg,
+            accountId: params.accountId,
+            assertPlatformSendAuthorized: () => {
+              if (entry.sessionLifecycle.status !== "active") {
+                throw new Error("Discord voice session ended before identity notice");
+              }
+            },
+          },
+        );
+      } catch (noticeError) {
+        logger.warn(`discord voice: identity notice failed: ${formatErrorMessage(noticeError)}`);
+      }
+      return null;
+    });
+  if (!policySpeaker) {
+    return null;
+  }
   return {
     extraSystemPrompt: buildDiscordGroupSystemPrompt(access.channelConfig),
     isCurrent: access.isCurrent,
     senderIsOwner: speaker.senderIsOwner,
+    ...policySpeaker,
     speakerLabel: speaker.label,
   };
 }
@@ -131,7 +161,13 @@ export async function runDiscordVoiceAgentTurn(params: {
         messageProvider: DISCORD_VOICE_MESSAGE_PROVIDER,
         accountId: params.accountId,
         extraSystemPrompt: context.extraSystemPrompt,
-        senderIsOwner: context.senderIsOwner,
+        runContext: {
+          ...params.entry.agentSessionContext,
+          channelContext: { chat: { voiceChannelId: params.entry.channelId } },
+          senderId: params.userId,
+          senderName: context.senderName,
+          senderUsername: context.senderUsername,
+        },
         allowModelOverride: Boolean(voiceModel),
         model: voiceModel,
         toolsAllow: params.toolsAllow,

@@ -1,7 +1,4 @@
-import {
-  findNormalizedProviderValue,
-  normalizeProviderId,
-} from "@openclaw/model-catalog-core/provider-id";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   asPositiveSafeInteger,
   floorPositiveFiniteNumber as readPositiveInteger,
@@ -9,6 +6,8 @@ import {
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
+import { resolveVendorModelFacts } from "../agents/bundled-model-identity-facts.js";
+import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { parseConfiguredModelVisibilityEntries } from "../agents/model-selection-shared.js";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
@@ -21,8 +20,8 @@ import {
 import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
-  SELF_HOSTED_DEFAULT_MAX_TOKENS,
 } from "../agents/self-hosted-provider-defaults.js";
+import { resolveMergedModelProviderEntry } from "../config/model-provider-config.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
@@ -35,15 +34,17 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { readParsedField } from "../utils/string-readers.js";
 import { recordLiveServingContextLimit } from "./provider-catalog-expiry.js";
-import type { ProviderCatalogContext } from "./types.js";
+import type { ProviderCatalogContext, ProviderCatalogOutcome } from "./types.js";
 
 const log = createSubsystemLogger("plugins/self-hosted-provider-discovery");
 
-// Self-hosted provider base URLs are user-supplied and untrusted. Cap discovery
-// bodies before parsing so a hostile or buggy endpoint cannot exhaust memory.
 const SELF_HOSTED_DISCOVERY_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const SELF_HOSTED_RUNTIME_CONTEXT_MAX_MODELS = 200;
 const SELF_HOSTED_RUNTIME_CONTEXT_CONCURRENCY = 8;
+
+export function resolveSelfHostedModelReasoning(modelId: string): boolean {
+  return resolveVendorModelFacts({ id: modelId })?.reasoning ?? false;
+}
 
 type OpenAICompatibleModelDiscoveryRow = {
   model: Record<string, unknown>;
@@ -56,6 +57,7 @@ type OpenAICompatibleModelDiscoveryResult =
       health: "ready" | "loading" | "unknown";
       rows: OpenAICompatibleModelDiscoveryRow[];
       fetchedAt: number;
+      matchedLocalListener?: true;
     }
   | { kind: "unreachable"; error: unknown }
   | { kind: "http-error"; path: string; status: number }
@@ -96,7 +98,7 @@ function buildSelfHostedDiscoveryHeaders(params: {
 
 async function fetchSelfHostedDiscoveryJson(params: {
   url: string;
-  requestPolicy: ReturnType<typeof resolveProviderRequestPolicyConfig>;
+  requestPolicy: Awaited<ReturnType<typeof resolveDiscoveryRequestPolicy>>;
   acceptJson?: boolean;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -110,12 +112,14 @@ async function fetchSelfHostedDiscoveryJson(params: {
     const request = {
       url: params.url,
       init: {
+        ...(params.requestPolicy.sameOriginOnly ? { mode: "same-origin" as const } : {}),
         headers: omitNullRequestHeaders(
           params.acceptJson
             ? { Accept: "application/json", ...params.requestPolicy.headers }
             : params.requestPolicy.headers,
         ),
       },
+      capture: params.requestPolicy.capture,
       policy: resolveProviderTransportSsrFPolicy({ ...params.requestPolicy, url: params.url }),
       dispatcherPolicy,
       timeoutMs: params.timeoutMs,
@@ -180,7 +184,6 @@ function resolveRuntimePropsUrl(params: { serverBaseUrl: string; modelId?: strin
   return url.toString();
 }
 
-/** Guarded model-row discovery for OpenAI-compatible self-hosted servers. */
 async function discoverOpenAICompatibleModelRows(
   params: OpenAICompatibleLocalModelsParams,
 ): Promise<OpenAICompatibleModelDiscoveryResult> {
@@ -188,6 +191,21 @@ async function discoverOpenAICompatibleModelRows(
   const inferredServerBaseUrl = inferenceBaseUrl.replace(/\/v1$/u, "");
   const serverBaseUrl = (params.serverBaseUrl ?? inferredServerBaseUrl).replace(/\/+$/, "");
   const timeoutMs = params.timeoutMs ?? 5_000;
+  if (params.localListenerArgument) {
+    const { localListenerHasArgument } = await import("../infra/ports-inspect.js");
+    if (
+      !(await localListenerHasArgument(
+        new URL(inferenceBaseUrl),
+        params.localListenerArgument,
+        params.signal,
+      ))
+    ) {
+      return {
+        kind: "unreachable",
+        error: new Error("Local provider listener does not match the requested app"),
+      };
+    }
+  }
   const requestPolicy = await resolveDiscoveryRequestPolicy(params, inferenceBaseUrl);
   const request = {
     ...params,
@@ -249,8 +267,6 @@ async function discoverOpenAICompatibleModelRows(
         modelList = { kind: "invalid-response", path: candidate.path, error };
       }
     }
-    // A root endpoint may serve a web app instead of a model list. Try the
-    // inference endpoint, while keeping auth and service failures terminal.
     if (
       modelList.kind === "success" ||
       (modelList.kind === "http-error" && modelList.status !== 404)
@@ -302,14 +318,22 @@ async function discoverOpenAICompatibleModelRows(
     });
   }
 
-  return { kind: "success", health, rows, fetchedAt: Date.now() };
+  return {
+    kind: "success",
+    health,
+    rows,
+    fetchedAt: Date.now(),
+    ...(params.localListenerArgument ? { matchedLocalListener: true as const } : {}),
+  };
 }
 
 type OpenAICompatibleLocalModelsParams = {
   baseUrl: string;
-  /** Resolve only this configured provider's headers and transport settings for setup discovery. */
-  configuredProvider?: { config: OpenClawConfig; id: string };
-  /** Revalidate the caller's live authority immediately before each request. */
+  configuredProvider?: {
+    config: OpenClawConfig;
+    id: string;
+    catalogDeclaration?: ModelProviderConfig;
+  };
   beforeRequest?: () => void;
   allowPrivateNetwork?: boolean;
   serverBaseUrl?: string;
@@ -319,6 +343,7 @@ type OpenAICompatibleLocalModelsParams = {
   healthPath?: string;
   modelsPathOrder?: "inference" | "server-first";
   routerModelProps?: boolean;
+  localListenerArgument?: { flag: string; value: string };
   contextWindow?: number;
   discoverRuntimeContext?: boolean;
   maxTokens?: number;
@@ -327,6 +352,8 @@ type OpenAICompatibleLocalModelsParams = {
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   rawResult?: boolean;
+  onDiscoveryResult?: (result: OpenAICompatibleModelDiscoveryResult) => void;
+  captureServingLimits?: boolean;
 };
 
 async function resolveDiscoveryRequestPolicy(
@@ -334,10 +361,10 @@ async function resolveDiscoveryRequestPolicy(
   baseUrl: string,
 ) {
   const configured = params.configuredProvider;
-  const source = configured?.config.models?.providers?.[configured.id];
+  const source =
+    configured?.catalogDeclaration ?? configured?.config.models?.providers?.[configured.id];
   let provider: ModelProviderConfig | undefined;
-  if (configured && source) {
-    // Resolve a private transport projection so persisted SecretRefs remain intact.
+  if (configured && source && (source.headers || source.request)) {
     provider = structuredClone({
       baseUrl,
       models: [],
@@ -377,16 +404,23 @@ async function resolveDiscoveryRequestPolicy(
         }
       : undefined,
   );
-  return resolveProviderRequestPolicyConfig({
+  const resolved = resolveProviderRequestPolicyConfig({
     provider: configured?.id,
     baseUrl,
     allowPrivateNetwork: params.allowPrivateNetwork,
     providerHeaders: buildSelfHostedDiscoveryHeaders(params),
     request,
   });
+  return {
+    ...resolved,
+    sameOriginOnly: Boolean(configured?.catalogDeclaration && request),
+    capture:
+      request && resolved.headers
+        ? { sensitiveRequestHeaderNames: Object.keys(resolved.headers) }
+        : undefined,
+  };
 }
 
-/** Discovers normalized model configs from a conventional OpenAI-compatible endpoint. */
 export function discoverOpenAICompatibleLocalModels(
   params: OpenAICompatibleLocalModelsParams & { rawResult: true },
 ): Promise<OpenAICompatibleModelDiscoveryResult>;
@@ -407,6 +441,22 @@ export async function discoverOpenAICompatibleLocalModels(
       params.contextWindow === undefined && params.discoverRuntimeContext !== false,
     propsTimeoutMs: params.propsTimeoutMs ?? 2_500,
   });
+  params.onDiscoveryResult?.(result);
+  if (result.kind === "success" && (!params.rawResult || params.captureServingLimits)) {
+    for (const { model } of result.rows) {
+      const id = normalizeOptionalString(model.id);
+      const tokens = asPositiveSafeInteger(model.max_model_len);
+      if (id && tokens !== undefined) {
+        recordLiveServingContextLimit({
+          id,
+          api: "openai-completions",
+          baseUrl: params.baseUrl,
+          tokens,
+          observedAt: result.fetchedAt,
+        });
+      }
+    }
+  }
   if (params.rawResult) {
     return result;
   }
@@ -438,21 +488,7 @@ export async function discoverOpenAICompatibleLocalModels(
     if (!modelId) {
       return [];
     }
-    // max_model_len describes the serving instance, not the model training window.
-    // Do not promote defaults, generic metadata, or malformed values to live ceilings.
-    const servingTokens = model.max_model_len;
-    if (
-      typeof servingTokens === "number" &&
-      Number.isSafeInteger(servingTokens) &&
-      servingTokens > 0
-    ) {
-      recordLiveServingContextLimit({
-        id: modelId,
-        api: "openai-completions",
-        baseUrl: params.baseUrl,
-        tokens: servingTokens,
-      });
-    }
+    const servingTokens = asPositiveSafeInteger(model.max_model_len);
     const meta = asOptionalRecord(model.meta);
     const parentId = normalizeOptionalString(model.parent);
     const parentContextWindow =
@@ -461,6 +497,12 @@ export async function discoverOpenAICompatibleLocalModels(
     const runtimeContextTokens =
       readPositiveInteger(generationSettings?.n_ctx) ?? readPositiveInteger(props?.n_ctx);
     const parameterCount = asPositiveSafeInteger(model.parameterCount);
+    const contextWindow =
+      params.contextWindow ??
+      readPositiveInteger(meta?.n_ctx_train) ??
+      readOpenAICompatibleContextWindow(model) ??
+      parentContextWindow ??
+      SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
     const modelConfig: ModelDefinitionConfig = {
       id: modelId,
       name:
@@ -469,37 +511,42 @@ export async function discoverOpenAICompatibleLocalModels(
         normalizeOptionalString(model.name) ??
         modelId,
       ...(parameterCount !== undefined ? { parameterCount } : {}),
-      reasoning: /r1|reason|think|deepseek[-_]?v4|nemotron-3[-_](?:nano|super|ultra)\b/i.test(
-        modelId,
-      ),
+      reasoning: resolveSelfHostedModelReasoning(modelId),
       input: ["text"],
       cost: SELF_HOSTED_DEFAULT_COST,
-      contextWindow:
-        params.contextWindow ??
-        readPositiveInteger(meta?.n_ctx_train) ??
-        readOpenAICompatibleContextWindow(model) ??
-        parentContextWindow ??
-        SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
-      maxTokens: params.maxTokens ?? SELF_HOSTED_DEFAULT_MAX_TOKENS,
+      contextWindow,
+      maxTokens:
+        params.maxTokens ??
+        resolveDefaultModelMaxTokens(
+          Math.min(
+            contextWindow,
+            runtimeContextTokens ?? contextWindow,
+            servingTokens ?? contextWindow,
+          ),
+        ),
       ...(runtimeContextTokens ? { contextTokens: runtimeContextTokens } : {}),
     };
     return [modelConfig];
   });
 }
 
+export type SelfHostedModelListingStatus = "ready" | "failed";
+
 export async function discoverOpenAICompatibleSelfHostedProvider<
   T extends Record<string, unknown>,
 >(params: {
   ctx: ProviderCatalogContext;
   providerId: string;
-  buildProvider: (params: { apiKey?: string; baseUrl?: string }) => Promise<T>;
-}): Promise<{ provider: T & { apiKey: string } } | null> {
-  const configuredProvider = findNormalizedProviderValue(
-    params.ctx.config.models?.providers,
-    params.providerId,
-  );
-  const configuredBaseUrl = normalizeOptionalString(configuredProvider?.baseUrl);
-  if (configuredProvider) {
+  buildProvider: (params: {
+    apiKey?: string;
+    baseUrl?: string;
+    configuredEntry?: ReturnType<typeof resolveMergedModelProviderEntry>;
+  }) => Promise<T>;
+  listing?: () => SelfHostedModelListingStatus | undefined;
+}): Promise<{ provider: T & { apiKey: string }; outcomes?: ProviderCatalogOutcome[] } | null> {
+  const configuredEntry = resolveMergedModelProviderEntry(params.ctx.config, params.providerId);
+  const configuredBaseUrl = normalizeOptionalString(configuredEntry?.providerConfig.baseUrl);
+  if (configuredEntry) {
     const visibility = parseConfiguredModelVisibilityEntries({ cfg: params.ctx.config });
     if (!visibility.providerWildcards.has(normalizeProviderId(params.providerId))) {
       return null;
@@ -509,13 +556,23 @@ export async function discoverOpenAICompatibleSelfHostedProvider<
   if (!apiKey) {
     return null;
   }
+  const built = await params.buildProvider({
+    apiKey: discoveryApiKey,
+    ...(configuredEntry ? { configuredEntry } : {}),
+    ...(configuredBaseUrl ? { baseUrl: configuredBaseUrl } : {}),
+  });
+  const listing = params.listing?.();
   return {
-    provider: {
-      ...(await params.buildProvider({
-        apiKey: discoveryApiKey,
-        ...(configuredBaseUrl ? { baseUrl: configuredBaseUrl } : {}),
-      })),
-      apiKey,
-    },
+    provider: { ...built, apiKey },
+    ...(listing
+      ? {
+          outcomes: [
+            {
+              provider: params.providerId,
+              status: listing === "ready" ? "ready" : "unavailable",
+            } satisfies ProviderCatalogOutcome,
+          ],
+        }
+      : {}),
   };
 }

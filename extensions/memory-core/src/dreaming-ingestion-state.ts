@@ -64,10 +64,9 @@ export type DailyIngestionState = {
 export type SessionIngestionFileState = {
   mtimeMs: number;
   size: number;
-  /** Canonical hash of the full exported snapshot described by lineCount. */
   contentHash: string;
   lineCount: number;
-  /** Consumption cursor within that snapshot; it may trail lineCount. */
+  entryIdsHash?: string;
   lastContentLine: number;
   excludedReason?: string;
 };
@@ -159,6 +158,7 @@ export async function readSessionIngestionState(
       asNonNegativeFiniteNumber(Math.floor(Number(file.lastContentLine))) ?? 0;
     return {
       contentHash: typeof file.contentHash === "string" ? file.contentHash.trim() : "",
+      ...(typeof file.entryIdsHash === "string" ? { entryIdsHash: file.entryIdsHash } : {}),
       lineCount,
       lastContentLine: Math.min(lineCount, lastContentLine),
       ...(typeof file.excludedReason === "string" && file.excludedReason.trim()
@@ -213,7 +213,6 @@ export async function writeSessionIngestionState(
   try {
     await Promise.all(writes);
   } finally {
-    // Checkpoint writes must settle before a failed sweep releases its workspace lock.
     await Promise.allSettled(writes);
   }
 }

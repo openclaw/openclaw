@@ -3,7 +3,6 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import { LOCAL_WORKSPACE_CONTENT_BATCH } from "./local-workspace-cas.js";
 
-/** Called by the existing workspace maintenance owner, using its admission and shutdown drain. */
 export async function sweepLocalWorkspaceManifests(params: {
   signal: AbortSignal;
   assertCurrent: () => void;
@@ -25,6 +24,9 @@ export async function sweepLocalWorkspaceManifests(params: {
     { assertCurrent },
   );
   assertCurrent();
+  if (epoch === null) {
+    return;
+  }
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
     { type: "localWorkspace.sweepCandidates", input: { epoch } },
@@ -57,4 +59,9 @@ export async function sweepLocalWorkspaceManifests(params: {
     );
     assertCurrent();
   }
+  await runOpenClawStateWorkerOperation(
+    context,
+    (scope) => scope.execute({ type: "localWorkspace.finishSweep", input: { epoch } }),
+    { assertCurrent },
+  );
 }

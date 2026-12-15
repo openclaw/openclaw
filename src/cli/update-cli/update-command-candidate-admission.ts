@@ -1,10 +1,12 @@
 import os from "node:os";
 import path from "node:path";
+import { resolveStateDir } from "../../config/paths.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import {
   runUpdateCandidateAdmission,
   type UpdateCandidateAdmissionResult,
 } from "../../infra/update-candidate-admission.js";
+import { resolveUpdateCandidateAdmissionTimeoutMs } from "../../infra/update-candidate-snapshot.js";
 import { canResolveRegistryVersionForPackageTarget } from "../../infra/update-global.js";
 import { resolveUpdateInstallRoot } from "../../infra/update-install-root.js";
 import { recordUpdateRunPhase, recordUpdateRunStep } from "../../infra/update-run-ledger.js";
@@ -60,7 +62,6 @@ export function createUpdateCandidateAdmissionReport(
   };
 }
 
-/** Inspect before lifecycle scripts, including when fresh state cannot yet host update history. */
 export async function inspectStagedUpdateCandidateAdmission(
   params: CandidateAdmissionParams & {
     candidateRoot: string;
@@ -75,7 +76,6 @@ export async function inspectStagedUpdateCandidateAdmission(
     if (!installTarget) {
       throw new Error("Candidate admission requires the resolved package installation.");
     }
-    // The child cannot attest the installed supervisor's ancestry or handoff exception.
     await inspectUpdateManagedServices({
       ...target,
       roots: [target.root],
@@ -113,7 +113,14 @@ export async function inspectStagedUpdateCandidateAdmission(
       assertCurrent: params.assertCurrent,
       nodeRunner,
       env: process.env,
-      timeoutMs: prepared.timeoutMs,
+      timeoutMs:
+        prepared.timeoutMs ??
+        (await resolveUpdateCandidateAdmissionTimeoutMs({
+          config: target.configSnapshot.config,
+          stateDir: resolveStateDir(process.env),
+          env: process.env,
+          stepTimeoutMs: params.timeoutMs,
+        })),
       admission: opts.admission,
       context: {
         protocol: 1,
@@ -160,7 +167,6 @@ export async function inspectStagedUpdateCandidateAdmission(
   });
 }
 
-/** Publish a buffered decision only after the installed process admits its history owner. */
 export function applyUpdateCandidateAdmission(params: {
   target: Target;
   opts: UpdateCommandOptions;
@@ -233,7 +239,6 @@ export function applyUpdateCandidateAdmission(params: {
   }
 }
 
-/** Stage once; the installed process retains service and execution authority. */
 export async function withUpdateCandidateAdmission<T>(
   params: CandidateAdmissionParams & {
     assertCurrent: () => void;
@@ -260,7 +265,6 @@ export async function withUpdateCandidateAdmission<T>(
       return await execute(stage);
     };
     if (params.candidateAdmission) {
-      // A command keeps its admitted candidate; concurrent config edits are best effort.
       apply(params.candidateAdmission);
       return await execute(params.stagedPackage);
     }

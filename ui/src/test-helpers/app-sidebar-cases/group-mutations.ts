@@ -278,9 +278,9 @@ describe("AppSidebar group mutation collapsed state", () => {
   it.each([false, true])(
     "leaves group deletion retryable after cancellation or reconnect (%s)",
     async (reconnected) => {
-      const { sidebar, harness, gatewayHarness } = await mountCollapsedGroup({});
+      const { sidebar, provider, harness, gatewayHarness } = await mountCollapsedGroup({});
       const toast = reconnected
-        ? document.body.appendChild(document.createElement("openclaw-toast-host"))
+        ? provider.appendChild(document.createElement("openclaw-toast-host"))
         : null;
       await toast?.updateComplete;
       await selectGroupMenuAction(sidebar, "delete-group");
@@ -311,9 +311,12 @@ describe("AppSidebar group mutation collapsed state", () => {
         });
         await waitForFast(() =>
           expect(toast.querySelector(".app-toast__message")?.textContent).toBe(
-            'Gateway connection replaced before "Alpha" was deleted. Try again.',
+            "The connection changed before “Alpha” was deleted.",
           ),
         );
+        expect(toast.parentElement).toBe(provider);
+        expect(toast.querySelector(".app-toast__description")?.textContent).toBe("Try again.");
+        expect(toast.querySelector('.app-toast[role="alert"]')).not.toBeNull();
         toast.remove();
       }
     },
@@ -367,7 +370,7 @@ describe("AppSidebar group mutation collapsed state", () => {
     gatewayHarness.publish({
       hello: {
         auth: { role: "operator", scopes: ["operator.write"] },
-        features: { methods: ["sessions.groups.put"] },
+        features: { methods: ["sessions.groups.create"] },
       } as ApplicationGatewaySnapshot["hello"],
     });
     await sidebar.updateComplete;

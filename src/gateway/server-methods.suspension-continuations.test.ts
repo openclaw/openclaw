@@ -2,6 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import {
+  prepareGatewaySuspend,
+  resetGatewaySuspendCoordinatorForLifecycleRestart,
+} from "../infra/gateway-suspend-coordinator.js";
 import { NODE_WORKER_ENVIRONMENT_STOP_COMMAND } from "../infra/node-commands.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../infra/node-runner-inventory.js";
 import {
@@ -36,12 +40,24 @@ afterEach(async () => {
   try {
     await Promise.all(managerCleanups.splice(0).map(async (close) => await close()));
   } finally {
+    resetGatewaySuspendCoordinatorForLifecycleRestart();
     resetGatewayWorkAdmission();
   }
 });
 
-function closeAdmission(mode: "suspension" | "restart signal" | "restart drain" | "direct close") {
-  if (mode === "restart signal") {
+function closeAdmission(
+  mode: "suspension" | "prepared drain" | "restart signal" | "restart drain" | "direct close",
+) {
+  if (mode === "prepared drain") {
+    expect(
+      prepareGatewaySuspend({
+        requestId: "pending-completion",
+        drain: true,
+        pauseScheduling: () => {},
+        resumeScheduling: () => {},
+      }),
+    ).toMatchObject({ status: "ready", activeCount: 1, writeCustody: [] });
+  } else if (mode === "restart signal") {
     expect(beginGatewayRestartSignalAdmission()).not.toBeNull();
   } else if (mode === "restart drain") {
     markGatewayRestartDraining();
@@ -206,6 +222,7 @@ describe("draining Gateway completion ownership", () => {
   it.for([
     { mode: "suspension", method: "exec.approval.resolve" },
     { mode: "restart signal", method: "approval.resolve" },
+    { mode: "prepared drain", method: "approval.resolve" },
   ] as const)(
     "admits only an exact live approval continuation through $method during $mode",
     async ({ mode, method }, testContext) => {
@@ -237,6 +254,15 @@ describe("draining Gateway completion ownership", () => {
       expectRejected(wrong);
       expect(handler).not.toHaveBeenCalled();
 
+      if (mode === "prepared drain") {
+        const lookup = (id: string) =>
+          call("approval.get", { id }, ({ respond }) => respond(true, manager.getLiveSnapshot(id)));
+        expectRejected(await lookup("approval-unrelated"));
+        expect(await lookup("approval-owned")).toHaveBeenCalledWith(
+          true,
+          expect.objectContaining({ id: "approval-owned" }),
+        );
+      }
       const accepted = await call(method, { id: "approval-owned", ...shape }, handler);
       expect(accepted).toHaveBeenCalledWith(true, { applied: true });
       await expect(owner).resolves.toBe("allow-once");
@@ -258,8 +284,6 @@ describe("draining Gateway completion ownership", () => {
       manager.request({ id: "question-owned", questions: questionChoices, timeoutMs: 60_000 });
     });
     root.release();
-    // question.request returns before question.waitAnswer begins. The pending
-    // question itself retains the exact admitted root across that RPC boundary.
     expect(getActiveGatewayRootWorkCount()).toBe(1);
     const answer = manager.waitAnswer("question-owned");
     closeAdmission("restart drain");
@@ -314,7 +338,6 @@ describe("draining Gateway completion ownership", () => {
         ...request,
         onResolved: () => {
           manager.reset();
-          // The second producer was admitted before drain, independently of the old question.
           replacement = replacementRoot.run(async () => {
             manager.request(request);
           });
@@ -351,7 +374,8 @@ describe("draining Gateway completion ownership", () => {
     }
   });
 
-  it("admits only the registered node's exact live progress and result during suspension", async () => {
+  const nodeModes = ["suspension", "prepared drain"] as const;
+  it.each(nodeModes)("settles only the live node invoke during %s", async (mode) => {
     const node = createClient("node");
     const registry = new NodeRegistry({
       resolveCurrentPairingState: async () => ({
@@ -385,7 +409,7 @@ describe("draining Gateway completion ownership", () => {
       "node invocation finished before its dispatch became ready",
     );
     expect(getActiveGatewayRootWorkCount()).toBe(1);
-    const suspension = closeAdmission("suspension");
+    const suspension = closeAdmission(mode);
 
     try {
       const ignored = await call(
@@ -453,8 +477,6 @@ describe("restart lifecycle completion ownership", () => {
           return handleNodeInvokeProgress(options);
         },
       );
-      // Lifecycle invokes have no stream consumer, but authenticated progress
-      // still records execution and prevents a contradictory not-ready replay.
       expect(progressed).toHaveBeenCalledWith(true, { ok: true, ignored: true }, undefined);
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       if (mode !== "direct close") {

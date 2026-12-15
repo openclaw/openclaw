@@ -13,7 +13,6 @@ export const sessionPullRequestStateIcons = {
   closed: "gitPullRequestClosed",
 } as const;
 
-/** All session surfaces put active work before merged/closed history. */
 export function orderSessionPullRequests<T extends { state?: PullRequestState }>(
   requests: readonly T[],
 ): T[] {
@@ -32,32 +31,35 @@ export function primarySessionPullRequest(requests: readonly ControlUiSessionPul
   return undefined;
 }
 
-export type SessionDisplayPullRequest = Omit<ControlUiSessionPullRequest, "state"> & {
-  state?: ControlUiSessionPullRequest["state"];
+export type SessionDisplayPullRequest = (
+  | ControlUiSessionPullRequest
+  | (Omit<ControlUiSessionPullRequest, "state"> & { state?: undefined })
+) & {
+  taskOnly?: true;
   sourceSessionKey?: string;
   sourceAgentId?: string;
 };
 
-/** Presentation only: task results never become evidence that the current branch was published. */
 export function displaySessionPullRequests(
   snapshot: ControlUiSessionPullRequestSnapshot | undefined,
 ): SessionDisplayPullRequest[] {
   const requests = new Map<string, SessionDisplayPullRequest>();
   for (const task of snapshot?.taskPullRequests ?? []) {
-    requests.set(task.url, {
+    const receipt = {
       owner: task.owner,
       repo: task.repo,
       number: task.number,
       branch: task.branch,
       url: task.url,
       title: task.title ?? `${task.owner}/${task.repo}#${task.number}`,
-      ...task.pullRequest,
+      taskOnly: true as const,
       sourceSessionKey: task.sourceSessionKey,
       sourceAgentId: task.sourceAgentId,
-    });
+    };
+    requests.set(task.url, task.pullRequest ? { ...receipt, ...task.pullRequest } : receipt);
   }
   for (const request of snapshot?.pullRequests ?? []) {
-    requests.set(request.url, { ...requests.get(request.url), ...request });
+    requests.set(request.url, { ...requests.get(request.url), ...request, taskOnly: undefined });
   }
   return orderSessionPullRequests([...requests.values()]);
 }

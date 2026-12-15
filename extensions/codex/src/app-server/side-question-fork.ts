@@ -22,6 +22,7 @@ import {
   resolveCodexNativeHookRelayEvents,
   resolveCodexNativeHookRelayTtlMs,
 } from "./native-hook-relay.js";
+import type { CodexNativeToolNames } from "./native-model-input-tools.js";
 import type { ParentRegistrationHandle } from "./native-subagent-monitor-types.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
@@ -71,6 +72,7 @@ type SideQuestionRelayPreparation = NativeHookRelayCommandPlan & {
 
 export async function prepareCodexSideQuestionRelay(params: {
   relay: SideQuestionRelayPreparation | undefined;
+  nativeToolNames: CodexNativeToolNames;
   events: readonly NativeHookRelayEvent[];
   options: CodexRunAttemptOptions["nativeHookRelay"];
   assertCurrent: () => void;
@@ -80,6 +82,7 @@ export async function prepareCodexSideQuestionRelay(params: {
   return params.relay
     ? buildCodexNativeHookRelayConfig({
         relay: params.relay,
+        nativeToolNames: params.nativeToolNames,
         events: params.events,
         hookTimeoutSec: params.options?.hookTimeoutSec,
         clearOmittedEvents: true,
@@ -104,7 +107,6 @@ export function registerCodexSideQuestionRelay(
     | "requirePreToolUse"
     | "ttlMs"
     | "command"
-    | "preToolUseLoopDetection"
     | "agentId"
     | "sessionId"
     | "sessionKey"
@@ -130,7 +132,6 @@ export function registerCodexSideQuestionRelay(
     ...(sideParams.sessionKey ? { sessionKey: sideParams.sessionKey } : {}),
     ...(sideParams.cfg ? { config: sideParams.cfg } : {}),
     ...(channelId ? { channelId } : {}),
-    preToolUseLoopDetection: params.appServer.loopDetectionPreToolUseRelay,
     requirePreToolUse: params.denyToolCalls,
     ttlMs: resolveCodexNativeHookRelayTtlMs({
       explicitTtlMs: params.options.ttlMs,
@@ -147,8 +148,6 @@ export async function acquireCodexSideQuestionClient(
   parentClientId: string | undefined,
   clientOptions: CodexAppServerClientOptions,
 ) {
-  // A fresh acquisition can select another physical client (auth/profile/runtime key differs).
-  // Cache-parity state and private inference context belong to the parent's recorded owner.
   const parentLease = denyToolCalls
     ? await retainSharedCodexAppServerClientByInstanceId(parentClientId, {
         signal: clientOptions.abandonSignal,
@@ -163,7 +162,6 @@ export async function acquireCodexSideQuestionClient(
   return { client, parentLease };
 }
 
-/** Replays parent settings and owns the child inference and native model-source custody. */
 export class CodexSideQuestionFork {
   private readonly settings;
   private inferenceContext: { generation: string; release: () => void } | undefined;
@@ -177,7 +175,6 @@ export class CodexSideQuestionFork {
   }
 
   threadParams(nativeHookRelayConfig: JsonObject | undefined): CodexThreadForkParams {
-    // Hosted search executes upstream of PreToolUse, so the native relay cannot deny it.
     const config = {
       ...mergeCodexThreadConfigs(this.settings.thread.config ?? undefined, nativeHookRelayConfig),
       web_search: "disabled",
@@ -222,8 +219,6 @@ export class CodexSideQuestionFork {
         assertCurrent,
       });
     }
-    // The prefix generation is not model authority. Admit this distinct
-    // root thread under the side run before its first native request.
     const modelSource = hostCapabilities.retainSourceAuthority?.();
     try {
       const configurationQualification = getCodexInferenceThreadQualification(

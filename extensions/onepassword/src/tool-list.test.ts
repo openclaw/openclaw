@@ -107,7 +107,6 @@ describe("onepassword list with SQLite grants", () => {
 
   it.each([false, true])("validates stored corruption (selected: %s)", async (selected) => {
     const key = grantKey("selected");
-    // Seed malformed storage before reads or writes can publish a cached postimage.
     const { insert } = storedRows();
     insert(key, selected ? "{" : JSON.stringify(grant("selected")));
     insert("unrelated", "{");

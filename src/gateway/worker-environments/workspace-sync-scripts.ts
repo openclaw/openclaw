@@ -72,7 +72,8 @@ if [ -n "$author_email" ]; then git config user.email "$author_email"; fi
 `;
 
 export const WORKSPACE_MANIFEST_PROGRAM = String.raw`const crypto = require("node:crypto");
-const fs = require("node:fs");
+const fs = manifestFilesystem;
+const captureDiagnostics = require("node:diagnostics_channel").channel("openclaw.workspace.capture.step");
 const path = require("node:path");
 ${WORKSPACE_PATH_EXCLUSIONS_JS}
 ${WORKSPACE_HASH_MEMO_JS}
@@ -85,7 +86,7 @@ const requestedManifestDigest = process.argv[3] === "resolve" ? process.argv[4] 
 const publishedManifestDigest = process.argv[3] === "publish" ? process.argv[4] : null;
 const memoMode = process.argv.at(-1) === "memo-v1";
 const priorManifestDigests = [
-  ...new Set(process.argv.slice(4).filter((value) => value && value !== "memo-v1")),
+  ...new Set(process.argv.slice(4).filter((value) => value && value !== "memo-v1" && !value.startsWith("memo:"))),
 ];
 const MAX_WORKSPACE_GIT_CANDIDATES = ${MAX_WORKSPACE_GIT_CANDIDATES};
 const MAX_WORKSPACE_INVENTORY_ENTRIES = ${MAX_WORKSPACE_INVENTORY_ENTRIES};
@@ -96,6 +97,7 @@ const entriesByPath = new Map();
 let inventoryPathBytes = 0;
 let eligibleBytes = 0;
 const usedHashMemo = new Map();
+const capturedHashMemo = new Map();
 const metrics = {
   contentHashCount: 0,
   memoHitCount: 0,
@@ -126,6 +128,26 @@ function readHashMemo() {
   return new Map(entries);
 }
 const hashMemo = readHashMemo();
+// Snapshot artifacts contain only stat identities and hashes, never file contents.
+// The node OS/user is trusted, as for worker state; this is not an authenticity
+// seal against code that can rewrite the node's own files or process memory.
+// Block-level forks preserve inode/timestamps; a changed device or stat fact misses.
+// Accept same-size, same-mtime, same-ctime edits, as with the in-process memo.
+const memoFiles = [
+  ...priorManifestDigests.map((digest) => path.join(process.env.HOME, ".openclaw-worker", "manifests", digest + ".memo")),
+  ...process.argv.slice(4).filter((value) => value.startsWith("memo:")).map((value) => value.slice(5)),
+];
+for (const memoFile of memoFiles) {
+  try {
+    const saved = JSON.parse(readManifestFile(memoFile));
+    if (!Array.isArray(saved) || saved.length > MAX_WORKSPACE_INVENTORY_ENTRIES || saved.some((entry) =>
+      !Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string" ||
+      !/^worker:\d+:\d+:\d+:\d+:\d+$/.test(entry[0]) || typeof entry[1] !== "string" || !/^[a-f0-9]{64}$/.test(entry[1]))) continue;
+    for (const [identity, hash] of saved) if (!hashMemo.has(identity)) hashMemo.set(identity, hash);
+  } catch {
+    // Missing, corrupt or unreadable optional memo: verify by hashing instead.
+  }
+}
 ${REMOTE_WORKSPACE_MANIFEST_CANONICAL_JS}
 // A staging operation can create .git in a plain workspace. Only the admitted
 // Git base enables build-cache projection; filesystem metadata is not admission.
@@ -176,7 +198,7 @@ function addEntry(relative) {
   const absolute = path.join(root, relative);
   let stats;
   try {
-    stats = fs.lstatSync(absolute);
+    stats = fs.lstatSync(absolute, { bigint: true });
   } catch (error) {
     if (error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return;
     throw error;
@@ -184,11 +206,19 @@ function addEntry(relative) {
   recordNode(relative, absolute, stats);
 }
 function recordNode(relative, absolute, stats) {
-  const mode = stats.mode & 0o777;
+  const mode = Number(stats.mode & 0o777n);
   if (stats.isDirectory()) {
     recordEntry(relative, { path: relative, type: "directory", mode });
   } else if (stats.isFile()) {
-    recordEntry(relative, { path: relative, type: "file", mode, size: stats.size, sha256: null });
+    const identity = workspaceStatIdentity("worker", stats);
+    const reusable = workspaceCtimeIsReusable(stats.ctimeNs, Date.now());
+    const sha256 = reusable ? hashMemo.get(identity) : undefined;
+    recordEntry(relative, { path: relative, type: "file", mode, size: Number(stats.size), sha256: sha256 ?? null });
+    if (sha256) {
+      capturedHashMemo.set(identity, sha256);
+      usedHashMemo.set(identity, sha256);
+      metrics.memoHitCount += 1;
+    }
   } else if (stats.isSymbolicLink()) {
     const target = fs.readlinkSync(absolute);
     if (target.includes("\\") || path.posix.isAbsolute(target) || path.win32.parse(target).root) {
@@ -238,7 +268,7 @@ function walk(relativeDirectory) {
   for (const name of names.toSorted(comparePathNames)) {
     const relative = relativeDirectory ? relativeDirectory + "/" + name : name;
     const absolute = path.join(root, relative);
-    const stats = fs.lstatSync(absolute);
+    const stats = fs.lstatSync(absolute, { bigint: true });
     if (stats.isDirectory()) {
       if (!walk(relative)) {
         hasDerivedEntry = true;
@@ -254,7 +284,7 @@ function comparePathNames(left, right) {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 async function nulPaths(args) {
-  const value = await readManifestGit(root, ["ls-files", "-z", ...args], MAX_WORKSPACE_INVENTORY_PATH_BYTES);
+  const value = await readManifestGit(root, ["-c", "core.fsmonitor=false", "ls-files", "-z", ...args], MAX_WORKSPACE_INVENTORY_PATH_BYTES);
   const paths = value.toString("utf8").split("\0").filter(Boolean);
   if (paths.length > MAX_WORKSPACE_GIT_CANDIDATES) {
     fail("worker workspace has too many Git path candidates");
@@ -389,6 +419,11 @@ async function hashFiles(entries) {
       if (entry.type !== "file") {
         continue;
       }
+      if (entry.sha256) {
+        openedBytes += entry.size;
+        if (openedBytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES) fail("worker workspace manifest exceeds its eligible byte limit");
+        continue;
+      }
       const absolute = path.join(root, entry.path);
       const startedAtMs = Date.now();
       let handle;
@@ -431,6 +466,7 @@ async function hashFiles(entries) {
         entry.mode = Number(after.mode & 0o777n);
         entry.size = Number(after.size);
         entry.sha256 = sha256;
+        capturedHashMemo.set(identity, sha256);
         if (reusable) usedHashMemo.set(identity, sha256);
       } catch (error) {
         stop(error);
@@ -516,18 +552,44 @@ async function main() {
   }
   const ignoredPaths = await initializeBuildCacheInputs();
   assertManifestCurrent();
-  if (eligibleOnly) {
+  // Git owns input eligibility, including authenticated staged inputs. Results
+  // additionally retain authored artifacts without enrolling unrelated ignored files.
+  if (eligibleOnly || requestedBaseCommit) {
     for (const relative of await eligiblePaths(ignoredPaths)) addWithParents(relative);
+    if (!eligibleOnly) {
+      const absolute = path.join(root, ".artifacts");
+      const stats = fs.lstatSync(absolute, { throwIfNoEntry: false, bigint: true });
+      if (stats && (!stats.isDirectory() || walk(".artifacts"))) {
+        recordNode(".artifacts", absolute, stats);
+      }
+    }
   } else {
     walk("");
   }
   const entries = [...entriesByPath.values()];
   assertSerializedManifestBudget(requestedBaseCommit, entries);
+  const hashStartedAt = captureDiagnostics.hasSubscribers ? performance.now() : 0;
   await hashFiles(entries);
+  if (captureDiagnostics.hasSubscribers) captureDiagnostics.publish({ step: "content hash pass", elapsedMs: performance.now() - hashStartedAt, contentHashCount: metrics.contentHashCount, memoHitCount: metrics.memoHitCount });
   preserveWindowsFileModes(entries, manifestRoot);
   const manifest = serializeManifest(requestedBaseCommit, entries);
   assertManifestCurrent();
   const digest = publishManifest(manifestRoot, manifest);
+  // Keep the full bounded inventory locally; transport memos retain their smaller cap.
+  // Record recent hashes too, but the existing ctime safety window still gates reuse.
+  const memoPath = path.join(manifestRoot, digest + ".memo");
+  const temporaryMemo = memoPath + "." + process.pid + "." + crypto.randomBytes(4).toString("hex");
+  try {
+    const saved = JSON.stringify([...capturedHashMemo]);
+    if (Buffer.byteLength(saved) <= MAX_WORKSPACE_MANIFEST_BYTES) {
+      fs.writeFileSync(temporaryMemo, saved, { flag: "wx", mode: 0o600 });
+      fs.renameSync(temporaryMemo, memoPath);
+    }
+  } catch {
+    console.warn("Workspace hash memo could not be saved; future verification will rehash");
+  } finally {
+    fs.rmSync(temporaryMemo, { force: true });
+  }
   const manifestRef = "sha256:" + digest;
   if (memoMode) {
     const memo = selectWorkerWorkspaceHashMemoEntries(
@@ -551,6 +613,7 @@ export function createRemoteWorkspaceManifestScript(
 ): string {
   return String.raw`const childProcess = require("node:child_process");
 const MAX_WORKSPACE_HASH_MEMO_BYTES = ${maxHashMemoBytes};
+const manifestFilesystem = require("node:fs");
 ${WORKSPACE_MANIFEST_PROGRAM}
 function readManifestInput() { return fs.readFileSync(0, "utf8"); }
 function assertManifestCurrent() {}

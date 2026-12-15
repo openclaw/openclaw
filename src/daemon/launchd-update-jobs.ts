@@ -9,7 +9,7 @@ import {
   resolveGatewayLaunchAgentLabel,
 } from "./constants.js";
 import { isCurrentProcessLaunchdServiceLabel } from "./launchd-current-service.js";
-import { execLaunchctl } from "./launchd-exec.js";
+import { execLaunchctl, formatLaunchctlResultDetail } from "./launchd-exec.js";
 import { assertValidLaunchAgentLabel } from "./launchd-label.js";
 import { readLaunchAgentProgramArgumentsFromFile } from "./launchd-plist.js";
 import { resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
@@ -39,8 +39,6 @@ function normalizeOpenClawUpdateLaunchdLabelCandidate(
     return null;
   }
   const trimmed = label.trim();
-  // Manual update jobs include a timestamp-like suffix and should be cleaned up
-  // without matching arbitrary ai.openclaw labels.
   if (
     trimmed.startsWith(OPENCLAW_UPDATE_LAUNCHD_LABEL_PREFIX) ||
     MANUAL_UPDATE_LAUNCHD_LABEL_PATTERN.test(trimmed)
@@ -153,10 +151,10 @@ export async function findStaleOpenClawUpdateLaunchdJobs(
   }
   const result = await execLaunchctl(["list"]);
   if (result.code !== 0) {
-    return [];
+    throw new Error(
+      `launchctl list failed (exit ${result.code}): ${formatLaunchctlResultDetail(result)}`,
+    );
   }
-  // Never report the active gateway label as stale even when a wrapper exposes
-  // update-like launchd metadata through the current environment.
   const jobs: StaleOpenClawUpdateLaunchdJob[] = [];
   for (const { requiresMetadata, ...job } of parseLaunchctlListOpenClawUpdateJobCandidates(
     result.stdout,
@@ -182,8 +180,6 @@ export async function disableCurrentOpenClawUpdateLaunchdJob(
   if (!candidate || process.platform !== "darwin") {
     return false;
   }
-  // Detached handoffs preserve the configured label, so only launchd-backed
-  // current-process identity may turn the ambient marker into proof.
   const trustCurrentEnvMarker = isCurrentProcessLaunchdServiceLabel(candidate.label, env);
   if (
     candidate.requiresMetadata &&

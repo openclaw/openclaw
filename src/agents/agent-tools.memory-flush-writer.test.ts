@@ -35,6 +35,7 @@ vi.mock("../logger.js", async (importOriginal) => {
 import "./test-helpers/fast-bash-tools.js";
 import "./test-helpers/fast-coding-tools.js";
 import "./test-helpers/fast-openclaw-tools.js";
+import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { MemoryFlushToolsUnavailableError } from "./agent-tools.memory-flush.js";
 import type { OpenClawCodingToolsOptions } from "./agent-tools.options.js";
@@ -198,6 +199,16 @@ describe("memory flush writer availability", () => {
         empty ? { persistenceToolNames: [] } : {},
       ),
     ).toThrow(MemoryFlushToolsUnavailableError);
+  });
+
+  it("rejects a writer that is listed but refused on this turn", () => {
+    const refused = gateAgentToolExecution(
+      persistenceTool(),
+      "save_memory is outside the tools this run allows. Do not retry save_memory.",
+    );
+    setPluginToolMeta(refused, { pluginId: "memory-provider", optional: false });
+
+    expect(() => assembleProviderFlush([refused])).toThrow(MemoryFlushToolsUnavailableError);
   });
 
   it.each([

@@ -1,5 +1,5 @@
-import path from "node:path";
 import { probeSqlite } from "../../node-sqlite-capabilities.mjs";
+import { absoluteBunSqliteLibraryPath } from "./bun-sqlite-library-probe.js";
 import { ensureSqliteLibrarySelected } from "./bun-sqlite-library.js";
 
 export async function readRuntimeProbeInfo(runtime: "node" | "bun", standaloneRoot?: string) {
@@ -17,7 +17,7 @@ export async function readRuntimeProbeInfo(runtime: "node" | "bun", standaloneRo
     try {
       const selection = ensureSqliteLibrarySelected({ standaloneRoot });
       if ("path" in selection) {
-        sqliteLibraryPath = path.resolve(selection.path);
+        sqliteLibraryPath = absoluteBunSqliteLibraryPath(selection.path);
       }
     } catch (error) {
       sqliteSelectionError = error instanceof Error ? error.message : String(error);
@@ -28,11 +28,8 @@ export async function readRuntimeProbeInfo(runtime: "node" | "bun", standaloneRo
       const { DatabaseSync } = await import("node:sqlite");
       sqliteProbe = probeSqlite(DatabaseSync);
       sqliteVersion = sqliteProbe.version;
-    } catch {
-      // An unavailable built-in is a capability result, not a failed process launch.
-    }
+    } catch {}
   }
-  // Node exposes this configure flag, but @types/node omits it from ProcessConfig.
   const variables:
     | (NodeJS.ProcessConfig["variables"] & {
         readonly node_shared_sqlite?: boolean | string;

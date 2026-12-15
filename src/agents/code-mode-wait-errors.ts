@@ -7,11 +7,12 @@ import { ToolInputError } from "./tools/common.js";
 
 function codeModeWaitRunUnavailableMessage(ctx: ToolSearchToolContext): string {
   const entries = ctx.catalogRef?.current?.entries ?? [];
-  // Resolve the effective binding before selecting the core tool so client shadows win.
   const processTool =
     !ctx.toolExecutionAllow || isToolExecutionAllowed(ctx.toolExecutionAllow, "process")
       ? createCodeModeCatalogBindings(
-          entries.map((entry) => compactToolSearchCatalogEntry(entry)),
+          entries
+            .filter((entry) => entry.source !== "mcp")
+            .map((entry) => compactToolSearchCatalogEntry(entry)),
         ).find((entry) => entry.id === "openclaw:core:process")
       : undefined;
   return (
@@ -24,7 +25,6 @@ function codeModeWaitRunUnavailableMessage(ctx: ToolSearchToolContext): string {
   );
 }
 
-/** Resolves the parked run one wait may resume; only its own agent run and session may. */
 export function resolveCodeModeWaitRun(runId: string, ctx: ToolSearchToolContext) {
   if (resumingRunIds.has(runId)) {
     throw new ToolInputError(

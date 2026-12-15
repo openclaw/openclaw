@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import {
   packControlUiLocaleArtifact,
@@ -11,6 +12,7 @@ import { CONTROL_UI_LOCALE_ENTRIES } from "../../scripts/lib/control-ui-i18n-con
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   acceptsWorkflowPaths,
+  evaluateWorkflow,
   readWorkflow,
   runGit,
   type WorkflowStep,
@@ -105,7 +107,6 @@ async function createFixture() {
   put(root, "scripts/control-ui-i18n.ts", "generator policy\n");
   put(root, "source/input.txt", [...original]);
   for (const locale of locales) {
-    put(root, "ui/src/i18n/.i18n/glossary." + locale + ".json", "[]\n");
     for (const assets of assetRoots) {
       put(root, assets + "/" + locale + ".tm.jsonl", "");
       put(root, assets + "/" + locale + ".meta.json", metadata(locale));
@@ -115,7 +116,6 @@ async function createFixture() {
   const identity = { sourceCommit, runId: "123", runAttempt: "1" };
   for (const locale of locales) {
     for (const assets of assetRoots) {
-      // Artifact transport owns opaque bytes; actual translation is proved by the finalizer suite.
       put(root, assets + "/" + locale + ".tm.jsonl", workerMemory(locale));
       put(
         root,
@@ -125,7 +125,6 @@ async function createFixture() {
     }
     await packControlUiLocaleArtifact({ root, directory, locale, identity });
   }
-  // A new finalizer checkout has canonical metadata and memory, never workers' files.
   runGit(root, ["restore", "--worktree", "--", ...assetRoots]);
   return {
     root,
@@ -183,7 +182,33 @@ it("rejects a replacement history before importing matching artifact envelopes",
   expect(runGit(f.root, ["status", "--porcelain"])).toBe("");
 });
 
-it.each(["canonical", "metadata", "glossary", "policy", "ownership"])(
+it("invalidates a moved generator without fetching historical blobs", async () => {
+  const f = await createFixture();
+  const oldPath = "scripts/control-ui-i18n.ts";
+  const oldBlob = runGit(f.root, ["rev-parse", "HEAD:" + oldPath]);
+  runGit(f.root, ["mv", oldPath, "scripts/moved.ts"]);
+  put(f.root, "scripts/moved.ts", "generator policy\nnow\n");
+  const sourceCommit = commit(f.root, "move generator");
+  runGit(f.root, ["config", "uploadpack.allowFilter", "true"]);
+
+  const root = tempDirs.make("locale-filtered-");
+  runGit(root, ["init", "--quiet", "--initial-branch=main"]);
+  runGit(root, ["remote", "add", "origin", pathToFileURL(f.root).href]);
+  runGit(root, ["fetch", "--quiet", "--filter=blob:none", "origin", "main"]);
+  runGit(root, ["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+  runGit(root, ["config", "diff.renames", "true"]);
+  runGit(root, ["remote", "set-url", "origin", path.join(root, "offline")]);
+  const missing = () => runGit(root, ["rev-list", "--objects", "HEAD", "--missing=print"]);
+  expect(missing()).toContain("?" + oldBlob);
+  await expect(restoreControlUiLocaleArtifacts({ ...f, root, locales })).resolves.toEqual({
+    sourceCommit,
+    invalidated: locales,
+  });
+  expect(missing()).toContain("?" + oldBlob);
+  expect(runGit(root, ["status", "--porcelain"])).toBe("");
+});
+
+it.each(["canonical", "metadata", "policy", "ownership"])(
   "discards worker memory when %s changes without overwriting canonical inputs",
   async (change) => {
     const f = await createFixture();
@@ -191,8 +216,6 @@ it.each(["canonical", "metadata", "glossary", "policy", "ownership"])(
       put(f.root, svMemory, workerMemory("sv").replace("Behåll", "Korrigerad"));
     } else if (change === "metadata") {
       put(f.root, svMetadata, metadata("sv", { fallbackKeys: ["keep"] }));
-    } else if (change === "glossary") {
-      put(f.root, "ui/src/i18n/.i18n/glossary.sv.json", [{ source: "Keep", target: "Korrigerad" }]);
     } else if (change === "policy") {
       put(f.root, "scripts/control-ui-i18n.ts", "new generator policy");
     } else {
@@ -243,14 +266,66 @@ it("refuses producer fallbacks and a checkout outside the bound source", async (
   ).rejects.toThrow("checkout differs");
 });
 
-it("uses only same-run transport and the unchanged terminal publisher", () => {
-  expect(workflow.permissions).toEqual({ contents: "read" });
-  for (const sourcePath of [
+it("serializes push reconciliation with scheduled publication", () => {
+  const group = workflow.concurrency.group;
+  expect(evaluateWorkflow(group, { eventName: "push" })).toBe(
+    evaluateWorkflow(group, { eventName: "schedule" }),
+  );
+  expect(workflow.concurrency).toMatchObject({ queue: "max", "cancel-in-progress": false });
+});
+
+it.each(["control-ui", "native-app"])(
+  "keeps commit ancestry without historical blob downloads in the %s finalizer",
+  (owner) => {
+    const steps: WorkflowStep[] = readWorkflow(`.github/workflows/${owner}-locale-refresh.yml`).jobs
+      .finalize.steps;
+    const checkouts = steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+    expect(checkouts.length).toBeGreaterThan(0);
+    for (const checkout of checkouts) {
+      expect(checkout.with).toMatchObject({ "fetch-depth": 0, filter: "blob:none" });
+    }
+  },
+);
+
+it("ignores plugin test edits but detects moves across the locale input boundary", () => {
+  const root = tempDirs.make("locale-plugin-inputs-");
+  runGit(root, ["init", "--quiet"]);
+  const empty = runGit(root, ["write-tree"]);
+  const moves = [
+    ["extensions/example/api.test.ts", "extensions/example/api.ts"],
+    ["extensions/example/browser/panel.test.tsx", "extensions/example/browser/panel.tsx"],
+  ] as const;
+  for (const [test] of moves) {
+    put(root, test, test);
+  }
+  runGit(root, ["add", "."]);
+  const tests = runGit(root, ["write-tree"]);
+  for (const [test, source] of moves) {
+    runGit(root, ["mv", test, source]);
+  }
+  const sources = runGit(root, ["write-tree"]);
+  const inputs = moves.map(([, source]) => source);
+  for (const file of [
+    ...moves.flat(),
     "extensions/beam/src/http.ts",
     "extensions/example/browser/styles.css",
   ]) {
-    expect(acceptsWorkflowPaths(workflow.on.push.paths, [sourcePath]), sourcePath).toBe(true);
+    expect(acceptsWorkflowPaths(workflow.on.push.paths, [file]), file).toBe(true);
   }
+  for (const job of ["publisher-preflight", "finalize"]) {
+    const steps: WorkflowStep[] = workflow.jobs[job].steps;
+    const publisher = steps.find((step) => step.uses === "./.github/actions/publish-generated-pr");
+    const paths = String(publisher?.with?.["invalidation-paths"]).trim().split("\n");
+    const changed = (from: string, to: string) =>
+      runGit(root, ["diff", "--name-only", from, to, "--", ...paths]);
+    expect(changed(empty, tests), job).toBe("");
+    expect(changed(tests, sources), job).toBe(inputs.join("\n"));
+    expect(changed(sources, tests), job).toBe(inputs.join("\n"));
+  }
+});
+
+it("uses only same-run transport and the unchanged terminal publisher", () => {
+  expect(workflow.permissions).toEqual({ contents: "read" });
   const finalize: WorkflowStep[] = workflow.jobs.finalize.steps;
   expect(finalize.find((step) => step.uses?.startsWith("actions/checkout@"))?.with?.ref).toBe(
     "${{ github.event.repository.default_branch }}",

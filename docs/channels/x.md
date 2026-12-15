@@ -15,16 +15,17 @@ pairing prompt.
 Each X conversation is a group thread identified by its `conversation_id`.
 The agent receives the triggering mention together with available ancestors,
 conversation posts, and quoted posts. The original mention remains the
-user-visible message. Replies can include native images, GIFs, and MP4 videos.
+user-visible message. A new X session takes its title from the first addressed request,
+not the original post. Later mentions keep that title or any name you set.
+Replies can include native images, GIFs, and MP4 videos.
 DMs, original posts, likes, and follows are not supported.
 
 ## Setup
 
-The plugin is bundled with builds that include `extensions/x`. To add it to an
-OpenClaw 2026.9.8 installation from a local checkout:
+From the root of an OpenClaw checkout that includes `extensions/x`, install the bundled X plugin by ID:
 
 ```bash
-openclaw plugins install --link ./extensions/x
+pnpm openclaw plugins install x
 ```
 
 Use an X confidential OAuth2 application and authorize the bot account with
@@ -179,12 +180,18 @@ Runtime queue acknowledgments and steering refusal notices are posted without a
 model success tag. These notices report the actual admission decision; they do
 not declare that the agent's work succeeded.
 
+Replies delivered after a queued mention or helper completion use the same
+success-tag requirement. They are withheld if the author's access tier has
+changed. Withheld replies on these delivery paths are logged with
+`delivery=routed`; they do not send a failure-route notice.
+
 Without a failure route, withheld replies are discarded and logged as
 `reply withheld post=<id> reason=<failure|error|unclassified> route=none`. With
 `failureRoute`, OpenClaw sends a notice through the target channel's normal
 outbound delivery: the mention's post URL, the author's handle, and a redacted
-summary of at most 500 characters. Delivery is best-effort; a failed notice is
-logged with its result and never falls back to X.
+summary of at most 500 characters. The summary is text only. Mentions, attachment
+directives, reply tags, Markdown images, and local file links in it are not acted on. Delivery is
+best-effort; a failed notice is logged with its result and never falls back to X.
 
 ```json5
 {
@@ -392,6 +399,10 @@ root directory, or selected skills. Maintainers keep their existing sessions,
 tools, and work-session replies. Guest replies may cite documentation URLs, but
 OpenClaw never appends a work-session link to a guest reply.
 
+Guest thread context keeps the triggering mention. Supplemental posts must have
+explicitly public author metadata and must not be withheld. This excludes
+supplemental posts from protected accounts the bot follows.
+
 ### Repository containment
 
 Tool names alone do not confine filesystem reads. Configure the X front-door
@@ -479,17 +490,24 @@ allowlist makes subsequent mentions guests when guest mode is on.
 | `poll`   | Polls the mentions endpoint using the user-context token.                                                                 |
 
 The default is `auto`. Streaming lists existing subscriptions with the app-only
-`bearerToken`, then creates a missing `post.mention.create` subscription for the
-bot with its OAuth2 user access token (refreshed from `refreshToken`). Mention
-subscriptions require the user to grant `tweet.read`. The persistent
-`GET /2/activity/stream` connection uses the app-only bearer token, as specified
+`bearerToken`, then creates missing `post.mention.create` and `post.reply.create`
+subscriptions for the bot with its OAuth2 user access token (refreshed from
+`refreshToken`). Both subscriptions require the user to grant `tweet.read`. The
+persistent `GET /2/activity/stream` connection uses the app-only bearer token, as specified
 by [X's Activity Stream API](https://docs.x.com/x-api/activity/activity-stream).
 
-Streaming reads `post.mention.create` events from X's `data.payload` envelope,
-checks that the post addresses the bot, and ignores blank keep-alives. Other
-event types do not create inbound turns; delivered `post.*` events still count
+Streaming reads mention and direct-reply events from X's `data.payload` envelope,
+checks that the post addresses the bot, and ignores blank keep-alives.
+[X's event contract](https://docs.x.com/x-api/activity/introduction#post-events)
+excludes implicit reply mentions from `post.mention.create`; `post.reply.create`
+covers direct replies to the bot's posts, not replies to replies. Protected-account
+posts are not delivered by the Activity API. The mentions backfill remains necessary.
+Other event types do not create inbound turns; delivered `post.*` events still count
 toward the budget. It reconnects with backoff after a stalled or disconnected
-stream.
+stream. Reconnect delays start at one second and double up to 60 seconds for
+consecutive failed connections; a successful connection resets the delay. The
+25-second idle check lets buffered reads run after a local event-loop stall
+before disconnecting the stream.
 Each connection runs a mentions backfill with the user token from the saved
 cursor, then repeats it every `events.pollSeconds × 4`
 (minimum 60 seconds, default 240 seconds) while streaming. This safety backfill
@@ -497,11 +515,17 @@ recovers mentions missed by the stream. Only completed backfill pages advance
 the cursor, so newer stream events cannot hide older missed mentions. Post IDs
 deduplicate stream and polling events.
 
-After three consecutive unparseable mention events or malformed lines, the
+Connection timing logs separate `backoff`, `budget-preflight`, `budget-check`,
+`response-headers`, and `first-byte`, with elapsed milliseconds for each step.
+The first two budget steps run before opening the stream. Connected status means
+response headers and a readable body are available; it does not wait for the first
+byte or catch-up poll. The first-byte duration starts after the headers arrive.
+
+After three consecutive unparseable mention/reply events or malformed lines, the
 plugin logs one warning and shows it in the channel status `message`. Blank
 keep-alives and intentionally ignored event types do not count toward this
 warning. It includes the event type and top-level keys, without post content.
-The next parseable mention event clears the warning.
+The next parseable mention/reply event clears the warning.
 
 Stopping or reloading an account cancels subscription setup and event reception
 cleanly, without reporting caller cancellation as a transport failure.

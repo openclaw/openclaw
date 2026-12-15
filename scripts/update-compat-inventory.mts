@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { extract as extractTar } from "tar";
+import { extract as extractTar } from "tar/raw";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { resolveNpmJsonEntries, resolveNpmJsonString } from "./lib/npm-json-output.mts";
 import { compareReleaseVersions, parseReleaseVersion } from "./lib/release-version.mjs";
@@ -13,6 +13,7 @@ import {
   parseUpdateCompatibilityInventory,
   recordUpdateCompatibilityRelease,
   readUpdateCompatibilityInventory,
+  writeUpdateCompatibilityChunks,
   type UpdateCompatibilityInventory,
 } from "./lib/update-compat-chunks.mts";
 import { supportsUpdateSchemas } from "./lib/update-compat-contract.mjs";
@@ -133,7 +134,6 @@ function checkRegistryCoverage(inventory: UpdateCompatibilityInventory, output: 
     throw new Error("npm returned invalid OpenClaw dist-tags; expected latest and beta versions");
   }
   const taggedVersions: string[] = [];
-  // Extended-stable installs follow their own selector once a monthly line has published.
   for (const tag of ["latest", "beta", "extended-stable"]) {
     const version: unknown = Reflect.get(tags, tag);
     if (tag === "extended-stable" && version === undefined) {
@@ -224,11 +224,25 @@ async function runUpdateCompatibilityInventory(
     }
   } else if (values.check) {
     inventory = readUpdateCompatibilityInventory(output);
-    checkRegistryCoverage(inventory, values.output);
   } else {
     throw new Error(
       "Usage: pnpm update:compat:gen (--release <unpacked-dir>=<npm-dist.integrity> | --registry-release <version>) [...] [--output <file>] or pnpm update:compat:check",
     );
+  }
+  if (values.check) {
+    const distDir = path.resolve("dist");
+    if (!fs.existsSync(distDir) || !fs.statSync(distDir).isDirectory()) {
+      throw new Error("Run pnpm build before checking update compatibility: dist is missing");
+    }
+    writeUpdateCompatibilityChunks({
+      distDir,
+      sourceDir: process.cwd(),
+      inventory,
+      dryRun: true,
+    });
+    if (!values.release?.length && !values["registry-release"]?.length) {
+      checkRegistryCoverage(inventory, values.output);
+    }
   }
   console.log(
     `${values.check ? "Verified" : "Recorded"} update compatibility inventory: ${inventory.releases.map((release) => `${release.version} (${release.chunks.length} chunks)`).join(", ")}`,

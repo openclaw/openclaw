@@ -157,3 +157,59 @@ it("counts symbols toward the field cap before reading a late credential discrim
   expect(project(value)).toEqual({ value: "<redacted>" });
   expect(descriptorKeys).toEqual(["value"]);
 });
+
+it("does not read credential discriminators when only media projection is enabled", () => {
+  const input = { name: "password", value: "kept", type: "image", data: "QUJDRA==" };
+  const hasOwn = vi.spyOn(Object, "hasOwn");
+  let projected: unknown;
+  let credentialReads: number;
+  try {
+    projected = projectPrepared(input, { redactCredentials: false });
+    credentialReads = hasOwn.mock.calls.filter(
+      ([value, key]) => value === input && (key === "name" || key === "key"),
+    ).length;
+  } finally {
+    hasOwn.mockRestore();
+  }
+  expect(projected).toEqual({
+    name: "password",
+    value: "kept",
+    type: "image",
+    data: { redacted: "<redacted>", bytes: 4 },
+  });
+  expect(credentialReads).toBe(0);
+});
+
+it("redacts credential headers behind a long id-like run in linear time", () => {
+  const run = "-a".repeat(32_000);
+  const started = performance.now();
+  expect(redactDiagnosticText(run)).toBe(run);
+  expect(redactDiagnosticText(`${run}-token: abc123`)).toBe(`${run}-token: <redacted>`);
+  expect(performance.now() - started).toBeLessThan(500);
+  expect(redactDiagnosticText("x-api-key : sk-1\napi_token:v")).toBe(
+    "x-api-key: <redacted>\napi_token: <redacted>",
+  );
+});
+
+it("keeps oversized and unparsed JSON text whole when unbounded without leaking credential pairs", () => {
+  const large = JSON.stringify({ rows: Array.from({ length: 4_000 }, (_, index) => index) });
+  const script = 'const rows = await read({ path: "inbox.json" }); return { rows: [rows';
+  expect(project(large)).toBe("[Oversized diagnostic JSON redacted]");
+  expect(project(script)).toBe("[Malformed diagnostic JSON redacted]");
+  expect(project(large, { unbounded: true })).toBe(large);
+  expect(project(script, { unbounded: true })).toBe(script);
+  const malformed = "[Malformed diagnostic JSON redacted]";
+  for (const record of [
+    '{"name":"password","type":"string","value":"opaque-clipped-secret"',
+    '{"value":"opaque-reversed-secret","key":"api_key"',
+    '{\\"name\\":\\"token\\",\\"value\\":\\"opaque-nested\\"',
+    '{"type":"image","data":"QUJDRA=="',
+    '{"mimeType":"audio/wav","payload":"QUJDRA=="',
+    '{"image_data":"QUJDRA=="',
+    '{"rows":[1],"b64_json":"QUJDRA=="',
+  ]) {
+    expect(project(record, { unbounded: true })).toBe(malformed);
+  }
+  const ordinary = '{"name":"region","value":"eu-west-1"';
+  expect(project(ordinary, { unbounded: true })).toBe(ordinary);
+});

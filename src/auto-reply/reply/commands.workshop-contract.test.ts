@@ -3,10 +3,10 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { closeSkillsWatchers } from "../../skills/runtime/refresh.js";
+import { activateWorkshopPluginForTest } from "../../skills/test-support/workshop-plugin.test-support.js";
 import { historicalWorkshopChangesSchema } from "../../skills/test-support/workshop-schema.test-support.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
@@ -33,13 +33,15 @@ const CREATED = "---\nname: release\ndescription: Release builds\n---\n\nPublish
 
 let state: OpenClawTestState;
 let registry: PluginRegistry;
+let resetPlugins: (() => void) | undefined;
 
 beforeEach(async () => {
   state = await createOpenClawTestState({ layout: "home" });
-  registry = createEmptyPluginRegistry();
+  ({ registry, reset: resetPlugins } = await activateWorkshopPluginForTest());
 });
 
 afterEach(async () => {
+  resetPlugins?.();
   await closeSkillsWatchers(true);
   await closeStateDatabaseForTest();
   await state.cleanup();
@@ -103,6 +105,7 @@ function paramsFor(body: string): CommandDispatchParams {
     agentId: "main",
     agentDir: state.agentDir(),
     sessionKey: "agent:main:webchat:workshop-contract",
+    runtimePolicySessionKey: "agent:main:webchat:workshop-contract",
     workspaceDir: state.workspaceDir,
     provider: "openai",
     model: "gpt-5.5",
@@ -125,7 +128,6 @@ function dispatch(params: CommandDispatchParams) {
 
 function expectRewritten(params: CommandDispatchParams, request: string) {
   const prompt = params.ctx.BodyForAgent;
-  // Pin how the request reaches the agent; the guidance wording below it belongs to Workshop.
   expect(prompt?.split("\n").slice(0, 2)).toEqual([
     "The user asked you to learn a skill.",
     `Learning request (JSON string): ${JSON.stringify(request)}`,
@@ -170,7 +172,6 @@ async function seedReview() {
     `agents/main/agent/workshop-skills/.archive/deploy/${SAVED_VERSION}/SKILL.md`,
     ORIGINAL,
   );
-  // Bootstrap the surviving core schema owner, then write a historical persisted feed offline.
   openOpenClawStateDatabase();
   await withRawDatabase((db) => {
     db.exec(historicalWorkshopChangesSchema);
@@ -218,14 +219,13 @@ async function readChanges() {
 
 describe("/learn through the command registry", () => {
   it.each([
-    ["/learn", "Save the reusable workflow from what we just did as a skill."],
+    ["/learn", "From what we just did, learn what would help you handle similar work next time."],
     [
       '/learn Read notes/incident.md and save the "deploy" workflow.',
       'Read notes/incident.md and save the "deploy" workflow.',
     ],
   ])("rewrites %s into a continuing authoring turn", async (body, request) => {
     const params = paramsFor(body);
-    // Authoring requests are available to authorized senders, not only owners.
     params.command.senderIsOwner = false;
     expect(await dispatch(params)).toEqual({ shouldContinue: true });
     expectRewritten(params, request);
@@ -396,7 +396,7 @@ describe("/learn through the command registry", () => {
       expect(await dispatch(params)).toMatchObject({
         shouldContinue: false,
         reply: {
-          text: "/learn can't save anything on this agent: neither the skill_workshop tool nor the memory plugin's learning tools are available here. They need a non-sandboxed session, a model and harness with tool support, and a tool policy that allows them.",
+          text: "/learn can't save anything on this agent: no learning tools are available here. They need a non-sandboxed session, a model and harness with tool support, and a tool policy that allows them.",
         },
       });
       expect(params.ctx.BodyForAgent).toBe("/learn remember the deploy steps");
@@ -467,7 +467,6 @@ describe("/learn undo through the command registry and persisted state", () => {
       await seedReview();
       const params = paramsFor(`/learn undo ${REVIEW_ID.toUpperCase()}`);
       params.ctx.GatewayClientScopes = scopes;
-      // Undo is a direct owner operation; authoring-tool availability must not block it.
       params.opts = { disableTools: true };
       expect(await dispatch(params)).toMatchObject({
         shouldContinue: false,
@@ -525,7 +524,7 @@ describe("/learn undo through the command registry and persisted state", () => {
       owner: false,
       authorized: false,
       scopes: ["operator.admin"],
-      text: undefined,
+      text: 'You are not authorized to use this command: `commands.allowFrom` does not include this Gateway client. Add your Gateway user profile ID to `commands.allowFrom`, or move its `"*"` entries to per-channel keys so Control UI commands follow operator access.',
     },
     {
       name: "owner with write but not admin",

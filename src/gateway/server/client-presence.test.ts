@@ -37,7 +37,7 @@ describe("live person presence timing", () => {
     const validUser = (user: unknown) => Value.Check(PresenceEntrySchema, { ts: 1, user });
     const authenticatedUserId = "same-id";
     const fallback = buildAuthenticatedPresenceUser({ authenticatedUserId });
-    expect(fallback).toEqual({ id: authenticatedUserId, email: authenticatedUserId });
+    expect(fallback).toEqual({ id: authenticatedUserId });
     expect(buildAuthenticatedPresenceUser({})).toBeUndefined();
     const profile = buildAuthenticatedPresenceUser({
       authenticatedUserId,
@@ -50,7 +50,7 @@ describe("live person presence timing", () => {
     expect(validUser(profile)).toBe(true);
     expect(
       validUser({
-        ...fallback,
+        id: authenticatedUserId,
         identity: {
           type: "observation",
           id: authenticatedUserId,
@@ -150,7 +150,7 @@ describe("live person presence timing", () => {
   }
 
   function row(connection: Connection) {
-    return listSystemPresence().find((entry) => entry.user?.email === connection.email);
+    return listSystemPresence().find((entry) => entry.connectionId === connection.client.connId);
   }
   function expectRow(connection: Connection, expected: object) {
     expect(row(connection)).toMatchObject(expected);
@@ -268,7 +268,6 @@ describe("live person presence timing", () => {
       qualified.client.authenticatedUserProfile = profile;
       const [first, second] =
         firstNamespace === "profile" ? ([qualified, raw] as const) : ([raw, qualified] as const);
-      // Activity can be the first presence operation after the profile snapshot changes.
       expect(activity(first, t + 3_000)).toBe(firstNamespace === "profile");
       refreshClientPresence(clients, second.client);
       expect.soft(personTimes(liveRows(firstNamespace !== "profile")[0])).toEqual([t, t + 2_000]);
@@ -319,7 +318,6 @@ describe("live person presence timing", () => {
       roles: ["operator"],
       scopes: ["operator.read"],
     };
-    // Seed the accepted metadata normally published by the connect handshake.
     upsertPresence(first.client.presenceKey!, metadata);
     const declarations = createSessionViewerPresenceDeclarations({
       clients,

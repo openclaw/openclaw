@@ -1,7 +1,7 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
@@ -120,6 +120,31 @@ describe("sandbox fs bridge anchored ops", () => {
     const mkdirCall = findCallByDockerArg(1, "mkdirp");
     expect(mkdirCall).toBeDefined();
     expect(mkdirCall![0].slice(8, 10)).toEqual(["/workspace", "..cache"]);
+  });
+
+  it("does not synchronously probe or close an authorized directory", async () => {
+    const directory = await fs.realpath(path.join(workspaceDir, "nested"));
+    using stat = vi.spyOn(fsSync, "statSync");
+    using realpath = vi.spyOn(fsSync.realpathSync, "native");
+    using close = vi.spyOn(fsSync, "closeSync");
+    const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "nested" });
+    expect(expectedPolicyPath).toBe("/workspace/nested");
+    const openRootFile = mockedOpenRootFile.getMockImplementation()!;
+    let fd: number | undefined;
+    mockedOpenRootFile.mockImplementationOnce(async (params) => {
+      const opened = await openRootFile(params);
+      if (opened.ok) {
+        fd = opened.fd;
+      }
+      return opened;
+    });
+    await expect(bridge.stat({ filePath: "nested", expectedPolicyPath })).resolves.toMatchObject({
+      type: "directory",
+    });
+    expect(stat.mock.calls.filter(([target]) => target === directory)).toEqual([]);
+    expect(realpath.mock.calls.filter(([target]) => target === directory)).toEqual([]);
+    expect(fd).toBeDefined();
+    expect(close.mock.calls.some(([descriptor]) => descriptor === fd)).toBe(false);
   });
 
   it("rejects a mismatched pinned basename", async () => {

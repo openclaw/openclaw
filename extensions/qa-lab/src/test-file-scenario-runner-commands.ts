@@ -55,17 +55,13 @@ export function buildQaScenarioCommandSteps(
       "--reporter=verbose",
       "--reporter=json",
       `--outputFile.json=${resolveNativeVitestReportPath(scenario, context.outputDir)}`,
-      ...(execution.kind === "playwright" && execution.testNamePattern
-        ? ["--testNamePattern", execution.testNamePattern]
-        : []),
+      ...(execution.testNamePattern ? ["--testNamePattern", execution.testNamePattern] : []),
     ],
   });
   return steps;
 }
 
 export function resolveQaScriptRuntimeExecutable(): string {
-  // Removal: run source QA producers directly on Bun after oven-sh/bun#35690 lets
-  // tsx's module hooks resolve OpenClaw's private local plugin-SDK aliases.
   return process.versions.bun ? "node" : process.execPath;
 }
 

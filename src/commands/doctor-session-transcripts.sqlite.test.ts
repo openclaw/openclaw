@@ -6,6 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PreparedPostSessionPluginMigration } from "../infra/state-migrations.types.js";
 
 const note = vi.hoisted(() => vi.fn());
+const reconcileSubagentArchivePage = vi.hoisted(() => vi.fn());
+
+// mock-isolation: Simulate an unavailable session store without opening a database worker.
+vi.mock("../config/sessions/session-subagent-archive.js", () => ({ reconcileSubagentArchivePage }));
 const repairReservedIncognitoSessionKeys = vi.hoisted(() => vi.fn());
 const repairCanonicalSessionDeliveryStates = vi.hoisted(() => vi.fn());
 const repairCanonicalSessionResolvedSkills = vi.hoisted(() => vi.fn());
@@ -145,6 +149,7 @@ describe("doctor session transcript repair", () => {
     repairCanonicalSessionKeys.mockReset().mockResolvedValue({
       archivedTranscriptDirectories: [],
       foundGroups: 0,
+      localPlacementKeys: 0,
       repairBatches: 0,
       removedRows: 0,
       repairedGroups: 0,
@@ -182,6 +187,27 @@ describe("doctor session transcript repair", () => {
 
   afterEach(async () => {
     await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it("reports a failed subagent parent check with its cause and how to retry", async () => {
+    const sqlitePath = path.join(root, "sessions.sqlite");
+    runDoctorSessionSqlite.mockResolvedValueOnce({
+      ...sessionSqliteReport({ sqliteEntries: 1 }),
+      targets: [{ agentId: "main", sqlitePath, sqliteEntries: 1, issues: [] }],
+    });
+    reconcileSubagentArchivePage.mockRejectedValueOnce(
+      new Error("session database is unavailable"),
+    );
+    await repair({ shouldRepair: false });
+    expect(reconcileSubagentArchivePage).toHaveBeenCalledWith(
+      expect.objectContaining({ reportOnly: true }),
+    );
+    expect(note).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /did not change unchecked sessions[\s\S]*main: session database is unavailable[\s\S]*rerun.*openclaw doctor/,
+      ),
+      "Subagent sessions",
+    );
   });
 
   it("runs session SQLite import through the public doctor repair path", async () => {
@@ -394,6 +420,24 @@ describe("doctor session transcript repair", () => {
       changes: [],
     });
     expect(receipts).toEqual([first, replay]);
+  });
+
+  it("completes planned plugin repair during startup without historical session repair", async () => {
+    runPostSessionPluginDoctorStateRepairs.mockResolvedValueOnce({
+      changes: ["repaired plugin state"],
+      warnings: [],
+    });
+
+    await expect(
+      repair({
+        invocationPurpose: "startup",
+        postSessionPluginMigration: preparedPostSessionPluginMigration,
+        postSessionPluginMigrationPlanBound: true,
+      }),
+    ).resolves.toMatchObject({ outcome: "completed", changes: ["repaired plugin state"] });
+    expectOrder(runDoctorSessionSqlite, runPostSessionPluginDoctorStateRepairs);
+    expect(repairCanonicalSessionKeys).not.toHaveBeenCalled();
+    expect(repairLegacySessionWorktreeWorkspaces).not.toHaveBeenCalled();
   });
 
   it.each([

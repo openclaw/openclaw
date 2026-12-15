@@ -83,7 +83,6 @@ let readInstallRecords: (typeof import("../plugins/installed-plugin-index-record
 
 beforeEach(async () => {
   resetPluginsCliTestState();
-  // Derive metadata from the config-sensitive registry, not the shared enabled-artifact snapshot.
   const metadata = await vi.importActual<typeof import("../plugins/plugin-metadata-snapshot.js")>(
     "../plugins/plugin-metadata-snapshot.js",
   );
@@ -265,9 +264,9 @@ it.each([
 
 it("refuses offline reload without modifying config or dispatching a mutation", async () => {
   resolveGateway.mockResolvedValue(null);
-  await expect(runPluginCli("reload", "alpha")).rejects.toThrow(
-    "The Gateway is not running. Start it before reloading a plugin.",
-  );
+  await expect(runPluginCli("reload", "alpha")).rejects.toMatchObject({
+    humanOutput: "The Gateway is not running. Start it before reloading a plugin.",
+  });
   expectNoCalls(gateway, configWriteMock);
 });
 

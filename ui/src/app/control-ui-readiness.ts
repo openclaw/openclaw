@@ -7,7 +7,6 @@ import type { RouteElements } from "./route-elements.ts";
 
 type ReadinessNavigationOptions = Partial<Pick<RouteLocation, "pathname" | "search" | "hash">>;
 
-// Keep automation's type graph independent of bootstrap and rendered route modules.
 type ReadinessRuntime = {
   readonly context: {
     readonly basePath: string;
@@ -48,7 +47,6 @@ export type ControlUiCommittedPresentation = {
   terminalActivationReady?: boolean;
 };
 
-/** The outlet owns retirement and whether its current destination has committed. */
 export interface ControlUiReadinessOutlet extends HTMLElement {
   readonly presentationSettled: boolean;
   settlePresentation(): Promise<boolean>;
@@ -56,13 +54,6 @@ export interface ControlUiReadinessOutlet extends HTMLElement {
   renderedElements?: RouteElements["renderedElements"];
 }
 
-/**
- * The browser automation contract is window.openclawControlUi. snapshot contains
- * admitted application facts; diagnostics returns data, never runtime handles.
- * data-openclaw-ready identifies the settled generation and is removed as soon
- * as its inputs change. Renderer adapters call invalidate before updating and
- * supply settlePresentation; consumers never await a renderer-specific promise.
- */
 export class ControlUiReadiness {
   private generation = 0;
   private committedGeneration = -1;

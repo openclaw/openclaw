@@ -1,5 +1,8 @@
 import { createSignal, createStore } from "solid-js";
 import type { ChatGoalDraftMode, HumanMention } from "../../../lib/chat/chat-types.ts";
+import type { ComposerTasks } from "../../../lib/chat/composer-tasks.runtime.ts";
+import { loadComposerTasksRuntime } from "../../../lib/chat/composer-tasks.ts";
+import { withoutMemberInvitations } from "../../../lib/chat/human-mentions.ts";
 import {
   adjustTextareaHeight,
   disconnectComposerPopoverAnchorObserver,
@@ -16,8 +19,9 @@ function createChatComposerState(): ChatComposerState {
     goalExpandedId: null,
     queuedSubmit: null,
   });
-  return {
-    // Admission survives composer remounts while the same goal mode is pending.
+  const [tasks, setTasks] = createSignal<ComposerTasks | null>(null);
+  let owner: ComposerTasks | undefined;
+  const state: ChatComposerState = {
     goalPending: createSignal<ChatGoalDraftMode | null>(null),
     presentation,
     updatePresentation,
@@ -26,11 +30,12 @@ function createChatComposerState(): ChatComposerState {
     slashCommandDispatchConnected: false,
     composerComposing: false,
     editRevision: 0,
+    pendingRecallRevision: null,
     mentionMenu: createHumanMentionMenu(),
     emojiMenu: createComposerEmojiMenu(),
     composerInputIntentKey: null,
     pendingClearedSubmittedDraft: null,
-    questionTakeoverActive: false,
+    questionFocusActive: false,
     restoreComposerFocus: false,
     composerInput: null,
     composerTextarea: null,
@@ -38,9 +43,33 @@ function createChatComposerState(): ChatComposerState {
     microphonePicker: null,
     textareaRef: null,
     composerInputRef: null,
+    stopRunFromEscape: null,
+    sendDraft: null,
     dictation: null,
     composerDraftScope: null,
     dictationSelection: null,
+    tasks,
+    loadTasks: () =>
+      loadComposerTasksRuntime().then(({ createComposerTasks }) => {
+        if (!owner) {
+          const created = createComposerTasks(state);
+          owner = created;
+          setTasks(() => created);
+        }
+        return owner;
+      }),
+    taskPresenters: 0,
+  };
+  return state;
+}
+
+export function presentComposerTasks(state: ChatComposerState) {
+  state.taskPresenters += 1;
+  return () => {
+    state.taskPresenters -= 1;
+    if (state.taskPresenters === 0) {
+      state.tasks()?.dismiss();
+    }
   };
 }
 
@@ -67,14 +96,18 @@ export function commitComposerDraft(
   mentions?: readonly HumanMention[],
 ): void {
   const currentDraft = props.getDraft ? props.getDraft() : props.draft;
-  if (currentDraft === value && mentions === undefined) {
+  const currentMentions = props.getMentions?.() ?? props.mentions;
+  const selected = withoutMemberInvitations(
+    mentions ?? (currentDraft === value ? currentMentions : undefined),
+    props.mentionDirectory?.members,
+  );
+  if (currentDraft === value && mentions === undefined && selected === currentMentions) {
     return;
   }
   getChatComposerState(props.paneId).editRevision += 1;
-  props.onDraftChange(value, mentions);
+  props.onDraftChange(value, selected);
 }
 
-/** Enter before the session is ready submits this exact draft once the composer can. */
 export function queueComposerSubmit(state: ChatComposerState, draft: string | null): void {
   state.updatePresentation((presentation) => {
     presentation.queuedSubmit = draft;

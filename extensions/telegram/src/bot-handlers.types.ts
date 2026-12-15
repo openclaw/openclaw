@@ -6,7 +6,10 @@ import type {
 } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginCommandDispatch } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import type { BuildTelegramMessageContextParams } from "./bot-message-context.types.js";
+import type {
+  BuildTelegramMessageContextParams,
+  TelegramChannelIngressResolver,
+} from "./bot-message-context.types.js";
 import type {
   TelegramMessageProcessingResult,
   TelegramSpooledReplayDeferredParticipant,
@@ -27,8 +30,8 @@ type TelegramMessageProcessorTurnContext = {
   cfg: OpenClawConfig;
   telegramCfg: TelegramAccountConfig;
   onDispatchStart?: () => Promise<void> | void;
-  /** The turn holds its FIFO slot in the session lane while it waits for adoption. */
   onTurnDeferred?: () => void;
+  callbackReplayClaimed?: boolean;
   spooledReplayAbortSignal?: AbortSignal;
   spooledReplayParticipant?: TelegramSpooledReplayDeferredParticipant;
   finalizeSpooledReplayResult?: (
@@ -49,6 +52,7 @@ type ProcessTelegramMessageOptions = Pick<
   | "replyChain"
   | "promptContext"
   | "resolveSenderMedia"
+  | "resolveBufferedReplyMedia"
 > & {
   ctx: TelegramContext;
   turnContext: TelegramMessageProcessorTurnContext;
@@ -58,11 +62,11 @@ type ProcessTelegramMessage = (
   options: ProcessTelegramMessageOptions,
 ) => Promise<TelegramMessageProcessingResult>;
 
-/** Runs a native plugin command that continued as a native command turn in the message pipeline. */
 export type TelegramPluginCommandContinuation = (params: {
   ctx: TelegramContext;
   threadSpec: TelegramThreadSpec;
   storeAllowFrom: string[];
+  channelIngress: TelegramChannelIngressResolver;
   pluginCommandDispatch: PluginCommandDispatch;
 }) => Promise<void>;
 
@@ -74,7 +78,6 @@ export type TelegramNativeCommandCallbackDispatcher = (params: {
 
 type TelegramHandlerLogger = {
   info: (fields: Record<string, unknown>, message: string) => void;
-  warn: (fields: Record<string, unknown>, message: string) => void;
 };
 
 export type RegisterTelegramHandlerParams = {
@@ -83,7 +86,6 @@ export type RegisterTelegramHandlerParams = {
   accountId: string;
   ownerAgentId: string;
   bot: Bot;
-  mediaMaxBytes: number;
   opts: TelegramBotOptions;
   telegramTransport?: TelegramTransport;
   runtime: RuntimeEnv;

@@ -110,7 +110,6 @@ it.skipIf(process.platform === "win32")(
         if (!isRecord(args) || typeof args.command !== "string") {
           throw new Error("Expected an exec command");
         }
-        // Keep the real shell command; only the workload's sleep is irrelevant to this proof.
         await executeFile("/bin/sh", ["-c", `sleep() { :; }\n${args.command}`]);
       }
       expect(await readFile(effect, "utf8")).toBe("EFFECT_fixture-suffix\nEFFECT_fixture\n");

@@ -14,7 +14,7 @@ import {
   textOf,
   type TestUsagePage,
 } from "./usage-page.test-support.ts";
-import { texts } from "./view-render.test-support.ts";
+import { openUsageFilter, texts } from "./view-render.test-support.ts";
 
 afterEach(cleanupUsagePageTest);
 beforeEach(() => {
@@ -22,6 +22,15 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-05-04T12:00:00Z"));
   focusDocument();
 });
+
+function mayEntries() {
+  return [dailyEntry("2026-05-02", 100), dailyEntry("2026-05-04", 900)];
+}
+
+function changeStartDate(page: TestUsagePage, date: string) {
+  changeUsageControl(page.querySelector<HTMLInputElement>('input[aria-label="Start date"]')!, date);
+  return settleUsageTimers(page, 400);
+}
 
 async function loadCalendar(
   cache: "fresh" | "partial",
@@ -78,10 +87,7 @@ const shiftClick = (bar: HTMLElement) =>
   bar.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
 
 it("keeps calendar attribution independent of the selected summary", async () => {
-  const { page } = await loadCalendar("fresh", [
-    dailyEntry("2026-05-02", 100),
-    dailyEntry("2026-05-04", 900),
-  ]);
+  const { page } = await loadCalendar("fresh", mayEntries());
   const legend = () =>
     texts(page.element, ".daily-chart-legend li", false).map((text) => text.replace(/\s+/g, ""));
   expect(legend()).toEqual(["Anthropic90%", "OpenAI10%"]);
@@ -107,11 +113,7 @@ it.each<["fresh" | "partial", boolean, string[]]>([
       dailyEntry("2026-05-02", 100),
     ];
     const { page } = await loadCalendar(cache, daily);
-    changeUsageControl(
-      page.querySelector<HTMLInputElement>('input[aria-label="Start date"]')!,
-      "2026-05-01",
-    );
-    await settleUsageTimers(page, 400);
+    await changeStartDate(page, "2026-05-01");
 
     if (filtered) {
       await queryUsagePage(page, 'label:"Usage on"');
@@ -158,16 +160,8 @@ it.each<["fresh" | "partial", boolean, string[]]>([
 );
 
 it("keeps the same calendar interactive while day totals are pending", async () => {
-  const { page, request } = await loadCalendar(
-    "fresh",
-    [dailyEntry("2026-05-02", 100), dailyEntry("2026-05-04", 900)],
-    true,
-  );
-  changeUsageControl(
-    page.querySelector<HTMLInputElement>('input[aria-label="Start date"]')!,
-    "2026-01-01",
-  );
-  await settleUsageTimers(page, 400);
+  const { page, request } = await loadCalendar("fresh", mayEntries(), true);
+  await changeStartDate(page, "2026-01-01");
   const trend = page.querySelector<HTMLElement>(".usage-trend-section")!;
   const heatmap = page.querySelector<HTMLElement>(".usage-heatmap")!;
   const heatmapHost = heatmap.closest(".settings-section")!.parentElement!;
@@ -193,19 +187,13 @@ it("keeps the same calendar interactive while day totals are pending", async () 
 });
 
 it("retains the accepted heatmap while editing a query draft", async () => {
-  const { page, request } = await loadCalendar("fresh", [
-    dailyEntry("2026-05-02", 100),
-    dailyEntry("2026-05-04", 900),
-  ]);
-  changeUsageControl(
-    page.querySelector<HTMLInputElement>('input[aria-label="Start date"]')!,
-    "2026-01-01",
-  );
-  await settleUsageTimers(page, 400);
+  const { page, request } = await loadCalendar("fresh", mayEntries());
+  await changeStartDate(page, "2026-01-01");
   const cells = [...page.querySelectorAll(".usage-heatmap__cell")];
   expect(cells.length).toBeGreaterThan(62);
   const requests = request.mock.calls.length;
-  const input = page.querySelector<HTMLInputElement>(".usage-query-input")!;
+  openUsageFilter(page);
+  const input = page.querySelector<HTMLInputElement>(".usage-filter-menu__query input")!;
   input.value = "model:example";
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await page.updateComplete;

@@ -1,5 +1,3 @@
-// Crabbox owns provider admission and execution; the shared remote-shell backend
-// owns workspace seeding, skills, workdir validation, and file operations.
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import {
@@ -82,7 +80,6 @@ async function runCrabbox(
 
 function assertCrabboxSuccess(action: string, result: SpawnResult): void {
   if (result.code !== 0) {
-    // Warmup can print token-bearing SSH commands even when a later step fails.
     const detail =
       action === "warmup"
         ? `exit ${String(result.code)}`
@@ -235,8 +232,6 @@ export function createCrabboxSandboxBackendFactory(
               "-c",
               remoteCommand,
             ],
-            // Credentials belong to the local provider owner. Remote command
-            // environment is staged separately by the shared shell backend.
             env: process.env,
             cwd: workspaceDir,
           }),

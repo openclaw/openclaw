@@ -45,7 +45,6 @@ const WhatsAppCommonShape = {
 const WhatsAppAccountSchema = z.strictObject({
   ...WhatsAppCommonShape,
   name: z.string().optional(),
-  /** Override auth directory for this WhatsApp account (Baileys multi-file auth state). */
   authDir: z.string().optional(),
 });
 
@@ -68,7 +67,6 @@ export const WhatsAppConfigSchema = z
   .superRefine((value, ctx) => {
     const defaultAccount = resolveAccountEntry(value.accounts, "default");
     refineChannelDmPolicy({ channelId: "whatsapp", value, ctx });
-    // Named accounts inherit the default account before the channel root.
     const inherited = {
       ...value,
       dmPolicy: defaultAccount?.dmPolicy ?? value.dmPolicy,

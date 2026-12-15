@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { formatErrorMessage } from "../infra/errors.js";
+import { captureCurrentPluginBackgroundRunner } from "../plugins/plugin-instance-invocation.js";
 import type { PluginRuntime, RuntimeLogger } from "../plugins/runtime/types.js";
 import { sleep } from "../utils/sleep.js";
 import { decodeMeetingAudioBase64 } from "./audio-base64.js";
@@ -17,7 +18,6 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
   nodeId: string;
   bridgeId: string;
   logger: RuntimeLogger;
-  /** Platform registration owns this stable command name; paired nodes call it verbatim. */
   commandName: string;
   logScope: string;
   logPrefix: string;
@@ -35,13 +35,16 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
   const outputLoopbackVerifier = createMeetingOutputLoopbackVerifier({
     audioFormat: params.audioFormat ?? "pcm16-24khz",
   });
+  const runInBackground = captureCurrentPluginBackgroundRunner();
   const invoke = (action: string, payload: Record<string, unknown> = {}, timeoutMs = 5_000) =>
-    params.runtime.nodes.invoke({
-      nodeId: params.nodeId,
-      command: params.commandName,
-      params: { action, bridgeId: params.bridgeId, ...payload },
-      timeoutMs,
-    });
+    runInBackground(() =>
+      params.runtime.nodes.invoke({
+        nodeId: params.nodeId,
+        command: params.commandName,
+        params: { action, bridgeId: params.bridgeId, ...payload },
+        timeoutMs,
+      }),
+    );
   const runOutputCommand = <T>(task: () => Promise<T>): Promise<T> => {
     if (outputGenerationSupported) {
       return task();
@@ -78,7 +81,6 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
             break;
           }
           try {
-            // Long-poll cadence bounds both normal input latency and transient-error retries.
             const raw = await invoke("pullAudio", { timeoutMs: 250 }, 2_000);
             if (stopped) {
               break;

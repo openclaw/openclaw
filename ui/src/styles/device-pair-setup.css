@@ -36,8 +36,8 @@
   opacity: 0.7;
 }
 
-.device-pair-setup__access input {
-  margin-top: 2px;
+.device-pair-setup__access .oc-radio {
+  margin-top: 1px;
 }
 
 .device-pair-setup__access span {
@@ -56,7 +56,6 @@
   line-height: 1.35;
 }
 
-/* Holds the code's place, so the dialog doesn't collapse while a new one is minted. */
 .device-pair-setup__loading {
   display: flex;
   min-height: 320px;
@@ -71,8 +70,6 @@
   width: 18px;
   height: 18px;
   color: var(--accent);
-  background: currentColor;
-  mask: var(--spinner-mask);
   border-radius: 50%;
   animation: btn-spinner-spin 0.8s linear infinite;
 }
@@ -133,6 +130,10 @@
   gap: var(--space-2);
 }
 
+.device-pair-setup__command > p {
+  margin: 0;
+}
+
 .device-pair-setup .login-gate__command {
   min-width: 0;
 }
@@ -162,13 +163,11 @@
   white-space: nowrap;
 }
 
-/* The button stays beside the summary while the opened code takes the full width below. */
 .device-pair-setup__code {
   position: relative;
   min-width: 0;
 }
 
-/* Both share the row height, so their labels sit on one line at every width. */
 .device-pair-setup__code > .btn {
   position: absolute;
   inset-block-start: 0;
@@ -185,7 +184,7 @@
   font-size: var(--control-ui-text-sm);
 }
 
-.device-pair-setup__code > .device-pair-setup__fallback > summary {
+.device-pair-setup__fallback > summary {
   display: flex;
   align-items: center;
   gap: var(--space-1);
@@ -210,7 +209,7 @@
   transform: rotate(90deg);
 }
 
-.device-pair-setup__fallback code {
+.device-pair-setup__fallback > code {
   display: block;
   max-height: 110px;
   margin-top: var(--space-2);
@@ -235,7 +234,6 @@
   text-wrap: balance;
 }
 
-/* The inline link keeps the sentence's line height instead of a touch-sized button row. */
 .device-pair-setup__waiting .device-pair-setup__link {
   min-height: 0;
   line-height: inherit;

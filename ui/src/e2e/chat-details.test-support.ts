@@ -5,20 +5,14 @@ import { nativePane } from "../test-helpers/chat-layout-menu.ts";
 import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 
 function visibleDetails(pane: Locator): Locator {
-  return (
-    pane
-      .locator(".chat-details:not(.chat-mobile-host .chat-details)")
-      // A closed sheet is hidden at once but stays displayed while it slides out.
-      .or(
-        pane.locator(
-          ".chat-mobile-host:not([hidden]):has(.chat-mobile-host__details:not([hidden]))",
-        ),
-      )
-      .filter({ visible: true })
-  );
+  return pane
+    .locator(".chat-details:not(.chat-mobile-host .chat-details)")
+    .or(
+      pane.locator(".chat-mobile-host:not([hidden]):has(.chat-mobile-host__details:not([hidden]))"),
+    )
+    .filter({ visible: true });
 }
 
-/** Pass a pane locator when more than one chat is presented. */
 export async function openChatDetails(page: Page | Locator): Promise<Locator> {
   const pane = nativePane(page);
   const headers = ".agent-chat__header--mobile, .sidebar-region__header, [data-region-header]";
@@ -29,7 +23,6 @@ export async function openChatDetails(page: Page | Locator): Promise<Locator> {
   );
   const details = visibleDetails(pane);
   if (!(await details.isVisible())) {
-    // Both native entries survive reconnect; mobile opens Details from the title.
     const entry = pane
       .locator(".mobile-header__title")
       .or(
@@ -45,7 +38,6 @@ export async function openChatDetails(page: Page | Locator): Promise<Locator> {
   return details;
 }
 
-/** Dismiss through the visible native control on either platform. */
 export async function closeChatDetails(page: Page | Locator): Promise<void> {
   const pane = nativePane(page);
   const details = visibleDetails(pane);
@@ -76,7 +68,6 @@ async function openMobileDetailsRoot(page: Page | Locator, details: Locator): Pr
     if (await back.isVisible()) {
       await back.click();
     } else {
-      // Direct activity-pill destinations have no Back ancestor.
       await closeChatDetails(page);
       await openChatDetails(page);
       await root.waitFor();
@@ -86,7 +77,6 @@ async function openMobileDetailsRoot(page: Page | Locator, details: Locator): Pr
   return root;
 }
 
-/** Return the native PR collection: a desktop disclosure or the mobile root group. */
 export async function openDetailsPullRequests(page: Page | Locator): Promise<Locator> {
   const details = await openChatDetails(page);
   if (await details.locator(".chat-mobile-host__details").count()) {
@@ -105,7 +95,6 @@ export async function openDetailsPullRequests(page: Page | Locator): Promise<Loc
   return pullRequests;
 }
 
-/** Open the actual People list through its desktop disclosure or mobile Details page. */
 export async function openChatDetailsPeople(page: Page | Locator): Promise<Locator> {
   const details = await openChatDetails(page);
   if (await details.locator(".chat-mobile-host__details").count()) {
@@ -127,7 +116,6 @@ export async function openChatDetailsPeople(page: Page | Locator): Promise<Locat
   return people;
 }
 
-/** Open publication review without invoking the publication action. */
 export async function openChatPublication(page: Page | Locator): Promise<Locator> {
   const details = await openChatDetails(page);
   if (await details.locator(".chat-mobile-host__details").count()) {
@@ -139,7 +127,6 @@ export async function openChatPublication(page: Page | Locator): Promise<Locator
   }
   const environment = details.locator('[data-details-group="environment"]');
   const summary = environment.locator(":scope > summary");
-  // Native open stays set during closing motion and is restored after initial layout.
   if ((await summary.getAttribute("aria-expanded")) !== "true") {
     await summary.click();
   }
@@ -195,7 +182,6 @@ export async function openChatPublication(page: Page | Locator): Promise<Locator
         }
         const entry = { ...read(), type: event.type, defaultPrevented: event.defaultPrevented };
         events.push(entry);
-        // Capture the final veto after all event listeners have run.
         queueMicrotask(() => {
           entry.defaultPrevented = event.defaultPrevented;
         });
@@ -233,7 +219,6 @@ export async function openChatPublication(page: Page | Locator): Promise<Locator
   return environment;
 }
 
-/** Navigate the desktop PR action menu while retaining the selected row's identity. */
 export async function openDesktopPullRequestPage(
   row: Locator,
   destination: "checks" | "monitoring",
@@ -255,7 +240,6 @@ export async function openDesktopPullRequestPage(
   return menu;
 }
 
-/** Open the saved plan through the current desktop disclosure or mobile Details page. */
 export async function openChatTaskProgress(page: Page | Locator): Promise<Locator> {
   const details = await openChatDetails(page);
   const mobilePage = details

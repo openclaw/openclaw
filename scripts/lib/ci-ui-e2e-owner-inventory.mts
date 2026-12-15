@@ -3,7 +3,6 @@ import {
   uiTypeScriptPathGlob,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 
-// Styles are imported by these page owners; the runtime import graph omits CSS.
 const pageStyles = {
   about: [
     "ui/src/styles/about.css",
@@ -12,7 +11,6 @@ const pageStyles = {
   ],
   activity: [
     "ui/src/pages/activity/run-inspector.css",
-    "ui/src/pages/activity/session-activity-media.css",
     "ui/src/styles/activity.css",
     "ui/src/styles/settings-controls.css",
     "ui/src/styles/settings.css",
@@ -173,10 +171,6 @@ const pageStyles = {
   worktrees: ["ui/src/styles/settings-controls.css", "ui/src/styles/settings.css"],
 } as const;
 
-// Browser tests load route modules through the served bundle, outside their import graph.
-// Route entries select their probes; leaves use declared component ownership and direct runtime imports.
-// These roots supplement transitive test/helper imports; unlisted cases retain hourly/release proof.
-// watchGlobs also record stylesheet edges omitted by the JavaScript import graph.
 type UiE2eOwnerWatch = {
   testFile: string;
   ownerRoots: readonly string[];
@@ -190,8 +184,6 @@ const sessionMenuOwnerRoots = [
   "ui/src/pages/chat/components/chat-header-session-menu.ts",
 ] as const;
 
-// Transcript virtualization sits several hops below the chat route. Direct imports
-// of these owners reach message reveal, Solid render lifecycle, and row geometry.
 const chatTranscriptOwnerRoots = [
   "ui/src/pages/chat/components/chat-transcript-controller.ts",
   "ui/src/pages/chat/components/chat-transcript-layout-solid.tsx",
@@ -213,8 +205,6 @@ function pageWatch(
 }
 
 const ownerWatches: readonly UiE2eOwnerWatch[] = [
-  pageWatch("ui/src/e2e/activity-answer-candidates.e2e.test.ts", ["activity", "chat"]),
-  pageWatch("ui/src/e2e/activity-current-work.e2e.test.ts", ["activity", "chat"]),
   pageWatch(
     "ui/src/e2e/activity-polish.e2e.test.ts",
     ["activity"],
@@ -239,15 +229,19 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       "ui/src/pages/activity/session-activity-git.ts",
     ],
   ),
+  // Running and queued work on entry and reconnect, before browser events arrive.
+  pageWatch(
+    "ui/src/e2e/activity-session-refresh.e2e.test.ts",
+    ["activity", "chat"],
+    [
+      "ui/src/pages/activity/activity-page-state.ts",
+      "ui/src/pages/activity/session-activity-owner.ts",
+    ],
+  ),
   pageWatch("ui/src/e2e/activity-session-recaps.e2e.test.ts", ["activity"]),
   pageWatch(
     "ui/src/e2e/activity-session-subagents.e2e.test.ts",
     ["activity"],
-    ["ui/src/pages/activity/activity-page.tsx"],
-  ),
-  pageWatch(
-    "ui/src/e2e/activity-summaries.e2e.test.ts",
-    ["activity", "config"],
     ["ui/src/pages/activity/activity-page.tsx"],
   ),
   pageWatch("ui/src/e2e/agent-channel-runtime-status.e2e.test.ts", [
@@ -357,8 +351,9 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
   pageWatch(
     "ui/src/e2e/browser-tab-preview-urls.e2e.test.ts",
     ["chat"],
-    ["ui/src/pages/chat/components/browser-tab-card.ts"],
+    ["ui/src/lib/chat/tool-cards.ts"],
   ),
+  pageWatch("ui/src/e2e/chat-browser-tool-previews.e2e.test.ts", ["chat"]),
   pageWatch("ui/src/e2e/browser-talk-microphone-lifetime.e2e.test.ts", ["chat"]),
   pageWatch("ui/src/e2e/browser-talk-ordering.e2e.test.ts", ["chat"]),
   pageWatch("ui/src/e2e/browser-talk-start-stop.e2e.test.ts", ["chat", "config"]),
@@ -437,11 +432,6 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     "skills",
   ]),
   pageWatch(
-    "ui/src/e2e/chat-composer-capability-menu.e2e.test.ts",
-    ["chat", "config", "skills"],
-    ["ui/src/components/modal-dialog.tsx"],
-  ),
-  pageWatch(
     "ui/src/e2e/chat-composer-catalog.e2e.test.ts",
     ["chat", "config", "model-providers"],
     ["ui/src/pages/chat/chat-pane.ts"],
@@ -500,7 +490,6 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     ["ui/src/pages/chat/components/chat-detail-panel.ts"],
   ),
-  pageWatch("ui/src/e2e/chat-flow.active-run-follow-ups.e2e.test.ts", ["chat", "config"]),
   pageWatch("ui/src/e2e/chat-flow.composer-shortcuts.e2e.test.ts", ["chat", "config"]),
   pageWatch(
     "ui/src/e2e/chat-flow.dynamic-catalog.e2e.test.ts",
@@ -606,6 +595,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["ui/src/pages/chat/chat-pane.ts"],
   ),
   pageWatch("ui/src/e2e/chat-mobile-bubble-margin.e2e.test.ts", ["chat"]),
+  pageWatch("ui/src/e2e/chat-model-controls.e2e.test.ts", ["chat"]),
   pageWatch("ui/src/e2e/chat-model-picker-composition.e2e.test.ts", ["chat"]),
   pageWatch("ui/src/e2e/chat-motion.e2e.test.ts", ["chat"]),
   pageWatch(
@@ -898,7 +888,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
   pageWatch(
     "ui/src/e2e/chat-worked-for-visualization.e2e.test.ts",
     ["chat"],
-    ["ui/src/pages/chat/chat-pane.ts", "ui/src/pages/chat/components/browser-tab-card.ts"],
+    ["ui/src/pages/chat/chat-pane.ts"],
   ),
   pageWatch(
     "ui/src/e2e/chat-workspace-directory-race.e2e.test.ts",
@@ -942,7 +932,11 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat", "profile"],
     ["ui/src/pages/chat/chat-pane.ts"],
   ),
-  pageWatch("ui/src/e2e/command-palette-avatars.e2e.test.ts", ["chat", "profile"]),
+  pageWatch(
+    "ui/src/e2e/command-palette-avatars.e2e.test.ts",
+    ["chat", "profile"],
+    ["ui/src/lib/sessions/message-search-destination.ts"],
+  ),
   pageWatch("ui/src/e2e/command-palette-composition.e2e.test.ts", ["chat"]),
   pageWatch(
     "ui/src/e2e/command-palette-create.e2e.test.ts",
@@ -965,6 +959,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["ui/src/components/command-palette.tsx"],
   ),
   pageWatch("ui/src/e2e/composer-text-readability.e2e.test.ts", ["chat", "new-session"]),
+  pageWatch("ui/src/e2e/config-controls-visual.e2e.test.ts", ["chat", "config", "usage"]),
   pageWatch("ui/src/e2e/config-enum-controls.e2e.test.ts", ["config"]),
   pageWatch(
     "ui/src/e2e/config-form-defaults.e2e.test.ts",
@@ -1010,13 +1005,11 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
   pageWatch("ui/src/e2e/cron-run-feedback.e2e.test.ts", ["cron"], ["ui/src/lib/cron/types.ts"]),
   pageWatch("ui/src/e2e/cron-run-filter-typography.e2e.test.ts", ["cron"]),
   pageWatch("ui/src/e2e/cron-run-suppression.e2e.test.ts", ["cron"], ["ui/src/lib/cron/types.ts"]),
-  pageWatch("ui/src/e2e/cron-search.e2e.test.ts", ["cron"], ["ui/src/lib/cron/types.ts"]),
   pageWatch(
     "ui/src/e2e/cron-trigger-authoring.e2e.test.ts",
     ["cron"],
     ["ui/src/lib/cron/types.ts"],
   ),
-  pageWatch("ui/src/e2e/cron-trigger-filter.e2e.test.ts", ["cron"], ["ui/src/lib/cron/types.ts"]),
   {
     testFile: "ui/src/e2e/csp-jitless.e2e.test.ts",
     ownerRoots: ["src/gateway/control-ui-csp.ts", "ui/src/main.ts", "ui/src/pages/chat/route.ts"],
@@ -1093,16 +1086,6 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       "ui/src/components/command-palette.tsx",
       "ui/src/components/desktop/desktop-client.ts",
       "ui/src/components/desktop/desktop-panel-solid.tsx",
-    ],
-  ),
-  pageWatch(
-    "ui/src/e2e/desktop-panel.e2e.test.ts",
-    ["activity", "chat", "terminal"],
-    [
-      "ui/src/components/command-palette.tsx",
-      "ui/src/components/desktop/desktop-client.ts",
-      "ui/src/components/desktop/desktop-panel-solid.tsx",
-      "ui/src/pages/chat/components/chat-header-session-menu.ts",
     ],
   ),
   {
@@ -1251,6 +1234,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["config", "model-providers"],
     ["ui/src/pages/model-setup/model-setup-page.ts"],
   ),
+  pageWatch("ui/src/e2e/model-providers.e2e.test.ts", ["config", "model-providers"]),
   pageWatch(
     "ui/src/e2e/model-setup-activation-feedback.e2e.test.ts",
     ["config", "model-providers", "model-setup"],
@@ -1345,6 +1329,10 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
   ),
   pageWatch("ui/src/e2e/new-session-page.cloud-os.e2e.test.ts", ["chat", "new-session"]),
   pageWatch("ui/src/e2e/new-session-page.cloud-size.e2e.test.ts", ["chat", "new-session"]),
+  pageWatch("ui/src/e2e/new-session-page.cloud-startup-failure.e2e.test.ts", [
+    "chat",
+    "new-session",
+  ]),
   pageWatch(
     "ui/src/e2e/new-session-page.cloud-startup.e2e.test.ts",
     ["chat", "new-session", "profile"],
@@ -1523,6 +1511,11 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ],
   ),
   pageWatch(
+    "ui/src/e2e/plugins-settings-admin.e2e.test.ts",
+    ["config", "plugins"],
+    ["ui/src/pages/plugins/plugins-page.tsx"],
+  ),
+  pageWatch(
     "ui/src/e2e/plugins-settings-refresh.e2e.test.ts",
     ["plugins"],
     ["ui/src/lib/config/runtime-config-capability.ts"],
@@ -1654,11 +1647,6 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     "ui/src/e2e/session-management.group-return.e2e.test.ts",
     ["chat"],
     sessionMenuOwnerRoots,
-  ),
-  pageWatch(
-    "ui/src/e2e/session-management.groups.e2e.test.ts",
-    ["chat", "sessions"],
-    [...sessionMenuOwnerRoots, "ui/src/lib/cron/types.ts"],
   ),
   pageWatch(
     "ui/src/e2e/session-management.mutation-scope.e2e.test.ts",
@@ -2098,6 +2086,11 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     ["ui/src/pages/chat/chat-pane.ts"],
   ),
+  {
+    testFile: "ui/src/lib/openclaw-id/onepassword-save.retention.e2e.test.ts",
+    ownerRoots: ["ui/src/lib/openclaw-id/onepassword-save.ts"],
+    watchGlobs: [],
+  },
 ];
 
 export const UI_E2E_OWNER_WATCHES: readonly UiE2eOwnerWatch[] = ownerWatches.map((watch) => ({
@@ -2107,14 +2100,9 @@ export const UI_E2E_OWNER_WATCHES: readonly UiE2eOwnerWatch[] = ownerWatches.map
 }));
 
 export const UI_E2E_SMOKE_TEST_FILES: readonly string[] = [
-  // Always run cold history admission, exact session URLs, and desktop/mobile draft and IME preservation.
   "ui/src/e2e/control-ui-route-readiness.e2e.test.ts",
-  // Always run send/steer failure ownership and the active Stop target through the real composer.
   "ui/src/e2e/chat-send-ack-ownership.e2e.test.ts",
-  // Always run draft creation and reject late completion after navigation revokes its owner.
   "ui/src/e2e/new-session-page.provisional-navigation.e2e.test.ts",
-  // Always run credential apply/reconnect, stale-target replacement, and persisted session settings.
   "ui/src/e2e/connection-settings.e2e.test.ts",
-  // Always run a settings edit through rendered CSS, persistence, and reset.
   "ui/src/e2e/appearance-accent-selection.e2e.test.ts",
 ].map((file) => resolveUiTypeScriptPath(file));
