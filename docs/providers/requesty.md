@@ -57,7 +57,8 @@ installation is required; it updates together with OpenClaw.
     openclaw models auth login --provider requesty --method oauth
     ```
 
-    If you omit `--method`, `openclaw models auth login --provider requesty` uses browser sign-in.
+    If you omit `--method`, the CLI asks you to choose a method when the Gateway is running.
+    Without a running Gateway, the CLI defaults to browser sign-in.
     To supply an existing key instead, use `--method api-key`.
 
     Each browser sign-in creates a new key. Earlier keys stay active until you delete them at

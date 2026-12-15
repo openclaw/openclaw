@@ -173,18 +173,26 @@ it("creates no key when the group answer is not one of the listed groups", async
   respondWith(GROUPS);
   const { ctx, select } = context((url) => returnToLoopback(url));
   select.mockResolvedValueOnce("group-unlisted");
-  await expect(login(ctx)).rejects.toThrow(
-    "the chosen group is not one of your Requesty groups. No API key was created.",
-  );
+  await expect(login(ctx)).rejects.toMatchObject({
+    message: expect.stringContaining(
+      "the chosen group is not one of your Requesty groups. No API key was created.",
+    ),
+    reason: "grant_rejected",
+    recovery: "restart",
+  });
   expect(fetchImpl.mock.calls.map(([url]) => url)).not.toContain(`${API}/v1/manage/apikey`);
 });
 
 it("stops with the API key path when the account has no group yet", async () => {
   respondWith([]);
   const { ctx } = context((url) => returnToLoopback(url));
-  await expect(login(ctx)).rejects.toThrow(
-    "not in a group that can own an API key yet. Sign in again in a moment, or create a key at https://app.requesty.ai/api-keys and choose Requesty API key.",
-  );
+  await expect(login(ctx)).rejects.toMatchObject({
+    message: expect.stringContaining(
+      "not in a group that can own an API key yet. Sign in again in a moment, or create a key at https://app.requesty.ai/api-keys and choose Requesty API key.",
+    ),
+    reason: "provider_unavailable",
+    recovery: "wait",
+  });
   expect(fetchImpl.mock.calls.map(([url]) => url)).not.toContain(`${API}/v1/manage/apikey`);
 });
 
@@ -251,4 +259,20 @@ it("offers wait guidance when Requesty rate limits group lookup", async () => {
   const { ctx } = context((url) => returnToLoopback(url));
   await expect(login(ctx)).rejects.toMatchObject({ reason: "rate_limited", recovery: "wait" });
   expect(fetchImpl).toHaveBeenCalledTimes(2);
+});
+
+it("offers a restart when the token endpoint is unreachable", async () => {
+  fetchImpl.mockRejectedValueOnce(Object.assign(new Error("offline"), { code: "ECONNRESET" }));
+  const { ctx } = context((url) => returnToLoopback(url));
+  await expect(login(ctx)).rejects.toMatchObject({ reason: "network", recovery: "restart" });
+});
+
+it("offers wait guidance when Requesty returns malformed JSON", async () => {
+  fetchImpl.mockResolvedValueOnce(new Response("not JSON"));
+  const { ctx } = context((url) => returnToLoopback(url));
+  await expect(login(ctx)).rejects.toMatchObject({
+    reason: "provider_unavailable",
+    recovery: "wait",
+  });
+  expect(release).toHaveBeenCalledOnce();
 });

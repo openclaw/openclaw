@@ -23,6 +23,7 @@ import {
   generateOAuthState,
   parseOAuthAuthorizationInput,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
+import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { applyRequestyConfig, REQUESTY_DEFAULT_MODEL_REF } from "./onboard.js";
@@ -57,23 +58,40 @@ async function requestRequestyJson(
 ): Promise<unknown> {
   ctx.signal?.throwIfAborted();
   ctx.assertCurrent?.();
-  const { response, release } = await fetchWithSsrFGuard({
-    url: `${REQUESTY_API_BASE_URL}${params.path}`,
-    init: {
-      ...params.init,
-      signal: buildOAuthRequestSignal({
-        timeoutMs: REQUESTY_OAUTH_FETCH_TIMEOUT_MS,
-        ...(ctx.signal ? { signal: ctx.signal } : {}),
-      }),
-    },
-    beforeRequest: () => ctx.assertCurrent?.(),
-    mode: "trusted_env_proxy",
-    auditContext: "requesty.oauth",
-  });
   try {
-    await assertOkOrThrowProviderError(response, `${params.label} failed`);
-    return await readProviderJsonResponse(response, params.label);
+    const { response, release } = await fetchWithSsrFGuard({
+      url: `${REQUESTY_API_BASE_URL}${params.path}`,
+      init: {
+        ...params.init,
+        signal: buildOAuthRequestSignal({
+          timeoutMs: REQUESTY_OAUTH_FETCH_TIMEOUT_MS,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        }),
+      },
+      beforeRequest: () => ctx.assertCurrent?.(),
+      mode: "trusted_env_proxy",
+      auditContext: "requesty.oauth",
+    });
+    try {
+      await assertOkOrThrowProviderError(response, `${params.label} failed`);
+      return await readProviderJsonResponse(response, params.label);
+    } finally {
+      await release();
+    }
   } catch (error) {
+    ctx.signal?.throwIfAborted();
+    ctx.assertCurrent?.();
+    if (error instanceof Error && error.name === "TimeoutError") {
+      throw new ProviderAuthFailure("timed_out");
+    }
+    if (isTransientNetworkError(error)) {
+      throw new ProviderAuthFailure("network");
+    }
+    if (error instanceof Error && error.cause instanceof SyntaxError) {
+      throw new ProviderAuthFailure("provider_unavailable", {
+        providerDetail: `${params.label} returned malformed JSON.`,
+      });
+    }
     if (!(error instanceof ProviderHttpError)) {
       throw error;
     }
@@ -89,8 +107,6 @@ async function requestRequestyJson(
       providerDetail: `${params.label} failed (${error.status})`,
       retryAfterMs: error.retryAfterMs,
     });
-  } finally {
-    await release();
   }
 }
 
@@ -160,9 +176,9 @@ async function chooseRequestyGroup(
 ): Promise<RequestyGroup> {
   const [only] = groups;
   if (!only) {
-    throw new Error(
-      `Requesty signed you in, but your account is not in a group that can own an API key yet. Sign in again in a moment, or create a key at ${REQUESTY_API_KEYS_URL} and choose Requesty API key.`,
-    );
+    throw new ProviderAuthFailure("provider_unavailable", {
+      providerDetail: `Requesty signed you in, but your account is not in a group that can own an API key yet. Sign in again in a moment, or create a key at ${REQUESTY_API_KEYS_URL} and choose Requesty API key.`,
+    });
   }
   if (groups.length === 1) {
     return only;
@@ -173,9 +189,10 @@ async function chooseRequestyGroup(
   });
   const chosen = groups.find((group) => group.id === groupId);
   if (!chosen) {
-    throw new Error(
-      "Requesty sign-in stopped because the chosen group is not one of your Requesty groups. No API key was created. Sign in again and choose a listed group.",
-    );
+    throw new ProviderAuthFailure("grant_rejected", {
+      providerDetail:
+        "Requesty sign-in stopped because the chosen group is not one of your Requesty groups. No API key was created. Sign in again and choose a listed group.",
+    });
   }
   return chosen;
 }
