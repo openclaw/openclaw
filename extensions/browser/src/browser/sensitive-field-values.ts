@@ -1,7 +1,7 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { axValue, type CdpProtocolSend, type RawAXNode } from "./cdp-ax.js";
-import { INTERACTIVE_ROLES } from "./snapshot-roles.js";
+import { CONTENT_ROLES, INTERACTIVE_ROLES } from "./snapshot-roles.js";
 
 export const REDACTED_FIELD_VALUE = "[redacted]";
 
@@ -474,6 +474,10 @@ export async function redactSensitiveAXNodeValues(
   redactAXLabels(nodes, sensitive);
 }
 
+export function startsSnapshotLabel(role: string): boolean {
+  return INTERACTIVE_ROLES.has(role) || CONTENT_ROLES.has(role) || role === "paragraph";
+}
+
 export function redactSnapshotLabels<T>(
   roots: T[],
   sensitive: SensitiveSnapshotValues,
@@ -505,8 +509,7 @@ export function redactSnapshotLabels<T>(
     const { role, name, children } = read(node);
     const text = role === "statictext" || role === "inlinetextbox";
     const insideLabel = labelDepth >= 0 && depth > labelDepth;
-    const control = INTERACTIVE_ROLES.has(role) || role === "heading";
-    const independent = !text && ((!insideLabel && name) || control);
+    const independent = !text && ((!insideLabel && name) || startsSnapshotLabel(role));
     const inherited = maskText && !independent;
     const masked = inherited || sensitive.redact(name) !== name || name === REDACTED_FIELD_VALUE;
     if (independent || depth <= labelDepth) {
@@ -519,10 +522,12 @@ export function redactSnapshotLabels<T>(
     if (masked && name) {
       setName(node, REDACTED_FIELD_VALUE);
     }
+    const hideChildren =
+      inherited || (masked && (INTERACTIVE_ROLES.has(role) || role === "heading" || text));
     for (let i = children.length - 1; i >= 0; i--) {
       pending.push({
         node: children[i]!,
-        maskText: inherited || (masked && (control || text)),
+        maskText: hideChildren,
         depth: depth + 1,
       });
     }

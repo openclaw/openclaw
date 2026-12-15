@@ -5,6 +5,7 @@ import {
   SensitiveSnapshotValues,
   type FieldDescriptor,
   isSensitiveFieldDescriptor,
+  startsSnapshotLabel,
   VALUE_FIELD_ROLES,
 } from "./sensitive-field-values.js";
 import { INTERACTIVE_ROLES, STRUCTURAL_ROLES } from "./snapshot-roles.js";
@@ -428,7 +429,7 @@ export async function redactAiSnapshotFieldValues(
     const indent = getIndentLevel(line);
     const insideLabel = labelIndent >= 0 && indent > labelIndent;
     const independent =
-      parsed && ((!insideLabel && parsed.nameToken) || INTERACTIVE_ROLES.has(parsed.role));
+      parsed && ((!insideLabel && parsed.nameToken) || startsSnapshotLabel(parsed.role));
     if (independent || indent <= labelIndent) {
       flushFragments();
       labelIndent = parsed?.tail === ":" ? indent : -1;

@@ -393,6 +393,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <a href="/help"><img alt="Alpha"><img alt="BetaGamma"></a>
           <section aria-label="Account 123456"><p>Region content</p></section>
           <h2>Unrelated heading</h2>
+          <h2><img alt="Alpha"><img alt="BetaGamma"></h2>
+          <input autocomplete="one-time-code" value="987654">
+          <p>987</p><p>654</p>
           <button><strong>Alpha</strong> <em>Beta</em><strong>Gamma</strong></button>
           <input aria-label="SECRET-CODE" autocomplete="one-time-code" value="SECRET-CODE">
           <input autocomplete="one-time-code" aria-label="765&#8203;4&shy;32" value="765&#8203;4&shy;32">
@@ -443,6 +446,11 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           });
           const masked = await capture();
           expect(masked.aiFull.snapshot).not.toMatch(/"(?:123|456)"/);
+          expect(masked.aiFull.snapshot).not.toMatch(/Alpha|BetaGamma/);
+          for (const part of ["987", "654"]) {
+            expect(masked.aiFull.snapshot).toContain(`: "${part}"`);
+            expect(masked.cdpRole.snapshot).toContain(`StaticText "${part}"`);
+          }
           expect(masked.aiFull.snapshot).toContain("Step 2");
           expect(masked.aiFull.snapshot).toContain("Ordinary");
           expect(masked.aiFull.snapshot).toContain("Order 91234567");
