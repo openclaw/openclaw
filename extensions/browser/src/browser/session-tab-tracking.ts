@@ -216,6 +216,7 @@ export async function filterTrackedSessionBrowserTabs<
   params: Pick<SessionTabParams, "route" | "profile" | "authority"> & {
     sessionKey: string;
     tabs: readonly T[];
+    action?: "tabs" | "open";
   },
 ): Promise<T[]> {
   const sessionKey = resolveBrowserSessionKey(params.sessionKey);
@@ -230,6 +231,7 @@ export async function filterTrackedSessionBrowserTabs<
     for (const record of await readDurableTabs(undefined, params.authority, { readOnly: true })) {
       if (
         record.sessionKey !== sessionKey ||
+        (params.action === "open" && record.dashboard) ||
         (record.profile !== profile && !record.profileAliases?.includes(profile))
       ) {
         continue;

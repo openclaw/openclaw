@@ -52,6 +52,7 @@ import { makeBrowserProfile } from "./browser/server-context.test-harness.js";
 import { readColdNativeActivity } from "./browser/session-tab-process-state.js";
 import {
   closeTrackedBrowserTabsForSessions,
+  filterTrackedSessionBrowserTabs,
   sweepTrackedBrowserTabs,
   touchSessionBrowserTab,
   trackSessionBrowserTab,
@@ -119,6 +120,9 @@ describe("Browser dashboard lifetime", () => {
     );
     await fixture.installRuntime();
     expect((await requestBrowserDashboard(request)).browserTab).toEqual(first.browserTab);
+    const match = { sessionKey, profile: "openclaw", tabs: [{ targetId: "target-1" }] };
+    expect(await filterTrackedSessionBrowserTabs(match)).toEqual(match.tabs);
+    expect(await filterTrackedSessionBrowserTabs({ ...match, action: "open" })).toEqual([]);
     await sweepTrackedBrowserTabs({
       idleMs: 1,
       maxTabsPerSession: 1,

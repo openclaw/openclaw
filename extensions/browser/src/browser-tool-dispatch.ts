@@ -251,6 +251,7 @@ export async function executeBrowserTabAction(context: {
       return undefined;
     }
     const tracked = await filterTrackedSessionBrowserTabs({
+      action: "open",
       sessionKey,
       profile: hostProfile,
       tabs: matches,
