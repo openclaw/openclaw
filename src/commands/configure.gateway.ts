@@ -125,6 +125,25 @@ export async function promptGatewayConfig(cfg: OpenClawConfig): Promise<{
     bind = "loopback";
   }
 
+  if (
+    bind === "loopback" &&
+    cfg.gateway?.bind &&
+    cfg.gateway.bind !== "loopback" &&
+    !(cfg.gateway.bind === "custom" && isLoopbackAddress(cfg.gateway.customBindHost))
+  ) {
+    note(
+      [
+        `Switching this Gateway from ${cfg.gateway.bind} to loopback removes direct network access.`,
+        "Remote nodes using the old address may disconnect even if they remain paired.",
+        "Before applying, plan a protected, reachable endpoint supported by each node client.",
+        "Update the node's saved endpoint and verify reconnection; do not reset pairing to fix reachability.",
+        "Remote access: https://docs.openclaw.ai/gateway/remote",
+        "CLI node hosts (SSH tunnel): https://docs.openclaw.ai/nodes/node-host#remote-gateway-via-ssh-tunnel-loopback-bind",
+      ].join("\n"),
+      "Node reachability",
+    );
+  }
+
   if (tailscaleMode === "funnel" && authMode !== "password") {
     note("Tailscale funnel requires password auth.", "Note");
     authMode = "password";

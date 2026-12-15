@@ -53,6 +53,15 @@ The local `configure` Gateway section retains its auth-mode picker for targeted
 reconfiguration. The mode selects the configured secret. Clients may send it
 in either `auth.token` or `auth.password`.
 
+Changing an existing non-loopback bind to **Loopback** shows a node-reachability
+warning before saving, including when Tailscale forces that change. Nodes using
+the previous direct network address may disconnect while remaining paired. Plan
+a protected, reachable endpoint supported by each node client, update its saved
+endpoint, and verify reconnection. Configure does not migrate node endpoints or
+change pairing. See [Remote access](/gateway/remote); CLI node hosts can use the
+[SSH tunnel path](/nodes/node-host#remote-gateway-via-ssh-tunnel-loopback-bind).
+That CLI-host path is not a firmware migration procedure for other devices.
+
 Remote configuration asks for one **Gateway secret** and stores it as
 `gateway.remote.token`, whether the remote Gateway calls it a token or password.
 
