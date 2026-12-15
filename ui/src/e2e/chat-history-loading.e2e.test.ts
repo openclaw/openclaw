@@ -156,6 +156,7 @@ suite.define(() => {
               },
             ],
           });
+          await page.route("**/chat-full-message.runtime-*.js*", (route) => route.abort());
           let blocked = false;
           if (block) {
             await page.route("**/chat-notices-runtime-*.js*", (route) => {

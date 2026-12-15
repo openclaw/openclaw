@@ -104,6 +104,23 @@ function currentFullMessageCache(
   return next;
 }
 
+export async function readChatMessage(
+  state: ChatPageHost,
+  gateway: ApplicationGateway,
+  request: Parameters<SidebarFullMessageLoader>[0],
+) {
+  if (!state.client || !state.connected || parseCatalogSessionKey(state.sessionKey)) {
+    return null;
+  }
+  const current = captureChatConnectionOwner(state);
+  const scope = currentFullMessageCache(state, gateway);
+  const result = await state.client.request<Awaited<ReturnType<SidebarFullMessageLoader>>>(
+    "chat.message.get",
+    request,
+  );
+  return current() && currentFullMessageCache(state, gateway) === scope ? result : null;
+}
+
 export function createSidebarFullMessageLoader(
   state: ChatPageHost,
   gateway: ApplicationGateway,
@@ -115,9 +132,13 @@ export function createSidebarFullMessageLoader(
   cache.load ??= async (request) => {
     const connected = captureChatConnectionOwner(state);
     const scope = currentFullMessageCache(state, gateway);
-    const current = () => connected() && currentFullMessageCache(state, gateway) === scope;
     const { loadFullMessage } = await import("./chat-full-message.runtime.ts");
-    return loadFullMessage(state, request, scope.messages, current);
+    if (!connected() || currentFullMessageCache(state, gateway) !== scope) {
+      return null;
+    }
+    return loadFullMessage(state, request, scope.messages, (params) =>
+      readChatMessage(state, gateway, params),
+    );
   };
   return cache.load;
 }

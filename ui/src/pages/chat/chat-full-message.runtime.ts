@@ -11,12 +11,8 @@ export async function loadFullMessage(
   state: ChatPageHost,
   request: Parameters<SidebarFullMessageLoader>[0],
   messages: Map<string, Awaited<ReturnType<SidebarFullMessageLoader>>>,
-  current: () => boolean,
+  read: SidebarFullMessageLoader,
 ) {
-  if (!state.client || !current()) {
-    return null;
-  }
-  const client = state.client;
   const session = selectedChatSessionRow(state);
   const displayedSessionId = state.currentSessionId ?? undefined;
   const maxChars = request.maxChars ?? DETAIL_FULL_MESSAGE_MAX_CHARS;
@@ -45,19 +41,7 @@ export async function loadFullMessage(
   if (cached) {
     return cached;
   }
-  const result = await client.request<Awaited<ReturnType<SidebarFullMessageLoader>>>(
-    "chat.message.get",
-    {
-      sessionKey: request.sessionKey,
-      ...(request.agentId ? { agentId: request.agentId } : {}),
-      ...(sessionId ? { sessionId } : {}),
-      messageId: request.messageId,
-      maxChars,
-    },
-  );
-  if (!current()) {
-    return null;
-  }
+  const result = await read({ ...request, sessionId, maxChars });
   const message = asOptionalRecord(result?.message);
   const metadata = asOptionalRecord(message?.["__openclaw"]);
   if (

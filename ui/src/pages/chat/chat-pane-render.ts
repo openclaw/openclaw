@@ -608,6 +608,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onAssistantAttachmentLoaded: () => scheduleChatScroll(state),
       getDraft: () => state.chatMessage,
       mediaOwner: state,
+      isRecallInterrupted: () => {
+        const pending = state.chatInputRecall?.pending;
+        return Boolean(pending && !pending.request && !pending.error);
+      },
       onHistoryKeydown: state.handleChatInputHistoryKey,
       onSlashIntent: () => refreshChatCommands(state),
       getSkillCommands: () => readChatSessionCommands(state) ?? [],

@@ -238,6 +238,7 @@ export function createChatComposerContext(
 
   const canSubmitDraft = (draft: string) =>
     state.pendingRecallRevision !== state.editRevision &&
+    !props.isRecallInterrupted?.() &&
     props.canSend &&
     (!props.modelRequiredReason ||
       (!goalComposer.active &&

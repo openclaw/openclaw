@@ -413,6 +413,11 @@ describe("chat pane connection lifecycle", () => {
         expect(await lookup).toBe(false);
       }
       disconnect(pane);
+      if (action === "interrupted") {
+        first.resolve({ ok: false });
+        await lookup;
+        expect(pane.render().layout!.primary.chat.isRecallInterrupted?.()).toBe(true);
+      }
       if (action === "edited") {
         state.handleChatDraftChange("New text");
       } else if (action === "other error") {
@@ -453,8 +458,7 @@ describe("chat pane connection lifecycle", () => {
         return;
       }
       await waitForSolid(() => expect(state.chatMessage).toBe("Notes in full"));
-      first.resolve({ ok: false });
-      await lookup;
+      expect(pane.render().layout!.primary.chat.isRecallInterrupted?.()).toBe(false);
       expect(load).toHaveBeenCalledTimes(2);
       expect(state.chatError).toBeNull();
       await press("ArrowDown");
