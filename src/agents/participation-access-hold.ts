@@ -8,7 +8,10 @@ import {
   type ParticipationCeiling,
   type ParticipationToolRefusal,
 } from "./participation-ceiling.js";
-import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { boundToolOperations, readToolOperationResolver } from "./tool-operation-identity.js";
+import { withToolOperationCap } from "./tool-operation-scope.js";
+import { textResult } from "./tools/tool-results.js";
 
 const heldParticipationCalls = new WeakMap<object, { source: AnyAgentTool; run: AnyAgentTool }>();
 
@@ -40,11 +43,25 @@ async function refuseUnlessAllowed(
 }
 
 async function runHeldParticipationCall(
-  run: AnyAgentTool,
+  held: { source: AnyAgentTool; run: AnyAgentTool },
   refusal: ParticipationToolRefusal,
   call: HeldAgentToolCall,
 ): Promise<GatedToolResult> {
+  const { run } = held;
   const args = run.prepareArguments ? run.prepareArguments(call.params) : call.params;
+  const operations = boundToolOperations(held.source);
+  const resolveOperation = readToolOperationResolver(held.source);
+  if (
+    operations &&
+    resolveOperation &&
+    withToolOperationCap(new Set(operations), () => resolveOperation(args)) === undefined
+  ) {
+    const message = `No permitted ${refusal.tool} operation accepts these fields, so the call did not run. Do not retry ${refusal.tool} with them.`;
+    return markToolExecutionRefused(textResult(message, { gated: true }), {
+      kind: "gated",
+      reason: message,
+    });
+  }
   const refused = await refuseUnlessAllowed(refusal, call, args);
   if (refused) {
     return refused;
@@ -66,7 +83,12 @@ async function runHeldParticipationCall(
       }
       return prepared.outcome.result;
     }
-    if (!isDeepStrictEqual(prepared.args, args)) {
+    if (
+      !isDeepStrictEqual(
+        prepared.args,
+        "unadjustedArgs" in prepared ? prepared.unadjustedArgs : args,
+      )
+    ) {
       const changed = await refuseUnlessAllowed(refusal, call, prepared.args);
       if (changed) {
         return changed;
@@ -85,7 +107,7 @@ export function holdParticipationTool<T extends AnyAgentTool>(
 ): T {
   const held = { source: admitted, run: admitted };
   const gated = gateParticipationTool(tool, ceiling, (refusal, call) =>
-    runHeldParticipationCall(held.run, refusal, call),
+    runHeldParticipationCall(held, refusal, call),
   );
   const heldRefusal = readToolExecutionRefusal(gated.execute)?.held;
   if (heldRefusal) {
