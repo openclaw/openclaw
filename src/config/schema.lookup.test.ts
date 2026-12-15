@@ -858,6 +858,49 @@ describe("plugin config schema lookup", () => {
     ]);
   });
 
+  it("reads an index the way the union branch that resolves it does", () => {
+    const text = { type: "string" };
+    const paths = ["setting", "member", "forbidFirst", "noItems", "late"];
+    const response = schemaResponse({
+      $defs: {
+        list: { type: "array", items: text },
+        other: { type: "object" },
+        setting: {
+          anyOf: [{ type: "object", properties: { "0": false } }, { $ref: "#/$defs/list" }],
+        },
+        member: {
+          anyOf: [
+            {
+              allOf: [
+                { type: "object", additionalProperties: { type: "number" } },
+                { properties: { "0": false } },
+              ],
+            },
+            { type: "array", items: text },
+          ],
+        },
+        forbidFirst: {
+          allOf: [{ anyOf: [{ properties: { "0": false } }, false] }, { items: text }],
+        },
+        noItems: { anyOf: [{ items: { not: {} } }, { additionalProperties: false }] },
+        late: {
+          anyOf: [
+            ...Array.from({ length: 200 }, () => ({ $ref: "#/$defs/other" })),
+            { $ref: "#/$defs/list" },
+          ],
+        },
+      },
+      properties: Object.fromEntries(paths.map((path) => [path, { $ref: `#/$defs/${path}` }])),
+    });
+
+    for (const path of ["setting", "member", "forbidFirst", "late"]) {
+      expect(lookupConfigSchema(response, `${path}.0`)?.schema).toEqual(text);
+      expect(classifyConfigSchemaPathSegment(response, [path], "0")).toBe("array-index");
+    }
+    expect(lookupConfigSchema(response, "setting.*")?.schema).toEqual(text);
+    expect(lookupConfigSchema(response, "noItems.0")).toBeNull();
+  });
+
   it("keeps boolean subschemas in projected unions and items", () => {
     const response = schemaResponse({
       $defs: {

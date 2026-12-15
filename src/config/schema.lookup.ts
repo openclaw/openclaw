@@ -110,6 +110,16 @@ function findLookupKeyMatches(schema: JsonSchemaObject, segment: string): unknow
   return matches;
 }
 
+function lookupSchemaVariants(schema: JsonSchemaObject): JsonSchemaObject[] {
+  return LOOKUP_SCHEMA_COMPOSITION_KEYS.flatMap((key) => {
+    const entries: unknown = schema[key];
+    return Array.isArray(entries) ? entries : [];
+  }).flatMap((entry): JsonSchemaObject[] => {
+    const variant = asSchemaObject(entry);
+    return variant ? [variant] : [];
+  });
+}
+
 function findLookupChild<T>(
   schema: JsonSchemaObject,
   segment: string,
@@ -129,13 +139,7 @@ function findLookupChild<T>(
     return resolveChild(items);
   }
 
-  const variants = LOOKUP_SCHEMA_COMPOSITION_KEYS.flatMap((key) => {
-    const entries: unknown = schema[key];
-    return Array.isArray(entries) ? entries : [];
-  }).flatMap((entry): JsonSchemaObject[] => {
-    const variant = asSchemaObject(entry);
-    return variant ? [variant] : [];
-  });
+  const variants = lookupSchemaVariants(schema);
   const resolved = variants.length > 0 ? resolveVariants(variants) : null;
   if (resolved) {
     return resolved;
@@ -164,39 +168,34 @@ function lookupSchemaRulesOut(node: LookupSchemaNode, type: string): boolean {
   );
 }
 
-// Lookup reads an index or `*` segment as either an array item (true) or an object key
-// (false), once per node, and every consumer uses that answer. A conjunct whose type rules
-// out arrays makes it an object key. Otherwise the first keyword that matches it, in the
-// order main checks them, decides: `properties` and `patternProperties`, `items`, `anyOf`
-// and `oneOf` branches, `allOf` members, then `additionalProperties`. Object keywords are
-// skipped where a type rules out objects, and `items` where a type rules out arrays.
+type LookupSchemaPart = LookupSchemaNode["parts"][number];
+type LookupChild = { node: LookupSchemaNode | null; arrayItem?: boolean };
+type LookupVariantOutcome = LookupChild & { closes?: boolean };
+
+// Lookup reads an index or `*` segment as an array item (true) or an object key (false). The
+// conjuncts of one node share that reading, and every consumer uses it. A conjunct whose type
+// rules out arrays makes it an object key. Otherwise the first conjunct keyword that matches,
+// in main's order, decides: `properties` and `patternProperties`, `items`, the first `anyOf`
+// or `oneOf` branch that resolves the segment, then `additionalProperties` after the
+// conjunct's `allOf` members. Object keywords are skipped where a type rules out objects. Each
+// branch reads the segment its own way, so a branch that forbids it cannot decide for another;
+// the first branch that forbids it decides only if nothing else does. Resolution reuses the
+// branch outcomes recorded here.
 function readsLookupArrayItem(
   node: LookupSchemaNode,
   segment: string,
   budget: LookupExpansionBudget,
+  visited = new Set([node.identity]),
+  variantOutcomes: LookupVariantOutcome[][] = [],
 ): boolean | undefined {
   const itemIndex = parseConfigPathArrayIndex(segment);
   if (segment !== "*" && itemIndex === undefined) {
     return undefined;
   }
-  return lookupSchemaRulesOut(node, "array")
-    ? false
-    : findFirstLookupSegmentMatch(node, segment, itemIndex, budget, new Set());
-}
-
-function findFirstLookupSegmentMatch(
-  node: LookupSchemaNode,
-  segment: string,
-  itemIndex: number | undefined,
-  budget: LookupExpansionBudget,
-  seen: Set<JsonSchemaObject>,
-): boolean | undefined {
-  if (seen.has(node.identity) || lookupSchemaRejectsAll(node)) {
-    return undefined;
+  if (lookupSchemaRulesOut(node, "array")) {
+    return false;
   }
-  const visited = new Set(seen).add(node.identity);
   const keys = !lookupSchemaRulesOut(node, "object");
-  const items = !lookupSchemaRulesOut(node, "array");
   const open: LookupSchemaNode["parts"] = [];
   const closeParts = (depth: number) => {
     let record = false;
@@ -206,25 +205,80 @@ function findFirstLookupSegmentMatch(
     }
     return record;
   };
-  for (const part of node.parts) {
-    const { schema, referenceRoot } = part;
+  let forbidding: boolean | undefined;
+  for (const [index, part] of node.parts.entries()) {
+    const { schema } = part;
     if (closeParts(part.depth ?? 0) || (keys && findLookupKeyMatches(schema, segment).length > 0)) {
       return false;
     }
-    if (items && resolveItemsSchema(schema, itemIndex)) {
+    if (resolveItemsSchema(schema, itemIndex)) {
       return true;
     }
-    for (const branch of [...(schema.anyOf ?? []), ...(schema.oneOf ?? [])]) {
-      const branchNode = resolveLookupSchemaNode(branch, referenceRoot, budget);
-      const match =
-        branchNode && findFirstLookupSegmentMatch(branchNode, segment, itemIndex, budget, visited);
-      if (typeof match === "boolean") {
-        return match;
-      }
+    const outcomes = resolveLookupVariants(part, segment, undefined, budget, visited);
+    const branch = selectLookupVariant(outcomes, schema, undefined, (variantOutcomes[index] = []));
+    if (branch.node && !lookupSchemaRejectsAll(branch.node) && branch.arrayItem !== undefined) {
+      return branch.arrayItem;
     }
+    forbidding ??= branch.arrayItem;
     open.push(part);
   }
-  return closeParts(0) ? false : undefined;
+  return closeParts(0) ? false : forbidding;
+}
+
+function* resolveLookupVariants(
+  { schema, referenceRoot }: LookupSchemaPart,
+  segment: string,
+  arrayItem: boolean | undefined,
+  budget: LookupExpansionBudget,
+  visited: Set<JsonSchemaObject>,
+): Generator<LookupVariantOutcome> {
+  const declaredFirst = segment !== "*" && parseConfigPathArrayIndex(segment) === undefined;
+  const others: LookupSchemaNode[] = [];
+  const resolve = (variantNode: LookupSchemaNode): LookupVariantOutcome => {
+    const resolved = resolveLookupChildAs(variantNode, segment, arrayItem, budget, visited);
+    const closes = !resolved.node && closesLookupProperty(variantNode, segment, resolved.arrayItem);
+    const objectKey = closes && !lookupSchemaRejectsAll(variantNode);
+    return { ...resolved, arrayItem: objectKey ? false : resolved.arrayItem, closes };
+  };
+  for (const variant of lookupSchemaVariants(schema)) {
+    const variantNode = resolveLookupSchemaNode(variant, referenceRoot, budget);
+    if (variantNode && declaredFirst && !declaresLookupProperty(variantNode, segment)) {
+      others.push(variantNode);
+    } else {
+      yield variantNode ? resolve(variantNode) : { node: null };
+    }
+  }
+  for (const variantNode of others) {
+    yield resolve(variantNode);
+  }
+}
+
+function selectLookupVariant(
+  outcomes: Iterable<LookupVariantOutcome>,
+  schema: JsonSchemaObject,
+  arrayItem: boolean | undefined,
+  record?: LookupVariantOutcome[],
+): LookupChild {
+  const blocking: LookupVariantOutcome[] = [];
+  for (const outcome of outcomes) {
+    record?.push(outcome);
+    if (arrayItem !== undefined && outcome.arrayItem === !arrayItem) {
+      continue;
+    }
+    if (outcome.node && !lookupSchemaRejectsAll(outcome.node)) {
+      return outcome;
+    }
+    if (outcome.node || outcome.closes) {
+      blocking.push(outcome);
+    }
+  }
+  const branches = LOOKUP_SCHEMA_COMPOSITION_KEYS.flatMap((key) => schema[key] ?? []);
+  const closed = branches.filter((branch: unknown) => branch === false).length;
+  const readings = new Set(blocking.flatMap(({ arrayItem: reading }) => reading ?? []));
+  const [reading = arrayItem] = readings;
+  const forbidden = blocking.find(({ node }) => node);
+  const forbids = blocking.length + closed === branches.length && readings.size < 2;
+  return { node: (forbids && forbidden?.node) || null, arrayItem: reading };
 }
 
 function closesLookupProperty(
@@ -250,27 +304,23 @@ function closesLookupProperty(
   );
 }
 
-function resolveLookupChildNode(
-  node: LookupSchemaNode,
-  segment: string,
-  budget = createLookupExpansionBudget(),
-): LookupSchemaNode | null {
-  return resolveLookupChildAs(node, segment, readsLookupArrayItem(node, segment, budget), budget);
-}
-
 function resolveLookupChildAs(
   node: LookupSchemaNode,
   segment: string,
   arrayItem: boolean | undefined,
   budget: LookupExpansionBudget,
   seen = new Set<JsonSchemaObject>(),
-): LookupSchemaNode | null {
+): LookupChild {
   if (seen.has(node.identity) || lookupSchemaRejectsAll(node)) {
-    return null;
+    return { node: null, arrayItem };
   }
   const visited = new Set(seen).add(node.identity);
+  const variantOutcomes: LookupVariantOutcome[][] = [];
+  const reading =
+    arrayItem ?? readsLookupArrayItem(node, segment, budget, visited, variantOutcomes);
   let unresolved = false;
-  const children = node.parts.map(({ schema, referenceRoot }) => {
+  const children = node.parts.map((part, index) => {
+    const { schema, referenceRoot } = part;
     const resolveChild = (child: unknown) => {
       const resolved = resolveLookupSchemaNode(child, referenceRoot, budget);
       unresolved ||= !resolved;
@@ -280,50 +330,24 @@ function resolveLookupChildAs(
       schema,
       segment,
       resolveChild,
-      (variants) => {
-        const branches = LOOKUP_SCHEMA_COMPOSITION_KEYS.flatMap((key) => schema[key] ?? []);
-        const others: LookupSchemaNode[] = [];
-        const forbidden: LookupSchemaNode[] = [];
-        let closed = branches.filter((branch: unknown) => branch === false).length;
-        const resolveVariant = (variantNode: LookupSchemaNode | null) => {
-          const resolved =
-            variantNode && resolveLookupChildAs(variantNode, segment, arrayItem, budget, visited);
-          if (resolved && lookupSchemaRejectsAll(resolved)) {
-            forbidden.push(resolved);
-            return null;
-          }
-          if (!resolved && variantNode && closesLookupProperty(variantNode, segment, arrayItem)) {
-            closed += 1;
-          }
-          return resolved;
-        };
-        for (const variant of variants) {
-          const variantNode = resolveLookupSchemaNode(variant, referenceRoot, budget);
-          if (variantNode && !declaresLookupProperty(variantNode, segment)) {
-            others.push(variantNode);
-            continue;
-          }
-          const resolved = resolveVariant(variantNode);
-          if (resolved) {
-            return resolved;
-          }
-        }
-        for (const variantNode of others) {
-          const resolved = resolveVariant(variantNode);
-          if (resolved) {
-            return resolved;
-          }
-        }
-        return forbidden.length + closed === branches.length ? (forbidden[0] ?? null) : null;
-      },
+      () =>
+        selectLookupVariant(
+          variantOutcomes[index] ?? resolveLookupVariants(part, segment, reading, budget, visited),
+          schema,
+          reading,
+        ).node,
       (matches) => combineLookupSchemaNodes(matches.map(resolveChild)),
-      arrayItem,
+      reading,
     );
   });
   const child = unresolved ? null : combineLookupSchemaNodes(children);
-  return child && closesLookupProperty(node, segment, arrayItem)
-    ? { ...child, parts: [...child.parts, { schema: { not: {} }, referenceRoot: null }] }
-    : child;
+  return {
+    node:
+      child && closesLookupProperty(node, segment, reading)
+        ? { ...child, parts: [...child.parts, { schema: { not: {} }, referenceRoot: null }] }
+        : child,
+    arrayItem: reading,
+  };
 }
 
 export function resolveLookupChildSchema(
@@ -354,7 +378,7 @@ function resolveLookupSchema(
     if (!current || isBlockedObjectKey(segment)) {
       return null;
     }
-    current = resolveLookupChildNode(current, segment, budget);
+    current = resolveLookupChildAs(current, segment, undefined, budget).node;
   }
   return current;
 }
@@ -683,10 +707,9 @@ function buildLookupChildren(
 
   const keys = new Set(node.parts.flatMap(({ schema }) => Object.keys(schema.properties ?? {})));
   for (const key of keys) {
-    const budget = createLookupExpansionBudget();
-    const arrayItem = readsLookupArrayItem(node, key, budget);
-    if (!arrayItem) {
-      pushChild(key, resolveLookupChildAs(node, key, arrayItem, budget), required.has(key));
+    const child = resolveLookupChildAs(node, key, undefined, createLookupExpansionBudget());
+    if (!child.arrayItem) {
+      pushChild(key, child.node, required.has(key));
     }
   }
 
