@@ -371,6 +371,12 @@ describe("WhatsApp durable receive", () => {
       live: ["A1\nA2"],
     },
     {
+      scenario: "a failed initial owner checkpoint with crossed timestamps",
+      failOwner: true,
+      batches: [["later", "earlier"]],
+      live: ["earlier\nlater"],
+    },
+    {
       scenario: "a saved member in retry backoff",
       batches: [["A1", "A2"]],
       retryBefore: "A2",
@@ -469,6 +475,8 @@ describe("WhatsApp durable receive", () => {
       payload: { title: "Delivery offer" },
     };
     const timestamps = new Map([
+      ["later", 2],
+      ["earlier", 1],
       ["part", 1],
       ["first", 3],
       ["revision", 4],

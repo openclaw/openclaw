@@ -22,24 +22,8 @@ type BufferedMessage = WhatsAppQueuedInboundMessage & {
   replayId?: string;
 };
 
-function orderDeliveries(entries: BufferedMessage[]) {
-  const ownerId = entries[0]?.replayId;
-  const ids = ownerId
-    ? entries.find((entry) => entry.turnAdoptionLifecycle?.groupHistory?.ingressId === ownerId)
-        ?.turnAdoptionLifecycle?.groupHistory?.restoredIngressIds
-    : undefined;
-  const order = ids ? new Map(ids.map((id, index) => [id, index])) : undefined;
-  const position = (entry: BufferedMessage) =>
-    order?.get(entry.turnAdoptionLifecycle?.groupHistory?.ingressId ?? "") ?? 0;
-  return entries.toSorted((a, b) => {
-    if (order) {
-      return position(a) - position(b);
-    }
-    return (
-      (a.event.timestamp ?? 0) - (b.event.timestamp ?? 0) ||
-      (a.receiveOrder ?? 0) - (b.receiveOrder ?? 0)
-    );
-  });
+function byReceipt(a: BufferedMessage, b: BufferedMessage) {
+  return (a.receiveOrder ?? 0) - (b.receiveOrder ?? 0);
 }
 
 export function createWhatsAppInboundMessageDebouncer(options: {
@@ -140,7 +124,10 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   const splitTurns = (entries: BufferedMessage[]) => {
     const turns: BufferedMessage[][] = [];
     const turn: BufferedMessage[] = [];
-    for (const entry of orderDeliveries(entries)) {
+    const ordered = entries.toSorted(
+      (a, b) => (a.event.timestamp ?? 0) - (b.event.timestamp ?? 0) || byReceipt(a, b),
+    );
+    for (const entry of ordered) {
       if (
         entry.event.revision &&
         entry.admission.conversation.kind === "group" &&
@@ -235,7 +222,8 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       entry.replayId ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs : undefined,
     shouldHoldFlush: hasUnsettledReplayMembers,
     onFlush: flushTurns((deliveries, createFlush) => {
-      const lifecycles = deliveries.map((entry) => entry.turnAdoptionLifecycle);
+      const receipts = deliveries.length > 1 ? deliveries.toSorted(byReceipt) : deliveries;
+      const lifecycles = receipts.map((entry) => entry.turnAdoptionLifecycle);
       const first = lifecycles[0];
       const owner = lifecycles.at(-1)?.groupHistory;
       let groupHistory = owner;
