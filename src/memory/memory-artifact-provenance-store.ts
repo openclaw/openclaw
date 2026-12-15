@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
+import { normalizeMemoryArtifactRelativePath } from "./memory-artifact-path.js";
 export { resourceWorkspaceKey } from "./memory-artifact-identity.js";
 
 const MEMORY_ARTIFACT_PROVENANCE_OWNER_ID = "core:memory-artifact-provenance";
@@ -167,6 +169,7 @@ async function mergeResourceProvenance(params: {
   targetWorkspaceKey: string;
   entries: Array<{ value: StoredMemoryArtifactProvenance }>;
   quarantineOnly?: boolean;
+  resolveTargetPath?: (relativePath: string) => string | undefined;
 }): Promise<void> {
   const workspaceKey = params.targetWorkspaceKey;
   const store = openMemoryArtifactProvenanceStore(params.resourceId);
@@ -182,12 +185,18 @@ async function mergeResourceProvenance(params: {
         stored.pendingWrite?.previous?.originClass === "untrusted" ||
         stored.inheritedQuarantines?.length)
     ) {
-      const key = `${workspaceKey}:${sha256Hex(stored.relativePath)}`;
+      const relativePath = params.resolveTargetPath
+        ? params.resolveTargetPath(stored.relativePath)
+        : stored.relativePath;
+      if (!relativePath) {
+        continue;
+      }
+      const key = `${workspaceKey}:${sha256Hex(relativePath)}`;
       let observation = await store.observe(key);
       for (;;) {
         const current = normalizeStoredProvenance(observation.value, {
           workspaceKey,
-          relativePath: stored.relativePath,
+          relativePath,
         });
         const inherited: NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]> = [
           ...(current?.inheritedQuarantines ?? []),
@@ -216,7 +225,7 @@ async function mergeResourceProvenance(params: {
         ];
         const value = current
           ? { ...current, ...(unique.length ? { inheritedQuarantines: unique } : {}) }
-          : { ...stored, workspaceKey };
+          : { ...stored, workspaceKey, relativePath };
         const result = await store.compareAndApply(key, observation.comparison, {
           operation: "update",
           action: "set",
@@ -232,34 +241,74 @@ async function mergeResourceProvenance(params: {
 }
 
 export async function reconcileMemoryArtifactHostQuarantine(params: {
-  sourceWorkspaceKey: string;
+  hostRoot: string;
   resourceId: string;
+  sharedHosts: Array<{ hostRoot: string; resourceId: string }>;
 }): Promise<void> {
+  const isInside = (root: string, target: string) => {
+    const relative = path.relative(root, target);
+    return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
+  };
+  const sharedHosts = params.sharedHosts.filter(
+    (target) =>
+      isInside(params.hostRoot, target.hostRoot) || isInside(target.hostRoot, params.hostRoot),
+  );
+  const resolveTargetPath = (sourceRoot: string, targetRoot: string) => (relativePath: string) => {
+    const relative = path.relative(targetRoot, path.join(sourceRoot, relativePath));
+    return path.isAbsolute(relative)
+      ? undefined
+      : normalizeMemoryArtifactRelativePath(relative.split(path.sep).join("/"));
+  };
   await enqueueKeyedTask({
     tails: resourceInitializations,
     key: resourceWorkspaceKey("", params.resourceId),
     task: async () => {
-      const entries = await openMemoryArtifactProvenanceStore().entriesInKeyRange({
-        keyStartInclusive: `${params.sourceWorkspaceKey}:`,
-        keyEndExclusive: `${params.sourceWorkspaceKey};`,
-        limit: Number.MAX_SAFE_INTEGER,
-        order: "asc",
-      });
       const resourceKey = resourceWorkspaceKey("", params.resourceId);
-      await mergeResourceProvenance({
-        ...params,
-        targetWorkspaceKey: resourceKey,
-        entries,
-        quarantineOnly: true,
-      });
-      await prepareLegacyMemoryArtifactSnapshot(params.sourceWorkspaceKey);
-      await mergeResourceProvenance({
-        sourceWorkspaceKey: resourceKey,
-        targetWorkspaceKey: params.sourceWorkspaceKey,
-        resourceId: null,
-        entries: await openMemoryArtifactProvenanceStore(params.resourceId).entries(),
-        quarantineOnly: true,
-      });
+      for (const source of sharedHosts) {
+        const sourceWorkspaceKey = resourceWorkspaceKey(source.hostRoot, null);
+        const transfer = {
+          resourceId: params.resourceId,
+          targetWorkspaceKey: resourceKey,
+          quarantineOnly: true,
+          resolveTargetPath: resolveTargetPath(source.hostRoot, params.hostRoot),
+        };
+        await mergeResourceProvenance({
+          ...transfer,
+          sourceWorkspaceKey,
+          entries: await openMemoryArtifactProvenanceStore().entriesInKeyRange({
+            keyStartInclusive: `${sourceWorkspaceKey}:`,
+            keyEndExclusive: `${sourceWorkspaceKey};`,
+            limit: Number.MAX_SAFE_INTEGER,
+            order: "asc",
+          }),
+        });
+        if (source.resourceId !== params.resourceId) {
+          await mergeResourceProvenance({
+            ...transfer,
+            sourceWorkspaceKey: resourceWorkspaceKey("", source.resourceId),
+            entries: await openMemoryArtifactProvenanceStore(source.resourceId).entries(),
+          });
+        }
+      }
+      const reconciled = await openMemoryArtifactProvenanceStore(params.resourceId).entries();
+      for (const target of sharedHosts) {
+        const targetWorkspaceKey = resourceWorkspaceKey(target.hostRoot, null);
+        await prepareLegacyMemoryArtifactSnapshot(targetWorkspaceKey);
+        const transfer = {
+          sourceWorkspaceKey: resourceKey,
+          entries: reconciled,
+          quarantineOnly: true,
+          resolveTargetPath: resolveTargetPath(params.hostRoot, target.hostRoot),
+        };
+        await mergeResourceProvenance({ ...transfer, targetWorkspaceKey, resourceId: null });
+        if (target.resourceId !== params.resourceId) {
+          await mergeResourceProvenance({
+            ...transfer,
+            targetWorkspaceKey: resourceWorkspaceKey("", target.resourceId),
+            resourceId: target.resourceId,
+          });
+        }
+      }
     },
   });
 }

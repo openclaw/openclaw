@@ -198,8 +198,11 @@ function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void>
       }
       if (hostRoot) {
         await owner.reconcileMemoryArtifactHostQuarantine({
-          sourceWorkspaceKey: resourceWorkspaceKey(hostRoot, null),
+          hostRoot,
           resourceId: resource.id,
+          sharedHosts: [...memoryResources.values()].flatMap((candidate) =>
+            candidate.hostRoot ? [{ hostRoot: candidate.hostRoot, resourceId: candidate.id }] : [],
+          ),
         });
       }
       await owner.retainMemoryArtifactResourceIdentity(resource.id);

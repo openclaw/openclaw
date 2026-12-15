@@ -58,8 +58,15 @@ it("preserves remote quarantine when its physical root becomes locally visible",
       runtime: createMemoryRuntime({ runInBackgroundContext: (run) => run() }),
     });
     const workspaceDir = path.join(tempRoot, "workspace");
-    const physical = path.join(tempRoot, "physical");
-    await Promise.all([workspaceDir, physical].map((root) => fs.mkdir(root)));
+    const parentRoot = path.join(tempRoot, "parent");
+    const physical = path.join(parentRoot, "memory", "nested");
+    const siblingWorkspace = path.join(tempRoot, "sibling");
+    const parentWorkspace = path.join(tempRoot, "parent-workspace");
+    await Promise.all(
+      [workspaceDir, physical, siblingWorkspace, parentWorkspace].map((root) =>
+        fs.mkdir(root, { recursive: true }),
+      ),
+    );
     const id = "test-node:late-shared-memory";
     const bridge = createHostSandboxFsBridge(physical);
     const bind = (hostRoot?: string) =>
@@ -68,7 +75,29 @@ it("preserves remote quarantine when its physical root becomes locally visible",
         bridge,
       });
     let release = bind();
+    const siblingId = "test-node:already-shared-memory";
+    const parentId = "test-node:already-parent-memory";
+    const releaseSibling = registerAgentWorkspaceAccess(siblingWorkspace, {
+      memoryResource: { version: 1, id: siblingId, hostRoot: physical },
+      bridge,
+    });
+    const releaseParent = registerAgentWorkspaceAccess(parentWorkspace, {
+      memoryResource: { version: 1, id: parentId, hostRoot: parentRoot },
+      bridge: createHostSandboxFsBridge(parentRoot),
+    });
     try {
+      await admitAgentWorkspaceMemoryResource(siblingId);
+      await admitAgentWorkspaceMemoryResource(parentId);
+      await fs.mkdir(path.join(physical, "memory"));
+      await recordMemoryArtifactWriteProvenance({
+        workspaceDir: parentWorkspace,
+        relativePath: "memory/nested/memory/daily.md",
+        contentBefore: "",
+        contentAfter: "parent quarantine",
+        originClass: "untrusted",
+        observedAt: 1,
+      });
+      await fs.writeFile(path.join(physical, "memory/daily.md"), "parent quarantine");
       await recordMemoryArtifactWriteProvenance({
         workspaceDir,
         relativePath: "MEMORY.md",
@@ -91,9 +120,28 @@ it("preserves remote quarantine when its physical root becomes locally visible",
         ).contextFiles.filter((file) => file.path.endsWith("MEMORY.md"));
       expect(await load(workspaceDir)).toEqual([]);
       expect(await load(physical)).toEqual([]);
+      expect(await load(siblingWorkspace)).toEqual([]);
+      expect(
+        (
+          await readMemoryArtifactProvenance({
+            workspaceDir: parentWorkspace,
+            relativePath: "memory/nested/MEMORY.md",
+          })
+        )?.originClass,
+      ).toBe("untrusted");
+      expect(
+        (
+          await readMemoryArtifactProvenance({
+            workspaceDir,
+            relativePath: "memory/daily.md",
+          })
+        )?.originClass,
+      ).toBe("untrusted");
       resetPluginStateStoreForTests();
       expect(await load(physical)).toEqual([]);
     } finally {
+      releaseParent();
+      releaseSibling();
       release();
     }
   }));
