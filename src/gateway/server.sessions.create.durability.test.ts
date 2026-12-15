@@ -504,6 +504,12 @@ test("sessions.create pins only subscription-only chats until a manual runtime c
     const { key } = await accepted(
       rpcReq<{ key: string }>(ws, "sessions.create", { ...selection, subscriptionOnly: true }),
     );
+    expect(runtimeChoice.preparePublishedModelRuntimeChoice).toHaveBeenCalledTimes(1);
+    expect(runtimeChoice.preparePublishedModelRuntimeChoice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionEntry: expect.objectContaining({ subscriptionOnly: true }),
+      }),
+    );
     const read = (sessionKey: string) =>
       expectDefined(loadSessionEntry({ storePath, sessionKey }), "created chat");
     expect(read(key)).toMatchObject({

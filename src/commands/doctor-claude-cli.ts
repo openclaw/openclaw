@@ -17,6 +17,10 @@ import { resolveClaudeCliProjectDirForWorkspace } from "../agents/command/claude
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import {
+  resolveWindowsSpawnProgram,
+  materializeWindowsSpawnProgram,
+} from "../plugin-sdk/windows-spawn.js";
 import { loadBundledPluginPublicArtifactModuleFromCandidatesSync } from "../plugins/public-surface-loader.js";
 import { shortenHomePath } from "../utils.js";
 
@@ -39,7 +43,21 @@ function readClaudeCliAuthentication(
   commandPath: string,
   env: NodeJS.ProcessEnv,
 ): boolean | undefined {
-  const result = spawnSync(commandPath, ["auth", "status", "--json"], {
+  let invocation;
+  try {
+    invocation = materializeWindowsSpawnProgram(
+      resolveWindowsSpawnProgram({
+        command: commandPath,
+        env,
+        packageName: "@anthropic-ai/claude-code",
+        allowShellFallback: false,
+      }),
+      ["auth", "status", "--json"],
+    );
+  } catch {
+    return undefined;
+  }
+  const result = spawnSync(invocation.command, invocation.argv, {
     encoding: "utf8",
     env,
     maxBuffer: 64 * 1024,

@@ -190,6 +190,32 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.runIf(process.platform === "win32")("probes the private npm shim through its executable", () => {
+  const launcher = path.join(homeDir, ".openclaw/tools/claude-code/claude.cmd");
+  const exe = path.join(
+    path.dirname(launcher),
+    "node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+  );
+  fs.mkdirSync(path.dirname(exe), { recursive: true });
+  fs.writeFileSync(exe, "");
+  fs.writeFileSync(
+    launcher,
+    '@ECHO off\r\n"%~dp0\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" %*\r\n',
+  );
+  resolveCliBackendConfigMock.mockReturnValue({
+    id: "claude-cli",
+    pluginId: "anthropic",
+    config: { command: launcher },
+  });
+  const spawn = mockClaudeAuthentication(true);
+  noteClaudeCliHealth(defaultClaudeConfig, { workspaceDir, noteFn: vi.fn() });
+  expect(spawn).toHaveBeenCalledWith(
+    exe,
+    ["auth", "status", "--json"],
+    expect.objectContaining({ windowsHide: true }),
+  );
+});
+
 it("warns when the Claude binary is missing", () => {
   fs.rmSync(commandPath);
   const body = checkHealth();
