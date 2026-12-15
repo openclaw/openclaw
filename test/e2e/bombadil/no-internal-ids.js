@@ -29,6 +29,7 @@ const screen = extract(({ document, window }) => {
   );
   return {
     match: match?.[0] ?? null,
+    accountVisible: noticeText.includes("studio@example.test"),
     reached:
       window.location.pathname === "/new" &&
       /OpenAI/i.test(noticeText) &&

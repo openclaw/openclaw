@@ -85,7 +85,12 @@ try {
   });
   const last: {
     index: number;
-    metadata: { snapshots: { name: string; value: { reached: boolean; match: string | null } }[] };
+    metadata: {
+      snapshots: {
+        name: string;
+        value: { reached: boolean; match: string | null; accountVisible: boolean };
+      }[];
+    };
   } = JSON.parse(states.trim().split("\n").at(-1) ?? "");
   const screen = last.metadata.snapshots.find((entry) => entry.name === "screen")?.value;
   console.log(
@@ -96,6 +101,9 @@ try {
   }
   if (!screen?.reached) {
     throw new Error("Bombadil did not reach the OpenAI sign-in notice");
+  }
+  if (!screen.accountVisible) {
+    throw new Error("OpenAI sign-in notice did not identify studio@example.test");
   }
   console.log("Bombadil passed noInternalId");
 } finally {
