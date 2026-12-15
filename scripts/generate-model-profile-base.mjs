@@ -61,6 +61,11 @@ const profileSources = /** @type {const} */ ([
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
+    "DEEPINFRA_ANTHROPIC",
+    "extensions/deepinfra/model-profiles/anthropic.yml",
+    { provider: "deepinfra", classId: "openclaw:deepinfra-anthropic", fallback: "cacheRetention" },
+  ],
+  [
     "VOLCENGINE_SPEECH",
     "extensions/volcengine/model-profiles/speech.yml",
     { provider: "volcengine", task: "speech-synthesis" },

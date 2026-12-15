@@ -9,6 +9,18 @@ import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-ru
 import { afterEach, describe, expect, it, vi } from "vitest";
 import deepinfraPlugin from "./index.js";
 
+const generatedRetention = vi.hoisted(() => vi.fn<() => "none" | undefined>());
+
+vi.mock("./model-profiles/anthropic.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/anthropic.generated.js")>();
+  return {
+    ...actual,
+    get DEEPINFRA_ANTHROPIC_CACHE_RETENTION() {
+      return generatedRetention() ?? actual.DEEPINFRA_ANTHROPIC_CACHE_RETENTION;
+    },
+  };
+});
+
 const NEMOTRON = "nvidia/NVIDIA-Nemotron-3.5-Super-VL";
 const ANTHROPIC = "anthropic/claude-sonnet-4-6";
 const DEEPSEEK = "deepseek-ai/DeepSeek-V4-Flash";
@@ -44,7 +56,7 @@ const cachedText = (text: string) => ({
 async function registeredWrapper(
   base: StreamFn,
   modelId: string,
-  cacheRetention?: string,
+  cacheRetention?: string | null,
   thinkingLevel?: "off" | "high",
 ) {
   const provider = await registerSingleProviderPlugin(deepinfraPlugin);
@@ -104,6 +116,58 @@ describe("registered DeepInfra request wrapper", () => {
       expect(captured).toEqual(expected);
       expect(JSON.stringify(captured)).not.toContain('"ttl"');
       expect(base.mock.calls[0]?.[2]?.cacheRetention).toBe(option);
+    },
+  );
+
+  it("uses the generated standalone fallback only when retention is omitted", async () => {
+    const payloads: unknown[] = [];
+    const base = vi.fn<StreamFn>((model, _context, options) => {
+      const payload = structuredClone(system);
+      options?.onPayload?.(payload, model);
+      payloads.push(payload);
+      return createAssistantMessageEventStream();
+    });
+    const model = makeModel(ANTHROPIC);
+    generatedRetention.mockReturnValue("none");
+    try {
+      const wrapped = await registeredWrapper(base, ANTHROPIC);
+      await wrapped(model, { messages: [] });
+      await wrapped(model, { messages: [] }, { cacheRetention: "short" });
+    } finally {
+      generatedRetention.mockReset();
+    }
+    const restored = await registeredWrapper(base, ANTHROPIC);
+    await restored(model, { messages: [] });
+    expect(base.mock.calls.map((call) => call[2]?.cacheRetention)).toEqual([
+      "none",
+      "short",
+      "short",
+    ]);
+    expect(payloads).toEqual([system, tagged, tagged]);
+  });
+
+  it.each([
+    [ANTHROPIC, "openai-completions", undefined, undefined, "none", "none"],
+    [ANTHROPIC, "openai-completions", undefined, undefined, "long", "long"],
+    [ANTHROPIC, "openai-completions", "short", undefined, "none", "short"],
+    [ANTHROPIC, "openai-completions", "invalid", undefined, "none", "short"],
+    [ANTHROPIC, "openai-completions", null, undefined, "none", "short"],
+    [ANTHROPIC, "openai-completions", "none", "short", "long", "short"],
+    [ANTHROPIC, "openai-completions", "long", "none", "short", "none"],
+    [ANTHROPIC, "anthropic-messages", undefined, undefined, "none", undefined],
+    [DEEPSEEK, "openai-completions", undefined, undefined, "none", undefined],
+  ] as const)(
+    "resolves %s/%s configured=%s call=%s default=%s to %s",
+    async (id, api, configured, call, fallback, expected) => {
+      const base = vi.fn<StreamFn>(() => createAssistantMessageEventStream());
+      const wrapped = await registeredWrapper(base, id, configured);
+      await wrapped(
+        { ...makeModel(id), api },
+        { messages: [] },
+        { cacheRetention: call, cacheRetentionDefault: fallback },
+      );
+      expect(base).toHaveBeenCalledOnce();
+      expect(base.mock.calls[0]?.[2]?.cacheRetention).toBe(expected);
     },
   );
 
