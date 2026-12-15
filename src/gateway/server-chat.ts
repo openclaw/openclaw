@@ -920,7 +920,14 @@ export function createAgentEventHandler({
     } = resolveEventSession(evt);
     const generation = lifecyclePhase !== null && resolveActiveLifecycleGenerationForRun(evt.runId);
     transcriptPublication.observeAgentEvent(evt, clientRunId, isCurrent);
-    const eventForClients = prepareAgentWirePayload(evt, clientRunId, chatRunState, isCurrent);
+    const eventForClients = prepareAgentWirePayload(
+      evt,
+      clientRunId,
+      chatRunState,
+      isCurrent,
+      evt.stream !== "lifecycle" ||
+        isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "direct"),
+    );
     const recordsInFlightProgress = chatLink
       ? isControlUiVisible
       : isActiveEmbeddedRunId(evt.runId);

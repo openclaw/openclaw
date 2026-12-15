@@ -27,7 +27,6 @@ import {
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
 import bundledProviderNames from "../../shared/provider-names.generated.js";
-import { isProviderErrorDetailsEnabled } from "../../shared/provider-run-failure-presentation.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   appendProviderErrorDetail,
@@ -439,9 +438,7 @@ export function formatUserFacingAssistantError(
     ? safeFriendlyError.trim()
     : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT);
   const text =
-    facts.storageFailure ||
-    (safeFriendlyError && !facts.reason) ||
-    !isProviderErrorDetailsEnabled(opts?.cfg, "direct")
+    facts.storageFailure || (safeFriendlyError && !facts.reason)
       ? copy
       : appendProviderErrorDetail(copy, rawError, facts.reason, facts.code);
   return {

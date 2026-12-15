@@ -423,7 +423,7 @@ it("strips IPv6, bracketed hosts, host ports and single-segment private paths", 
   ).toContain("429: Rate limit reached");
 });
 
-it("can turn off direct provider details without changing classified recovery copy", () => {
+it("preserves provider details in shared formatting when direct delivery opts out", () => {
   const message = makeAssistant({
     errorMessage: '502 {"error":{"message":"Upstream refused this request"}}',
   });
@@ -432,5 +432,5 @@ it("can turn off direct provider details without changing classified recovery co
     formatUserFacingAssistantErrorText(message, {
       cfg: { messages: { providerErrorDetails: { direct: false } } },
     }),
-  ).toBe("⚠️ The AI service is having trouble. Please try again in a moment.");
+  ).toBe(formatUserFacingAssistantErrorText(message));
 });

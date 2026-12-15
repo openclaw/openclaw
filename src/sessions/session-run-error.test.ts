@@ -362,6 +362,7 @@ it("stores the live notice by default and a generic notice when history details 
         const expected = enabled === false ? "The AI service is having trouble." : notice;
         expect(saved?.content).toBe(expected);
         expect(saved?.details).toHaveProperty("desktopNotice", expected);
+        expect(saved?.details).toHaveProperty("error", expected.replace(/\s+/gu, " "));
         return { ok: true, value: undefined };
       });
       await recordGatewaySessionRunFailure({
@@ -372,7 +373,7 @@ it("stores the live notice by default and a generic notice when history details 
           sessionId: "details",
         },
         runId: "failed-run",
-        error: "Provider failed",
+        error: notice,
         notice,
         desktopNotice: notice,
       });

@@ -1,3 +1,4 @@
+import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { temporaryAuthorizationFailureKind } from "../../packages/agent-core/src/errors.js";
 import {
@@ -61,7 +62,16 @@ export async function recordGatewaySessionRunFailure(
   const { runId } = params;
   const storageFailure = classifyGatewayStorageFailure(params.error);
   const observation = isRecord(params.errorObservation) ? params.errorObservation : undefined;
-  const sanitized = sanitizeSessionRunError(params.error) || "unknown error";
+  const keepProviderDetails = isProviderErrorDetailsEnabled(
+    getRuntimeConfigSnapshot() ?? undefined,
+    "history",
+  );
+  const sanitized =
+    sanitizeSessionRunError(
+      keepProviderDetails
+        ? params.error
+        : stripProviderErrorDetails(formatErrorMessage(params.error)),
+    ) || "unknown error";
   const cyberPolicyNotice =
     formatProviderCyberPolicyText(observation?.providerErrorCode) ??
     (sanitized === PROVIDER_CYBER_POLICY_NOTICE ? sanitized : undefined);
@@ -74,10 +84,6 @@ export async function recordGatewaySessionRunFailure(
     authKind === "auth_unavailable" || authKind === "refresh_contention"
       ? TEMPORARY_AUTHORIZATION_COPY[authKind]
       : undefined;
-  const keepProviderDetails = isProviderErrorDetailsEnabled(
-    getRuntimeConfigSnapshot() ?? undefined,
-    "history",
-  );
   let content =
     params.errorKind === "state_contention"
       ? STATE_CONTENTION_SUMMARY

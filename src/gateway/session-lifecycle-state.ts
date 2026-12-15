@@ -29,10 +29,7 @@ import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
-import {
-  isProviderErrorDetailsEnabled,
-  stripProviderErrorDetails,
-} from "../shared/provider-run-failure-presentation.js";
+import { isProviderErrorDetailsEnabled } from "../shared/provider-run-failure-presentation.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
 import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
@@ -200,7 +197,10 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           trace,
         );
   let effects: SessionLifecyclePatchEffects | undefined;
-  const failureSummary = resolveLifecycleFailureSummary(params.event);
+  const failureSummary = resolveLifecycleFailureSummary(
+    params.event,
+    isProviderErrorDetailsEnabled(config, "history"),
+  );
   const write = () =>
     applySessionEntryTargetOperation(
       {
@@ -225,10 +225,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             data: params.event.data,
           },
           currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
-          lastRunError:
-            failureSummary && !isProviderErrorDetailsEnabled(config, "history")
-              ? stripProviderErrorDetails(failureSummary)
-              : failureSummary,
+          lastRunError: failureSummary,
           canonicalKey: sessionEntry.canonicalKey,
           lifecycleRevision,
           exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,

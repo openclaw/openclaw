@@ -7,8 +7,12 @@ import {
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry-state.js";
 import { resolveSessionRunError } from "../sessions/session-run-error-format.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
+import { stripProviderErrorDetails } from "../shared/provider-run-failure-presentation.js";
 
-export function resolveLifecycleFailureSummary(event: LifecycleEventLike): string | undefined {
+export function resolveLifecycleFailureSummary(
+  event: LifecycleEventLike,
+  includeProviderDetails = true,
+): string | undefined {
   const { terminal, status } = resolveSessionLifecycleTerminal(event);
   if (
     (status === "failed" || status === "timeout") &&
@@ -16,11 +20,20 @@ export function resolveLifecycleFailureSummary(event: LifecycleEventLike): strin
   ) {
     const notice = resolvePublicLifecycleErrorNotice(event.data);
     if (notice) {
-      return notice.text;
+      return includeProviderDetails ? notice.text : stripProviderErrorDetails(notice.text);
     }
   }
   return terminal && status
-    ? resolveSessionRunError({ ...terminal, errorKind: event.data?.errorKind }, status)
+    ? resolveSessionRunError(
+        {
+          ...terminal,
+          ...(terminal.error && !includeProviderDetails
+            ? { error: stripProviderErrorDetails(terminal.error) }
+            : {}),
+          errorKind: event.data?.errorKind,
+        },
+        status,
+      )
     : undefined;
 }
 

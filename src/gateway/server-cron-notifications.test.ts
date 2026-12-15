@@ -679,7 +679,9 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     const detail = "Failed.\n\nError details: Upstream refused this request";
     try {
       for (const enabled of [undefined, false]) {
-        const cfg = { messages: { providerErrorDetails: { cronWebhooks: enabled } } };
+        const cfg = {
+          messages: { providerErrorDetails: { direct: false, cronWebhooks: enabled } },
+        };
         setRuntimeConfigSnapshot(cfg);
         const expected = enabled === false ? "Failed." : detail;
         const job = createCompletionWebhookJob();
