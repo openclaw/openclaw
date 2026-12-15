@@ -804,6 +804,33 @@ describe("Google plan grounding", () => {
     }
   });
 
+  it("uses a raw OAuth access token for plan search", async () => {
+    vi.mocked(providerAuthRuntime.resolveApiKeyForProvider).mockResolvedValue({
+      ...planAuth(),
+      apiKey: "synthetic-raw-token",
+    });
+    const fetch = installGeminiFetch(response);
+    await createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 })?.execute({
+      query: "Raw plan token",
+    });
+    expect(getFetchHeaders(fetch).authorization).toBe("Bearer synthetic-raw-token");
+    expect(getFetchHeaders(fetch)).not.toHaveProperty("x-goog-api-key");
+  });
+
+  it("rejects a malformed OAuth wrapper before sending a plan request", async () => {
+    vi.mocked(providerAuthRuntime.resolveApiKeyForProvider).mockResolvedValue({
+      ...planAuth(),
+      apiKey: '{"token":null}',
+    });
+    const fetch = installGeminiFetch(response);
+    await expect(
+      createGeminiTool({ apiKey: undefined })?.execute({
+        query: "Invalid plan wrapper",
+      }),
+    ).rejects.toThrow("plan sign-in is unavailable");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("keeps a configured key on GenerateContent even with a plan sign-in", async () => {
     const fetch = installGeminiFetch();
     await createGeminiTool({}, { cacheTtlMinutes: 0 })?.execute({ query: "Key wins" });
@@ -864,6 +891,37 @@ describe("Google plan grounding", () => {
     });
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it("does not retry plan search with a non-OAuth credential", async () => {
+    const fetch = installGeminiFetch(response);
+    fetch.mockResolvedValueOnce(
+      Response.json({ error: { message: "Expired access token" } }, { status: 401 }),
+    );
+    vi.mocked(providerAuthRuntime.resolveApiKeyForProvider)
+      .mockResolvedValueOnce(planAuth())
+      .mockResolvedValueOnce({ ...planAuth(), mode: "api-key", apiKey: "synthetic-key" });
+    const tool = createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 });
+    await expect(tool?.execute({ query: "Plan credential changed" })).rejects.toThrow();
+    expect(postedCalls(fetch)).toHaveLength(1);
+  });
+
+  it.each([{ accountId: "other-account" }, { profileId: "google:other-plan" }])(
+    "does not replay a plan search under a changed identity: %j",
+    async (change) => {
+      const fetch = installGeminiFetch(response);
+      fetch.mockResolvedValueOnce(
+        Response.json({ error: { message: "Expired access token" } }, { status: 401 }),
+      );
+      vi.mocked(providerAuthRuntime.resolveApiKeyForProvider)
+        .mockResolvedValueOnce(planAuth())
+        .mockResolvedValueOnce({ ...planAuth(), ...change });
+      const tool = createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 });
+      await expect(tool?.execute({ query: "Plan identity change" })).rejects.toMatchObject({
+        status: 401,
+      });
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
 
   it("renews a rejected plan token through the auth owner and retries the same search", async () => {
     const fetch = installGeminiFetch(response);
