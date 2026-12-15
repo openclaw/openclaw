@@ -169,7 +169,6 @@ async function fixture(
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       toolResultMaxChars: 4000,
       toolResultAggregateMaxChars: 8000,
-      transcriptLeafId: null,
       trajectoryRecorder: null,
       onFinalPromptText: () => {},
       assertHostActive: assembly.assertHostActive,
