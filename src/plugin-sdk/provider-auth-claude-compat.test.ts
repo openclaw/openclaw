@@ -9,6 +9,14 @@ import {
   resolveClaudeNativeLoginFile,
 } from "./provider-auth-claude-compat.js";
 
+// The ordinary-Linux cases must not depend on whether the test host itself is WSL.
+const hostWsl = vi.hoisted(() => ({ value: false }));
+vi.mock("../infra/wsl.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/wsl.js")>()),
+  isWSLEnv: () => hostWsl.value,
+  isWSL2Sync: () => hostWsl.value,
+}));
+
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const writeJson = (file: string, value: unknown) =>
   fs.writeFileSync(file, JSON.stringify(value), "utf8");
@@ -60,6 +68,7 @@ let managedSettingsDir: string;
 let managedFixturePath: ReturnType<typeof mockClaudeManagedSettings>;
 
 beforeEach(() => {
+  hostWsl.value = false;
   managedSettingsDir = tempDirs.make("openclaw-claude-managed-");
   managedFixturePath = mockClaudeManagedSettings(managedSettingsDir);
 });
@@ -420,7 +429,10 @@ describe("resolveClaudeNativeLoginFile", () => {
   });
 
   it("leaves the sign-in unidentified on WSL, where Windows policy can select another credential", () => {
-    expect(resolve({ ...login().env, WSL_DISTRO_NAME: "Ubuntu" })).toBeUndefined();
+    const { configDir, env } = login();
+    expect(resolve(env)).toBe(path.join(configDir, ".credentials.json"));
+    hostWsl.value = true;
+    expect(resolve(env)).toBeUndefined();
   });
 
   it.each<NodeJS.Platform>(["darwin", "win32"])(

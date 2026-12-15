@@ -26,6 +26,14 @@ import {
 import { createPreparedCliContext } from "./prepared-context.test-support.js";
 import type { PreparedCliRunContext } from "./types.js";
 
+// The ordinary-Linux cases must not depend on whether the test host itself is WSL.
+const hostWsl = vi.hoisted(() => ({ value: false }));
+vi.mock("../../infra/wsl.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/wsl.js")>()),
+  isWSLEnv: () => hostWsl.value,
+  isWSL2Sync: () => hostWsl.value,
+}));
+
 // Frames Claude Code 2.1.346 prints when its own login has hit the weekly limit
 // (identifiers replaced; the reset is 17 Dec 2026 17:00 UTC).
 const RESET_SECONDS = 1_797_526_800;
@@ -258,6 +266,7 @@ describe("Claude CLI usage limit on its own sign-in", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"], now });
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    hostWsl.value = false;
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -366,6 +375,13 @@ describe("Claude CLI usage limit on its own sign-in", () => {
   ])("always starts Claude on %s", async (_label, platform, credentials) => {
     vi.spyOn(process, "platform", "get").mockReturnValue(platform);
     const home = claudeHome(credentials);
+    await refuse({ home });
+    expect(await runClaude({ home })).toEqual(answered);
+  });
+
+  it("always starts Claude on WSL, where Windows policy may select the sign-in", async () => {
+    hostWsl.value = true;
+    const home = claudeHome();
     await refuse({ home });
     expect(await runClaude({ home })).toEqual(answered);
   });
