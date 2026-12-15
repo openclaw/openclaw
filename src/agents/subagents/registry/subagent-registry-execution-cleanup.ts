@@ -295,7 +295,6 @@ export async function captureSubagentProcessTask(
   if (bound !== false && bound !== "pending") {
     return undefined;
   }
-  // Completion can race both the binding read and the actual spawn.
   return {
     taskRunId: bound === false ? taskRunId : undefined,
     pendingTask: { taskRunId, runtimeKey: getSubagentRunRuntimeKey(entry), binding },
@@ -320,15 +319,13 @@ export function settlePendingSubagentProcessTask(session: ProcessSession) {
               isSameSubagentTask(run, { runId: pendingTask.taskRunId }),
             );
           const owner = currentTask();
-          // The run row may expire before the launch lookup returns. Its runtime
-          // key retains the completion decision without retaining the row.
           const key = owner ? getSubagentRunRuntimeKey(owner) : pendingTask.runtimeKey;
           const completion = boundAtCompletion.get(key);
           const taskRunId =
             active === false && completion !== true && (owner || completion !== undefined)
               ? pendingTask.taskRunId
               : undefined;
-          if (taskRunId !== session.startedByTaskRunId) {
+          if (taskRunId || session.startedByTaskRunId) {
             await session.durable?.setTaskRunId?.(taskRunId).catch((error: unknown) => {
               log.warn("failed to persist a subagent command's task owner", {
                 sessionKey,
@@ -502,8 +499,6 @@ export function captureRestoredSubagentProcessTask(
   const owner = latestSubagentRun(getSubagentRunsForChildSession(sessionKey, agentId), (run) =>
     isSameSubagentTask(run, { runId: taskRunId }),
   );
-  // A completed follow-up's historical binding cannot be recovered. A live
-  // follow-up still has its normal completion check ahead of it.
   if (!owner || (owner.spawnMode !== "run" && !holdsProcesses(owner))) {
     return undefined;
   }
@@ -569,9 +564,7 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
       void finish();
       continue;
     }
-    // A binding adapter may never answer. Admit cleanup only once it does.
     boundAtCompletion.set(key, "unresolved");
-    // A continuation can finish under a different physical run.
     const scopes = new Set([run.childSessionKey]);
     for (const session of listExecSessionsForCancellation()) {
       const pending = session.pendingSubagentTask;
@@ -585,7 +578,6 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
     runInDetachedAsyncContext(() => {
       void hasActiveBinding(run.childSessionKey).then((active) => {
         if (active === undefined) {
-          // A later lookup cannot establish the binding at completion.
           return;
         }
         boundAtCompletion.set(key, active);

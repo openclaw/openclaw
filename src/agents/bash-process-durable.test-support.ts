@@ -675,41 +675,49 @@ for (const assignment of ["before-exit", "after-exit"] as const) {
   });
 }
 
-for (const mode of ["restart", "task end"]) {
-  void it(`keeps an unobserved exit and stops its surviving child (${mode})`, async (t) => {
+for (const mode of ["restart", "task end", "follow-up restart"]) {
+  void it(`preserves a natural exit and stops only owned descendants (${mode})`, async (t) => {
     await scenario(async (state, managerFile) => {
       const runId = "offline-exit";
       await initializeDurableProcesses();
       const { id } = await launch(state, false);
       await getSession(id)!.durable!.setTaskRunId!(runId);
-      if (mode === "restart") {
+      if (mode !== "task end") {
         await disposeDurableProcesses();
         resetProcessRegistryForTests();
       }
       const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
       await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
-      using child = spawn("sleep", ["60"]);
-      await once(child, "spawn");
-      const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
-      const read = systemdDurableSupervisor.read;
-      t.mock.method(systemdDurableSupervisor, "read", async (unit: string) => {
-        const status = await read(unit);
-        return status.state === "exited" ? { ...status, survivors: [{ pid: child.pid! }] } : status;
-      });
       seedSubagentRunForReadTest({
         runId,
         childSessionKey: sessionKey,
         childAgentId: "main",
         childSessionIdentity: { sessionId },
-        spawnMode: "run",
+        spawnMode: mode === "follow-up restart" ? "session" : "run",
         endedAt: Date.now(),
         outcome: { status: "ok" },
       });
+      using child = mode === "follow-up restart" ? undefined : spawn("sleep", ["60"]);
+      if (child) {
+        await once(child, "spawn");
+        const read = systemdDurableSupervisor.read.bind(systemdDurableSupervisor);
+        t.mock.method(systemdDurableSupervisor, "read", async (unit: string) => {
+          const status = await read(unit);
+          return status.state === "exited"
+            ? { ...status, survivors: [{ pid: child.pid! }] }
+            : status;
+        });
+      }
+      const closed = child && once(child, "close", { signal: AbortSignal.timeout(10_000) });
       try {
-        if (mode === "restart") {
+        if (mode !== "task end") {
           await initializeDurableProcesses();
         } else {
           stopEndedSubagentProcesses({ runIds: [runId] });
+        }
+        if (mode === "follow-up restart") {
+          const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+          await tool.execute("refresh", { action: "list" });
         }
         const command = getSession(id) ?? getFinishedSession(id)!;
         await waitForExecSession(command);
@@ -717,6 +725,9 @@ for (const mode of ["restart", "task end"]) {
         assert.partialDeepStrictEqual(record?.result, { reason: "exit", exitCode: 7 });
         assert.equal(record?.cancellationRequested, undefined);
         assert.equal(command.cancellationRequested, undefined);
+        assert.equal(record?.startedByTaskRunId, runId);
+        const notice = describeReadyEndedSubagentCommands(subagentRuns.get(runId));
+        assert.match(notice ?? "", /code 7/);
         await closed;
       } finally {
         subagentRuns.clear();
@@ -725,7 +736,7 @@ for (const mode of ["restart", "task end"]) {
   });
 }
 
-void it("reports a previously polled exit neutrally while draining a running command", async () => {
+void it("reports a previously polled exit neutrally while draining a running command", async (t) => {
   await scenario(async (state, managerFile) => {
     const taskRunId = "restored-task-with-mixed-results";
     const store = createDurableProcessStore();
@@ -784,6 +795,16 @@ void it("reports a previously polled exit neutrally while draining a running com
       let adopted: ProcessSession;
       let before: ReturnType<typeof snapshot>;
       try {
+        const failedRead = createDeferredCore();
+        t.mock.method(
+          systemdDurableSupervisor,
+          "read",
+          async () => {
+            failedRead.resolve();
+            throw new Error("Service status temporarily unavailable");
+          },
+          { times: 1 },
+        );
         await withAgentDatabasePreparationContext(() => preparation, initializeDurableProcesses);
         await waiting.promise;
         const result = getFinishedSession(endedId);
@@ -791,9 +812,12 @@ void it("reports a previously polled exit neutrally while draining a running com
         adopted = result;
         const running = getSession(runningId) ?? getFinishedSession(runningId);
         assert.ok(running);
+        await failedRead.promise;
+        assert.equal(running.cancellationRequested, undefined);
+        await tool.execute("refresh", { action: "list" });
+        assert.equal(running.cancellationRequested, true);
         await waitForExecSession(running);
         assert.equal(running.exitReason, "manual-cancel");
-        assert.equal(running.cancellationRequested, true);
         before = snapshot(adopted);
       } finally {
         ready.resolve();

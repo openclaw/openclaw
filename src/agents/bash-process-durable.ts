@@ -10,6 +10,7 @@ import type { GatewayRestartResumeWindows } from "../infra/gateway-boot-lifecycl
 import { logWarn } from "../logger.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { readCgroupMemoryUsage, watchHostExecMemory } from "../process/child-memory.js";
+import { runWithGatewayDetachedWorkContinuation } from "../process/gateway-work-admission.js";
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import type {
   ManagedRun,
@@ -279,7 +280,9 @@ export async function initializeDurableProcesses(
   store = current;
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   const records = await current.list();
-  const taskCleanup = records.some((record) => !record.kind && record.startedByTaskRunId)
+  const taskCleanup = records.some(
+    (record) => !record.kind && !record.result && record.startedByTaskRunId,
+  )
     ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
     : undefined;
   const restoredTasks = new Map<string, () => void>();
@@ -304,8 +307,7 @@ export async function initializeDurableProcesses(
       void removeDurableRecord(record, current).catch(warn);
       continue;
     }
-    const canNotify = canWakeRestoredChat(record);
-    if (canNotify) {
+    if (canWakeRestoredChat(record)) {
       pendingRestartWakes.add(record);
     }
     const task = record.startedByTaskRunId;
@@ -341,15 +343,10 @@ export async function initializeDurableProcesses(
     if (task && restoreTask) {
       restoredTasks.set(task, restoreTask);
     }
-    if (task && !restoreTask && !finishedOnRestore) {
-      void session.durable?.setTaskRunId?.(undefined).catch(warn);
-    }
     addSession(session);
     const publishRestoredResult = () => {
-      if (restoredResult) {
-        session.startedByTaskRunId = task;
-        restoredResult.resolve();
-      }
+      session.startedByTaskRunId = record.startedByTaskRunId;
+      restoredResult?.resolve();
     };
     void run
       .wait()
@@ -615,7 +612,29 @@ function bind(
     });
     await supervisor().cleanup(record.unitName, { assertCurrent: persistence.assertCurrent });
   };
-  const observeStatus = () => enqueue(() => observeUnit(observationSignal));
+  let deferredCleanup: (() => Promise<void>) | undefined;
+  const observeStatus = (resumeTaskCleanup?: () => Promise<void>) =>
+    enqueue(async () => {
+      try {
+        await observeUnit(observationSignal);
+      } catch (error) {
+        if (!terminal) {
+          deferredCleanup ??= resumeTaskCleanup;
+          throw error;
+        }
+        if (!resumeTaskCleanup && !deferredCleanup) {
+          throw error;
+        }
+        warn();
+      }
+      const resume = deferredCleanup;
+      deferredCleanup = undefined;
+      if (resume && !resumeTaskCleanup) {
+        void runWithGatewayDetachedWorkContinuation(resume, "subagents:task-end-processes").catch(
+          warn,
+        );
+      }
+    });
   const cancel = (reason: TerminationReason, assertSource?: () => void) => {
     const assertCurrent = () => {
       persistence.assertCurrent();

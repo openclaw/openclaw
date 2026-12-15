@@ -503,7 +503,6 @@ it
       }
       await fixture.settle();
       if (binding === "unavailable") {
-        // A later unbound chat cannot establish ownership at completion.
         lookup.mockResolvedValue([]);
         await mutateSubagentRuns([runId], (rows) => ({
           value: undefined,

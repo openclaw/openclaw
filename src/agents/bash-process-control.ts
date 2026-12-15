@@ -187,8 +187,8 @@ export async function stopTaskExecProcesses(
   matches: (session: ProcessSession) => boolean,
   assertCurrent: () => void,
 ): Promise<void> {
-  const selected = new Set<ProcessSession>();
-  for (;;) {
+  const selected = new WeakSet<ProcessSession>();
+  const scan = async (): Promise<void> => {
     const sessions = listExecSessionsForCancellation().filter(
       (session) =>
         !selected.has(session) &&
@@ -199,22 +199,32 @@ export async function stopTaskExecProcesses(
     if (sessions.length === 0) {
       return;
     }
-    await Promise.all(
+    const settled = await Promise.allSettled(
       sessions.map(async (session) => {
         selected.add(session);
-        // The service can exit between observations, including during downtime.
+        const finish = async () => {
+          if (session.exited || session.processActivity?.resultSettled) {
+            await waitForExecSession(session);
+          } else if (matches(session)) {
+            await drainExecSessions([session], assertCurrent, "Task");
+          }
+        };
         if (session.durable && !session.processActivity?.resultSettled) {
-          await session.durable.observe();
+          await session.durable.observe(async () => {
+            await finish();
+            await scan();
+          });
         }
-        if (session.exited || session.processActivity?.resultSettled) {
-          // Rescan after the root hands off its surviving children.
-          await waitForExecSession(session);
-        } else if (matches(session)) {
-          await drainExecSessions([session], assertCurrent, "Task");
-        }
+        await finish();
       }),
     );
-  }
+    await scan();
+    const failure = settled.find((result) => result.status === "rejected");
+    if (failure) {
+      throw failure.reason;
+    }
+  };
+  await scan();
 }
 
 export async function stopSessionExecProcesses(
