@@ -171,7 +171,7 @@ export class SensitiveSnapshotValues {
 
   matchText(
     parts: string[],
-    mask?: (index: number) => void,
+    mask?: (index: number, piece?: string) => void,
     boundaries = new Set<number>(),
   ): boolean {
     if (!this.values.size) {
@@ -185,7 +185,7 @@ export class SensitiveSnapshotValues {
     });
     const text = compact.join("");
     const searchCost = Math.max(parts.length, Math.ceil(text.length / 64));
-    const matched = new Set<number>();
+    let matched = false;
     for (const needle of this.values) {
       let first = 0;
       let offset = 0;
@@ -219,15 +219,15 @@ export class SensitiveSnapshotValues {
           offset += compact[first++]!.length;
         }
         while (first < compact.length && offset < end) {
-          matched.add(first);
-          offset += compact[first++]!.length;
+          const next = offset + compact[first]!.length;
+          mask(first, text.slice(Math.max(start, offset), Math.min(end, next)));
+          matched = true;
+          offset = next;
+          first++;
         }
       }
     }
-    for (const index of matched) {
-      mask?.(index);
-    }
-    return matched.size > 0;
+    return matched;
   }
 
   redactLabel(text: string, limit: number): string {
@@ -548,27 +548,35 @@ export class SnapshotLabelFragments {
           distinct.push(fragment);
           length += compact.length;
         }
-        if (
-          children &&
-          normalizeSnapshotText(children.map((child) => child.text).join("")).replaceAll(
-            " ",
-            "",
-          ) === compact
-        ) {
-          // A group name repeats its descendants. Keep their numeric word boundaries
-          // even when comparing only one copy of the text.
-          for (const child of children) {
-            child.first = first;
-            child.start = start;
-            start += compactSnapshotPart(child.text, boundaries, start).length;
-          }
+        if (!children) {
+          continue;
+        }
+        const rendered = normalizeSnapshotText(
+          children.map((child) => child.text).join(""),
+        ).replaceAll(" ", "");
+        const position = compact.indexOf(rendered);
+        if (!rendered || position < 0) {
+          continue;
+        }
+        // A caption can repeat its children after a prefix. Count the text once
+        // and keep the original word boundaries within that occurrence.
+        start += position;
+        for (const child of children) {
+          child.first = first;
+          child.start = start;
+          start += compactSnapshotPart(child.text, boundaries, start).length;
         }
       }
+      // Keep only the matched substring of each part for caption comparisons.
+      const pieces = new SensitiveSnapshotValues(this.sensitive);
       const matched = new Set<number>();
       const compare = (parts: LabelFragment[], breaks?: Set<number>) => {
         this.sensitive.matchText(
           parts.map(({ text }) => text),
-          (part) => matched.add(parts[part]!.first),
+          (part, piece) => {
+            matched.add(parts[part]!.first);
+            pieces.add(piece);
+          },
           breaks,
         );
       };
@@ -581,14 +589,6 @@ export class SnapshotLabelFragments {
       }
       if (!matched.size) {
         continue;
-      }
-      // Accessible captions can repeat a matched piece with extra words. Keep these
-      // shorter comparisons inside the same label and charge the capture budget.
-      const pieces = new SensitiveSnapshotValues(this.sensitive);
-      for (const leaf of leaves) {
-        if (matched.has(leaf.first)) {
-          pieces.add(leaf.text);
-        }
       }
       for (const fragment of fragments) {
         if (

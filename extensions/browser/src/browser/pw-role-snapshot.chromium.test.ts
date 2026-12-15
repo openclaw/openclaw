@@ -399,6 +399,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <h2 aria-label="Store"><span role="group" aria-label="First River"><strong>River</strong></span><span role="group" aria-label="Second Spruce"><em>Spruce</em></span></h2>
           <input autocomplete="one-time-code" value="321321">
           <button>321</button>
+          <button aria-label="Code 321">321</button>
+          <h2 aria-label="Store"><span role="group" aria-label="First River"><strong>Start River</strong></span><span role="group" aria-label="Second Spruce"><em>Spruce End</em></span></h2>
           <input type="password" value="AlphaBetaGammaDelta">
           <h2 aria-label="Records"><span role="group" aria-label="AlphaBeta"><strong>Alpha</strong><em>Beta</em></span><span role="group" aria-label="GammaDelta"><strong>Gamma</strong><em>Delta</em></span></h2>
           <input type="password" value="RedRedBlueSky">
@@ -475,6 +477,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           }
           for (const result of [masked.aiFull, masked.cdpRole]) {
             expect(result.snapshot).toContain('button "321"');
+            expect(result.snapshot).toContain('button "Code 321"');
             expect(result.snapshot).toContain('group "Details"');
             expect(JSON.stringify(result)).not.toMatch(/River|Spruce/);
           }
