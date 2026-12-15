@@ -8,8 +8,8 @@ import { resolveAgentConfig, tryResolveSoleAgentId } from "../../agents/agent-sc
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { loadAgentIdentityFromWorkspaceAsync } from "../../agents/identity-file.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { sessionEntryCommitGuardOptions } from "../../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { resolveNavigatorLocale } from "../../shared/control-ui-locale.js";
@@ -61,7 +61,7 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
     if (roster.count) {
       const saved =
         roster.count === 1 && roster.sessions[0]?.key === sessionKey
-          ? loadSessionEntry({
+          ? await readSessionEntryReadOnlyInWorker({
               agentId,
               sessionKey,
               storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
@@ -156,12 +156,17 @@ export const startFirstRunWelcome = defineValidatedGatewayHandler(
     const authority = readGatewayRequestMutationAuthority(options);
     let welcome: InternalSessionEntry["pendingFirstRunWelcome"];
     let sessionId: string | undefined;
+    const scope = {
+      agentId,
+      sessionKey,
+      storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+    };
+    const patchOptions = {
+      preserveActivity: true,
+      ...sessionEntryCommitGuardOptions(authority.assertCurrent),
+    };
     const claimed = await patchSessionEntryCore(
-      {
-        agentId,
-        sessionKey,
-        storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
-      },
+      scope,
       (current) => {
         welcome = current.archivedAt ? undefined : current.pendingFirstRunWelcome;
         if (!welcome) {
@@ -170,7 +175,7 @@ export const startFirstRunWelcome = defineValidatedGatewayHandler(
         sessionId = current.sessionId;
         return { pendingFirstRunWelcome: undefined };
       },
-      { preserveActivity: true, ...sessionEntryCommitGuardOptions(authority.assertCurrent) },
+      patchOptions,
     );
     if (!welcome || !claimed || !sessionId) {
       respond(true, { started: false });
@@ -214,6 +219,15 @@ export const startFirstRunWelcome = defineValidatedGatewayHandler(
       },
     );
     if (response && !response[0]) {
+      const refused = welcome;
+      await patchSessionEntryCore(
+        scope,
+        (current) =>
+          current.sessionId === sessionId && !current.archivedAt
+            ? { pendingFirstRunWelcome: refused }
+            : null,
+        patchOptions,
+      );
       respond(...response);
       return;
     }

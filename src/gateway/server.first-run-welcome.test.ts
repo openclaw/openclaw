@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { registerRuntimeConfigWriteListener } from "../config/runtime-snapshot.js";
@@ -11,6 +12,7 @@ import { appendExactAssistantMessageToSessionTranscript } from "../config/sessio
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { MOLTY_IDENTITY } from "../shared/first-run-welcome.js";
 import { agentsHandlers } from "./server-methods/agents.js";
+import * as chatSend from "./server-methods/chat-send-handler.js";
 import { setupSessionCreateTestHarness } from "./server.sessions.create.test-support.js";
 import {
   dispatchInboundMessageMock,
@@ -119,6 +121,31 @@ test("a name chosen during setup is kept and the welcome speaks as that agent", 
     expect(gatewayReplyMock).toHaveBeenCalledTimes(1);
   } finally {
     rename.mockRestore();
+    await closeGatewayTestWebSocket(ws);
+  }
+});
+
+test("a welcome turn the Gateway refuses stays saved for the next attempt", async () => {
+  await createSessionStoreDir();
+  const { ws } = await openClient();
+  const refuse = vi
+    .spyOn(chatSend, "handleTrustedInternalChatSend")
+    .mockImplementationOnce(async (options) => {
+      options.respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, "Gateway restarting"));
+    });
+  try {
+    const created = await rpcReq<{ sessionKey: string }>(ws, "openclaw.setup.welcome", {});
+    const sessionKey = created.payload!.sessionKey;
+    expect(await rpcReq(ws, "openclaw.setup.welcome.start", { sessionKey })).toMatchObject({
+      ok: false,
+      error: { message: "Gateway restarting" },
+    });
+    expect(await rpcReq(ws, "openclaw.setup.welcome", {})).toMatchObject({
+      ok: true,
+      payload: { sessionKey },
+    });
+  } finally {
+    refuse.mockRestore();
     await closeGatewayTestWebSocket(ws);
   }
 });
