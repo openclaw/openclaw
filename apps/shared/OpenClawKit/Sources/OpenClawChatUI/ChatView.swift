@@ -940,7 +940,7 @@ extension OpenClawChatView {
             if let jobs = message.createdAutomations { ChatCreatedAutomationsContent(jobs: jobs) }
         #endif
         case let .message(message):
-            self.messageRow(
+            let row = self.messageRow(
                 for: message,
                 metadata: message.presentationOwnsFooter ? metadata[message.id] : nil,
                 inputs: inputs,
@@ -953,6 +953,20 @@ extension OpenClawChatView {
                         .strokeBorder(
                             OpenClawChatTheme.accent.opacity(self.searchMessageID == message.id ? 0.55 : 0),
                             lineWidth: 1))
+            #if os(iOS)
+            if message.presentationOwnsFooter, !message.presentationMCPConnectActions.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    row
+                    ChatMCPConnectCards(
+                        actions: message.presentationMCPConnectActions,
+                        transport: self.viewModel.transport)
+                }
+            } else {
+                row
+            }
+            #else
+            row
+            #endif
         case let .systemNotice(notice):
             ChatSystemNoticeRow(notice: notice)
                 .frame(maxWidth: .infinity)

@@ -8,6 +8,55 @@ import XCTest
 
 @MainActor
 final class ChatHistoryProjectionTests: XCTestCase {
+    func testMCPConnectActionsFollowTheReplyWithToolActivityHidden() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [{"role":"user","content":"Look up tasks.","__openclaw":{"runId":"one"}},
+         {"role":"assistant","stopReason":"toolUse","__openclaw":{"runId":"one"},"content":[
+           {"type":"toolCall","name":"connect","id":"task"}]},
+         {"role":"toolResult","toolCallId":"task","__openclaw":{"runId":"one"},"content":"Connect",
+          "details":{"mcpConnect":{"serverName":"Tasks","authorizationUrl":"https://old.example.test"}}},
+         {"role":"assistant","stopReason":"toolUse","__openclaw":{"runId":"one"},"content":[
+           {"type":"tool_result","details":{"mcpConnect":{"serverName":"Tasks",
+            "authorizationUrl":"https://login.example.test:8443/auth?state=sample"}}},
+           {"type":"tool_result","details":{"mcpConnect":{"serverName":"Docs",
+            "authorizationUrl":"https://docs.example.test/auth"}}}]},
+         {"role":"assistant","content":"Another reply.","__openclaw":{"runId":"two"}},
+         {"role":"assistant","content":"Please sign in.","stopReason":"stop","__openclaw":{"runId":"one"}}]
+        """#.utf8))
+        model.messages = Array(messages.dropLast())
+        let before = self.checked(self.inputs(model, options: []))
+        XCTAssertTrue(before.rows.compactMap(\.workMessage).allSatisfy(\.presentationMCPConnectActions.isEmpty))
+        model.messages = messages
+        let reply = self.checked(self.inputs(model, options: []))
+        let actions = try XCTUnwrap(reply.rows.last?.workMessage?.presentationMCPConnectActions)
+        XCTAssertEqual(actions.map(\.serverName), ["Tasks", "Docs"])
+        XCTAssertEqual(actions.map(\.domain), ["login.example.test:8443", "docs.example.test"])
+        XCTAssertEqual(
+            actions.first?.authorizationURL.absoluteString,
+            "https://login.example.test:8443/auth?state=sample")
+        XCTAssertTrue(reply.rows.dropLast().compactMap(\.workMessage)
+            .allSatisfy(\.presentationMCPConnectActions.isEmpty))
+        XCTAssertTrue(model.messages.allSatisfy(\.presentationMCPConnectActions.isEmpty))
+    }
+
+    func testMCPConnectRejectsUnrelatedMessagesAndInvalidDestinations() throws {
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [{"role":"toolResult","content":"Connect","details":{"mcpConnect":{
+           "serverName":"Old","authorizationUrl":"https://old.example.test"}}},
+         {"role":"user","content":"New turn"},
+         {"role":"assistant","content":[{"type":"text","text":"Hello","details":{"mcpConnect":{
+           "serverName":"Unrelated","authorizationUrl":"https://text.example.test"}}},
+           {"type":"tool_result","details":{"mcpConnect":{"serverName":"A","authorizationUrl":"openclaw://chat"}}},
+           {"type":"tool_result","details":{"mcpConnect":{"serverName":"B","authorizationUrl":"https://user@host.test"}}},
+           {"type":"tool_result","details":{"mcpConnect":{"serverName":" ","authorizationUrl":"https://host.test"}}}]}]
+        """#.utf8))
+        var rows = ChatTranscriptRow.build(from: messages)
+        ChatMCPConnectAction.attach(to: &rows)
+        XCTAssertTrue(rows.compactMap(\.workMessage).allSatisfy(\.presentationMCPConnectActions.isEmpty))
+    }
+
     func testSessionResetFitsTheSameSingleCaptionAsCompaction() {
         func height(_ kind: ChatTranscriptRow.HistoryDividerKind) -> CGFloat {
             let row = ChatHistoryDividerRow(divider: .init(

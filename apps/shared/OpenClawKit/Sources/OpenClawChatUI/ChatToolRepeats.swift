@@ -495,6 +495,7 @@ extension ChatTranscriptPresentation.Inputs {
             isMessageVisible: isMessageVisible)
         let inspectionRows = rows
         #if os(iOS)
+        if !self.history.searchActive { ChatMCPConnectAction.attach(to: &rows) }
         // Before folding: a line that says what picked the turn up bounds the work on each side of it.
         rows = ChatDelegatedActivity.inserting(in: rows, isVisible: isMessageVisible)
         #endif
