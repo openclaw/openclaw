@@ -65,6 +65,10 @@ that cause before any native request; reset the chat or start a new one.
 
 ## Shared output projection
 
+When Codex uses fallback metadata because it has no metadata for the selected
+model, OpenClaw logs that diagnostic instead of posting it to chat. This does
+not change model routing.
+
 Codex uses the shared native harness projection owners for bounded tool output,
 attributed assistant and tool messages, and presentation callback settlement.
 The shared settlement owner preserves callback order and joins pending
