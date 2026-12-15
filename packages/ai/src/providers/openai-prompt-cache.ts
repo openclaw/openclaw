@@ -1,5 +1,5 @@
 import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
-import { isNativeOpenAIEndpoint } from "../transports/openai-completions-compat.js";
+import { isNativeOpenAIEndpoint } from "../transports/openai-completions-host.js";
 import type { CacheRetention, Model, OpenAICompletionsCompat, StreamOptions } from "../types.js";
 
 const EXTENDED_RETENTION_MODELS = new Set([

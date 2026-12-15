@@ -6,7 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { supportsOpenAIReasoningEffort } from "../providers/openai-reasoning-effort.js";
 import { readSerializedModelRequestProperty } from "./model-request-body.js";
-import { isNativeOpenAIEndpoint } from "./openai-completions-compat.js";
+import { isNativeOpenAIEndpoint } from "./openai-completions-host.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
 import {
   resolveOfficialOpenAIResponsesApi,
