@@ -3962,7 +3962,6 @@
 ["src/gateway/managed-image-attachments.authority.test.ts","./session-transcript-readers.js","262cc0f18a16a099ae212bfccf55b9ebb983dbedf2df4cb4fdc50584f7f6ba67",1]
 ["src/gateway/mcp-app-extension-runtime.test.ts","../agents/agent-bundle-mcp-manager-api.js","45e1d7d77248cb0c7c89ac1b44cd2dee72bf68474cd3f9a668c430348cb79f9c",1]
 ["src/gateway/mcp-app-extension-runtime.test.ts","../agents/agent-bundle-mcp-manager-cleanup.js","9b8821a7209560d6ff6cfd0719df018aac30b41d69c9ce7c6934e11e0a495c8c",1]
-["src/gateway/mcp-app-extension-runtime.test.ts","../agents/agent-bundle-mcp-runtime-config.js","4ebc4ed61fa5234dfea20010b2a5cce64c62370dc46ad602b05038033d821815",1]
 ["src/gateway/mcp-app-extension-runtime.test.ts","../agents/agent-scope.js","d3474c4a74aab2bbaa954bd307a8c122a8cbca8f748cda87054a5b0d9e6c2cd5",1]
 ["src/gateway/mcp-app-extension-runtime.test.ts","../agents/harness/registry.js","944c3be8a3dc34657585a618255c98c09381c1f55e7438a3b305deaedeca96cc",1]
 ["src/gateway/mcp-app-extension-runtime.test.ts","../agents/harness/session-preparation.js","911529b07c197c3e7594b112410c4e84b542ed105bd3bec0210b90c156a2419b",1]

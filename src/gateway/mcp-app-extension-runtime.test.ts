@@ -35,7 +35,8 @@ vi.mock("../agents/agent-bundle-mcp-manager-cleanup.js", () => ({
 vi.mock("../agents/agent-bundle-mcp-materialize.js", () => ({
   buildBundleMcpToolsFromCatalog: mocks.project,
 }));
-vi.mock("../agents/agent-bundle-mcp-runtime-config.js", () => ({
+vi.mock("../agents/agent-bundle-mcp-runtime-config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/agent-bundle-mcp-runtime-config.js")>()),
   loadSessionMcpConfig: () => ({
     loaded: {
       mcpServers: {
