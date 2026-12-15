@@ -280,7 +280,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const previousOutput = output;
       const previousUsage = usage;
       if (!claudeStreamJson && ["text", "thinking", "toolStart"].includes(event.kind)) {
-        usageObserver.observe({ type: "message" }, usage);
+        usage = usageObserver.observe({ type: "message" }, usage);
       }
       const state: CliEventProjectionState = {
         assistantText,

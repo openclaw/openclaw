@@ -142,23 +142,34 @@ describe("parseCliJsonl", () => {
     },
   );
 
-  it.each([0, 42])("preserves Gemini per-call context %s separately from turn totals", (total) => {
-    const output = parseCliJsonl(
-      joinJsonlFrames(
-        {
-          ...geminiMessage("done"),
-          usage: { input_tokens: total, output_tokens: 0, total_tokens: total },
-        },
-        geminiResult({ input_tokens: 70, output_tokens: 2, total_tokens: 72 }),
-      ),
-      createGeminiBackend(),
-      "google-gemini-cli",
-    );
-    expect(output.usage).toMatchObject({ input: total, total });
-    expect(output.usage?.output ?? 0).toBe(0);
-    expect(deriveSessionTotalTokens({ lastCallUsage: output.usage })).toBe(total);
-    expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(72);
-  });
+  it.each([
+    { total: 0, explicitTotal: false },
+    { total: 0, explicitTotal: true },
+    { total: 42, explicitTotal: true },
+  ])(
+    "preserves Gemini per-call context $total separately from turn totals (total present=$explicitTotal)",
+    ({ total, explicitTotal }) => {
+      const output = parseCliJsonl(
+        joinJsonlFrames(
+          {
+            ...geminiMessage("done"),
+            usage: {
+              input_tokens: total,
+              output_tokens: 0,
+              ...(explicitTotal ? { total_tokens: total } : {}),
+            },
+          },
+          geminiResult({ input_tokens: 70, output_tokens: 2, total_tokens: 72 }),
+        ),
+        createGeminiBackend(),
+        "google-gemini-cli",
+      );
+      expect(output.usage).toMatchObject({ input: total, total });
+      expect(output.usage?.output ?? 0).toBe(0);
+      expect(deriveSessionTotalTokens({ lastCallUsage: output.usage })).toBe(total);
+      expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(72);
+    },
+  );
 
   it.each([false, true])("keeps Gemini context scoped to its query (new query=%s)", (nextQuery) => {
     const output = parseCliJsonl(
@@ -176,6 +187,43 @@ describe("parseCliJsonl", () => {
     );
     expect(deriveSessionTotalTokens({ lastCallUsage: output.usage })).toBe(nextQuery ? 84 : 42);
     expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(84);
+  });
+
+  it("clears Gemini context before custom text and an unmetered custom result", () => {
+    const observed: unknown[] = [];
+    const parser = createPluginParser({
+      backend: createGeminiBackend(),
+      providerId: "google-gemini-cli",
+      onAssistantDelta: (delta) => {
+        observed.push(delta.usage);
+      },
+      parseJsonlEvent: (line) => {
+        const event: unknown = JSON.parse(line);
+        if (typeof event !== "object" || event === null || !("custom" in event)) {
+          return null;
+        }
+        return event.custom === "text"
+          ? { kind: "text", text: "Next query." }
+          : { kind: "result", text: "Next done." };
+      },
+    });
+    parser.push(
+      joinJsonlFrames(
+        {
+          ...geminiMessage("first"),
+          usage: { input_tokens: 42, output_tokens: 0, total_tokens: 42 },
+        },
+        geminiResult({ input_tokens: 70, output_tokens: 2, total_tokens: 72 }),
+        "",
+      ),
+    );
+    expect(parser.getOutput()?.usage?.input).toBe(42);
+    parser.push(JSON.stringify({ custom: "text" }) + "\n");
+    expect(observed.at(-1)).toBeUndefined();
+    parser.push(JSON.stringify({ custom: "result" }) + "\n");
+    parser.finish();
+    expect(parser.getOutput()?.usage).toBeUndefined();
+    expect(resolveSettledSessionGoalTokens(parser.getOutput()?.diagnosticUsage)).toBeUndefined();
   });
 
   it("retains settled JSON usage across trailing non-result log records", () => {

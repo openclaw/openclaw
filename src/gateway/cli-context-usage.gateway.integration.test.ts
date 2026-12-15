@@ -461,7 +461,7 @@ it(
             perCall = {
               input_tokens: contextTokens,
               output_tokens: 0,
-              total_tokens: contextTokens,
+              ...(contextTokens > 0 ? { total_tokens: contextTokens } : {}),
             };
             stats = { input_tokens: 70, output_tokens: 2, total_tokens: 72 };
             const result = await gateway.client.request<{ status: string }>(

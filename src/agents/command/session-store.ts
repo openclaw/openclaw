@@ -166,10 +166,10 @@ export async function updateSessionStoreAfterAgentRun(params: {
     Object.assign(next, projectSessionUsageSnapshot(usage, runEstimatedCostUsd));
   }
   if (updatesContext) {
-    if (currentContextSnapshot || hasUsage) {
-      const totalTokens = currentContextSnapshot
-        ? currentContextSnapshot.tokens
-        : deriveSessionTotalTokens({ lastCallUsage, contextTokens, promptTokens });
+    const totalTokens = currentContextSnapshot
+      ? currentContextSnapshot.tokens
+      : deriveSessionTotalTokens({ lastCallUsage, contextTokens, promptTokens });
+    if (currentContextSnapshot || hasUsage || totalTokens !== undefined) {
       next.totalTokens = totalTokens;
       next.totalTokensFresh = totalTokens !== undefined;
       next.totalTokensVersion =

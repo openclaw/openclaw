@@ -280,7 +280,11 @@ export function createCliUsageObserver(
     if (!claude) {
       let fallbackContext = usage;
       const measured = gemini ? readCliUsageMeasurement(parsed) : undefined;
-      const sample = next ?? (measured?.complete ? measured.known : undefined);
+      const sample =
+        next ??
+        (measured?.complete && measured.known
+          ? { ...measured.known, total: measured.known.total ?? 0 }
+          : undefined);
       if (
         sample ||
         [

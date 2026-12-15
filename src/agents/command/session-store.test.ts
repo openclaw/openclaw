@@ -14,6 +14,7 @@ import {
 } from "../../config/sessions/goals-transitions.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
 import { parseCliOutput } from "../cli-output.js";
 import { createGeminiBackend } from "../cli-output.test-helpers.js";
 import { publishEmbeddedRequestContext } from "../embedded-agent-runner/run/attempt-context-accounting.js";
@@ -140,6 +141,97 @@ function accountingState(revision: number): SessionEntry {
 }
 
 describe("updateSessionStoreAfterAgentRun", () => {
+  it.for([
+    {
+      name: "unknown aggregate, measured last call",
+      usage: { usageReport: { state: "unavailable" as const } },
+      lastCallUsage: { input: 40, output: 2, total: 42 },
+      context: 42,
+      fresh: true,
+      status: "usage_limited",
+      tokens: 0,
+    },
+    {
+      name: "unknown aggregate, measured empty last call",
+      usage: { usageReport: { state: "unavailable" as const } },
+      lastCallUsage: {
+        input: 0,
+        output: 0,
+        total: 0,
+        usageReport: { state: "available" as const },
+      },
+      context: 0,
+      fresh: true,
+      status: "usage_limited",
+      tokens: 0,
+    },
+    {
+      name: "missing aggregate, measured last call",
+      usage: undefined,
+      lastCallUsage: { input: 40, output: 2, total: 42 },
+      context: 42,
+      fresh: true,
+      status: "usage_limited",
+      tokens: 0,
+    },
+    {
+      name: "unknown aggregate and context",
+      usage: { usageReport: { state: "unavailable" as const } },
+      lastCallUsage: undefined,
+      context: undefined,
+      fresh: false,
+      status: "usage_limited",
+      tokens: 0,
+    },
+    {
+      name: "missing aggregate and context keeps the old count stale",
+      usage: undefined,
+      lastCallUsage: undefined,
+      context: 99,
+      fresh: false,
+      status: "usage_limited",
+      tokens: 0,
+    },
+    {
+      name: "aggregate is not context",
+      usage: { input: 100, output: 20, total: 120 },
+      lastCallUsage: undefined,
+      context: undefined,
+      fresh: false,
+      status: "budget_limited",
+      tokens: 120,
+    },
+  ])("preserves command context independently of $name", async (sample, { s }) => {
+    const initial = await s.seed({
+      activeWriterRunId: "context-writer",
+      totalTokens: 99,
+      totalTokensFresh: true,
+      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+    });
+    const goal = buildCreatedSessionGoal(
+      initial,
+      { objective: "Keep usage and context separate", tokenBudget: 100 },
+      1,
+    );
+    await s.seed({ ...initial, goal });
+    await s.update({
+      result: runResult(
+        { agentHarnessId: "openclaw", usage: sample.usage, lastCallUsage: sample.lastCallUsage },
+        { providerStarted: true },
+      ),
+      goalUsage: { admitted: captureSessionGoalBudget(goal)!, succeeded: true },
+    });
+    for (const entry of [s.read(), s.sessionStore[sessionKey]]) {
+      expect(entry?.totalTokens).toBe(sample.context);
+      expect(entry?.totalTokensFresh).toBe(sample.fresh);
+      expect(entry?.goal).toMatchObject({
+        id: goal.id,
+        status: sample.status,
+        tokensUsed: sample.tokens,
+      });
+    }
+  });
+
   for (const scenario of [
     {
       label: "reported CLI usage",

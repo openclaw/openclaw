@@ -2,6 +2,7 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { resolveSettledSessionGoalTokens } from "../../config/sessions/goals-transitions.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -554,13 +555,16 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               }
             }
             attempted = result.meta.providerStarted === false ? undefined : result.meta.agentMeta;
-            const settledUsage =
-              (route.kind === "cli"
+            const reportedUsage =
+              route.kind === "cli"
                 ? result.meta.agentMeta?.diagnosticUsage
-                : result.meta.agentMeta?.usage) ??
-              (result.meta.providerStarted === false
-                ? { input: 0, output: 0, total: 0, usageReport: { state: "available" as const } }
-                : { usageReport: { state: "unavailable" as const } });
+                : result.meta.agentMeta?.usage;
+            const settledUsage =
+              resolveSettledSessionGoalTokens(reportedUsage) !== undefined
+                ? reportedUsage
+                : result.meta.providerStarted === false
+                  ? { input: 0, output: 0, total: 0, usageReport: { state: "available" as const } }
+                  : { ...reportedUsage, usageReport: { state: "unavailable" as const } };
             completedCandidates.push({
               ...result.meta.agentMeta,
               provider: result.meta.agentMeta?.provider ?? provider,

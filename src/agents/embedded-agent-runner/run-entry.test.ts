@@ -576,6 +576,22 @@ describe("fallback usage accounting", () => {
       expected: 112,
     },
     {
+      name: "unmarked zero is not a measurement",
+      primaryCli: false,
+      fallbackCli: false,
+      started: true,
+      primary: { input: 0, output: 0, total: 0 },
+      expected: undefined,
+    },
+    {
+      name: "empty report is not a measurement",
+      primaryCli: false,
+      fallbackCli: false,
+      started: true,
+      primary: {},
+      expected: undefined,
+    },
+    {
       name: "measured zero",
       primaryCli: false,
       fallbackCli: false,
