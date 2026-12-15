@@ -84,6 +84,7 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     "excludeSubagents",
     "excludeSubagentKeys",
     "excludeCron",
+    "excludeCronKeys",
     "excludeSystem",
     "hasBoard",
   ] as const) {

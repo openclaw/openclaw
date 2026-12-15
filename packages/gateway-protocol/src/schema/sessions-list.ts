@@ -35,6 +35,7 @@ export const SessionsListParamsSchema = closedObject({
   excludeSubagents: Type.Optional(Type.Boolean()),
   excludeSubagentKeys: Type.Optional(Type.Boolean()),
   excludeCron: Type.Optional(Type.Boolean()),
+  excludeCronKeys: Type.Optional(Type.Boolean()),
   excludeSystem: Type.Optional(Type.Boolean()),
   excludeDock: Type.Optional(Type.Boolean()),
   configuredAgentsOnly: Type.Optional(Type.Boolean()),

@@ -687,6 +687,14 @@ export function isAgentDatabaseOwnershipMismatchError(error: unknown): boolean {
   );
 }
 
+export function isAgentDatabaseInspectionPendingError(error: unknown): boolean {
+  return collectNestedErrorCandidates(error).some(
+    (candidate) =>
+      candidate instanceof AgentDatabaseAdmissionError &&
+      candidate.refusal.code === "agent-database-inspection-pending",
+  );
+}
+
 export function assertAgentDatabaseAdmitted(agentId: string, options: AdmissionOptions = {}): void {
   const refusal = readAgentDatabaseAdmissionRefusal(agentId, options);
   if (refusal) {

@@ -52,6 +52,7 @@ import {
 import {
   persistModelFallbackTranscriptNotice,
   persistAccessProgramTranscriptNotice,
+  recordUltrafastFallbackNotice,
 } from "./model-fallback-transcript.js";
 import {
   classifyEmbeddedAgentRunResultForModelFallback,
@@ -735,6 +736,24 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           } as T)
         : fallbackResult.result.result;
     candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTarget;
+    const servedMeta = candidateResult.meta.agentMeta;
+    const ultrafastFallback =
+      servedMeta?.ultrafastFallback && servedMeta.provider && servedMeta.model
+        ? {
+            model: modelKey(servedMeta.provider, servedMeta.model),
+            speed: servedMeta.ultrafastFallback,
+          }
+        : undefined;
+    if (
+      candidateResult.meta.aborted !== true &&
+      (ultrafastFallback || params.selection.sessionEntry?.ultrafastFallbackNotice)
+    ) {
+      candidateResult.meta.ultrafastFallbackNotice = await recordUltrafastFallbackNotice(
+        params,
+        ultrafastFallback,
+        assertCurrent,
+      );
+    }
     if (completedCandidates.length > 1 && candidateResult.meta.agentMeta) {
       const usage = createUsageAccumulator();
       const diagnosticUsage = createUsageAccumulator();

@@ -77,6 +77,7 @@ import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import {
+  appendAudienceFailureDetail,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
   type ReplyFailureAudience,
@@ -581,6 +582,8 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   }
   const failoverFacts = resolveReplyFailoverFacts(params.err, message, params.config);
   const attempts = readFallbackAttempts(params.err);
+  const withDetail = (text: string) =>
+    appendAudienceFailureDetail(text, params.err, params.sessionCtx, params.config);
   const sharedText = resolveSharedProviderFailureText({
     ...params,
     attempts,
@@ -588,7 +591,9 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     facts: failoverFacts,
   });
   if (sharedText) {
-    return markAgentRunFailureReplyPayload({ text: sharedText });
+    return markAgentRunFailureReplyPayload({
+      text: withDetail(sharedText),
+    });
   }
   const failureSummary = resolveReplyFailureSummary({
     error: params.err,
@@ -617,7 +622,9 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     return undefined;
   }
   return markAgentRunFailureReplyPayload({
-    text: externalRunFailureReply.text,
+    text: externalRunFailureReply.summaryAsTitle
+      ? externalRunFailureReply.text
+      : withDetail(externalRunFailureReply.text),
     ...(externalRunFailureReply.presentation
       ? { presentation: externalRunFailureReply.presentation }
       : {}),
