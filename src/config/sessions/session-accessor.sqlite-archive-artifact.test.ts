@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   publishEncodedSessionTranscriptArchive,
+  resolveSqliteTranscriptArchivePath,
   writeTranscriptArchive,
 } from "./session-accessor.sqlite-archive-artifact.js";
 
@@ -21,6 +22,35 @@ function archiveInput() {
     sha256: createHash("sha256").update(bytes).digest("hex"),
   };
 }
+
+describe("registered transcript archive filenames", () => {
+  const archive = {
+    archiveDirectory: "archives",
+    identityOwner: "registry",
+    reason: "reset",
+    nowMs: 1_700_000_000_000,
+  } as const;
+
+  it.each(["con", "NuL.txt", "COM1", "lpt².log", 'a"b', "a?b", "a\tb"])(
+    "hashes a Windows-incompatible ID %j",
+    (sessionId) => {
+      const name = path.basename(resolveSqliteTranscriptArchivePath({ ...archive, sessionId }));
+      const hash = createHash("sha256").update(sessionId).digest("hex");
+      expect(name.startsWith(`session-${hash}.jsonl.reset.`)).toBe(true);
+    },
+  );
+
+  it.each(["cron-fixture", "NULL", "COM10", "notes.v2"])("keeps %s readable", (sessionId) => {
+    const name = path.basename(resolveSqliteTranscriptArchivePath({ ...archive, sessionId }));
+    expect(name.startsWith(`${sessionId}.jsonl.reset.`)).toBe(true);
+  });
+
+  it.each(["nested/cron:id", "nested\\cron:id"])("rejects path separators in %s", (sessionId) => {
+    expect(() => resolveSqliteTranscriptArchivePath({ ...archive, sessionId })).toThrow(
+      "Cannot archive SQLite transcript outside",
+    );
+  });
+});
 
 describe("encoded transcript archive publication", () => {
   it("verifies and reuses highly compressed archives against their source byte count", () => {

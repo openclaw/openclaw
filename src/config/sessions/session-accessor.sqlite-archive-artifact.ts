@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
+import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { syncDirectoryBestEffortSync } from "../../infra/directory-durability.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import {
@@ -19,6 +20,7 @@ import { SQLITE_COLD_PREPARATION_CHILD } from "./session-accessor.sqlite-archive
 export const MAX_MATERIALIZED_ARCHIVE_BATCH_BYTES = 256 * 1024 * 1024;
 
 const MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES = 96;
+const WINDOWS_DEVICE_NAME = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/iu;
 
 export function trackSqliteArchiveTemporaryFile(filePath: string, retained: boolean): void {
   const message = { type: "archive-temporary-file", filePath, retained };
@@ -30,7 +32,12 @@ export function trackSqliteArchiveTemporaryFile(filePath: string, retained: bool
 }
 
 function resolveRegisteredArchiveSessionIdComponent(sessionId: string): string {
-  if (Buffer.byteLength(sessionId, "utf8") <= MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES) {
+  if (
+    Buffer.byteLength(sessionId, "utf8") <= MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES &&
+    !/[<>:"|?*]/u.test(sessionId) &&
+    !containsAsciiControlCharacter(sessionId) &&
+    !WINDOWS_DEVICE_NAME.test(sessionId)
+  ) {
     return sessionId;
   }
   return `session-${createHash("sha256").update(sessionId).digest("hex")}`;
@@ -54,7 +61,10 @@ export function resolveSqliteTranscriptArchivePath(params: {
     archiveDirectory,
     `${sessionIdComponent}.jsonl.${params.reason}.${formatSessionArchiveTimestamp(params.nowMs)}${generationSuffix}`,
   );
-  if (path.dirname(archivePath) !== archiveDirectory) {
+  if (
+    path.dirname(archivePath) !== archiveDirectory ||
+    (params.identityOwner === "registry" && /[/\\]/u.test(params.sessionId))
+  ) {
     throw new Error(`Cannot archive SQLite transcript outside ${archiveDirectory}`);
   }
   return archivePath;

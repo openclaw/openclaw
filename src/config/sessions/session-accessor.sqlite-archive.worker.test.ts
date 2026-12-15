@@ -294,26 +294,29 @@ describe("SQLite transcript archive worker", () => {
     expect(rows(archives.where("session_id", "=", sessionId))).toHaveLength(2);
   });
 
-  it("bounds oversized archive names and retries their pending export after deletion commits", async () => {
-    const sessionId = `retry-committed-${"x".repeat(300)}`;
+  it.each([
+    { kind: "oversized", sessionId: `retry-committed-${"x".repeat(300)}` },
+    { kind: "colon", sessionId: "cron:fixture" },
+  ])("publishes and retries a portable archive for a $kind ID", async ({ sessionId }) => {
     const target = await seed(sessionId, [event(sessionId, "retry pending export")]);
     const first = await deletion(target.sessionKey);
     expect(first.deleted).toBe(true);
     expect(loadSessionEntry(target)).toBeUndefined();
     const archivePath = first.archivedTranscripts[0]?.archivedPath;
     assert.ok(archivePath, "expected published archive");
-    expect(Buffer.byteLength(path.basename(archivePath), "utf8")).toBeLessThan(256);
-    expect(path.basename(archivePath)).toMatch(/^session-[a-f0-9]{64}\.jsonl\.deleted\./);
+    const archiveName = path.basename(archivePath);
+    expect(Buffer.byteLength(archiveName, "utf8")).toBeLessThan(256);
+    expect(archiveName.startsWith(`session-${sha256(sessionId)}.jsonl.deleted.`)).toBe(true);
     expectArchive(archivePath, event(sessionId, "retry pending export"));
     const { db, archives, rows } = databaseQueries();
-    expect(rows(archives.where("archive_name", "=", path.basename(archivePath)))).toMatchObject([
+    expect(rows(archives.where("archive_name", "=", archiveName))).toMatchObject([
       { session_id: sessionId, session_key: target.sessionKey },
     ]);
     await expect(listUsageCountedTranscriptStats("main", { storePath })).resolves.toEqual([
       expect.objectContaining({ sessionId }),
     ]);
     fs.rmSync(archivePath);
-    const suffix = path.basename(archivePath).slice(path.basename(archivePath).indexOf("."));
+    const suffix = archiveName.slice(archiveName.indexOf("."));
     db.db
       .prepare(
         "UPDATE session_transcript_archives SET archive_name = ?, published_at = NULL WHERE session_id = ?",
@@ -326,7 +329,9 @@ describe("SQLite transcript archive worker", () => {
     const [persisted] = rows(archives.where("session_id", "=", sessionId));
     assert.ok(typeof persisted?.archive_name === "string", "expected republished archive name");
     expect(persisted).toMatchObject({
-      archive_name: expect.stringMatching(/^session-[a-f0-9]{64}\.jsonl\.deleted\./),
+      archive_name: archiveName,
+      session_id: sessionId,
+      last_publish_error: null,
       published_at: expect.any(Number),
     });
     expectArchive(
