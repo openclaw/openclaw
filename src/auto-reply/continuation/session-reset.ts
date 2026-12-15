@@ -142,10 +142,11 @@ function resetPatch(
       record.kind === "delegate" &&
       record.status === "running" &&
       record.cancelRequestedAt === undefined &&
-      !hasActiveContinuationDispatchClaim({
+      (!hasActiveContinuationDispatchClaim({
         sessionKey: record.ownerSessionKey,
         flowId: record.recordId,
-      })
+      }) ||
+        record.attachmentId !== undefined)
     ) {
       if (record.phase === RESET_RELEASED_CLAIM_PHASE && record.attachmentId === undefined) {
         return undefined;

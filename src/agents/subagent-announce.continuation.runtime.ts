@@ -115,7 +115,6 @@ async function drainChildContinuationQueue(params: {
     let chainStateFloor = chainState;
     const loadFreshChainState = () =>
       mergeContinuationChainStateFloor(loadContinuationChainState(childEntry), chainStateFloor);
-    const expectedSessionId = childEntry?.sessionId;
     const expectedOccurrence =
       childEntry?.sessionId && childEntry?.lifecycleRevision
         ? { sessionId: childEntry.sessionId, lifecycleRevision: childEntry.lifecycleRevision }
@@ -142,9 +141,8 @@ async function drainChildContinuationQueue(params: {
                 : Boolean(
                     entry.continuationChainId && entry.continuationChainId !== advanced.chainId,
                   ));
-            const occurrenceMismatch = expectedOccurrence
-              ? !isSameSessionOccurrence(entry, expectedOccurrence)
-              : !expectedSessionId || entry.sessionId !== expectedSessionId;
+            const occurrenceMismatch =
+              !expectedOccurrence || !isSameSessionOccurrence(entry, expectedOccurrence);
             if (occurrenceMismatch || chainMismatch) {
               targetMismatch = true;
               return null;

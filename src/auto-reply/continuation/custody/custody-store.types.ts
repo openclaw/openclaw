@@ -123,7 +123,12 @@ export type ContinuationEndedRecordFact = {
 export type ContinuationCommitFacts = {
   owners: readonly ContinuationOwnerLiveSet[];
   /** Attachment references this commit removed from records, keyed to their record. */
-  releasedAttachments: readonly { recordId: string; attachmentId: string }[];
+  releasedAttachments: readonly {
+    recordId: string;
+    attachmentId: string;
+    ownerSessionKey?: string;
+    lastHolder?: true;
+  }[];
   /** Records this commit terminalized; queue metrics count drains and failures from these. */
   ended: readonly ContinuationEndedRecordFact[];
 };

@@ -82,12 +82,41 @@ async function listLiveElections(sessionKey: string, agentId: string): Promise<s
         heldClaims.push({ record, reason: "held: requester incarnation unproven" });
         continue;
       }
-      if (currentOwnerEntry && !isSameSessionOccurrence(currentOwnerEntry, occurrence)) {
+      if (!currentOwnerEntry) {
+        heldClaims.push({ record, reason: "held: current session occurrence unreadable" });
+        continue;
+      }
+      if (!isSameSessionOccurrence(currentOwnerEntry, occurrence)) {
         heldClaims.push({ record, reason: "held: requester incarnation replaced" });
         continue;
       }
     }
     live.push(record);
+  }
+  const owedFailed = (
+    await listContinuationRecords({
+      ownerSessionKey: sessionKey,
+      kinds: ["delegate"],
+      statuses: ["failed"],
+    })
+  ).filter((record) => record.terminalNoticePending === "delegate-spawn-interrupted");
+  for (const record of owedFailed) {
+    const state = decodeDelegateState(record);
+    const planned = state?.persistedChainState?.expectedRequesterOccurrence;
+    const occurrence =
+      planned?.sessionId && planned?.lifecycleRevision
+        ? { sessionId: planned.sessionId, lifecycleRevision: planned.lifecycleRevision }
+        : state?.claimedRequesterOccurrence;
+    if (
+      !occurrence ||
+      !currentOwnerEntry ||
+      !isSameSessionOccurrence(currentOwnerEntry, occurrence)
+    ) {
+      heldClaims.push({
+        record,
+        reason: "held: interrupted notice suppressed (requester replaced or unreadable)",
+      });
+    }
   }
   const heldBrackets = await listHeldBracketElections({ sessionKey, agentId });
   const heldCohorts = (
@@ -126,7 +155,7 @@ async function listLiveElections(sessionKey: string, agentId: string): Promise<s
   });
   const heldCohortLines = heldCohorts.map(
     (cohort) =>
-      `• ${cohort.cohortId} · ${cohort.amount} tokens · held (${cohort.payer ?? "unproven"})`,
+      `• ${cohort.cohortId} · ${cohort.amountUnknown ? "unknown amount" : `${cohort.amount} tokens`} · held (${cohort.payer ?? "unproven"})`,
   );
   const heldRefusedLines = heldRefusedRuns.map(
     (run) => `• ${run.runId} · held: completion refused (unproven requester incarnation)`,

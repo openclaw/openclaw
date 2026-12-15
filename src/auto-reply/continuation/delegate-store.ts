@@ -390,13 +390,16 @@ export async function consumePendingDelegates(
       continue;
     }
     let claimStateJson: string | undefined;
-    if (requesterOccurrence) {
-      const decodedState = decodeDelegateState(record);
-      if (decodedState && !decodedState.claimedRequesterOccurrence) {
+    const decodedState = decodeDelegateState(record);
+    if (decodedState) {
+      if (requesterOccurrence) {
         claimStateJson = JSON.stringify({
           ...decodedState,
           claimedRequesterOccurrence: requesterOccurrence,
         });
+      } else if (decodedState.claimedRequesterOccurrence) {
+        const { claimedRequesterOccurrence: _stale, ...rest } = decodedState;
+        claimStateJson = JSON.stringify(rest);
       }
     }
     const claimed = await claimContinuationSpawnAttempt({
@@ -587,6 +590,7 @@ export async function requeuePendingDelegate(
   const canInheritPolicy = currentDelegate?.mode === undefined || currentDelegate.mode === "normal";
   const changes: DelegateStateChanges = {
     releasedAt: null,
+    claimedRequesterOccurrence: null,
     ...(canInheritPolicy && inheritedPolicy?.inheritedSilent === true
       ? { inheritedSilent: true }
       : {}),

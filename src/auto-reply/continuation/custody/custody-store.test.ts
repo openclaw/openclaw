@@ -472,6 +472,23 @@ describe("payload custody and scrub", () => {
     expect(scrubbed.outcome).toBe("applied");
     // delegate-b still references ATTACHMENT_A, so the file must remain on disk.
     expect(fs.existsSync(payloadFile(options, ATTACHMENT_A))).toBe(true);
+
+    // Row 3: scrubbing the final holder (delegate-b) releases the shared payload even when
+    // delegate-a originally created the file.
+    const scrubbedLast = await updateContinuationRecords(
+      [
+        {
+          recordId: "delegate-b",
+          ownerSessionKey: OWNER,
+          expectedRevision: 0,
+          patch: { scrubAttachment: true },
+        },
+      ],
+      { now: 3_100 },
+      options,
+    );
+    expect(scrubbedLast.outcome).toBe("applied");
+    expect(fs.existsSync(payloadFile(options, ATTACHMENT_A))).toBe(false);
   });
 
   it.each([

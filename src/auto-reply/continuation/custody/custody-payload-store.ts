@@ -175,6 +175,7 @@ export async function releaseContinuationCustodyPayload(
   attachmentId: string,
   recordId: string,
   env: NodeJS.ProcessEnv = process.env,
+  options?: { ownerKey?: string; allowOwnerLastHolder?: boolean },
 ): Promise<"released" | "absent" | "foreign"> {
   if (!isSubagentAttachmentId(attachmentId)) {
     return "foreign";
@@ -192,7 +193,13 @@ export async function releaseContinuationCustodyPayload(
     return "absent";
   }
   const parsed = PayloadSchema.safeParse(raw);
-  if (!parsed.success || parsed.data.recordId !== recordId) {
+  const ownedByRecord = parsed.success && parsed.data.recordId === recordId;
+  const ownedByLastHolderOwner =
+    parsed.success &&
+    options?.allowOwnerLastHolder === true &&
+    options.ownerKey !== undefined &&
+    parsed.data.ownerKey === options.ownerKey;
+  if (!ownedByRecord && !ownedByLastHolderOwner) {
     return "foreign";
   }
   await removeSubagentAttachmentTree(root, attachmentId);

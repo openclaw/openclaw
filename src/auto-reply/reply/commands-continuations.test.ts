@@ -152,3 +152,40 @@ it("surfaces held unproven claims, held fold cohorts, and refused completions wi
     subagentRuns.delete(refusedRunId);
   }
 });
+
+it("lists a running claim with stored occurrence as held without payload when current owner is unreadable", async () => {
+  const { claimContinuationSpawnAttempt, annotateContinuationFoldCohort } =
+    await import("../continuation/custody/custody-store.js");
+  const secretTask = "SECRET-UNREADABLE-OWNER-TASK-5512";
+  const row = await enqueuePendingDelegate(sessionKey, { task: secretTask });
+  const claimed = await claimContinuationSpawnAttempt({
+    recordId: row.recordId,
+    ownerSessionKey: sessionKey,
+    expectedRevision: row.revision,
+    now: Date.now(),
+    stateJson: JSON.stringify({
+      ...JSON.parse(row.stateJson),
+      claimedRequesterOccurrence: { sessionId: "orig-sess", lifecycleRevision: "orig-rev" },
+    }),
+  });
+  expect(claimed.outcome).toBe("claimed");
+
+  await annotateContinuationFoldCohort({
+    cohortId: "continuation-fold-unknown-amt-inspect",
+    ownerSessionKey: sessionKey,
+    amount: 1,
+    amountUnknown: true,
+    records: [],
+    now: Date.now(),
+    initialState: "held",
+    initialPayer: "requester-incarnation-unproven",
+  });
+
+  const listing = await runCommand("/continuations");
+  expect(listing).toContain(row.recordId);
+  expect(listing).toContain("Held recovery claims");
+  expect(listing).not.toContain("Continuation elections (");
+  expect(listing).not.toContain(secretTask);
+  expect(listing).toContain("continuation-fold-unknown-amt-inspect");
+  expect(listing).toContain("unknown amount");
+});

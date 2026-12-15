@@ -312,7 +312,14 @@ export function writePlanned(
     planned.map(({ next }) => next.ownerSessionKey),
     planned.flatMap(({ next, released }) =>
       released && !hasOtherAttachmentHolder(released, next.recordId)
-        ? [{ recordId: next.recordId, attachmentId: released }]
+        ? [
+            {
+              recordId: next.recordId,
+              attachmentId: released,
+              ownerSessionKey: next.ownerSessionKey,
+              lastHolder: true as const,
+            },
+          ]
         : [],
     ),
     planned.flatMap(({ ended }) => (ended ? [ended] : [])),

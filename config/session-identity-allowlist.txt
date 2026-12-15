@@ -421,7 +421,6 @@ src/agents/sessions/session-manager-write-admission.ts	5
 src/agents/sessions/session-manager.ts	3
 src/agents/sessions/transcript-turn-error.ts	2
 src/agents/subagent-announce.continuation.accounting.ts	7
-src/agents/subagent-announce.continuation.runtime.ts	5
 src/agents/subagents/announce/subagent-announce-delivery-retry.ts	1
 src/agents/subagents/announce/subagent-announce-delivery.ts	2
 src/agents/subagents/announce/subagent-announce-descendant-wake.ts	3

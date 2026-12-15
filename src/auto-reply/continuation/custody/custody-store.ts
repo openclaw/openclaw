@@ -224,9 +224,12 @@ async function releaseScrubbedPayloads(
   custody: Custody,
   facts: ContinuationCommitFacts,
 ): Promise<void> {
-  for (const { attachmentId, recordId } of facts.releasedAttachments) {
+  for (const { attachmentId, recordId, ownerSessionKey, lastHolder } of facts.releasedAttachments) {
     try {
-      await releaseContinuationCustodyPayload(attachmentId, recordId, custody.env);
+      await releaseContinuationCustodyPayload(attachmentId, recordId, custody.env, {
+        ...(ownerSessionKey !== undefined ? { ownerKey: ownerSessionKey } : {}),
+        ...(lastHolder === true ? { allowOwnerLastHolder: true } : {}),
+      });
     } catch {
       // The startup reconcile removes files that no live record references.
     }

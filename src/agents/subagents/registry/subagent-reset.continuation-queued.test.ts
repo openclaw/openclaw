@@ -401,6 +401,76 @@ it("reset adoption advances only children whose saved requester revision matches
   expect(subagentRuns.get("older-r0")?.completionRequesterLifecycleRevision).toBe("r0");
 });
 
+it("an owed interrupted notice from a pre-reset occurrence is never delivered to the replacement requester", async () => {
+  const { updateContinuationRecords } =
+    await import("../../../auto-reply/continuation/custody/custody-store.js");
+  const { peekSystemEventEntries } = await import("../../../infra/system-events.js");
+  await writeSession(parentKey, "parent", "r1-before-reset");
+  const secretTask = "owed-notice-secret-task-7192";
+  const delegate = await enqueuePendingDelegate(parentKey, { task: secretTask });
+  const [claimed] = await consumePendingDelegates(parentKey);
+  expect(claimed?.claimedRequesterOccurrence).toEqual({
+    sessionId: "parent",
+    lifecycleRevision: "r1-before-reset",
+  });
+  const current = (await readRecord(delegate.recordId))!;
+  // Simulate crash between terminalization (failed + terminalNoticePending) and notice settlement.
+  const updated = await updateContinuationRecords(
+    [
+      {
+        recordId: current.recordId,
+        ownerSessionKey: parentKey,
+        expectedRevision: current.revision,
+        patch: {
+          status: "failed",
+          phase: "Delegate spawn interrupted before admission could be proven",
+          failureReason: "spawn-interrupted",
+          terminalNoticePending: "delegate-spawn-interrupted",
+        },
+      },
+    ],
+    { now: Date.now() },
+  );
+  expect(updated.outcome).toBe("applied");
+
+  // Session is replaced (new sessionId + lifecycleRevision).
+  await writeSession(parentKey, "parent-replacement", "r2-after-reset");
+  await recoverPendingContinuationDelegates({ includeRunningUpdatedAtOrBefore: Date.now() });
+  await recoverPendingContinuationDelegates({ includeRunningUpdatedAtOrBefore: Date.now() });
+
+  const notices = peekSystemEventEntries(parentKey).filter((entry) =>
+    entry.text.includes("delegate-spawn-interrupted"),
+  );
+  expect(notices).toHaveLength(0);
+});
+
+it("requeueing a pre-dispatch initialize failure clears stale claim occurrence so the next claim captures the fresh occurrence", async () => {
+  const { requeuePendingDelegate } =
+    await import("../../../auto-reply/continuation/delegate-store.js");
+  await writeSession(parentKey, "parent", "r1-attempt-1");
+  await enqueuePendingDelegate(parentKey, { task: "requeue-fresh-occurrence-task" });
+  const [firstClaim] = await consumePendingDelegates(parentKey);
+  expect(firstClaim?.claimedRequesterOccurrence).toEqual({
+    sessionId: "parent",
+    lifecycleRevision: "r1-attempt-1",
+  });
+
+  const requeued = await requeuePendingDelegate(
+    firstClaim!,
+    "Requeued after initialize failure",
+    undefined,
+    { failurePhase: "initialize" },
+  );
+  expect(requeued).toBe(true);
+
+  await writeSession(parentKey, "parent", "r2-attempt-2");
+  const [secondClaim] = await consumePendingDelegates(parentKey);
+  expect(secondClaim?.claimedRequesterOccurrence).toEqual({
+    sessionId: "parent",
+    lifecycleRevision: "r2-attempt-2",
+  });
+});
+
 it.each(["chat", "rpc"] as const)(
   "%s reset of an intermediate node delivers every result and the wake to its successor, redoing nothing",
   async (boundary) => {

@@ -918,6 +918,9 @@ describe("RFC §5.4.4 reset at any boundary", () => {
 
       await gateway.resetOwnerSession();
 
+      // Row 2: forgetting happens at /reset, not merely on a subsequent recovery.
+      expect(durableFilesHolding(stateDir, canary)).toEqual([]);
+
       let restarted = await restartGateway();
       await restarted.runStartupRecovery();
       expect(spawnedTasks()).toHaveLength(1);

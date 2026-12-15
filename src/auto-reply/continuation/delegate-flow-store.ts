@@ -76,6 +76,7 @@ export type DelegateStateChanges = {
   releasedAt?: number | null;
   childSessionKey?: string | null;
   chainTokensFold?: number | null;
+  claimedRequesterOccurrence?: null;
   persistedChainState?: ChainState | null;
   persistedChainStateKind?: "advanced" | "terminal" | null;
   inheritedSilent?: true;
@@ -303,6 +304,7 @@ function applyDelegateStateChanges(
     "releasedAt",
     "childSessionKey",
     "chainTokensFold",
+    "claimedRequesterOccurrence",
     "persistedChainState",
     "persistedChainStateKind",
     "inheritedSilent",

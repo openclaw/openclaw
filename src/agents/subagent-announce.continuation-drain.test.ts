@@ -949,6 +949,7 @@ describe("subagent-announce continuation drain (F7)", () => {
     // reloads stale counters and `maxChainLength` enforcement breaks.
     const childEntry = {
       sessionId: "session-child",
+      lifecycleRevision: "rev-child",
       updatedAt: Date.now(),
       continuationChainId: "chain-drain-child",
       continuationChainCount: 1,
