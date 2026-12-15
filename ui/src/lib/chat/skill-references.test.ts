@@ -20,7 +20,7 @@ const skill = (name: string, label: string, extra: Partial<SlashCommandDef> = {}
 
 const commands: SlashCommandDef[] = [
   skill("review-pr", "Review PR", { aliases: ["rpr"] }),
-  skill("technical_documentation", "Technical Docs"),
+  skill("technical_documentation", "Technical Docs", { skillName: "original_docs" }),
   // Slash-only bundle commands are invocable from the first token, not as `$` references.
   skill("bundle_review", "Bundle Review", { skillReferenceable: false }),
   { key: "new", name: "new", description: "New session", source: "native" },
@@ -59,6 +59,7 @@ describe("readLeadingSkillCommand", () => {
   it.each([
     ["/skill review-pr x", "review-pr", "Review PR"],
     ["/skill review_pr", "review_pr", "Review PR"],
+    ["/skill original-docs now", "original-docs", "Technical Docs"],
     ["/SKILL\ttechnical-documentation please", "technical-documentation", "Technical Docs"],
     ["/skill\nreview-pr", "review-pr", "Review PR"],
     ["/skill \n review-pr", "review-pr", "Review PR"],
