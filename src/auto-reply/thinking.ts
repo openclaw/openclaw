@@ -53,6 +53,7 @@ type ThinkingLevelOption = {
 
 type RankedThinkingLevelOption = ThinkingLevelOption & {
   rank: number;
+  fallback?: true;
 };
 
 type ResolvedThinkingProfile = {
@@ -133,7 +134,9 @@ function resolveThinkingCatalogEntry(
 }
 
 function normalizeThinkingProfile(
-  profile: ProviderThinkingProfile,
+  profile: Omit<ProviderThinkingProfile, "levels"> & {
+    levels: ReadonlyArray<ProviderThinkingProfile["levels"][number] & { fallback?: true }>;
+  },
   thinkingLevelMap: ThinkingCatalogEntry["thinkingLevelMap"],
   mappedLevels: readonly ("xhigh" | "max")[] = [],
 ): ResolvedThinkingProfile {
@@ -143,10 +146,11 @@ function normalizeThinkingProfile(
     if (!id || id === "persistent") {
       continue;
     }
-    const level = {
+    const level: RankedThinkingLevelOption = {
       id,
       label: normalizeOptionalString(raw.label) ?? id,
       rank: Number.isFinite(raw.rank) ? (raw.rank as number) : THINKING_LEVEL_RANKS[id],
+      ...(raw.fallback ? { fallback: true as const } : {}),
     };
     if (id === "adaptive" || id === "ultra" || thinkingLevelMap?.[id] !== null) {
       byId.set(id, level);
@@ -174,6 +178,7 @@ function buildBaseThinkingProfile(): ResolvedThinkingProfile {
       id,
       label: id,
       rank: THINKING_LEVEL_RANKS[id],
+      fallback: true as const,
     })),
     defaultLevel: undefined,
   };
@@ -314,6 +319,18 @@ function resolveModelThinkingProfile(
     : buildBaseThinkingProfile();
   if (!rowLevels?.length) {
     appendCatalogAdvancedThinkingLevels(profile, compat, context.thinkingLevelMap);
+    const declared = new Set<string>([
+      ...listMappedModelThinkingLevels(context),
+      ...Object.entries(context.thinkingLevelMap ?? {}).flatMap(([id, value]) =>
+        value == null ? [] : [id],
+      ),
+      ...(compat?.supportedReasoningEfforts ?? []),
+    ]);
+    for (const level of profile.levels) {
+      if (declared.has(level.id)) {
+        delete level.fallback;
+      }
+    }
   }
   if (compat?.adaptiveThinking) {
     appendProfileLevel(profile, "adaptive");

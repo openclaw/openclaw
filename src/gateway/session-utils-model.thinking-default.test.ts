@@ -209,6 +209,44 @@ it("retains an authoritative absent policy across all default and clamp reads", 
   expect(otherPolicy).not.toHaveBeenCalled();
 });
 
+it("marks fallback effort levels per route without touching the saved level", () => {
+  const catalog = [
+    catalogEntry("custom", "confirmed", {
+      reasoning: true,
+      compat: { thinkingLevels: ["medium", "high"] },
+    }),
+    catalogEntry("custom", "unknown", { reasoning: true }),
+    catalogEntry("custom", "declared", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: {
+        supportedReasoningEfforts: ["none", "low", "medium", "high"],
+        reasoningEffortMap: { off: "none" },
+      },
+    }),
+  ];
+  const entry = session("route-switch", { thinkingLevel: "high" });
+  const project = (model: string) => {
+    const projection = thinkingProjection({
+      cfg: {},
+      agentId: "main",
+      sessionKey: "agent:main:route-switch",
+      provider: "custom",
+      model,
+      entry,
+      modelCatalog: catalog,
+    });
+    expect(projection.thinkingLevel).toBe("high");
+    return projection.thinkingLevels.map(({ id, fallback }) => (fallback ? `${id}?` : id));
+  };
+
+  expect(project("confirmed")).toEqual(["medium", "high", "ultra"]);
+  expect(project("unknown")).toEqual(["off?", "minimal?", "low?", "medium?", "high?", "ultra"]);
+  expect(project("confirmed")).toEqual(["medium", "high", "ultra"]);
+  expect(project("declared")).toEqual(["off", "minimal?", "low", "medium", "high", "ultra"]);
+  expect(entry.thinkingLevel).toBe("high");
+});
+
 describe("resolveGatewaySessionThinkingProjectionInternal", () => {
   const registeredHarnesses = listRegisteredAgentHarnesses();
   beforeEach(clearAgentHarnesses);
