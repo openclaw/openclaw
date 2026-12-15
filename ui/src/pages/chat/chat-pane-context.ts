@@ -306,8 +306,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       !state.chatLoading &&
       state.currentSessionId === recall.sessionId &&
       activeChatInputRecall(state)?.pending === pending &&
-      (state.lastError ?? null) === (pending.error ?? null) &&
-      (state.chatError ?? null) === (pending.error ?? null);
+      state.lastError === (pending.error ?? null) &&
+      state.chatError === state.lastError;
     if (!current()) {
       return undefined;
     }
@@ -640,10 +640,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
           if (!clientIsCurrent()) {
             return;
           }
-          const retry = this.messageRecallRetry(state);
-          if (retry) {
-            retry();
-          } else if (state.chatInputRecall?.pending === pending) {
+          this.messageRecallRetry(state)?.();
+          if (state.chatInputRecall?.pending === pending) {
             state.chatInputRecall.pending = undefined;
           }
         };

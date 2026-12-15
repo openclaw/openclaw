@@ -21,7 +21,7 @@ function createChatComposerState(): ChatComposerState {
     queuedSubmit: null,
   });
   let pendingRecall: number | null = null;
-  const [recallChange, notifyRecallChange] = createSignal(0);
+  const [recallChange, notifyRecallChange] = createSignal(undefined, { equals: false });
   const [tasks, setTasks] = createSignal<ComposerTasks | null>(null);
   let owner: ComposerTasks | undefined;
   const state: ChatComposerState = {
@@ -38,10 +38,8 @@ function createChatComposerState(): ChatComposerState {
       return pendingRecall;
     },
     set pendingRecallRevision(value) {
-      if (value !== pendingRecall) {
-        pendingRecall = value;
-        notifyRecallChange((revision) => revision + 1);
-      }
+      pendingRecall = value;
+      notifyRecallChange(undefined);
     },
     mentionMenu: createHumanMentionMenu(),
     emojiMenu: createComposerEmojiMenu(),
@@ -112,12 +110,9 @@ export function trackComposerRecall(
   handled: boolean | Promise<boolean>,
   target = state.composerTextarea,
 ) {
-  if (!handled) {
-    return;
-  }
   const revision = ++state.editRevision;
+  state.pendingRecallRevision = handled instanceof Promise ? revision : null;
   if (handled instanceof Promise) {
-    state.pendingRecallRevision = revision;
     void handled.then((recalled) => {
       if (state.pendingRecallRevision === revision) {
         state.pendingRecallRevision = null;
@@ -126,11 +121,8 @@ export function trackComposerRecall(
         restoreHistoryCaret(target, key);
       }
     });
-  } else {
-    state.pendingRecallRevision = null;
-    if (target) {
-      restoreHistoryCaret(target, key);
-    }
+  } else if (handled && target) {
+    restoreHistoryCaret(target, key);
   }
 }
 

@@ -177,55 +177,52 @@ export function handleChatInputHistoryKey(
   if (index < 0) {
     Object.assign(state, round.draft);
     resetChatInputHistoryNavigation(state);
-  } else {
-    const text = round.items[index];
-    if (text === undefined) {
-      return false;
-    }
-    if (typeof text !== "string") {
-      if (!text.messageId || !recovery) {
-        recovery?.onError();
-        return false;
-      }
-      state.chatInputRecall = round;
-      const messageId = text.messageId;
-      const pending = recovery
-        .load(messageId, round.sessionId)
-        .catch(() => null)
-        .then((full) => {
-          if (
-            activeChatInputRecall(state) !== round ||
-            state.currentSessionId !== round.sessionId ||
-            round.pending?.request !== pending
-          ) {
-            return false;
-          }
-          if (full === null) {
-            if (state.lastError) {
-              round.pending = undefined;
-              return false;
-            }
-            const clearError = recovery.onError();
-            round.pending = { input, error: state.lastError, clearError };
-            return false;
-          }
-          round.pending = undefined;
-          const normalized = full.replace(/\r\n?/g, "\n");
-          round.items[index] = normalized;
-          round.index = index;
-          state.chatMessage = normalized;
-          state.chatMentions = [];
-          return true;
-        });
-      round.pending = { input, request: pending };
-      return pending;
-    }
+    return true;
+  }
+  const text = round.items[index];
+  if (text === undefined) {
+    return false;
+  }
+  const select = (message: string) => {
     round.pending?.clearError?.();
     round.pending = undefined;
     round.index = index;
     state.chatInputRecall = round;
-    state.chatMessage = text;
+    state.chatMessage = message;
     state.chatMentions = [];
+    return true;
+  };
+  if (typeof text === "string") {
+    return select(text);
   }
-  return true;
+  if (!text.messageId || !recovery) {
+    recovery?.onError();
+    return false;
+  }
+  state.chatInputRecall = round;
+  const pending = recovery
+    .load(text.messageId, round.sessionId)
+    .catch(() => null)
+    .then((full) => {
+      if (
+        activeChatInputRecall(state) !== round ||
+        state.currentSessionId !== round.sessionId ||
+        round.pending?.request !== pending
+      ) {
+        return false;
+      }
+      if (full === null) {
+        round.pending = undefined;
+        if (!state.lastError) {
+          const clearError = recovery.onError();
+          round.pending = { input, error: state.lastError, clearError };
+        }
+        return false;
+      }
+      const normalized = full.replace(/\r\n?/g, "\n");
+      round.items[index] = normalized;
+      return select(normalized);
+    });
+  round.pending = { input, request: pending };
+  return pending;
 }
