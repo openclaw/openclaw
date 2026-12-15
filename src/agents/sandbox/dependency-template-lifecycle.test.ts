@@ -63,6 +63,7 @@ vi.mock("./docker.js", async () => {
       await updateRegistry({
         containerName: name,
         backendId: "docker",
+        workspaceLayoutVersion: 1,
         sessionKey: params.scopeKey,
         workspaceDir: params.workspaceDir,
         createdAtMs: Date.now(),
@@ -154,6 +155,7 @@ it("retains failed removal for retry and recovers an interrupted running builder
   await updateRegistry({
     containerName: "interrupted",
     backendId: "docker",
+    workspaceLayoutVersion: 1,
     sessionKey: "worktree-dependencies:crashed",
     workspaceDir: `${fixture.root}/crashed`,
     createdAtMs: Date.now(),

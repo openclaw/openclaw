@@ -302,6 +302,7 @@ describe("registry race safety", () => {
         containerName: runtimeState,
         sessionKey: `agent:main:${runtimeState}`,
         backendId: "docker",
+        workspaceLayoutVersion: 1,
         runtimeState,
         workspaceDir: fixture.root,
       }),
