@@ -34,6 +34,7 @@ import {
   runBeforeToolCallHook,
   wrapToolWithBeforeToolCallHook,
 } from "./agent-tools.before-tool-call.js";
+import { markCodeModeControlTool } from "./code-mode-control-tools.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
@@ -1578,6 +1579,46 @@ describe("before_tool_call tool content private-data capture", () => {
       }
       expect(JSON.stringify(terminal?.event)).not.toContain("/etc/secret");
       expect(JSON.stringify(terminal?.event)).not.toContain("file body");
+    });
+  });
+
+  it("marks Code Mode control tools as non-mutating while keeping shell exec mutating", async () => {
+    const ctx = {
+      agentId: "main",
+      sessionKey: "agent:main:voice",
+      runId: "run-code-mode-mutation",
+    };
+    const codeModeTool = wrapToolWithBeforeToolCallHook(
+      markCodeModeControlTool(
+        asAgentTool({
+          name: "exec",
+          execute: vi.fn().mockResolvedValue({ content: [], details: { ok: true } }),
+        }),
+      ),
+      ctx,
+    );
+    const shellTool = wrapToolWithBeforeToolCallHook(
+      asAgentTool({
+        name: "exec",
+        execute: vi.fn().mockResolvedValue({ content: [], details: { ok: true } }),
+      }),
+      ctx,
+    );
+
+    await withTrustedToolEvents(async (emitted) => {
+      await codeModeTool.execute("script-1", { code: "return 1;" }, undefined, undefined);
+      await shellTool.execute("shell-1", { command: "echo ok" }, undefined, undefined);
+      await waitForDiagnosticEventsDrained();
+
+      const started = emitted.flatMap(({ event }) =>
+        event.type === "tool.execution.started"
+          ? [{ toolCallId: event.toolCallId, mutatingAction: event.mutatingAction }]
+          : [],
+      );
+      expect(started).toEqual([
+        { toolCallId: "script-1", mutatingAction: false },
+        { toolCallId: "shell-1", mutatingAction: true },
+      ]);
     });
   });
 });
