@@ -17,13 +17,18 @@ import {
 import { readJsonWebhookBodyOrReject } from "openclaw/plugin-sdk/webhook-request-guards";
 import { resolveTelegramAccount } from "../accounts.js";
 import { validateTelegramMiniAppInitData } from "./init-data.js";
-import { pruneExpiredMiniAppEntries, type TelegramMiniAppLaunchTickets } from "./launch-ticket.js";
+import {
+  pruneExpiredMiniAppEntries,
+  telegramMiniAppIssuer,
+  type TelegramMiniAppLaunchTickets,
+} from "./launch-ticket.js";
 import { isTelegramMiniAppOwner } from "./owner.js";
 import { renderTelegramMiniAppPage, TELEGRAM_MINIAPP_EXPIRED_MESSAGE } from "./page.js";
 import {
   resolveTelegramMiniAppUrls,
   TELEGRAM_MINIAPP_PATH_PREFIX,
   TELEGRAM_MINIAPP_URL_ERROR,
+  telegramPortalControlUiUrl,
 } from "./url.js";
 
 const AUTH_PATH = `${TELEGRAM_MINIAPP_PATH_PREFIX}auth`;
@@ -58,6 +63,9 @@ export function registerTelegramMiniAppRoutes(
       return true;
     },
   });
+  if (api.registrationMode === "full") {
+    telegramMiniAppIssuer.setRuntime(launchTickets.issue);
+  }
 }
 
 async function handlePage(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -155,13 +163,12 @@ async function handleAuth(
   };
   try {
     assertCurrent();
-    if (
-      !launchTickets.consume({
-        ticket: authBody.launchTicket,
-        accountId,
-        userId: validated.userId,
-      })
-    ) {
+    const launch = launchTickets.consume({
+      ticket: authBody.launchTicket,
+      accountId,
+      userId: validated.userId,
+    });
+    if (!launch) {
       return sendResponse(res, 401, TELEGRAM_MINIAPP_EXPIRED_MESSAGE);
     }
     if (!rememberReplay(validated.hash, validated.authDateMs + 300_000)) {
@@ -181,7 +188,10 @@ async function handleAuth(
       200,
       JSON.stringify({
         bootstrapToken: issued.token,
-        controlUiUrl: urls.controlUiUrl,
+        controlUiUrl:
+          launch === true
+            ? urls.controlUiUrl
+            : telegramPortalControlUiUrl(urls.controlUiUrl, launch.portalId),
         gatewayUrl: urls.gatewayUrl,
       }),
       "application/json",

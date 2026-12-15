@@ -3,7 +3,11 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { OpenClawPluginApi, PluginCommandContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { TelegramMiniAppLaunchTickets } from "./launch-ticket.js";
 import { isTelegramMiniAppOwner } from "./owner.js";
-import { resolveTelegramMiniAppUrls, TELEGRAM_MINIAPP_URL_ERROR } from "./url.js";
+import {
+  resolveTelegramMiniAppUrls,
+  TELEGRAM_MINIAPP_URL_ERROR,
+  telegramMiniAppLaunchUrl,
+} from "./url.js";
 
 export function registerTelegramMiniAppCommand(
   api: OpenClawPluginApi,
@@ -33,23 +37,24 @@ export function registerTelegramMiniAppCommand(
             "commands.ownerAllowFrom, then retry /controlui. Wildcards and usernames do not grant access to OpenClaw.",
         };
       }
-      let pageUrl: URL;
+      let pageUrl: string;
       try {
-        pageUrl = new URL((await resolveTelegramMiniAppUrls({ cfg })).pageUrl);
+        ({ pageUrl } = await resolveTelegramMiniAppUrls({ cfg }));
       } catch {
         return { text: TELEGRAM_MINIAPP_URL_ERROR };
       }
-      pageUrl.searchParams.set("accountId", accountId);
-      pageUrl.hash = new URLSearchParams({
-        launchTicket: launchTickets.issue({ accountId, userId }),
-      }).toString();
+      const url = telegramMiniAppLaunchUrl(
+        pageUrl,
+        accountId,
+        launchTickets.issue({ accountId, userId }),
+      );
       return {
         text: "Open OpenClaw.",
         presentation: {
           blocks: [
             {
               type: "buttons",
-              buttons: [{ label: "Open OpenClaw", webApp: { url: pageUrl.toString() } }],
+              buttons: [{ label: "Open OpenClaw", webApp: { url } }],
             },
           ],
         },
