@@ -57,7 +57,7 @@ describe("mention query cache", () => {
     [profileError(), "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help."],
     [
       new GatewayRequestError({ code: "INVALID_REQUEST", message: "Session was not found." }),
-      "People search rejected. Edit your search.",
+      "People search rejected. Remove the @.",
     ],
   ] as const)("handles a background refresh failure: %s", async (error, message) => {
     const view = await staleFixture();

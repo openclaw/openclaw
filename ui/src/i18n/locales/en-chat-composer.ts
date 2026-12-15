@@ -263,7 +263,7 @@ const catalog = {
         "You don’t have access to search for people here. Sign in or ask an admin for help.",
       profileUnavailable:
         "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help.",
-      rejected: "People search rejected. Edit your search.",
+      rejected: "People search rejected. Remove the @.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
       invite:
