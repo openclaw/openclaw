@@ -656,6 +656,8 @@ src/commands/doctor/shared/legacy-tool-policy-scopes.ts
 src/commands/doctor/shared/legacy-tools-by-sender.ts
 src/commands/doctor/shared/legacy-web-tools-migrate.ts
 src/commands/doctor/shared/legacy-webhook-pins.ts
+src/commands/doctor/shared/session-entry-rewrite.ts
+src/commands/doctor/shared/session-entry-shape.ts
 src/compat/legacy-names.ts
 src/config/agent-dirs.ts
 src/config/agent-limits.ts
@@ -808,6 +810,9 @@ src/config/sessions/metadata-projection.ts
 src/config/sessions/migration-required.ts
 src/config/sessions/model-override-provenance.ts
 src/config/sessions/paths.ts
+src/config/sessions/session-accessor.sqlite-branch-summaries.ts
+src/config/sessions/session-accessor.sqlite-compaction-selection.ts
+src/config/sessions/session-accessor.sqlite-session-row.ts
 src/config/sessions/session-accessor.sqlite-entry-inventory.ts
 src/config/sessions/session-accessor.sqlite-entry-equality.ts
 src/config/sessions/session-accessor.sqlite-conversation-publication.ts
@@ -2157,6 +2162,7 @@ src/shared/http-error-response.ts
 src/shared/immutable-data.ts
 src/shared/import-specifier.ts
 src/shared/incognito-session-key.ts
+src/shared/iso-time.ts
 src/shared/json-schema-defaults.ts
 src/shared/json-schema-keywords.ts
 src/shared/lazy-promise.ts
@@ -2473,6 +2479,7 @@ src/state/openclaw-state-read-worker.ts
 src/state/openclaw-state-read.worker.ts
 src/state/openclaw-state-schema-compatibility.ts
 src/state/openclaw-state-schema-inspection.ts
+src/state/openclaw-state-schema-legacy.ts
 src/state/openclaw-state-schema-preflight.ts
 src/state/openclaw-state-schema-publication.ts
 src/state/openclaw-state-schema.sql
@@ -2495,6 +2502,7 @@ src/state/session-repository-workspaces.kernel.ts
 src/state/session-repository-workspaces.receipts.ts
 src/state/session-watch-cursor-provenance.ts
 src/state/sqlite-table-layout-migration.ts
+src/state/state-database-check-progress.ts
 src/state/worker-operation-registry.ts
 src/system-agent/agent-id.ts
 src/test-utils/bun-process.ts

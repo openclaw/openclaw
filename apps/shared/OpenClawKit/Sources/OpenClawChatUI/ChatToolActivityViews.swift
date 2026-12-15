@@ -1118,7 +1118,11 @@ struct ChatToolActivityRowContent: View {
                     if self.item.isError { self.failureMark }
                     #endif
                     Text(verbatim: statusText)
-                        .font(Self.outcomeFont)
+                        #if os(iOS)
+                            .font(OpenClawChatTypography.footnote)
+                        #else
+                            .font(OpenClawChatTypography.caption)
+                        #endif
                         .foregroundStyle(self.item.isError ? self.failureTint : .secondary)
                 }
                 .fixedSize()
@@ -1130,15 +1134,9 @@ struct ChatToolActivityRowContent: View {
     #if os(iOS)
     private static let collapsedSpacing: CGFloat = 8
     private static let detailMonoSize: CGFloat = 14
-    private static var outcomeFont: Font {
-        OpenClawChatTypography.footnote
-    }
     #else
     private static let collapsedSpacing: CGFloat = 7
     private static let detailMonoSize: CGFloat = 12
-    private static var outcomeFont: Font {
-        OpenClawChatTypography.caption
-    }
     #endif
 
     private var showsCollapsedOutcome: Bool {

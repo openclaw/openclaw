@@ -657,7 +657,7 @@ extension OpenClawChatMessage {
     }
 
     private var hasWorkMedia: Bool {
-        self.hasRecommendation || self.content.contains { $0.isInlineAttachment || $0.preview?.inlineWidgetPath != nil }
+        self.hasRecommendation || self.content.contains { $0.isInlineAttachment || $0.preview?.isInlinePreview == true }
     }
 
     var hasWorkReplyContent: Bool {
