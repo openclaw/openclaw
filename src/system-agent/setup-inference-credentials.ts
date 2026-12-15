@@ -559,7 +559,11 @@ export async function stageProviderAuthCandidate(
           };
         }
         return await stagePreparedCandidate(ctx, {
-          result: { profiles: prepared.authProfiles, defaultModel: selectedModel },
+          result: {
+            profiles: prepared.authProfiles,
+            defaultModel: selectedModel,
+            agentRuntimeId: prepared.agentRuntimeId,
+          },
           ...(prepared.modelTarget ? { modelTarget: prepared.modelTarget } : {}),
           config: prepared.config,
           credentialState: "new",

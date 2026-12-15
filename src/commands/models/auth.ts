@@ -344,10 +344,14 @@ async function runProviderAuthMethod(
         );
       }
     } else if (defaultModel) {
+      const followUp =
+        login.result.agentRuntimeId && !profiles.length
+          ? `openclaw models auth login --provider ${login.provider.id} --method ${login.method.id}${login.agent ? ` --agent ${login.agentId}` : ""} --set-default`
+          : `openclaw models set ${defaultModel}`;
       login.runtime.log(
         login.setDefault
           ? `Default model set to ${defaultModel}`
-          : `Default model available: ${defaultModel} (current default unchanged; run ${formatCliCommand(`openclaw models set ${defaultModel}`)} to apply)`,
+          : `Default model available: ${defaultModel} (current default unchanged; run ${formatCliCommand(followUp)} to apply)`,
       );
     }
     if (login.result.notes && login.result.notes.length > 0) {

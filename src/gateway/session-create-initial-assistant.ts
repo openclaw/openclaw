@@ -28,6 +28,7 @@ export function validateSessionCreateTarget(
 type FreshSessionConstraints = {
   params: Pick<
     CreateGatewaySessionParams,
+    | "subscriptionOnly"
     | "initialEntry"
     | "initialCatalogContinuation"
     | "initialAssistantMessage"
@@ -37,7 +38,9 @@ type FreshSessionConstraints = {
     | "deviceFolder"
     | "catalogTarget"
   >;
-  existingEntry: Pick<SessionEntry, "initializationPending" | "deviceFolder"> | undefined;
+  existingEntry:
+    | Pick<SessionEntry, "initializationPending" | "deviceFolder" | "subscriptionOnly">
+    | undefined;
   sessionKey: string;
   hasWorkspacePreparation: boolean;
   hasSpawnToolPolicy: boolean;
@@ -45,6 +48,11 @@ type FreshSessionConstraints = {
 
 export function validateFreshSessionConstraints(input: FreshSessionConstraints) {
   const { params, existingEntry } = input;
+  if (params.subscriptionOnly && existingEntry && !existingEntry.subscriptionOnly) {
+    return invalidSessionRequest(
+      "Start a new subscription-only chat instead of reusing this session.",
+    );
+  }
   if (!params.initialEntry && existingEntry?.initializationPending === true) {
     return unavailableSessionRequest(
       `Session ${input.sessionKey} is still initializing; retry creation later.`,

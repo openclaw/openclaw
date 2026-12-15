@@ -522,6 +522,14 @@ test("sessions.create pins only subscription-only chats until a manual runtime c
     );
     const ordinary = await accepted(rpcReq<{ key: string }>(ws, "sessions.create", selection));
     expect(read(ordinary.key).subscriptionOnly).toBeUndefined();
+    const adopted = await rpcReq(ws, "sessions.create", {
+      ...selection,
+      key: ordinary.key,
+      subscriptionOnly: true,
+    });
+    expect(adopted.ok).toBe(false);
+    expect(adopted.error?.message).toContain("subscription-only");
+    expect(read(ordinary.key).subscriptionOnly).toBeUndefined();
     await accepted(rpcReq(ws, "sessions.patch", { key, agentRuntime: null }));
     expect(read(key).subscriptionOnly).toBeUndefined();
   } finally {

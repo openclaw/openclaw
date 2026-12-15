@@ -55,6 +55,7 @@ import { storeChannelSetupCredentials } from "./channels/plugin-config-persisten
 import { requireValidConfigForWrite } from "./config-validation.js";
 import {
   ensureOnboardingAgentWorkspace,
+  applyOnboardingPrimaryModel,
   applyOnboardingUtilityModel,
   resolveOnboardingAgentTarget,
 } from "./onboard-agent-target.js";
@@ -450,10 +451,15 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
           );
         }
         if (authResult.agentModelOverride) {
-          nextConfig = applyAgentConfig(nextConfig, {
-            agentId,
-            model: authResult.agentModelOverride,
-          });
+          nextConfig = authResult.agentRuntimeId
+            ? applyOnboardingPrimaryModel(
+                nextConfig,
+                resolveOnboardingAgentTarget(nextConfig, agentId),
+                authResult.agentModelOverride,
+                authResult.agentRuntimeId,
+                "agent",
+              )
+            : applyAgentConfig(nextConfig, { agentId, model: authResult.agentModelOverride });
         }
         break;
       }

@@ -819,6 +819,12 @@ it("keeps an explicit subscription default on the requested agent", async () => 
       run: async () => ({ profiles: [], defaultModel: model, agentRuntimeId: "claude-cli" }),
     },
   ]);
+  await loginCommand({ provider: "anthropic", agent: "coder", method: "subscription" });
+  expect(runtime.log).toHaveBeenCalledWith(
+    expect.stringContaining(
+      "models auth login --provider anthropic --method subscription --agent coder --set-default",
+    ),
+  );
   await loginCommand({
     provider: "anthropic",
     agent: "coder",
