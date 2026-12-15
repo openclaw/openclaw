@@ -107,6 +107,7 @@ export function inheritSessionSelection(
     ...(inheritModelSelection && parentEntry.agentRuntimeOverride
       ? {
           agentRuntimeOverride: parentEntry.agentRuntimeOverride,
+          ...(parentEntry.subscriptionOnly ? { subscriptionOnly: true } : {}),
           ...(parentEntry.agentRuntimeOverrideSource
             ? { agentRuntimeOverrideSource: parentEntry.agentRuntimeOverrideSource }
             : {}),
