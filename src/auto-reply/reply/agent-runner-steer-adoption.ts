@@ -5,6 +5,7 @@ import {
   readReplyInputChannel,
 } from "../../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
+import type { QueuedSteeringContext } from "../../agents/internal-runtime-context.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -389,17 +390,19 @@ export async function runActiveReplySteer(
     const text = followupRun.prompt;
     const queueIdentity = resolveAcceptedSteerRunId(params);
     const steerNow = { target: injectionTarget, queueIdentity };
-    const context = followupRun.currentInboundContext;
+    const context =
+      followupRun.currentInboundContext ??
+      (followupRun.refreshQueuedMessage ? { text: "" } : undefined);
+    const steeringContext: QueuedSteeringContext | undefined =
+      context && (followupRun.refreshQueuedMessage || followupRun.pendingGroupHistory?.active)
+        ? {
+            ...context,
+            refreshQueuedMessage: followupRun.refreshQueuedMessage,
+            consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
+          }
+        : context;
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
-      currentInboundContext:
-        context &&
-        (followupRun.pendingGroupHistory?.active ||
-          followupRun.userTurnTranscriptRecorder?.refreshQueuedMessage)
-          ? {
-              ...context,
-              consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
-            }
-          : context,
+      currentInboundContext: steeringContext,
       inboundAudio: followupRun.currentInboundAudio === true,
       assertCurrent: assertReadCurrent,
       toolAuthorityPreparation: bindPreparedToolAuthority(

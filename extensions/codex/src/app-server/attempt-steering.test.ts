@@ -1,7 +1,6 @@
 import { runAgentHarnessGatewayQuestion } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { loadUserTurnTranscriptRecorderFactoryForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAsyncGate as pause } from "../../../test-support/async-gate.test-support.js";
 import { registerCodexSteeringConfirmationCases } from "./attempt-steering.confirmation.test-support.js";
@@ -53,7 +52,7 @@ function tracked(queue: Queue, text: string, debounceMs = 0) {
 }
 const prepareMessage: QueueParams["prepareMessage"] = async (text, options) => ({
   buildInput: () =>
-    buildCodexUserInput(options.currentInboundContext?.text ?? text, options.images),
+    buildCodexUserInput(options.currentInboundContext?.text || text, options.images),
   message: {
     role: "user",
     content: [{ type: "text", text }, ...(options.images ?? [])],
@@ -435,16 +434,12 @@ describe("Codex app-server steering queue", () => {
     const queue = createQueue({ request });
 
     const options = { debounceMs: 5, images: [image] };
-    const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
     let caption = "second";
-    const recorder = createRecorder({ input: { text: caption }, target: () => undefined });
-    recorder.refreshQueuedMessage = async () => ({
-      prompt: caption,
-      transcriptPrompt: caption,
-      message: { role: "user", content: caption, timestamp: 1 },
-    });
     const first = queue.queue("first", options);
-    const second = queue.queue(caption, { ...options, userTurnTranscriptRecorder: recorder });
+    const second = queue.queue(caption, {
+      ...options,
+      currentInboundContext: { text: "", refreshQueuedMessage: async () => ({ prompt: caption }) },
+    });
     caption = "updated second";
     const settled = vi.fn();
     const delivery = Promise.all([first, second]).then(settled);

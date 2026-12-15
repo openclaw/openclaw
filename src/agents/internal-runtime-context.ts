@@ -7,6 +7,7 @@ import {
   RUNTIME_CONTEXT_CUSTOM_TYPE,
   RUNTIME_CONTEXT_END_MARKER,
 } from "../llm/types.js";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { escapeRegExp } from "../shared/regexp.js";
 
 export {
@@ -141,6 +142,14 @@ export type CurrentInboundPromptContext = {
 
 export type SteeringInboundContext = CurrentInboundPromptContext & {
   consumeForSubmission?: () => CurrentInboundPromptContext;
+};
+
+export type QueuedSteeringContext = SteeringInboundContext & {
+  refreshQueuedMessage?: (
+    prompt: string,
+  ) => Promise<
+    { prompt: string; transcriptPrompt: string; message: PersistedUserTurnMessage } | undefined
+  >;
 };
 
 const INTERNAL_CONTEXT_HEADER =

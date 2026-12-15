@@ -75,7 +75,7 @@ import {
   prepareProviderFailurePayload,
   type ProviderNoticeOptions,
 } from "./provider-failure-payload.js";
-import { bindQueuedGroupHistory } from "./queue/types.js";
+import { bindQueuedGroupHistory, type InternalFollowupRun } from "./queue/types.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 import { resolveReplySteeringIntent } from "./reply-steering-intent.js";
@@ -733,7 +733,8 @@ export async function executePreparedReplyRun(
   const { readEditedBodies } = state.promptBodies;
   if (userTurnTranscriptRecorder?.replaceTextBeforePersistence && readEditedBodies) {
     const recorder = userTurnTranscriptRecorder;
-    recorder.refreshQueuedMessage = async (prompt) => {
+    const queued: InternalFollowupRun = followupRun;
+    queued.refreshQueuedMessage = async (prompt) => {
       if (prompt !== queuedBody || recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
         return undefined;
       }

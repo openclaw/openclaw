@@ -623,8 +623,8 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
     },
   );
 
-  it.each(["queued", "live", "declined"])(
-    "uses an edit received after steering acceptance in the next request and saved turn (%s)",
+  it.each(["queued", "live", "declined", "stopped"])(
+    "saves an edit after steering acceptance only if submitted (%s)",
     async (mode) => {
       const { requests, finish, activate } = mockHeldRun("second answer");
       const { session, sessionManager } = await createTestSession();
@@ -634,16 +634,33 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
         target: createTestUserTurnTranscriptTarget(),
       });
       let caption = "Old caption";
-      recorder.refreshQueuedMessage = async () => ({
-        prompt: `File attached\n${caption}`,
-        transcriptPrompt: `File attached\n${caption}`,
-        message: { role: "user", content: caption, timestamp: 1 },
-      });
+      const context = {
+        text: "",
+        refreshQueuedMessage: async () => {
+          if (mode === "stopped") {
+            session.agent.abort();
+          }
+          return {
+            prompt: `File attached\n${caption}`,
+            transcriptPrompt: `File attached\n${caption}`,
+            message: { role: "user" as const, content: caption, timestamp: 1 },
+          };
+        },
+      };
       const run = session.prompt("First request");
       await vi.waitFor(() => expect(requests).toHaveLength(1));
-      await session.steer("File attached\nOld caption", undefined, recorder);
+      await session.steer(
+        "File attached\nOld caption",
+        undefined,
+        recorder,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        context,
+      );
       caption = "New caption";
-      if (mode !== "queued") {
+      if (mode === "live" || mode === "declined") {
         const steer = vi.fn(async () => mode === "live");
         activate(steer);
         await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
@@ -656,6 +673,12 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
       }
       finish();
       await run;
+      const saved = sessionManager.buildSessionContext().messages.filter((m) => m.role === "user");
+      if (mode === "stopped") {
+        expect(requests).toHaveLength(1);
+        expect(saved).toHaveLength(1);
+        return;
+      }
       const used = mode === "declined" ? "Later caption" : "New caption";
       if (mode !== "live") {
         expect(requests[1]?.messages).toContainEqual(
@@ -665,7 +688,6 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
           }),
         );
       }
-      const saved = sessionManager.buildSessionContext().messages.filter((m) => m.role === "user");
       expect(saved).toMatchObject([{ role: "user" }, { content: used }]);
     },
   );

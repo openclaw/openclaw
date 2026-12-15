@@ -16,6 +16,7 @@ export async function commitInputMessages(
   emit: AgentEventSink,
   newMessages: AgentMessage[],
   onUserMessage: () => void,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   let injectedMessage = false;
   for (const message of orderSystemUpdateMessages(messages)) {
@@ -25,6 +26,9 @@ export async function commitInputMessages(
     const refresh = pendingSteeringEdits.get(message);
     if (refresh) {
       await refresh();
+      if (signal?.aborted) {
+        return injectedMessage;
+      }
       pendingSteeringEdits.delete(message);
     }
     await emit({ type: "message_start", message });

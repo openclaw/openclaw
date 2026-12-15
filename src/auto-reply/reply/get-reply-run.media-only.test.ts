@@ -1042,29 +1042,49 @@ describe("runPreparedReply media-only handling", () => {
       const media = [{ path: "/tmp/input.png", contentType: "image/png" }];
       let caption = initial;
       const withPage = (text: string) => (page ? `${text}\n\n${page}` : text);
-      const original = description ? "[Image]\nDescription:\nA lighthouse" : withPage(initial);
       const saved = description
         ? "[Image]\nUser text:\nCaption after description\nDescription:\nA lighthouse"
         : withPage(latest);
+      const input = turn(withPage(initial), {
+        ...createProviderSurface("telegram"),
+        ChatType: "direct",
+        RawBody: initial,
+        ChannelContext: { chat: { commandSource: { text: initial, ranges: [] } } },
+        LinkUnderstanding: page ? [page] : undefined,
+        media,
+      });
+      if (description) {
+        const { applyMediaUnderstanding } = await import("../../media-understanding/apply.js");
+        const runner = await import("../../media-understanding/runner.js");
+        const runCapability = vi
+          .spyOn(runner, "runCapability")
+          .mockImplementation(async ({ capability }) => ({
+            decision: { capability, outcome: "success", attachments: [] },
+            outputs:
+              capability === "image"
+                ? [
+                    {
+                      kind: "image.description",
+                      attachmentIndex: 0,
+                      provider: "test",
+                      text: description,
+                    },
+                  ]
+                : [],
+          }));
+        try {
+          input.ctx.Body = "[Telegram Ada]";
+          input.ctx.agentText = initial;
+          await applyMediaUnderstanding({ ctx: input.ctx, cfg: {} });
+        } finally {
+          runCapability.mockRestore();
+        }
+        expect(input.ctx.RawBody).toBe("[Telegram Ada]");
+        expect(input.ctx.agentText).toContain(description);
+        Object.assign(input.sessionCtx, input.ctx, { BodyStripped: input.ctx.agentText });
+      }
       await runPrepared({
-        ...turn(original, {
-          ...createProviderSurface("telegram"),
-          ChatType: "direct",
-          RawBody: description ? "[Telegram Ada] " : initial,
-          ChannelContext: { chat: { commandSource: { text: initial, ranges: [] } } },
-          MediaUnderstanding: description
-            ? [
-                {
-                  kind: "image.description",
-                  attachmentIndex: 0,
-                  provider: "test",
-                  text: description,
-                },
-              ]
-            : undefined,
-          LinkUnderstanding: page ? [page] : undefined,
-          media,
-        }),
+        ...input,
         selectPreparedLinks: page ? () => page : undefined,
         sessionKey: key,
         opts: {

@@ -26,6 +26,7 @@ import {
   orderSystemUpdateMessages,
   resolvePendingRuntimeContextReplay,
   type CurrentInboundPromptContext,
+  type QueuedSteeringContext,
 } from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { stripFrontmatter } from "../utils/frontmatter.js";
@@ -511,7 +512,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     media?: MediaFact[],
     imageOrder?: PromptImageOrderEntry[],
     queueIdentity?: string,
-    currentInboundContext?: CurrentInboundPromptContext,
+    currentInboundContext?: QueuedSteeringContext,
   ): AgentMessage {
     const runtimeMessage = this.createUserMessage(
       annotateInterSessionPromptText(text, transcriptContext?.message.provenance),
@@ -521,7 +522,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     const promptMessage = media?.length
       ? attachRuntimePromptMediaFacts(runtimeMessage, media, imageOrder)
       : runtimeMessage;
-    const refresh = transcriptContext?.recorder.refreshQueuedMessage;
+    const refresh = currentInboundContext?.refreshQueuedMessage;
     if (refresh && transcriptContext) {
       pendingSteeringEdits.set(promptMessage, async () => {
         const edit = await refresh(text);

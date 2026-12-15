@@ -414,9 +414,8 @@ export async function prepareReplyAgentTurn<TConfigured>(
         return generationRotated;
       };
       const previousCompactionCount = activeEntry?.compactionCount ?? 0;
-      const recorder = turn.queued.userTurnTranscriptRecorder;
-      if (kind === "queued_followup" && sources.length === 1 && recorder?.refreshQueuedMessage) {
-        const edit = await recorder.refreshQueuedMessage(turn.queued.prompt);
+      if (kind === "queued_followup" && sources.length === 1 && turn.queued.refreshQueuedMessage) {
+        const edit = await turn.queued.refreshQueuedMessage(turn.queued.prompt);
         assertAdmissionCurrent();
         if (edit) {
           turn.queued.prompt = edit.prompt;
@@ -426,7 +425,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const releaseInput = await prepareReplySourceAdmission({
         operation,
         followupRun: turn.queued,
-        recorder,
+        recorder: turn.queued.userTurnTranscriptRecorder,
         runId: turn.runId,
       });
       const principal = principalAuthority;

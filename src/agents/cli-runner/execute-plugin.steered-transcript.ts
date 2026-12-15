@@ -16,7 +16,10 @@ import type {
   ReplyBackendQueueMessageResult,
 } from "../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
-import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
+import {
+  projectRuntimeContextFragments,
+  type QueuedSteeringContext,
+} from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
@@ -49,8 +52,9 @@ export function createSteeredCliMessageInjection(params: {
     let result: ReplyBackendQueueMessageResult | undefined;
     const recorder = options?.userTurnTranscriptRecorder;
     try {
-      const edit = recorder?.refreshQueuedMessage
-        ? await recorder.refreshQueuedMessage(originalText)
+      const inboundContext: QueuedSteeringContext | undefined = options?.currentInboundContext;
+      const edit = inboundContext?.refreshQueuedMessage
+        ? await inboundContext.refreshQueuedMessage(originalText)
         : undefined;
       const text = edit?.prompt ?? originalText;
       const message = edit?.message ?? (await recorder?.resolveMessage());
@@ -66,7 +70,6 @@ export function createSteeredCliMessageInjection(params: {
             userTurnTranscriptRecorder: recorder,
           })
         : [];
-      const inboundContext = options?.currentInboundContext;
       const buildPromptContext = (): CliBackendPromptContext | undefined => {
         const context = inboundContext?.consumeForSubmission?.() ?? inboundContext;
         if (!context) {
