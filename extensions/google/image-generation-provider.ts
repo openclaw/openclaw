@@ -24,9 +24,8 @@ const DEFAULT_IMAGE_TIMEOUT_MS = 180_000;
 export const googleImageGenerationProvider: ImageGenerationProvider = {
   ...createGoogleImageGenerationProviderMetadata(),
   async generateImage(req) {
-    const apiKey = await resolveGoogleGenerationApiKey(req, "image-generation");
-
     const model = normalizeGoogleModelId(req.model?.trim() || DEFAULT_GOOGLE_IMAGE_MODEL);
+    const apiKey = await resolveGoogleGenerationApiKey({ ...req, model }, "image-generation");
     const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
       resolveGoogleGenerativeAiHttpRequestConfig({
         apiKey,

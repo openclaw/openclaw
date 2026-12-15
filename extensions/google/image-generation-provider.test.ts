@@ -186,11 +186,16 @@ it.each([
 
 it("asks for a credential that may call the image API", async () => {
   const resolveSpy = vi.spyOn(providerAuthRuntime, "resolveApiKeyForProvider");
-  installGoogleFetchMock();
+  const fetchMock = installGoogleFetchMock();
 
-  await generateImage();
+  await generateImage({ model: "gemini-4" });
 
+  expect(fetchRequest(fetchMock).url).toContain("/models/gemini-4-argon:generateContent");
   expect(resolveSpy).toHaveBeenCalledWith(
-    expect.objectContaining({ provider: "google", capability: "image-generation" }),
+    expect.objectContaining({
+      provider: "google",
+      capability: "image-generation",
+      modelId: "gemini-4-argon",
+    }),
   );
 });

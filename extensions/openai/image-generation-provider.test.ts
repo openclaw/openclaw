@@ -401,38 +401,51 @@ describe("openai image generation provider", () => {
       );
     }
 
-    it("keeps the default Codex host and skips the account rate-limited on that host", async () => {
-      const store: AuthProfileStore = {
-        version: 1,
-        profiles: {
-          "openai:limited": { type: "token", provider: "openai", token: "limited" },
-          ...createCodexTokenAuthStore().profiles,
-        },
-        usageStats: {
-          "openai:limited": {
-            cooldownReason: "rate_limit",
-            cooldownModel: "gpt-6-astra",
-            cooldownUntil: Date.now() + 60_000,
+    it.each(["gpt-6-astra", "gpt-6-luna"])(
+      "keeps the default Codex host first and skips the account limited on %s",
+      async (cooldownModel) => {
+        const store: AuthProfileStore = {
+          version: 1,
+          profiles: {
+            "openai:limited": { type: "token", provider: "openai", token: "limited" },
+            ...createCodexTokenAuthStore().profiles,
           },
-        },
-      };
-      await useStoredAuth(store);
-      const result = await generateOpenAIImage("Draw with the default model", {
-        authStore: store,
-        cfg: {
-          ...configuredOpenAIFallback,
-          auth: { order: { openai: ["openai:limited", "openai:token"] } },
-        },
-      });
+          usageStats: {
+            "openai:limited": {
+              cooldownReason: "rate_limit",
+              cooldownModel,
+              cooldownUntil: Date.now() + 60_000,
+            },
+          },
+        };
+        await useStoredAuth(store);
+        const retry = cooldownModel === "gpt-6-luna";
+        if (retry) {
+          await rejectCodexHost(
+            "The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account.",
+          );
+        }
+        const result = await generateOpenAIImage("Draw with the default model", {
+          authStore: store,
+          cfg: {
+            ...configuredOpenAIFallback,
+            auth: { order: { openai: ["openai:limited", "openai:token"] } },
+          },
+        });
 
-      expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
-      expect(jsonRequestCall().headers?.get("authorization")).toBe("Bearer codex-token");
-      expect(jsonRequestCall().body).toMatchObject({
-        model: "gpt-6-astra",
-        tools: [expect.objectContaining({ model: "gpt-image-2" })],
-      });
-      expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
-    });
+        expect(postJsonRequestMock).toHaveBeenCalledTimes(retry ? 2 : 1);
+        expect(jsonRequestCall().headers?.get("authorization")).toBe("Bearer codex-token");
+        if (retry) {
+          expect(jsonRequestCall(1).body).toMatchObject({ model: "gpt-6-luna" });
+          expect(jsonRequestCall(1).headers?.get("authorization")).toBe("Bearer codex-token");
+        }
+        expect(jsonRequestCall().body).toMatchObject({
+          model: "gpt-6-astra",
+          tools: [expect.objectContaining({ model: "gpt-image-2" })],
+        });
+        expect(result.images[0]?.buffer).toEqual(Buffer.from("codex-image"));
+      },
+    );
 
     it.each(["explicit", "filtered bare primary", "provider-derived"])(
       "retries on the selected agent's %s chat model after a Codex host rejection",

@@ -352,6 +352,7 @@ function isCodexModelUnavailableBody(body: string | undefined, model: string): b
 
 async function generateOpenAICodexImage(params: {
   req: ImageGenerationRequest;
+  retryResponsesModels?: string[];
   apiKey: string;
   authMode?: unknown;
 }): Promise<ImageGenerationResult> {
@@ -467,7 +468,7 @@ async function generateOpenAICodexImage(params: {
       await release();
     }
   };
-  let retryResponsesModels: string[] | undefined;
+  let retryResponsesModels = params.retryResponsesModels;
   let responsesModel = DEFAULT_OPENAI_CODEX_IMAGE_RESPONSES_MODEL;
   const results: ImageGenerationResult[] = [];
   for (let index = 0; index < count; index += 1) {
@@ -560,9 +561,11 @@ export function buildOpenAIImageGenerationRuntime(
             : null;
       }
       if (hasCodexResponseTransportProfileConfigured(store, modelAuth)) {
-        const hostModel = hasOpenAIImageApiKeyProfile(store, modelAuth)
-          ? undefined
-          : DEFAULT_OPENAI_CODEX_IMAGE_RESPONSES_MODEL;
+        const retryResponsesModels = await resolveCodexImageRetryModels(req);
+        const hostModel =
+          retryResponsesModels.length || hasOpenAIImageApiKeyProfile(store, modelAuth)
+            ? undefined
+            : DEFAULT_OPENAI_CODEX_IMAGE_RESPONSES_MODEL;
         const codexAuth = await resolveOptionalImageAuth(req, hostModel);
         if (!codexAuth?.apiKey) {
           throw new Error("OpenAI Codex OAuth missing");
@@ -572,6 +575,7 @@ export function buildOpenAIImageGenerationRuntime(
         } else {
           return generateOpenAICodexImage({
             req,
+            retryResponsesModels,
             apiKey: codexAuth.apiKey,
             authMode: codexAuth.mode,
           });
