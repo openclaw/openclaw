@@ -80,7 +80,7 @@ export function createStreamSteering(
         })
         .finally(() => {
           for (const finish of preparations) {
-            finish(dispatched);
+            finish(dispatched && !failure);
           }
           if (!dispatched) {
             release();

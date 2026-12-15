@@ -529,9 +529,10 @@ it.each(attachments)("replays the consumed steering revision for %s", async (kin
   });
 });
 
-it.each([true, false])(
-  "freezes a live revision only on acceptance (accepted=%s)",
-  async (accepted) => {
+it.each(["accepted", "declined", "stale"] as const)(
+  "freezes a live revision only on acceptance (%s)",
+  async (result) => {
+    const accepted = result === "accepted";
     const { session, sessionManager } = await createTestSession();
     const held = holdInitialRequest("Done");
     const submission = createDeferredCore<Context["messages"]>();
@@ -556,6 +557,9 @@ it.each([true, false])(
       options?.onActiveResponse?.({
         steer: async (messages) => {
           submission.resolve(structuredClone([...messages]));
+          if (result === "stale") {
+            throw new Error("stale response");
+          }
           return accepted;
         },
         needsContinuation: () => accepted,
@@ -563,6 +567,10 @@ it.each([true, false])(
       await submission.promise;
       latest = "Later edit";
     });
+    if (result === "stale") {
+      expect(held.requests).toHaveLength(1);
+      await session.agent.continue();
+    }
     const submitted = await submission.promise;
     expect(submitted).toMatchObject([{ content: [textBlock("South desk")] }]);
     const expected = accepted ? "South desk" : "Later edit";
