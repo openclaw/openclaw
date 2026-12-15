@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
-import { serializeAuthProfileCredential } from "./persisted-credential.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getRuntimeAuthProfileStoreCredentialsRevision } from "./runtime-snapshots.js";
 import type { AuthProfileCredential } from "./types.js";
 
@@ -10,12 +10,22 @@ export type SetupRuntimeCredential = {
   credentialsRevision: number;
 };
 
+export type SetupSharedCredentialScope = {
+  agentDir: string;
+  sourceConfig: OpenClawConfig;
+  credentialsRevision: number;
+  isActive: () => boolean;
+};
+
 type SetupCredentialAccess = {
   profileId?: string;
   agentDir?: string;
   isActive: () => boolean;
   runtimeCredential?: SetupRuntimeCredential;
-  runtimeCredentials?: ReadonlyMap<string, SetupRuntimeCredential>;
+  sharedRead?: {
+    sourceConfig: OpenClawConfig;
+    credentialsRevision: number;
+  };
 };
 
 const setupCredentialAccess = new AsyncLocalStorage<SetupCredentialAccess>();
@@ -47,27 +57,38 @@ export function getSetupCredentialRuntimeProfile(params: {
   agentDir?: string;
 }): AuthProfileCredential | null | undefined {
   const access = setupCredentialAccess.getStore();
-  if (!access || access.agentDir !== params.agentDir) {
-    return undefined;
-  }
-  const runtime =
-    access.profileId === params.profileId
-      ? access.runtimeCredential
-      : access.runtimeCredentials?.get(params.profileId);
-  if (!runtime) {
+  const runtime = access?.runtimeCredential;
+  if (
+    !access ||
+    !runtime ||
+    access.profileId !== params.profileId ||
+    access.agentDir !== params.agentDir
+  ) {
     return undefined;
   }
   if (
     !access.isActive() ||
     runtime.credentialsRevision !== getRuntimeAuthProfileStoreCredentialsRevision() ||
-    !isDeepStrictEqual(
-      serializeAuthProfileCredential(runtime.source),
-      serializeAuthProfileCredential(params.profile),
-    )
+    !isDeepStrictEqual(runtime.source, params.profile)
   ) {
     return null;
   }
   return structuredClone(runtime.materialized);
+}
+
+export function getSetupSharedCredentialScope(
+  agentDir?: string,
+): SetupSharedCredentialScope | undefined {
+  const access = setupCredentialAccess.getStore();
+  if (!access?.sharedRead || !agentDir || access.agentDir !== agentDir) {
+    return undefined;
+  }
+  return {
+    agentDir,
+    sourceConfig: access.sharedRead.sourceConfig,
+    credentialsRevision: access.sharedRead.credentialsRevision,
+    isActive: access.isActive,
+  };
 }
 
 async function runWithSetupCredentialAccess<T>(
@@ -75,8 +96,9 @@ async function runWithSetupCredentialAccess<T>(
     profileId?: string;
     agentDir?: string;
     signal?: AbortSignal;
+    isCurrent?: () => boolean;
     runtimeCredential?: SetupRuntimeCredential;
-    runtimeCredentials?: ReadonlyMap<string, SetupRuntimeCredential>;
+    sharedRead?: SetupCredentialAccess["sharedRead"];
   },
   run: () => Promise<T>,
 ): Promise<T> {
@@ -87,8 +109,12 @@ async function runWithSetupCredentialAccess<T>(
       profileId: params.profileId,
       agentDir: params.agentDir,
       runtimeCredential: params.runtimeCredential,
-      runtimeCredentials: params.runtimeCredentials,
-      isActive: () => active && !params.signal?.aborted && (!parent || parent.isActive()),
+      sharedRead: params.sharedRead,
+      isActive: () =>
+        active &&
+        !params.signal?.aborted &&
+        (params.isCurrent?.() ?? true) &&
+        (!parent || parent.isActive()),
     },
     async () => {
       try {
@@ -126,27 +152,24 @@ export async function withSetupCredentialAccess<T>(
   );
 }
 
-export async function withScopedSetupRuntimeCredentials<T>(
+export async function withScopedSharedAuthReadAccess<T>(
   params: {
     agentDir: string;
+    sourceConfig: OpenClawConfig;
     signal?: AbortSignal;
-    credentials: ReadonlyMap<string, SetupRuntimeCredential>;
+    isCurrent?: () => boolean;
   },
   run: () => Promise<T>,
 ): Promise<T> {
-  if (params.credentials.size === 0) {
-    return await run();
-  }
   return await runWithSetupCredentialAccess(
     {
       agentDir: params.agentDir,
       signal: params.signal,
-      runtimeCredentials: new Map(
-        Array.from(params.credentials, ([profileId, credential]) => [
-          profileId,
-          structuredClone(credential),
-        ]),
-      ),
+      isCurrent: params.isCurrent,
+      sharedRead: {
+        sourceConfig: params.sourceConfig,
+        credentialsRevision: getRuntimeAuthProfileStoreCredentialsRevision(),
+      },
     },
     run,
   );

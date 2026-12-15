@@ -57,7 +57,7 @@ let configPath: string;
 const readSnapshot = () =>
   readConfigFileSnapshot({ observe: false, pluginValidation: "core-only" });
 
-async function writeBaseConfig(): Promise<OpenClawConfig> {
+async function writeBaseConfig(overrides?: Partial<OpenClawConfig>): Promise<OpenClawConfig> {
   const cfg: OpenClawConfig = {
     agents: {
       defaults: { model: "fixture/test-model" },
@@ -66,8 +66,10 @@ async function writeBaseConfig(): Promise<OpenClawConfig> {
     auth: {
       profiles: {
         [profileId]: { provider: "fixture", mode: "token" },
+        ...overrides?.auth?.profiles,
       },
     },
+    ...(overrides?.secrets ? { secrets: overrides.secrets } : {}),
     models: {
       providers: {
         fixture: {
@@ -85,6 +87,7 @@ async function writeBaseConfig(): Promise<OpenClawConfig> {
             },
           ],
         },
+        ...overrides?.models?.providers,
       },
     },
   };
@@ -330,4 +333,101 @@ it("does not bypass an active degraded shared SecretRef during agents.create onb
       onboarding: true,
     }),
   ).rejects.toThrow("secret reference was not materialized by the active runtime");
+});
+
+it("resolves a shared store-backed api_key SecretRef during agents.create onboarding", async () => {
+  setSharedStoreOwnership("state-db");
+  await writeBaseConfig({
+    auth: { profiles: { [profileId]: { provider: "fixture", mode: "api_key" } } },
+  });
+  await writeSecretStoreEntry({
+    scope: { kind: "team" },
+    name: sharedSecretId,
+    value: sharedTokenValue,
+    kind: "secret",
+    updatedBy: "test",
+  });
+  await upsertAuthProfileAsync({
+    profileId,
+    credential: { type: "api_key", provider: "fixture", keyRef: sharedSecretRef },
+  });
+
+  const snapshot = await activateGatewaySnapshot();
+  const runtimeConfig = runtimeSnapshot.getRuntimeConfigSnapshot() ?? snapshot.runtimeConfig;
+  let resolvedKey: string | undefined;
+  mockProbeAuthResolution((apiKey) => {
+    resolvedKey = apiKey;
+  });
+
+  await prepareAgentOnboarding(createGatewayOptions(runtimeConfig), "bot-new", {
+    name: "New agent",
+    onboarding: true,
+  });
+
+  expect(resolvedKey).toBe(sharedTokenValue);
+});
+
+it("ignores an unselected malformed shadowed shared file SecretRef on another provider", async () => {
+  setSharedStoreOwnership("state-db");
+  const malformedFilePath = path.join(temp.home, ".openclaw", "malformed-secrets.json");
+  await fs.writeFile(malformedFilePath, JSON.stringify({ broken: { nested: true } }), "utf8");
+  const cfg = await writeBaseConfig({
+    auth: {
+      profiles: {
+        [profileId]: { provider: "fixture", mode: "token" },
+        "other:shadowed": { provider: "other", mode: "api_key" },
+      },
+    },
+    secrets: {
+      providers: {
+        badfile: { source: "file", path: malformedFilePath, mode: "json" },
+      },
+    },
+  });
+  await writeSecretStoreEntry({
+    scope: { kind: "team" },
+    name: sharedSecretId,
+    value: sharedTokenValue,
+    kind: "secret",
+    updatedBy: "test",
+  });
+  await upsertAuthProfileAsync({
+    profileId,
+    credential: { type: "token", provider: "fixture", tokenRef: sharedSecretRef },
+  });
+  // Shared store has a malformed file ref for an unrelated provider; main shadows it locally.
+  await upsertAuthProfileAsync({
+    profileId: "other:shadowed",
+    credential: {
+      type: "api_key",
+      provider: "other",
+      keyRef: { source: "file", provider: "badfile", id: "/broken" },
+    },
+  });
+  await updateAuthProfileStoreWithLock({
+    agentDir: resolveAgentDir(cfg, "main"),
+    sharedStoreWrite: false,
+    updater(store) {
+      store.profiles["other:shadowed"] = {
+        type: "api_key",
+        provider: "other",
+        key: "synthetic-main-local-other-key",
+      };
+      return true;
+    },
+  });
+
+  const snapshot = await activateGatewaySnapshot();
+  const runtimeConfig = runtimeSnapshot.getRuntimeConfigSnapshot() ?? snapshot.runtimeConfig;
+  let resolvedKey: string | undefined;
+  mockProbeAuthResolution((apiKey) => {
+    resolvedKey = apiKey;
+  });
+
+  await prepareAgentOnboarding(createGatewayOptions(runtimeConfig), "bot-new", {
+    name: "New agent",
+    onboarding: true,
+  });
+
+  expect(resolvedKey).toBe(sharedTokenValue);
 });

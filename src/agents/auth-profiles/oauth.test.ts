@@ -219,56 +219,45 @@ it.each(["abort", "replacement", "nested", "other-store", "other-profile"] as co
   },
 );
 
-it("scopes multi-profile runtime credentials to one agentDir without unlocking setup replacements", async () => {
+it("scopes shared auth read access to one agentDir without unlocking setup replacements", async () => {
   const {
-    withScopedSetupRuntimeCredentials: withScopedCredentials,
+    withScopedSharedAuthReadAccess: withSharedRead,
     runOutsideSetupCredentialAccess: outsideSetup,
   } = await import("./setup-access.js");
-  const profileId = "github-copilot:github";
-  const replacementProfileId = "github-copilot:replacement";
-  const agentDir = "/tmp/openclaw-prospective-agent";
-  const source = refToken("COPILOT_TOKEN");
-  const replacementSource = {
-    ...refToken("COPILOT_REPLACEMENT"),
-    setup: { replacement: true, modelRef: "github-copilot/test", configJson: "{}" },
-  };
-  const controller = new AbortController();
-  const resolve = (
-    credential: AuthProfileCredential,
-    targetDir = agentDir,
-    targetProfileId = profileId,
-  ) =>
-    resolveApiKeyForProfile({
-      cfg: cfgFor(targetProfileId, "github-copilot", "token"),
-      store: storeOf({ [targetProfileId]: credential }),
-      profileId: targetProfileId,
-      agentDir: targetDir,
+  const { upsertAuthProfileAsync } = await import("./profiles.js");
+  const { withOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
+  await withOpenClawTestState({ label: "oauth-scoped-shared-read" }, async () => {
+    const profileId = "github-copilot:github";
+    const replacementProfileId = "github-copilot:replacement";
+    const agentDir = "/tmp/openclaw-prospective-agent";
+    const source = refToken("COPILOT_TOKEN");
+    const replacementSource = {
+      ...refToken("COPILOT_REPLACEMENT"),
+      setup: { replacement: true, modelRef: "github-copilot/test", configJson: "{}" },
+    };
+    await upsertAuthProfileAsync({ profileId, credential: source });
+    await upsertAuthProfileAsync({
+      profileId: replacementProfileId,
+      credential: replacementSource,
     });
+    publishProfiles({
+      [profileId]: { ...source, token: "synthetic-scoped-credential" },
+      [replacementProfileId]: { ...replacementSource, token: "synthetic-replacement" },
+    });
+    const controller = new AbortController();
+    const resolve = (
+      credential: AuthProfileCredential,
+      targetDir = agentDir,
+      targetProfileId = profileId,
+    ) =>
+      resolveApiKeyForProfile({
+        cfg: cfgFor(targetProfileId, "github-copilot", "token"),
+        store: storeOf({ [targetProfileId]: credential }),
+        profileId: targetProfileId,
+        agentDir: targetDir,
+      });
 
-  await withScopedCredentials(
-    {
-      agentDir,
-      signal: controller.signal,
-      credentials: new Map([
-        [
-          profileId,
-          {
-            source,
-            materialized: { ...source, token: "synthetic-scoped-credential" },
-            credentialsRevision: snapshots.getRuntimeAuthProfileStoreCredentialsRevision(),
-          },
-        ],
-        [
-          replacementProfileId,
-          {
-            source: replacementSource,
-            materialized: { ...replacementSource, token: "synthetic-replacement" },
-            credentialsRevision: snapshots.getRuntimeAuthProfileStoreCredentialsRevision(),
-          },
-        ],
-      ]),
-    },
-    async () => {
+    await withSharedRead({ agentDir, sourceConfig: {}, signal: controller.signal }, async () => {
       await scoped(resolve(source));
       // Overlaid shared credentials (legacy-main) still match persisted identity.
       await scoped(resolve({ ...source, token: "overlaid-value" }));
@@ -280,7 +269,7 @@ it("scopes multi-profile runtime credentials to one agentDir without unlocking s
       });
       controller.abort();
       await unavailable(resolve(source));
-    },
-  );
-  await unavailable(resolve(source));
+    });
+    await unavailable(resolve(source));
+  });
 });
