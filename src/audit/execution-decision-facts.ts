@@ -210,7 +210,6 @@ function deleteOverflowDecisionFacts(db: EngineConnection, limit: number) {
 }
 
 const decisionFactRetentionPruner = createAuditRetentionPruner({
-  writeScope: "audit:execution_decision_facts",
   retentionMs: EXECUTION_DECISION_FACT_RETENTION_MS,
   readRowCount: readDecisionFactCount,
   readOldestTimestamp: readOldestDecisionFactOccurredAt,

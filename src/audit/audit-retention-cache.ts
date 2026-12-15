@@ -1,15 +1,14 @@
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
-import { readSqliteDatabaseScopedWriteToken } from "../infra/sqlite-database-admission.js";
+import { readSqliteDatabaseSiblingWriteRevision } from "../infra/sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 
 type AuditRetentionState = {
   rowCount: number;
   nextExpiryAt: number;
-  writeToken: string;
+  siblingWriteRevision: number;
 };
 
 type AuditRetentionPrunerConfig = {
-  writeScope: string;
   retentionMs: number;
   readRowCount: (db: EngineConnection) => number;
   readOldestTimestamp: (db: EngineConnection) => number | undefined;
@@ -33,30 +32,19 @@ export function createAuditRetentionPruner(config: AuditRetentionPrunerConfig) {
       insertedAt: number,
       limits: { maxRows: number; pruneBatchRows: number },
     ): void {
-      const writeToken = isPostgresSqlConnection(db)
+      const siblingWriteRevision = isPostgresSqlConnection(db)
         ? undefined
-        : readSqliteDatabaseScopedWriteToken(db, config.writeScope);
-      if (writeToken !== undefined) {
+        : readSqliteDatabaseSiblingWriteRevision(db);
+      if (siblingWriteRevision !== undefined) {
         stageSqliteTransactionState(db, {
-          commit: () => {
-            const current = cache.get(db);
-            if (!current) {
-              return;
-            }
-            const nextToken = readSqliteDatabaseScopedWriteToken(db, config.writeScope);
-            if (nextToken === undefined) {
-              cache.delete(db);
-            } else {
-              current.writeToken = nextToken;
-            }
-          },
+          commit: () => {},
           rollback: () => cache.delete(db),
           invalidate: () => cache.delete(db),
         });
       }
-      const cached = writeToken === undefined ? undefined : cache.get(db);
+      const cached = siblingWriteRevision === undefined ? undefined : cache.get(db);
       const retention =
-        cached && cached.writeToken === writeToken
+        cached && cached.siblingWriteRevision === siblingWriteRevision
           ? {
               rowCount: cached.rowCount + 1,
               nextExpiryAt: Math.min(cached.nextExpiryAt, insertedAt + config.retentionMs),
@@ -86,14 +74,14 @@ export function createAuditRetentionPruner(config: AuditRetentionPrunerConfig) {
           }
         }
       }
-      if (writeToken !== undefined) {
+      if (siblingWriteRevision !== undefined) {
         if (staleCount) {
           cache.delete(db);
         } else {
           if (pruned) {
             retention.nextExpiryAt = readNextExpiryAt(db);
           }
-          cache.set(db, { ...retention, writeToken });
+          cache.set(db, { ...retention, siblingWriteRevision });
         }
       }
     },

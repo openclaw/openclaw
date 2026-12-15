@@ -194,7 +194,6 @@ function deleteOverflowExecutionIdentityContexts(db: EngineConnection, limit: nu
 }
 
 const executionIdentityContextRetentionPruner = createAuditRetentionPruner({
-  writeScope: "audit:execution_identity_contexts",
   retentionMs: EXECUTION_IDENTITY_CONTEXT_RETENTION_MS,
   readRowCount: readExecutionIdentityContextCount,
   readOldestTimestamp: readOldestExecutionIdentityContextCreatedAt,
