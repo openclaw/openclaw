@@ -13,6 +13,14 @@ export function CommandLaneRows(
       <For each={props.lanes} keyed={(lane) => lane.lane}>
         {(lane) => {
           const perSession = () => lane().concurrencyScope === "session";
+          const activeLabel = () => {
+            const { activeCount, maxConcurrent: max } = lane();
+            const limit =
+              Number.isSafeInteger(max) && max < Number.MAX_SAFE_INTEGER ? String(max) : "∞";
+            return perSession()
+              ? t("debug.lanes.activePerSession", { active: String(activeCount), limit })
+              : `${activeCount}/${limit}`;
+          };
           const saturated = () =>
             perSession()
               ? (lane().saturatedLaneCount ?? 0) > 0
@@ -31,12 +39,7 @@ export function CommandLaneRows(
                 {lane().lane}{" "}
               </td>
               <td class="mono" data-label={t("debug.lanes.active")}>
-                {perSession()
-                  ? t("debug.lanes.activePerSession", {
-                      active: String(lane().activeCount),
-                      limit: String(lane().maxConcurrent),
-                    })
-                  : `${lane().activeCount}/${lane().maxConcurrent}`}{" "}
+                {activeLabel()}{" "}
               </td>
               <td class="mono" data-label={t("debug.lanes.queued")}>
                 {lane().queuedCount}{" "}
