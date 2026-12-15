@@ -70,6 +70,7 @@ async function previousDatabase(filename: string, version?: 42 | 43) {
       ALTER TABLE session_nodes DROP COLUMN archive_undo_marker;
       DROP TABLE trajectory_archive_runs;
       DROP TABLE trajectory_archive_state;
+      DROP TABLE session_transcript_cold_cleanup_marks;
       PRAGMA user_version = ${version};
       UPDATE schema_meta SET schema_version = ${version} WHERE meta_key = 'primary';
     `);

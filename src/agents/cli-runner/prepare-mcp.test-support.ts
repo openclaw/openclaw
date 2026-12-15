@@ -676,6 +676,54 @@ export function registerCliMcpPreparationTests({
     },
   );
 
+  it.each<[name: string, hookToolsAllow: string[] | undefined, narrowed: boolean]>([
+    ["no hook allowlist", undefined, false],
+    ["a wildcard hook allowlist", ["*"], false],
+    ["a narrowing hook allowlist", ["exec"], true],
+  ])(
+    "carries before_prompt_build narrowing into the MCP grant for chained wakes with %s",
+    async (_name, hookToolsAllow, narrowed) => {
+      const projectTools = () => ({
+        agentId: "main",
+        tools: [createCliMcpTool("message", "Message", "Send a message")],
+      });
+      const { mint } = mockCliMcpPreparation({
+        resolveMcpLoopbackScopedTools: projectTools,
+        resolveMcpLoopbackPolicyTools: projectTools,
+      });
+      vi.mocked(getGlobalHookRunner).mockReturnValue({
+        hasHooks: (hookName: string) => hookName === "before_prompt_build",
+        runBeforePromptBuild: vi.fn(async () =>
+          hookToolsAllow ? { toolsAllow: hookToolsAllow } : undefined,
+        ),
+      } as never);
+      setRawCliBackendForPrepareTest({
+        id: "managed-cli",
+        pluginId: "managed-plugin",
+        bundleMcp: true,
+        bundleMcpMode: "claude-config-file",
+        nativeToolMode: "selectable",
+        hostOwnedTools: ["exec", "process"],
+        toolAvailabilityEnforcement: "execution-args",
+        resolveExecutionArgs: ({ baseArgs }) => baseArgs,
+        config: createJsonlStdinBackendConfig("managed-cli"),
+      });
+      await getFixture().prepare({
+        provider: "managed-cli",
+        agentId: "main",
+        config: createConfig(),
+      });
+      expect(mint).toHaveBeenCalledTimes(1);
+      const mintArgs = mint.mock.calls[0]?.[0];
+      if (narrowed) {
+        expect(mintArgs).toHaveProperty("sessionEventSteerNarrowed", true);
+        expect(mintArgs).not.toHaveProperty("sessionEventSteerEligible");
+      } else {
+        expect(mintArgs).not.toHaveProperty("sessionEventSteerNarrowed");
+      }
+    },
+  );
+
   it("hands the admitted turn's memory audience to the CLI grant and releases it at run end", async () => {
     await withChildAudience(true, async ({ audience: memoryAudience }) => {
       const sessionKey = AUDIENCE_CHILD_KEY;

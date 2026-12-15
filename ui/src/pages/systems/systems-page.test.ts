@@ -224,7 +224,10 @@ describe("Systems workspace", () => {
 
   it.each([
     [[], "You need admin access to view a desktop."],
-    [["operator.admin"], "Desktop access isn’t available on this device."],
+    [
+      ["operator.admin"],
+      "The Gateway isn’t offering desktop access. You can still open Device details.",
+    ],
   ])("distinguishes desktop permissions from unavailable service %#", async (scopes, hint) => {
     const { controller, gateway } = harness(async () => [{ ...host, desktop: true }]);
     controller.select(host.id);
@@ -606,6 +609,9 @@ describe("Systems workspace", () => {
     expect(points(page)).toHaveLength(2);
     expect(page.querySelector('.systems-metrics[data-stale="true"]')).not.toBeNull();
     expect(text(page, ".systems-sample-time")).toContain("Last reported");
+    expect(text(page, ".systems-callout > summary")).toBe(
+      "Couldn’t refresh some device information. Select Refresh devices in the sidebar when available.",
+    );
   });
 
   it("graphs genuine node reports, preserves per-machine history, and leaves gaps for missing metrics", async () => {
@@ -774,6 +780,9 @@ describe("Systems workspace", () => {
     flush();
     expect(controller.state.selectedId).toBe(worker.id);
     expect(page.textContent).toContain("This device is no longer listed");
+    expect(text(page, ".systems-state p")).toBe(
+      "Select Refresh devices in the sidebar when available, or choose another listed device. Your selection hasn’t changed.",
+    );
     expect(page.querySelector<HTMLSelectElement>(".systems-mobile-picker")?.value).toBe("");
     expect(page.querySelector("openclaw-desktop-panel")).toBeNull();
     await waitForSolid(() => expect(handle.disconnect).toHaveBeenCalled());

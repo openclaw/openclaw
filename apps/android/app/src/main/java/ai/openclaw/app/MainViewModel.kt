@@ -934,6 +934,7 @@ class MainViewModel internal constructor(
             token = config.token,
             bootstrapToken = config.bootstrapToken,
             password = config.password,
+            setupTlsFingerprint = config.tlsFingerprintSha256,
           )
         }
         prefs.gatewayRegistry.upsert(
