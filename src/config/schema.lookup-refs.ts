@@ -54,6 +54,7 @@ type LookupSchemaPart = {
   schema: JsonSchemaObject;
   referenceRoot: JsonSchemaObject | null;
   member?: "inline" | "referenced";
+  depth?: number;
 };
 
 export type LookupSchemaNode = {
@@ -157,6 +158,7 @@ export function resolveLookupSchemaNode(
               parts.push({
                 ...memberPart,
                 member: referenced ? "referenced" : (memberPart.member ?? "inline"),
+                depth: (memberPart.depth ?? 0) + 1,
               });
             }
           }

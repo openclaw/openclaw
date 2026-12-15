@@ -803,6 +803,61 @@ describe("plugin config schema lookup", () => {
     expect(lookupConfigSchema(response, "typed.0")?.schema).toEqual({ type: "number" });
   });
 
+  it("keeps object keywords out of array items reached through a union", () => {
+    const number = { type: "number" };
+    const listOrNull = { anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }] };
+    const response = schemaResponse({
+      properties: {
+        record: { allOf: [listOrNull, { additionalProperties: number }] },
+        pattern: { allOf: [listOrNull, { patternProperties: { "^[0-9]+$": number } }] },
+        named: { allOf: [listOrNull, { properties: { "0": number } }] },
+      },
+    });
+
+    for (const path of ["record", "pattern", "named"]) {
+      expect(lookupConfigSchema(response, `${path}.0`)?.schema).toEqual({ type: "string" });
+      expect(lookupConfigSchema(response, `${path}.*`)?.schema).toEqual({ type: "string" });
+      expect(lookupConfigSchema(response, path)?.children).toEqual([]);
+      expect(classifyConfigSchemaPathSegment(response, [path], "0")).toBe("array-index");
+    }
+  });
+
+  it("classifies an index with the reading lookup uses", () => {
+    const number = { type: "number" };
+    const text = { type: "string" };
+    const response = schemaResponse({
+      properties: {
+        typed: { allOf: [{ type: "object", additionalProperties: number }, { items: text }] },
+        recordOrList: {
+          anyOf: [
+            { type: "object", additionalProperties: number },
+            { type: "array", items: text },
+          ],
+        },
+        recordFirst: { allOf: [{ additionalProperties: number }, { items: text }] },
+        keyFirst: { type: ["object", "array"], properties: { "0": number }, items: text },
+        nestedItems: { allOf: [{ additionalProperties: number, allOf: [{ items: text }] }] },
+      },
+    });
+
+    for (const [path, schema, kind] of [
+      ["typed", number, "record-key"],
+      ["recordOrList", number, "record-key"],
+      ["recordFirst", number, "record-key"],
+      ["keyFirst", number, "property"],
+      ["nestedItems", text, "array-index"],
+    ] as const) {
+      expect(lookupConfigSchema(response, `${path}.0`)?.schema).toEqual(schema);
+      expect(classifyConfigSchemaPathSegment(response, [path], "0")).toBe(kind);
+    }
+    expect(lookupConfigSchema(response, "keyFirst.1")?.schema).toEqual(text);
+    expect(classifyConfigSchemaPathSegment(response, ["keyFirst"], "1")).toBe("array-index");
+    expect(lookupConfigSchema(response, "keyFirst")?.children).toEqual([
+      expect.objectContaining({ key: "0", type: "number" }),
+      expect.objectContaining({ key: "*", type: "string" }),
+    ]);
+  });
+
   it("keeps boolean subschemas in projected unions and items", () => {
     const response = schemaResponse({
       $defs: {
