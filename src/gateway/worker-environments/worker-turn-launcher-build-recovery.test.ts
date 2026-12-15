@@ -271,6 +271,7 @@ async function createBuildRecoveryHarness(
     target: { ...worker.sessionTarget, sessionEntry: undefined },
     input: { text: input.prompt },
   });
+  await recorder.persistApproved();
   const onAdmitted = vi.fn(() => {
     expect(currentTurnClaim().claimId).toBe(attemptClaimIds.at(-1));
   });
@@ -700,19 +701,16 @@ it("does not retry a build error after worker handoff", async () => {
   });
 });
 
-it("leaves a pending result fenced for its recovery owner instead of replacing the worker", async () => {
+it("fails a pending local result in place instead of replacing the worker", async () => {
   const harness = await createBuildRecoveryHarness({ pendingResult: true });
   await expect(harness.execute()).rejects.toThrow(STALE_WORKER_BUILD_REASON);
   expectCalls(0, harness.redispatchPlacement, harness.runLocal);
-  expect(await worker.placements.listPendingWorkspaceResultsAsync()).toEqual([
-    expect.objectContaining({
-      sessionId: worker.SESSION_ID,
-      recoveryRequestedAtMs: expect.any(Number),
-    }),
-  ]);
+  expect(harness.attemptClaimIds).toHaveLength(1);
+  expect(await worker.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
   expect(worker.placements.get(worker.SESSION_ID)).toMatchObject({
-    state: "active",
-    turnClaim: { claimId: harness.attemptClaimIds[0] },
+    state: "failed",
+    turnClaim: null,
+    terminalReason: expect.stringContaining(STALE_WORKER_BUILD_REASON),
   });
   expect(harness.environments.destroy).not.toHaveBeenCalled();
 });
