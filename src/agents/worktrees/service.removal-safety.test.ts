@@ -626,11 +626,13 @@ describe("managed removal custody", () => {
   );
 
   it.runIf(process.platform !== "win32" && process.geteuid?.() !== 0)(
-    "runs the lossless permission walk only once for an ordinary checkout removal",
+    "runs the lossless permission walk only once for an ordinary checkout removal without buffer-dirent readdir",
     async () => {
       const created = await materialize("single-preflight-walk");
+      const realCreated = await fs.realpath(created.path);
       const readdir = fs.readdir.bind(fs);
       let bufferDirentWalks = 0;
+      let rootWalks = 0;
       vi.spyOn(fs, "readdir").mockImplementation((async (
         target: Parameters<typeof fs.readdir>[0],
         options?: Parameters<typeof fs.readdir>[1],
@@ -643,11 +645,254 @@ describe("managed removal custody", () => {
         ) {
           bufferDirentWalks += 1;
         }
+        if (String(target) === created.path || String(target) === realCreated) {
+          rootWalks += 1;
+        }
         return await readdir(target, options as never);
       }) as typeof fs.readdir);
 
       await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
-      expect(bufferDirentWalks).toBe(1);
+      expect(bufferDirentWalks).toBe(0);
+      expect(rootWalks).toBe(1);
+    },
+  );
+
+  it.runIf(process.platform === "linux" && process.geteuid?.() !== 0)(
+    "remains compatible when stock Bun returns bare Buffers for encoding:buffer withFileTypes:true",
+    async () => {
+      await fs.writeFile(path.join(repo, ".gitignore"), ".openclaw/\n");
+      await git(repo, "add", ".gitignore");
+      await git(repo, "commit", "-m", "ignore scratch root");
+      await git(repo, "push", "origin", "main");
+
+      const readdir = fs.readdir.bind(fs);
+      vi.spyOn(fs, "readdir").mockImplementation((async (
+        target: Parameters<typeof fs.readdir>[0],
+        options?: Parameters<typeof fs.readdir>[1],
+      ) => {
+        if (
+          typeof options === "object" &&
+          options !== null &&
+          options.encoding === "buffer" &&
+          options.withFileTypes === true
+        ) {
+          return await readdir(target, { encoding: "buffer" } as never);
+        }
+        return await readdir(target, options as never);
+      }) as typeof fs.readdir);
+
+      const clean = await materialize("bun-clean-remove");
+      await expect(service.removeIfLossless(clean.id)).resolves.toBe(true);
+
+      const nonUtf8 = await materialize("bun-non-utf8-0555");
+      const rawDir = Buffer.concat([
+        Buffer.from(path.join(nonUtf8.path, ".openclaw", "tmp")),
+        Buffer.from("/bun-raw-"),
+        Buffer.from([0xff]),
+      ]);
+      const locked = Buffer.concat([rawDir, Buffer.from("/locked")]);
+      await fs.mkdir(locked, { recursive: true });
+      await fs.writeFile(Buffer.concat([locked, Buffer.from("/keep.txt")]), "bun-keep\n");
+      await fs.chmod(locked, 0o555);
+      try {
+        await expect(service.removeIfLossless(nonUtf8.id)).rejects.toThrow(/permission denied/i);
+      } finally {
+        await fs.chmod(locked, 0o755);
+      }
+      await expect(service.removeIfLossless(nonUtf8.id)).resolves.toBe(true);
+    },
+  );
+
+  it.runIf(process.platform !== "win32" && process.geteuid?.() !== 0)(
+    "refuses root-owned sticky directories containing foreign entries while allowing caller-owned entries",
+    async () => {
+      await fs.writeFile(path.join(repo, ".gitignore"), ".openclaw/\n");
+      await git(repo, "add", ".gitignore");
+      await git(repo, "commit", "-m", "ignore scratch root");
+      await git(repo, "push", "origin", "main");
+
+      const callerUid = process.geteuid!();
+      const rootUid = 0;
+
+      const blocked = await materialize("sticky-foreign-entry");
+      const stickyDir = path.join(blocked.path, ".openclaw", "tmp", "sticky-1777");
+      const foreignFile = path.join(stickyDir, "root-owned.txt");
+      await fs.mkdir(stickyDir, { recursive: true });
+      await fs.writeFile(foreignFile, "owned-by-root\n");
+      await fs.chmod(stickyDir, 0o1777);
+      const adminDir = path.resolve(
+        blocked.path,
+        await git(blocked.path, "rev-parse", "--git-dir"),
+      );
+      const originalIndex = await fs.readFile(path.join(adminDir, "index"));
+
+      const realLstat = fs.lstat.bind(fs);
+      const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation((async (
+        target: Parameters<typeof fs.lstat>[0],
+        options?: Parameters<typeof fs.lstat>[1],
+      ) => {
+        const stat = await realLstat(target, options as never);
+        const key = Buffer.isBuffer(target) ? target.toString("utf8") : String(target);
+        if (key === stickyDir || key === foreignFile) {
+          return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+            uid: rootUid,
+          });
+        }
+        return stat;
+      }) as typeof fs.lstat);
+
+      try {
+        await expect(service.removeIfLossless(blocked.id)).rejects.toThrow(/permission denied/i);
+        expect(await fs.readFile(foreignFile, "utf8")).toBe("owned-by-root\n");
+        expect((await fs.stat(adminDir)).isDirectory()).toBe(true);
+        expect(await fs.readFile(path.join(adminDir, "index"))).toEqual(originalIndex);
+        expect(await git(repo, "worktree", "list", "--porcelain")).toContain(
+          `worktree ${await fs.realpath(blocked.path)}`,
+        );
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${blocked.id}`),
+        ).rejects.toThrow();
+      } finally {
+        lstatSpy.mockRestore();
+      }
+      await expect(service.removeIfLossless(blocked.id)).resolves.toBe(true);
+
+      const allowed = await materialize("sticky-caller-entry");
+      const allowedSticky = path.join(allowed.path, ".openclaw", "tmp", "sticky-caller");
+      await fs.mkdir(allowedSticky, { recursive: true });
+      await fs.writeFile(path.join(allowedSticky, "caller.txt"), "owned-by-caller\n");
+      await fs.chmod(allowedSticky, 0o1777);
+
+      const allowedLstat = fs.lstat.bind(fs);
+      vi.spyOn(fs, "lstat").mockImplementation((async (
+        target: Parameters<typeof fs.lstat>[0],
+        options?: Parameters<typeof fs.lstat>[1],
+      ) => {
+        const stat = await allowedLstat(target, options as never);
+        const key = Buffer.isBuffer(target) ? target.toString("utf8") : String(target);
+        if (key === allowedSticky) {
+          return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+            uid: rootUid,
+          });
+        }
+        if (key === path.join(allowedSticky, "caller.txt")) {
+          return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+            uid: callerUid,
+          });
+        }
+        return stat;
+      }) as typeof fs.lstat);
+
+      await expect(service.removeIfLossless(allowed.id)).resolves.toBe(true);
+      await expect(fs.lstat(allowed.path)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.runIf(process.platform !== "win32" && process.geteuid?.() !== 0)(
+    "defers other-user unreadable mode-000 dir checks past dirty retention and refuses non-empty dirs without touching git metadata",
+    async () => {
+      await fs.writeFile(path.join(repo, ".gitignore"), ".openclaw/\n");
+      await git(repo, "add", ".gitignore");
+      await git(repo, "commit", "-m", "ignore scratch root");
+      await git(repo, "push", "origin", "main");
+
+      const otherUid = process.geteuid!() + 1;
+
+      // 1. Dirty checkout keeps other-user empty 000 dir untouched (preflight must not delete).
+      const dirty = await materialize("other-user-dirty-000");
+      const dirtyLocked = path.join(dirty.path, ".openclaw", "tmp", "empty-other-000");
+      await fs.mkdir(dirtyLocked, { recursive: true });
+      await fs.chmod(dirtyLocked, 0o000);
+      await fs.writeFile(path.join(dirty.path, "dirty.txt"), "unsaved\n");
+
+      const dirtyRealLstat = fs.lstat.bind(fs);
+      const dirtyLstatSpy = vi.spyOn(fs, "lstat").mockImplementation((async (
+        target: Parameters<typeof fs.lstat>[0],
+        options?: Parameters<typeof fs.lstat>[1],
+      ) => {
+        const stat = await dirtyRealLstat(target, options as never);
+        const key = Buffer.isBuffer(target) ? target.toString("utf8") : String(target);
+        return key === dirtyLocked
+          ? Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { uid: otherUid })
+          : stat;
+      }) as typeof fs.lstat);
+      const dirtyRmdirSpy = vi.spyOn(fs, "rmdir");
+      try {
+        await expect(service.removeIfLossless(dirty.id)).resolves.toBe(false);
+        expect(dirtyRmdirSpy).not.toHaveBeenCalled();
+        expect((await dirtyRealLstat(dirtyLocked)).isDirectory()).toBe(true);
+      } finally {
+        dirtyLstatSpy.mockRestore();
+        dirtyRmdirSpy.mockRestore();
+        await fs.chmod(dirtyLocked, 0o755).catch(() => undefined);
+      }
+
+      // 2. Clean checkout removes other-user empty 000 dir cleanly.
+      const clean = await materialize("other-user-clean-000");
+      const cleanLocked = path.join(clean.path, ".openclaw", "tmp", "empty-other-clean");
+      await fs.mkdir(cleanLocked, { recursive: true });
+      await fs.chmod(cleanLocked, 0o000);
+      const cleanRealLstat = fs.lstat.bind(fs);
+      const cleanLstatSpy = vi.spyOn(fs, "lstat").mockImplementation((async (
+        target: Parameters<typeof fs.lstat>[0],
+        options?: Parameters<typeof fs.lstat>[1],
+      ) => {
+        const stat = await cleanRealLstat(target, options as never);
+        const key = Buffer.isBuffer(target) ? target.toString("utf8") : String(target);
+        return key === cleanLocked
+          ? Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { uid: otherUid })
+          : stat;
+      }) as typeof fs.lstat);
+      try {
+        await expect(service.removeIfLossless(clean.id)).resolves.toBe(true);
+        await expect(cleanRealLstat(clean.path)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        cleanLstatSpy.mockRestore();
+        await fs.chmod(cleanLocked, 0o755).catch(() => undefined);
+      }
+
+      // 3. Clean checkout with non-empty other-user 000 dir refuses with Permission denied and preserves Git metadata.
+      const nonempty = await materialize("other-user-nonempty-000");
+      const nonemptyLocked = path.join(nonempty.path, ".openclaw", "tmp", "nonempty-other-000");
+      const keepFile = path.join(nonemptyLocked, "keep.txt");
+      await fs.mkdir(nonemptyLocked, { recursive: true });
+      await fs.writeFile(keepFile, "keep-other\n");
+      const adminDir = path.resolve(
+        nonempty.path,
+        await git(nonempty.path, "rev-parse", "--git-dir"),
+      );
+      const originalIndex = await fs.readFile(path.join(adminDir, "index"));
+      await fs.chmod(nonemptyLocked, 0o000);
+      const nonemptyRealLstat = fs.lstat.bind(fs);
+      const nonemptyLstatSpy = vi.spyOn(fs, "lstat").mockImplementation((async (
+        target: Parameters<typeof fs.lstat>[0],
+        options?: Parameters<typeof fs.lstat>[1],
+      ) => {
+        const stat = await nonemptyRealLstat(target, options as never);
+        const key = Buffer.isBuffer(target) ? target.toString("utf8") : String(target);
+        return key === nonemptyLocked
+          ? Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { uid: otherUid })
+          : stat;
+      }) as typeof fs.lstat);
+      try {
+        await expect(service.removeIfLossless(nonempty.id)).rejects.toThrow(/permission denied/i);
+        expect((await fs.stat(adminDir)).isDirectory()).toBe(true);
+        expect(await fs.readFile(path.join(adminDir, "index"))).toEqual(originalIndex);
+        expect(await git(repo, "worktree", "list", "--porcelain")).toContain(
+          `worktree ${await fs.realpath(nonempty.path)}`,
+        );
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${nonempty.id}`),
+        ).rejects.toThrow();
+        await fs.chmod(nonemptyLocked, 0o755);
+        expect(await fs.readFile(keepFile, "utf8")).toBe("keep-other\n");
+      } finally {
+        nonemptyLstatSpy.mockRestore();
+        await fs.chmod(nonemptyLocked, 0o755).catch(() => undefined);
+      }
+
+      await expect(service.removeIfLossless(nonempty.id)).resolves.toBe(true);
+      await expect(nonemptyRealLstat(nonempty.path)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
 });
