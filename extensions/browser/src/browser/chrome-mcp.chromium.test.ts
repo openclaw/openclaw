@@ -336,12 +336,12 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
           await page.locator("button").evaluate((button) => {
             button.textContent = "Copy SECRET-PIN";
           });
-          const revealed = await capture();
-          expect(JSON.stringify(revealed)).not.toContain("SECRET-PIN");
-          expect(JSON.stringify(revealed)).toContain("visible@example.test");
+          const afterRetry = await capture();
+          expect(JSON.stringify(afterRetry)).not.toContain("SECRET-PIN");
+          expect(JSON.stringify(afterRetry)).toContain("visible@example.test");
           await clickChromeMcpElement({
             ...target,
-            uid: snapshotRef(revealed, "button", REDACTED_FIELD_VALUE),
+            uid: snapshotRef(afterRetry, "button", REDACTED_FIELD_VALUE),
           });
           expect(await page.title()).toBe("2");
         }
