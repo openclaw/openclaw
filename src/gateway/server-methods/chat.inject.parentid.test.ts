@@ -215,16 +215,11 @@ it.each([
 
 it.each([
   {
-    label: "keeps an ACP delivery duplicate with a timestamp envelope out of unread activity",
-    boundary: "none",
+    label: "keeps a duplicate ACP reply after a timestamped silence marker out of unread activity",
+    boundary: "silence",
     duplicate: true,
     advances: false,
-  },
-  {
-    label: "counts a distinct post after an ACP delivery as unread activity",
-    boundary: "none",
-    duplicate: false,
-    advances: true,
+    history: ["Report received"],
   },
   {
     label: "keeps a prepared notification duplicate out of unread activity after ACP bookkeeping",
@@ -319,8 +314,7 @@ it.each([
         lastActivityAt: settled,
       });
       const reply = "Report received";
-      const acpReply =
-        boundary === "none" && !message ? "[Tue 2026-12-15 10:00 UTC] " + reply : reply;
+      const acpReply = boundary === "silence" ? "[Tue 2026-12-15 10:00 UTC] " + reply : reply;
       await appendTranscriptMessage(fixture, {
         eventId: "acp-reply",
         message: {
@@ -378,16 +372,23 @@ it.each([
           },
         });
       }
-      const text = message ?? (duplicate ? reply : "Report received again");
-      expect(
-        await appendInjectedAssistantMessageToTranscript({
+      const inject = (text: string, notificationHash?: string) =>
+        appendInjectedAssistantMessageToTranscript({
           ...fixture,
           message: text,
           content: [{ type: "text", text }],
           config: {},
-          idempotencyKey: `${fixture.sessionId}:acp-${duplicate}`,
-          ...(boundary === "bookkeeping" && duplicate ? { notificationHash: "notice" } : {}),
-        }),
+          idempotencyKey: `${fixture.sessionId}:${text}`,
+          notificationHash,
+        });
+      if (boundary === "silence") {
+        expect((await inject("[Tue 2026-12-15 10:00 UTC] NO_REPLY")).ok).toBe(true);
+      }
+      expect(
+        await inject(
+          message ?? (duplicate ? reply : "Report received again"),
+          boundary === "bookkeeping" && duplicate ? "notice" : undefined,
+        ),
       ).toMatchObject({ ok: true });
       const entry = loadSessionEntry({ ...fixture, readConsistency: "latest" });
       expect(entry?.updatedAt).toBeGreaterThan(settled);

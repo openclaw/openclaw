@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isHeartbeatOkResponse } from "../../auto-reply/heartbeat-filter.js";
-import { stripEnvelopeFromMessage } from "../../chat/display-envelope.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   projectAssistantDisplayContent,
@@ -13,7 +12,7 @@ import {
 } from "../../shared/transcript-only-openclaw-assistant.js";
 import {
   isDroppedAssistantHistoryMessage,
-  prepareAssistantHistoryMessage,
+  prepareTranscriptHistoryDisplay,
 } from "./session-history-visibility.js";
 import type {
   SessionLifecycleRevisionExpectation,
@@ -22,14 +21,6 @@ import type {
 } from "./session-transcript-turn-lifecycle.types.js";
 import type { SqliteSessionTurnOptions } from "./session-turn.types.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
-
-function prepareTranscriptActivityDisplay(message: Record<string, unknown>) {
-  const projected = projectAssistantDisplayContent(message);
-  return (
-    asOptionalRecord(stripEnvelopeFromMessage(prepareAssistantHistoryMessage(projected))) ??
-    projected
-  );
-}
 
 export function buildSessionTranscriptTurnExpectedState(
   entry: SessionEntry,
@@ -127,8 +118,8 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
       if (
         isAcpDeliveryRepostCandidate(message) &&
         isAcpDeliveryDuplicateAssistantMessage(
-          prepareTranscriptActivityDisplay(message),
-          previousTranscriptMessage && prepareTranscriptActivityDisplay(previousTranscriptMessage),
+          prepareTranscriptHistoryDisplay(message),
+          previousTranscriptMessage && prepareTranscriptHistoryDisplay(previousTranscriptMessage),
         )
       ) {
         previousTranscriptMessage = message;
@@ -143,7 +134,7 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
           (candidate) =>
             !isSilentAssistantTranscriptMessage(candidate) &&
             !isHeartbeatOkResponse(
-              prepareTranscriptActivityDisplay(candidate) as { role: string; content?: unknown },
+              prepareTranscriptHistoryDisplay(candidate) as { role: string; content?: unknown },
             ),
         );
     }

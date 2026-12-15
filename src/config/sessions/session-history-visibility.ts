@@ -5,6 +5,7 @@ import {
 import { prepareAgentRunReplyText } from "../../agents/agent-run-terminal-reply.js";
 import { OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE } from "../../agents/internal-runtime-context.js";
 import { readTaggedReplyControl } from "../../auto-reply/reply/tagged-reply-control.js";
+import { stripEnvelopeFromMessage } from "../../chat/display-envelope.js";
 import { isToolCallContentType, isToolResultContentType } from "../../chat/tool-content.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import { normalizeInputProvenance } from "../../sessions/input-provenance.js";
@@ -124,6 +125,14 @@ export function prepareAssistantHistoryMessage(message: unknown): unknown {
   };
 }
 
+export function prepareTranscriptHistoryDisplay(message: Record<string, unknown>) {
+  const projected = projectAssistantDisplayContent(message);
+  return (
+    readObjectRecord(stripEnvelopeFromMessage(prepareAssistantHistoryMessage(projected))) ??
+    projected
+  );
+}
+
 function hasAssistantHistoryDisplayMaterial(message: Record<string, unknown>): boolean {
   const blocks = Array.isArray(message.content) ? message.content : undefined;
   const texts = blocks
@@ -220,7 +229,12 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
 }
 
 export function isDroppedAssistantHistoryMessage(message: Record<string, unknown>): boolean {
+  if (message.role !== "assistant") {
+    return false;
+  }
+  const prepared = prepareTranscriptHistoryDisplay(message);
   return (
-    shouldDropAssistantHistoryMessage(message) || isDroppedCompletedAssistantHistoryMessage(message)
+    shouldDropAssistantHistoryMessage(prepared) ||
+    isDroppedCompletedAssistantHistoryMessage(prepared)
   );
 }

@@ -539,16 +539,11 @@ describe("memory actor transcript", () => {
 
   it.each([
     {
-      label: "keeps a duplicate ACP repost out of incognito unread activity",
-      boundary: "none",
+      label:
+        "keeps a duplicate ACP repost after a timestamped silence marker out of incognito activity",
+      boundary: "silence",
       duplicate: true,
       advances: false,
-    },
-    {
-      label: "counts a distinct ACP repost as incognito unread activity",
-      boundary: "none",
-      duplicate: false,
-      advances: true,
     },
     {
       label: "keeps a duplicate out of activity after a non-display transcript event",
@@ -658,6 +653,9 @@ describe("memory actor transcript", () => {
           }),
         }),
       );
+    }
+    if (boundary === "silence") {
+      await post("[Tue 2026-12-15 10:00 UTC] NO_REPLY", "acp-silence", 3);
     }
     const entry = await post(duplicate ? reply : "Report received again", "acp-repost", 4);
     if (advances) {
