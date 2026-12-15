@@ -211,6 +211,7 @@ suite.define(() => {
             if (shot) {
               await page.screenshot({ path: `${shot}-pre-upgrade.png`, animations: "disabled" });
             }
+            await page.goto("about:blank");
             await upgrade.stopGateway();
             entrypoint.splice(0, entrypoint.length, path.resolve("dist/index.js"));
             await upgrade.startGateway();
