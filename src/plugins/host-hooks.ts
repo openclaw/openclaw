@@ -31,7 +31,14 @@ export type PluginHostLifecycleCleanupContext = {
   reason: PluginHostCleanupReason;
   sessionKey?: string;
   runId?: string;
+  /** Present on serial replacement only when the successor registry loaded a record for this plugin. */
   successorVersion?: string;
+  /**
+   * Present during serial Gateway replacement. Registers teardown that cannot run until the
+   * candidate has passed publication preflight. The reload owner runs it within the bounded
+   * cleanup barrier immediately before synchronous publication; if the candidate is rejected
+   * or rolled back first, the callback is discarded without running.
+   */
   deferCleanup?: (cleanup: () => Promise<void>) => void;
 };
 

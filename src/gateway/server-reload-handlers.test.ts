@@ -4148,6 +4148,72 @@ describe("gateway plugin hot reload handlers", () => {
     }
   });
 
+  it("awaits beforeCommit before synchronous plugin selection and preserves rollback on refusal", async () => {
+    const events: string[] = [];
+    const beforeCommitFailure = new Error("deferred teardown timed out");
+    const handlers = createGatewayReloadHandlers({
+      setState: vi.fn(() => events.push("config")),
+      reloadPlugins: async ({ commitRuntime }) => {
+        await commitRuntime({
+          beforeCommit: async () => {
+            events.push("beforeCommit");
+            throw beforeCommitFailure;
+          },
+          publish: () => {
+            events.push("plugin");
+          },
+        });
+        return makePluginReloadResult();
+      },
+    });
+    await expect(
+      handlers.applyHotReload(
+        createHotTailPlan({ reloadPlugins: true }),
+        {},
+        {
+          sourceConfig: {},
+          isCurrent: () => true,
+          publish: async (commit, isCommitted) => {
+            try {
+              await commit();
+            } finally {
+              events.push(`committed=${isCommitted()}`);
+            }
+          },
+        },
+      ),
+    ).rejects.toBe(beforeCommitFailure);
+    expect(events).toEqual(["beforeCommit", "committed=false"]);
+
+    events.length = 0;
+    const ordered = createGatewayReloadHandlers({
+      setState: vi.fn(() => events.push("config")),
+      reloadPlugins: async ({ commitRuntime }) => {
+        await commitRuntime({
+          beforeCommit: async () => {
+            events.push("beforeCommit");
+          },
+          publish: () => {
+            events.push("plugin");
+          },
+        });
+        return makePluginReloadResult();
+      },
+    });
+    await ordered.applyHotReload(
+      createHotTailPlan({ reloadPlugins: true }),
+      {},
+      {
+        sourceConfig: {},
+        isCurrent: () => true,
+        publish: async (commit) => {
+          await commit();
+        },
+      },
+    );
+    expect(events).toEqual(["beforeCommit", "plugin", "config"]);
+  });
+
   it("reports committed state when the plugin afterCommit callback fails", async () => {
     const failure = new Error("plugin afterCommit failed");
     const events: string[] = [];

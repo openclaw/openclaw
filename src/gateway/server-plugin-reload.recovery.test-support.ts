@@ -338,6 +338,7 @@ export async function createPluginReloadRecoveryFixture(
               },
           commitRuntime: async (publication) => {
             await options.beforePublish?.();
+            await publication?.beforeCommit?.();
             publication?.publish();
             config = nextConfig;
             setRuntimeConfigSnapshot(config);

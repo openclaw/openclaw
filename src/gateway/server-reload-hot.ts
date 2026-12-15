@@ -266,6 +266,7 @@ export function createGatewayReloadHandlers(
         }
         publication?.assertInvokerOwned?.();
         if (runtime) {
+          await runtime.beforeCommit?.();
           runtime.publish();
           params.setState(nextState);
           runtimeCommitted = true;

@@ -111,6 +111,7 @@ export async function reloadGatewayPlugins(
   let previousStopStarted = false;
   let previousHooksStopped = false;
   let previousCleanupFailed = false;
+  let retiredDeferredPools = false;
   let runtimeRestorationFailed = false;
   let overlap = false;
   let candidateServices: PluginServicesHandle | undefined;
@@ -150,6 +151,7 @@ export async function reloadGatewayPlugins(
     resumeInstances,
     drainForRecovery,
     disposeInstances,
+    runDeferredCleanup,
     runLifecycleHooks,
     prepareRegistrationFailureCleanup,
     retireUnpublished,
@@ -399,12 +401,17 @@ export async function reloadGatewayPlugins(
           memoryReplacement?.restartPluginIds,
         );
         await checkpoint();
-        for (const deferred of deferredCleanup.splice(0)) {
-          await deferred();
-        }
         const activationErrors: unknown[] = [];
         try {
           await params.commitRuntime({
+            beforeCommit: async () => {
+              if (!deferredCleanup.length) {
+                return;
+              }
+              previousCleanupFailed = true;
+              await runDeferredCleanup(deferredCleanup.splice(0));
+              retiredDeferredPools = true;
+            },
             publish: () => {
               assertCurrent();
               const publishCapabilities = preparePluginNodeCapabilityPublication(
@@ -424,6 +431,7 @@ export async function reloadGatewayPlugins(
               pluginRuntimeGeneration.setServices(startedServices);
               publishCapabilities();
               facts.committed = true;
+              previousCleanupFailed = false;
               log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);
               channels.publish();
             },
@@ -535,7 +543,7 @@ export async function reloadGatewayPlugins(
             facts.phase !== "prepare" &&
             !restartDrainSignal.aborted &&
             !candidateCleanupFailed &&
-            !previousCleanupFailed
+            (!previousCleanupFailed || retiredDeferredPools)
           ) {
             const recoveryErrors: unknown[] = [];
             let recovered:

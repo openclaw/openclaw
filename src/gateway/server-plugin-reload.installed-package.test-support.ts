@@ -78,19 +78,23 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
   ${
     id === "installed-probe"
       ? `const ownVersion = ${JSON.stringify(version)};
-  const poolState = { instance, ownVersion, poolAlive: true, deferredDisposals: 0 };
+  const poolState = { instance, ownVersion, poolAlive: true, deferredDisposals: 0, disposeAttempts: 0 };
   process.emit("installed-pool-register", poolState);
   api.lifecycle.registerRuntimeLifecycle({
     id: "installed-probe-pool",
-    cleanup({ reason, successorVersion, deferCleanup }) {
+    async cleanup({ reason, successorVersion, deferCleanup }) {
       if (reason !== "restart" || !successorVersion || successorVersion === ownVersion) return;
-      const dispose = () => {
+      const dispose = async () => {
+        poolState.disposeAttempts++;
+        const mode = process.env.INSTALLED_PROBE_DISPOSE_MODE;
+        if (mode === "hang") await new Promise(() => {});
+        if (mode === "throw") throw new Error("synthetic retired app-server did not exit");
         if (!poolState.poolAlive) return;
         poolState.poolAlive = false;
         poolState.deferredDisposals++;
       };
       if (deferCleanup) deferCleanup(dispose);
-      else dispose();
+      else await dispose();
     },
   });`
       : ""

@@ -233,6 +233,11 @@ export function createPluginReloadCleanup({
       throw new AggregateError(failures, "Plugin resource cleanup failed");
     }
   };
+  const runDeferredCleanup = async (cleanups: ReadonlyArray<() => Promise<void>>) => {
+    for (const cleanup of cleanups) {
+      await withPluginHostCleanupTimeout("deferred plugin resource cleanup", cleanup);
+    }
+  };
   const runLifecycleHooks = async (
     registry: PluginRegistry,
     start: boolean,
@@ -612,6 +617,7 @@ export function createPluginReloadCleanup({
     resumeInstances: () => quiescedInstances.forEach((instance) => instance.resume()),
     drainForRecovery,
     disposeInstances,
+    runDeferredCleanup,
     runLifecycleHooks,
     prepareRegistrationFailureCleanup,
     retireUnpublished,

@@ -123,7 +123,11 @@ export type GatewayPluginReloadResult = {
 };
 
 export type GatewayRuntimePublication = {
+  /** Bounded asynchronous retirement barrier after publication preflight passes and before synchronous selection. */
+  beforeCommit?: () => Promise<void>;
+  /** Synchronous selection; a throw must leave the previous runtime authoritative. */
   publish: () => void;
+  /** Runs after config and plugin selection have committed; failures cannot restore old state. */
   afterCommit?: () => void;
 };
 

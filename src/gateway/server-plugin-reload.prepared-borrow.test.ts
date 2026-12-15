@@ -212,6 +212,7 @@ async function createPublishedPluginFixture(
           rollback: async () => {},
         }),
         commitRuntime: async (publication) => {
+          await publication?.beforeCommit?.();
           publication?.publish();
           publishConfig?.();
           publication?.afterCommit?.();

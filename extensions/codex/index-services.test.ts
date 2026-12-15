@@ -131,6 +131,17 @@ describe("Codex plugin services", () => {
     await expect(cleanup({ reason: "restart", successorVersion: "2026.12.10-r2" })).rejects.toThrow(
       /reload could not finish.*restart the Gateway before retrying/i,
     );
+
+    const deferred: Array<() => Promise<void>> = [];
+    await cleanup({
+      reason: "restart",
+      successorVersion: "2026.12.10-r2",
+      deferCleanup: (run) => deferred.push(run),
+    });
+    expect(deferred).toHaveLength(1);
+    await expect(deferred[0]?.()).rejects.toThrow(
+      /reload could not finish.*restart the Gateway before retrying/i,
+    );
   });
 
   it("registers the worker placement contract before runtime config is prepared", () => {

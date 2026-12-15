@@ -661,7 +661,20 @@ recorded as a cleanup failure while the remaining cleanup is attempted. These
 fields are optional in the SDK type because an API host without a managed
 instance may omit them; feature-detect them before relying on instance cleanup.
 The existing `api.lifecycle.registerRuntimeLifecycle(...)` contract remains
-available for plugin-owned host state.
+available for plugin-owned host state. Its optional `cleanup(ctx)` receives
+`reason` (`"disable"`, `"reset"`, `"delete"`, or `"restart"`). During serial
+Gateway replacement, `ctx.successorVersion` is set only when the successor
+registry loaded a record for the same plugin, and `ctx.deferCleanup` is
+provided so a predecessor can postpone irreversible teardown (such as closing
+a build-scoped native client pool that an unchanged-version successor reuses).
+Register deferred teardown only for `"restart"` when `successorVersion` differs
+from the outgoing build; run it immediately for `"disable"` and skip it for
+`"reset"` / `"delete"`. The Gateway discards deferred callbacks if candidate
+activation or publication preflight fails, preserving the outgoing pool for
+rollback. Once preflight passes, it runs them within the bounded host cleanup
+barrier immediately before synchronous publication; a throw or timeout fails
+the reload without normal rollback so a surviving old resource owner is never
+admitted alongside a replacement.
 
 Diagnostic subscriptions made while a managed plugin is loading, registering,
 or running belong to that instance. OpenClaw automatically unsubscribes them

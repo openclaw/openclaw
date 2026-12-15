@@ -20,6 +20,7 @@ import { activatePluginRegistry } from "../plugins/loader-shared.js";
 import { refreshManagedPlugins } from "../plugins/management-mutations.js";
 import { listManagedPlugins } from "../plugins/management-service.js";
 import { resolvePluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
+import { resetPluginCache } from "../plugins/plugin-cache.js";
 import { PluginInstanceDrainTimeoutError } from "../plugins/plugin-instance-error.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { loadPluginLookUpTable } from "../plugins/plugin-lookup-table.js";
@@ -40,6 +41,7 @@ import {
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -126,6 +128,7 @@ async function verifyInstalledPackageRetention(
     ownVersion: string;
     poolAlive: boolean;
     deferredDisposals: number;
+    disposeAttempts: number;
   }> = [];
   const observePool = (state: (typeof poolStates)[number]) => {
     poolStates.push(state);
@@ -374,6 +377,7 @@ async function verifyInstalledPackageRetention(
       assertInvokerOwned?: () => void,
       sourceConfig = nextConfig,
       beforePublish?: () => void,
+      refuseBeforeCommit = false,
     ) =>
       await reloadGatewayPlugins(
         {
@@ -412,6 +416,10 @@ async function verifyInstalledPackageRetention(
             pluginIds,
           },
           commitRuntime: async (publication) => {
+            if (refuseBeforeCommit) {
+              throw new Error("synthetic publication refused");
+            }
+            await publication?.beforeCommit?.();
             beforePublish?.();
             publication?.publish();
             setRuntimeConfigSnapshot(nextConfig);
@@ -1055,6 +1063,261 @@ async function verifyInstalledPackageRetention(
     expect(poolAliveAtCommit).toBe(false);
     expect(recoveredPool.deferredDisposals).toBe(1);
     expect(poolStates.at(-1)).toMatchObject({ ownVersion: "2.0.0", poolAlive: true });
+  });
+}
+
+it("keeps the outgoing cross-version pool alive when publication is refused after services start", () =>
+  verifyCrossVersionPublicationBoundary("refused"));
+
+it("fences normal rollback when deferred outgoing teardown fails or times out", () =>
+  verifyCrossVersionPublicationBoundary("teardown-failure"));
+
+async function verifyCrossVersionPublicationBoundary(mode: "refused" | "teardown-failure") {
+  const bootstrap = await import("./server-plugin-bootstrap.js");
+  const root = makeTrackedTempDir(`openclaw-gateway-plugin-cross-version-${mode}`, tempDirs);
+  const stateDir = path.join(root, "state");
+  const workspaceDir = path.join(root, "workspace");
+  const env = {
+    OPENCLAW_STATE_DIR: stateDir,
+    OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(root, "bundled"),
+  };
+  fs.mkdirSync(env.OPENCLAW_BUNDLED_PLUGINS_DIR, { recursive: true });
+  const writePackage = createInstalledReloadPackageWriter({
+    stateDir,
+    settings: "empty",
+    usesMiddleware: false,
+  });
+  const packageDir = writePackage("installed-probe");
+  const config: OpenClawConfig = {
+    agents: { ownership: "explicit", entries: { main: { workspace: workspaceDir } } },
+    plugins: {
+      allow: ["installed-probe"],
+      entries: { "installed-probe": { enabled: true } },
+      slots: { memory: "none" },
+    },
+  };
+  const writeInstall = async (version: string, installedAt: string) =>
+    writePersistedInstalledPluginIndex(
+      loadInstalledPluginIndex({
+        config,
+        env,
+        workspaceDir,
+        installRecords: {
+          "installed-probe": {
+            source: "npm",
+            spec: `installed-probe@${version}`,
+            version,
+            installPath: packageDir,
+            installedAt,
+          },
+        },
+      }),
+      { env },
+    );
+  await writeInstall("1.0.0", "2026-09-07T00:00:00.000Z");
+  fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(config));
+  const poolStates: Array<{
+    instance: string;
+    ownVersion: string;
+    poolAlive: boolean;
+    deferredDisposals: number;
+    disposeAttempts: number;
+  }> = [];
+  const observePool = (state: (typeof poolStates)[number]) => {
+    poolStates.push(state);
+  };
+  process.on("installed-pool-register", observePool);
+  cleanups.push(async () => {
+    process.off("installed-pool-register", observePool);
+  });
+  const metadataState = resolveGlobalSingleton<{ owner?: unknown }>(
+    Symbol.for("openclaw.gatewayPluginMetadataOwner"),
+    () => ({}),
+  );
+  await withEnvAsync(env, async () => {
+    setRuntimeConfigSnapshot(config);
+    const log = { ...createSubsystemLogger("gateway/plugins"), ...logs };
+    const initialMetadata = await resolveConfigWidePluginMetadataSnapshotAsync({ config, env });
+    const initial = await bootstrap.prepareGatewayPluginLoad({
+      pluginMetadataSnapshot: initialMetadata,
+      pluginLookUpTable: loadPluginLookUpTable({
+        config,
+        workspaceDir,
+        env,
+        metadataSnapshot: initialMetadata,
+        ambientEnvTriggers: "suppress",
+      }),
+      cfg: config,
+      workspaceDir,
+      env,
+      log,
+      baseMethods: [],
+      ambientEnvTriggers: "suppress",
+      loadIntent: "startup",
+    });
+    activatePluginRegistry(initial.pluginRegistry, null, "gateway-bindable", workspaceDir);
+    const scheduler = createTestGatewayScheduler();
+    let currentServices: PluginServicesHandle | null = await startPluginServices({
+      scheduler,
+      registry: initial.pluginRegistry,
+      config,
+      workspaceDir,
+    });
+    const owner = createGatewayPluginRuntimeGeneration({
+      getServices: () => currentServices,
+      setServices: (handle) => {
+        currentServices = handle;
+      },
+    });
+    const registryOwner = createPluginRegistryOwner(initial.pluginRegistry, workspaceDir);
+    const metadata = retainGatewayPluginMetadata(scheduler);
+    metadata.publish(initialMetadata);
+    const loaded = [initial];
+    cleanups.push(async () => {
+      try {
+        await currentServices?.stop({ strict: true, deadlineAtMs: Date.now() + 5_000 });
+      } finally {
+        for (const generation of loaded) {
+          generation.retireGatewayRuntimeBindings?.();
+        }
+        await registryOwner.close();
+        if (mode === "refused") {
+          await metadata.close();
+        } else {
+          await expect(metadata.close()).rejects.toMatchObject({
+            name: "PluginRuntimeCloseRetainedError",
+          });
+          delete metadataState.owner;
+          resetPluginCache();
+        }
+        await scheduler.stop();
+      }
+    });
+    const runtime = {
+      scheduler,
+      requestEntryLifetime: new GatewayRequestEntryLifetime(),
+      pluginMetadataSnapshot: initialMetadata,
+      pluginRuntime: registryOwner,
+      pluginWorkspaceDir: workspaceDir,
+      kernel: { pluginRuntimeGeneration: owner, pluginMetadata: metadata },
+      runtimeState: { cronState: {}, gatewayLifetimeSidecars: createGatewaySidecarStopOwner() },
+      ambientEnvTriggers: "suppress",
+      coreGatewayMethodNames: [],
+      baseMethods: [],
+      channelManager: {
+        pauseChannelStarts: () => () => {},
+        setAmbientAutostartSuppressedChannelIds: vi.fn(),
+      },
+      clients: new Set(),
+      broadcast: vi.fn(),
+    } as unknown as Parameters<typeof reloadGatewayPlugins>[0]["runtime"];
+    const reload = async (refuseBeforeCommit = false) => {
+      const candidate = await bootstrap.prepareGatewayPluginLoad({
+        pluginMetadataSnapshot: initialMetadata,
+        pluginLookUpTable: loadPluginLookUpTable({
+          config,
+          workspaceDir,
+          env,
+          metadataSnapshot: initialMetadata,
+          ambientEnvTriggers: "suppress",
+        }),
+        cfg: config,
+        workspaceDir,
+        env,
+        log,
+        baseMethods: [],
+        ambientEnvTriggers: "suppress",
+        loadIntent: "replacement",
+        previousRegistry: runtime.pluginRuntime.registry,
+      });
+      loaded.push(candidate);
+      return reloadGatewayPlugins(
+        {
+          runtime,
+          port: 0,
+          log,
+          loadGatewayPluginBootstrapModule: async () => bootstrap,
+          prepareAttachedPluginRuntime: async (loadedCandidate, trackActivationCleanup) => ({
+            publish: () => {
+              activatePluginRegistry(
+                loadedCandidate.pluginRegistry,
+                null,
+                "gateway-bindable",
+                workspaceDir,
+                runtime.pluginRuntime.registry,
+                trackActivationCleanup,
+              );
+              registryOwner.publish(loadedCandidate.pluginRegistry);
+            },
+            afterCommit: () => {},
+          }),
+        },
+        {
+          nextConfig: config,
+          sourceConfig: config,
+          changedPaths: [],
+          prepareConfigEffects: () => ({ retire: () => {}, rollback: async () => {} }),
+          pluginLifecycle: {
+            reason: "reload",
+            operationId: `cross-version-${mode}`,
+            pluginIds: ["installed-probe"],
+          },
+          commitRuntime: async (publication) => {
+            if (refuseBeforeCommit) {
+              throw new Error("synthetic publication refused");
+            }
+            await publication?.beforeCommit?.();
+            publication?.publish();
+            setRuntimeConfigSnapshot(config);
+            publication?.afterCommit?.();
+          },
+          env,
+        },
+      );
+    };
+    try {
+      const v1 = poolStates.at(-1)!;
+      writePackage("installed-probe", packageDir, "2.0.0");
+      await writeInstall("2.0.0", "2026-09-08T00:00:00.000Z");
+
+      if (mode === "refused") {
+        await expect(reload(true)).rejects.toMatchObject({
+          details: { committed: false, pluginIds: ["installed-probe"] },
+        });
+        expect(v1).toMatchObject({ poolAlive: true, deferredDisposals: 0, disposeAttempts: 0 });
+        const recovered = poolStates.at(-1)!;
+        expect(recovered).toMatchObject({
+          ownVersion: "1.0.0",
+          poolAlive: true,
+          deferredDisposals: 0,
+          disposeAttempts: 0,
+        });
+        expect(recovered.instance).not.toBe(v1.instance);
+
+        await expect(reload()).resolves.toMatchObject({
+          runtime: { pluginIds: ["installed-probe"] },
+        });
+        expect(recovered).toMatchObject({
+          poolAlive: false,
+          deferredDisposals: 1,
+          disposeAttempts: 1,
+        });
+        expect(poolStates.at(-1)).toMatchObject({ ownVersion: "2.0.0", poolAlive: true });
+        return;
+      }
+
+      vi.stubEnv("INSTALLED_PROBE_DISPOSE_MODE", "throw");
+      await expect(reload()).rejects.toMatchObject({
+        details: { committed: false, pluginIds: ["installed-probe"] },
+      });
+      expect(v1).toMatchObject({ poolAlive: true, deferredDisposals: 0, disposeAttempts: 1 });
+      expect(poolStates).toHaveLength(2);
+      expect(poolStates[0]).toBe(v1);
+      expect(poolStates[1]).toMatchObject({ ownVersion: "2.0.0" });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
   });
 }
 
