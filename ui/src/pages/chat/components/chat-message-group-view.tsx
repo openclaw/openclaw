@@ -335,6 +335,9 @@ function SenderIdentity(props: { frame: MessageGroupFrame }) {
       <Show when={frame().suggestedByLabel}>
         <span class="chat-message-source">{frame().suggestedByLabel}</span>
       </Show>
+      <Show when={frame().linkedChannelSource}>
+        <span class="chat-message-source">{frame().linkedChannelSource}</span>
+      </Show>
       <Show when={frame().visibleSources?.length}>
         <span class="chat-message-source">
           {messageClientSourcesLabel(frame().visibleSources!)}
@@ -567,6 +570,7 @@ function FramedMessageGroup(props: {
                   Boolean(
                     frame().visibleSources?.length ||
                     frame().suggestedByLabel ||
+                    frame().linkedChannelSource ||
                     frame().isPeerGroup ||
                     (frame().showSenderName && frame().avatarPlacement !== "footer"),
                   ),

@@ -23,6 +23,10 @@ import {
   createSubagentCoordinationHistoryProjection,
   projectForwardedMessages,
 } from "./chat-display-projection.history.js";
+import {
+  prepareLinkedChannelSenderDisplay,
+  type LinkedChannelSenderDisplayResolver,
+} from "./chat-display-projection.linked-sender-preparation.js";
 import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
 import {
   createPreparedSessionHistorySubagentProjection,
@@ -57,6 +61,7 @@ export async function readSessionHistorySnapshotAsync(
       readers: createSessionActorTranscriptReader(memory),
       readOnly: true,
       resolveCurrentUserProfileDisplay,
+      prepareLinkedChannelDisplay: prepareLinkedChannelSenderDisplay,
       resolveCronJobName: () => undefined,
     });
     const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(
@@ -74,6 +79,7 @@ export async function readSessionHistorySnapshotAsync(
     const snapshot = await readSessionHistorySnapshotKernel(params, {
       readers: sessionTranscriptReaders,
       resolveCurrentUserProfileDisplay,
+      prepareLinkedChannelDisplay: prepareLinkedChannelSenderDisplay,
       resolveCronJobName: () => undefined,
     });
     const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(
@@ -214,6 +220,7 @@ export class SessionHistorySseState {
       ...this.sentHistory.messages,
       message,
     ]);
+    const resolveLinkedChannelSenderDisplay = await prepareLinkedChannelSenderDisplay([message]);
     return () => {
       memory?.assertCurrent();
       return this.appendInlineMessage(
@@ -221,6 +228,7 @@ export class SessionHistorySseState {
         messageSeq,
         subagentCoordination,
         resolveCronJobName,
+        resolveLinkedChannelSenderDisplay,
       );
     };
   }
@@ -230,6 +238,7 @@ export class SessionHistorySseState {
     messageSeq: number,
     subagentCoordination: SubagentCoordinationDisplayResolver | undefined,
     resolveCronJobName: (jobId: string) => string | undefined,
+    resolveLinkedChannelSenderDisplay: LinkedChannelSenderDisplayResolver,
   ): InlineSessionHistoryAppend | null {
     subagentCoordination?.assertCurrent?.();
     const hadPendingTurnBoundary = this.turnBoundaryPending;
@@ -242,6 +251,7 @@ export class SessionHistorySseState {
       turnBoundaryPending: hadPendingTurnBoundary,
       assistantErrorPending: this.assistantErrorPending,
       resolveCronJobName,
+      resolveLinkedChannelSenderDisplay,
     });
     const projectedMessages = projectChatDisplayMessages(
       [...this.sentHistory.messages, nextMessage],
@@ -250,6 +260,7 @@ export class SessionHistorySseState {
         maxChars: this.maxChars,
         resolveCurrentUserProfileDisplay,
         resolveCronJobName,
+        resolveLinkedChannelSenderDisplay,
       },
     );
     subagentCoordination?.assertCurrent?.();
