@@ -14,7 +14,11 @@ describe("Anthropic thinking-binding transport parity", () => {
 
   it.each([
     { name: "direct API-key adaptive", enabled: true },
-    { name: "custom provider id on Anthropic", model: { provider: "anthropic-api" }, enabled: true },
+    {
+      name: "custom provider id on Anthropic",
+      model: { provider: "anthropic-api" },
+      enabled: true,
+    },
     {
       name: "custom provider id OAuth",
       apiKey: "sk-ant-oat01-synthetic",
