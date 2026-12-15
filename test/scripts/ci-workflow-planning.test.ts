@@ -6485,7 +6485,8 @@ describe("ci workflow guards", () => {
             ([key]) =>
               !key.startsWith("hybrid_hosted_") &&
               key !== "check_additional_matrix" &&
-              key !== "reuse_control_ui_i18n_setup",
+              key !== "reuse_control_ui_i18n_setup" &&
+              key !== "runners",
           ),
         );
       expect(coverage(qualification.outputs)).toEqual(coverage(ordinaryPush.outputs));
@@ -9628,7 +9629,9 @@ describe("ci workflow guards", () => {
       expect(gateway.status, gateway.output).toBe(0);
       expect(native.outputs.run_ios_build).toBe("false");
       expect(native.outputs.run_android_job).toBe("false");
-      expect(gateway.outputs).toEqual(native.outputs);
+      const selection = (outputs: Record<string, string>) =>
+        Object.fromEntries(Object.entries(outputs).filter(([key]) => key !== "runners"));
+      expect(selection(gateway.outputs)).toEqual(selection(native.outputs));
       expect(
         Object.keys(readCiWorkflow().jobs).filter((name) =>
           /(?:ios|android)-release-e2e/u.test(readCiWorkflow().jobs[name].uses ?? ""),
@@ -14307,7 +14310,15 @@ describe("ci workflow guards", () => {
     expect(runStep.run).not.toContain("qa-smoke-ci)");
     expect(runStep.run).toContain("contracts-plugins-ci-routing|ci-routing)");
     expect(runStep.run).toContain('if [[ "$TASK" == "contracts-plugins-ci-routing" ]]');
-    expect(fastCoreJob["runs-on"]).toContain("matrix.runner");
+    expect(
+      evaluateWorkflowExpression(fastCoreJob["runs-on"], {
+        eventName: "push",
+        repository: "openclaw/openclaw",
+        runAttempt: 1,
+        runnerBackend: "blacksmith",
+        matrix: { check_name: "checks-fast-runner-probe", runner: "blacksmith-8vcpu-ubuntu-2404" },
+      }),
+    ).toBe("blacksmith-8vcpu-ubuntu-2404");
     expect(smokeProfileJob.name).toBe("QA Smoke CI (${{ matrix.name }})");
     expect(smokeBuildStep.run).toContain("OPENCLAW_BUILD_PRIVATE_QA=1 pnpm build qaRuntime");
     expect(smokeBuildStep.run.match(/pnpm build qaRuntime/g)).toHaveLength(1);
@@ -14687,4 +14698,45 @@ it.each([
   });
   expect(result.status, result.output).toBe(0);
   expect(readJsonOutput(result.outputs, "skills_python_targets_json")).toEqual(expected);
+});
+
+it("places reused preflight outputs on the first-attempt or retry runner", () => {
+  const workflow = readCiWorkflow();
+  const { outputs, status, output } = runManifestFixture({
+    bundledPlanner: true,
+    eventName: "push",
+    runnerBackend: "hybrid",
+    nodeRunnerBackend: "runson",
+    nodeTestShards: [
+      { shardName: "retry-probe", checkName: "retry-probe", runner: "runson-c8i-8xlarge" },
+    ],
+    scopeEnv: { GITHUB_RUN_ID: "42" },
+  });
+  expect(status, output).toBe(0);
+  const matrix = expectDefined(
+    (
+      JSON.parse(expectDefined(outputs.checks_node_core_nondist_matrix, "Node matrix")) as {
+        include: Record<string, unknown>[];
+      }
+    ).include[0],
+    "planned Node row",
+  );
+  const place = (jobName: string, runAttempt: number) =>
+    evaluateWorkflowExpression(workflow.jobs[jobName]["runs-on"], {
+      eventName: "push",
+      repository: "openclaw/openclaw",
+      runnerBackend: "hybrid",
+      runAttempt,
+      preflightOutputs: outputs,
+      runnerMap: expectDefined(outputs.runners, "runner map"),
+      matrix,
+    });
+  expect(place("build-artifacts", 1)).toBe("blacksmith-4vcpu-ubuntu-2404");
+  expect(place("checks-node-core-test-nondist-shard", 1)).toBe(
+    "runs-on=42-retry-probe/family=c8i.8xlarge/cpu=32/ram=64/spot=true/retry=false/image=ubuntu24-full-x64/volume=80gb",
+  );
+  for (const runAttempt of [2, 3]) {
+    expect(place("build-artifacts", runAttempt)).toBe("ubuntu-24.04");
+    expect(place("checks-node-core-test-nondist-shard", runAttempt)).toBe("ubuntu-24.04");
+  }
 });
