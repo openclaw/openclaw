@@ -219,6 +219,11 @@ or changed orders reset settlement. Compare
 including 600 ms dwell. Only background counts include narration and may be
 zero even with active producers.
 
+`history` counts outgoing `chat.history` requests across all sessions in the
+page from observer setup before mouse down through probe stop, before the
+focus and edit checks. It includes unrelated prefetches and is diagnostic
+only; a request alone does not indicate a break in continuity.
+
 DOM tick counts at press, drop, receipt of a held reply and delivery are
 baselines, not proof of rendering. Check layout for the latest ordered S0 tick
 until visible, crediting the sample that sees it, not the first DOM change. At bottom require viewport intersection; in scrollback keep

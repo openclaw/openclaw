@@ -688,7 +688,7 @@ function observe({
       if (!receipts) {
         failures.add("foreground");
       }
-      if (missing || duplicates || paneChanges || editorChanges || historyRequests) {
+      if (missing || duplicates || paneChanges || editorChanges) {
         failures.add("continuity");
       }
       const fresh = deadline ? deltas[ackIndex] : undefined;
