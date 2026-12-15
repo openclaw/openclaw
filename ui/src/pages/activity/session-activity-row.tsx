@@ -178,16 +178,19 @@ export function SessionLinkView(props: {
       ? "missing"
       : (summary()?.state ?? "missing");
   const updating = () => state() === "updating";
+  const recapText = () =>
+    summary()?.text ||
+    (state() === "unavailable" ? props.row.lastAssistantMessage?.text : undefined);
+  const canRetry = () =>
+    props.onSummaryRetry &&
+    summary()?.canEnsure === true &&
+    (state() === "unavailable" || state() === "stale");
   const feedback = () => {
     switch (state()) {
       case "updating":
         return summary()?.text ? "" : t("activityFeed.recapUpdating");
       case "stale":
         return t(summary()?.text ? "activityFeed.recapStale" : "activityFeed.recapMissing");
-      case "unavailable":
-        return t(
-          summary()?.text ? "activityFeed.recapRefreshFailed" : "activityFeed.recapUnavailable",
-        );
       case "missing":
         return t("activityFeed.recapMissing");
       default:
@@ -313,9 +316,9 @@ export function SessionLinkView(props: {
           when={headline()}
           fallback={
             <>
-              {summary()?.text ? (
+              {recapText() ? (
                 <p class={["activity-feed__recap-text", { "text-shimmer": updating() }]}>
-                  {summary()?.text}
+                  {recapText()}
                 </p>
               ) : undefined}
               {updating() && summary()?.text ? (
@@ -323,12 +326,12 @@ export function SessionLinkView(props: {
                   {t("activityFeed.recapUpdating")}
                 </span>
               ) : undefined}
-              {feedback() ? (
+              {feedback() || canRetry() ? (
                 <div class="activity-feed__note">
-                  <span role={updating() ? "status" : undefined}>{feedback()}</span>
-                  {props.onSummaryRetry &&
-                  summary()?.canEnsure === true &&
-                  (state() === "unavailable" || state() === "stale") ? (
+                  {feedback() ? (
+                    <span role={updating() ? "status" : undefined}>{feedback()}</span>
+                  ) : undefined}
+                  {canRetry() ? (
                     <button
                       class="activity-feed__note-action"
                       onClick={() => props.onSummaryRetry?.(props.row)}
