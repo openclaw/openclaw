@@ -171,29 +171,26 @@ export function resolveServiceEntrypoint(
   if (entrypointIndex === undefined) {
     return undefined;
   }
-  const entrypoint = command.programArguments[entrypointIndex];
+  let entrypoint = command.programArguments[entrypointIndex];
   if (!entrypoint) {
     return undefined;
   }
-  if (path.isAbsolute(entrypoint) || path.win32.isAbsolute(entrypoint)) {
-    checkDeadline?.();
-    return (
-      resolveGitReleaseEntrypointForLauncher(entrypoint, checkDeadline) ??
-      resolveGitReleaseEntrypointForForwardingTree(entrypoint, checkDeadline) ??
-      entrypoint
-    );
+  if (!path.isAbsolute(entrypoint) && !path.win32.isAbsolute(entrypoint)) {
+    const cwd = command.workingDirectory?.trim();
+    if (cwd && path.isAbsolute(cwd)) {
+      entrypoint = path.resolve(cwd, entrypoint);
+    } else if (cwd && path.win32.isAbsolute(cwd)) {
+      entrypoint = path.win32.resolve(cwd, entrypoint);
+    } else {
+      return undefined;
+    }
   }
-  const workingDirectory = command.workingDirectory?.trim();
-  if (!workingDirectory) {
-    return undefined;
-  }
-  if (path.isAbsolute(workingDirectory)) {
-    return path.resolve(workingDirectory, entrypoint);
-  }
-  if (path.win32.isAbsolute(workingDirectory)) {
-    return path.win32.resolve(workingDirectory, entrypoint);
-  }
-  return undefined;
+  checkDeadline?.();
+  return (
+    resolveGitReleaseEntrypointForLauncher(entrypoint, checkDeadline) ??
+    resolveGitReleaseEntrypointForForwardingTree(entrypoint, checkDeadline) ??
+    entrypoint
+  );
 }
 
 export function resolveServiceRuntimeArguments(programArguments: string[]): string[] {

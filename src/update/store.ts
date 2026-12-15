@@ -110,29 +110,24 @@ async function stagingLinks(staging: Staging) {
 }
 
 async function readJson<T>(file: string): Promise<T | null> {
-  try {
-    // SAFETY: these files are written only by this module's own writers for the same type.
-    return JSON.parse(await fs.readFile(file, "utf8")) as T;
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return null;
-    }
-    throw error;
-  }
+  const source = await fs.readFile(file, "utf8").catch(ignoreMissingPath);
+  // SAFETY: these files are written only by this module's own writers for the same type.
+  return source === undefined ? null : (JSON.parse(source) as T);
 }
 
-async function atomicJson(file: string, value: unknown): Promise<void> {
+export async function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {
+  const file = path.join(prefix, "releases", ".trial");
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}-${randomUUID()}`;
   const handle = await fs.open(temporary, "wx", 0o600);
   try {
-    await handle.writeFile(JSON.stringify(value));
+    await handle.writeFile(JSON.stringify(trial));
     await handle.sync();
   } finally {
     await handle.close();
   }
   await fs.rename(temporary, file);
-  await syncDirectoryIfSupported(path.dirname(file));
+  await syncTrial(prefix);
 }
 
 export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
@@ -141,10 +136,6 @@ export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
 
 export const syncTrial = (prefix: string) =>
   syncDirectoryIfSupported(path.join(prefix, "releases"));
-
-export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {
-  return atomicJson(path.join(prefix, "releases", ".trial"), trial);
-}
 
 export async function removeTrial(prefix = resolvePrefix()): Promise<void> {
   await fs.rm(path.join(prefix, "releases", ".trial"), { force: true });

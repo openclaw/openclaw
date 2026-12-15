@@ -13,6 +13,7 @@ import {
   type PackageReleaseSlotCapture,
 } from "../infra/package-release-slot.js";
 import { readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -24,15 +25,6 @@ import {
   updateInstallationMismatch,
 } from "./installation-identity.js";
 import type { Trial } from "./store.js";
-
-export class ServingReleaseError extends Error {
-  constructor(
-    readonly reason: "installation-mismatch" | "release-selection-mismatch",
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 export type ServingRelease = {
   root: string;
@@ -46,7 +38,7 @@ export type ServingRelease = {
   };
 };
 
-async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undefined> {
+export async function readReleaseSchemas(root: string) {
   return parsePackageOpenClawSchemaVersions(
     JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8")),
   );
@@ -118,10 +110,10 @@ export async function captureServingRelease(params: {
     params.env,
   );
   if (mismatch) {
-    throw new ServingReleaseError("installation-mismatch", mismatch);
+    throw new UpdatePreMutationError("installation-mismatch", mismatch);
   }
   if (trial && trialRoot !== capture.release.path) {
-    throw new ServingReleaseError(
+    throw new UpdatePreMutationError(
       "release-selection-mismatch",
       "The selected release disagrees with the trial. Repair the release selection before updating.",
     );
@@ -130,7 +122,7 @@ export async function captureServingRelease(params: {
     root: capture.release.path,
     version: capture.release.version,
     sha: await readBuiltRuntimeCommit(capture.release.path),
-    schemas: await readSchemas(capture.release.path),
+    schemas: await readReleaseSchemas(capture.release.path),
     selection: { slot, capture, sourceRollback: !selected },
   };
 }
@@ -143,7 +135,7 @@ export async function verifyServingRelease(release: ServingRelease): Promise<voi
   if (
     !isDeepStrictEqual(actual, release.selection.capture) ||
     (await readBuiltRuntimeCommit(release.root)) !== release.sha ||
-    !isDeepStrictEqual(await readSchemas(release.root), release.schemas)
+    !isDeepStrictEqual(await readReleaseSchemas(release.root), release.schemas)
   ) {
     throw new Error(
       "The selected release changed during preparation. Its selection was left unchanged.",

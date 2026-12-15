@@ -322,6 +322,12 @@ export class GatewayChatClient implements TuiBackend {
     return await this.requests.loadHistory(opts);
   }
 
+  async startFirstRunWelcome(sessionKey: string) {
+    return this.requests.write({ sessionKey }, (request) =>
+      request<{ started: boolean }>("openclaw.setup.welcome.start", { sessionKey }),
+    );
+  }
+
   async loadImage(opts: TuiImageRequest): Promise<TuiImageData> {
     const { loadGatewayImage } = await import("./gateway-image-loader.js");
     const signal = AbortSignal.any([opts.signal, this.requests.signal]);

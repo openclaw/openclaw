@@ -26,7 +26,8 @@ const enCron = {
     adminRequired: "Only the owner with automation access or an admin can change this automation.",
     runNotStarted: {
       alreadyRunning: "This automation is already running.",
-      invalidSpec: "OpenClaw couldn’t start this automation with its saved settings.",
+      invalidSpec:
+        "OpenClaw couldn’t start this automation with its saved settings. Activity history may show a skipped entry for this attempt.",
       stopped: "The scheduler is stopped.",
       unknown: "Couldn’t start this automation. Try again.",
     },
@@ -117,7 +118,7 @@ const enCron = {
       reauthorizationNotice:
         "Reauthorization required. Ask the agent to save this automation’s tool permissions again from the creator’s authenticated turn in the original conversation, or recreate the automation from the intended account.",
       causeUnknown:
-        "No failure details were recorded. Review the run history for available evidence.",
+        "There’s no error message here. Check Activity history to see if the run is listed.",
       nextRun: "Next run is scheduled for {time}.",
       noNextRun: "No further run is scheduled.",
       running: "A new run is in progress. Review its outcome before starting another run.",
@@ -460,9 +461,10 @@ const enCron = {
       subscription: "Subscription",
       pending: "Waiting for subscription status. Refresh to check activation.",
       paused: "Paused — events won’t start this automation.",
-      gap: "Replay gap: the server could not replay every event. Some events may be missing.",
+      gap: "The MCP server couldn’t resend every event. This automation may have missed some.",
       retryAt: "Next attempt: {at}",
-      agentTurnRequired: "Event automations need an agent task in a separate or existing session.",
+      agentTurnRequired:
+        "Events can only start agent tasks. To keep this task, choose a time-based schedule.",
       eventServerRequired: "Choose an MCP server.",
       eventNameRequired: "Choose an event from the current catalog.",
       eventArgumentsInvalid: "Enter a valid JSON object for subscription arguments.",
@@ -491,7 +493,7 @@ const enCron = {
         "No scratch saved yet. Saving an empty editor creates empty scratch; removing it leaves scratch unset.",
       limit: "{bytes} / {max} bytes",
       conflict:
-        "Scratch changed during editing. Your draft is preserved. Reload the latest version before saving again.",
+        "Scratch changed, but your edits are still here. Copy any edits you want to keep before choosing Reload scratch.",
       redacted:
         "Sensitive content was redacted. Saving is disabled to protect the original. You can remove this scratch without revealing it.",
       saved: "Scratch saved.",

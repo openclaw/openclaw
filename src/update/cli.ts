@@ -390,9 +390,10 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       ? { kind: "git" as const, upstreamRef, upstreamSha: opts.sha }
       : undefined;
   requireUpdateBudget(deadline);
+  const channelChanged = Boolean(channel && channel !== opts.storedChannel);
   let channelWritten = false;
   const saveChannel = async () => {
-    if (channel) {
+    if (channelChanged) {
       await writeUpdateChannel(channel);
       channelWritten = true;
     }
@@ -400,7 +401,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   if (!opts.firstDevSwitch && !pin) {
     await saveChannel();
   }
-  let request = viaGateway ? await requestGatewayUpdate(target, opts, deadline) : null;
+  let request = viaGateway
+    ? await requestGatewayUpdate(target, opts, deadline, undefined, channelWritten)
+    : null;
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
@@ -416,7 +419,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         });
     const restartLocally = prepareLocally && opts.restart && !pendingSyncFailure(record);
     if (restartLocally && record && isPendingActivation(record)) {
-      channelWritten ||= Boolean(pin && channel);
+      channelWritten ||= Boolean(pin && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
         (error: unknown) => {
@@ -466,6 +469,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   ) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
+    for (const warning of record.origin.releaseAdmission?.warnings ?? []) {
+      if (warning.code === "startup-state-database-check") {
+        defaultRuntime.log(warning.message);
+      }
+    }
     for (const { step, status, detail } of record.steps) {
       if (status === "failed" && detail && (step === "local-overrides" || step === "trial-sync")) {
         defaultRuntime.error(detail);
@@ -586,6 +594,7 @@ async function requestGatewayUpdate(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   consentRetry?: UpdateRunRecord,
+  restoreChannel = false,
 ): Promise<{ runId: string; supportsConsent: boolean; connection: RestartConnection } | null> {
   const requestDeadline = consentRetry
     ? {
@@ -640,7 +649,7 @@ async function requestGatewayUpdate(
       timeoutMs: requireUpdateBudget(requestDeadline),
     });
     if (!response.runId) {
-      if (opts.channel && !consentRetry) {
+      if (restoreChannel && !consentRetry) {
         await writeUpdateChannel(opts.storedChannel);
       }
       throw new Error(response.message ?? "The Gateway refused the update.");
@@ -754,6 +763,7 @@ async function updateWithoutGateway(
       : undefined,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
+    forecastStateCheck: !opts.restart,
   });
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
