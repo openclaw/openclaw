@@ -121,6 +121,17 @@ function linkDirectory(target: string, link: string) {
   fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
 }
 
+function hardLinkSymlink(linkPath: string, secondName: string) {
+  if (process.platform === "darwin") {
+    // link(2) follows symlinks on macOS; ln -P links the symlink itself.
+    execFileSync("ln", ["-P", linkPath, secondName]);
+  } else {
+    fs.linkSync(linkPath, secondName);
+  }
+  expect(fs.lstatSync(secondName).isSymbolicLink()).toBe(true);
+  expect(fs.lstatSync(secondName).ino).toBe(fs.lstatSync(linkPath).ino);
+}
+
 function createLinkedShadowFixture() {
   const fixture = createBundledNpmFixture();
   const targetDir = path.join(fixture.stateDir, "dev", "bundled-demo");
@@ -817,14 +828,7 @@ describe("maybeRepairPluginRegistryState", () => {
     async () => {
       const { stateDir, params, targetDir, linkPath } = createLinkedShadowFixture();
       const secondName = path.join(stateDir, "dev", "bundled-demo-link");
-      if (process.platform === "darwin") {
-        // link(2) follows symlinks on macOS; ln -P links the symlink itself.
-        execFileSync("ln", ["-P", linkPath, secondName]);
-      } else {
-        fs.linkSync(linkPath, secondName);
-      }
-      expect(fs.lstatSync(secondName).isSymbolicLink()).toBe(true);
-      expect(fs.lstatSync(secondName).ino).toBe(fs.lstatSync(linkPath).ino);
+      hardLinkSymlink(linkPath, secondName);
       const secondNameRecord: PluginInstallRecord = {
         source: "path",
         sourcePath: secondName,
@@ -849,6 +853,72 @@ describe("maybeRepairPluginRegistryState", () => {
       expect(fs.realpathSync(secondName)).toBe(fs.realpathSync(targetDir));
       const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
       expect(persisted.installRecords).toEqual({ "bundled-demo": secondNameRecord });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "retires a record that spells a hard-linked shadow symlink in another case but keeps its second name",
+    (context) => {
+      const { stateDir, params, linkPath } = createLinkedShadowFixture();
+      const respelled = path.join(path.dirname(linkPath), "BUNDLED-DEMO");
+      if (!fs.existsSync(respelled)) {
+        context.skip("the temp volume tells these spellings apart");
+      }
+      const secondName = path.join(stateDir, "dev", "bundled-demo-link");
+      hardLinkSymlink(linkPath, secondName);
+      const secondNameRecord: PluginInstallRecord = { source: "path", installPath: secondName };
+
+      const repair = maybeRepairStaleManagedNpmBundledPlugins({
+        ...params,
+        prompter: { shouldRepair: true },
+        installRecords: {
+          "@openclaw/bundled-demo": {
+            source: "npm",
+            spec: "@openclaw/bundled-demo@2026.5.2",
+            installPath: respelled,
+          },
+          "bundled-demo": secondNameRecord,
+        },
+      });
+
+      expect(fs.lstatSync(linkPath, { throwIfNoEntry: false })).toBeUndefined();
+      expect(fs.existsSync(respelled)).toBe(false);
+      expect(fs.existsSync(secondName)).toBe(true);
+      expect(repair?.installRecords).toEqual({ "bundled-demo": secondNameRecord });
+    },
+  );
+
+  it.each([
+    {
+      stored: "a path that does not resolve",
+      location: (stateDir: string) => path.join(stateDir, "gone", "bundled-demo"),
+    },
+    { stored: "no path", location: () => undefined },
+  ])(
+    "retires a record stored under the removed plugin id with $stored, as before",
+    ({ location }) => {
+      const { stateDir, managed, params } = createBundledNpmFixture();
+      const installPath = location(stateDir);
+      const otherRecord: PluginInstallRecord = {
+        source: "path",
+        installPath: path.join(stateDir, "gone", "other-demo"),
+      };
+
+      const repair = maybeRepairStaleManagedNpmBundledPlugins({
+        ...params,
+        prompter: { shouldRepair: true },
+        installRecords: {
+          "bundled-demo": {
+            source: "npm",
+            spec: "@openclaw/bundled-demo@2026.5.2",
+            ...(installPath ? { installPath } : {}),
+          },
+          "other-demo": otherRecord,
+        },
+      });
+
+      expect(fs.existsSync(managed.packageDir)).toBe(false);
+      expect(repair?.installRecords).toEqual({ "other-demo": otherRecord });
     },
   );
 

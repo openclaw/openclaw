@@ -478,29 +478,48 @@ function traversesRemovedEntry(location: string, removed: RemovedEntries): boole
   return false;
 }
 
-function withoutInstallRecordsInside(
+function planInstallRecordSettlement(
   records: Record<string, PluginInstallRecord>,
-  removedDirs: readonly string[],
+  stale: readonly StaleManagedNpmBundledPlugin[],
   env: NodeJS.ProcessEnv | undefined,
-): Record<string, PluginInstallRecord> {
-  const removedEntries = removedDirs.map((dir) => path.resolve(withoutWindowsNamespace(dir)));
+): () => Record<string, PluginInstallRecord> {
+  const removedEntries = stale.map((plugin) =>
+    path.resolve(withoutWindowsNamespace(plugin.packageDir)),
+  );
   const removed: RemovedEntries = {
     paths: removedEntries.map((entry) => resolveDirectoryEntryPath(entry)),
     identities: new Set(removedEntries.flatMap((entry) => readRemovedEntryIdentity(entry) ?? [])),
   };
-  let remaining = records;
+  const removedPluginIds = new Set(stale.map((plugin) => plugin.pluginId));
+  const retired: string[] = [];
+  const resolvingBeforeRemoval: Array<[pluginId: string, resolved: string]> = [];
   for (const [pluginId, record] of Object.entries(records)) {
     const location =
       normalizeOptionalString(record.installPath) ?? normalizeOptionalString(record.sourcePath);
-    if (!location) {
-      continue;
-    }
-    const resolved = resolveUserPath(withoutWindowsNamespace(location), env);
-    if (liesWithinRemovedEntry(resolved, removed) || traversesRemovedEntry(resolved, removed)) {
-      remaining = removePluginInstallRecordFromRecords(remaining, pluginId);
+    const resolved = location ? resolveUserPath(withoutWindowsNamespace(location), env) : undefined;
+    if (
+      resolved &&
+      (liesWithinRemovedEntry(resolved, removed) || traversesRemovedEntry(resolved, removed))
+    ) {
+      retired.push(pluginId);
+    } else if (resolved && fs.existsSync(resolved)) {
+      resolvingBeforeRemoval.push([pluginId, resolved]);
+    } else if (removedPluginIds.has(pluginId)) {
+      retired.push(pluginId);
     }
   }
-  return remaining;
+  return () => {
+    for (const [pluginId, resolved] of resolvingBeforeRemoval) {
+      if (!fs.existsSync(resolved)) {
+        retired.push(pluginId);
+      }
+    }
+    let remaining = records;
+    for (const pluginId of retired) {
+      remaining = removePluginInstallRecordFromRecords(remaining, pluginId);
+    }
+    return remaining;
+  };
 }
 
 export function maybeRepairStaleManagedNpmBundledPlugins(
@@ -529,14 +548,15 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
     return null;
   }
 
-  const installRecords = withoutInstallRecordsInside(
+  const settleInstallRecords = planInstallRecordSettlement(
     params.installRecords ?? loadInstalledPluginIndexInstallRecordsSync(params),
-    stale.map((plugin) => plugin.packageDir),
+    stale,
     params.env,
   );
   for (const plugin of stale) {
     removeManagedNpmDependency(plugin);
   }
+  const installRecords = settleInstallRecords();
   note(
     [
       "Removed stale managed npm plugin package(s) shadowing bundled plugins:",
