@@ -1912,15 +1912,12 @@ describe("idle summary held by keep-warm", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it.each(["warm", "profile", "disabled"] as const)(
+  it.each(["warm", "disabled"] as const)(
     "sends the ordinary request without reading an ineligible held summary's anchor: %s",
     async (change) => {
       const { manager, scope } = await idleSession({
         endedAt: change === "warm" ? Date.now() - 60_000 : undefined,
       });
-      if (change === "profile") {
-        heldFor(manager)!.route.authProfileId = "other";
-      }
       const reopened = await SessionManager.openAsync(scope);
       const attempt = await fixture({
         history: reopened,

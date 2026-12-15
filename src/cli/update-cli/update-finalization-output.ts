@@ -69,6 +69,7 @@ export class UpdateFinalizationOutput {
     phase: "pre-plugin" | "post-plugin";
     stdout: CapturedStream;
     stderr: CapturedStream;
+    relayed: Set<CommandOutputStream>;
   };
   private closed = false;
 
@@ -77,13 +78,26 @@ export class UpdateFinalizationOutput {
   }
 
   captureDoctor(phase: "pre-plugin" | "post-plugin") {
-    const doctor = { phase, stdout: new CapturedStream(), stderr: new CapturedStream() };
+    const doctor = {
+      phase,
+      stdout: new CapturedStream(),
+      stderr: new CapturedStream(),
+      relayed: new Set<CommandOutputStream>(),
+    };
     this.doctor = doctor;
     return (chunk: Buffer, stream: CommandOutputStream): void => {
       if (!this.closed && this.doctor === doctor) {
         doctor[stream].append(chunk);
       }
     };
+  }
+
+  markDoctorOutputRelayed(stream: CommandOutputStream): void {
+    this.doctor?.relayed.add(stream);
+  }
+
+  wasDoctorOutputRelayed(stream: CommandOutputStream): boolean {
+    return this.doctor?.relayed.has(stream) ?? false;
   }
 
   snapshot() {
@@ -104,4 +118,8 @@ export class UpdateFinalizationOutput {
 
 export function captureUpdateFinalizationDoctorOutput(phase: "pre-plugin" | "post-plugin") {
   return outputScope.getStore()?.captureDoctor(phase);
+}
+
+export function markUpdateFinalizationDoctorOutputRelayed(stream: CommandOutputStream): void {
+  outputScope.getStore()?.markDoctorOutputRelayed(stream);
 }

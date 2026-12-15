@@ -24,8 +24,11 @@ import {
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { resolveCiTestRuntimeSelections } from "../../scripts/lib/ci-test-runtime.mts";
 import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
+import { createAgentsCoreIsolatedVitestConfig } from "../vitest/vitest.agents-core-isolated.config.ts";
 import { createAgentsCoreVitestConfig } from "../vitest/vitest.agents-core.config.ts";
 import { createAgentsSupportVitestConfig } from "../vitest/vitest.agents-support.config.ts";
+import { createAutoReplyReplyVitestConfig } from "../vitest/vitest.auto-reply-reply.config.ts";
+import { createGatewayServerVitestConfig } from "../vitest/vitest.gateway-server.config.ts";
 import { createInfraVitestConfig } from "../vitest/vitest.infra.config.ts";
 import { createRuntimeConfigVitestConfig } from "../vitest/vitest.runtime-config.config.ts";
 import { createUnitFastFakeTimersVitestConfig } from "../vitest/vitest.unit-fast-fake-timers.config.ts";
@@ -44,6 +47,21 @@ beforeEach(useNodePlanningTimings);
 afterEach(() => vi.unstubAllEnvs());
 
 const measuredConfigCases = [
+  {
+    owner: "agents-core-isolated",
+    config: "test/vitest/vitest.agents-core-isolated.config.ts",
+    createConfig: () => createAgentsCoreIsolatedVitestConfig({}),
+  },
+  {
+    owner: "auto-reply-reply",
+    config: "test/vitest/vitest.auto-reply-reply.config.ts",
+    createConfig: () => createAutoReplyReplyVitestConfig({}),
+  },
+  {
+    owner: "gateway-server",
+    config: "test/vitest/vitest.gateway-server.config.ts",
+    createConfig: () => createGatewayServerVitestConfig({}),
+  },
   {
     owner: "unit-fast",
     config: "test/vitest/vitest.unit-fast.config.ts",
@@ -315,6 +333,20 @@ it.each(measuredConfigCases)(
     expect(listNodeTestConfigFiles(config)).toBeUndefined();
   },
 );
+
+it("partitions Gateway volume between native and parallel execution exactly once", () => {
+  const config = createGatewayServerVitestConfig({}, true);
+  const files = listMatchedTestFiles(config);
+  const projects = config.test?.projects ?? [];
+  const projectFiles = projects.flatMap((project) => {
+    if (typeof project !== "object" || project === null || !("test" in project)) {
+      throw new Error("expected inline Gateway execution project");
+    }
+    return listMatchedTestFiles(project);
+  });
+  expect(projects).toHaveLength(2);
+  expect(projectFiles.toSorted()).toEqual(files.toSorted());
+});
 
 it("keeps ordinary unit-fast inventory disjoint from timer and isolated siblings", () => {
   const ordinary = expectDefined(
