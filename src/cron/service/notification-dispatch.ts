@@ -3,7 +3,7 @@ import { DEFAULT_AGENT_TIMEOUT_MS } from "../../agents/timeout.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
-import type { CronFailureNotificationDelivery } from "../types.js";
+import type { CronFailureAlertOutcome } from "../types.js";
 import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
@@ -104,7 +104,7 @@ type FailureAlertRecordResult = "recorded" | "stale" | "persistence-failed";
 async function recordFailureAlertOutcome(
   state: CronServiceState,
   cycle: FailureAlertCycle,
-  outcome: CronFailureNotificationDelivery,
+  outcome: CronFailureAlertOutcome,
 ): Promise<FailureAlertRecordResult> {
   let ownsCycle: boolean | undefined;
   try {

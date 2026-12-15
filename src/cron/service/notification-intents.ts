@@ -28,6 +28,7 @@ export type CronNotificationJob = Pick<
   | "owner"
 > & {
   noticeSessionKey?: string;
+  noticeRetry?: { destinationHash?: string };
   state: Pick<
     CronJob["state"],
     "lastRunAtMs" | "lastFailureAlertAtMs" | "lastFailureNotificationId"

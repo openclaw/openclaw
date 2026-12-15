@@ -27,11 +27,12 @@ import { resolveCronFailureAlertSessionRoute } from "../cron/service/notificatio
 import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/state.js";
 import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
 import type {
-  CronFailureNotificationDelivery,
+  CronFailureAlertOutcome,
   CronJob,
   CronWebhookDeliveryOutcome,
 } from "../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../cron/webhook-url.js";
+import { sha256Hex } from "../infra/crypto-digest.js";
 import { isProvenDeliveryNotSentError } from "../infra/delivery-recovery.shared.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatZonedTimestamp } from "../infra/format-time/format-datetime.js";
@@ -427,12 +428,13 @@ export async function sendGatewayCronFailureAlert(params: CronFailureAlertParams
 }
 
 type FailureAlertTransportResult =
-  | { kind: "settled"; outcome: CronFailureNotificationDelivery }
-  | { kind: "failed"; error: unknown; outcome: CronFailureNotificationDelivery };
+  | { kind: "settled"; outcome: CronFailureAlertOutcome }
+  | { kind: "failed"; error: unknown; outcome: CronFailureAlertOutcome };
 
 async function sendGatewayCronFailureAlertUnderAdmission(
   params: CronFailureAlertParams,
 ): Promise<FailureAlertTransportResult> {
+  let noticeDestinationHash: string | undefined;
   const delivery: CronWebhookDeliveryOutcome = { status: "not-delivered" };
   const onDeliveryState = (status: CronWebhookDeliveryOutcome["status"]) => {
     delivery.status = status;
@@ -541,7 +543,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           if (!entry?.sessionId || canonicalKey !== conversationKey) {
             throw new Error("The automation notice conversation is unavailable.");
           }
-          const outbound =
+          const external =
             resolved.ok &&
             resolveSendPolicy({
               cfg: runtimeConfig,
@@ -549,41 +551,66 @@ async function sendGatewayCronFailureAlertUnderAdmission(
               sessionKey: conversationKey,
               channel: resolved.channel,
             }) !== "deny"
-              ? await announce(resolved)
+              ? resolved
               : undefined;
-          const { postSessionNotice } = await import("../sessions/session-notice.js");
-          abortController.signal.throwIfAborted();
-          if (!outbound) {
-            onDeliveryState("unknown");
-          }
-          const notice = await postSessionNotice({
-            config: runtimeConfig,
-            pluginId: "cron",
-            pluginOwner: { assertCurrent: () => abortController.signal.throwIfAborted() },
-            generation: {
-              agentId,
-              sessionKey: conversationKey,
-              storePath,
-              sessionId: entry.sessionId,
-              lifecycleRevision: entry.lifecycleRevision ?? null,
-            },
-            notice: {
-              type: "system-notice",
-              text: payload.text,
-              data: {},
-              presentation: payload.presentation,
-            },
-            idempotencyKey,
-          });
-          if (outbound) {
-            if (notice.status !== "posted") {
-              params.logger.warn(
-                { jobId: params.job.id, status: notice.status },
-                "cron: owner notice was not saved locally",
-              );
+          const destinationHash =
+            external &&
+            sha256Hex(
+              JSON.stringify([
+                agentId,
+                conversationKey,
+                external.channel,
+                external.accountId,
+                external.to,
+                external.threadId,
+              ]),
+            );
+          const retry = params.job.noticeRetry;
+          if (retry) {
+            if (!external || !destinationHash || retry.destinationHash !== destinationHash) {
+              throw new Error("The original automation notice destination could not be verified.");
             }
-            return outbound;
+            return await announce(external);
           }
+          noticeDestinationHash = destinationHash;
+          const postLocal = async () => {
+            const { postSessionNotice } = await import("../sessions/session-notice.js");
+            abortController.signal.throwIfAborted();
+            return postSessionNotice({
+              config: runtimeConfig,
+              pluginId: "cron",
+              pluginOwner: { assertCurrent: () => abortController.signal.throwIfAborted() },
+              generation: {
+                agentId,
+                sessionKey: conversationKey,
+                storePath,
+                sessionId: entry.sessionId,
+                lifecycleRevision: entry.lifecycleRevision ?? null,
+              },
+              notice: {
+                type: "system-notice",
+                text: payload.text,
+                data: {},
+                presentation: payload.presentation,
+              },
+              idempotencyKey,
+            });
+          };
+          if (external) {
+            try {
+              return await announce(external);
+            } finally {
+              const notice = await postLocal().catch(() => undefined);
+              if (notice?.status !== "posted") {
+                params.logger.warn(
+                  { jobId: params.job.id, status: notice?.status },
+                  "cron: owner notice was not saved locally",
+                );
+              }
+            }
+          }
+          onDeliveryState("unknown");
+          const notice = await postLocal();
           if (notice.status === "skipped") {
             onDeliveryState("not-delivered");
             throw new Error("The automation notice conversation changed.");
@@ -635,6 +662,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
     return {
       kind: "settled",
       outcome: {
+        ...(!uncertain && noticeDestinationHash ? { noticeDestinationHash } : {}),
         delivered: uncertain ? undefined : false,
         status: uncertain ? "unknown" : "not-delivered",
         error: `cron failure alert ${uncertain ? "outcome is unknown" : "was suppressed"}: ${result.reason}`,
@@ -649,6 +677,9 @@ async function sendGatewayCronFailureAlertUnderAdmission(
       kind: "failed",
       error: err,
       outcome: {
+        ...(delivery.status === "not-delivered" && noticeDestinationHash
+          ? { noticeDestinationHash }
+          : {}),
         delivered: delivery.status === "unknown" ? undefined : false,
         status: delivery.status,
         error,

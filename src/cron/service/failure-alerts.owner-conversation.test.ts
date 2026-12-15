@@ -578,3 +578,113 @@ it("keeps an explicit failure recipient owed when no channel can be selected", a
     expect(await transcript()).not.toContain("Automation");
   });
 });
+it.each(["same", "changed", "missing", "unverified", "uncertain", "one-shot"] as const)(
+  "posts one local warning and recovers only the original owner transport (%s)",
+  async (scenario) => {
+    await withOwnerConversation(async ({ cfg, storePath, transcript }) => {
+      await recordSession(cfg.session.store, sessionKey, "owner-session", "12345");
+      const registry = captureActivePluginRegistrySnapshot();
+      const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "ack" }));
+      sendText.mockRejectedValueOnce(
+        scenario === "uncertain"
+          ? Object.assign(new Error("response lost"), { code: "ECONNRESET" })
+          : new PlatformMessageNotDispatchedError("recipient unavailable", {
+              cause: new Error("refused"),
+              retryable: false,
+            }),
+      );
+      const runIsolatedAgentJob = vi.fn(async () => ({
+        status: "error" as const,
+        error: "Request failed",
+        errorClassification: { kind: "reason" as const, reason: "overloaded" as const },
+        hadPotentialSideEffects: true,
+      }));
+      const runCronFailureRepair = vi.fn();
+      const enqueueSessionEvent = vi.fn();
+      let delivery: Promise<void> | undefined;
+      const cron = new CronService({
+        scheduler: createTestGatewayScheduler(),
+        nowMs: Date.now,
+        storePath,
+        cronEnabled: true,
+        log: createNoopLogger(),
+        enqueueSystemEvent: vi.fn(),
+        enqueueSessionEvent,
+        runIsolatedAgentJob,
+        runCronFailureRepair,
+        sendCronFailureAlert: (params) => {
+          delivery = sendGatewayCronFailureAlert({
+            ...params,
+            deps: createCliDeps(),
+            onDeliverySettled:
+              scenario === "unverified"
+                ? ({ status, delivered }) => params.onDeliverySettled({ status, delivered })
+                : params.onDeliverySettled,
+            logger: createNoopLogger(),
+            resolveCronAgent: () => ({ agentId: "main", cfg }),
+          });
+          return delivery;
+        },
+      });
+      try {
+        installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
+        await cron.start();
+        const once = scenario === "one-shot";
+        const job = await cron.add({
+          name: "watcher",
+          enabled: true,
+          deleteAfterRun: false,
+          schedule: once
+            ? { kind: "at", at: new Date(Date.now() + 60000).toISOString() }
+            : { kind: "every", everyMs: 3600000 },
+          sessionTarget: "isolated",
+          owner: { agentId: "main", sessionKey },
+          agentId: "main",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: "check" },
+          delivery: { mode: "none" },
+          failureAlert: { after: 1 },
+        });
+        const run = async () => {
+          expect(await cron.run(job.id, "force")).toMatchObject({ ran: true });
+          await delivery?.catch(() => {});
+          return (await loadCronStore(storePath)).jobs[0]!.state;
+        };
+        const first = await run();
+        expect(first.lastFailureNotificationDeliveryStatus).toBe(
+          scenario === "uncertain" ? "unknown" : "not-delivered",
+        );
+        expect(sendText).toHaveBeenCalledOnce();
+        if (scenario !== "unverified" && scenario !== "uncertain") {
+          expect(first.failureAlertIncident?.noticeDestinationHash).toMatch(/^[a-f0-9]{64}$/);
+        }
+        if (!once) {
+          if (scenario === "changed" || scenario === "missing") {
+            await recordSession(
+              cfg.session.store,
+              sessionKey,
+              "owner-session",
+              scenario === "changed" ? "67890" : undefined,
+            );
+          }
+          const second = await run();
+          expect(sendText).toHaveBeenCalledTimes(scenario === "same" ? 2 : 1);
+          expect(second.lastFailureNotificationDeliveryStatus).toBe(
+            scenario === "same"
+              ? "delivered"
+              : scenario === "uncertain"
+                ? "not-requested"
+                : "not-delivered",
+          );
+        }
+        expect((await transcript()).match(/Cause: overloaded/g)).toHaveLength(1);
+        expect(runIsolatedAgentJob).toHaveBeenCalledTimes(once ? 1 : 2);
+        expect(runCronFailureRepair).not.toHaveBeenCalled();
+        expect(enqueueSessionEvent).not.toHaveBeenCalled();
+      } finally {
+        cron.stop();
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    });
+  },
+);

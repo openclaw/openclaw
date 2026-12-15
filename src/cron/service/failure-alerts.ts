@@ -45,6 +45,7 @@ import { buildCronFailureRepairBrief } from "./failure-repair-brief.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import {
   cronNotificationJob,
+  type CronNotificationJob,
   type CronNotificationIntent,
   type ResolvedFailureAlert,
 } from "./notification-intents.js";
@@ -265,7 +266,7 @@ export function resolveFailureAlert(
 }
 
 type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;
-type FailureAlertSignal = Required<FailureAlertIncident>;
+type FailureAlertSignal = Required<Pick<FailureAlertIncident, "scope" | "signature">>;
 
 const AGENT_SESSION_NOTICE: ResolvedFailureAlert = {
   channel: "last",
@@ -599,6 +600,7 @@ function maybeEmitFailureAlert(
     : undefined;
   let ownerNotice =
     sessionSignIn || (params.hadPotentialSideEffects === true && ownerSignature !== undefined);
+  let noticeRetry: CronNotificationJob["noticeRetry"];
   const incident =
     ownerNotice && ownerSignature ? { ...routeIncident, signature: ownerSignature } : routeIncident;
   if (terminal || (repairPending && !repair)) {
@@ -619,9 +621,17 @@ function maybeEmitFailureAlert(
       plainOnly = true;
       ownerNotice =
         sessionSignIn || (ownerSignature !== undefined && previousSignature === ownerSignature);
+      if (ownerNotice) {
+        noticeRetry = {
+          destinationHash: params.job.state.failureAlertIncident?.noticeDestinationHash,
+        };
+      }
     }
   }
   const job = cronNotificationJob(params.job);
+  if (noticeRetry) {
+    job.noticeRetry = noticeRetry;
+  }
   if (sessionSignIn && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",

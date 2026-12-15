@@ -110,6 +110,10 @@ export type CronFailureNotificationDelivery = NonNullable<
   CronRunLogWireEntry["failureNotificationDelivery"]
 >;
 
+export type CronFailureAlertOutcome = CronFailureNotificationDelivery & {
+  noticeDestinationHash?: string;
+};
+
 export type CronResolvedDeliveryState = CronFailureNotificationDelivery & {
   deliverySuppressionReason?: NormalizeReplySkipReason;
   failureNotification: CronFailureNotificationDelivery;
@@ -303,6 +307,7 @@ export type CronJobState = Omit<
   extraRunSlotReceiptId?: string;
   runningScheduleChangeId?: string;
   failureAlertIncident?: {
+    noticeDestinationHash?: string;
     signature?: string;
     scope: "run" | "trigger";
   };

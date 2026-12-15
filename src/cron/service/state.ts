@@ -29,7 +29,7 @@ import type {
   CronTriggerEvaluationResult,
   CronAgentExecutionPhaseUpdate,
   CronAgentExecutionStarted,
-  CronFailureNotificationDelivery,
+  CronFailureAlertOutcome,
   CronFailureNotificationDetail,
   CronEvent,
   CronJob,
@@ -321,7 +321,7 @@ export type CronServiceDeps = {
     accountId?: string;
     threadId?: string | number;
     inheritSessionThread?: false;
-    onDeliverySettled: (outcome: CronFailureNotificationDelivery) => Promise<void>;
+    onDeliverySettled: (outcome: CronFailureAlertOutcome) => Promise<void>;
   }) => Promise<void>;
   failureRepairTimeoutMs?: number;
   runCronFailureRepair?: (request: CronFailureRepairRequest) => Promise<void>;

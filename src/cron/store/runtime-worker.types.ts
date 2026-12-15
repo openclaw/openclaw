@@ -18,7 +18,7 @@ import type {
 import type { CronStreamExecMutation } from "../stream-exec-authority.js";
 import type {
   CronCompletionStatus,
-  CronFailureNotificationDelivery,
+  CronFailureAlertOutcome,
   CronJobExecutionResult,
   CronResolvedDeliveryState,
   CronJob,
@@ -146,7 +146,7 @@ export type CronRuntimeMutationInputs = {
     runAtMs: number | undefined;
     alertAtMs: number | undefined;
     notificationId: string | undefined;
-    outcome: CronFailureNotificationDelivery;
+    outcome: CronFailureAlertOutcome;
   };
 };
 
