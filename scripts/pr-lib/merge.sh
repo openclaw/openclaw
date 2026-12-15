@@ -221,7 +221,7 @@ verify_merge_candidate_tree() {
 verify_merge_route_projection() {
   local pr="$1" observation="$2" route="$3" allowed_status="not DIRTY"
   if [ "${4:-false}" = true ] && ! printf '%s\n' "$observation" | jq -e '.pr.mergeable == "MERGEABLE" and .pr.mergeStateStatus == "CLEAN"' >/dev/null; then
-    merge_outcome_stop "qualified recovery requires MERGEABLE/CLEAN immediate admission"; return 1
+    merge_outcome_stop "this route requires MERGEABLE/CLEAN immediate admission"; return 1
   fi
   if printf '%s\n' "$observation" | jq -e --arg route "$route" '
     .pr | .mergeable == "MERGEABLE" and .mergeStateStatus != "UNKNOWN" and
@@ -402,7 +402,11 @@ merge_verify() {
   MERGE_TRANSPORT=$(printf '%s\n' "$checks_response" | jq -er '.transport') || return 1
   checks_json=$(printf '%s\n' "$checks_response" | jq -c '.payload') || return 1
   if [ "$github_pending" = true ] && [ "$MERGE_TRANSPORT" != graphql ]; then
-    echo "GitHub auto-merge requires GraphQL quota; no merge was requested." >&2
+    if [ -n "$reviewed_head" ]; then
+      echo "No merge requested; retry --reviewed-head after GraphQL quota returns." >&2
+    else
+      echo "GitHub auto-merge requires GraphQL quota; no merge was requested." >&2
+    fi
     return 1
   fi
   # merge_run calls this function in an OR-list, disabling Bash errexit.
@@ -461,7 +465,11 @@ merge_verify() {
          else (.bucket == "pending" or .bucket == "skipping") end)))' >/dev/null || return 1
   elif [ "$failed_required" -gt 0 ]; then
     if [ "$github_pending" = true ]; then
-      echo "Required checks are failing; fix them before requesting auto-merge." >&2
+      if [ -n "$reviewed_head" ]; then
+        echo "Required checks are failing; retry --reviewed-head after checks pass." >&2
+      else
+        echo "Required checks are failing; fix them before requesting auto-merge." >&2
+      fi
       return 1
     fi
     if [ "${MERGE_TRANSPORT:-graphql}" = rest ]; then
@@ -1118,7 +1126,7 @@ merge_run() {
   fi
   if [ -n "$reviewed_head" ]; then
     if [ "$reviewed_head" != "$PREP_HEAD_SHA" ] || [ "$MERGE_REQUIRED_CHECKS_PASSED" != true ] ||
-      ! jq -e '.pr | .isMergeQueueEnabled == false and .mergeable == "MERGEABLE" and .mergeStateStatus == "CLEAN"' <<< "$MERGE_OBSERVATION" >/dev/null; then
+      ! jq -e '.pr.isMergeQueueEnabled == false' <<< "$MERGE_OBSERVATION" >/dev/null; then
       merge_outcome_stop "reviewed-head landing requires passing checks and MERGEABLE/CLEAN without a merge queue; refresh proof if the head moves"
       return 1
     fi
@@ -1167,10 +1175,10 @@ merge_run() {
     merge_outcome_stop "ordinary squash requires the captured merge body; queue policy changed during admission"
     return 1
   fi
-  local strict_immediate_recovery=false
-  if [ "$qualified_refusal" = true ] || [ "$qualified_immediate_recovery" = true ] ||
-    { [ "$stale_admin_head" = true ] && [ "$route" = immediate ]; }; then strict_immediate_recovery=true; fi
-  verify_merge_route_projection "$pr" "$MERGE_OBSERVATION" "$route" "$strict_immediate_recovery" || return 1
+  local strict_immediate_admission=false
+  if [ -n "$reviewed_head" ] || [ "$qualified_refusal" = true ] || [ "$qualified_immediate_recovery" = true ] ||
+    { [ "$stale_admin_head" = true ] && [ "$route" = immediate ]; }; then strict_immediate_admission=true; fi
+  verify_merge_route_projection "$pr" "$MERGE_OBSERVATION" "$route" "$strict_immediate_admission" || return 1
   local observed_main
   observed_main=$(printf '%s\n' "$MERGE_OBSERVATION" | jq -r .main)
   if [ "$merge_method" = squash ] && [ "$route" != queue ]; then

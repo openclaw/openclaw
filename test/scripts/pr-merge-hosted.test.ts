@@ -172,6 +172,13 @@ describePosix("reviewed-head GitHub handoff", () => {
     },
   );
 
+  it("keeps failed-check guidance on the reviewed-head route", () => {
+    f.configure({ requiredChecks: "fail", metadata: f.metadata });
+    const { output } = observe(f, () => f.run(["merge-run", "42", "--reviewed-head", f.head]), 1);
+    expect(output).toContain("retry --reviewed-head after checks pass");
+    expectNoIntent(f);
+  });
+
   it("submits only one immediate pinned squash once the reviewed head passes", () => {
     f.configure({ requiredChecks: "pass", metadata: f.metadata });
     const { events } = observe(f, () => f.run(["merge-run", "42", "--reviewed-head", f.head]));

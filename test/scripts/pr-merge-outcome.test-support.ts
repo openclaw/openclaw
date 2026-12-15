@@ -322,6 +322,7 @@ export function createMergeOutcomeFixtureHarness() {
       audit: false,
       auditParent: "",
       gates: "pass",
+      reviewedHead: "",
       requiredCheckName: "CI",
       refusalCapture: "error: string rewrite protection blocked unsafe input\n",
       ciExit: 0,
@@ -1156,7 +1157,7 @@ elif [ "\${9:-}" = verify ]; then
 elif [ -n "\${5:-}" ]; then
   merge_complete 123 "$5"
 else
-  merge_run 123 "\${1:-false}" "\${2:-}" "\${3:-}" "\${4:-}" "\${6:-}" "\${7:-false}" "\${8:-}" "\${10:-}" "\${11:-false}" "\${12:-}" "\${13:-}" "\${FIXTURE_RETAIN_RESOURCES:-false}"
+  merge_run 123 "\${1:-false}" "\${2:-}" "\${3:-}" "\${4:-}" "\${6:-}" "\${7:-false}" "\${8:-}" "\${10:-}" "\${11:-false}" "\${12:-}" "\${13:-}" "\${FIXTURE_RETAIN_RESOURCES:-false}" "\${FIXTURE_REVIEWED_HEAD:-}"
 fi
 `,
       true,
@@ -1241,6 +1242,7 @@ fi
             ...env,
             FIXTURE_REAL_GH: String(Boolean(state().quotaAt || state().restReadFailure)),
             FIXTURE_CLOCK_STEP: String(state().clockStep),
+            FIXTURE_REVIEWED_HEAD: state().reviewedHead,
             OPENCLAW_PR_MERGE_METHOD: method,
             OPENCLAW_PR_STRICT_DRIFT: state().strictDrift ? "1" : "",
           },
