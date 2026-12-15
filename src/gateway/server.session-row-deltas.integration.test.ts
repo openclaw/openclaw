@@ -738,7 +738,6 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
     const emit = async (
       entry: Parameters<typeof persistSessionTranscriptTurn>[1]["messages"][number],
       hidden = false,
-      waitForReceipt = true,
     ) => {
       let seen: Promise<unknown> | undefined;
       const { sessionEntry } = await persistSessionTranscriptTurn(target, {
@@ -747,16 +746,14 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
         messages: [entry],
         onMessageCommitted: ({ messageId }) => {
           commits.push({ id: messageId, at: performance.now(), hidden });
-          if (waitForReceipt) {
-            const observer = hidden ? legacy[i % legacy.length]!.ws : ws;
-            seen = onceMessage(observer, (frame) => frame.payload?.messageId === messageId);
-            void seen.catch(() => undefined);
-          }
+          const observer = hidden ? legacy[i % legacy.length]!.ws : ws;
+          seen = onceMessage(observer, (frame) => frame.payload?.messageId === messageId);
+          void seen.catch(() => undefined);
         },
       });
-      if (waitForReceipt) {
-        await expectDefined(seen, "committed transcript update");
-      }
+      // Pending same-session writes can coalesce into a history reset. Keep the four
+      // sessions concurrent, but observe each receipt before issuing the next write.
+      await expectDefined(seen, "committed transcript update");
       return expectDefined(sessionEntry, "committed session row").updatedAt;
     };
     await emit(transcriptEvent(`user-${i}`, "user", textContent("Check the synthetic fixtures")));
@@ -795,7 +792,6 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
               }),
             },
         hidden,
-        step === 5,
       );
     }
     emitAgentEvent({
