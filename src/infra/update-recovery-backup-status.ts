@@ -1,7 +1,9 @@
 import { collectUpdateCaptureInventory } from "../commands/update-capture-cleanup.js";
 import { resolveStateDir } from "../config/paths.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { StateDatabaseOfflineMaintenanceError } from "./gateway-state-owner-errors.js";
+import { describeUnreadableStateDatabase } from "./state-repair-message.js";
 import {
   type UpdateRecoveryBackupRead,
   type UpdateRecoveryCaptureFault,
@@ -49,12 +51,18 @@ function unreadableCapture(
     };
   }
   if (fault === "unverified") {
-    // The check could not finish; the capture itself may be intact, so a retry is the first step.
+    // The capture may be intact; the ledger read failed. Reuse the shared state database
+    // classification so confirmed damage gets its restore advice and only an interrupted read is retried.
+    const ledger = describeUnreadableStateDatabase(
+      resolveOpenClawStateSqlitePath(process.env),
+      (faultDetail ?? detail).replace(/\.+$/u, ""),
+      { cause: error },
+    );
     return {
       directory,
       status: "unverified" as const,
-      nextAction: "openclaw update status",
-      message: `Update capture at ${directory} could not be verified: ${detail}. This may be temporary; run \`openclaw update status\` again. Retained files are unverified evidence for manual inspection.`,
+      nextAction: ledger.kind === "interrupted" ? "openclaw update status" : ledger.recovery,
+      message: `Update capture at ${directory} could not be verified: ${ledger.problem}. ${ledger.recovery} Retained files are unverified evidence for manual inspection.`,
     };
   }
   const subject = isCapture ? "Update capture" : "Update capture root";

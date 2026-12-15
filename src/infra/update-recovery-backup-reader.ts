@@ -191,8 +191,9 @@ class UpdateRecoveryCaptureFaultError extends Error {
     message: string,
     readonly fault: UpdateRecoveryCaptureFault,
     readonly detail?: string,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
   }
 }
 
@@ -634,9 +635,12 @@ export async function readUpdateRecoveryBackups(
         ) {
           throw error;
         }
+        // Keep the ledger error as the cause so status can tell confirmed damage from a retryable read.
         throw new UpdateRecoveryCaptureFaultError(
           `The update ledger could not be read: ${formatErrorMessage(error)}`,
           "unverified",
+          formatErrorMessage(error),
+          { cause: error },
         );
       }
       const capture = run?.origin.updateRecoveryCapture;

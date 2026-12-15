@@ -278,7 +278,9 @@ successful or failed repair. An unfinished capture appears as `incomplete`
 alongside valid captures, with its directory and no sealed manifest reference.
 A capture that records another state directory or update run appears as `foreign`
 with what it recorded, and one whose update ledger could not be read
-appears as `unverified`; run `openclaw update status` again for the latter. A capture
+appears as `unverified`. Rerun `openclaw update status` when the ledger read was
+interrupted; when the ledger is damaged, status gives the shared state database
+recovery instead (stop OpenClaw processes and restore it from a verified backup). A capture
 with damaged files, a malformed or mismatched manifest, or a changed identity still
 appears as `unreadable`.
 Discovery recognizes capture directories by their `.openclaw-private-update-capture`
