@@ -491,6 +491,7 @@ export async function assertLegacySharedWorkspaceRetired(
         });
       }
       const ownsRequestedWorkspace =
+        params.workspaceDir !== undefined &&
         !namespaced &&
         layoutOwner?.entry.sessionKey === params.scopeKey &&
         layoutOwner.entry.workspaceDir !== undefined &&
