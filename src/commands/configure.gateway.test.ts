@@ -77,7 +77,9 @@ async function runGatewayPrompt(params: {
   mocks.password.mockImplementation(async () => params.textQueue.shift());
   mocks.randomToken.mockReturnValue(params.randomToken ?? "generated-token");
   mocks.confirm.mockImplementation(async (input) => params.confirmResult ?? input.initialValue);
-  return promptGatewayConfig(params.baseConfig ?? {});
+  return promptGatewayConfig(params.baseConfig ?? {}, {
+    configExists: params.baseConfig?.gateway !== undefined,
+  });
 }
 
 async function runTrustedProxyPrompt(params: {
@@ -137,6 +139,10 @@ describe("promptGatewayConfig", () => {
     });
     expect(mocks.note).toHaveBeenCalledWith(
       expect.stringContaining("may disconnect even if they remain paired"),
+      "Node reachability",
+    );
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining("may remove direct network access"),
       "Node reachability",
     );
   });

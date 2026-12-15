@@ -53,8 +53,9 @@ The local `configure` Gateway section retains its auth-mode picker for targeted
 reconfiguration. The mode selects the configured secret. Clients may send it
 in either `auth.token` or `auth.password`.
 
-Changing an existing non-loopback bind to **Loopback** shows a node-reachability
-warning before saving, including when Tailscale forces that change. Nodes using
+Changing an existing Gateway's non-loopback bind to **Loopback** shows a
+node-reachability warning before saving, including implicit container defaults
+and changes forced by Tailscale. Nodes using
 the previous direct network address may disconnect while remaining paired. Plan
 a protected, reachable endpoint supported by each node client, update its saved
 endpoint, and verify reconnection. Configure does not migrate node endpoints or

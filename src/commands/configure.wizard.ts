@@ -516,7 +516,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         });
       },
       gateway: async () => {
-        const gateway = await promptGatewayConfig(nextConfig);
+        const gateway = await promptGatewayConfig(nextConfig, { configExists: snapshot.exists });
         nextConfig = gateway.config;
         gatewayPort = gateway.port;
         didConfigureGateway = true;
