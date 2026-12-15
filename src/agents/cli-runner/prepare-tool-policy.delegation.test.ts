@@ -301,6 +301,45 @@ it("keeps an ordinary catalog readable without native tool projection", () => {
   expect(mcpGrant?.context.admittedReadAllowed).toBeUndefined();
 });
 
+it("withholds admitted read for a nonempty native surface without a projector", () => {
+  const { mcpGrant } = prepareCliMcpGrant(
+    {
+      ...ordinary.params,
+      cliToolAvailability: { native: ["Read"], openClaw: ["view_image"] },
+    },
+    {
+      context: { sessionKey: "agent:coder:dashboard:coding", senderIsOwner: true },
+      tools: [{ name: "view_image" }],
+      promptBuildRestrictsTools: false,
+      nativeAuthorityAllowed: true,
+      projectNativeToolAuthority: undefined,
+    },
+  );
+  expect(mcpGrant?.context.admittedReadAllowed).toBe(false);
+});
+
+it("narrows admitted read when observed native tools omit read", () => {
+  const { mcpGrant, resolveAdmittedReadAllowed } = prepareCliMcpGrant(
+    {
+      ...ordinary.params,
+      cliToolAvailability: { native: ["Read", "WebSearch"], openClaw: ["view_image"] },
+    },
+    {
+      context: { sessionKey: "agent:coder:dashboard:coding", senderIsOwner: true },
+      tools: [{ name: "view_image" }],
+      promptBuildRestrictsTools: false,
+      nativeAuthorityAllowed: true,
+      projectNativeToolAuthority: (names) =>
+        names.flatMap((name) =>
+          name === "Read" ? ["read"] : name === "WebSearch" ? ["web_search"] : [],
+        ),
+    },
+  );
+  expect(mcpGrant?.context.admittedReadAllowed).toBeUndefined();
+  expect(resolveAdmittedReadAllowed(["read"])).toBe(true);
+  expect(resolveAdmittedReadAllowed(["web_search"])).toBe(false);
+});
+
 it("withholds admitted read when native authority is not allowed", () => {
   const { mcpGrant } = prepareCliMcpGrant(
     { ...ordinary.params, cliToolAvailability: undefined },

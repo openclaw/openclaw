@@ -224,7 +224,11 @@ it("a before_prompt_build view_image and web_search cap withholds host media rea
     config: { session: { store: sessionTarget.storePath }, ...googleModelKey },
   });
   expect(context.params.cliToolAvailability?.native).toEqual(["WebSearch"]);
+  expect(context.params.cliToolAvailability?.openClaw).toContain("view_image");
+  expect(context.params.cliToolAvailability?.openClaw).not.toContain("read");
   const grantContext = mintMcpLoopbackClientGrant.mock.calls.at(-1)?.[0]?.context;
+  expect(grantContext?.toolsAllow).toContain("view_image");
+  expect(grantContext?.toolsAllow).not.toContain("read");
   expect(grantContext?.admittedReadAllowed).toBe(false);
   await context.preparedBackend.cleanup?.();
 });

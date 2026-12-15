@@ -241,8 +241,9 @@ describe("mcp-grant-store", () => {
     expect(pending?.isCurrent()).toBe(false);
     expect(resolveClient(params)?.context.nativeCronCreatorToolAllowlist).toEqual(["read"]);
 
-    expect(capture.captureNativeToolAuthority([])).toBe(true);
+    expect(capture.captureNativeToolAuthority([], { admittedReadAllowed: false })).toBe(true);
     expect(resolveClient(params)?.context.nativeCronCreatorToolAllowlist).toEqual([]);
+    expect(resolveClient(params)?.context.admittedReadAllowed).toBe(false);
     expect(activateCapture(params)).toBeTruthy();
     expect(resolveClient(params)?.context.nativeCronCreatorToolAllowlist).toBeNull();
     expect(capture.captureNativeToolAuthority(["exec"])).toBe(false);

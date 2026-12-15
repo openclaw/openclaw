@@ -368,7 +368,14 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   admissionClosed?: AbortSignal;
   assertCurrent?: () => void;
-}): false | { captureNativeToolAuthority: (toolNames: readonly string[] | null) => boolean } {
+}):
+  | false
+  | {
+      captureNativeToolAuthority: (
+        toolNames: readonly string[] | null,
+        options?: { admittedReadAllowed?: boolean },
+      ) => boolean;
+    } {
   const captureKey = params.captureKey.trim();
   if (!captureKey) {
     throw new Error("activateMcpLoopbackClientGrantCapture: captureKey is required");
@@ -395,7 +402,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   const admission = grant.admittedRunContext;
   const authority = admission && getAdmittedRunDelegatedAuthority(admission);
   return {
-    captureNativeToolAuthority: (toolNames) => {
+    captureNativeToolAuthority: (toolNames, options) => {
       if (
         !authority ||
         !admission ||
@@ -409,6 +416,9 @@ export function activateMcpLoopbackClientGrantCapture(params: {
         context: {
           ...activeGrant.context,
           nativeCronCreatorToolAllowlist: toolNames === null ? null : [...toolNames],
+          ...(options?.admittedReadAllowed === undefined
+            ? {}
+            : { admittedReadAllowed: options.admittedReadAllowed }),
         },
       };
       replaceMcpLoopbackClientGrant(activeGrant);

@@ -933,14 +933,15 @@ async function prepareCliRunContextWithinReadFence(
     params,
     promptBuildToolsAllow,
   );
-  const { mcpGrant, projectNativeToolAuthority, exclusiveTools } = mcp.prepareCliMcpGrant(params, {
-    context: mcpContextBase,
-    tools: projectedTools,
-    promptBuildRestrictsTools,
-    hostOwnedTools,
-    nativeAuthorityAllowed: localTurnPrefix,
-    projectNativeToolAuthority: backendResolved.projectNativeToolAuthority,
-  });
+  const { mcpGrant, projectNativeToolAuthority, resolveAdmittedReadAllowed, exclusiveTools } =
+    mcp.prepareCliMcpGrant(params, {
+      context: mcpContextBase,
+      tools: projectedTools,
+      promptBuildRestrictsTools,
+      hostOwnedTools,
+      nativeAuthorityAllowed: localTurnPrefix,
+      projectNativeToolAuthority: backendResolved.projectNativeToolAuthority,
+    });
   if (params.cliToolAvailability && projectedTools.some((tool) => boundToolOperations(tool))) {
     params = {
       ...params,
@@ -1007,8 +1008,11 @@ async function prepareCliRunContextWithinReadFence(
     };
     let activeToken = mcpClientGrant.token;
     let activeCapture: ReturnType<typeof activateMcpLoopbackClientGrantCapture> = false;
-    const captureNativeAuthority = (names: readonly string[] | null) => {
-      if (!activeCapture || !activeCapture.captureNativeToolAuthority(names)) {
+    const captureNativeAuthority = (
+      names: readonly string[] | null,
+      options?: { admittedReadAllowed?: boolean },
+    ) => {
+      if (!activeCapture || !activeCapture.captureNativeToolAuthority(names, options)) {
         throw new Error("Native tool authority capture is no longer active.");
       }
     };
@@ -1079,7 +1083,9 @@ async function prepareCliRunContextWithinReadFence(
               const allowed = nativeWebSearchEnabled
                 ? capabilities
                 : capabilities.filter((name) => name !== "web_search");
-              captureNativeAuthority(allowed);
+              captureNativeAuthority(allowed, {
+                admittedReadAllowed: resolveAdmittedReadAllowed(allowed),
+              });
             },
           }
         : {}),

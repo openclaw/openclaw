@@ -402,7 +402,9 @@ describe("prepareCliRunContext", () => {
   ) {
     const mintMcpLoopbackClientGrant = vi.fn(createTestMcpLoopbackClientGrant);
     const projectNativeToolAuthority = vi.fn((_tools: readonly string[]) => capabilities);
-    const captureNativeToolAuthority = vi.fn((_names: readonly string[] | null) => true);
+    const captureNativeToolAuthority = vi.fn(
+      (_names: readonly string[] | null, _options?: { admittedReadAllowed?: boolean }) => true,
+    );
     setCliRunnerPrepareTestDeps({
       getActiveMcpLoopbackRuntime: vi.fn(createLoopbackRuntime),
       mintMcpLoopbackClientGrant,
@@ -2289,7 +2291,9 @@ describe("prepareCliRunContext", () => {
     const ensureMcpLoopbackServer = vi.fn(createTestMcpLoopbackServer);
     const createMcpLoopbackServerConfig = vi.fn(createTestMcpLoopbackServerConfig);
     const activateMcpLoopbackClientGrantCapture = vi.fn(() => ({
-      captureNativeToolAuthority: vi.fn((_names: readonly string[] | null) => true),
+      captureNativeToolAuthority: vi.fn(
+        (_names: readonly string[] | null, _options?: { admittedReadAllowed?: boolean }) => true,
+      ),
     }));
     const deactivateMcpLoopbackClientGrantCapture = vi.fn(() => true);
     const mintMcpLoopbackClientGrant = vi.fn(createTestMcpLoopbackClientGrant);
@@ -2472,7 +2476,9 @@ describe("prepareCliRunContext", () => {
       observe(observed);
 
       expect(projectNativeToolAuthority).toHaveBeenCalledExactlyOnceWith(projected);
-      expect(captureNativeToolAuthority).toHaveBeenLastCalledWith(capabilities);
+      expect(captureNativeToolAuthority).toHaveBeenLastCalledWith(capabilities, {
+        admittedReadAllowed: capabilities.length > 0,
+      });
     },
   );
 
@@ -2513,14 +2519,17 @@ describe("prepareCliRunContext", () => {
       capture.activate("native-capture", () => {});
       observe(["Read"]);
       expect(projectNativeToolAuthority).toHaveBeenCalledExactlyOnceWith(["Read"]);
-      expect(captureNativeToolAuthority.mock.calls).toEqual([[null], [["read"]]]);
+      expect(captureNativeToolAuthority.mock.calls).toEqual([
+        [null, undefined],
+        [["read"], { admittedReadAllowed: true }],
+      ]);
       projectNativeToolAuthority.mockClear();
 
       if (invalidProjection) {
         projectNativeToolAuthority.mockReturnValue(["Bash"]);
       }
       expect(() => observe(tools)).toThrow(error);
-      expect(captureNativeToolAuthority).toHaveBeenLastCalledWith(null);
+      expect(captureNativeToolAuthority).toHaveBeenLastCalledWith(null, undefined);
       if (invalidProjection) {
         expect(projectNativeToolAuthority).toHaveBeenCalledExactlyOnceWith(["Read", "Bash"]);
       } else {

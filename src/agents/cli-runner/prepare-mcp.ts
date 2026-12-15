@@ -225,13 +225,16 @@ export function prepareCliMcpGrant(
     ? options.projectNativeToolAuthority
     : undefined;
   const mediatedReadAllowed = options.tools.some((tool) => toolPolicyNames(tool).includes("read"));
-  const nativeReadAllowed =
-    nativeAuthorityAllowed &&
-    (run.cliToolAvailability === undefined ||
-      (run.cliToolAvailability.native.length > 0 &&
-        (projectNativeToolAuthority?.(run.cliToolAvailability.native).includes("read") ?? false)));
-  const admittedReadAllowed =
-    run.disableTools !== true && (nativeReadAllowed || mediatedReadAllowed);
+  const resolveAdmittedReadAllowed = (nativeCapabilities: readonly string[] | undefined) =>
+    run.disableTools !== true &&
+    ((nativeAuthorityAllowed &&
+      (nativeCapabilities === undefined || nativeCapabilities.includes("read"))) ||
+      mediatedReadAllowed);
+  const selectedNativeCapabilities =
+    run.cliToolAvailability === undefined
+      ? undefined
+      : (projectNativeToolAuthority?.(run.cliToolAvailability.native) ?? []);
+  const admittedReadAllowed = resolveAdmittedReadAllowed(selectedNativeCapabilities);
   const grantContext =
     options.context === undefined || admittedReadAllowed
       ? options.context
@@ -239,6 +242,7 @@ export function prepareCliMcpGrant(
   return {
     exclusiveTools,
     projectNativeToolAuthority,
+    resolveAdmittedReadAllowed,
     mcpGrant: finalizeCliMcpGrant(
       grantContext,
       toolsAllow,
