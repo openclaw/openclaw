@@ -42,23 +42,24 @@ export function createInputHistoryNavigation(
       state.chatMessage === chatMessage &&
       page.ownsChat() &&
       resolveChatAgentId(state) === agentId;
-    const result = olderPrompts()
-      .then(
-        ({ readInput }) =>
+    const result = (async () => {
+      try {
+        const { readInput } = await olderPrompts();
+        return (
           current() &&
-          readInput(state, gateway, round, index, page, controller.signal, current, error),
-      )
-      .catch(() => {
+          (await readInput(state, gateway, round, index, page, controller.signal, current, error))
+        );
+      } catch {
         if (current()) {
           error(t("lazyView.staleSubtitle"));
         }
         return false;
-      })
-      .finally(() => {
+      } finally {
         if (round.pending?.controller === controller) {
           round.pending = undefined;
         }
-      });
+      }
+    })();
     round.pending = {
       controller,
       result,

@@ -141,33 +141,27 @@ export function createComposerKeyDownHandler({
     }
 
     if ((event.key === "ArrowUp" || event.key === "ArrowDown") && props.onHistoryKeydown) {
-      const modified = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
-      if (event.key === "ArrowDown") {
-        // Down withdraws an active read even when the caret movement stays native.
+      const key = event.key;
+      const selection = {
+        key,
+        selectionStart: target.selectionStart,
+        selectionEnd: target.selectionEnd,
+      } as const;
+      if (key === "ArrowDown") {
         state.pendingRecallRevision = null;
       }
-      if (modified) {
-        if (event.key === "ArrowDown") {
-          void props.onHistoryKeydown({
-            key: "ArrowDown",
-            selectionStart: target.selectionStart,
-            selectionEnd: target.selectionEnd,
-            modified: true,
-          });
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        if (key === "ArrowDown") {
+          void props.onHistoryKeydown({ ...selection, modified: true });
         }
         return;
       }
       commitComposerDraft(props, target.value);
-      const handled = props.onHistoryKeydown({
-        key: event.key,
-        selectionStart: target.selectionStart,
-        selectionEnd: target.selectionEnd,
-      });
+      const handled = props.onHistoryKeydown(selection);
       if (handled) {
         state.editRevision += 1;
         event.preventDefault();
         const revision = state.editRevision;
-        const key = event.key;
         if (handled instanceof Promise) {
           state.pendingRecallRevision = revision;
           void handled.then((recalled) => {
