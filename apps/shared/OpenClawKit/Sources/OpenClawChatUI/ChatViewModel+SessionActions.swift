@@ -146,8 +146,11 @@ extension OpenClawChatViewModel {
         Task { await self.fetchSessions(limit: limit, sessionSnapshot: context) }
     }
 
-    func generatedNewSessionKey(agentID explicitAgentID: String? = nil) -> String {
-        let baseKey = "ios-\(UUID().uuidString.lowercased())"
+    static let projectDraftKeyPrefix = "ios-project-"
+
+    func generatedNewSessionKey(agentID explicitAgentID: String? = nil, forProject: Bool = false) -> String {
+        let prefix = forProject ? Self.projectDraftKeyPrefix : "ios-"
+        let baseKey = prefix + UUID().uuidString.lowercased()
         guard let agentID = explicitAgentID ??
             OpenClawChatSessionKey.agentID(from: sessionKey) ??
             explicitSessionAgentID ??
@@ -1290,26 +1293,21 @@ extension OpenClawChatViewModel {
             (self.isNewChatDraft && self.newChatDraft?.projectApplied == false))
     }
 
-    public func selectNewChatDraftProject(
-        _ project: OpenClawChatDraftProject?,
-        for key: String,
-        offline: Bool = false)
-    {
+    public func selectNewChatDraftProject(_ project: OpenClawChatDraftProject?, for key: String) {
         guard self.canSelectNewChatDraftProject, self.sessionKey == key else { return }
         let draft: NewChatDraft
         if self.requiresNewChatDestination {
             draft = NewChatDraft(key: key, agentID: OpenClawChatSessionKey.agentID(from: key) ?? self.selectedAgentID)
         } else {
             guard let current = self.newChatDraft, current.project != project else { return }
-            guard current.projectCreationAttempted else {
-                if offline { self.applyTransportHealth(false) }
+            guard current.projectCreationAttempted || self.composerDraftStore != nil else {
                 self.newChatDraft?.project = project
                 return
             }
             draft = current
         }
         guard self.canCreateSessionForImmediateSwitch() else { return }
-        let freshKey = self.generatedNewSessionKey(agentID: draft.agentID)
+        let freshKey = self.generatedNewSessionKey(agentID: draft.agentID, forProject: project != nil)
         var fresh = NewChatDraft(
             key: freshKey,
             agentID: draft.agentID,

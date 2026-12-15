@@ -541,7 +541,8 @@ extension OpenClawChatViewModel {
         #if os(iOS)
         if self.newChatDraft?.key != self.sessionKey, !draft.text.isEmpty || !loaded.isEmpty,
            let local = self.sessionKey.split(separator: ":").last,
-           local.hasPrefix("ios-"), UUID(uuidString: String(local.dropFirst(4))) != nil
+           local.hasPrefix(Self.projectDraftKeyPrefix),
+           UUID(uuidString: String(local.dropFirst(Self.projectDraftKeyPrefix.count))) != nil
         {
             self.restoredLocalDraftKey = self.sessionKey
         }

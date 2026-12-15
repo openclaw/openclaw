@@ -1270,6 +1270,46 @@ struct IOSGatewayChatTransportTests {
     }
 
     @Test @MainActor
+    func `an ordinary iOS draft reopens offline and queues on its original key`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "ordinary-ios-draft")
+        let key = "agent:reviewer:ios-\(UUID().uuidString.lowercased())"
+        let text = "Reply offline"
+        let data = Data("saved attachment".utf8)
+        try #require(await store.saveComposerDraftText(key: key, text: text, revision: 1))
+        try #require(await store.insertComposerDraftAttachment(
+            key: key,
+            attachment: .init(type: "file", mimeType: "application/pdf", fileName: "notes.pdf", data: data),
+            revision: 1) == .inserted(position: 0))
+        try await self.withSessionTransport { transport, _ in
+            await transport.gateway.disconnect()
+            let model = OpenClawChatViewModel(
+                sessionKey: key,
+                transport: transport,
+                sessionRoutingContract: "per-sender|main|system",
+                outbox: store)
+            defer { model.detachTransport() }
+            model.load()
+            await model.bootstrapTask?.value
+            await model.composerDraftSync.load?.value
+            try #require(model.input == text)
+            try #require(model.attachments.map(\.data) == [data])
+            #expect(!model.requiresNewChatDestination)
+            let send = try #require(model.send())
+            await send.value
+            let commands = await store.loadCommands()
+            try #require(commands.count == 1)
+            #expect(commands[0].status == .queued)
+            #expect(commands[0].deliverySessionKey == key)
+            #expect(commands[0].text == text)
+            #expect(commands[0].attachments.map(\.data) == [data])
+        }
+    }
+
+    @Test @MainActor
     func `clearing an unapplied project offline queues the first message with its attachment`() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1297,18 +1337,27 @@ struct IOSGatewayChatTransportTests {
             model.selectNewChatDraftProject(
                 OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
                 for: key)
+            await model.composerDraftWrites?.value
+            await model.bootstrapTask?.value
+            let projectKey = model.sessionKey
+            try #require(projectKey.hasPrefix("agent:reviewer:ios-project-"))
+            try #require(model.newChatDraftProject?.id == "sample-studio")
             await transport.gateway.disconnect()
             try #require(model.healthOK)
             try self.expectOfflineWorkspaceAction(for: model)
-            model.selectNewChatDraftProject(nil, for: key, offline: true)
-            try #require(model.sessionKey == key)
+            model.selectNewChatDraftProject(nil, for: projectKey)
+            await model.composerDraftWrites?.value
+            await model.bootstrapTask?.value
+            let workspaceKey = model.sessionKey
+            try #require(workspaceKey != projectKey)
+            #expect(!workspaceKey.contains("ios-project-"))
             #expect(model.newChatDraftProject == nil)
             let send = try #require(model.send())
             await send.value
             let commands = await store.loadCommands()
             try #require(commands.count == 1)
             #expect(commands[0].status == .queued)
-            #expect(commands[0].deliverySessionKey == key)
+            #expect(commands[0].deliverySessionKey == workspaceKey)
             #expect(commands[0].routingContract == contract)
             #expect(commands[0].text == text)
             #expect(commands[0].attachments.map(\.data) == [data])
@@ -1339,7 +1388,7 @@ struct IOSGatewayChatTransportTests {
         let databases = try OpenClawClientDatabases(directoryURL: directory)
         defer { try? databases.close() }
         let store = databases.store(gatewayID: "draft-reopen")
-        let key = "agent:reviewer:ios-\(UUID().uuidString.lowercased())"
+        let key = "agent:reviewer:ios-project-\(UUID().uuidString.lowercased())"
         let text = "Unsent project draft"
         try #require(await store.saveComposerDraftText(key: key, text: text, revision: 1))
         try await self.withSessionTransport(
@@ -1420,16 +1469,22 @@ struct IOSGatewayChatTransportTests {
             try #require(model.startNewChatDraft())
             await model.bootstrapTask?.value
             await model.composerDraftSync.load?.value
-            let source = try #require(model.composerDraftKey)
+            let workspace = try #require(model.composerDraftKey)
             let data = Data("notes".utf8)
             model.attachments = [OpenClawPendingAttachment(
                 url: nil, data: data, fileName: "notes.pdf", mimeType: "application/pdf", preview: nil)]
             model.input = "Keep this with its attachment"
             await model.persistComposerDraft()
-            try #require(await store.loadComposerDraft(key: source)?.attachments.first?.attachment.data == data)
+            try #require(await store.loadComposerDraft(key: workspace)?.attachments.first?.attachment.data == data)
             model.selectNewChatDraftProject(
                 OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
                 for: model.sessionKey)
+            await model.composerDraftWrites?.value
+            await model.bootstrapTask?.value
+            let source = try #require(model.composerDraftKey)
+            try #require(source != workspace)
+            #expect(await store.loadComposerDraft(key: workspace)?.attachments.isEmpty == true)
+            try #require(await store.loadComposerDraft(key: source)?.attachments.first?.attachment.data == data)
 
             let send = try #require(model.send())
             await send.value

@@ -60,10 +60,7 @@ struct ChatDraftProjectPicker: View {
             {
                 let key = self.viewModel.sessionKey
                 Button {
-                    self.viewModel.selectNewChatDraftProject(
-                        nil,
-                        for: key,
-                        offline: !self.appModel.isOperatorGatewayConnected)
+                    self.viewModel.selectNewChatDraftProject(nil, for: key)
                 } label: {
                     Label(
                         self.viewModel.restoredDraftBindingUnknown
