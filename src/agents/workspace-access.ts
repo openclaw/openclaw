@@ -193,9 +193,14 @@ function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void>
   return preparation;
 }
 
+export function declareAgentWorkspaceAccess(workspaceDir: string): void;
 export function declareAgentWorkspaceAccess(
   workspaceDir: string,
-  resource?: AgentWorkspaceMemoryResourceV1,
+  resource: AgentWorkspaceMemoryResourceV1,
+): void;
+export function declareAgentWorkspaceAccess(
+  workspaceDir: string,
+  resource?: AgentWorkspaceMemoryResourceV1 | number,
 ): void {
   const key = path.resolve(workspaceDir);
   const current = bindings.get(key);
@@ -203,7 +208,10 @@ export function declareAgentWorkspaceAccess(
     const binding = {
       active: false,
       declaration: true as const,
-      ...createMemoryBinding(key, resolveMemoryResource(key, resource)),
+      ...createMemoryBinding(
+        key,
+        resolveMemoryResource(key, typeof resource === "number" ? undefined : resource),
+      ),
     };
     bindings.set(key, binding);
   }

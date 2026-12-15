@@ -163,8 +163,8 @@ export function createMemoryWriteProvenanceObserver(params: {
           },
         ]
       : [];
-    if (host) {
-      for (const target of await prepareAgentWorkspaceMemoryHostTargets(host.hostPath)) {
+    const addHostTargets = async (hostPath: string) => {
+      for (const target of await prepareAgentWorkspaceMemoryHostTargets(hostPath)) {
         if (
           !targets.some(
             (current) =>
@@ -177,12 +177,21 @@ export function createMemoryWriteProvenanceObserver(params: {
             workspaceDir: target.hostRoot,
             resourceId: null,
             relativePath: target.relativePath,
-            readContent: () => readHostContent(host.hostPath),
+            readContent: () => readHostContent(hostPath),
           });
         }
-        targets.push({ ...target, readContent: () => readHostContent(host.hostPath) });
+        if (
+          !targets.some(
+            (current) =>
+              current.resourceId === target.resourceId &&
+              current.relativePath === target.relativePath,
+          )
+        ) {
+          targets.push({ ...target, readContent: () => readHostContent(hostPath) });
+        }
       }
-    }
+    };
+    if (host) await addHostTargets(host.hostPath);
     if (!params.resolveMemoryResource) return targets;
     const identified = await params.resolveMemoryResource(absolutePath);
     if (!identified || identified.version !== 1) return targets;
@@ -213,6 +222,7 @@ export function createMemoryWriteProvenanceObserver(params: {
           readContent: () => readHostContent(hostPath),
         });
       }
+      await addHostTargets(hostPath);
     }
     if (
       targets.some(

@@ -169,6 +169,11 @@ describe("host-owned workspace access", () => {
     await expect(prepareAttachments()).resolves.toBeUndefined();
   });
 
+  it("preserves unary array-callback declarations", () => {
+    [root].forEach(declareAgentWorkspaceAccess);
+    expectUnavailable();
+  });
+
   it("rejects duplicate ownership and revokes retained methods without affecting a replacement", async () => {
     const host = provider();
     const release = bindWorkspace(host);

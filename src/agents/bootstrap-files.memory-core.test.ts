@@ -56,7 +56,8 @@ it.each(["sandbox", "remote shared", "host", "disconnected host", "alternate hos
         runtime: createMemoryRuntime({ runInBackgroundContext: (run) => run() }),
       });
       const workspaceDir = path.join(tempRoot, "workspace");
-      await fs.mkdir(workspaceDir);
+      const siblingWorkspace = path.join(tempRoot, "sibling");
+      await Promise.all([workspaceDir, siblingWorkspace].map((root) => fs.mkdir(root)));
       await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "owner note");
       const hostBridge = createHostSandboxFsBridge(workspaceDir);
       const memoryResource = {
@@ -66,6 +67,15 @@ it.each(["sandbox", "remote shared", "host", "disconnected host", "alternate hos
       };
       const bridge = {
         ...hostBridge,
+        readFileWithSource: async (params: Parameters<typeof hostBridge.readFile>[0]) => {
+          const resolved = hostBridge.resolvePath(params);
+          const data = await hostBridge.readFile(params);
+          return {
+            data,
+            canonicalPath: await fs.realpath(resolved.hostPath!),
+            workspaceRelativePath: resolved.relativePath,
+          };
+        },
         resolvePath: (params: Parameters<typeof hostBridge.resolvePath>[0]) => {
           const resolved = hostBridge.resolvePath(params);
           return mode === "remote shared" ? { ...resolved, hostPath: undefined } : resolved;
@@ -77,15 +87,23 @@ it.each(["sandbox", "remote shared", "host", "disconnected host", "alternate hos
       };
       const bind = () => registerAgentWorkspaceAccess(workspaceDir, { memoryResource, bridge });
       let release = bind();
+      const releaseSibling = registerAgentWorkspaceAccess(siblingWorkspace, {
+        memoryResource: { ...memoryResource, id: "other-provider:shared" },
+        bridge,
+      });
       const toolWorkspace = mode === "alternate host" ? tempRoot : workspaceDir;
       const toolPath = mode === "alternate host" ? "workspace/MEMORY.md" : "MEMORY.md";
       const config = {
         agents: { defaults: { workspace: workspaceDir } },
         tools: { codeMode: false, toolSearch: false, exec: { applyPatch: { enabled: true } } },
       };
-      const load = async () =>
+      const load = async (selectedWorkspace = workspaceDir) =>
         (
-          await resolveBootstrapContextForRun({ workspaceDir, config, agentId: "main" })
+          await resolveBootstrapContextForRun({
+            workspaceDir: selectedWorkspace,
+            config,
+            agentId: "main",
+          })
         ).contextFiles
           .filter((file) => file.path.endsWith("MEMORY.md"))
           .map((file) => file.content);
@@ -118,10 +136,12 @@ it.each(["sandbox", "remote shared", "host", "disconnected host", "alternate hos
       const address = { workspaceDir, relativePath: "MEMORY.md" };
       try {
         expect(await load()).toEqual(["owner note"]);
+        expect(await load(siblingWorkspace)).toEqual(["owner note"]);
         if (mode === "disconnected host") release();
         await call(false, "write", { path: toolPath, content: "shared quarantine" });
         if (mode === "disconnected host") release = bind();
         expect(await load()).toEqual([]);
+        expect(await load(siblingWorkspace)).toEqual([]);
         expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
         expect(
           (await readMemoryArtifactProvenance({ ...address, resourceId: null }))?.originClass,
@@ -131,11 +151,16 @@ it.each(["sandbox", "remote shared", "host", "disconnected host", "alternate hos
         });
         expect(await readMemoryArtifactProvenance(address)).toBeUndefined();
         expect(
+          await readMemoryArtifactProvenance({ ...address, workspaceDir: siblingWorkspace }),
+        ).toBeUndefined();
+        expect(
           await readMemoryArtifactProvenance({ ...address, resourceId: null }),
         ).toBeUndefined();
         await call(true, "write", { path: toolPath, content: "reviewed owner note" });
         expect(await load()).toEqual(["reviewed owner note"]);
+        expect(await load(siblingWorkspace)).toEqual(["reviewed owner note"]);
       } finally {
+        releaseSibling();
         release();
       }
     }),

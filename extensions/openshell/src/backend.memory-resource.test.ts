@@ -37,6 +37,7 @@ it("identifies only the configured canonical workspace on the selected node", as
   let returnedId = nodeId;
   let code = 0;
   let canonicalRoot = "/agent/canonical";
+  const configuredWorkspace = { nodeId, remoteRoot: "/agent/canonical" };
   const run = sandboxMocks.runSshSandboxCommand.getMockImplementation()!;
   sandboxMocks.runSshSandboxCommand.mockImplementation(async (params) =>
     params.remoteCommand.includes("node identity --json")
@@ -55,7 +56,7 @@ it("identifies only the configured canonical workspace on the selected node", as
         plugins: {
           entries: {
             "file-transfer": {
-              config: { workspaces: { main: { nodeId, remoteRoot: "/agent/canonical" } } },
+              config: { workspaces: { main: configuredWorkspace } },
             },
           },
         },
@@ -83,11 +84,21 @@ it("identifies only the configured canonical workspace on the selected node", as
       relativePath: "MEMORY.md",
     });
     canonicalRoot = "/physical/canonical";
+    configuredWorkspace.remoteRoot = canonicalRoot;
+    await expect(resolve("/physical/canonical/MEMORY.md")).rejects.toThrow(
+      "must use its resolved root",
+    );
+    configuredWorkspace.remoteRoot = "/agent/canonical";
     await expect(resolve("/physical/canonical/MEMORY.md")).rejects.toThrow(
       "must use its resolved root",
     );
     expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
     canonicalRoot = "/agent/canonical";
+    configuredWorkspace.remoteRoot = "/alias/canonical";
+    await expect(resolve("/agent/canonical/MEMORY.md")).rejects.toThrow(
+      "must use its resolved root",
+    );
+    configuredWorkspace.remoteRoot = canonicalRoot;
     returnedId = "b".repeat(64);
     expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
     code = 1;

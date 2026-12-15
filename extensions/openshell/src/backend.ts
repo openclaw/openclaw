@@ -294,11 +294,7 @@ class OpenShellSandboxBackendImpl {
     const configured = asOptionalRecord(
       asOptionalRecord(fileTransfer?.workspaces)?.[workspace.agentId],
     );
-    if (
-      typeof configured?.remoteRoot !== "string" ||
-      path.posix.resolve(configured.remoteRoot) !== workspace.remoteRoot ||
-      typeof configured.nodeId !== "string"
-    ) {
+    if (typeof configured?.remoteRoot !== "string" || typeof configured.nodeId !== "string") {
       return undefined;
     }
     const resolved = await this.runRemoteShellScript({
@@ -313,6 +309,19 @@ class OpenShellSandboxBackendImpl {
       throw new Error("Could not resolve the OpenShell canonical workspace root");
     }
     if (!isOpenShellRemotePathInside(canonicalRoot, remotePath)) return undefined;
+    const configuredRoot = path.posix.resolve(configured.remoteRoot);
+    let canonicalConfiguredRoot = canonicalRoot;
+    if (configuredRoot !== workspace.remoteRoot) {
+      const resolvedConfigured = await this.runRemoteShellScript({
+        script: 'exec readlink -n -f -- "$1"',
+        args: [configuredRoot],
+        allowFailure: true,
+        signal,
+      });
+      canonicalConfiguredRoot = resolvedConfigured.stdout.toString("utf8");
+      if (resolvedConfigured.code !== 0 || canonicalConfiguredRoot !== canonicalRoot)
+        return undefined;
+    }
     const relativePath = normalizeMemoryArtifactRelativePath(
       path.posix.relative(canonicalRoot, remotePath),
     );
@@ -336,12 +345,12 @@ class OpenShellSandboxBackendImpl {
       throw new Error("Could not identify the OpenShell canonical workspace node");
     }
     if (identity.deviceId !== configured.nodeId) return undefined;
-    if (canonicalRoot !== workspace.remoteRoot) {
+    if (canonicalRoot !== workspace.remoteRoot || canonicalConfiguredRoot !== configuredRoot) {
       throw new Error("OpenShell canonical workspace must use its resolved root: " + canonicalRoot);
     }
     return {
       version: 1 as const,
-      id: JSON.stringify(["node", identity.deviceId, workspace.remoteRoot]),
+      id: JSON.stringify(["node", identity.deviceId, canonicalRoot]),
       relativePath,
     };
   }
