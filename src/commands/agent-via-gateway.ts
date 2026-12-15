@@ -742,8 +742,11 @@ async function agentViaGatewayCommandWithTransientRetries(
             ? "Gateway is restarting"
             : undefined;
       if (attempt === GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length || !failure) {
-        if (isGatewayTransportError(err) && (requestSent || !isRefusedGatewayAgentConnect(err))) {
-          const failureHint = err.kind === "timeout" ? "timed out" : "connection closed";
+        const unavailable =
+          isRefusedGatewayAgentConnect(err) || isRestartingGatewayAgentUpgrade(err);
+        if ((isGatewayTransportError(err) || unavailable) && (requestSent || !unavailable)) {
+          const timedOut = isGatewayTransportError(err) && err.kind === "timeout";
+          const failureHint = timedOut ? "timed out" : "connection closed";
           const acceptedRun = readCliGatewayRunFailure(err);
           const acceptedNote = acceptedRun ? ` (accepted run ${acceptedRun.runId})` : "";
           runtime.error?.(
