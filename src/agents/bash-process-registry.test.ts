@@ -146,6 +146,17 @@ it("observes a durable process while unrelated background commands keep finishin
   expect(observe).toHaveBeenCalledOnce();
 });
 
+it("counts a worker command collected in the child wake without inventing an answer", async () => {
+  const process = makeSession({ id: "collected" });
+  process.notifySessionTarget = { sessionKey: "worker", sessionId: "worker", generation: "worker" };
+  await markProcessAwaitedByYield(process, "initial");
+  beginNotifyOnExit(process);
+  const wait = waitForExecYieldWake("initial", "worker", "all");
+  acknowledgeNotifyOnExitFrom(process, undefined);
+  settleNotifyOnExit(process);
+  expect(await wait?.settled).toBe("silent");
+});
+
 it.each([
   ["polled", false, true],
   ["polled", true, "silent"],

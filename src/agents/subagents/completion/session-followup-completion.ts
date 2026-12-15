@@ -95,6 +95,13 @@ export function withFollowupSuccessor<T>(successor: FollowupSuccessor, run: () =
   return custody.run ? custody.run(invoke) : invoke();
 }
 
+function commandFailure(): FollowupReply {
+  return {
+    status: "error",
+    error: "The command did not resume the chat. Check its result before running it again.",
+  };
+}
+
 export class SessionFollowupCompletion<
   Request extends FollowupCompletionRequest = FollowupRequest,
 > implements FollowupCompletionOwner<Request> {
@@ -112,6 +119,7 @@ export class SessionFollowupCompletion<
   private cohort?: Cohort;
   private readonly result = createDeferredCore<FollowupReply>();
   private terminal?: FollowupReply;
+  private parallelCommands?: Promise<boolean | "silent">;
   private acceptedExecution = false;
   private taking = false;
   private consumed = false;
@@ -186,8 +194,25 @@ export class SessionFollowupCompletion<
     }
     this.execution.settled.resolve();
     if (this.terminal) {
-      this.result.resolve(this.terminal);
+      this.publish(this.terminal);
     }
+  }
+  private publish(reply: FollowupReply) {
+    if (!this.parallelCommands || reply.status !== "ok") {
+      this.result.resolve(reply);
+      return;
+    }
+    void this.parallelCommands.then((completed) => {
+      if (!this.signal.aborted) {
+        this.result.resolve(
+          !completed
+            ? commandFailure()
+            : completed === true
+              ? { ...reply, workerReplyVisible: true }
+              : reply,
+        );
+      }
+    });
   }
   ownsExecution(runId: string) {
     return !this.signal.aborted && this.execution.runId === runId;
@@ -299,34 +324,36 @@ export class SessionFollowupCompletion<
     if (reply.status === "ok" && reply.yielded) {
       const worker = "workerRequester" in this.request && this.request.workerRequester;
       const command =
-        !this.cohort &&
         "requesterSessionKey" in this.request &&
-        (this.request.requesterSessionKey === this.request.targetSessionKey || worker)
+        (worker ||
+          (!this.cohort && this.request.requesterSessionKey === this.request.targetSessionKey))
           ? waitForExecYieldWake(runId, this.request.targetSessionKey, this.signal, worker ? "all" : "first")
           : undefined;
-      if (command) {
+      if (command && this.cohort) {
+        this.parallelCommands = Promise.all([this.parallelCommands, command.settled]).then(
+          ([previous, current]) =>
+            previous === false || !current
+              ? false
+              : previous === true || current === true
+                ? true
+                : "silent",
+        );
+      } else if (command) {
         if (worker) {
           this.execution.ownsWake = command.ownsWake;
         }
         void Promise.all([this.execution.settled.promise, command.settled]).then(
           ([, completed]) => {
             if (this.ownsExecution(runId) && !this.cohort) {
-              this.result.resolve(
+              const visible = worker && completed === true;
+              this.publish(
                 completed
                   ? {
                       status: "ok",
-                      ...(worker && completed === true
-                        ? { workerReplyVisible: true as const }
-                        : {}),
-                      terminalReply: {
-                        disposition: worker && completed !== "silent" ? "empty" : "silent",
-                      },
+                      ...(visible ? { workerReplyVisible: true as const } : {}),
+                      terminalReply: { disposition: visible ? "empty" : "silent" },
                     }
-                  : {
-                      status: "error",
-                      error:
-                        "The command did not resume the chat. Check its result before running it again.",
-                    },
+                  : commandFailure(),
               );
             }
           },

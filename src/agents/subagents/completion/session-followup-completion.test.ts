@@ -233,6 +233,52 @@ const final = {
   replyText: "B_DONE",
 } as const;
 
+it.each(["child", "command"] as const)(
+  "waits for both worker obligations when %s finishes first",
+  async (first) => {
+    owner.request.workerRequester = createOperationalRunInstanceRef("coordinator");
+    const command = createProcessSessionFixture({ id: "parallel" });
+    command.notifySessionTarget = { sessionKey: "B", sessionId: "worker", generation: "worker" };
+    await markProcessAwaitedByYield(command, "first");
+    beginNotifyOnExit(command);
+    try {
+      const child = await yieldCohort();
+      const finishChild = async () => {
+        const next = successor(child);
+        await owner.prepareSuccessor(next);
+        adopt(next);
+        await owner.settle(
+          next.runId,
+          first === "child" ? final : { status: "ok", terminalReply: { disposition: "silent" } },
+        );
+        owner.finishExecution(next.runId);
+      };
+      const finishCommand = () => {
+        markExitNoticeAdopted(command, { silent: first === "child" });
+        settleNotifyOnExit(command);
+      };
+      let returned = false;
+      const result = owner.take().then((reply) => {
+        returned = true;
+        return reply;
+      });
+      const steps =
+        first === "child"
+          ? ([finishChild, finishCommand] as const)
+          : ([finishCommand, finishChild] as const);
+      await steps[0]();
+      await nextTurn();
+      expect(returned).toBe(false);
+      await steps[1]();
+      await expect(result).resolves.toMatchObject(
+        first === "child" ? final : { status: "ok", workerReplyVisible: true },
+      );
+    } finally {
+      settleNotifyOnExit(command);
+    }
+  },
+);
+
 it("hands the worker result from a resumed command to its committed child", async () => {
   owner.request.workerRequester = createOperationalRunInstanceRef("coordinator");
   const command = createProcessSessionFixture({ id: "before-child" });

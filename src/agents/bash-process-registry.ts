@@ -322,7 +322,7 @@ export function waitForExecYieldWake(
     wake.resolve(outcome);
   };
   let allDelivered = true;
-  let terminal: boolean | "silent" = false;
+  let terminal: true | "silent" = "silent";
   const observe = (session: ProcessSession) => {
     if (pending.has(session)) {
       return;
