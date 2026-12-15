@@ -271,6 +271,44 @@ after signing in through it, select that method in
 A command configured in `plugins.entries.acpx.config.agents.antigravity`
 replaces both launches.
 
+## Agent sessions in native chat
+
+A chat that uses an installed agent (an `acp-…` model) can continue a session
+that the agent saved itself, for example one you started in the agent's own
+terminal app. The commands need an owner or an `operator.admin` connection:
+
+- `/acpx threads [filter]` lists up to 10 of the agent's sessions for the chat's
+  working directory, with their titles, directories and update times. The filter
+  matches titles and session IDs.
+- `/acpx resume <session-id>` attaches the current chat to that session right
+  away and confirms it. Later messages continue it with the agent's own history.
+  OpenClaw does not resend this chat's earlier messages or its startup
+  instructions to the attached session, and does not import the agent's history
+  into the chat transcript.
+- `/acpx resume <session-id> --fork` forks the session first and attaches the
+  chat to the fork. The original session stays unchanged.
+
+The commands use the agent that the chat already runs. In a chat that has not
+used an agent yet, add `--agent <id>` (for example `--agent antigravity`); the
+reply lists the installed agents when it is missing. The attached session
+continues while the chat uses that agent.
+
+`/acpx resume` refuses while a turn is running in the chat; run it again when
+the turn finishes. The commands use the chat's working directory: the session's
+own directory, else the OpenClaw agent's configured `cwd`, else its workspace.
+The configured `cwd` is read from the `agents.entries` key that matches the
+OpenClaw agent id exactly; a key that differs only in letter case falls back to
+`agents.defaults.cwd` or the workspace.
+
+Listing and forking use the agent's `session/list` and `session/fork` support;
+an agent that does not advertise one replies that it does not support it.
+Attaching uses `session/resume` or `session/load`. `/new` and `/reset` start a
+fresh agent session as usual.
+
+When a chat's tool access is restricted, OpenClaw runs Antigravity in a private
+session store separate from the CLI's own sessions. Those turns continue their
+own private session rather than the attached one, and `/acpx` notes this.
+
 <a id="tool-profiles-for-native-chat-runtimes" />
 
 ## Permissions for native chat runtimes
@@ -443,6 +481,16 @@ This is an offline, crash-recoverable migration with atomic destination-file
 publication. Files and SQLite are not one atomic transaction. Interrupted repairs
 can be rerun: Doctor checks the existing destination and stored owner claim before
 finishing the metadata update and archiving the old persistent record.
+
+## Closed session records
+
+ACPX keeps one record file per native session in its state directory. When
+`session.maintenance.mode` is `enforce` (the default), the ACPX runtime deletes,
+when it first starts after a Gateway start (on the first ACP use), the records of
+closed sessions that were closed or last used more than
+`session.maintenance.pruneAfter` ago (default `30d`) and logs
+`pruned N closed ACPX session records`. Open sessions are never pruned, and
+ACPX event-stream files stay in place. Set `mode: "warn"` to keep every record.
 
 ## Plugin setup for acpx backend
 

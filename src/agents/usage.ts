@@ -11,6 +11,8 @@ export type ContextUsage = NonNullable<Usage["contextUsage"]>;
 
 export const USAGE_COST_COMPONENTS = ["input", "output", "cacheRead", "cacheWrite"] as const;
 
+export const COMPACTION_ATTEMPT_CUSTOM_TYPE = "openclaw.compaction-attempt";
+
 type PromptTokenDetails = {
   cached_tokens?: number;
   cache_write_tokens?: number;

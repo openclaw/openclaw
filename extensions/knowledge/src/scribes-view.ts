@@ -40,12 +40,10 @@ import {
 import {
   detectSources,
   isOn,
-  loadRuns,
   loadScribes,
   neededPluginState,
   type ScribeDetection,
   type ScribeJob,
-  type ScribeRun,
   type ScribeSnapshot,
 } from "./scribes-state.js";
 import { replacementButton, update, updateNotice, upgradeNotice } from "./scribes-updates.js";
@@ -223,15 +221,6 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
     }
   }
   const snapshot = selected && snapshots.find((entry) => entry.scribe.id === selected.id);
-  let runs: ScribeRun[] = [];
-  let runHistoryFailed = false;
-  if (snapshot?.job) {
-    try {
-      runs = await loadRuns(host, snapshot.job, agentId);
-    } catch {
-      runHistoryFailed = true;
-    }
-  }
   if (!live(n)) {
     return;
   }
@@ -249,14 +238,12 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   renderScribesTab(ui.scribesTab, snapshots.filter((entry) => isOn(entry.status)).length);
   s.scribesCountAgent = agentId;
   target.replaceChildren(
-    snapshot
-      ? detail(ui, snapshot, runs, detection, runHistoryFailed)
-      : list(ui, snapshots, detection),
+    snapshot ? detail(ui, snapshot, detection) : list(ui, snapshots, detection),
   );
 }
 
 export async function countScribesOn(host: Parameters<typeof loadScribes>[0], agentId: string) {
-  return (await loadScribes(host, agentId)).filter((entry) => isOn(entry.status)).length;
+  return (await loadScribes(host, agentId, "count")).filter((entry) => isOn(entry.status)).length;
 }
 
 export function renderScribesTab(tab: HTMLButtonElement, on: number) {
@@ -433,14 +420,9 @@ function availableRow(
   return row;
 }
 
-function detail(
-  ui: Page,
-  snapshot: ScribeSnapshot,
-  runs: ScribeRun[],
-  detection: ScribeDetection,
-  runHistoryFailed: boolean,
-) {
-  const { scribe, job, session, status } = snapshot;
+function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
+  const { scribe, job, session, status, runs = [] } = snapshot;
+  const runHistoryFailed = Boolean(job && !snapshot.runs);
   const host = ui.s.context.host;
   const { agentId, agentName, storeName } = pageNames(ui);
   const canAdmin = host.connection.canAdmin;
@@ -596,7 +578,7 @@ function detail(
   if (summary) {
     statusValue.append(el("span", ` · ${summary}`));
   }
-  const lastRun = runs[0];
+  const { lastRun } = snapshot;
   const facts: [string, string | Node][] = [[t("knowledge.scribes.facts.status"), statusValue]];
   if (job) {
     const scheduleValue = el("span", scheduleText(job.schedule), "scribe-status");

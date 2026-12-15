@@ -1,8 +1,12 @@
 import path from "node:path";
 import { Value } from "typebox/value";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { readGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
+import {
+  prepareReplySourceInput,
+  retireUnadoptedReplySource,
+} from "../../auto-reply/reply/reply-source-binding.js";
 import { updateSessionGoalObjective } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -12,6 +16,13 @@ import {
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sqliteSchedulerClock } from "../../infra/sqlite-maintenance-fixture.test-support.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import {
+  claimSessionControllerTask,
+  releaseSessionControllerClaim,
+  reserveSessionControllerSource,
+} from "../../sessions/session-controller.mailbox.js";
+import { createDiscordNativeCommandRegistry } from "../../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createCreateGoalTool, createGetGoalTool, createUpdateGoalTool } from "./goal-tools.js";
@@ -373,6 +384,66 @@ describe("goal tools", () => {
       expect(readGoal()?.status).toBe(row.refused ? "active" : "complete");
     },
   );
+
+  async function automaticGoal() {
+    const { options, scope, readGoal } = await createStoreConfig("agent:ops:main", {
+      goal: makeGoal({}),
+    });
+    const tool = createUpdateGoalTool({
+      ...options,
+      inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
+    });
+    return { scope, readGoal, tool, config: options.config };
+  }
+
+  it.each([
+    ["/think high please write the checklist", "text", true, "active"],
+    ["/think high\nExplain this code.", "text", true, "active"],
+    ["/think high", "text", true, "complete"],
+    ["/help Please explain", "text", true, "active"],
+    ["/help", "text", true, "complete"],
+    ["/status what's next?", "text", true, "active"],
+    ["/reset soft Verify the revised checklist", "text", true, "active"],
+    ["/goal status", undefined, false, "active"],
+    ["/goal status", "native", false, "complete"],
+  ] as const)("checks automatic completion with %s (%s)", async (body, source, text, expected) => {
+    const { scope, readGoal, tool, config } = await automaticGoal();
+    onTestFinished(resetPluginRuntimeStateForTest);
+    setActivePluginRegistry(createDiscordNativeCommandRegistry());
+    const { input } = await prepareReplySourceInput(
+      {
+        SessionKey: scope.sessionKey,
+        Body: body,
+        Surface: "discord",
+        CommandAuthorized: true,
+        CommandSource: source,
+      },
+      { ...config, commands: { text } },
+      undefined,
+    );
+    onTestFinished(() => retireUnadoptedReplySource(input));
+    await tool.execute("finish", { status: "complete" });
+    expect(readGoal()?.status).toBe(expected);
+  });
+
+  it("keeps the goal active for a visible task waiting to bind its reply source", async () => {
+    const { scope, readGoal, tool } = await automaticGoal();
+    const reserve = () =>
+      reserveSessionControllerSource(scope.sessionKey, {
+        policy: { mode: "followup" },
+        adapter: { scope: scope.storePath },
+      });
+    const active = await claimSessionControllerTask(reserve(), () => {});
+    const waiting = claimSessionControllerTask(reserve(), () => {}, "visible");
+    try {
+      const result = await tool.execute("early", { status: "complete" });
+      expect(result.details).toMatchObject({ status: "error" });
+      expect(readGoal()?.status).toBe("active");
+    } finally {
+      releaseSessionControllerClaim(active);
+      releaseSessionControllerClaim(await waiting);
+    }
+  });
 
   it("keeps missing-session failures on the generic error path", async () => {
     const dir = tempDirs.make();

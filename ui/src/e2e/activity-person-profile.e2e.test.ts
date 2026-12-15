@@ -822,6 +822,23 @@ suite.define(() => {
     }
   }
 
+  it("names the offline profile in search when a direct link has no matching chats", () =>
+    suite.withPage({ locale: "en-US", viewport: { width: 400, height: 900 } }, async ({ page }) => {
+      await openProfile(page, priya.id, "light");
+      await page.goto(
+        `${suite.server.baseUrl}activity/${priya.id}?type=automations&q=${encodeURIComponent(NO_MATCH)}`,
+      );
+      const profile = page.locator(".activity-profile");
+      await profile.locator(".activity-feed__empty").waitFor();
+      await expect
+        .poll(() => profile.locator(".activity-profile__label").textContent())
+        .toBe(names[priya.id]);
+      await expect
+        .poll(() => profile.getByRole("searchbox").getAttribute("aria-label"))
+        .toContain(names[priya.id]);
+      await capture(page, "offline-no-chats");
+    }));
+
   it("keeps the profile, its search and usage while a search matches nothing", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },

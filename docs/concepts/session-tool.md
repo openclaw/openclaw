@@ -260,9 +260,13 @@ session before display filtering and pagination. It is not a visible-message or
 runnable-job count. `items.length` is the visible count on this page. An empty
 `items` array can still have `nextBefore`; follow it to inspect older entries.
 Missing `nextBefore` means the inspected raw window is exhausted, not that all
-retained inputs were executable. Pending metadata neither authorizes replay nor
-blocks unrelated work. Execution still requires current admission and exact
-input custody.
+retained inputs were executable.
+
+When available, `pendingInputs.queuedCount` reports how many chat inputs the
+Gateway observed waiting in the queue, not just those on this page. A missing
+count means unknown. Zero does not rule out an active run or other unfinished
+work. Pending metadata neither authorizes replay nor blocks unrelated work.
+Execution still requires current admission and exact input custody.
 
 The returned view is intentionally bounded:
 

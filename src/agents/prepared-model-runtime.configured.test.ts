@@ -234,24 +234,18 @@ describe("configured catalog authority", () => {
   });
   it("preserves explicit authored prompt and native-window caps", () => {
     for (const limits of [{ contextTokens: 64_000 }, { contextWindow: 64_000 }]) {
-      const config: OpenClawConfig = {
-        models: {
-          providers: {
-            fixture: {
-              baseUrl: discovered.baseUrl,
-              models: [
-                modelDefinition("new-model", {
-                  name: "New model",
-                  reasoning: false,
-                  contextWindow: discovered.contextWindow,
-                  maxTokens: 4096,
-                  ...limits,
-                }),
-              ],
-            },
-          },
-        },
-      };
+      const config: OpenClawConfig = providerConfig("fixture", {
+        baseUrl: discovered.baseUrl,
+        models: [
+          modelDefinition("new-model", {
+            name: "New model",
+            reasoning: false,
+            contextWindow: discovered.contextWindow,
+            maxTokens: 4096,
+            ...limits,
+          }),
+        ],
+      });
       expect(budget([discovered], fallback, config)).toBe(64_000);
     }
   });
@@ -319,24 +313,18 @@ describe("configured catalog authority", () => {
         },
       ],
     });
-    const config: OpenClawConfig = {
-      models: {
-        providers: {
-          fixture: {
-            api: "openai-responses",
-            baseUrl: "https://catalog.fixture.invalid/v1",
-            models: [
-              modelDefinition("typed", {
-                name: "Configured",
-                baseUrl: "https://custom.fixture.invalid/v1",
-                reasoning: false,
-                maxTokens: 256,
-              }),
-            ],
-          },
-        },
-      },
-    };
+    const config: OpenClawConfig = providerConfig("fixture", {
+      api: "openai-responses",
+      baseUrl: "https://catalog.fixture.invalid/v1",
+      models: [
+        modelDefinition("typed", {
+          name: "Configured",
+          baseUrl: "https://custom.fixture.invalid/v1",
+          reasoning: false,
+          maxTokens: 256,
+        }),
+      ],
+    });
     const registry = ModelRegistry.create(AuthStorage.inMemory({}), "captured:typed-configured", {
       config,
       includePluginCatalogs: false,
