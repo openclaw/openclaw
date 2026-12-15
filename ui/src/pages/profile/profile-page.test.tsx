@@ -5,8 +5,6 @@ import type { UserProfile } from "../../../../packages/gateway-protocol/src/inde
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createApplicationConfigCapability } from "../../app/config.ts";
-// These tests own identity loading, not the lazy preference reader; settle that module at setup
-// so its cold transform cannot consume the one-second UI waits on a loaded CI runner.
 import "../../app/user-prefs-request.ts";
 import type { AuthenticatedUser } from "../../app/user-profile.ts";
 import { i18n, t } from "../../i18n/index.ts";
@@ -116,7 +114,6 @@ it("refreshes translated copy when the locale changes while mounted", async () =
     expect(page.querySelector("#settings-profile-identity h2")).not.toBeNull(),
   );
 
-  // Use unchanged copy: newly edited English intentionally falls back until translated.
   const title = page.querySelector("#settings-profile-identity h2");
   const englishTitle = title?.textContent?.trim();
 
@@ -156,7 +153,6 @@ it("renders identity before Usage statistics and opens the usage page", async ()
         "users.self",
         "users.listModelAccounts",
         "users.prefs.get",
-        // The Discord row and the Channel accounts list each read their status.
         "users.channelIdentity",
         "users.channelIdentity",
         "users.channelIdentity",
@@ -165,7 +161,6 @@ it("renders identity before Usage statistics and opens the usage page", async ()
     ),
   );
   const identity = page.querySelector("#settings-profile-identity");
-  // The GitHub row shows its status only; the explanation is under the section's "?".
   expect(identity?.textContent).toContain("Unavailable");
   expect(identity?.textContent).not.toContain("No single verified GitHub sign-in account");
   expect(
@@ -296,7 +291,6 @@ it("falls back to the text avatar when the hero image fails to load", async () =
   image?.dispatchEvent(new Event("error"));
   await waitForFast(() => expect(avatar.classList).toContain("is-fallback"));
 
-  // The shared avatar owner hides its retained image when it reveals the fallback.
   expect(avatar.querySelector(".identity-avatar__image")).toBe(image);
   expect(avatar.getAttribute("data-avatar-state")).toBe("failed");
   expect(avatar.classList).toContain("is-fallback");
@@ -496,7 +490,6 @@ it.each([
       avatarRevision: "retired",
     });
   }
-  // Settle the retired promise chain while the replacement RPC remains pending.
   await new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
   });
@@ -940,7 +933,6 @@ it("reconnects through the connection owner while retaining the last access summ
   flush();
   expect(page.querySelector(".settings-row__value")?.textContent).toBe("operator.read");
 
-  // Personal editing remains available when only session reads are granted.
   harness.emitHello(gatewayHelloForMethods([], ["operator.sessions.read"]));
   flush();
   expect(page.querySelector(".settings-row__value")?.textContent).toBe("operator.sessions.read");

@@ -150,7 +150,7 @@ function runSigningEnvironmentBlock(signIdentity: string) {
       "SIGN=1",
       "check_signing_keys() { return 0; }",
       fail,
-      block('if [ "$NO_SIGN" -eq 1 ]; then', "# 3) Package and sign"),
+      block('if [ "$NO_SIGN" -eq 1 ]; then', 'run_step "package app"'),
       'printf "%s\\n" "${SIGN_IDENTITY-<unset>}"',
     ],
     { SIGN_IDENTITY: signIdentity },
@@ -297,13 +297,14 @@ describe("scripts/restart-mac.sh", () => {
   });
 
   it("target-only mode refuses foreign app processes without broad cleanup", () => {
+    const initialTargetStart = script.indexOf('\nif [[ "$TARGET_ONLY" -eq 1 ]]; then');
     const initialTargetBlock = script.slice(
-      script.indexOf('if [[ "$TARGET_ONLY" -eq 1 ]]; then', script.indexOf("# 1)")),
-      script.indexOf("else", script.indexOf("# 1)")),
+      initialTargetStart,
+      script.indexOf("\nelse\n", initialTargetStart),
     );
     const switchTargetBlock = script.slice(
       script.indexOf('if [[ "$TARGET_ONLY" -eq 1 ]]; then', script.indexOf("APP_LAUNCH_ARGS")),
-      script.indexOf("# 4) Launch"),
+      script.indexOf('run_step "install packaged app"'),
     );
 
     expectContents(
@@ -351,7 +352,10 @@ describe("scripts/restart-mac.sh", () => {
         "set -euo pipefail",
         'ROOT_DIR="$PWD"',
         'run_step() { printf "%s\\n" "$1"; }',
-        block("# Bundle Gateway-hosted plugin assets.", 'if [ "$AUTO_DETECT_SIGNING"'),
+        block(
+          'if [[ "${OPENCLAW_MAC_REUSE_BUILD:-0}" != "1" ]]; then',
+          'if [ "$AUTO_DETECT_SIGNING"',
+        ),
       ],
       { OPENCLAW_MAC_REUSE_BUILD: reuse ? "1" : "0" },
     );
@@ -389,7 +393,7 @@ describe("scripts/restart-mac.sh", () => {
   });
 
   it("verifies the launched app through the chosen bundle executable", () => {
-    const verifyBlock = script.slice(script.indexOf("# 5) Verify the app is alive."));
+    const verifyBlock = script.slice(script.indexOf('run_step "launch app"'));
 
     expectContents(
       verifyBlock,

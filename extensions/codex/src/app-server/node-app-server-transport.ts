@@ -1,4 +1,3 @@
-/** A caller-owned app-server client over the placement's authorized node duplex. */
 import { EventEmitter, once } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -155,8 +154,6 @@ export function createCodexWorkerClientFactory(params: {
       },
     };
     const client = CodexAppServerClient.fromTransport(transport);
-    // Thread custody belongs to this physical client, but credentials stay on
-    // the worker. Later attempt initialization must not adopt Gateway auth.
     ensureCodexAppServerClientRuntime(client, { config: options?.config });
     trackIsolatedCodexAppServerClient(client);
     const unsubscribe = channel.onMessage(async (frame) => {
@@ -197,7 +194,6 @@ export function createCodexWorkerClientFactory(params: {
       assertCurrent();
       await client.initialize();
       assertCurrent();
-      // Verify the worker-owned account without resolving or transferring host credentials.
       await applyCodexAppServerAuthProfile({
         client,
         authProfileId: null,

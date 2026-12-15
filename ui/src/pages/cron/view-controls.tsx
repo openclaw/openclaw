@@ -43,7 +43,6 @@ export function NoticeBanner(props: { notice: string | null }) {
     </>
   );
 }
-/** Without a sidebar listing the automations, the page's own list is the way back. */
 export function BackRow(
   props: Pick<CronProps, "listsJobs" | "busy" | "toggleSavingJobId" | "onClosePanel">,
 ) {
@@ -77,8 +76,6 @@ export function AdminRequired(props: CronProps) {
     </>
   );
 }
-// Run now and pause/resume are visible controls (rows and detail header);
-// the menu only carries the low-traffic actions.
 export function JobMenu(props: CronJobActionProps & { job: CronJob }) {
   const id = createUniqueId();
   const displayName = () => props.job.displayName ?? props.job.name;
@@ -161,7 +158,6 @@ export function EnabledSwitch(
           if (props.canManage) {
             props.onToggle(props.job, checked);
           }
-          // Keep the switch on the saved definition until the Gateway confirms the change.
           return false;
         }}
       />

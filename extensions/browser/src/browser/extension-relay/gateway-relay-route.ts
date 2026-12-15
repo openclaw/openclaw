@@ -1,4 +1,3 @@
-/** Direct Gateway extension relay with in-band Browser Relay Authentication v2. */
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
@@ -117,7 +116,6 @@ async function prepareGatewayIngress(
   };
 }
 
-/** Handle the plugin-owned Gateway upgrade path. */
 export async function handleGatewayExtensionUpgrade(
   req: IncomingMessage,
   socket: Duplex,
@@ -135,8 +133,6 @@ export async function handleGatewayExtensionUpgrade(
   }
 
   const protocols = requestProtocols(req);
-  // Gateway records trusted-proxy attribution before plugin dispatch; direct harnesses
-  // outside the Gateway fall back to the raw peer.
   const source = resolveRequestClientIp(req) ?? "unknown";
   const token = readExtensionRelayToken();
   if (!token) {
@@ -170,8 +166,6 @@ export async function handleGatewayExtensionUpgrade(
             resource,
             removePreAuthGuard,
             prepareAuthenticated: async () => {
-              // The proof may finish while an operator rotates the host key. Never
-              // let an old authenticated socket lazy-start or claim a new bridge.
               assertAuthenticated();
               return await prepareGatewayIngress(
                 await resolveGatewayRelay(resource),
@@ -218,10 +212,7 @@ export async function handleGatewayExtensionUpgrade(
   }
   const authority = getBrowserRelayAuthV2Authority(token);
   getWss().handleUpgrade(req, socket, head, (ws) => {
-    // Pause before the first read tick, including upgrade-head bytes. Pausing
-    // after receiver events begin cannot hold already-buffered application frames.
     ws.pause();
-    // Borrowed ingress never passes through the local bridge's socket binding.
     ws.on("error", (err) => log.warn(`relay socket error: ${String(err)}`));
     if (!trackAuthenticatedRelaySocket(authority, ws)) {
       return;
@@ -233,7 +224,6 @@ export async function handleGatewayExtensionUpgrade(
         }
       })
       .catch(() => ws.close(1011, "Relay ingress unavailable"))
-      // Failure must also drain the closing handshake instead of stranding a paused peer.
       .finally(() => ws.resume());
     log.warn(`legacy extension authentication accepted for profile "${resolved.profileName}"`);
   });

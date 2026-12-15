@@ -9,7 +9,6 @@ import { createPublicSessionCardRenderer } from "./control-ui-public-session-car
 
 const rasterizerInput = vi.hoisted(() => vi.fn<(svg: string) => void>());
 
-// Inspect the production rasterizer input; the worker PNG test loads its own real module.
 vi.mock("@resvg/resvg-js", () => ({
   Resvg: class {
     constructor(svg: string) {

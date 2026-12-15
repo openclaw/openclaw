@@ -1,6 +1,10 @@
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  createSubagentStoreRunFixture,
+  persistRegistryFixture,
+} from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
@@ -16,6 +20,7 @@ import {
 } from "./session-event-prepared-row.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { readPreparedSessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
+import * as records from "./session-row-projection-record.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 
@@ -138,6 +143,40 @@ it.each(["replacement", "reset"])(
       {
         dropIfSlow: true,
         sessionEventSubscriptionKeys: [keys[0]],
+        prepareSessionProjection: expect.any(Function),
+      },
+    );
+  },
+);
+
+it.each(["agent.input.settled", "background-processes", "run-capacity", "subagent-status"])(
+  "invalidates the roster when %s row preparation fails",
+  async (reason) => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = "agent:main:run-status";
+    const projection = createSessionRowProjectionFixture({
+      cfg,
+      store: { [sessionKey]: { sessionId: "run-status", updatedAt: 1 } },
+    });
+    onTestFinished(() => projection.dispose());
+    const error = new Error("Synthetic row read failure");
+    const prepare = vi.spyOn(projection, "withPreparedExactRows").mockRejectedValueOnce(error);
+    const broadcastToConnIds = vi.fn();
+    const handler = createLifecycleEventBroadcastHandler({
+      broadcastToConnIds,
+      sessionEventSubscribers: { getAll: () => new Set(["viewer"]) },
+      getSessionRowProjection: () => projection,
+    });
+    await expect(handler({ sessionKey, reason })).rejects.toBe(error);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+      "sessions.changed",
+      { agentId: "main", sessionKey, reason, ts: expect.any(Number) },
+      new Set(["viewer"]),
+      {
+        dropIfSlow: false,
+        sessionEventSubscriptionKeys: [sessionKey],
         prepareSessionProjection: expect.any(Function),
       },
     );
@@ -343,4 +382,68 @@ it("keeps prepared exact rows and ancestors inside the synchronous publication",
       release();
     }
   });
+});
+
+it("resolves each requester once per ancestor walk during event publication", async () => {
+  await withOpenClawTestState(
+    {
+      scenario: "minimal",
+      env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" },
+    },
+    async () => {
+      const cfg = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(cfg);
+      const child = "agent:main:subagent:child";
+      const parent = "agent:main:parent";
+      const swarmParent = "agent:main:swarm";
+      for (const sessionKey of [child, parent, swarmParent]) {
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey },
+          { sessionId: sessionKey, updatedAt: 1 },
+        );
+      }
+      persistRegistryFixture(
+        new Map(
+          Array.from({ length: 100 }, (_, index) => {
+            const runId = `run-${index}`;
+            return [
+              runId,
+              createSubagentStoreRunFixture({
+                runId,
+                childSessionKey: child,
+                requesterSessionKey: parent,
+                collect: true,
+                swarmRequesterSessionKey: index % 2 ? parent : swarmParent,
+              }),
+            ];
+          }),
+        ),
+      );
+      const release = retainSessionListForegroundWork();
+      const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+      const reference = vi.spyOn(records, "parentReference");
+      try {
+        await projection.ensureMaterialized();
+        await withPreparedSessionEventRow(projection, child, "main", () => {});
+        reference.mockClear();
+        const published = vi.fn();
+        await withPreparedSessionEventRow(projection, child, "main", (_read, ancestors) => {
+          published(ancestors?.map((row) => row.key));
+        });
+        expect(published).toHaveBeenCalledExactlyOnceWith([parent, swarmParent]);
+        expect(reference).toHaveBeenCalledTimes(4);
+        expect(reference.mock.calls.map(([, key]) => key)).toEqual([
+          parent,
+          swarmParent,
+          parent,
+          swarmParent,
+        ]);
+      } finally {
+        reference.mockRestore();
+        await drainSessionEventPublications(projection);
+        projection.dispose();
+        release();
+      }
+    },
+  );
 });

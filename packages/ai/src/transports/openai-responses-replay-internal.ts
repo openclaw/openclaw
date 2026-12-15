@@ -22,6 +22,7 @@ import type { createResponsesPromptEgressObserver } from "./openai-responses-pro
 import { stripEncryptedReasoningContentFields } from "./openai-responses-replay-messages-internal.js";
 import {
   isResponsesServiceTierRejection,
+  lowerResponsesServiceTier,
   nextResponsesServiceTier,
 } from "./openai-responses-service-tier.js";
 import { log } from "./openai-transport-shared.js";
@@ -39,9 +40,7 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
 
 function isEmittedResponsesItem(item: unknown, failedSnapshot = false): boolean {
   return (
-    isRecord(item) &&
-    // Failed snapshots are not emitted; tool items can still own effects.
-    !(failedSnapshot && (item.type === "message" || item.type === "reasoning"))
+    isRecord(item) && !(failedSnapshot && (item.type === "message" || item.type === "reasoning"))
   );
 }
 
@@ -91,7 +90,6 @@ export function isResponsesItemConflict(error: unknown): boolean {
   return isRecord(error) && error.code === "item_conflict";
 }
 
-/** One repair budget and durable replay receipt shared by HTTP and WebSocket recovery. */
 export function createResponsesItemConflictRecovery(
   output: AssistantMessage,
   model: Model,
@@ -123,7 +121,6 @@ export function createResponsesItemConflictRecovery(
       return request;
     },
     reject(error: unknown) {
-      // Output may already own tool effects. Repair the next request without replaying this one.
       if (!anchor && isResponsesItemConflict(error)) {
         anchor = globalThis.crypto.randomUUID();
         recordOpenAIResponsesItemRecovery(output, model, options, anchor);
@@ -217,7 +214,6 @@ export async function createResponsesStreamWithRecovery(params: {
     let firstFrame = true;
     const decoder = decodeSseFrames((frame) => frame);
     try {
-      // Frame parsing stays synchronous within each read; this owner retains terminal draining.
       frames: for (let next = decoder.next(); !next.done;) {
         if (next.value === undefined) {
           next = decoder.next(await reader.read());
@@ -231,7 +227,6 @@ export async function createResponsesStreamWithRecovery(params: {
         let lf = frame.indexOf("\n");
         while (start < frame.length) {
           const end = cr < 0 ? (lf < 0 ? frame.length : lf) : lf < 0 ? cr : Math.min(cr, lf);
-          // The SDK strips one BOM per line; the decoder already handled the stream's first.
           const bom = !(firstFrame && start === 0) && frame.charCodeAt(start) === 0xfeff;
           const lineStart = bom ? start + 1 : start;
           start = end + (frame[end] === "\r" && frame[end + 1] === "\n" ? 2 : 1);
@@ -295,7 +290,6 @@ export async function createResponsesStreamWithRecovery(params: {
         next = decoder.next();
       }
     } catch (error) {
-      // Match SDK transport cancellation without swallowing provider API errors.
       if (
         error instanceof APIError ||
         !isRecord(error) ||
@@ -335,7 +329,6 @@ export async function createResponsesStreamWithRecovery(params: {
               bytes += value.byteLength;
             }
           } catch {
-            /* Disposal must not change the delivered terminal result. */
           } finally {
             cancel();
             reader.releaseLock();
@@ -358,15 +351,23 @@ export async function createResponsesStreamWithRecovery(params: {
   const recoverServiceTier = (
     attempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>,
     error: unknown,
+    phase: "request" | "stream",
   ): typeof attempt | undefined => {
-    if (
-      params.requestOptions?.signal?.aborted ||
-      !supportsNativeOpenAIResponsesEndpoint(params.model)
-    ) {
+    if (params.requestOptions?.signal?.aborted) {
       return undefined;
     }
     const tier = attempt.request.service_tier;
-    const next = nextResponsesServiceTier(tier, error, params.model);
+    const next = supportsNativeOpenAIResponsesEndpoint(params.model)
+      ? nextResponsesServiceTier(tier, error, params.model)
+      : phase === "request" &&
+          params.model.compat &&
+          "retryOnServiceTierNotAllowed" in params.model.compat &&
+          params.model.compat.retryOnServiceTierNotAllowed &&
+          error instanceof APIError &&
+          error.status === 400 &&
+          error.code === "service_tier_not_allowed"
+        ? lowerResponsesServiceTier(tier, params.model)
+        : undefined;
     if (!next || (tier !== "ultrafast" && tier !== "priority")) {
       return undefined;
     }
@@ -384,7 +385,6 @@ export async function createResponsesStreamWithRecovery(params: {
       if (cappedRequest !== attempt.request) {
         attempt = { kind: attempt.kind, request: cappedRequest };
       }
-      // Observer failures are not provider rejections and must never enter recovery.
       params.observePrompt?.(attempt.request, {
         egress: "responses-sdk",
         payloadVariant: attempt.kind,
@@ -409,7 +409,9 @@ export async function createResponsesStreamWithRecovery(params: {
             : data;
         return { stream, response, attempt };
       } catch (error) {
-        let nextAttempt = responseAccepted ? undefined : recoverServiceTier(attempt, error);
+        let nextAttempt = responseAccepted
+          ? undefined
+          : recoverServiceTier(attempt, error, "request");
         if (!nextAttempt && params.preserveReasoningChain) {
           throw error;
         }
@@ -458,7 +460,6 @@ export async function createResponsesStreamWithRecovery(params: {
       async *[Symbol.asyncIterator]() {
         let current = result;
         let outputObserved = false;
-        // Advance the source after rejection; retain the caller's one live parser and hooks.
         for (;;) {
           let rejectedEvent: unknown;
           let sourceError: unknown;
@@ -471,7 +472,6 @@ export async function createResponsesStreamWithRecovery(params: {
                 onError(error) {
                   sourceError = error;
                 },
-                // Closing can fail at the provider boundary too, independently of the hook.
                 async onClose(iterator) {
                   try {
                     await iterator?.return?.();
@@ -511,11 +511,10 @@ export async function createResponsesStreamWithRecovery(params: {
             }
             return;
           } catch (error) {
-            // Hook cancellation before output must not reissue an already-cancelled request.
             const nextAttempt =
               params.canRetryStream?.() === true && !params.requestOptions?.signal?.aborted
                 ? ((!outputObserved && (rejectedEvent !== undefined || sourceError === error)
-                    ? recoverServiceTier(current.attempt, error)
+                    ? recoverServiceTier(current.attempt, error, "stream")
                     : undefined) ??
                   (await resolveNextResponsesEncryptedContentAttempt(current.attempt, error, {
                     buildItemConflictRequest:

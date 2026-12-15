@@ -1,7 +1,6 @@
 import { SESSION_TITLE_TARGET_SELECTOR } from "../components/session-progress-hovercard-target.ts";
 import { markdownContentHtml, type MarkdownContent } from "./markdown-content.ts";
 
-/** A renderer supplies only the lifecycle of its retained media island. */
 export type MarkdownMediaRoot = {
   setConnected: (connected: boolean) => void;
   dispose: () => void;
@@ -130,7 +129,6 @@ function parseCanonical(
       fragment.append(node.data.slice(offset));
       node.replaceWith(fragment);
     }
-    // Within this parsed Markdown island, media cards are blocks even inside lists and quotes.
     for (const slot of slots.keys()) {
       const paragraph = slot.parentElement?.closest("p");
       if (!paragraph) {
@@ -199,8 +197,6 @@ function parseCanonical(
       return descriptor;
     });
   };
-  // Opaque prepared nodes are detached: descriptors must not retain the
-  // parsed tree through parent pointers after its content has been replaced.
   return children(template.content);
 }
 
@@ -236,7 +232,6 @@ function patchAttributes(
     if (name === "class") {
       const oldTokens = new Set(oldValue?.split(/\s+/).filter(Boolean));
       const tokens = new Set(value?.split(/\s+/).filter(Boolean));
-      // Canonical tokens keep their serialized order; reader-owned state survives.
       const retained = [...element.classList].filter(
         (token) => !oldTokens.has(token) && !tokens.has(token),
       );
@@ -252,7 +247,6 @@ function patchAttributes(
       element.setAttribute(name, value);
     }
   }
-  // An attribute added midway through a stream must take its one-shot position.
   if (before.map(([name]) => name).join("\0") !== after.map(([name]) => name).join("\0")) {
     const ordered = after.map(([name]) => [name, element.getAttribute(name)] as const);
     for (const [name] of ordered) {
@@ -266,7 +260,6 @@ function patchAttributes(
   }
 }
 
-/** Owns sanitized Markdown DOM, independently of the framework driving updates. */
 export class MarkdownDomReconciler {
   readonly #range: DomRange;
   #fragments: Fragment[] = [];
@@ -308,7 +301,6 @@ export class MarkdownDomReconciler {
     ) {
       return false;
     }
-    // Keep inline delimiters canonical: transient syntax can wrap, then shrink again.
     if (
       /[\n\r<>&`*_~[\]()!\\|]/u.test(source.slice(this.#source.length)) ||
       /[\uE000-\uF8FF]/u.test(source)
@@ -319,7 +311,6 @@ export class MarkdownDomReconciler {
       return true;
     }
     const preview = this.#findPreviewText(this.#tail.children);
-    // A closed emphasis/link/code leaf cannot own text following its closing delimiter.
     return Boolean(preview && this.#source.endsWith(preview.node.data));
   }
 
@@ -349,7 +340,6 @@ export class MarkdownDomReconciler {
       : undefined;
   }
 
-  /** Show safe text now; formatting still owns the canonical tree and the next update. */
   preview(source: string): void {
     if (!this.#previewText) {
       const preview = this.#findPreviewText(this.#tail!.children)!;
@@ -363,7 +353,6 @@ export class MarkdownDomReconciler {
 
   #clearPreview(): void {
     if (this.#previewText) {
-      // Reconcile from the visible text, without dirtying layout by restoring old bytes first.
       for (const node of this.#previewText.path) {
         node.canonical = undefined;
       }
@@ -372,7 +361,6 @@ export class MarkdownDomReconciler {
     }
   }
 
-  /** The caller must supply sanitized HTML and a collision-free media prefix. */
   update(
     messageKey: string,
     source: string,
@@ -397,13 +385,10 @@ export class MarkdownDomReconciler {
         ? stableHtml.slice(this.#stableHtml.length)
         : stableContent;
       if (this.#tail) {
-        // Promotion retains the same DOM owner and its reader state.
         const previous = this.#tail;
         previous.html = completed;
         this.#tail = undefined;
         if (tailHtml) {
-          // A cold live runtime first renders the whole reply in one island.
-          // Split its completed prefix without retiring the still-growing nodes.
           const completedNodes = parseCanonical(
             completed,
             media?.prefix ?? "",
@@ -448,7 +433,6 @@ export class MarkdownDomReconciler {
     this.#renderFragments(media);
   }
 
-  /** A standalone fragment uses the same canonical-tree and media ownership. */
   updateHtml(html: MarkdownContent, media?: MarkdownDomMedia, incremental = false): void {
     this.#clearPreview();
     let fragment = this.#fragments[0];
@@ -500,8 +484,6 @@ export class MarkdownDomReconciler {
     this.#usedSlots = new Set();
     const prefix = media?.prefix ?? "";
     for (const fragment of this.#fragments) {
-      // Retain the inputs separately so completed fragments need no combined key.
-      // Media policy still refreshes on every update.
       if (fragment.prefix !== prefix || fragment.parsedHtml !== fragment.html) {
         fragment.canonical = parseCanonical(
           fragment.html,
@@ -589,7 +571,6 @@ export class MarkdownDomReconciler {
     }
     if (source.text !== undefined) {
       const first = node.start.nextSibling;
-      // External highlighters can split or wrap text; repair only this range.
       if (first instanceof Text && first.nextSibling === node.end) {
         if (first.data !== source.text) {
           first.data = source.text;
@@ -620,11 +601,8 @@ export class MarkdownDomReconciler {
       clearRenderedRange(node);
       if (source.tag) {
         let content: Element | DocumentFragment;
-        // Serializing parsed HTML restores literal CRs; encode them before another parse.
         if (source.prepared) {
           const prepared = source.prepared;
-          // Consume the private parse once; remounts use pristine canonical HTML,
-          // never a node that live highlighting or decorations may have changed.
           source.prepared = undefined;
           content = prepared;
         } else {

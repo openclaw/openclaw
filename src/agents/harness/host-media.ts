@@ -6,7 +6,6 @@ import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 import { bindHarnessReplyMedia } from "./reply-media.js";
 
-/** Bind media capabilities to the same captured attempt policy and host lifetime. */
 export function bindHarnessMedia(params: {
   attempt: Partial<EmbeddedRunAttemptParams>;
   config?: OpenClawConfig;
@@ -40,7 +39,6 @@ export function bindHarnessMedia(params: {
     attempt.promptMode !== "none" &&
     (!attempt.permissionMode || attempt.permissionMode === "full") &&
     !resolveEffectiveToolFsWorkspaceOnly({ cfg: config, agentId: attempt.agentId });
-  // Selection supplies its already-resolved policy before handing the capability to the plugin.
   let inputReadAllowed = false;
   const prepareInputAttachments: AgentHarnessHostCapabilities["prepareInputAttachments"] =
     inputWorkspaceDir && inputTimeoutMs !== undefined

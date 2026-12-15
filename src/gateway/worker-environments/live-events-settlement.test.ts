@@ -111,7 +111,6 @@ it.each(["persisted", "failed", "revoked", "stopped"] as const)(
       });
       await emitted.promise;
       expect(phases).toEqual(["start", "end"]);
-      // A duplicate ACK must join the same accepted prefix without replaying it.
       let replaySettled = false;
       replay = receiver
         .apply({ identity, request: terminal, source, readAckedSeq: () => 0 })

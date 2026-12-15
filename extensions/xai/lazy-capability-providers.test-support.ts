@@ -105,7 +105,6 @@ export function createVoiceRequest(
 
 beforeEach(() => {
   const m = runtimeMocks;
-  // Refresh provider caches without reloading unchanged SDK dependencies.
   lazyProviderCase += 1;
   for (const value of Object.values(m)) {
     value.mockReset();

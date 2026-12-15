@@ -10,7 +10,6 @@ import { createStartupTestState, gatewayStartupOptions } from "./server-startup.
 import * as workers from "./server-worker-environment-startup.js";
 import { startClaimedGateway } from "./test-helpers.listener.js";
 
-// Prepare the cold module graph outside the real lock-wait proof.
 await import("./server-start.js");
 
 const recoveryOperations = [
@@ -64,7 +63,6 @@ it.for(["release", "exhaust", "fatal"] as const)(
       .mockImplementation(async () => {
         const startup = await load();
         const store = startup.placementStore;
-        // These stages run in order; each must independently recover from a real lock.
         for (const recovery of recoveries) {
           const { operation } = recovery;
           const contend = async <T>(recover: () => Promise<T>): Promise<T> => {
@@ -118,7 +116,6 @@ it.for(["release", "exhaust", "fatal"] as const)(
       }
       if (mode === "release") {
         await starting.then((value) => value.startupSettled);
-        // Recovery can outlive startup settlement; wait for traffic admission.
         await withinTest(ready.promise, signal);
         expect((await fetch(`http://127.0.0.1:${claim.port}/readyz`)).status).toBe(200);
       } else if (mode === "fatal") {

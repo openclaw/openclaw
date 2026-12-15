@@ -27,7 +27,6 @@ vi.mock("../logging/diagnostic-worker-gc-profile.js", async (importOriginal) => 
   captureWorkerGcProfiles: fixture.capture,
 }));
 vi.mock("node:trace_events", () => ({ getEnabledCategories: fixture.tracing }));
-// The memory-port consumer runs on the Gateway main thread; Vitest runs in a worker.
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,
@@ -187,11 +186,9 @@ it("warns through the memory port with parked-cell attribution, bounded cadence,
     });
     expect(JSON.stringify(fixture.warn.mock.calls)).not.toContain("sanitized-heap");
     expect(fixture.warn.mock.calls[2]![1].profileFiles).toHaveLength(2);
-    // The hourly admission resets even with no active cell; process tracing refuses capture.
     await collect(3_600_001, 0);
     fixture.tracing.mockReturnValue("v8");
     await collect(3_610_001, 101);
-    // A quiet window resets persistence; a later isolated storm cannot retire the worker.
     expect(retirements).toHaveLength(2);
     await vi.waitFor(() => expect(fixture.warn).toHaveBeenCalledTimes(5));
     expect(fixture.warn.mock.calls[4]![1]).toMatchObject({

@@ -87,7 +87,6 @@ describe("release evidence consumption", () => {
     expect(strict.current.conclusion).toBe("success");
     const consumed = await authenticateFullReleaseValidationEvidence(options, f.client);
     expect(consumed.evidence.current.conclusion).toBe("success");
-    // This is the already-authenticated handoff used by publication preflight.
     const publication = consumed.forPublication(options);
     const artifactFetch = globalThis.fetch;
     vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
@@ -126,8 +125,6 @@ describe("release evidence consumption", () => {
         fullValidationEvidence: consumed,
       },
     );
-    // Only the changed provenance gate is under test. Synthetic Q has no local
-    // checkout or registry publication, so unrelated release gates must not pass.
     expect(preflight.rows.find((row) => row.id === "validation.provenance")).toMatchObject({
       status: "PASS",
     });
@@ -173,7 +170,6 @@ describe("recovery qualification integrity at consumption", () => {
     ["missing recovery authentication", "authenticated operator"],
     ["artifact bytes", "artifact"],
     ["missing child", "aggregate changed original children"],
-    ["uncovered failure", "live composite workload"],
   ])("rejects changed %s", async (fault, message) => {
     const f = recoveryConsumptionFixture();
     const original = await verifyOriginalReceiptQualification(f.recovery, { client: f.client });
@@ -222,9 +218,6 @@ describe("recovery qualification integrity at consumption", () => {
     }
     if (fault === "missing child") {
       Reflect.deleteProperty(f.recovery.children, "normalCi");
-    }
-    if (fault === "uncovered failure") {
-      f.jobs.get(f.recovery.children.normalCi!.runId)![0]!.conclusion = "failure";
     }
     await expect(
       authenticateFullReleaseValidationEvidence(

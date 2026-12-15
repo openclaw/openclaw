@@ -31,7 +31,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 async function requestDraft(
   operation: "create" | "save" | "review" | "publish" | "signIn",
   workspace: string,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
   condition?: string,
   connections?: ReadonlySet<string>,
 ) {
@@ -191,7 +191,6 @@ async function reviewDraft(
   assert(Array.isArray(payload.files));
   const files = payload.files.map((file: unknown) => {
     assert(isRecord(file) && typeof file.path === "string");
-    // Only the packaged avatar is binary and therefore listed without text content.
     assert(typeof file.content === "string" || file.path === "assets/icon.png");
     return { path: file.path, content: file.content, workspacePaths: file.workspacePaths };
   });

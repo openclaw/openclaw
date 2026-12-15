@@ -9,9 +9,6 @@ type MemoryStatsRequest = {
   predicate: string;
 };
 
-// The child owns uncancellable native calls and only reads existing memory data. It takes
-// no custody lease, so it never writes into the table directory; `ltm optimize` prunes no
-// versions, so the files it reads survive compaction.
 export async function runMemoryStatsReader(
   loadLanceDbModule: typeof import("./lancedb-runtime.js").loadLanceDbModule,
 ): Promise<void> {

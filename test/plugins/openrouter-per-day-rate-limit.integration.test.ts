@@ -66,7 +66,6 @@ describe("OpenRouter per-day cap reaches the real retry owner", () => {
       expect(result.errorMessage).toContain("free-models-per-day-high-balance");
 
       expect(classifyAssistantFailoverReason(result, { providerOwner })).toBe("rate_limit");
-      // The retry owner consumes the raw assistant signal, not formatted display text.
       const retryMessage = buildAssistantFailoverSignal(result).message;
       expect(hasLongWindowRateLimitEvidence(retryMessage)).toBe(true);
     } finally {

@@ -177,7 +177,6 @@ export function installMcpAuthLoginSuite() {
     );
     vi.spyOn(mcpAuthLogoutHandlers, "mcp.authLogout").mockImplementation(async (request) => {
       logoutRequest = request;
-      // The handler has passed its synchronous checks before the test observes entry.
       const running = logout(request);
       logoutEntered?.resolve();
       await running;

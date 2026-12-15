@@ -386,15 +386,12 @@ export async function runBoundedInboundRsync(params: {
   );
   let quotaFailure: { error: unknown } | undefined;
   let pollIntervalMs = INBOUND_QUOTA_INITIAL_POLL_MS;
-  // Rsync reports logical updates, not partial files or retry residue. Back off
-  // the canonical tree scan, then always recheck once more before acceptance.
   try {
     while (!(await Promise.race([transferSettled, delay(pollIntervalMs).then(() => false)]))) {
       await assertInboundDirectoryQuota(params.destinationRoot, {
         bytes: params.totalByteLimit,
         entries: params.entryLimit,
       }).catch((error: unknown) => {
-        // Rsync renames temporary files during active scans; the final scan stays strict.
         if (!isMissingPathError(error)) {
           throw error;
         }

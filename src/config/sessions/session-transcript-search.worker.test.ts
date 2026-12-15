@@ -230,7 +230,6 @@ it("reuses completed readiness after idle writer eviction and observes a later t
       const nativeWriter = await openWriter.mock.results[0]!.value;
       const closeWriter = vi.spyOn(nativeWriter!, "close");
       try {
-        // Five stores exceed the idle writer limit; the first store retains only its reader.
         for (const peer of peers) {
           expect(await projectionWriter.readSessionTranscriptIndexStatus(peer.database)).toBe(
             false,
@@ -466,7 +465,6 @@ describe("search reader concurrency", () => {
               return worker;
             });
           let ownedLane: typeof historyLane | undefined;
-          // The pool captures its clock when constructed; no global lane is replaced.
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
           try {
             const lane = registerSessionTranscriptReaderLane("Surplus history fixture", (closed) =>
@@ -502,7 +500,6 @@ describe("search reader concurrency", () => {
               expect(terminate).toHaveBeenCalledOnce();
               await withinTest(exited, context.signal);
               expect(lane.pool.getSnapshot()).toMatchObject({ workers: 1, activeTasks: 1 });
-              // The primary is still occupied, so this retained reader must reopen on a new worker.
               expect(await read()).toMatchObject(expected);
               expect(lane.pool.getSnapshot()).toMatchObject({ workers: 2, workersCreated: 3 });
             } finally {
@@ -513,7 +510,6 @@ describe("search reader concurrency", () => {
           } finally {
             release.resolve();
             try {
-              // Closing cancels unfinished requests even when their fake deadlines have not fired.
               const closed = await Promise.allSettled(ownedLane ? [ownedLane.pool.close()] : []);
               await Promise.allSettled(pending);
               for (const reader of readers) {
@@ -577,7 +573,6 @@ it("keeps a one-shot CLI search open while its sibling endpoint retires", async 
           },
         },
       );
-      // Retirement must overlap the native database claim held across the host exchange.
       await withinTest(
         awaitGateBeforeSettlement(entered.promise, search, "Search ended before its host exchange"),
         signal,
@@ -620,7 +615,6 @@ it.each(["cache pressure", "a sibling error"])(
             }),
           ).rejects.toThrow("failed sibling");
         } else {
-          // Fill the 64-entry history cache while its oldest scope has an outstanding claim.
           let oldestIdle: typeof held.database | undefined;
           for (let index = 0; index < 64; index++) {
             const peerPath = state.statePath(`reader-${index}.sqlite`);
@@ -719,7 +713,6 @@ it("keeps a lean lane's read open while an idle sibling lane of the shared host 
           .getTrackedWorkerPoolSnapshot()
           .workerCensus.find((row) => row.kind === "shared-worker-host.worker.js"),
       ).toMatchObject({ count: 1, hostedEndpoints: 2 });
-      // The search holds its database scope across the host's candidate filter.
       const search = reading.run(
         { kind: "transcript-search", database, params: { ...request, filterCandidates: true } },
         {
@@ -815,5 +808,72 @@ it("releases a projection status execution when canceled during async capture", 
       database,
     );
     expect(result.hits).toMatchObject([{ messageId: "retained-message" }]);
+  });
+});
+
+it("deduplicates and batches cold archive authorization checks across unique session keys", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const storePath = state.statePath("cold-batch.sqlite");
+    const fixture = await searchFixture(
+      state,
+      "active-session",
+      "active-message",
+      "Cold batch needle",
+      storePath,
+    );
+    const database = fixture.database;
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      const insertNode = db.prepare(
+        `INSERT INTO session_nodes (
+          session_key, current_session_id, entry_json, updated_at
+        ) VALUES (?, ?, ?, ?)`,
+      );
+      const insertWindow = db.prepare(
+        `INSERT INTO session_windows (
+          session_id, session_key, created_at, updated_at, transcript_updated_at
+        ) VALUES (?, ?, ?, ?, ?)`,
+      );
+      const insertCold = db.prepare(
+        `INSERT INTO session_transcript_cold_archives (
+          session_id, generation, archive_name, archive_sha256, event_count,
+          raw_bytes, archive_bytes, last_seq, archived_at, storage
+        ) VALUES (?, 'gen-1', ?, ?, 1, 10, 10, 1, ?, 'file')`,
+      );
+      const digest = "0".repeat(64);
+      for (let keyIndex = 0; keyIndex < 40; keyIndex++) {
+        const sessionKey = `agent:main:cold-key-${keyIndex}`;
+        const archivesForKey = keyIndex < 20 ? 2 : 1;
+        const currentSessionId = `cold-${keyIndex}-0`;
+        insertNode.run(
+          sessionKey,
+          currentSessionId,
+          JSON.stringify({ sessionId: currentSessionId, updatedAt: 1 }),
+          1,
+        );
+        for (let archiveIndex = 0; archiveIndex < archivesForKey; archiveIndex++) {
+          const sessionId = `cold-${keyIndex}-${archiveIndex}`;
+          insertWindow.run(sessionId, sessionKey, 1, 1, 1);
+          insertCold.run(sessionId, `${sessionId}.zst`, digest, 1);
+        }
+      }
+    }, database);
+    const filterBatches: string[][] = [];
+    const result = await searchSessionTranscripts(
+      { ...fixture.request, sessionKeys: undefined, storePath: database.path },
+      database,
+      async (keys) => {
+        filterBatches.push([...keys]);
+        return keys.map((key) => {
+          const match = /^agent:main:cold-key-(\d+)$/.exec(key);
+          return match ? Number(match[1]) % 2 === 0 : true;
+        });
+      },
+    );
+    expect(result.hits).toMatchObject([{ messageId: "active-message" }]);
+    // 10 even keys with 2 archives (20) + 10 even keys with 1 archive (10) = 30
+    expect(result.archivedTranscriptsExcluded).toBe(30);
+    // First batch is all 40 unique cold keys in a single IPC round-trip (not 3 batches of 25).
+    expect(filterBatches[0]).toHaveLength(40);
+    expect(new Set(filterBatches[0]).size).toBe(40);
   });
 });

@@ -75,7 +75,6 @@ function dispatchFixture(child = settledChild()) {
   return { child, completeBatch, params: wakeParams(child, completeBatch) };
 }
 
-// The lifecycle owner records the transcript commit on the batch, as in production.
 const recordConsumption: Wake["recordRequesterDelivery"] = async (batch, fact) => {
   for (const entry of batch) {
     entry.delivery = { status: "pending", ...entry.delivery, requesterDelivery: fact };
@@ -308,7 +307,6 @@ describe("requester settle dispatch deadline", () => {
       throw error;
     });
     const run = () => withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params));
-    // Consumption prevents replay even when the requester execution subsequently fails.
     await expect(run()).resolves.toBe(true);
     expect(completeBatch).toHaveBeenCalledOnce();
     expect(completeBatch.mock.calls[0]?.[2]).toEqual(await deliver.mock.results[0]?.value);
@@ -497,7 +495,6 @@ describe("requester settle dispatch deadline", () => {
     readDescendantFacts
       .mockImplementationOnce(async () => ({ unsettled: false, active: 0 }))
       .mockImplementationOnce(async () => {
-        // This second read follows the real completion-findings preparation.
         prepared.resolve();
         await release.promise;
         return { unsettled: false, active: 0 };
@@ -516,10 +513,8 @@ describe("requester settle dispatch deadline", () => {
     );
     try {
       await prepared.promise;
-      // Keep the same row owner and terminal outcome: only latest-execution custody changes.
       child.killReconciliation = { killedAt: 3_000, supersededAt: 4_000 };
       release.resolve();
-      // The lifecycle owner yields on this type; an untyped error settled the batch undelivered.
       await expect(pending).rejects.toThrow(SubagentCompletionSourceChangedError);
       await expect(pending).rejects.toThrow(
         "Requester completion source changed before continuation admission.",
@@ -853,7 +848,6 @@ describe("requester settle dispatch deadline", () => {
         } else {
           stop.abort(new Error("requester stopped"));
         }
-        // The turn committed its input: it settles once, whatever the turn did next.
         await expect(wake).resolves.toBe(true);
         expect(startTurn).toHaveBeenCalledOnce();
         expect(deliver).toHaveBeenCalledOnce();

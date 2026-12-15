@@ -1,13 +1,3 @@
-// Progress-card writes through the real worker with 10,000 synthetic session rows.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/progress-card-assertion-measure.mjs
-//   --root <new-directory> --source <saved-progress-card-store.ts> --mode both|timing|allocation|count
-// Run five interleaved baseline/candidate pairs. Acceptance: fewer caller assertions,
-// lower allocation with identical revisions and no material CPU regression.
-// Both mode times an untraced pass, then samples a separate allocation pass.
-// Count mode instruments assertion entries separately from timing/allocation.
-// The source guard uses two real composed session-source wrappers over synthetic
-// live authority. This isolates composition cost; it is not full operator-policy
-// authorization or a whole-Gateway throughput measurement.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

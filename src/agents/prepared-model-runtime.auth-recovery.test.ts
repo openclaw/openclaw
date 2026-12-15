@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   getPreparedModelRuntimeMocks,
@@ -142,7 +141,6 @@ describe("configured plugin generation recovery", () => {
       source: "test",
       provider: instance.wrap(policy("Captured policy", "low")),
     });
-    // An activated Gateway registry has no prepared-owned disposal lifetime.
     const gateway = createPluginRegistryOwner(registry);
     markPluginRegistryActive(registry);
     const { snapshot } = await publishOwner(
@@ -178,7 +176,6 @@ describe("configured plugin generation recovery", () => {
       expect(snapshot.isCurrent()).toBe(false);
       expect(isPluginRegistryRetired(registry)).toBe(false);
       expect(readThinking()?.defaultLevel).toBe("low");
-      // Committing the Gateway successor, not staling the catalog, closes the lender.
       gateway.publish(ambient);
       expect(isPluginRegistryRetired(registry)).toBe(true);
       expect(readThinking).toThrow(PluginInstanceUnavailableError);
@@ -199,7 +196,6 @@ describe("configured plugin generation recovery", () => {
       bindPluginMetadataSnapshotCache(mocks.pluginMetadataSnapshot, cache);
       const { registry, instance } = registeredInstance("owned-retirement");
       if (source === "admitted registry") {
-        // An admitting Gateway link does not make this prepared instance its loan.
         const gatewayRegistry = createEmptyPluginRegistry();
         bindPluginRegistryGatewayOwner(registry, { current: () => gatewayRegistry });
       }
@@ -366,7 +362,6 @@ describe("auth publication generation recovery", () => {
               }),
           { code: "PLUGIN_REFRESH_FAILED", build },
         );
-        // Plugin JavaScript can attach objects even to the standard diagnostic fields.
         Object.defineProperties(failure, {
           name: { value: { build, toString: () => "RefreshFailure" } },
           message: { value: { build, toString: () => "refresh failed" } },
@@ -406,7 +401,6 @@ describe("auth publication generation recovery", () => {
         completed.push(await failPublication());
       }
       const control = new WeakRef({});
-      // JSC's conservative scanning may pin one build even after this timer hop.
       await new Promise<void>((resolve) => {
         setTimeout(() => {
           forceFullGc();
@@ -681,7 +675,6 @@ describe("auth publication generation recovery", () => {
   it.for(["default", "worker"] as const)(
     "recovers a %s owner stranded by an exhausted auth refresh at run admission",
     async (agentId) => {
-      // `worker` inherits `default` credentials, so one default-store write invalidates both.
       const { config, snapshot } = await publishOwner(["default", "worker"]);
       const owner = resolvePreparedModelRuntimeOwnerBySnapshot(snapshot)!;
       mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(
@@ -703,7 +696,6 @@ describe("auth publication generation recovery", () => {
         message: expect.stringContaining("after 2 fresh-generation retries"),
       });
       mocks.resolveAmbientCredentials.mockClear().mockImplementation(() => ({}));
-      // No reply dispatch runs first: OpenAI-compatible and worker turns admit runs directly.
       const acquire = () =>
         acquireAgentRunPreparedModelRuntime(fixture.agentInput(agentId, config), {
           catalogMode: "static",
@@ -717,7 +709,6 @@ describe("auth publication generation recovery", () => {
       }
       const recoveryBuilds = mocks.resolveAmbientCredentials.mock.calls.length;
       expect(recoveryBuilds).toBeGreaterThan(0);
-      // Once recovered, later turns reuse the committed generation instead of rebuilding.
       await (await acquire())[Symbol.asyncDispose]();
       expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(recoveryBuilds);
     },

@@ -146,7 +146,6 @@ describe("ConfigPage navigation", () => {
     expect(patchForm).toHaveBeenCalledWith(["tools", "profile"], "full");
     expect(removeFormValue).not.toHaveBeenCalled();
 
-    // Default clears the setting rather than writing a value the Gateway would have to interpret.
     select.value = "";
     select.dispatchEvent(new Event("change", { bubbles: true }));
     expect(removeFormValue).toHaveBeenCalledWith(["tools", "profile"]);
@@ -514,7 +513,6 @@ describe("ConfigPage model catalog lifecycle", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(reads).toHaveBeenCalledTimes(1);
 
-    // The application retires catalogs on publication; the next status poll reads that generation.
     invalidateChatMetadataStore(client);
     await vi.advanceTimersByTimeAsync(10_000);
     await expectModels(view, original);

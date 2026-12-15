@@ -32,8 +32,6 @@ import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isYieldedSubagentRun } from "./subagent-run-liveness.js";
 
-// A retired row retains only its exact source reference; the controller owns cleanup.
-// Empty weak slots prevent that runtime incarnation from adopting a replacement.
 const retiredExecutions = new WeakMap<object, RpcSourceRef | undefined>();
 
 export type CapturedSubagentExecution = {
@@ -42,7 +40,6 @@ export type CapturedSubagentExecution = {
   readonly execution: RpcSourceRef;
 };
 
-/** Captures the exact physical backend of a legacy row, not a replacement session. */
 export function captureSubagentEmbeddedExecution(entry: SubagentRunRecord) {
   if (resolveSubagentChildAuthority(entry).status === "mismatch") {
     return undefined;
@@ -55,7 +52,6 @@ export function captureSubagentEmbeddedExecution(entry: SubagentRunRecord) {
     : undefined;
 }
 
-/** Captures the exact controller source owned by the selected subagent run. */
 export function captureSubagentExecution(params: {
   entry: SubagentRunRecord;
   session: Pick<SubagentKillSession, "agentId" | "storePath" | "entry">;
@@ -105,13 +101,11 @@ export function captureSubagentExecution(params: {
   return { entry, runId: entry.runId, execution };
 }
 
-/** Validate the captured controller owner after its asynchronous cancellation cleanup. */
 export function assertCapturedSubagentExecutionCurrent(
   captured: CapturedSubagentExecution,
   selectedEntry: SubagentRunRecord,
 ): void {
   const input = captured.execution.input;
-  // Async cleanup keeps a consumed input resident until its settlement receipt completes.
   const cleanupSettled = input.phase === "consumed" && !input.mailbox.entries.includes(input);
   if (!cleanupSettled) {
     const entry = getCurrentSubagentRunOwner(subagentRuns, selectedEntry) ?? captured.entry;
@@ -127,7 +121,6 @@ export function assertCapturedSubagentExecutionCurrent(
   }
 }
 
-/** Retires the registry projection; controller source settlement retains physical cleanup. */
 export function retireSubagentGatewayBinding(observed: SubagentRunRecord): void {
   const entry = getCurrentSubagentRunOwner(subagentRuns, observed) ?? observed;
   retireRequesterFollowupAuthority(entry);
@@ -155,7 +148,6 @@ function hasRetainedControllerExecution(entry: SubagentRunRecord): boolean {
   return resolver ? getRpcSourceForGateway(current.runId, resolver) !== undefined : false;
 }
 
-/** A hidden subagent chat whose task ended: its scope keys and when it ended; undefined while it can still take a turn. */
 function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
   if (isDashboardSessionKey(childSessionKey)) {
     return undefined;
@@ -174,24 +166,16 @@ function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
     return undefined;
   }
   return {
-    // The row counts processes under the same keys, so whatever it counts is stopped.
     scopes: new Set(
       runs.flatMap((run) => [
         run.childSessionKey,
         ...(run.childSessionIdentity?.sessionId ? [run.childSessionIdentity.sessionId] : []),
       ]),
     ),
-    // A retained row can outlive a reset of its child key; later processes are not its own.
     endedAt: Math.max(...runs.map((run) => run.execution.endedAt ?? 0)),
   };
 }
 
-/**
- * A hidden subagent whose task ended (done, failed, killed, timed out) holds no process:
- * nothing would manage it. Derived from the stored rows on every registry publication, so
- * no end path can skip it. A yielded subagent keeps the command it waits on. Accepted edge:
- * a command that starts after the recorded end (a kill racing a spawn) is left running.
- */
 export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | undefined }) {
   const children = new Map<string, string | undefined>();
   for (const runId of event.runIds ?? []) {

@@ -1,4 +1,3 @@
-// Verifies config path normalization and platform-specific behavior.
 import "../test-utils/prepare-compiled-subprocesses.js";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
@@ -75,7 +74,6 @@ describe("materializeRuntimeConfig path normalization", () => {
         path.join(home, "sandbox-root"),
       );
 
-      // Non-path key => do not treat "~" as home expansion.
       expect(cfg.agents?.entries?.main?.identity?.name).toBe("~not-a-path");
     });
   });

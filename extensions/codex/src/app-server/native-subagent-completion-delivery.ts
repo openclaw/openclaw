@@ -28,7 +28,6 @@ type CompletionDeliveryDependencies = {
   releaseClientRetentionIfIdle: () => void;
 };
 
-/** Translates native lineage and subscription facts for the core completion owner. */
 export class CodexNativeSubagentCompletionDelivery {
   constructor(private readonly dependencies: CompletionDeliveryDependencies) {}
 
@@ -38,7 +37,6 @@ export class CodexNativeSubagentCompletionDelivery {
     }
     const registration = this.registration(state, child);
     if (!registration) {
-      // Stop still owns process cleanup when this child has no completion scope.
       if (!child.cancellationRequested) {
         this.dependencies.unregisterChild(child);
       }
@@ -172,7 +170,6 @@ export class CodexNativeSubagentCompletionDelivery {
         if (!consumed) {
           assertCurrent();
           if (this.hasHistoryOwner(state, child)) {
-            // Closing a retired one-shot client releases its foreground owner.
             this.dependencies.releaseClientRetentionIfIdle();
           }
         }

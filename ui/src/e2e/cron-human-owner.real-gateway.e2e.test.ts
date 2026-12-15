@@ -202,8 +202,7 @@ const suite = createControlUiE2eSuite({
         env: {
           VITEST: undefined,
           OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-          OPENCLAW_SKIP_CRON: "0", // This suite asserts a real scheduled occurrence.
-          // Keep the disposable loopback provider local, as in the quiet-automation fixture.
+          OPENCLAW_SKIP_CRON: "0",
           NO_PROXY: [process.env.NO_PROXY, "127.0.0.1", "localhost", "::1"]
             .filter(Boolean)
             .join(","),
@@ -314,8 +313,6 @@ const suite = createControlUiE2eSuite({
         }
         urls.push(url);
       }
-      // Seed historical definitions through the store owner before the isolated
-      // Gateway starts. No runtime authority or management decision is mocked.
       await withEnvAsync(instance.state.envVars, async () => {
         const jobs: CronStoredJob[] = ["legacy-ui-edit", "legacy-agent-edit"].map(
           (id): CronStoredJob => ({
@@ -545,7 +542,6 @@ suite.define(() => {
     });
     expect(saved.pendingOwnerProfileId).toBeUndefined();
     expect(saved.state.nextRunAtMs).toBe(due);
-    // No cron.run, forced tick, or post-transfer enable. Read actual run history after the due slot.
     await expect
       .poll(
         async () => {
@@ -586,7 +582,6 @@ suite.define(() => {
       payload: { kind: "agentTurn", message: "Send the hourly test ping." },
       delivery: { mode: "none" },
     });
-    // A successful pre-transfer run proves the provider and credential path are live.
     expect(
       await rpc(admin, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 }),
     ).toMatchObject({ run: { status: "ok" } });
@@ -594,8 +589,6 @@ suite.define(() => {
     expect(
       await readFile(path.join(instance.state.workspaceDir, "before-transfer.txt"), "utf8"),
     ).toBe("Authorized before transfer.");
-    // Hold a real provider response while an already-paused job is force-running.
-    // Transfer must retire that admitted occurrence before its next tool or model I/O.
     const activeRun = rpc(admin, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 });
     await expect.poll(() => heldProviderResponse !== undefined).toBe(true);
     await rpc(admin, "cron.update", { id: job.id, patch: { ownerProfileId: profiles[1] } });
@@ -666,13 +659,11 @@ suite.define(() => {
     await rpc(bob, "sessions.create", { key: sharedSession, agentId: "main" });
     for (const sessionTarget of ["isolated", `session:${sharedSession}`]) {
       await rpc(bob, "cron.update", { id: job.id, patch: { sessionTarget } });
+      const before = providerAuthorizations.length;
       expect(
         await rpc(bob, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 }),
-      ).toMatchObject({
-        run: { status: "error", error: expect.stringContaining("fresh execution authority") },
-      });
-      // Check only after the run settles: an enqueue acknowledgment cannot prove no I/O.
-      expect(providerAuthorizations).toEqual(Array(3).fill("Bearer synthetic-owner-test"));
+      ).toMatchObject({ run: { status: "ok" } });
+      expect(providerAuthorizations.slice(before)).toEqual(["Bearer synthetic-owner-test"]);
     }
 
     const boundWorkspace = path.join(instance.state.workspaceDir, "legacy-bound");
@@ -693,7 +684,6 @@ suite.define(() => {
       expect(await readFile(path.join(boundWorkspace, "executed.txt"), "utf8")).toBe(witness);
       expect(legacyModels).toEqual(["edited", "edited"]);
     };
-    // The same administrator edits a fresh legacy job through the actual page.
     await admin.goto(new URL("automations?job=legacy-ui-edit", urls[0]).toString());
     await waitForControlUiGatewayReady(admin);
     await admin.locator('[data-test-id="cron-edit"]').click();
@@ -741,12 +731,13 @@ suite.define(() => {
         "Agent-edited legacy job executed after " + operation + ".",
       );
     }
-    // Read the private execution envelope only after this disposable Gateway
-    // stops; public cron.get intentionally omits these authority fields.
     await instance.stopGateway();
     await withEnvAsync(instance.state.envVars, async () => {
       try {
         const stored = await loadCronStore(instance.state.statePath("cron", "jobs.json"));
+        expect(stored.jobs.find((entry) => entry.id === job.id)?.operatorSource).toMatchObject({
+          source: { kind: "gateway", snapshot: { profileId: profiles[2] } },
+        });
         for (const id of ["legacy-ui-edit", "legacy-agent-edit"]) {
           const saved = stored.jobs.find((entry) => entry.id === id)!;
           expect(saved).toBeDefined();
@@ -755,7 +746,13 @@ suite.define(() => {
           expect(saved.sessionTarget).toBe("session:" + legacyRunKey);
           expect(saved.scheduledToolPolicy).toEqual({ version: 1, mode: "trusted" });
           expect(saved.toolsAllowProvenance).toBeUndefined();
-          expect(saved.operatorSource).toBeUndefined();
+          if (id === "legacy-ui-edit") {
+            expect(saved.operatorSource).toMatchObject({
+              source: { kind: "gateway", snapshot: { profileId: profiles[0] } },
+            });
+          } else {
+            expect(saved.operatorSource).toBeUndefined();
+          }
         }
       } finally {
         closeOpenClawStateDatabaseForTest();

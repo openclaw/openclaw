@@ -1,17 +1,3 @@
-/**
- * Cold-navigation owner probe: compare the same query with and without the
- * lifecycle-owned native statement cache. Synthetic 12 KB assistant/tool events;
- * alternating AB/BA pairs, fresh connection per arm, two warmup events per arm.
- *
- * node --import ./scripts/tsx.mjs scripts/perf/cold-navigation-projection.mjs \
- *   --mode timing --iterations 1000 --pairs 5
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cold-navigation-projection.mjs \
- *   --mode allocation --iterations 500 --pairs 5
- *
- * Timing is untraced. Allocation uses a separate 32 KiB sampling pass including
- * collected objects. Output is JSON; navigation bytes must agree across arms.
- * This isolates statement preparation and does not replace the Doctor fixture run.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

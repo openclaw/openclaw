@@ -22,7 +22,6 @@ export function resolveChannelApprovalAdapter(
     !capability.native &&
     !capability.nativeAsync
   ) {
-    // Auth-only capabilities are valid plugin metadata but do not form a delivery adapter.
     return undefined;
   }
   return {

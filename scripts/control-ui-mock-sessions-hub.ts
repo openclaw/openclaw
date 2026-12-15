@@ -1,6 +1,5 @@
 import { createControlUiMockSessionRow as sessionRow } from "../ui/src/test-helpers/control-ui-mock-session-row.ts";
 
-/** Sessions hub fixture: realistic work sessions across agents, people, groups and origins. */
 function portrait(sky: string, ground: string, figure: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x2="0" y2="1"><stop offset="0" stop-color="${sky}"/><stop offset="1" stop-color="${ground}"/></linearGradient></defs><rect width="64" height="64" fill="url(#g)"/><circle cx="32" cy="26" r="11" fill="${figure}"/><path d="M10 64c2-14 11-21 22-21s20 7 22 21Z" fill="${figure}"/></svg>`;
 }
@@ -283,7 +282,6 @@ export function buildSessionsHubFixture(now: number) {
         ...by("jonas"),
       },
     ),
-    // The agent's main chat exists in every install; it sits with older work.
     sessionRow("agent:main:main", "Molty", now - 9 * DAY, { isMain: true }),
   ];
   const checkout = (

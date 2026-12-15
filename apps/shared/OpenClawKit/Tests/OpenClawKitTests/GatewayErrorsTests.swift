@@ -473,6 +473,25 @@ struct GatewayErrorsTests {
             "The TLS challenge came from a different host or port than the requested Gateway."))
     }
 
+    @Test func `a Gateway command is the fix unless the problem is the network's`() {
+        func problem(_ owner: GatewayConnectionProblem.Owner, command: String?) -> GatewayConnectionProblem {
+            GatewayConnectionProblem(
+                kind: owner == .network ? .connectionRefused : .pairingRequired,
+                owner: owner,
+                title: "Connection problem",
+                message: "Something is wrong.",
+                actionCommand: command,
+                retryable: owner == .network,
+                pauseReconnect: false)
+        }
+
+        #expect(problem(.gateway, command: "openclaw devices approve 7f3k").commandIsTheFix)
+        #expect(problem(.both, command: "openclaw devices approve 7f3k").commandIsTheFix)
+        // A refused port offers a new setup code as an alternate route; retrying stays the fix.
+        #expect(!problem(.network, command: "openclaw qr").commandIsTheFix)
+        #expect(!problem(.gateway, command: nil).commandIsTheFix)
+    }
+
     @Test func `untrusted TLS mismatch cannot be recovered in app`() {
         let error = GatewayTLSValidationError(
             failure: GatewayTLSValidationFailure(

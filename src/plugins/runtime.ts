@@ -9,6 +9,7 @@ import {
   trackAsyncWork,
 } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import {
   drainGlobalSingletonLifecycleState,
   resolveGlobalSingleton,
@@ -105,14 +106,12 @@ const loadPluginHostCleanupRuntime = createLazyRuntimeModule(
   () => import("./host-hook-cleanup.js"),
 );
 
-// Completed observations must not retain the retiring or successor registry's scope.
 function completedPluginRegistryRetirement(
   result: PluginHostCleanupResult,
 ): PluginHostRegistryRetirement {
   return async () => ({ ...result, failures: [...result.failures] });
 }
 
-/** Candidate retirement releases resources without changing committed session state. */
 export function disposePluginRegistryInstances(
   registryView: PluginRegistry,
   retained?: PluginRegistry | (() => PluginRegistry | null),
@@ -127,7 +126,6 @@ export function disposePluginRegistryInstances(
   const registry = getPluginRegistryResourceOwner(registryView);
   let wait = retirements.get(registry);
   if (!wait) {
-    // Revocation and admitted-work drains may overlap a successor config publication.
     const cfg = options?.cfg ?? getRuntimeConfigSnapshot() ?? undefined;
     const runContextCleanup = options?.runContextCleanup ?? preparePluginRunContextCleanup();
     const holders = options?.superseded
@@ -136,7 +134,6 @@ export function disposePluginRegistryInstances(
           return instance?.owner?.registry === registry ? [instance] : [];
         })
       : [];
-    // Admit initialization before its first await so the caller drains through instance cleanup.
     const initialize = () =>
       Promise.resolve()
         .then(() => waitForPluginCommandExecutions(registry))
@@ -170,7 +167,6 @@ export function disposePluginRegistryInstances(
           });
         });
     const initialized = trackAsyncWork(() => runContextCleanup(initialize));
-    // Cache initialization, not one caller's self-retirement acknowledgment.
     wait = async (observation) => {
       if (observation?.deferConsumers) {
         const deferredPluginIds = holders
@@ -183,7 +179,6 @@ export function disposePluginRegistryInstances(
       return (await (await initialized)?.(observation)) ?? { cleanupCount: 0, failures: [] };
     };
     retirements.set(registry, wait);
-    // Epoch abort observers can reenter retirement and must receive this same completion.
     if (options?.superseded) {
       supersedePluginRegistry(registry);
     } else {
@@ -213,7 +208,6 @@ function preparePluginRegistryRetirement(
   const work = new AsyncWorkScope();
   const completion = createDeferredCore();
   const pending = (state.retiredRegistryCleanups ??= new Map());
-  // Publish ownership before activation or retirement listeners can reenter clear.
   pending.set(completion.promise, { registry, work });
   void completion.promise.catch(() => {});
   const release = () => {
@@ -246,14 +240,11 @@ function preparePluginRegistryRetirement(
         release();
         return;
       }
-      // Close admission only after publishing its cleanup owner; admitted work still drains.
       if (!beforeDispose) {
         quiescePluginRegistry(registry);
       }
       void cleanup().then(release, (error: unknown) => {
         log.warn(`plugin host registry cleanup failed: ${String(error)}`);
-        // A failed prerequisite still owns live resources. Final close must retain
-        // shared state and report this failure instead of forgetting its predecessor.
         completion.reject(new PluginRuntimeCloseRetainedError(error));
       });
     },
@@ -268,7 +259,6 @@ function retirePluginRegistryIfUnused(
   preparePluginRegistryRetirement(registry, retained, true, beforeDispose)?.retireIfUnused();
 }
 
-/** Lifecycle callers observe the same teardown that publication started. */
 export async function waitForPluginRegistryRetirement(
   registry: PluginRegistry,
   options?: PluginHostRetirementOptions,
@@ -289,11 +279,12 @@ function syncPluginAgentEventBridge(): void {
     return;
   }
   const version = state.activeVersion;
-  // The registry can become active again after rollback. Bind callbacks to this cutover.
   const isLive = () => state.activeRegistry === registry && state.activeVersion === version;
   const deliver = (event: AgentEventPayload) => {
     if (isLive()) {
-      dispatchPluginAgentEventSubscriptions({ registry, event, isLive });
+      runInDetachedAsyncContext(() =>
+        dispatchPluginAgentEventSubscriptions({ registry, event, isLive }),
+      );
     }
   };
   const unsubscribeEvents = onAgentEvent(deliver);
@@ -359,7 +350,6 @@ export function restoreActivePluginRegistrySnapshot(snapshot: PluginRegistrySnap
   installActivePluginRegistry(snapshot);
 }
 
-/** Rolls back a staged registry without reactivating the prior committed generation. */
 export function rollbackStagedPluginRegistry(
   snapshot: PluginRegistrySnapshot,
   retainedRegistry = snapshot.activeRegistry,
@@ -372,12 +362,9 @@ export function rollbackStagedPluginRegistry(
   try {
     const installedVersion = installActivePluginRegistry({
       ...snapshot,
-      // Staging never retired the prior registry. Reactivating it here would mint a
-      // new epoch and revoke closures that remained authoritative through rollback.
       activateRegistry: false,
       retirePrevious: false,
     });
-    // The reloading Gateway need not own the process-default projection.
     adoptPluginRegistryRecords(retainedRegistry);
     return installedVersion;
   } finally {
@@ -406,7 +393,6 @@ function installActivePluginRegistry(
   state.workspaceDir = params.workspaceDir;
   state.runtimeSubagentMode = params.runtimeSubagentMode;
   if (registry && previousSnapshot.activeRegistry !== registry) {
-    // Retained instances can return with this registry; its old retirement selection cannot.
     retirements.delete(registry);
   }
   try {
@@ -429,7 +415,6 @@ function installActivePluginRegistry(
     }
     throw error;
   } finally {
-    // A stage preserves its predecessor for rollback. Recursive publication is best effort.
     if (params.retirePrevious === false) {
       retirement?.release();
     } else {
@@ -439,7 +424,6 @@ function installActivePluginRegistry(
   return installedVersion;
 }
 
-/** One Gateway owns the process registry; overlapping Gateways are best effort. */
 export function createPluginRegistryOwner(registry: PluginRegistry, workspaceDir?: string) {
   void workspaceDir;
   const owner: RegistryOwner = { activeRegistry: registry };
@@ -476,7 +460,6 @@ export function createPluginRegistryOwner(registry: PluginRegistry, workspaceDir
         }
       }),
     };
-    // Install the single-flight owner before preparation can invoke plugin code.
     owner.closing = closing;
     return closing;
   };
@@ -510,7 +493,6 @@ export function createPluginRegistryOwner(registry: PluginRegistry, workspaceDir
       const closing = beginClose();
       closing.promise ??= closing.preparation.then(async (memoryErrors) => {
         const previous = owner.activeRegistry;
-        // Memory preparation can be retried; disposal still joins inventory cleanup.
         let retirement: Promise<PluginHostCleanupResult> | undefined;
         const retire = () =>
           (retirement ??= Promise.resolve().then(async () => {
@@ -551,7 +533,6 @@ export function requireActivePluginRegistry(): PluginRegistry {
   return state.activeRegistry;
 }
 
-/** Binds unchanged direct SDK facades to the registry currently running synchronous register(). */
 export function withPluginRegistrationContext<T>(
   registry: PluginRegistry,
   pluginId: string,
@@ -574,12 +555,10 @@ export function getPluginRegistrationContext() {
   return state.registrationContext;
 }
 
-/** Keeps direct registration facades owned by the plugin whose synchronous register() is running. */
 export function resolveDirectPluginRegistrationOwner(ownerPluginId?: string): string | undefined {
   return state.registrationContext?.pluginId ?? ownerPluginId;
 }
 
-/** A failed plugin must not displace an earlier plugin's builder-local contribution. */
 export function assertDirectPluginRegistrationReplacement(
   existingOwnerPluginId: string | undefined,
   capability: string,
@@ -610,7 +589,6 @@ export function getActivePluginRegistryVersion(): number {
   return state.activeVersion;
 }
 
-/** Includes earlier cached or failed imports; metadata-only bundles never import runtime code. */
 export function listImportedRuntimePluginIds(): string[] {
   const imported = new Set(state.importedPluginIds);
   for (const plugin of state.activeRegistry?.plugins ?? []) {
@@ -637,7 +615,6 @@ export async function clearActivePluginRegistry(
   previousRegistry: PluginRegistry | null = state.activeRegistry,
 ): Promise<void> {
   const cfg = getRuntimeConfigSnapshot() ?? undefined;
-  // Final custody can end after projection was cleared; never erase an unrelated successor.
   if (state.activeRegistry === previousRegistry) {
     clearActivePluginRegistryState();
   }
@@ -651,7 +628,6 @@ export async function clearActivePluginRegistry(
         if (previousRegistry) {
           await waitForPluginCommandExecutions(previousRegistry);
           if (registryHasPluginHostCleanupWork(previousRegistry)) {
-            // Gateway shutdown releases runtime resources; only disable/removal erases session state.
             await cleanupWork.track(() =>
               disposePluginRegistryInstances(previousRegistry, () => state.activeRegistry, {
                 cfg,
@@ -660,14 +636,10 @@ export async function clearActivePluginRegistry(
           }
         }
       } finally {
-        // A cleanup timeout advances other hooks, but its actual descendants still own state.
         await cleanupWork.drain();
-        // Earlier hot publications returned before their retired owners finished cleanup.
         while (state.retiredRegistryCleanups?.size) {
           await Promise.all(state.retiredRegistryCleanups.keys());
         }
-        // A handler-triggered clear may publish a successor before its own drain settles.
-        // Never let the retired generation's tail erase that successor's host state.
         if (state.activeRegistry === null && state.activeVersion === clearVersion) {
           try {
             await drainGlobalSingletonLifecycleState("plugin-registry");
@@ -680,9 +652,7 @@ export async function clearActivePluginRegistry(
   state.commandRegistryClearTail = completion.catch((error: unknown) => {
     log.warn(`plugin registry clear failed: ${String(error)}`);
   });
-  // Publish the drain before synchronous retirement listeners can reenter.
   quiescePluginRegistry(previousRegistry);
-  // Reentrant commands and retired cleanup callbacks must not await their own pending attempt.
   if (
     isPluginCommandExecutionActiveHere() ||
     [...(state.retiredRegistryCleanups?.values() ?? [])].some(({ work }) =>
@@ -708,7 +678,6 @@ export function resetPluginRuntimeStateForTest(): void {
   markPluginRegistryRetired(clearActivePluginRegistryState());
   state.importedPluginIds.clear();
   void drainGlobalSingletonLifecycleState("plugin-registry");
-  // Keep the synchronous test reset aligned with clearActivePluginRegistry.
   clearPluginHostRuntimeState();
   clearPluginMetadataLifecycleCaches();
 }

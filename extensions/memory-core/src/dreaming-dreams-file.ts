@@ -127,8 +127,6 @@ export async function updateDreamsFile<T>(params: {
         shouldWrite?: boolean;
       };
 }): Promise<T> {
-  // Read and replace under the purge owner's lock so an awaited diary update
-  // cannot write a pre-deletion file snapshot back over the scrubbed contents.
   return await withMemoryWorkspaceLock(params.workspaceDir, async () => {
     const dreamsPath = await resolveDreamsPath(params.workspaceDir);
     const existing = await readDreamsFile(dreamsPath, params.workspaceDir);
@@ -183,10 +181,6 @@ function formatNarrativeDate(epochMs: number, timezone?: string): string {
     hour: "numeric",
     minute: "2-digit",
     hour12: true,
-    // Always include the timezone abbreviation so the reader knows which
-    // timezone the timestamp refers to.  Without this, users who haven't
-    // configured a timezone see bare times that look local but are actually
-    // UTC, causing confusion.
     timeZoneName: "short",
   };
   return new Intl.DateTimeFormat("en-US", opts).format(new Date(epochMs));
@@ -244,7 +238,6 @@ function normalizeDiaryBlockBody(block: string): string {
 
 function isOptionalDiaryContextReadError(err: unknown): boolean {
   const code = extractErrorCode(err);
-  // Optional prompt context may omit unreadable diaries; updates must preserve the failure.
   return (
     code === "EACCES" ||
     code === "EPERM" ||
@@ -346,7 +339,6 @@ function formatBackfillDiaryDate(isoDay: string): string {
   }
   const [, year, month, day] = match;
   const opts: Intl.DateTimeFormatOptions = {
-    // Preserve the source iso day exactly; backfill labels should not drift by timezone.
     timeZone: "UTC",
     year: "numeric",
     month: "long",
@@ -465,8 +457,6 @@ export async function appendNarrativeEntry(params: {
           ? (await readStore(params.workspaceDir, new Date(params.nowMs).toISOString())).entries
           : undefined;
       const currentDiary = new Set(getDiaryContextEntries(existing));
-      // The updater holds the purge lock. Model work ran outside it, so both
-      // staged inputs and prior diary quotes must survive until this commit.
       if (
         sourceKeys.some((key) => !currentSources?.[key]) ||
         params.recentDiaryEntries?.some((block) => !currentDiary.has(block))

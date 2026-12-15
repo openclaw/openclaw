@@ -65,9 +65,6 @@ async function removeDerivedWorkspaceDescendants(
     if (entry.isDirectory) {
       await removeDerivedWorkspaceDescendants(root, child, isRetainedInput, excludeBuildCaches);
       if ((await root.list(child)).length === 0) {
-        // This traversal only runs beneath a manifest non-directory replacing
-        // relativeDirectory. Every empty descendant belongs to that old namespace,
-        // and pruning it unconditionally keeps interrupted cleanup resumable.
         await root.remove(child);
       }
     }
@@ -119,7 +116,6 @@ export async function prepareNonDirectoryTargets(
 ): Promise<void> {
   const workspaceRoot = await openFsSafeRoot(root, { assertBeforeMutation: assertCurrent });
   const isRetainedInput = retainedInput ?? createStagedInputPathMatcher(workspaceRoot);
-  // Entries are an already-selected delta; an unchanged ownership marker may be absent.
   for (const entry of entries) {
     const stats = await fs.lstat(path.join(root, entry.path)).catch(async (error: unknown) => {
       if (
@@ -132,10 +128,6 @@ export async function prepareNonDirectoryTargets(
       throw error;
     });
     if (stats?.isDirectory() && !(await hasWorkspaceSymlinkAncestor(root, entry.path))) {
-      // Excluded descendants cannot fence a namespace replacement, but Git
-      // cannot replace their still-nonempty parent until they are removed.
-      // fs-safe binds traversal/removal to root-relative directory handles, so
-      // a symlink swap cannot redirect cleanup outside this workspace.
       await removeDerivedWorkspaceDescendants(
         workspaceRoot,
         entry.path,

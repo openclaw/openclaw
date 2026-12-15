@@ -294,7 +294,6 @@ async function withGatewayBuild(
   const root = fs.realpathSync(
     makeTempRoot({
       "package.json": '{"name":"locator-fixture","type":"module"}',
-      // Deliberately no source-text markers: module identity owns this locator.
       "src/cli/gateway-cli/run-command.ts": "export function register() { return 42; }",
       "entry.ts": entry,
     }),
@@ -318,7 +317,6 @@ async function withGatewayBuild(
   }
 }
 
-// Real emission protects filename, minification and source-map behavior together.
 describe("gateway run chunk metadata", () => {
   it("binds emitted bytes with sourcemaps", async () => {
     await withGatewayBuild(

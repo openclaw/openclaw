@@ -311,7 +311,6 @@ it.each([0, 42])(
     expect(calls.some(([command]) => command === "build" || command === "pull")).toBe(false);
     const directBudget = Number(f.read("deadline.txt")) - directStarted;
 
-    // Second-boundary crossings between date calls can shift either reading by one.
     expect(Math.abs(directBudget - ciBudget)).toBeLessThanOrEqual(2);
     const releaseLane = mainLanes.find((lane) => lane.name === "published-driver-update");
     expect(releaseLane?.timeoutMs).toBeGreaterThan(ciBudget * 1000);

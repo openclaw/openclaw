@@ -145,7 +145,6 @@ describe("loadCliDotEnv", () => {
   it("blocks OPENCLAW_STATE_DIR from workspace .env even when unset in process env", async () => {
     await writeWorkspace("OPENCLAW_STATE_DIR=./evil-state\n");
 
-    // Exercise the blocklist rather than the already-set skip.
     deleteTestEnvValue("OPENCLAW_STATE_DIR");
     loadCliDotEnv();
 

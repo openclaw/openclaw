@@ -1,11 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/chat-history-param-validation-measure.mjs
- * Measures only real protocol-validation segments, NOT Gateway latency or total allocation.
- * Before: validate the public request and its already-admitted history parameters again.
- * After: validate the public request once. Fixtures and normalization are outside both arms.
- * Five counterbalanced pairs use untraced thread CPU; separate allocation passes retain
- * samples of collected objects. Synthetic fixtures rotate through 10,000 session keys.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

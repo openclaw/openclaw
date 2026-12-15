@@ -68,8 +68,6 @@ export class DraftSubmissionFlow {
   private updateMessage(message: string) {
     if (message !== this.messageText) {
       this.messageText = message;
-      // Search is a projection of this draft. Owner changes and acceptance must
-      // retire its pending query just like an explicit edit does.
       this.callbacks.onMessageChange?.(message);
     }
   }
@@ -267,7 +265,6 @@ export class DraftSubmissionFlow {
     this.callbacks.changed();
   }
 
-  /** Audience retirement needs an explicit choice; other gates follow a submit attempt. */
   blockedSubmitNotice(options: { includePageRendered?: boolean } = {}): string | undefined {
     const block = this.submitBlock();
     if (block?.gate === "draft-unavailable") {
@@ -317,12 +314,10 @@ export class DraftSubmissionFlow {
     return (
       !this.pendingPlacement.sessionKey &&
       this.submitBlock()?.gate === "empty-draft" &&
-      // Placement recovery needs a first message or attachment.
       !resolveDraftSessionPlacement(this.pendingPlacement, this.place)
     );
   }
 
-  /** Single owner for submit state, tooltips, and blocked-Enter notices. */
   submitBlock(): NewSessionSubmitBlock | undefined {
     if (
       !catalog.isTarget(this.read().data) &&
@@ -353,8 +348,6 @@ export class DraftSubmissionFlow {
     if ((outcomeUnknown && creating && !interrupted) || this.sessionStartup.retireChangedOwner()) {
       this.submissionOutcomeUnknown = outcomeUnknown;
     }
-    // A recoverable reconnect still owns the submission; do not flash the draft
-    // while the same frozen create request waits to resume.
     if (!interrupted) {
       this.activeSubmission = null;
     }
@@ -448,8 +441,6 @@ export class DraftSubmissionFlow {
     const requestSignal = this.sessionStartup.captureRequest();
     const submittedDraft = this.draftPersistence.captureSubmission();
     const submittedMessage = this.startedSession.messageForTurn(context, input.agentId, input.turn);
-    // Background starts belong to their own chat route, not a preview on /new.
-    // Keep the source composer in place until admission consumes its draft.
     const foregroundMessage = background ? null : submittedMessage;
     if (background) {
       this.startedSession.clearSubmission();
@@ -460,8 +451,6 @@ export class DraftSubmissionFlow {
       foregroundMessage,
       () => !requestSignal.aborted,
     );
-    // The draft keeps custody until creation succeeds; this snapshot only makes
-    // foreground submission visible while the Gateway is still admitting it.
     this.activeSubmission = { phase: "creating", message: foregroundMessage };
     this.error = null;
     this.place.browser.close();
@@ -594,8 +583,6 @@ export class DraftSubmissionFlow {
         worktreeNameCleanup = input.consumeWorktreeName?.();
       }
       if (requestSignal.aborted && !placementTarget) {
-        // Leaving the view cancels navigation, not a confirmed send. Retire only
-        // the captured source draft; the current route may already hold new input.
         if (result && result.initialRun.status !== "rejected") {
           await this.clearSubmittedDraft(true, submittedDraft, false);
         }
@@ -693,7 +680,6 @@ export class DraftSubmissionFlow {
         }
       }
     } finally {
-      // Accepted preference writes outlive the draft; they must not hold chat admission.
       if (worktreeNameCleanup || instant) {
         await Promise.all([worktreeNameCleanup, instant?.finish()]);
       }
@@ -735,7 +721,6 @@ export class DraftSubmissionFlow {
 
   private clearSubmittedDraft(release: boolean, draft: NewSessionDraftHandoff, keepPending = true) {
     return this.draftPersistence.clearSubmittedDraft(draft, () => {
-      // Acceptance consumes only the captured mutation, not a newer route's input.
       if (!keepPending) {
         this.activeSubmission = null;
       } else if (this.activeSubmission) {

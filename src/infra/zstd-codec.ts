@@ -7,7 +7,6 @@ export type ZstdCodec = {
 
 let resolvedCodec: ZstdCodec | undefined;
 
-/** Share one codec instance across process-local readers and writers. */
 export function resolveZstdCodec(): ZstdCodec {
   return (resolvedCodec ??= {
     compress: (data, level, checksum) => {
@@ -28,7 +27,6 @@ export function resolveZstdCodec(): ZstdCodec {
           ? undefined
           : {
               maxOutputLength,
-              // Small bounded frames need no full default chunk; one spare byte avoids a full-chunk retry.
               chunkSize: Math.max(
                 zlib.constants.Z_MIN_CHUNK,
                 Math.min(zlib.constants.Z_DEFAULT_CHUNK, maxOutputLength + 1),

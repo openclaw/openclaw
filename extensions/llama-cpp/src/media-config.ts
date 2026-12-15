@@ -9,7 +9,6 @@ export const LLAMA_CPP_MEDIA_MAX_TOKENS = 2048;
 export const LLAMA_CPP_MEDIA_MAX_CHARS = 12_000;
 export const LLAMA_CPP_MEDIA_TIMEOUT_MS = 600_000;
 
-/** Managed media never sends image bytes to an external provider endpoint. */
 export function isManagedLlamaCppMediaProvider(provider: ModelProviderConfig | undefined): boolean {
   if (!provider?.localService || provider.request?.proxy?.mode === "explicit-proxy") {
     return false;
@@ -28,7 +27,6 @@ export function isManagedLlamaCppMediaProvider(provider: ModelProviderConfig | u
   }
 }
 
-/** Saved recipe selections, never inferred from an image's prompt or filename. */
 export function resolveLlamaCppMediaModels(
   provider: ModelProviderConfig | undefined,
 ): Record<LlamaCppMediaTask, string> | undefined {

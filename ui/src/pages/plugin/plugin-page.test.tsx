@@ -266,7 +266,6 @@ function setBundledLoad(load: Promise<BundledView>) {
 
 function interpretMockImportError(importError: Error) {
   const isStale = staleChunkReload.isStaleChunkImportError;
-  // Vitest wraps mock-factory failures; browsers reject import() with the original error.
   vi.spyOn(staleChunkReload, "isStaleChunkImportError").mockImplementation(
     (error): error is Error =>
       isStale(error) || (error instanceof Error && error.cause === importError),

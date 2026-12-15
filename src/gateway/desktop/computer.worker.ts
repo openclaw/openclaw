@@ -19,7 +19,6 @@ import {
   type ComputerHostOutput,
 } from "./computer-protocol.js";
 
-/** Private desktop process; shares node provider commands without a node connection. */
 async function runComputerHost(): Promise<void> {
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const requests = new Map<string, AbortController>();

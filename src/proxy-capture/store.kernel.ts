@@ -1,4 +1,3 @@
-// Connection-bound capture operations retain their caller's synchronous write admission.
 import fs from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -189,8 +188,6 @@ export class DebugProxyCaptureKernel {
         })
         .onConflict((conflict) => conflict.column("blob_id").doNothing()),
     );
-    // Prepare errors must precede payload compression and its creation timestamp.
-    // Size cache admission with source bytes so large payloads never retain a cached binding.
     this.runWrite(() =>
       executeWithCachedStatement(
         this.db,
@@ -214,9 +211,6 @@ export class DebugProxyCaptureKernel {
       return;
     }
     this.runWrite(() => {
-      // Capture can be invoked directly by provider seams before the top-level
-      // runtime initializes. Keep the shared-schema foreign key valid without
-      // making diagnostics break the request they are observing.
       const implicitSession = compileSqliteQueryBindings<CaptureEventRecord>((parameter) =>
         getNodeSqliteKysely<CaptureDatabase>(this.db)
           .insertInto("capture_sessions")
@@ -236,8 +230,6 @@ export class DebugProxyCaptureKernel {
         sessionParameters,
         (statement) => statement.run(...sessionParameters),
       );
-      // A concurrent purge can remove a payload before its event is recorded.
-      // Keep the inline preview instead of failing the observed request.
       let dataBlobId: string | null = null;
       if (event.dataBlobId) {
         const blob = compileSqliteQueryBindings<string>((parameter) =>
@@ -386,7 +378,6 @@ export class DebugProxyCaptureKernel {
             parameter((blobId) => blobId),
           ),
       );
-      // Prepare even without victims so native authorization failures still roll back metadata.
       const blobs = executeWithCachedStatement(
         this.db,
         compiled.sql,
@@ -422,7 +413,6 @@ export class DebugProxyCaptureKernel {
     const { events, sessions } = runSqliteImmediateTransactionSync(this.db, () =>
       this.deleteSessionMetadata(sessionIds),
     );
-    // Legacy files are removed only after metadata commits; file failures do not roll it back.
     const candidateBlobIds = blobRows
       .map((row) => row.blobId?.trim())
       .filter((blobId): blobId is string => Boolean(blobId));
@@ -441,7 +431,6 @@ export class DebugProxyCaptureKernel {
     return { sessions, events, blobs };
   }
 
-  // The statement executor leaves corruption recovery with the shared write owner or legacy caller.
   private countCaptureRows(table: keyof CaptureDatabase): number {
     const query = getNodeSqliteKysely<CaptureDatabase>(this.db)
       .selectFrom(table)
@@ -455,7 +444,6 @@ export class DebugProxyCaptureKernel {
   private readSessionDeletionBlobRows(sessionIds: string[]) {
     const kysely = getNodeSqliteKysely<CaptureDatabase>(this.db);
     const events = kysely.selectFrom("capture_events").where("session_id", "in", sessionIds);
-    // DISTINCT precedes trimming: colliding trimmed IDs retain separate cleanup attempts.
     const blobs = compileSqliteQueryBindings(() =>
       events.select("data_blob_id as blobId").distinct().where("data_blob_id", "is not", null),
     );
@@ -523,9 +511,6 @@ export function persistEventPayload(
   }
   const buffer = Buffer.isBuffer(params.data) ? params.data : Buffer.from(params.data);
   const previewLimit = params.previewLimit ?? 8192;
-  // Store the whole payload as a blob but keep a small UTF-8 preview inline for
-  // fast CLI listings and query output. write(), unlike end(), omits an incomplete
-  // trailing code point introduced by the byte cap instead of injecting U+FFFD.
   const blob = store.persistPayload(buffer, params.contentType);
   return {
     dataText: new StringDecoder("utf8").write(buffer.subarray(0, previewLimit)),

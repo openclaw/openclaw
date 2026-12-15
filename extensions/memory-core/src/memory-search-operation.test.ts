@@ -45,7 +45,6 @@ it("makes routed CLI recalls available to dreaming in the requested agent worksp
     record: createPluginRecord({ id: "memory-core", kind: "memory", memorySlotSelected: true }),
     register: plugin.register,
   });
-  // A live Gateway initializes state inside its plugin instance, never the library fallback.
   resetMemoryCoreDreamingStateForTests();
   const runtime = registry.registry.memoryCapabilities[0]?.capability.runtime;
   assert(typeof runtime?.searchForCli === "function");
@@ -83,7 +82,6 @@ it("makes routed CLI recalls available to dreaming in the requested agent worksp
       maxResults: undefined,
       minScore: undefined,
     });
-    // Read through the same durable store as a later dreaming sweep.
     await configureMemoryCoreDreamingStateForTests();
     const thresholds = { minScore: 0, minRecallCount: 3, minUniqueQueries: 3 };
     expect(await rankShortTermPromotionCandidates({ workspaceDir, ...thresholds })).toEqual([

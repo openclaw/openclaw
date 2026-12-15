@@ -1,4 +1,3 @@
-// Discovers bundled plugin source entries, package artifacts, and root excludes for builds.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,7 +15,6 @@ const TOP_LEVEL_PUBLIC_SURFACE_EXTENSIONS = new Set([".ts", ".js", ".mts", ".cts
 const BUNDLED_PLUGIN_BUILD_IDS_ENV = "OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS";
 /** @internal Shared repository-script contract. */
 export const DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV = "OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS";
-// Declaration caches must distinguish every selector that changes this entry graph.
 export const BUNDLED_PLUGIN_BUILD_ENV_NAMES = [
   BUNDLED_PLUGIN_BUILD_IDS_ENV,
   DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV,
@@ -127,7 +125,6 @@ function collectPluginCatalogSourceEntries(manifest) {
   );
 }
 
-/** Keep catalog declarations aligned with the artifact owner that emits their modules. */
 export function mapPluginCatalogEntries(manifest, mapEntry) {
   const result = { ...manifest };
   for (const field of CATALOG_ENTRY_FIELDS) {
@@ -138,7 +135,6 @@ export function mapPluginCatalogEntries(manifest, mapEntry) {
   return result;
 }
 
-/** Collect plugin source entry files declared by package and manifest metadata. */
 export function collectPluginSourceEntries(packageJson, manifest = {}) {
   const packageEntries = [
     ...(Array.isArray(packageJson?.openclaw?.extensions) ? packageJson.openclaw.extensions : []),
@@ -157,7 +153,6 @@ export function collectPluginSourceEntries(packageJson, manifest = {}) {
   ];
 }
 
-/** Select typed plugin contracts, not runtime loader sidecars or implementation helpers. */
 export function collectPluginDeclarationSourceEntries(packageJson, sourceEntries) {
   const entryName = (entry) =>
     entry.replace(/^\.\/(?:dist\/)?/u, "").replace(/(?:\.d)?\.[cm]?[jt]s$/u, "");
@@ -176,7 +171,6 @@ export function collectPluginDeclarationSourceEntries(packageJson, sourceEntries
   return sourceEntries.filter((entry) => publicNames.has(entryName(entry)));
 }
 
-/** Collect top-level public plugin surface files that should be built. */
 export function collectTopLevelPublicSurfaceEntries(pluginDir) {
   if (!fs.existsSync(pluginDir)) {
     return [];
@@ -225,8 +219,6 @@ function collectTrackedBundledPluginFiles(cwd) {
       relativeFile === "package.json" ||
       relativeFile === "openclaw.plugin.json" ||
       isTopLevelPublicSurfaceFile(relativeFile);
-    // Any existing tracked file establishes a known plugin directory. Once known,
-    // only metadata and top-level entry files affect its build inventory.
     if ((!relevant && filesByPlugin.has(dirName)) || !fs.existsSync(path.join(cwd, file))) {
       continue;
     }
@@ -264,7 +256,6 @@ function collectBundledPluginCandidates(cwd, extensionsRoot) {
     .toSorted((left, right) => left.dirName.localeCompare(right.dirName));
 }
 
-/** Share raw source discovery within one config evaluation; policy reads stay independent. */
 export function createBundledPluginBuildInventory(cwd = process.cwd()) {
   let candidates;
   return {
@@ -274,7 +265,6 @@ export function createBundledPluginBuildInventory(cwd = process.cwd()) {
   };
 }
 
-/** Collect all bundled plugin build entries for the current checkout. */
 export function collectBundledPluginBuildEntries(params = {}) {
   const cwd = params.cwd ?? process.cwd();
   const env = params.env ?? process.env;
@@ -362,7 +352,6 @@ export function collectBundledPluginBuildEntries(params = {}) {
   return entries.filter((entry) => filteredBuildIds.has(entry.id));
 }
 
-/** One source-checkout output plan for compilation, metadata, and readiness checks. */
 export function collectSourceCheckoutPluginBuildEntries(params = {}) {
   const env = params.env ?? process.env;
   const dockerSelected = parseDockerSelectedPluginBuildIdFilter(env);
@@ -381,8 +370,6 @@ export function collectSourceCheckoutPluginBuildEntries(params = {}) {
         !dockerSelected &&
         !NON_PACKAGED_BUNDLED_PLUGIN_DIRS.has(entry.id) &&
         (excluded.has(entry.id) || !shouldBuildBundledDistEntry(entry.packageJson));
-      // Docker-selected plugins belong to the unified ESM graph, irrespective
-      // of their standalone format. Never infer ownership from files left on disk.
       const runtimeFormat = isolated ? resolvePluginRuntimeFormat(entry.packageJson) : "esm";
       return Object.assign(entry, {
         isolated,
@@ -391,7 +378,6 @@ export function collectSourceCheckoutPluginBuildEntries(params = {}) {
     });
 }
 
-/** Retain plugin-owned Doctor checks independently of runtime installation. */
 export function collectRetainedDoctorBuildEntries(params = {}) {
   const cwd = params.cwd ?? process.cwd();
   const entries = {};

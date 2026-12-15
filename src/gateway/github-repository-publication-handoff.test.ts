@@ -1,4 +1,3 @@
-// Register shared transport mocks before publication owners load.
 // oxfmt-ignore
 import {
   SESSION_ID,
@@ -14,9 +13,6 @@ import {
   repositoryPublicationTestUrl as url,
 } from "./github-repository-publication.test-support.js";
 
-// The worker checkpoint is real: the worker snapshot program reads a cloud checkout, and the
-// checkpoint owner stages and accepts it. Publication then runs real Git against a local bare
-// remote; only the GitHub REST API is simulated.
 installGitHubPublicationTestHarness();
 
 const handoff = () =>

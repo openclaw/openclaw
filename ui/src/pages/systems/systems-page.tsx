@@ -53,7 +53,6 @@ export function SystemsPage(props: { controller: Systems; presented: boolean }) 
     return projection().read();
   };
   const inventoryRead = createSystemsRead(() => controller().inventoryRead);
-  // The systems owner starts and parks its Gateway polling with page visibility.
   createEffect(
     () => ({ controller: source(), presented: isPresented() }),
     ({ controller: active, presented }) => {
@@ -213,7 +212,6 @@ function SystemsDetails(props: { controller: Systems; row?: SystemsInventoryRow 
                         sessionKey: session.key,
                         preferenceDerivedFace: true,
                       };
-                      // Only the unqualified global key needs the shared owner-scope check.
                       return isUiGlobalSessionKey(session.key)
                         ? sessionNavigationTarget({ ...options, context: controller().context })
                         : sessionNavigationTarget({ ...options, ...navigation(), row: session });
@@ -294,7 +292,6 @@ function HostDesktopSetup(props: {
     if (!operation) {
       return;
     }
-    // Let the owner's admission publish before starting its optimistic presentation.
     await Promise.resolve();
     await presentEnable(operation);
   };
@@ -467,7 +464,6 @@ function SystemsWorkspace(props: {
             const show = !controller().statsVisible();
             controller().updatePresentation({ showStats: show });
             if (show) {
-              // Hidden stats aren't polled, so revealing them must not show an old sample.
               void controller().refreshTelemetry();
             }
           }}

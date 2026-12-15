@@ -53,8 +53,6 @@ vi.mock("../../config/io.js", async (importOriginal) => {
           if (!authoredConfig.config) {
             return io.readConfigFileSnapshot(...readArgs);
           }
-          // Pin only authored config input. Discovery, PG capture, Git paths and
-          // verification stay real, including on pre-fix builds with cold config IO.
           const { createTestConfigSnapshot } =
             await import("../../commands/test-runtime-config-helpers.js");
           return createTestConfigSnapshot(
@@ -222,10 +220,8 @@ describe.skipIf(!connection)("PostgreSQL Git backup discovery and verification",
     }
   }
 
-  // Vitest restores env stubs before every test, including the first.
   beforeEach(installFixtureEnvironment);
 
-  // The initial six-store export is shared fixture setup for refresh/history assertions.
   beforeAll(
     () =>
       lifetime.run(async () => {
@@ -239,7 +235,6 @@ describe.skipIf(!connection)("PostgreSQL Git backup discovery and verification",
     120_000,
   );
 
-  // Join the original body before Vitest resets its env or starts another owner.
   afterEach(() => lifetime.cleanup());
 
   afterAll(async () => {

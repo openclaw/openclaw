@@ -8,7 +8,6 @@ const USAGE =
   "Splits normalized chat JSONL (discrawl-normalize output) into one readable, line-stable transcript per UTC day,\n" +
   "with threads as sections. Days larger than --max-bytes (default 48000) split into parts at thread and message\n" +
   "boundaries. Writes <day>[-partN].txt, the day's rows as <day>.jsonl, and chunks.json describing every file.\n";
-/** Run the command; the help branch returns so stdout drains before Node exits. */
 async function run(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
     process.stdout.write(USAGE);
@@ -39,21 +38,17 @@ async function run(argv) {
   const bytes = (text) => Buffer.byteLength(text);
   const clock = (iso) => iso.slice(11, 16);
 
-  // Reads all rows in time order. Splits on \n only: message text may contain U+2028, which readline treats as a line break.
   async function readRows(filename) {
     const rows = new TextDecoder("utf-8", { fatal: true })
       .decode(await readFile(filename))
       .split("\n")
       .filter((line) => line.trim())
       .map((line) => JSON.parse(line));
-    // Reject rows without a usable UTC timestamp before sorting: a missing or
-    // null occurred_at would otherwise throw inside the sort key below.
     for (const row of rows) {
       if (!row.occurred_at?.endsWith("Z") || !Number.isFinite(Date.parse(row.occurred_at))) {
         throw new Error("Row " + row.id + " needs a UTC occurred_at");
       }
     }
-    // Ignore fractional padding without losing nanoseconds or changing the original timestamps.
     const timeKey = (row) => {
       const [seconds, fraction = ""] = row.occurred_at.slice(0, -1).split(".");
       return seconds + "." + fraction.replace(/0+$/, "");
@@ -62,9 +57,6 @@ async function run(argv) {
     return rows;
   }
 
-  // Gives each author and mentioned user a display label; display names shared by different IDs
-  // get an ID suffix. An author's own name wins over a name a mention carries, but a mention's
-  // name replaces an author shown only by ID.
   function userLabels(rows) {
     const names = new Map();
     for (const { payload } of rows) {
@@ -86,20 +78,16 @@ async function run(argv) {
     );
   }
 
-  // Caps a reply preview at 80 code units without cutting a surrogate pair in half.
   const quotePreview = (text) => {
     const cap = Math.min(text.length, 80);
     return text.slice(0, /[\uDC00-\uDFFF]/.test(text[cap] ?? "") ? cap - 1 : cap);
   };
 
-  // Discord and Slack user mentions (<@id>, <@!id>, <@id|label>) read as @label when the user
-  // authored a message in the export or a row names them.
   const withNames = (text, labels) =>
     text.replace(/<@!?([0-9A-Z]+)(?:\|[^>]*)?>/g, (mention, id) =>
       labels.has(id) ? "@" + labels.get(id) : mention,
     );
 
-  // Renders one message as transcript lines: time, author, reply target, then the text.
   function messageLines(row, byId, labels, day) {
     const { payload } = row;
     const author = labels.get(payload.author_id) + (payload.author_bot ? " (bot)" : "");
@@ -132,7 +120,6 @@ async function run(argv) {
     ];
   }
 
-  // Groups a day's messages into sections: the channel itself first, then each thread by first message.
   function sections(dayRows, labels) {
     const groups = new Map();
     for (const row of dayRows) {
@@ -159,7 +146,6 @@ async function run(argv) {
     ];
   }
 
-  // Keep sections together when they fit, and split larger sections only between messages.
   function pack(dayRows, byId, labels, day) {
     const groups = sections(dayRows, labels).map((section) => ({
       title: section.title,
@@ -207,13 +193,11 @@ async function run(argv) {
             prefix = index === 0 ? heading : ["", "## " + section.title + " (continued)"];
             prefixSize = bytes(prefix.join("\n") + "\n");
           }
-          // An indivisible message may exceed the limit, but never shares that part with another.
           current.lines.push(...prefix, ...block.lines);
           current.rows.push(block.row);
           current.size += prefixSize + block.size;
         }
       }
-      // Multipart headers and a wider final count can change the available body budget.
       if (
         (partCount === 1 && parts.length > 1) ||
         String(parts.length).length > String(partCount).length
@@ -225,7 +209,6 @@ async function run(argv) {
     }
   }
 
-  // Writes the day's transcript parts and raw rows, returning their chunk descriptions. Labels cover the whole export.
   async function writeDay(day, dayRows, byId, labels) {
     const parts = pack(dayRows, byId, labels, day);
     const raw = dayRows.map((row) => JSON.stringify(row)).join("\n") + "\n";

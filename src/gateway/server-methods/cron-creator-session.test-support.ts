@@ -78,7 +78,6 @@ export function registerCronCreatorSessionTests(fixture: {
       expect(options).not.toHaveProperty("createdActor");
     } else {
       expect(options.skillLibrarySelections).toEqual([]);
-      // Historical isolation identity is retained, but no human initiated this runtime call.
       expect(options.createdActor).toEqual({
         ...creator,
         delegatedBy: { type: "agent", id: "ops" },

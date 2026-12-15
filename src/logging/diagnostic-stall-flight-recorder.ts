@@ -18,7 +18,6 @@ import {
 
 const WINDOW_MS = 5_000;
 
-/** Retain bounded native profiles or interrupted stacks without a debugger listener. */
 export function createStallFlightRecorder(warn: (message: string) => void) {
   const packageRoot = isMainThread
     ? resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })
@@ -53,8 +52,6 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
     }
     const captureStartedAt = performance.now();
     if (!native) {
-      // Node 24's native profiler ignores interval/buffer options. Interrupt only
-      // to snapshot the executing stack, without enabling a profiler or debugger.
       if (
         (requestedAt !== undefined &&
           (captureStartedAt - requestedAt > 100 || !kernel?.isCurrentBeat(beat))) ||
@@ -96,10 +93,8 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
       return undefined;
     }
     const old = active;
-    // Keep the native code map and sampler alive; restarting the last profile scans the heap.
     active = start();
     startedAt = performance.now();
-    // Native endTime precedes serialization; anchoring afterward shifts samples forward.
     const endedAt = performance.now();
     const json = old.stop();
     const current = { json: json.length <= MAX_PROFILE_BYTES ? json : undefined, endedAt };
@@ -119,8 +114,6 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
         active = start();
         startedAt = performance.now();
       }
-      // Inspector interrupts capture bounded evidence while ordinary JS is stuck.
-      // Parsing and output stay in the observer; no inspector listener is opened.
       Object.defineProperty(globalThis, captureSymbol, { configurable: true, value: capture });
     }
   } catch {

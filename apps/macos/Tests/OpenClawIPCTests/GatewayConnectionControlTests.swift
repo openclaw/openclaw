@@ -1952,6 +1952,42 @@ extension GatewayConnectionControlTests {
         }
         """.utf8)
     }
+
+    @Test func `rejected token stops health and config requests until the token changes`() async throws {
+        let url = try #require(URL(string: "ws://127.0.0.1:49230"))
+        let source = GatewayConnectionEndpointSource(url: url, token: "wrong-shared-token")
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+                guard sendIndex > 0, let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
+                socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
+            }, receiveHook: { socket, receiveIndex in
+                if receiveIndex == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                let id = socket.snapshotConnectRequestID() ?? "connect"
+                return .data(source.snapshot().config.token == "wrong-shared-token"
+                    ? GatewayWebSocketTestSupport.connectAuthFailureData(
+                        id: id, detailCode: GatewayConnectAuthDetailCode.authTokenMismatch.rawValue)
+                    : GatewayWebSocketTestSupport.connectOkData(id: id))
+            })
+        })
+        let connection = GatewayConnection(
+            testEndpointProvider: { source.snapshot() },
+            sessionBox: WebSocketSessionBox(session: session))
+
+        await #expect(throws: GatewayConnectAuthError.self) { try await connection.healthOK(timeoutMs: 1000) }
+        #expect(await connection.configuredClientRejectedCredentials())
+        // The control channel health check and the node's main-session-key read both reuse this
+        // connection; neither may resend the rejected token.
+        #expect(await connection.refreshMainSessionKey(timeoutMs: 1000) == "main")
+        await #expect(throws: GatewayConnectAuthError.self) { try await connection.healthOK(timeoutMs: 1000) }
+        #expect(session.snapshotMakeCount() == 1)
+
+        source.setEndpoint(GatewayConnection.EndpointSnapshot(
+            config: (url, "correct-shared-token", nil), routeAuthority: nil))
+        #expect(try await connection.healthOK(timeoutMs: 1000))
+        #expect(session.snapshotMakeCount() == 2)
+        #expect(await !connection.configuredClientRejectedCredentials())
+        await connection.shutdown()
+    }
 }
 
 @Suite(.serialized) struct ConnectSnapshotStoreGenerationTests {

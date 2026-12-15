@@ -7,6 +7,7 @@ import { createCronExecutionId } from "../run-id.js";
 import { failureNotificationDeliveryFromJobState } from "../service/failure-alerts.js";
 import {
   isJobEnabled,
+  isRecurringTimeSchedule,
   recomputeJobNextRunAtMs,
   resolveCronRestartRetryAtMs,
 } from "../service/jobs-scheduling.js";
@@ -24,6 +25,7 @@ import {
   recordCronRunInDatabase,
   recordSkippedCronRequestInDatabase,
 } from "./run-history.kernel.js";
+import { resolveCompletedCronDeliveryInDatabase } from "./run-receipt-delivery.js";
 import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
 import type { CronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -77,7 +79,6 @@ function recordInterruptedRun(params: {
   return interrupted;
 }
 
-/** Startup owns abandoned rows; there is no live foreign Cron owner to negotiate with. */
 export function recoverCronJobInDatabase(
   params: {
     state: CronJobPolicyContext;
@@ -181,19 +182,34 @@ export function recoverCronJobInDatabase(
     receiptId: job.state.runningReceiptId ?? receipt?.receiptId,
   });
   const receiptId = job.state.runningReceiptId ?? receipt?.receiptId ?? task.receiptId;
-  // Only the matching manual receipt can borrow a separate scheduled occurrence.
   const preservedOccurrenceAtMs =
     receipt?.receiptId === pendingReceiptId &&
     receipt?.startedAtMs === runningAtMs &&
     !parseCronScheduledRunId(receipt.receiptId)
-      ? resolveForcePreservedOneShotAtMs(job)
+      ? isRecurringTimeSchedule(job.schedule) &&
+        job.state.restartRetryConsumed &&
+        receipt.configRevision === resolveCronJobConfigRevision(job)
+        ? job.state.nextRunAtMs
+        : resolveForcePreservedOneShotAtMs(job)
       : undefined;
   const finalized = task.finalized;
+  const primaryDelivery =
+    finalized?.triggerEval?.fired !== false &&
+    finalized?.entry.deliveryStatus !== "not-requested" &&
+    receiptId
+      ? resolveCompletedCronDeliveryInDatabase(
+          database.db,
+          job,
+          { receiptId, storeKey, jobId: job.id, startedAtMs: runningAtMs },
+          finalized?.entry.delivered === true,
+        )
+      : undefined;
   const restored = finalized
     ? restoreFinalizedStartupRun({
         state,
         job,
         runningAtMs,
+        primaryDelivery,
         preservedOccurrenceAtMs,
         entry: finalized.entry,
         triggerStateRetired: receiptId
@@ -213,6 +229,7 @@ export function recoverCronJobInDatabase(
       state,
       job,
       runningAtMs,
+      primaryDelivery,
       preservedOccurrenceAtMs,
       nowMs,
       restartRetryAtMs:

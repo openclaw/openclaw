@@ -355,7 +355,6 @@ it.each(["queued", "running", "admission"] as const)(
         stopped = true;
       });
       if (phase === "running") {
-        // The initial startup timer has settled; only this retry can hold stop open.
         for (let turn = 0; turn < 5; turn += 1) {
           await Promise.resolve();
         }

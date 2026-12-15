@@ -48,7 +48,6 @@ import type { StorageTables } from "./storage-tables.js";
 import { canonical, scopeKey, PageBudgetError, type Plan, type Prepared } from "./storage-types.js";
 import type { SampleVault } from "./vault.js";
 import { digest } from "./vault.js";
-/** Validation and journaled acceptance of planned publications, plus single-record writes. */
 export class StoragePublication extends StorageJournal {
   save(input: SavePage, access: VaultAccess, actor: string) {
     return this.publish(input, "page", access, actor);
@@ -67,7 +66,6 @@ export class StoragePublication extends StorageJournal {
     correction?: CorrectInput,
   ): Promise<Receipt> {
     const schema = kind === "page" ? SavePage : kind === "claim" ? ClaimInput : RelationshipInput;
-    // correct() has already validated the full replacement or the closed date-only form.
     if (!correction && !Check(schema, input)) {
       throw new Error("Invalid structured write input.");
     }
@@ -107,8 +105,6 @@ export class StoragePublication extends StorageJournal {
       return this.resume(access, input.requestId);
     }
     this.assertReadable();
-    // Old clients may still submit source text. Large values use the same file
-    // retention service; the page journal never needs to carry a large original.
     let sourceAttachment: import("./model.js").Evidence | undefined;
     if (page?.source && Buffer.byteLength(page.source.text) > 65536) {
       const bytes = Buffer.from(page.source.text);
@@ -192,7 +188,6 @@ export class StoragePublication extends StorageJournal {
     if (affected && references.some((id) => affected.has(id))) {
       throw new Error("Replacement cannot depend on its superseded original.");
     }
-    // A stale ID of a merged page must not quietly start a new fragment.
     const stale = [...references, ...(input.source_page ? [input.source_page] : [])].find((id) =>
       redirects.has(id),
     );
@@ -253,7 +248,6 @@ export class StoragePublication extends StorageJournal {
     }
     const now = new Date().toISOString(),
       id = previous?.id ?? batch?.id ?? randomUUID();
-    // Relative links in a corrected claim still resolve from its authored directory.
     const relative =
       previous?.path ??
       recordPath(
@@ -290,7 +284,6 @@ export class StoragePublication extends StorageJournal {
         request_id: correction.requestId,
       };
     }
-    // Legacy approval metadata has no meaning; remove it on the next journaled save.
     // SAFETY: record metadata is parsed frontmatter, a plain object keyed by field name.
     delete (metadata as Record<string, unknown>).acceptance;
     const portable = [
@@ -347,7 +340,6 @@ export class StoragePublication extends StorageJournal {
           end_line: input.source.text.split(/\r?\n/).length,
         },
       ];
-      // Attribution travels with the portable page, not only in the receipt.
       metadata.attribution = input.source.attribution;
     }
     const extra = annotationEvidence(metadata);
@@ -393,8 +385,6 @@ export class StoragePublication extends StorageJournal {
       yaml = stringify(metadata, { aliasDuplicateObjects: false });
     }
     const raw = `---\n${yaml}---\n${input.body}`;
-    // Validate the serialized representation too: annotation support may reuse
-    // evidence objects, but the portable reader deliberately rejects aliases.
     parseYaml(yaml);
     if (!Check(Envelope, metadata)) {
       throw new Error("Record has invalid metadata.");
@@ -465,8 +455,6 @@ export class StoragePublication extends StorageJournal {
     const scope = scopeKey(access.scope);
     this.hook("before-accept");
     access.assertCurrent();
-    // Every page-body write reaches this point, so the budget has one owner. The
-    // transaction below fences the same snapshot the budget was measured against.
     const rejection = pageBudgetRejection({
       changes: [
         { before: prepared.previous, after: prepared.record },
@@ -512,15 +500,11 @@ export class StoragePublication extends StorageJournal {
       if (files.snapshot(scope) !== prepared.snapshot) {
         throw new Error("Edit conflict: vault changed during validation.");
       }
-      // A descriptor already read during preparation cannot disappear and be recreated.
       for (const [p, raw] of Object.entries(prepared.requiredDescriptors ?? {})) {
         if (readSourceDescriptor(path.join(this.config.root, scope), p) !== raw) {
           throw new Error("Source descriptor changed during validation.");
         }
       }
-      // Fence the exact snapshot used for schema and reference validation. The
-      // equal snapshot already fences every settled record by its change stamp;
-      // only a record rewritten too recently to trust its stamp is compared by content.
       // SAFETY: the snapshot is the JSON [path, stamp] list PublicationFiles serialized.
       const stamps = new Map(JSON.parse(prepared.snapshot) as [string, string][]);
       for (const r of prepared.data.records) {
@@ -534,7 +518,6 @@ export class StoragePublication extends StorageJournal {
           throw new Error("Ontology changed during validation.");
         }
       }
-      // Batches cite the same retained transcript many times; read each file once.
       const originals = prepared.claims ? new GroupOriginals(scope) : undefined;
       const cited = new EvidenceInspector(path.join(this.config.root, scope));
       const retainedPaths: Record<string, string> = {};
@@ -598,8 +581,6 @@ export class StoragePublication extends StorageJournal {
           throw new Error("Reference unavailable or inactive in this scope.");
         }
       }
-      // Bind every descriptor of every resulting record. New sidecars are
-      // journaled; reused sidecars remain explicit replay dependencies.
       const descriptors: Record<string, string> = {};
       const changed = [prepared.record, ...(prepared.additional ?? []).map((c) => c.after)];
       const memberFiles: string[][] = [];

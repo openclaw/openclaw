@@ -127,7 +127,6 @@ describe("fetch timeouts", () => {
       await withinTest(vi.advanceTimersByTimeAsync(25), signal);
       expect(await withinTest(pending, signal)).toMatchObject(timeoutError);
     } finally {
-      // Abort the reader before returning the iterator, which may still be awaiting a chunk.
       controller.abort();
       await Promise.allSettled([pending, iterator.return?.()]);
     }
@@ -196,7 +195,6 @@ describe("fetch timeouts", () => {
       await withinTest(expect(body).rejects.toBe(reason), signal);
     } finally {
       parent.abort(reason);
-      // Release the fixture even when caller-abort forwarding is broken.
       releaseBody?.();
       await bodySettled;
     }

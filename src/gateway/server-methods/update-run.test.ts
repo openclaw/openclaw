@@ -123,6 +123,10 @@ async function invoke(
     context,
   } as unknown as Parameters<NonNullable<(typeof routedUpdateHandlers)["update.run"]>>[0]);
   expect(respond).toHaveBeenCalledOnce();
+  if (respond.mock.calls[0]?.[0] === true) {
+    const valid = validateUpdateRunResult(respond.mock.calls[0][1]);
+    expect(valid, JSON.stringify(validateUpdateRunResult.errors)).toBe(true);
+  }
   return { respond, payload: respond.mock.calls[0]?.[1], broadcast };
 }
 

@@ -152,7 +152,6 @@ describe("inline directive display stream", () => {
       projection.append(source.slice(offset, offset + 4));
     }
     expect(projection.text).toBe(`\n\n${body}`);
-    // The fixed owner transforms the directive while its syntax is open, then extends.
     expect(transformCalls.count).toBeLessThan(64);
   });
 });

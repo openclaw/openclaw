@@ -205,7 +205,6 @@ export function createOutboundGreetingController(params: {
 
 export function createRealtimeCallActivityController(params: {
   idleHangupMs?: number;
-  /** While true (for example an answering-machine hold), speech idle is not timed. */
   isPaused?: () => boolean;
   onIdle: () => void;
   onMediaWarning: () => void;
@@ -335,9 +334,7 @@ export function createRealtimeCallAudioController(params: {
       if (params.isBlocked?.()) {
         return;
       }
-      // Retire a drained opening before admitting audio for a later response.
       isGreetingPlaying();
-      // Silent model frames do not count as the assistant speaking.
       if (muLaw.length > 0 && calculateMulawRms(muLaw) >= ASSISTANT_SPEECH_RMS_THRESHOLD) {
         params.onAudibleOutput?.();
       }
@@ -386,7 +383,6 @@ export function createRealtimeCallAudioController(params: {
       const accept =
         !isGreetingPlaying() &&
         (callerSpeechDetected || !params.audioPacer.hasPlaybackAudio(ASSISTANT_ECHO_TAIL_MS));
-      // Keep a caller who started before playback eligible until their final arrives.
       callerSpeechDetected = accept && !isFinal;
       return accept;
     },

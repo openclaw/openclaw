@@ -11,7 +11,6 @@ import { createServiceChildRelayAdapter } from "./service-child-relay-host.js";
 function waitForAdoptedChildExit(pid: number) {
   return new Promise<void>((resolve) => {
     const observe = () => {
-      // SIGCHLD can still be queued for another child, including the exited root.
       if (inspectChildWaitState(pid).kind === "running") {
         return;
       }
@@ -22,8 +21,6 @@ function waitForAdoptedChildExit(pid: number) {
   });
 }
 
-// A focused kernel contract, not an emulation of a sandbox service or provider.
-// The full stock mandatory filter is exercised separately in isolated acceptance.
 installKillGroupSeccompFilter();
 assert.throws(() => process.kill(0, 0), { code: "EPERM" });
 assert.throws(assertProcessGroupControl, /Process-group ownership is unavailable/u);
@@ -51,8 +48,6 @@ for (const label of ["A", "B"]) {
   });
   adapter.dispose();
 }
-// Drive repeated observation synchronously after a one-shot TERM handler has
-// acknowledged its signal. No wall-clock sleep can hide a duplicate TERM.
 const signalOwner = acquireLinuxChildSubreaper();
 const cooperative = spawn(
   process.execPath,
@@ -88,8 +83,6 @@ receipts.push({
   owner: "linux-subreaper",
 });
 
-// The root exits first, leaving its child to the dedicated owner. Wait for this
-// child's native exit state before asserting that the drain proves extinction.
 const realtimeOwner = acquireLinuxChildSubreaper();
 const realtimeRoot = spawn(
   process.execPath,
@@ -120,10 +113,8 @@ const realtimePid = await new Promise<number>((resolve) => {
 assert.ok(Number.isSafeInteger(realtimePid) && realtimePid > 0);
 assert.deepEqual(await realtimeRootExit, [0, null]);
 const realtimeExited = waitForAdoptedChildExit(realtimePid);
-// Signal listeners are unref'd; the fixture's parent keeps this stdin pipe open.
 process.stdin.resume();
 try {
-  // Node/Linux can ignore SIGRTMIN (34); SIGRTMIN+1 must actually terminate this child.
   process.kill(realtimePid, 35);
   await realtimeExited;
 } finally {
@@ -134,8 +125,6 @@ assert.equal(existsSync("/proc/" + realtimePid), false);
 assert.deepEqual(await realtimeRootClosed, [0, null]);
 receipts.push({ label: "realtime-signal", signalNumber: 35, extinct: true });
 
-// A nested process owner can wait for its orphan's extinction before exiting.
-// Reap the adopted child while retaining libuv's wait ownership of the live root.
 const activeOwner = acquireLinuxChildSubreaper();
 const orphanSource =
   'require("node:net").createServer().listen(String.fromCharCode(0) + "openclaw-active-orphan-" + process.pid, () => process.stdout.write("ready"));';

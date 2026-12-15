@@ -1,4 +1,3 @@
-// External Groq fixtures consume native SDK exports from the current test generation.
 const currentModuleUrl = import.meta.url;
 export const groqSetupSdkEntrypoints = [
   {

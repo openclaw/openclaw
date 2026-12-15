@@ -23,7 +23,6 @@ export const openAiAuthor = { provider: "openai", model: "gpt-4.1" } as const;
 
 export const captureUiProofEnabled = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
-// These suites track contexts and close them in their existing afterEach hook.
 export async function newChatPage(
   suite: ReturnType<typeof createControlUiE2eSuite>,
   options = createControlUiE2eContextOptions(),
@@ -191,7 +190,6 @@ export async function waitForTranscriptScrollIdle(locator: Locator): Promise<voi
             thread.scrollHeight,
             Math.round(thread.scrollTop),
           ];
-          // Returning to the same offset can still leave a virtualizer idle callback pending.
           let scrolled = false;
           const onScroll = () => {
             scrolled = true;
@@ -217,7 +215,6 @@ export async function waitForTranscriptScrollIdle(locator: Locator): Promise<voi
 
 export async function scrollChatThreadToTop(page: Page): Promise<void> {
   const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-  // Reader input retires pending end-follow; a raw offset write can be maintenance.
   await thread.hover();
   await page.mouse.wheel(0, -(await thread.evaluate((element) => element.scrollHeight)));
   await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
@@ -286,7 +283,6 @@ export async function sidebarSessionOrder(page: Page): Promise<string[]> {
     );
 }
 
-/** Read native queued Blobs without going through a credential-filtered UI projection. */
 export async function readOutboxPayloadAttachments(page: Page, key: string) {
   return page.evaluate(async (payloadKey) => {
     type StoredPayload = {

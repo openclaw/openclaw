@@ -1,4 +1,3 @@
-// Senseaudio live tests cover the real speech generation and provider API.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";

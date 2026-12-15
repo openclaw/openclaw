@@ -13,6 +13,7 @@ import {
   withWorktreeMutationLease,
   type WorktreeAllocationGuard,
 } from "./allocation.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import type { WorktreeGcProgress } from "./gc-progress.js";
 import { worktreePathExists } from "./git.js";
 import {
@@ -30,6 +31,7 @@ import {
 import { readPendingWorktrees } from "./pending-slots.js";
 import { captureWorktreeRegistryReadGuard, readRegistryWorktrees } from "./registry-read.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
+import { RetiredCheckoutInUseError } from "./removal-errors.js";
 import { deleteRetiredCheckout, isRetiredCheckoutDeletionPending } from "./removal-git.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { retireExpiredManagedWorktreeSnapshot } from "./snapshot-host.js";
@@ -82,6 +84,8 @@ export async function collectRetiredWorktreeArtifacts({
   progress,
   orphanFailures,
   guard: callerGuard,
+  beforeRemoval = () => {},
+  automatic,
 }: {
   env: NodeJS.ProcessEnv;
   getConfig?: () => OpenClawConfig;
@@ -92,6 +96,8 @@ export async function collectRetiredWorktreeArtifacts({
   progress: WorktreeGcProgress;
   orphanFailures: WorktreeOrphanFailures;
   guard: WorktreeMutationGuard;
+  beforeRemoval?: () => void;
+  automatic?: boolean;
 }): Promise<{ orphansDeleted: number; snapshotsPruned: number }> {
   const context = captureWorktreeRunEndContext(env);
   let orphansDeleted = 0;
@@ -116,18 +122,30 @@ export async function collectRetiredWorktreeArtifacts({
     entries?.some((entry) => entry.isDirectory() && entry.name !== WORKTREE_TEMPLATE_DIRECTORY) ??
     false;
   if (hasOrphanCandidates && entries && expired.length === 0 && pending.length === 0) {
-    // Exact registered paths can only suppress a sweep. Unknown paths still get
-    // the fresh registry and canonical safety checks under allocation custody.
     hasOrphanCandidates = await hasUnregisteredArtifacts(worktreesRoot, entries, records);
   }
   if (entries && !hasOrphanCandidates) {
     orphanFailures.clear();
   }
   const branchOwners = [...records, ...pending.map(({ record }) => record)];
+  const retiringRepositories = new Set(expired.map((record) => record.repoRoot));
+  for (const record of records) {
+    if (record.removedAt === undefined || record.removedAt >= expiresBefore) {
+      retiringRepositories.delete(record.repoRoot);
+    }
+  }
   const repositories = new Set<string>();
   for (const repoRoot of new Set(branchOwners.map((record) => record.repoRoot))) {
     try {
       if (!(await worktreePathExists(repoRoot))) {
+        continue;
+      }
+      if (
+        automatic &&
+        getConfig &&
+        !retiringRepositories.has(repoRoot) &&
+        (await isSandboxWritableWorktreeSource({ repoRoot }, getConfig(), env))
+      ) {
         continue;
       }
       if (
@@ -180,9 +198,12 @@ export async function collectRetiredWorktreeArtifacts({
               guard,
               progress,
               orphanFailures,
+              beforeRemoval,
               beforeOrphanRemoval,
             );
           } catch (error) {
+            guard.signal?.throwIfAborted();
+            guard.commitGuard?.();
             progress.error("orphans", error);
             log.warn(`worktree orphan cleanup deferred: ${String(error)}`);
           }
@@ -207,6 +228,7 @@ export async function collectRetiredWorktreeArtifacts({
           }
         }
         for (const record of expired) {
+          beforeRemoval();
           try {
             const outcome = await retireExpiredManagedWorktreeSnapshot({
               env,
@@ -233,6 +255,8 @@ export async function collectRetiredWorktreeArtifacts({
         }
       });
     } catch (error) {
+      callerGuard.signal?.throwIfAborted();
+      callerGuard.commitGuard?.();
       progress.error("orphans", error);
       log.warn(`worktree cleanup deferred: ${String(error)}`);
     }
@@ -248,6 +272,7 @@ async function reconcileOrphans(
   guard: WorktreeAllocationGuard,
   progress: WorktreeGcProgress,
   orphanFailures: WorktreeOrphanFailures,
+  beforeRemoval: () => void,
   beforeOrphanRemoval: (() => Promise<void>) | undefined,
 ): Promise<number> {
   const observed = new Map(records.map((record) => [record.id, worktreeGcRevision(record)]));
@@ -259,12 +284,9 @@ async function reconcileOrphans(
   if (!managedPaths) {
     return 0;
   }
-  // Cloning briefly removes its destination; the reserved canonical path still owns its parent.
   for (const pendingPath of pendingPaths) {
     managedPaths.add(process.platform === "win32" ? pendingPath.toLowerCase() : pendingPath);
   }
-  // Only the default state-owned area grants orphan cleanup authority. A custom
-  // root can contain unrelated directories; its cleanup is registry-bound above.
   const worktreesRoot = path.join(resolveStateDir(env), "worktrees");
   const fingerprints = await fs.readdir(worktreesRoot, { withFileTypes: true });
   if (fingerprints.length === 0) {
@@ -272,8 +294,6 @@ async function reconcileOrphans(
   }
   const defaultRoot = await canonicalPathKey(worktreesRoot);
   const customRoots = new Set<string>();
-  // Retain roots from recorded paths after configuration changes. Canonical
-  // overlap protects nested roots and symlink aliases before recursive deletion.
   for (const root of [
     getConfig?.().worktreeRoot,
     ...records.map((record) => path.dirname(path.dirname(record.path))),
@@ -303,8 +323,6 @@ async function reconcileOrphans(
       continue;
     }
     const fingerprintPath = path.join(defaultRoot, fingerprint.name);
-    // A root entry can be a checkout, not a fingerprint container; descending
-    // before applying the same preservation rule would expose its contents to deletion.
     if (
       isRetiredCheckoutDeletionPending(fingerprintPath) ||
       (await hasOrphanPathProtection(fingerprintPath, managedPaths, customRoots)) ||
@@ -322,7 +340,6 @@ async function reconcileOrphans(
         return undefined;
       });
     if (!names) {
-      // Failed enumeration does not prove that remembered orphans disappeared.
       for (const candidate of orphanFailures.keys()) {
         if (isPathInside(fingerprintPath, candidate)) {
           candidates.add(candidate);
@@ -354,6 +371,7 @@ async function reconcileOrphans(
         }
         orphanFailures.delete(candidate);
       }
+      beforeRemoval();
       let removalAttempted = false;
       try {
         const original = candidate;
@@ -390,8 +408,6 @@ async function reconcileOrphans(
           }
           allocation.commitGuard();
           assertRegistryCurrent();
-          // The atomic namespace change commits retirement. Recursive deletion owns only this
-          // unselectable sibling after allocation is released; a crash leaves it for the next GC.
           const retired = path.join(
             fingerprintPath,
             retirement ? retiredCheckoutName(retirement.id) : `.openclaw-retired-${randomUUID()}`,
@@ -410,7 +426,6 @@ async function reconcileOrphans(
             "Worktree inventory changed during orphan planning; directories preserved",
             candidate,
           );
-          // Remaining candidates use the same stale inventory. Keep unvisited failure records.
           return deleted;
         }
         candidate = target;
@@ -422,6 +437,10 @@ async function reconcileOrphans(
         deleted += 1;
       } catch (error) {
         assertCurrent();
+        if (error instanceof RetiredCheckoutInUseError) {
+          progress.record("orphans", "deferred", error.message, candidate);
+          continue;
+        }
         progress.error("orphans", error, candidate);
         if (hasErrnoCode(error, "ERR_SPAWN_BROKER_UNAVAILABLE")) {
           log.warn(
@@ -444,7 +463,6 @@ async function reconcileOrphans(
     }
     if (!pendingPaths.some((pendingPath) => isPathInside(fingerprintPath, pendingPath))) {
       guard.commitGuard?.();
-      // Leave the empty namespace container: a creator may already have reserved a child.
     }
   }
   for (const candidate of orphanFailures.keys()) {

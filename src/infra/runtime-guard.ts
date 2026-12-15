@@ -41,7 +41,6 @@ type RuntimeDetails = {
 const SEMVER_RE = /(\d+)\.(\d+)\.(\d+)/;
 let diagnosticWarningPrinted = false;
 
-/** Parses the first major/minor/patch triple from a runtime or package version label. */
 export function parseSemver(version: string | null): NodeReleaseVersion | null {
   if (!version) {
     return null;
@@ -115,7 +114,6 @@ export function isSupportedBunVersion(version: string | null): boolean {
   return isNodeVersionAtLeast(parseSemver(version), MINIMUM_BUN_VERSION);
 }
 
-/** Returns whether a Node version satisfies a supported engine range, or null if unsupported. */
 export function nodeVersionSatisfiesEngine(
   version: string | null,
   engine: string | null,
@@ -169,11 +167,9 @@ export async function assertSupportedRuntime(
     }
     return;
   }
-  // Only startup callers with a pre-dotenv snapshot may select another runtime.
   if (details.kind === "node" && argv && recoveryEnv) {
     const { recoverNodeRuntime } = await import("../../node-runtime-recovery.mjs");
     if (await recoverNodeRuntime({ env: recoveryEnv })) {
-      // The replacement finished; this unsupported parent must not continue startup.
       throw new ExitError(Number(process.exitCode ?? 0));
     }
   }
@@ -191,7 +187,6 @@ export async function assertSupportedRuntime(
     return;
   }
   let runtime = providedRuntime;
-  // Healthy starts need no diagnostic graph; a supplied runtime already owns its error sink.
   if (!runtime) {
     const { formatConsoleDiagnosticBlock } = await import("../logging/json-console-line.js");
     runtime = {

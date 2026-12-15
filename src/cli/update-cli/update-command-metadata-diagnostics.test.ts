@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { git, gitIdentity } from "../../agents/worktrees/git-fixture.test-support.js";
 import * as packageMetadata from "../../infra/update-check-package-target.js";
 import * as updateCheck from "../../infra/update-check.js";
 import { prepareUpdateFailureReport } from "../../infra/update-failure-report-prepare.js";
@@ -136,7 +137,6 @@ it.each([
           ? tag
           : "2026.9.4";
     return {
-      // A mutable package override can move after target selection.
       version: override && requests.length > 1 ? "2026.9.6" : version,
       engines: { node: tag === "beta" ? ">=24.0.0" : ">=22.0.0" },
       openclaw: { schemaVersions: { state: tag === "beta" ? 18 : 17, agent: 19 } },
@@ -386,3 +386,35 @@ it.each([
     expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject(expected);
   },
 );
+
+it("previews a local SHA downgrade against the serving release on an untracked branch", async () => {
+  await git(fixture.root, "init", "-q", "-b", "operator");
+  await git(fixture.root, "add", "package.json");
+  await git(fixture.root, ...gitIdentity, "commit", "-qm", "older release");
+  const sha = await git(fixture.root, "rev-parse", "HEAD");
+  const manifest = path.join(fixture.root, "package.json");
+  fs.writeFileSync(manifest, JSON.stringify({ name: "openclaw", version: "2026.11.1" }));
+  await git(fixture.root, ...gitIdentity, "commit", "-qam", "newer checkout");
+  vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+  vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
+    root: fixture.root,
+    version: "2026.10.1",
+  });
+  await updateCommand({ dryRun: true, json: true, restart: false, sha });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+    currentVersion: "2026.10.1",
+    targetVersion: "2026.9.3",
+    downgradeRisk: true,
+  });
+  const tree = await git(fixture.root, "rev-parse", `${sha}^{tree}`);
+  await git(fixture.root, ...gitIdentity, "tag", "-a", "older", "-m", "release", sha);
+  const tag = await git(fixture.root, "rev-parse", "refs/tags/older");
+  for (const object of [tree, tag]) {
+    await updateCommand({ dryRun: true, json: true, restart: false, sha: object });
+    expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+      targetVersion: null,
+      failures: [{ reason: "target-metadata-preflight" }],
+    });
+  }
+});
