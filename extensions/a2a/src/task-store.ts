@@ -4,7 +4,12 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
-import type { A2aMessageRecord, A2aTaskRecord } from "./protocol.js";
+import {
+  A2aProtocolError,
+  type A2aListTasksParams,
+  type A2aMessageRecord,
+  type A2aTaskRecord,
+} from "./protocol.js";
 
 const A2A_TERMINAL_MAX_TASKS = 500;
 const A2A_TERMINAL_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -45,6 +50,30 @@ function createStatusMessage(contextId: string, text: string): A2aMessageRecord 
     role: "ROLE_AGENT",
     parts: [{ text: truncateUtf16Safe(text, A2A_ERROR_MAX_LENGTH) }],
   };
+}
+
+function readA2aPageToken(token: string | undefined, scope: string): string | undefined {
+  if (!token) {
+    return undefined;
+  }
+  try {
+    const value: unknown = JSON.parse(Buffer.from(token, "base64url").toString("utf8"));
+    if (
+      typeof value === "object" &&
+      value !== null &&
+      "scope" in value &&
+      value.scope === scope &&
+      "after" in value &&
+      typeof value.after === "string"
+    ) {
+      return value.after;
+    }
+  } catch {}
+  throw new A2aProtocolError(-32602, "Invalid page token for this request");
+}
+
+function createA2aPageToken(scope: string, after: string): string {
+  return Buffer.from(JSON.stringify({ scope, after })).toString("base64url");
 }
 
 export class A2aTaskStore {
@@ -109,6 +138,69 @@ export class A2aTaskStore {
       return undefined;
     }
     return this.#tasks.get(taskId);
+  }
+
+  list(ownerPeer: string, params: A2aListTasksParams) {
+    this.#pruneTerminalTasks();
+    const status = params.status === "TASK_STATE_UNSPECIFIED" ? undefined : params.status;
+    const minimumTimestamp = params.statusTimestampAfter
+      ? Date.parse(params.statusTimestampAfter)
+      : undefined;
+    const scope = JSON.stringify([
+      ownerPeer,
+      params.contextId || null,
+      status ?? null,
+      minimumTimestamp ?? null,
+    ]);
+    const after = readA2aPageToken(params.pageToken, scope);
+    const matching = [...this.#tasks.values()]
+      .filter(
+        (task) =>
+          this.#taskOwners.get(task.id) === ownerPeer &&
+          (!params.contextId || task.contextId === params.contextId) &&
+          (!status || task.status.state === status) &&
+          (minimumTimestamp === undefined || Date.parse(task.status.timestamp) >= minimumTimestamp),
+      )
+      .map((task) => ({ task, key: `${new Date(task.status.timestamp).toISOString()}/${task.id}` }))
+      .toSorted((a, b) => (a.key > b.key ? -1 : a.key < b.key ? 1 : 0));
+    const remaining = matching.filter((entry) => after === undefined || entry.key < after);
+    const tasks: (Omit<A2aTaskRecord, "artifacts"> & { artifacts?: A2aTaskRecord["artifacts"] })[] =
+      [];
+    let bytes = 0;
+    for (const { task } of remaining.slice(0, params.pageSize)) {
+      const { artifacts, ...withoutArtifacts } = task;
+      const projected = {
+        ...withoutArtifacts,
+        ...(params.includeArtifacts ? { artifacts } : {}),
+        history:
+          params.historyLength === undefined
+            ? task.history
+            : params.historyLength === 0
+              ? []
+              : task.history.slice(-params.historyLength),
+      };
+      const size = Buffer.byteLength(JSON.stringify(projected));
+      if (bytes + size > 950 * 1024) {
+        if (tasks.length === 0) {
+          throw new A2aProtocolError(
+            -32000,
+            "Task exceeds list response limit; omit artifacts or limit history",
+          );
+        }
+        break;
+      }
+      bytes += size;
+      tasks.push(structuredClone(projected));
+    }
+    return {
+      tasks,
+      nextPageToken:
+        remaining.length > tasks.length
+          ? createA2aPageToken(scope, remaining[tasks.length - 1]!.key)
+          : "",
+      pageSize: params.pageSize,
+      totalSize: matching.length,
+    };
   }
 
   start(taskId: string): A2aTaskRecord | undefined {

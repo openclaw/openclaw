@@ -38,6 +38,7 @@ import { A2A_CHANNEL_ID, a2aChannelSetupPlugin } from "./channel-base.js";
 import { dispatchA2aInbound } from "./inbound.js";
 import { sendA2aChannelText } from "./outbound.js";
 import {
+  A2aListTasksParamsSchema,
   A2aProtocolError,
   A2aRpcRequestSchema,
   A2aSendMessageParamsSchema,
@@ -354,11 +355,17 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
               if (method === "unsupported") {
                 throw new A2aProtocolError(
                   -32004,
-                  "Unsupported operation; supported methods are SendMessage and GetTask",
+                  "Unsupported operation; supported methods are SendMessage, GetTask, and ListTasks",
                 );
               }
 
-              if (method === "SendMessage") {
+              if (method === "ListTasks") {
+                const params = A2aListTasksParamsSchema.safeParse(request.params ?? {});
+                if (!params.success) {
+                  throw new A2aProtocolError(-32602, "Invalid ListTasks filters or pagination");
+                }
+                result = store.list(peerName, params.data);
+              } else if (method === "SendMessage") {
                 const send = A2aSendMessageParamsSchema.safeParse(request.params);
                 if (!send.success) {
                   throw new A2aProtocolError(

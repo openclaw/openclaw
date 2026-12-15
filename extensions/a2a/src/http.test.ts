@@ -827,3 +827,102 @@ describe("A2A HTTP authentication with unresolved token references", () => {
     });
   });
 });
+
+it("lists only peer-owned tasks with filters, bounded history, artifacts, and scoped pagination", async () => {
+  const harness = await startHttpHarness({ onDispatch: async () => {} });
+  const ids: string[] = [];
+  for (const [messageId, peer, contextId] of [
+    ["one", "alpha-secret", "listed"],
+    ["two", "alpha-secret", "listed"],
+    ["foreign", "beta-secret", "listed"],
+    ["separate", "alpha-secret", "elsewhere"],
+  ]) {
+    const response = await harness.post(
+      sendRequest({ messageId, contextId, returnImmediately: true }),
+      peer,
+    );
+    const { result } = (await response.json()) as { result: { task: { id: string } } };
+    ids.push(result.task.id);
+  }
+  await harness.taskStore.complete(ids[0]!, "first result");
+  const completed = harness.taskStore.get(ids[0]!, "alpha")!;
+  completed.status.timestamp = "2026-01-01T10:00:00.000Z";
+  completed.history = [
+    { messageId: "h1", role: "ROLE_USER", parts: [{ text: "first" }] },
+    { messageId: "h2", role: "ROLE_AGENT", parts: [{ text: "last" }] },
+  ];
+  harness.taskStore.get(ids[1]!, "alpha")!.status.timestamp = "2026-01-02T10:00:00.000Z";
+  const first = await harness.post(rpc("ListTasks", { contextId: "listed", pageSize: 1 }));
+  const { result: page } = (await first.json()) as {
+    result: {
+      tasks: { id: string; artifacts?: unknown[] }[];
+      nextPageToken: string;
+      pageSize: number;
+      totalSize: number;
+    };
+  };
+  expect(page).toMatchObject({ tasks: [{ id: ids[1] }], pageSize: 1, totalSize: 2 });
+  expect(page.nextPageToken).not.toBe("");
+  expect(page.tasks[0]).not.toHaveProperty("artifacts");
+  const defaults = await harness.post(rpc("ListTasks"));
+  const defaultPage = (await defaults.json()) as { result: { tasks: unknown[]; pageSize: number } };
+  expect(defaultPage.result.pageSize).toBe(50);
+  for (const task of defaultPage.result.tasks) expect(task).not.toHaveProperty("artifacts");
+  await expectReply(
+    harness.post(
+      rpc("ListTasks", { contextId: "listed", pageSize: 1, pageToken: page.nextPageToken }),
+    ),
+    { result: { tasks: [{ id: ids[0] }], nextPageToken: "", totalSize: 2 } },
+  );
+  await expectReply(
+    harness.post(
+      rpc("ListTasks", {
+        contextId: "listed",
+        status: "TASK_STATE_COMPLETED",
+        includeArtifacts: true,
+        historyLength: 1,
+      }),
+    ),
+    {
+      result: {
+        tasks: [
+          {
+            id: ids[0],
+            artifacts: [{ parts: [{ text: "first result" }] }],
+            history: [{ messageId: "h2" }],
+          },
+        ],
+        totalSize: 1,
+      },
+    },
+  );
+  await expectReply(
+    harness.post(
+      rpc("ListTasks", { contextId: "listed", statusTimestampAfter: "2026-01-02T10:00:00Z" }),
+    ),
+    { result: { tasks: [{ id: ids[1] }], totalSize: 1 } },
+  );
+  await expectReply(harness.post(rpc("ListTasks", { contextId: "listed" }), "beta-secret"), {
+    result: { tasks: [{ id: ids[2] }], totalSize: 1 },
+  });
+  await expectReply(
+    harness.post(rpc("ListTasks", { contextId: "elsewhere", pageToken: page.nextPageToken })),
+    rpcError(-32602),
+  );
+  await expectReply(
+    harness.post(
+      rpc("ListTasks", { contextId: "listed", pageToken: page.nextPageToken }),
+      "beta-secret",
+    ),
+    rpcError(-32602),
+  );
+  for (const params of [
+    { pageSize: 0 },
+    { pageSize: 101 },
+    { status: "invalid" },
+    { historyLength: -1 },
+    { statusTimestampAfter: "yesterday" },
+  ]) {
+    await expectReply(harness.post(rpc("ListTasks", params)), rpcError(-32602));
+  }
+});
