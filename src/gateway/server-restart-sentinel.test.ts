@@ -626,7 +626,7 @@ describe("scheduleRestartSentinelWake", () => {
 
   it("records a non-owner update without delivery or a diagnostic wake", async () => {
     const sessionKey = "agent:main:whatsapp:direct:+15550002";
-    const run = createUpdateRun({ trigger: "control-ui", origin: { sessionKey } });
+    const run = createUpdateRun({ trigger: "chat", origin: { sessionKey } });
     const session = await mocks.loadSessionEntryAsync(sessionKey);
     mocks.getRuntimeConfig.mockReturnValue({ commands: { ownerAllowFrom: ["telegram:12345"] } });
     mocks.loadSessionEntryAsync.mockResolvedValue({
@@ -1151,7 +1151,7 @@ describe("scheduleRestartSentinelWake", () => {
         await import("../infra/update-control-plane-sentinel.js");
       const sessionKey = "agent:ops:telegram:group:room-77";
       const run = createUpdateRun({
-        trigger: "cli",
+        trigger: "chat",
         origin: {
           sessionKey,
           deliveryContext: {
@@ -1263,29 +1263,36 @@ describe("scheduleRestartSentinelWake", () => {
     },
   );
 
-  it("consumes an app update after restart without posting the result to its session", async () => {
-    const sessionKey = "agent:main:dashboard:update";
-    const run = createUpdateRun({
-      trigger: "control-ui",
-      origin: { sessionKey, noticeSurface: "app" },
-    });
-    finishUpdateRun(run.runId, { status: "succeeded" });
-    mocks.readRestartSentinel.mockResolvedValue(
-      sentinelFixture({
-        kind: "update",
-        status: "ok",
-        ts: 123,
-        sessionKey,
-        stats: { runId: run.runId },
-      }),
-    );
+  it.each([true, false])(
+    "ignores the session selected in Settings after restart (app notice: %s)",
+    async (appNotice) => {
+      const sessionKey = "agent:main:dashboard:update";
+      const run = createUpdateRun({
+        trigger: "control-ui",
+        origin: {
+          sessionKey,
+          deliveryContext: { channel: "webchat" },
+          ...(appNotice ? { noticeSurface: "app" as const } : {}),
+        },
+      });
+      finishUpdateRun(run.runId, { status: "succeeded" });
+      mocks.readRestartSentinel.mockResolvedValue(
+        sentinelFixture({
+          kind: "update",
+          status: "ok",
+          ts: 123,
+          sessionKey,
+          stats: { runId: run.runId },
+        }),
+      );
 
-    await wakeRestartSentinel();
+      await wakeRestartSentinel();
 
-    expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
-    expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
-    expect(mocks.clearSentinel).toHaveBeenCalledWith(123, queueContext.environment);
-  });
+      expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+      expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+      expect(mocks.clearSentinel).toHaveBeenCalledWith(123, queueContext.environment);
+    },
+  );
 
   it.each(["control-ui", "cli", "api", "campaign"] as const)(
     "keeps a targetless %s update out of the ambient chat even with a note",
