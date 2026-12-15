@@ -18,6 +18,8 @@ import {
 import * as restartResume from "./session-restart-resume.js";
 
 const tools = ["exec", "read", "sessions_spawn", "sessions_yield"];
+const descendantTools = [...tools, "skills_read"].toSorted();
+const sessionTools = [...descendantTools, "apply_patch", "write"].toSorted();
 const rootPrompt = "NATIVE_DESCENDANT_ROOT_SPAWN";
 const activePrompt = "NATIVE_DESCENDANT_ROOT_INTERRUPTED";
 const childTask = "NATIVE_DESCENDANT_CHILD_TASK";
@@ -164,7 +166,6 @@ for (const gate of ["approval", "restart"] as const) {
         const child = await withinTest(accepted.promise, signal);
         await withinTest(childStarted.promise, signal);
         await wait(rootRunId);
-        // A resumed child takes over its record under the resumed run's id.
         const childRun = () =>
           listSubagentRunsForRequester(parent.key).find(
             (run) => run.childSessionKey === child.childSessionKey,
@@ -243,7 +244,6 @@ for (const gate of ["approval", "restart"] as const) {
           recovered = createDeferred();
           await fixture.restart();
           await withinTest(recovered.promise, signal);
-          // The resumed child keeps the participant's authority, so its exec still asks the owner.
           let pending: { id: string; request: { command?: string } }[] = [];
           await vi.waitFor(
             async () => {
@@ -271,7 +271,6 @@ for (const gate of ["approval", "restart"] as const) {
             after: providerRequests.length,
             calls,
           });
-          // The running child resumes under the original participant and finishes its task once.
           expect(restored.requiresCompletionAuthority).toBe(true);
           expect(restored.runId).not.toBe(child.runId);
           expect(restored.execution).toMatchObject({
@@ -287,7 +286,9 @@ for (const gate of ["approval", "restart"] as const) {
           expect(calls.some((call) => call.role === "root" && call.restarted)).toBe(true);
         }
         for (const call of calls) {
-          expect(call.tools, JSON.stringify(call)).toEqual([...tools, "skills_read"].toSorted());
+          expect(call.tools, JSON.stringify(call)).toEqual(
+            call.role === "root" ? sessionTools : descendantTools,
+          );
         }
       },
       {

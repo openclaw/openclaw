@@ -454,8 +454,6 @@ describe("bounded memory publication transfer", () => {
 
   it("roundtrips an oversized Unicode record and its metadata through the native publication owner", async () => {
     const owner = await createOwner();
-    // Non-BMP text spans many fragment boundaries, including pairs whose halves
-    // could otherwise be separately converted to UTF-8 by SQLite TEXT bindings.
     const text = "a" + "😀".repeat(160_000) + '\n漢字 e\u0301 "quoted" \\ tail Violetmarker';
     const input = replacement(text);
     const vector = Array.from({ length: 1_025 }, (_, index) => index / 7);
@@ -470,7 +468,6 @@ describe("bounded memory publication transfer", () => {
     const verifiedFile = { mtimeMs: 120.75, size: input.entry.size };
     input.entry.size = 1;
     await owner.replaceSource(input, assertCurrent, async () => {
-      // The fragments are already staged when the accepted file is inspected.
       input.verifiedFile = verifiedFile;
       return true;
     });

@@ -1,5 +1,4 @@
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
-/** What automatic update cleanup removed and kept, in the update result's own words. */
 import { formatDiskSpaceBytes } from "../infra/disk-space.js";
 import type { RecoveryCleanupArtifact } from "./update-cleanup-types.js";
 import { NOT_PROVABLY_UPDATER_OWNED_REASONS } from "./update-run-artifact-ownership.js";
@@ -19,19 +18,16 @@ const KEPT_REASONS: Record<string, string> = {
   "retained-recovery-dependency": "another kept backup depends on it",
 };
 
-/** Kept because cleanup could not verify them, not because policy needs them. */
 const UNVERIFIED_REASONS: ReadonlySet<string> = new Set([
   "unreadable-update-history",
   "historical-manifest-without-import-proof",
   "historical-recovery-dependencies-unverified",
 ]);
 
-/** File lengths, not allocated blocks: sparse or cloned backups can release less disk. */
 function sizeOf(bytes: number): string {
   return `${bytes} logical bytes, ${formatDiskSpaceBytes(bytes)}`;
 }
 
-/** Each line is a run-record step, so long lists end with a pointer to the full preview. */
 const LISTED_LINES = 15;
 
 export function describeAutomaticCleanup(artifacts: readonly RecoveryCleanupArtifact[]): {
@@ -43,7 +39,6 @@ export function describeAutomaticCleanup(artifacts: readonly RecoveryCleanupArti
   const unproven = artifacts.filter(
     (item) => item.outcome === "protected" && NOT_PROVABLY_UPDATER_OWNED_REASONS.has(item.reason),
   );
-  // Anything cleanup could not verify, or left selectable without removing, needs a look.
   const unverified = artifacts.filter(
     (item) =>
       ["blocked", "candidate", "verification-required"].includes(item.outcome) ||
@@ -53,7 +48,6 @@ export function describeAutomaticCleanup(artifacts: readonly RecoveryCleanupArti
     (item) =>
       item.outcome === "protected" && !unproven.includes(item) && !unverified.includes(item),
   );
-  // A partly removed family still counts what it removed.
   const removedBytes = artifacts.reduce((bytes, item) => bytes + (item.removedBytes ?? 0), 0);
   const unprovenBytes = unproven.reduce((bytes, item) => bytes + item.bytes, 0);
   const summary = [

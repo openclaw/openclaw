@@ -1,7 +1,3 @@
-// Anthropic Doctor contract. Claude CLI sign-in before the `anthropic/*` runtime
-// entry pinned only the Claude IDs it seeded, and native Claude CLI login leaves
-// no Anthropic credential, so every other Claude ID failed with a missing API key.
-// Doctor adds the entry current sign-in writes; runtime reads only that entry.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   isRecord,
@@ -12,8 +8,6 @@ import { CLAUDE_CLI_BACKEND_ID, CLAUDE_CLI_PROFILE_ID } from "./cli-constants.js
 
 const CLAUDE_CLI_WILDCARD_REF = "anthropic/*";
 
-// An Anthropic credential means IDs outside the sign-in allowlist already run on
-// the HTTP route, so adding the wildcard would move them to Claude CLI.
 function hasAnthropicCredential(cfg: OpenClawConfig): boolean {
   if (
     Object.values(cfg.auth?.profiles ?? {}).some(
@@ -39,12 +33,8 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): 
       return parsed?.explicitProvider && parsed.provider === "anthropic" && parsed.model === "*";
     })
   ) {
-    // Never replace an authored wildcard, whichever runtime it names.
     return { config: cfg, changes: [] };
   }
-  // Sign-in selects a Claude CLI-pinned default model. An API default with a
-  // Claude CLI fallback (docs/gateway/cli-backends.md) must keep its HTTP route,
-  // wherever its credential is stored.
   const model = cfg.agents?.defaults?.model;
   const primary = typeof model === "string" ? model : model?.primary;
   const parsedPrimary = primary ? parseAnthropicModelRef(primary) : null;
@@ -59,7 +49,6 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): 
     !parsedPrimary?.explicitProvider ||
     parsedPrimary.provider !== "anthropic" ||
     normalizeLowercaseStringOrEmpty(primaryRuntime) !== CLAUDE_CLI_BACKEND_ID ||
-    // The wildcard outranks a provider-level runtime; an API key is a credential.
     anthropicProviders.some(
       ([, entry]) =>
         entry.agentRuntime !== undefined ||

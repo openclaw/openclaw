@@ -1,9 +1,3 @@
-/**
- * Non-OCM update.status discovery cost with a synthetic 163-key environment and
- * 40 configured plugins. No Gateway, subprocess, registry, or live state access.
- * Run on each revision: node --import ./scripts/tsx.mjs scripts/perf/update-manager-measure.ts <label>
- * Timing and sampled-allocation passes are separate; each has four 5,000-call batches.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { performance } from "node:perf_hooks";
@@ -13,7 +7,6 @@ import { resolveOcmUpdateManager } from "../../src/infra/ocm-update-client.js";
 const synthetic = Object.fromEntries(
   Array.from({ length: 160 }, (_, i) => [`FIXTURE_ENV_${i}`, `synthetic-${i}`]),
 );
-// Retain Node's native environment access cost without measuring real credentials.
 for (const key of Object.keys(process.env)) {
   delete process.env[key];
 }

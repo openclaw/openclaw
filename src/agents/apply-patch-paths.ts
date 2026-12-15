@@ -1,8 +1,3 @@
-/**
- * Input resolution, path extraction, and display for the apply_patch envelope grammar.
- * Used by pre-execution policy hooks that only need destination paths, not the
- * full strict patch parser.
- */
 import path from "node:path";
 import { isWindowsDrivePath } from "@openclaw/fs-safe/archive";
 import { relativePathEscapesRoot } from "../infra/path-guards.js";
@@ -14,7 +9,6 @@ import {
 import { normalizeFileReferencePrefix, resolveSandboxInputPath } from "./sandbox-paths.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 
-/** Raw targets from the apply_patch envelope grammar. */
 type ApplyPatchTarget = {
   kind: "add" | "delete" | "move" | "update";
   path: string;
@@ -49,7 +43,6 @@ function readMarkerPath(line: string | undefined, marker: string): string | unde
   return candidate?.startsWith(marker) ? candidate.slice(marker.length) : undefined;
 }
 
-/** Walk the executor-compatible envelope grammar without resolving its paths. */
 function extractApplyPatchTargets(input: unknown): ApplyPatchTarget[] {
   const text = readPatchText(input);
   if (!text) {
@@ -109,23 +102,16 @@ export function toDisplayPath(resolved: string, cwd: string): string {
   return relative;
 }
 
-// Policy hooks accept malformed envelopes; the executor owns strict validation.
-// Target scanning still follows its header/body rules and keeps first-seen order.
 export type ApplyPatchPathExtractionOptions = {
-  /** Tool execution cwd. Defaults to process.cwd(), matching createApplyPatchTool. */
   cwd?: string;
-  /** True when cwd belongs to a remote worker/sandbox and must not be probed on this host. */
   remoteCwd?: boolean;
-  /** Run cancellation propagated to remote path disambiguation. */
   signal?: AbortSignal;
-  /** Sandbox bridge used by apply_patch execution, when the tool runs in a sandbox. */
   sandbox?: {
     root: string;
     bridge: SandboxFsBridge;
   };
 };
 
-/** Resolve a patch input through the same literal-@ policy used by execution. */
 export async function resolveApplyPatchInputPath(
   raw: string,
   options: ApplyPatchPathExtractionOptions = {},
@@ -176,8 +162,6 @@ function normalizePatchPath(
   }
 }
 
-// Only the worker can tell whether an @-prefixed file or directory exists.
-// Include both possible destinations in remote hints, even after a policy rewrite.
 function remotePatchTargetPaths(input: unknown, cwd: string): string[] {
   const syntax = path.posix.isAbsolute(cwd) ? path.posix : path.win32;
   if (!syntax.isAbsolute(cwd) || syntax.parse(cwd).root === "\\") {
@@ -196,7 +180,6 @@ function remotePatchTargetPaths(input: unknown, cwd: string): string[] {
       ) {
         continue;
       }
-      // A drive-relative path can make win32.resolve consult the Gateway's per-drive cwd.
       const targetSyntax = isWindowsDrivePath(candidate) ? path.win32 : syntax;
       if (targetSyntax === path.win32 && targetSyntax.parse(candidate).root.endsWith(":")) {
         continue;
@@ -207,7 +190,6 @@ function remotePatchTargetPaths(input: unknown, cwd: string): string[] {
   return [...paths];
 }
 
-/** Resolve distinct target paths without admitting or executing the patch. */
 export function extractApplyPatchTargetPaths(
   input: unknown,
   options: ApplyPatchPathExtractionOptions = {},
@@ -225,7 +207,6 @@ export function extractApplyPatchTargetPaths(
   return [...paths];
 }
 
-/** Derive policy-visible paths using the asynchronous resolver used by execution. */
 export async function extractResolvedApplyPatchTargetPaths(
   input: unknown,
   options: ApplyPatchPathExtractionOptions = {},
@@ -249,7 +230,6 @@ export async function extractResolvedApplyPatchTargetPaths(
       }
     } catch {
       options.signal?.throwIfAborted();
-      // Derived paths are best-effort metadata; execution remains authoritative.
     }
   }
   return [...paths];

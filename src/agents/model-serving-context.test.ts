@@ -25,6 +25,19 @@ describe("serving evidence freshness", () => {
     expect(effectiveModelServingContextWindow(model)).toBe(65_536);
   });
 
+  it("keeps an overflow on the regional endpoint that reported it", () => {
+    const china = {
+      id: "qwen3.6-plus",
+      provider: "qwen",
+      api: "openai-completions",
+      baseUrl: "https://coding.dashscope.aliyuncs.com/v1",
+    };
+    const intl = { ...china, baseUrl: "https://coding-intl.dashscope.aliyuncs.com/v1" };
+    recordLiveServingContextLimit({ ...china, tokens: 16_384 }, china.provider);
+    expect(readModelServingContextWindow(china)).toBe(16_384);
+    expect(readModelServingContextWindow(intl)).toBeUndefined();
+  });
+
   it("supersedes overflow with a newer same-route discovery without widening authored limits", () => {
     const route = {
       id: "refreshed-model",
@@ -38,7 +51,6 @@ describe("serving evidence freshness", () => {
     recordLiveServingContextLimit(overflow, route.provider);
     const model = { ...route, contextWindow: 131_072, servingContextLimit: discovered };
     expect(readModelServingContextWindow(model)).toBe(16_384);
-    // Reusing older catalog data must not erase the later provider rejection.
     expect(readModelServingContextWindow(structuredClone(model))).toBe(16_384);
     const refreshed = {
       ...model,
@@ -49,7 +61,6 @@ describe("serving evidence freshness", () => {
       24_576,
     );
     expect(effectiveModelServingContextWindow({ ...refreshed, contextWindow: 8_192 })).toBe(8_192);
-    // A refreshed turn does not rewrite a previously prepared catalog snapshot.
     expect(readModelServingContextWindow(model)).toBe(16_384);
     expect(
       readModelServingContextWindow({

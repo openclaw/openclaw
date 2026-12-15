@@ -16,12 +16,10 @@ import { publishOutputFileAtomically } from "./output-file.runtime.js";
 
 const MAX_CAMERA_URL_DOWNLOAD_BYTES = 250 * 1024 * 1024;
 const MAX_CAMERA_BASE64_BYTES = MAX_CAMERA_URL_DOWNLOAD_BYTES;
-// Keep the 250 MiB media path bounded without applying a short control-request deadline.
 const CAMERA_URL_DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
 
 export type CameraFacing = "front" | "back";
 
-/** Camera artifact label; Linux V4L2 devices do not expose a reliable facing. */
 export type CameraArtifactFacing = CameraFacing | "unknown";
 
 type CameraSnapTarget = {
@@ -29,7 +27,6 @@ type CameraSnapTarget = {
   artifactFacing: CameraArtifactFacing;
 };
 
-/** Resolve snap requests without inventing a facing when the CLI or node cannot select one. */
 export function resolveCameraSnapTargets(params: {
   facing?: CameraFacing | "both";
   platform?: string;
@@ -48,7 +45,6 @@ export function resolveCameraSnapTargets(params: {
   return facings.map((facing) => ({ requestFacing: facing, artifactFacing: facing }));
 }
 
-/** Keep Linux clip requests and artifact labels honest when V4L2 position is unknown. */
 export function resolveCameraClipTarget(params: {
   facing: CameraFacing;
   platform?: string;
@@ -58,7 +54,6 @@ export function resolveCameraClipTarget(params: {
     : { requestFacing: params.facing, artifactFacing: params.facing };
 }
 
-/** Validate a complete still-image payload before any capture can be published. */
 export function parseCameraSnapPayload(value: unknown, opts: { expectedHost?: string } = {}) {
   const obj = asRecord(value);
   const format = readStringValue(obj.format);
@@ -103,12 +98,6 @@ export function cameraTempPath(opts: {
   return path.join(tmpDir, `${CLI_NAME}-camera-${opts.kind}${facingPart}-${id}${ext}`);
 }
 
-/**
- * Own generated batch paths until the complete result is published.
- *
- * A fresh directory proves these destinations were not preexisting files.
- * Rollback names only the batch's paths; never sweep other directory entries.
- */
 export async function withCameraArtifactBatch<T>(
   generatedPaths: string[],
   publish: (ownedPaths: string[]) => Promise<T>,
@@ -125,7 +114,6 @@ export async function withCameraArtifactBatch<T>(
     return await publish(ownedPaths);
   } catch (error) {
     await Promise.allSettled(ownedPaths.map((filePath) => fs.rm(filePath, { force: true })));
-    // A foreign entry or a failed unlink keeps the directory; the primary error wins.
     await fs.rmdir(directory).catch(() => {});
     throw error;
   }
@@ -148,11 +136,9 @@ function validateCameraPayloadUrl(url: string, expectedNodeHost: string): string
   return expectedHost;
 }
 
-/** Download a node-hosted media URL to disk after HTTPS, host, redirect, and size checks. */
 async function writeUrlToFile(filePath: string, url: string, opts: { expectedHost: string }) {
   const expectedHost = validateCameraPayloadUrl(url, opts.expectedHost);
 
-  // The node host is allowed even when private because the RPC response supplied its remote IP.
   const policy = {
     allowPrivateNetwork: true,
     allowedHostnames: [expectedHost],
@@ -251,7 +237,6 @@ function validateCameraPayloadBase64(base64: string): string {
   return canonicalBase64;
 }
 
-/** Decode a base64 media payload to disk with preflight and post-decode size checks. */
 export async function writeBase64ToFile(filePath: string, base64: string) {
   const canonicalBase64 = validateCameraPayloadBase64(base64);
   const buf = Buffer.from(canonicalBase64, "base64");

@@ -84,8 +84,6 @@ describe("Agents API native session receipts", () => {
           await vi.advanceTimersByTimeAsync(500);
           await reconnected;
         }
-        // A later consumed event fences the preceding saved-state read. It is
-        // not a terminal signal and cannot repair late REST records on its own.
         await stream.send({ type: "fixture.recovery_barrier" });
         await vi.advanceTimersByTimeAsync(999);
         expect(session.isSettled()).toBe(false);
@@ -108,7 +106,6 @@ describe("Agents API native session receipts", () => {
     const completedTurn = createTurn();
     savedTurns = [completedTurn];
     await stream.send({ type: "agent.session.turn.completed", turn: completedTurn });
-    // Observing the next event fences the completed turn's saved-state reconciliation.
     await stream.send({ type: "agent.session.in_progress" });
     expect(session.isSettled()).toBe(false);
 
@@ -189,8 +186,6 @@ describe("Agents API native session receipts", () => {
 
         savedItems.push(continuationInput);
         void stream.send({ type: "agent.session.turn.item.done", item: continuationInput });
-        // A still-waiting session consumes this next event. A settled session
-        // completes first, so the pre-fix failure needs no timer or polling.
         const outcome = await Promise.race([
           result.then((value) => ({ kind: "settled", value })),
           stream.send({ type: "agent.session.in_progress" }).then(() => ({ kind: "waiting" })),

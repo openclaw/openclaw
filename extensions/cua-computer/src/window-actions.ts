@@ -188,9 +188,6 @@ async function handleTargetedAct(
   return JSON.stringify(actionEnvelope(result));
 }
 
-/// Entry point for `computer.act` on the CUA driver. Owns every window- and
-/// element-scoped action (targeted input, discovery, app/window lifecycle) and
-/// hands screen-scoped desktop actions to the injected `handleDesktop`.
 export async function handleWindowAct(
   platform: NodeJS.Platform,
   driver: CuaDriverSession,

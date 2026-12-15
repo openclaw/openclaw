@@ -15,14 +15,12 @@ export type ResolvedModelsAuthContext = {
   config: OpenClawConfig;
   configSnapshot: ConfigFileSnapshot;
   agentId: string;
-  /** `main` named the shared credential store outside the agent roster. */
   sharedCredentials: boolean;
   agentDir: string;
   workspaceDir: string;
   providers: ProviderPlugin[];
 };
 
-/** Resolves the credential target and the auth providers for a models auth command. */
 export async function resolveModelsAuthContext(params?: {
   requestedProvider?: string;
   rawAgentId?: string | null;
@@ -40,7 +38,6 @@ export async function resolveModelsAuthContext(params?: {
   const providerRef = requestedProvider
     ? normalizeManualAuthProvider(requestedProvider)
     : undefined;
-  // Auth setup also runs inside the Gateway; discovery must not replace its live registry.
   const providers = resolvePluginProvidersCore({
     config,
     workspaceDir,

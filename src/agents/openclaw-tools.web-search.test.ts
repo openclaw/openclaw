@@ -32,7 +32,7 @@ vi.mock("../plugins/web-search-providers.runtime.js", () => ({
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const unconfigured = "Web search is supported but not configured.";
+const unconfigured = "`web_search` is unavailable until web search is configured";
 async function expectSearch(
   expected: boolean,
   fact: boolean | undefined,

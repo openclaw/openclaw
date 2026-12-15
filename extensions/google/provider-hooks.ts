@@ -38,7 +38,6 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
         model.api === "google-interactions" &&
         normalizeLowercaseStringOrEmpty(model.provider) === "google" &&
         !isGoogleVertexBaseUrl(model.baseUrl) &&
-        // Plan (per-user quota) requests accept only Google's documented fields.
         ctx.auth?.mode !== "oauth"
       ) {
         const serviceTier = resolveGoogleServiceTier(ctx.extraParams);
@@ -48,7 +47,6 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
       }
     });
   },
-  // Google-family gRPC status codes stay with the shared Gemini provider hook.
   classifyFailoverReason: ({ code }: ProviderFailoverErrorContext) => {
     switch (code?.trim().toUpperCase()) {
       case "UNAVAILABLE":

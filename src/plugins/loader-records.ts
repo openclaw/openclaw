@@ -31,7 +31,6 @@ import {
 } from "./runtime-degraded-state.js";
 import type { PluginLogger } from "./types.js";
 
-/** Builds the registry record shape shared by plugin loading, status, and diagnostics. */
 export function createPluginRecord(params: {
   id: string;
   generationOverlap?: boolean;
@@ -98,7 +97,6 @@ export function createPluginRecord(params: {
     activationSource: params.activationState?.source,
     activationReason: params.activationState?.reason,
     syntheticAuthRefs: params.syntheticAuthRefs ?? [],
-    // Disabled records still enter the registry so status/doctor can explain why they are inactive.
     status: params.enabled ? "loaded" : "disabled",
     toolNames: [],
     hookNames: [],
@@ -127,7 +125,6 @@ export function createPluginRecord(params: {
   };
 }
 
-/** Marks a discovered plugin inactive without discarding its metadata record. */
 export function markPluginActivationDisabled(record: PluginRecord, reason?: string): void {
   record.status = "disabled";
   record.error = reason;
@@ -136,7 +133,6 @@ export function markPluginActivationDisabled(record: PluginRecord, reason?: stri
   record.activationReason = reason;
 }
 
-/** Records runtime admission refusal without importing or activating the plugin. */
 export function recordPluginConfiguredUnavailable(
   params: {
     registry: PluginRegistry;
@@ -169,15 +165,12 @@ export function recordPluginConfiguredUnavailable(
   return error;
 }
 
-/** Joins auto-enable reasons into the single registry field shown by status surfaces. */
 export function formatAutoEnabledActivationReason(
   reasons: readonly string[] | undefined,
 ): string | undefined {
   return reasons?.length ? reasons.join("; ") : undefined;
 }
 
-// A plugin-thrown error may expose throwing `cause`/`code` accessors; diagnostics inside the
-// loader's catch handler must classify without rethrowing.
 function readCauseOrNothing(node: unknown): unknown[] {
   try {
     return [readErrorCause(node)];
@@ -209,7 +202,6 @@ function resolvePluginImportHint(
           ),
         ),
       };
-      // Plugin ids need not be shell-safe; keep unsafe ids out of copy-paste commands.
       const repair = sdkCompatibility.nestedSdk
         ? "this plugin bundles an incompatible OpenClaw SDK; update it or contact its author"
         : /^[a-z0-9_][a-z0-9_.-]*$/i.test(record.id)
@@ -229,7 +221,6 @@ function resolvePluginImportHint(
   }
 }
 
-/** Records a loader failure in the registry, diagnostics list, and operator log consistently. */
 export function recordPluginError(params: {
   logger?: PluginLogger;
   registry: PluginRegistry;
@@ -240,7 +231,6 @@ export function recordPluginError(params: {
   logPrefix?: string;
   diagnosticMessagePrefix?: string;
   diagnosticCode?: PluginDiagnosticCode;
-  /** Shown when the failure is a missing module so operators learn the install path. */
   missingDependencyHint?: string;
 }) {
   const errorText =
@@ -255,14 +245,12 @@ export function recordPluginError(params: {
       : null;
   const errorCandidates = collectErrorGraphCandidates(params.error, readCauseOrNothing);
   const errorCode = errorCandidates.map(extractErrorCode).find((code) => code !== undefined);
-  // Native-require failures rewrap the Node error, so the missing-module code can sit on a cause.
   const importHint =
     params.phase === "validation"
       ? undefined
       : errorCandidates
           .map((node) => resolvePluginImportHint(node, params.record, params.missingDependencyHint))
           .find((hint) => hint !== undefined);
-  // Rewrite the common removed-API failure into an actionable migration hint while preserving detail.
   const hint =
     errorCode === "ENOSPC"
       ? "ENOSPC: no space left on device; free space on the filesystem used by the plugin load and rerun Doctor"
@@ -296,7 +284,6 @@ export function recordPluginError(params: {
   params.logger?.error(`${params.logPrefix ?? ""}${displayError}`);
 }
 
-/** Groups failed plugin ids by loader phase for compact startup summaries. */
 export function formatPluginFailureSummary(failedPlugins: PluginRecord[]): string {
   return [...groupPluginRecords(failedPlugins, (plugin) => plugin.failurePhase ?? "load")]
     .map(([phase, plugins]) => `${phase}: ${plugins.map((plugin) => plugin.id).join(", ")}`)

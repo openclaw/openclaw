@@ -1,14 +1,3 @@
-/**
- * Session-store owner allocation/CPU and retained-shape benchmark, without I/O.
- * node --expose-gc scripts/perf/gateway-session-store-shapes.mjs \
- *   <session-utils-store-read.ts> <cpu|allocation|retention> [iterations=2500]
- * Run separate processes in AB/BA order against saved baseline/candidate sources.
- * Fixtures precede measurement: 10k sessions, 100 disjoint 100-row lookup windows.
- * The production reader is evaluated intact with only its storage imports replaced
- * by fixture readers. Each call creates a fresh request-local lookup store.
- * Accept identical keys, JSON and entry identities with fewer shapes/allocated
- * bytes and no material CPU increase. This is not whole-Gateway latency proof.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -96,8 +85,6 @@ const result = {
   hostLoad: loadavg(),
 };
 if (mode === "retention") {
-  // Use new key sets after the baseline census so previous probes cannot retain
-  // this workload's transition trees through their own inline caches.
   for (const entries of windows) {
     for (const row of entries) {
       row.sessionKey += ":retained";

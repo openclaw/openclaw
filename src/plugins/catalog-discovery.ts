@@ -1,4 +1,3 @@
-// Canonical join between ClawHub discovery identity and Gateway-owned runtime state.
 import type {
   PluginCatalogEntry,
   PluginDiscoveryCategory,
@@ -70,7 +69,6 @@ function projectLocalFacts(
   };
 }
 
-/** URL-safe route identity. Package aliases remain private to the Gateway join. */
 function encodeDiscoveryId(prefix: string, identity: string): string {
   const normalized = identity.trim();
   if (!normalized) {
@@ -79,7 +77,7 @@ function encodeDiscoveryId(prefix: string, identity: string): string {
   return `${prefix}${Buffer.from(normalized, "utf8").toString("base64url")}`;
 }
 
-function encodePluginDiscoveryId(packageName: string): string {
+export function encodePluginDiscoveryId(packageName: string): string {
   const normalized = packageName.trim();
   if (!normalized) {
     throw new Error("Cannot encode an empty ClawHub package identity.");
@@ -91,7 +89,6 @@ function encodeLocalPluginDiscoveryId(identity: string): string {
   return encodeDiscoveryId(LOCAL_DISCOVERY_ID_PREFIX, identity);
 }
 
-/** Discovery identity that joins an installed inventory row to its catalog entry. */
 export function pluginCatalogId(plugin: Pick<PluginCatalogEntry, "id" | "clawhubPackage">): string {
   return plugin.clawhubPackage
     ? encodePluginDiscoveryId(plugin.clawhubPackage)
@@ -137,7 +134,6 @@ export function joinClawHubPluginCatalog(params: {
   const localIndex = indexClawHubPlugins(params.local.plugins);
   const remote = params.remote.map((plugin) => {
     const localPlugin = localIndex.get(normalizedAlias(plugin.packageName) ?? "");
-    // Keep the registry purpose first; later pages must retain known local capabilities.
     const categories = [
       ...new Set([...plugin.categories, ...(localPlugin?.capabilityCategories ?? [])]),
     ];
@@ -172,7 +168,6 @@ export function joinClawHubPluginCatalog(params: {
   const publishedPackages = new Set(
     params.remote.map((plugin) => normalizedAlias(plugin.packageName)),
   );
-  // Normalize search comparisons only; catalog identities and display text retain their bytes.
   const query = normalizedAlias(params.query)?.normalize("NFC");
   const localOnly = params.local.plugins
     .filter(
@@ -241,7 +236,6 @@ function projectLocalDiscoveryEntry(
   const clawhubIdentity = localClawHubIdentity(plugin);
   const publishedToClawHub = clawhubIdentity ? true : publicationVerified ? false : undefined;
   const packageName = plugin.clawhubPackage ?? plugin.packageName;
-  // Distribution provenance is host-owned; an npm scope alone proves no publisher.
   const official = plugin.origin === "bundled";
   return {
     id: clawhubIdentity
@@ -269,7 +263,6 @@ function categoryPriorityFacts(
   memberships: readonly string[],
   categories: readonly PluginDiscoveryCategory[] = [],
 ): { categoryRanks?: Record<string, number> } {
-  // Only registry projections and host-owned bundled identities enter this policy join.
   const ranks = categories.flatMap((category) => {
     const rank =
       packageName && memberships.includes(category.slug)
@@ -299,7 +292,6 @@ export function joinLocalPluginDetail(params: {
   const inspection = params.inspection;
   const capabilities = inspection?.overview?.capabilities;
   const contracts = { ...capabilities?.contracts };
-  // The declared tool union also includes names supplied only by tool metadata.
   if (inspection?.declared.tools.length) {
     contracts.tools = inspection.declared.tools;
   }
@@ -387,7 +379,6 @@ export function joinClawHubPluginDetail(params: {
   return { plugin, detail };
 }
 
-/** Project advisory registry metadata without issuing package capability consent. */
 export function projectClawHubPluginInspection(params: {
   remote: ClawHubPluginDetail;
   local: PluginsListResult;
@@ -431,8 +422,6 @@ export function projectClawHubPluginInspection(params: {
       packageName: remote.packageName,
     },
     ...summary,
-    // Registry summaries omit package siblings and some declared capability groups.
-    // Only staged or installed package inspection can issue capability consent.
     declaredSurfaceStatus: remote.metadata.manifest === "available" ? "partial" : "unavailable",
     components: emptyInstalledPluginComponents(),
     overview: {

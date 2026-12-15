@@ -100,7 +100,9 @@ truncated. The caller's requested URL is preserved.
   </Step>
   <Step title="Fallback (optional)">
     If Readability fails and a fetch provider is available, retries through
-    that provider (for example Firecrawl's bot-circumvention mode).
+    that provider (for example Firecrawl's bot-circumvention mode). The same
+    retry runs when Readability returns only a sliver of a page that needs
+    JavaScript; see [JavaScript-rendered pages](#javascript-rendered-pages).
   </Step>
   <Step title="Cache">
     Results are cached for 15 minutes (configurable) to reduce repeated
@@ -177,6 +179,36 @@ existing HTML limits; its late result is discarded.
   },
 }
 ```
+
+## JavaScript-rendered pages
+
+Some pages respond with 200 but only show their content after JavaScript runs.
+`web_fetch` does not execute JavaScript, so Readability sees a placeholder such
+as "Loading…" or "You need to enable JavaScript". `web_fetch` treats a result
+as incomplete when the extracted text is under 2,000 characters and one of
+these is true:
+
+- the page has an empty app mount point (`<div id="root">`, `#__next`, or `#app`)
+- the text is a JavaScript or loading placeholder
+- the text only comes from a `<noscript>` block
+- the text is under 500 characters and the page loads scripts
+
+When a fetch provider is available, `web_fetch` then retries through it and
+uses the provider result only if it has more text and is not itself a
+placeholder. Otherwise the direct result is returned. For the first three
+cases it carries a `warning` that the page appears to need JavaScript, which is
+a cue to use the [browser tool](/tools/browser) instead.
+
+This retry does not run for pages with real content, or for short pages that
+load no scripts and show no empty mount point or placeholder. It also does not
+run for requests that carry [custom request headers](#custom-request-headers):
+a provider cannot send them, so its copy of the page may not be the one you
+asked for. A genuinely short page that loads scripts costs one provider request
+per cache window.
+
+These limits apply only to this retry. When Readability extracts no text at
+all, the existing fallback below still calls the provider, including for
+requests with custom headers.
 
 ## Firecrawl fallback
 

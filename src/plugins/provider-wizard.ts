@@ -1,4 +1,3 @@
-/** Provider setup wizard helpers shared by provider plugins and CLI setup flows. */
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -105,7 +104,6 @@ export function resolveProviderPluginChoiceCore(params: {
   providers: ProviderPlugin[];
   choice: string;
   manifestChoice?: ProviderManifestChoice;
-  /** Caller's prepared metadata lookup, bound to the method selected by dispatch. */
   resolveManifestMethodChoice?: (
     provider: ProviderPlugin,
     method: ProviderAuthMethod,
@@ -144,7 +142,6 @@ export function resolveProviderPluginChoiceCore(params: {
   const explicitChoice = parseProviderPluginMethodChoice(choice);
   const selection = explicitChoice ?? params.manifestChoice;
   if (selection) {
-    // Explicit method references outrank metadata; named choices retain their exact manifest owner.
     if (!explicitChoice && params.manifestChoice?.choiceId !== choice) {
       return null;
     }

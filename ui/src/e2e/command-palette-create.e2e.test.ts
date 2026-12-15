@@ -24,7 +24,6 @@ async function changePicker(
   eventType: "overlay-after-show" | "overlay-after-hide",
   action: () => Promise<void>,
 ) {
-  // Arm the browser listener before input can finish the transition.
   await picker.evaluate((element, type) => {
     element.removeAttribute("data-test-transition");
     const settled = (event: Event) => {
@@ -117,7 +116,6 @@ suite.define(() => {
             expect(frame.width).toBeCloseTo(original.width, 1);
             expect(frame.inputY).toBeCloseTo(inputTop, 1);
           }
-          // The card swaps content in one frame: an in-between height would read as jitter.
           for (const frame of frames) {
             expect(
               frame.searchHeight === 0 || Math.abs(frame.searchHeight - initialHeight) < 1,
@@ -350,10 +348,8 @@ suite.define(() => {
           });
           expect(create.params).not.toHaveProperty("execNode");
           expect(create.params).not.toHaveProperty("parentSessionKey");
-          // Optimistic start: the launcher returns to the foreground before admission.
           await input.waitFor({ state: "hidden" });
           await expectForegroundUnchanged(page, composer, url);
-          // The pending start owns its draft; Cmd+K reopens empty and cannot resend it.
           await page.keyboard.press("ControlOrMeta+K");
           await input.waitFor({ state: "visible" });
           expect(await input.inputValue()).toBe("");
@@ -419,7 +415,6 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.create");
       await input.waitFor({ state: "hidden" });
       await expectForegroundUnchanged(page, composer, url);
-      // The destination session owns the rejected prompt; the launcher is already free.
       await page.keyboard.press("ControlOrMeta+K");
       await input.waitFor({ state: "visible" });
       await palette.locator("openclaw-modal-dialog dialog:modal").waitFor();
@@ -469,7 +464,6 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.create");
       await input.waitFor({ state: "hidden" });
       await expectForegroundUnchanged(page, composer, url);
-      // The pending start never holds the launcher: a new prompt starts immediately.
       await page.keyboard.press("ControlOrMeta+K");
       await input.waitFor({ state: "visible" });
       expect(await input.inputValue()).toBe("");

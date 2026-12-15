@@ -25,7 +25,6 @@ export function createRealtimeCallPlayback(params: {
   adapter: StreamFrameAdapter;
   harness: RealtimeVoiceSessionHarness;
   initialGreetingInstructions?: string;
-  /** True when the host, not the bridge's ready trigger, decides when the opening is spoken. */
   hostOwnsOpening: boolean;
   holdOpeningMaxMs?: number;
   idleHangupMs?: number;
@@ -54,11 +53,7 @@ export function createRealtimeCallPlayback(params: {
   };
   const pendingMarkAcks = new Map<string, () => void>();
   const audioPacer = new RealtimeAudioPacer({
-    // Every pacer reset discards queued marks, so their stored provider
-    // acknowledgements can never fire and must be retired with them.
     onPlaybackReset: () => pendingMarkAcks.clear(),
-    // Model audio can arrive long before the callee hears it; host speech and the
-    // speech-idle timer follow what is actually played out on the call.
     onAudioSent: (audio) => {
       if (calculateMulawRms(audio) >= 0.035) {
         hostSpeech.noteAudibleOutput();
@@ -87,7 +82,6 @@ export function createRealtimeCallPlayback(params: {
       });
     },
   });
-  // One host-requested utterance, completed by audible output rather than model receipts.
   const hostSpeech = (() => {
     let closed = false;
     let pending: { resolve: () => void; reject: (error: Error) => void } | undefined;

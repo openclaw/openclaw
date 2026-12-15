@@ -64,7 +64,6 @@ async function expectRepositoryExcluded(stateDir: string, repository: string) {
       continue;
     }
     const target = await fs.realpath(path.join(stateDir, relativePath));
-    // A nonfollowing inventory must still detect aliases into the repository or its ancestors.
     expect(
       isPathInside(repositoryRoot, target) || isPathInside(target, repositoryRoot),
       relativePath,
@@ -227,7 +226,6 @@ it.each(["DELETE"])(
     const expectArtifactsUnchanged = async () => {
       const after = await artifacts();
       expect(after.map(({ entries }) => entries)).toEqual(before.map(({ entries }) => entries));
-      // Keep exact bytes without expanding whole databases through iterable equality.
       for (const [index, { bytes }] of after.entries()) {
         expect(bytes.equals(before[index]!.bytes)).toBe(true);
       }
@@ -584,7 +582,6 @@ it.each(["external-store", "cycle"] as const)(
 );
 
 it("copies external directory and file links under an aliased state root without traversing unrelated siblings", async () => {
-  // Standalone file links must stay outside the runner's package scope.
   await withTestDir(
     { prefix: "candidate-assets-", parentDir: process.platform === "win32" ? undefined : "/tmp" },
     async (assets) => {

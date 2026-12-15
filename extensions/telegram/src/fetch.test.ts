@@ -36,7 +36,6 @@ const { AgentCtor, EnvHttpProxyAgentCtor, ProxyAgentCtor } = vi.hoisted(() => {
   const constructor = () =>
     vi.fn(function (this: MockDispatcherInstance, options?: MockDispatcherInstance["options"]) {
       this.options = options;
-      // Fetch is mocked here; the socket-backed suite exercises the interceptor itself.
       this.compose = () => this;
       this.destroy = vi.fn(async () => undefined);
       this.close = vi.fn(async () => undefined);
@@ -678,7 +677,6 @@ describe("resolveTelegramFetch", () => {
             awaitGateBeforeSettlement(started.promise, pending, "Telegram fetch did not start"),
             context.signal,
           );
-          // Destruction cannot replace a network failure whose rejection is already queued.
           failed.reject(failure);
           await withinTest(transport.close(), context.signal);
           const settled = await withinTest(outcome, context.signal);
@@ -703,12 +701,10 @@ describe("resolveTelegramFetch", () => {
 
       const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
 
-      // Trigger fallback chain so the two lazy fallback dispatchers are instantiated.
       await transport.fetch("https://api.telegram.org/botx/getMe");
 
       undiciFetch.mockResolvedValueOnce({ ok: true } as Response);
       await transport.fetch("https://api.telegram.org/botx/sendMessage");
-      // Default + two pooled fallbacks + the selected fallback's fresh-send pool.
       expect(AgentCtor).toHaveBeenCalledTimes(4);
       const instances = AgentCtor.mock.instances;
       expect(instances).toHaveLength(4);

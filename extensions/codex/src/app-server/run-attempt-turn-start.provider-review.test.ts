@@ -54,7 +54,6 @@ it.each(["compact", "overflow", "image"] as const)(
       thread: { threadId: "reviewed-thread", connectionScope: "isolated" },
       restartContextEngineCodexThread: recovery.forbidden,
     };
-    // Transport tests own real acknowledgment issuance; this fixture isolates recovery.
     const resources = {
       state,
       prompt: {

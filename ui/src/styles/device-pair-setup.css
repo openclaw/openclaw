@@ -56,7 +56,6 @@
   line-height: 1.35;
 }
 
-/* Holds the code's place, so the dialog doesn't collapse while a new one is minted. */
 .device-pair-setup__loading {
   display: flex;
   min-height: 320px;
@@ -164,13 +163,11 @@
   white-space: nowrap;
 }
 
-/* The button stays beside the summary while the opened code takes the full width below. */
 .device-pair-setup__code {
   position: relative;
   min-width: 0;
 }
 
-/* Both share the row height, so their labels sit on one line at every width. */
 .device-pair-setup__code > .btn {
   position: absolute;
   inset-block-start: 0;
@@ -237,7 +234,6 @@
   text-wrap: balance;
 }
 
-/* The inline link keeps the sentence's line height instead of a touch-sized button row. */
 .device-pair-setup__waiting .device-pair-setup__link {
   min-height: 0;
   line-height: inherit;

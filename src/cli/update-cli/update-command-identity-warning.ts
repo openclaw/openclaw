@@ -13,9 +13,7 @@ export function createUpdateIdentityWarningReporter(runId: string) {
           detail,
         });
         pending.delete(pid);
-      } catch {
-        // Admission can precede the run; an old runtime cannot write after migration.
-      }
+      } catch {}
     }
   };
   return {

@@ -33,7 +33,6 @@ export function SidebarDismissButton(props: {
   );
 }
 
-/** Title on the left, arrival on the right; the dismiss control takes the time's place on hover. */
 export function SidebarRowHeading(props: { title: string; timestampMs?: number | null }) {
   return (
     <span class="sidebar-issues-panel__heading-row">

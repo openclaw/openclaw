@@ -11,7 +11,6 @@ import type { SqliteSnapshotStagingLaunch } from "./sqlite-snapshot-staging.type
 
 type StagingSession = { worker: SqliteNativeStagingSession; directories: number };
 
-/** Private token connections share a process per launch context, never a copy/read permit. */
 export function createSqliteSnapshotStagingRuntime(
   createSession: (launch: SqliteNativeSessionLaunch) => SqliteNativeStagingSession,
 ) {
@@ -27,7 +26,6 @@ export function createSqliteSnapshotStagingRuntime(
         return current;
       }
     }
-    // Doctor can retain its report image while inspecting a second private state root.
     const current = {
       worker: createSession({
         ...launch,
@@ -66,7 +64,6 @@ export function createSqliteSnapshotStagingRuntime(
         const current = session(launch);
         let directory: string;
         try {
-          // Once dispatched, join the shared child without aborting sibling tokens.
           directory = await current.worker.run(root, {
             mode: allowLegacyWorker ? "staging-create-legacy" : "staging-create",
             preparationId,

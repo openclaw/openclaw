@@ -101,8 +101,6 @@ async function seedBaselinePluginState(packageRoot) {
     const declarations = fs.readFileSync(path.resolve(packageRoot, sdkExport.types), "utf8");
     hasStoreDeclaration = /\bcreatePluginStateSyncKeyedStore\b/u.test(declarations);
   }
-  // Modern packages expose the dedicated store without declarations. Older doctor
-  // exports need their declaration to distinguish packages with no store constructor.
   if (!hasStoreDeclaration) {
     const reason = "baseline SDK does not declare createPluginStateSyncKeyedStore";
     recordBaselineSharedState(stateDir, {
@@ -116,8 +114,6 @@ async function seedBaselinePluginState(packageRoot) {
     return;
   }
   const installedRequire = createRequire(packageJsonPath);
-  // Resolve the published SDK from its own package; importing checkout source would
-  // silently create the candidate schema and erase the upgrade boundary under test.
   const sdkUrl = pathToFileURL(
     installedRequire.resolve(
       storeExport
@@ -223,7 +219,6 @@ function seedUpgradeVolumePairing(stateDir) {
   const baselinePath = path.join(stateDir, "survivor-baseline.json");
   writeJson(baselinePath, { ...readJson(baselinePath), pairingCreatedAt: createdAt });
   const credentialsDir = path.join(stateDir, "credentials");
-  // v2026.7.1-2 stores requests together but allowlists in account-scoped files.
   writeJson(path.join(credentialsDir, "discord-pairing.json"), {
     version: 1,
     requests: getVolumePairingRequests(createdAt),

@@ -25,6 +25,12 @@ function dayResponse(method: string, day: string, title: string) {
   return method === "logbook.status" ? logbookStatus(day) : logbookTimeline(day, [{ title }], 1);
 }
 
+function timedTimeline(day: string, card: { title: string } | { detail: string }) {
+  const startMs = Date.UTC(2026, 0, 2, 0, 30);
+  const endMs = Date.UTC(2026, 0, 2, 1, 30);
+  return logbookTimeline(day, [{ ...card, startMs, endMs }]);
+}
+
 afterEach(() => {
   cleanupSolid();
   vi.restoreAllMocks();
@@ -43,13 +49,8 @@ it("shows a pinned day before capture status while retaining the capture timezon
     }
     if (method === "logbook.timeline") {
       const day = (params as { day: string }).day;
-      return logbookTimeline(day, [
-        {
-          title: day === "2026-01-01" ? "Historical card" : "Current card",
-          startMs: Date.UTC(2026, 0, 2, 0, 30),
-          endMs: Date.UTC(2026, 0, 2, 1, 30),
-        },
-      ]);
+      const title = day === "2026-01-01" ? "Historical card" : "Current card";
+      return timedTimeline(day, { title });
     }
     throw new Error("Unexpected method: " + method);
   });
@@ -74,13 +75,7 @@ it("renders timeline clocks in the capture host timezone and preserves detail te
   vi.spyOn(i18n, "getLocale").mockReturnValue("en");
   const day = "2026-01-01";
   const status = logbookStatus(day, { timeZone: "America/Los_Angeles" });
-  const timeline = logbookTimeline(day, [
-    {
-      startMs: Date.UTC(2026, 0, 2, 0, 30),
-      endMs: Date.UTC(2026, 0, 2, 1, 30),
-      detail: "  API_TOKEN = computeToken()  ",
-    },
-  ]);
+  const timeline = timedTimeline(day, { detail: "  API_TOKEN = computeToken()  " });
   const request = vi.fn(async (method: string) =>
     structuredClone(method === "logbook.status" ? status : timeline),
   );
@@ -264,6 +259,56 @@ describe("Logbook request ownership", () => {
     expect(model.state.timeline?.day).toBe(today);
     expect(model.state.todayPending).toBe(false);
   });
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    "retires Ask on date change (return to original=%s, old reply refused=%s)",
+    async (back, refuse) => {
+      const today = "2026-07-04";
+      const previous = "2026-07-03";
+      const old = createDeferred<{ answer: string }>();
+      const fresh = createDeferred<{ answer: string }>();
+      const request = vi.fn((method: string, params: unknown) => {
+        if (method !== "logbook.ask") {
+          return Promise.resolve(dayResponse(method, today, "Selected timeline"));
+        }
+        return (params as { question: string }).question === "Original question"
+          ? old.promise
+          : fresh.promise;
+      });
+      const model = createModel(request);
+      await model.load();
+      const retired = model.ask("Original question");
+      await model.load({ day: previous });
+      if (back) {
+        await model.load({ day: today });
+      }
+      const current = model.ask("Current question");
+      expect(current).toBeDefined();
+      expect(model.ask("Duplicate question")).toBeUndefined();
+      expect(request.mock.calls.filter(([method]) => method === "logbook.ask")).toEqual([
+        ["logbook.ask", { day: today, question: "Original question" }],
+        ["logbook.ask", { day: back ? today : previous, question: "Current question" }],
+      ]);
+      if (refuse) {
+        old.reject(new Error("Retired refusal"));
+      } else {
+        old.resolve({ answer: "Retired answer" });
+      }
+      await retired;
+      expect(model.state.askLoading).toBe(true);
+      expect(model.state.error).toBeNull();
+      expect(model.state.askAnswer).toBeNull();
+      fresh.resolve({ answer: "Current answer" });
+      await current;
+      expect(model.state.askLoading).toBe(false);
+      expect(model.state.askAnswer).toBe("Current answer");
+    },
+  );
 
   it("does not poll from a render discarded before settlement", () => {
     const request = vi.fn(async () => null);

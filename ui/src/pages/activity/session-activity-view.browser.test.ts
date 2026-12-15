@@ -24,7 +24,6 @@ const renderSessionActivityViewSolid = mountSolid<SessionActivityTestProps>(
 let container: HTMLDivElement;
 
 beforeEach(() => {
-  // Own the root: other browser suites may replace the shared body children.
   container = document.createElement("div");
   document.body.append(container);
 });
@@ -38,14 +37,6 @@ function activityProps(personId: string | null): SessionActivityTestProps {
   fixture.result!.people = [
     { identity: { type: "profile", id: "person" }, label: "Person", sessionCount: 0 },
   ];
-  fixture.result!.activityPulse = {
-    since: new Date(2026, 8, 20).getTime(),
-    until: new Date(2026, 8, 28).getTime(),
-    buckets: Array.from({ length: 8 }, () => 0),
-    sessions: 0,
-    started: 0,
-    running: 0,
-  };
   return fixture;
 }
 
@@ -62,11 +53,8 @@ it.each([
     renderSessionActivityViewSolid(props, container);
     const main = container.querySelector<HTMLElement>(".activity-feed__main")!;
     const content = main.querySelector<HTMLElement>(
-      personId ? "[data-activity-identity]" : ".activity-pulse",
+      personId ? "[data-activity-identity]" : ".activity-feed__empty",
     )!;
-    expect(getComputedStyle(container.querySelector(".activity-feed__feedback")!).minHeight).toBe(
-      width <= 640 ? "38px" : "32px",
-    );
     const top = content.getBoundingClientRect().top;
     expect(content.getBoundingClientRect().height).toBeGreaterThan(0);
 
@@ -77,6 +65,12 @@ it.each([
     }
 
     const request = vi.fn().mockResolvedValue(props.result);
+    const reads = (activeOnly: boolean) =>
+      request.mock.calls.filter(
+        ([method, params]) =>
+          method === "sessions.list" &&
+          ((params as { activeOnly?: boolean } | undefined)?.activeOnly === true) === activeOnly,
+      ).length;
     const client = { request } as unknown as GatewayBrowserClient;
     let retryCompletion = Promise.resolve();
     const controller = createSessionActivity(() =>
@@ -98,12 +92,14 @@ it.each([
       await controller.load(client, props.filters);
       expect(controller.loading).toBe(false);
       const retained = container.querySelector<HTMLElement>(
-        personId ? "[data-activity-identity]" : ".activity-pulse",
+        personId ? "[data-activity-identity]" : ".activity-feed__empty",
       )!;
       const retainedTop = retained.getBoundingClientRect().top;
       request.mockRejectedValueOnce(new Error("Refresh failed"));
+      expect(reads(true)).toBe(1);
       await controller.load(client, props.filters, "refresh");
       expect(controller.error).toBe("Refresh failed");
+      expect(reads(true)).toBe(1);
       expect(Math.abs(retained.getBoundingClientRect().top - retainedTop)).toBeLessThan(1);
       const retryButton = () =>
         container.querySelector<HTMLButtonElement>(".activity-feed__feedback button");
@@ -112,7 +108,7 @@ it.each([
       request.mockReturnValueOnce(pending.promise);
       retryButton()!.click();
       expect(controller.loading).toBe(true);
-      expect(request).toHaveBeenCalledTimes(3);
+      expect(reads(false)).toBe(3);
       expect(container.querySelector('[role="status"]')?.textContent).toContain("Refreshing");
       expect(retryButton()?.disabled).toBe(true);
       expect(Math.abs(retained.getBoundingClientRect().top - retainedTop)).toBeLessThan(1);
@@ -128,7 +124,7 @@ it.each([
       request.mockReturnValueOnce(recovered.promise);
       retryButton()!.click();
       expect(controller.retrying).toBe(true);
-      expect(request).toHaveBeenCalledTimes(4);
+      expect(reads(false)).toBe(4);
       expect(retryButton()?.disabled).toBe(true);
       recovered.resolve(props.result!);
       await retryCompletion;

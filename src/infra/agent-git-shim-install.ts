@@ -63,7 +63,6 @@ export async function installAgentGitShim(binDir: string, searchPath: string): P
   await fs.chmod(binDir, 0o755);
 }
 
-/** Install in the filesystem where Git executes, including each private container. */
 export function buildAgentGitShimInstallCommand(binDir: string, source: string): string {
   return `set -e
 wrapper_bin=${quoteCliArg(binDir)}

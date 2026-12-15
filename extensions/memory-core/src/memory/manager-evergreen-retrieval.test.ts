@@ -29,8 +29,6 @@ function readIndex(dbPath: string) {
   };
 }
 
-// The public engine always enables hybrid search. Set its resolved input only
-// to exercise the vector-only fallback; indexing, SQLite and retrieval are real.
 function selectRetrieval(manager: MemoryIndexManager, mode: string) {
   const { settings } = manager as unknown as { settings: ResolvedMemorySearchConfig };
   settings.query.hybrid.enabled = mode !== "vector-only";

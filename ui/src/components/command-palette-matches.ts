@@ -9,8 +9,6 @@ import type { CommandPaletteState, PaletteFilter } from "./command-palette-state
 
 type Snapshot = ReturnType<CommandPaletteState["readProps"]>;
 
-// Keyboard events read the synchronous owner, including a query just flushed by Enter.
-// Share its last derivations with rendering without waiting for a Solid publication.
 function prepare<Inputs extends readonly unknown[], Result>(
   inputs: (snapshot: Snapshot) => Inputs,
   derive: (inputs: NoInfer<Inputs>) => Result,
@@ -33,7 +31,6 @@ export function matchesFilter(item: CommandPaletteItem, filter: PaletteFilter) {
   return filter === "all" || category === (filter === "sessions" ? "chats" : "messages");
 }
 
-/** One open palette owns these results; closing drops its catalog and row references. */
 export function createPaletteResults() {
   const catalog = prepare(
     (s) =>

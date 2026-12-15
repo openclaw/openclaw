@@ -53,7 +53,6 @@ export type ScheduledCodexAppCreatorAuth =
   | { kind: "prepared-profile"; profileId: string; accountId: string }
   | { kind: "configured-app-server"; connectionFingerprint: string };
 
-/** Hashes stable configured endpoint identity without retaining credentials or endpoint details. */
 export function buildScheduledCodexAppServerConnectionIdentity(
   appServer: Pick<
     CodexAttemptConnection["appServer"],
@@ -227,7 +226,6 @@ type CodexScheduledAppPolicyRequest = (
   params: Record<string, unknown>,
 ) => Promise<unknown>;
 
-/** Reads current account policy and connector-backed tool metadata under one caller deadline. */
 export async function readCurrentCodexScheduledAppPolicy(params: {
   request: CodexScheduledAppPolicyRequest;
   configCwd?: string;
@@ -251,7 +249,6 @@ export async function readCurrentCodexScheduledAppPolicy(params: {
   };
 }
 
-/** Captures only apps callable on the exact active Codex client/thread. */
 export async function captureScheduledCodexAppAuthority(params: {
   client: Pick<CodexAppServerClient, "request">;
   threadId: string;
@@ -403,7 +400,6 @@ function appApprovalCeiling(mode: CodexPluginDestructiveApprovalMode): CodexAppT
   return mode === "ask" ? "prompt" : "auto";
 }
 
-/** Intersects a stored app-ID cap with current policy without admitting new apps. */
 export function intersectCodexPluginThreadConfigWithScheduledAuthority(
   config: CodexPluginThreadConfig,
   authority: EmbeddedRunAttemptParams["scheduledRuntimeAuthority"],
@@ -480,8 +476,6 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
       continue;
     }
     if (currentApp.destructiveApprovalMode === "ask") {
-      // Captured ask can tighten today's policy. Pin the link reviewer too;
-      // per-tool prompt ceilings below do not override native account reviewers.
       Object.assign(
         appPatch,
         buildCodexAppApprovalOverrides(currentPolicy.config, {
@@ -492,8 +486,6 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
     }
     const storedAppCeiling = appApprovalCeiling(captured.destructiveApprovalMode);
     const currentAppCeiling = appApprovalCeiling(defaultApprovalMode(currentApp));
-    // Current inventory owns existence; captured modes only cap tools that
-    // still exist (and tools added later within the already-authorized app).
     const tools = currentPolicy.toolsByApp.get(appId) ?? new Map<string, CodexAppRuntimeTool>();
     appPatch.tools = {
       ...(isJsonObject(appPatch.tools) ? appPatch.tools : {}),
@@ -573,8 +565,6 @@ export function assertScheduledCodexAppAuthorityRuntime(
     );
   }
   if (scheduledAuth.kind === "configured-app-server") {
-    // Configured jobs belong to the endpoint, not its current ChatGPT account.
-    // Removal or fingerprint rotation rejects before prewarm; cron records the failure.
     const connectionFingerprint = buildScheduledCodexAppServerConnectionIdentity(
       connection.appServer,
     );
@@ -616,7 +606,6 @@ export function buildLegacyScheduledCodexAppRecoveryPrompt(
     params.disableTools ||
     params.toolsAllow?.every((name) => {
       const normalized = name.trim().toLowerCase();
-      // Complete each namespace with the cap's suffix so suffix globs also use runtime matching.
       const suffix = normalized.slice(normalized.indexOf("*") + 1).replaceAll("*", "");
       return ["codex_apps.", "codex_apps__", "mcp__codex_apps.", "mcp__codex_apps__"].every(
         (prefix) => !matches(normalized.startsWith(prefix) ? normalized : prefix + suffix),
@@ -628,7 +617,6 @@ export function buildLegacyScheduledCodexAppRecoveryPrompt(
   return "Scheduled Codex app access is unavailable because this automation predates runtime-specific app authority capture. Tell the operator to recreate or reauthorize it from a fresh authenticated Codex owner turn; do not claim an app action succeeded.";
 }
 
-/** Makes stored-cap identity part of thread reuse admission, including cap removal. */
 export function buildScheduledCodexAppAuthorityInputFingerprint(
   baseFingerprint: string,
   authority: EmbeddedRunAttemptParams["scheduledRuntimeAuthority"],

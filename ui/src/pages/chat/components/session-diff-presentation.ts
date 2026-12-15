@@ -92,7 +92,6 @@ export function totalDiffStat(files: readonly SessionDiffFile[]) {
   return total;
 }
 export function splitPath(filePath: string) {
-  // Git reports an untracked nested repository with a trailing directory separator.
   const normalized = filePath.replaceAll("\\", "/").replace(/\/$/, "");
   const separator = normalized.lastIndexOf("/");
   return separator < 0

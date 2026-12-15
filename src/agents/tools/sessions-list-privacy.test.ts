@@ -104,7 +104,6 @@ function interceptGateway(
   };
 }
 beforeAll(async () => {
-  // Source transformation belongs to fixture setup, outside the privacy probe's RPC deadline.
   await prepareGatewayRequestHandler(
     expectDefined(coreGatewayHandlers["chat.history"], "registered chat.history handler"),
   );

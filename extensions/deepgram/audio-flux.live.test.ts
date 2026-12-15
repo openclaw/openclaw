@@ -10,8 +10,6 @@ import { expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import plugin from "./index.js";
 
-// Exercises index.ts registration -> transcribeAudio -> real ffmpeg -> provider socket.
-// Requires ffmpeg; the endpoint is local and no provider credential is used.
 it("transcribes a trailing-index M4A beyond twenty minutes while another transcription completes", async () => {
   const { api, mediaUnderstandingProviders: providers } = createCapturedPluginRegistration();
   plugin.register(api);

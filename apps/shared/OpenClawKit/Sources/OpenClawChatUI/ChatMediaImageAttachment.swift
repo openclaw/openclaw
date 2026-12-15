@@ -36,7 +36,7 @@ enum ChatMediaImageDecoder {
         return self.decode(source, maxPixelSize: maxPixelSize).map(self.platformImage)
     }
 
-    private static func decode(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
+    static func decode(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -163,7 +163,9 @@ struct ChatUserImageSource {
     /// it, else the alias of the bytes the phone holds.
     static func pageID(_ att: OpenClawChatMessageContent) -> String? {
         guard att.mediaKind == .image else { return nil }
-        if let source = OpenClawChatInboundMedia.canonicalSource(att.url) { return source }
+        if let source = OpenClawChatInboundMedia.canonicalSource(att.url) {
+            return att.localImageData == nil ? source : "sent:\(source)"
+        }
         return att.hasInlineImagePayload ? self.alias(att) : nil
     }
 
@@ -173,22 +175,19 @@ struct ChatUserImageSource {
 
     @MainActor
     init?(_ att: OpenClawChatMessageContent) {
-        guard att.mediaKind == .image else { return nil }
-        let alias = Self.alias(att)
-        if let source = OpenClawChatInboundMedia.canonicalSource(att.url) {
-            self.loadID = source
-            self.memoryAlias = alias
-            self.local = nil
-        } else if let data = att.localImageData {
-            self.loadID = alias
+        guard let id = Self.pageID(att) else { return nil }
+        self.loadID = id
+        if let data = att.localImageData {
             self.memoryAlias = nil
             self.local = OpenClawChatMediaData(data: data, mimeType: att.mimeType ?? "image/jpeg")
             // The box takes its size before the first frame, from the header alone.
-            if ChatMediaImageMemory.size(for: alias) == nil, let size = Self.pixelSize(data) {
-                ChatMediaImageMemory.storeSize(size, for: alias)
+            if ChatMediaImageMemory.size(for: id) == nil, let size = Self.pixelSize(data) {
+                ChatMediaImageMemory.storeSize(size, for: id)
             }
         } else {
-            return nil
+            guard OpenClawChatInboundMedia.canonicalSource(att.url) != nil else { return nil }
+            self.memoryAlias = Self.alias(att)
+            self.local = nil
         }
     }
 
@@ -272,6 +271,7 @@ struct ChatMediaImageAttachment: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openClawChatGateway) private var gateway
     @Environment(\.imageComment) private var imageComment
+    @Environment(\.openClawReadingPosition) private var readingPosition
     #endif
 
     @State private var state: LoadState
@@ -420,6 +420,7 @@ struct ChatMediaImageAttachment: View {
             return
         }
         let size = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        if self.tileSide == nil, self.pixelSize == nil { self.readingPosition?.imageWillResize() }
         ChatMediaImageMemory.storeSize(size, for: self.artifactId)
         self.rememberedSize = size
         self.state = .loaded(image)

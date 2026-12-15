@@ -199,7 +199,6 @@ it("joins two native Feishu accounts through the real Gateway with raw rendering
       `中文入口 ${account === "alpha" ? "beta" : "alpha"}`,
     );
   }
-  // Native loader bytes establish identity; the replies above prove execution.
   console.log(
     JSON.stringify({
       proof: "feishu-native-gateway-candidate",

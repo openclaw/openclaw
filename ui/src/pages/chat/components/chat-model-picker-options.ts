@@ -9,16 +9,11 @@ import type { ChatContextWindowControlParams } from "./chat-context-window-contr
 registerModelControlsEnglish();
 
 export type ChatModelPickerOption = {
-  /** Admitted from the scoped catalog, not synthesized to show or clear a saved model. */
   catalogBacked?: true;
-  /** Unabridged name for exact search, regardless of the display label. */
   catalogName?: string;
-  /** Configured provider branding from the admitted catalog row. */
   presentation?: ProviderPresentation;
   agentRuntimeId?: string;
-  /** Null is an unknown configured base; undefined is an ordinary model-only row. Both clear a prior pin. */
   agentRuntime?: string | null;
-  /** Only explicit alternatives pin a runtime; configured base rows follow current routing. */
   runtimeOverride?: string;
   commitValue: string;
   contextTokens?: number;
@@ -29,7 +24,6 @@ export type ChatModelPickerOption = {
   isDefault: boolean;
   label: string;
   provider: string;
-  /** Hosted-catalog recommendation; the rest of its provider collapses under "All models". */
   recommended?: boolean;
   supportsTools?: boolean;
   value: string;
@@ -79,22 +73,14 @@ export function formatModelContextMeta(
   return capacity ? formatContextTokenCapacity(capacity, 0) : "";
 }
 
-/** Owners omit completed empty groups; a published group has rows or an active receipt. */
 export type ChatModelPickerTargetGroup = {
   errorLabel: string;
   id: string;
   label: string;
-  /** Accepted rows stay synchronous for search, shortcuts, and account offsets. */
   options: readonly { label: string; value: string }[];
-  /** The box keys the boundary without unwrapping its promise outside Loading. */
   completion: { promise: Promise<ChatModelPickerTargetGroup["options"]> };
 };
 
-/**
- * A row drops the provider name only when its group heading already shows that exact
- * name; otherwise the model keeps its full display name. The "· provider" detail that tells
- * the same model from two providers apart is dropped too, since the heading names it.
- */
 export function formatModelLabel(label: string, groupLabel: string | undefined): string {
   if (!groupLabel) {
     return label;
@@ -104,14 +90,12 @@ export function formatModelLabel(label: string, groupLabel: string | undefined):
   if (lowerLabel.startsWith(`${heading} `)) {
     return label.slice(heading.length + 1);
   }
-  // A catalog name that repeats the heading as a trailing "(Provider)" or "· provider" reads twice.
   const suffix = [` (${heading})`, ` · ${heading}`].find((ending) => lowerLabel.endsWith(ending));
   return suffix ? label.slice(0, label.length - suffix.length) : label;
 }
 
 export type ChatModelPickerOptionProps = {
   rowKey?: string;
-  /** Heading of the provider group that shows this row; Favorites shows none. */
   groupLabel?: string;
   favorite?: { selected: boolean; disabled: boolean; onToggle: (event: MouseEvent) => void };
   reorder?: {
@@ -149,7 +133,6 @@ export type ChatModelPickerTargetOptionProps = {
 export const modelProviderId = (option: ChatModelPickerOption) =>
   option.provider === "claude-cli" ? "anthropic" : option.provider;
 
-/** The trigger draws the provider's own mark; a configured icon may stand for anyone. */
 const modelMaker = (option: ChatModelPickerOption) =>
   option.presentation?.providerIcon ? undefined : modelProviderId(option);
 
@@ -166,8 +149,10 @@ export function prepareChatModelPickerPanel(
   },
   favorites?: {
     keys: readonly string[];
+    savedKeys: readonly string[];
     opening: { keys: readonly string[]; selected: string; favoritesTab?: boolean };
   },
+  modelOrder?: ReadonlyMap<string, readonly string[]>,
 ) {
   const defaultModelOption = params.modelOptions.find((option) => option.isDefault);
   const activeModelOption = params.modelOptions.find((option) =>
@@ -175,8 +160,6 @@ export function prepareChatModelPickerPanel(
   );
   const leadingModelOption = activeModelOption ?? defaultModelOption;
   const groupProvider = modelProviderId;
-  // Default restores inheritance; it stays ahead of ranked model choices. When a
-  // provider recommends models, they follow, and the rest collapse under "All models".
   const recommendingProviders = new Set(
     params.modelOptions.filter((option) => option.recommended).map(groupProvider),
   );
@@ -198,7 +181,6 @@ export function prepareChatModelPickerPanel(
     }
     providerGroups.set(provider, group);
   }
-  // Small provider lists need no disclosure, whether ranked or not.
   for (const [provider, group] of providerGroups) {
     if (group.lead.length + group.more.length < 10) {
       group.lead.push(...group.more);
@@ -211,7 +193,6 @@ export function prepareChatModelPickerPanel(
   const favoriteOptions = (favorites?.keys ?? [])
     .map((key) => byModel.get(key))
     .filter((option) => option !== undefined);
-  // Keep provider rows steady under the pointer; the Favorites group stays live.
   const openingFavorites = (favorites?.opening.keys ?? [])
     .map((key) => byModel.get(key))
     .filter((option) => option !== undefined);
@@ -225,13 +206,25 @@ export function prepareChatModelPickerPanel(
     ]);
     group.lead = [...promoted, ...group.lead.filter((option) => !promoted.has(option))];
     group.more = group.more.filter((option) => !promoted.has(option));
+    const order = modelOrder?.get(provider);
+    if (order?.length) {
+      const positions = new Map(order.map((ref, index) => [ref, index]));
+      const rank = (option: ChatModelPickerOption) => positions.get(option.value) ?? order.length;
+      const leadLength = group.lead.length;
+      const sorted = [...group.lead, ...group.more].toSorted(
+        (left, right) =>
+          Number(right.isDefault) - Number(left.isDefault) || rank(left) - rank(right),
+      );
+      group.lead = sorted.slice(0, leadLength);
+      group.more = sorted.slice(leadLength);
+    }
   }
   const orderedProviderGroups = [...providerGroups];
   const leadingProvider = leadingModelOption && groupProvider(leadingModelOption);
   const activeProvider = activeModelOption && groupProvider(activeModelOption);
   let openingProvider = activeProvider;
 
-  if (favoriteOptions.length && orderedProviderGroups.length > 1) {
+  if (orderedProviderGroups.length > 1 && favorites?.savedKeys.some((key) => byModel.has(key))) {
     orderedProviderGroups.unshift([FAVORITES_GROUP, { lead: favoriteOptions, more: [] }]);
     if (favorites?.opening.favoritesTab) {
       openingProvider = FAVORITES_GROUP;

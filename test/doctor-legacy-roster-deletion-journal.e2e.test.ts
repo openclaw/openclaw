@@ -1,5 +1,3 @@
-// One `doctor --fix` must converge for a published store with lost deletion history whose
-// config still uses the legacy `agents.list` roster that Doctor itself migrates.
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -23,8 +21,6 @@ async function writeLegacyRosterFixture(
   instance: OpenClawTestInstance,
   entry: Record<string, unknown> = {},
 ) {
-  // Let the current release initialize shared state, then remove the deletion journal the
-  // way a store published before that table existed lacks it.
   const init = await doctorFix(instance);
   expect(init.code, `${init.stdout}\n${init.stderr}`).toBe(0);
   const sharedPath = path.join(instance.stateDir, "state", "openclaw.sqlite");
@@ -46,7 +42,6 @@ async function writeLegacyRosterFixture(
       PRAGMA user_version = 24;
       INSERT INTO schema_meta VALUES ('primary', 'agent', 24, 'main', '2026.10.4', 1000, 1000);
     `);
-    // A store with data stays held until Doctor restores it; empty stores are released.
     agent
       .prepare(
         "INSERT INTO cache_entries (scope, key, value_json, updated_at) VALUES ('user', 'preserved', ?, 1000)",
@@ -80,7 +75,6 @@ it(
       const { sharedPath, agentPath } = await writeLegacyRosterFixture(instance);
 
       const doctor = await doctorFix(instance);
-      // Startup refuses a missing journal or a store still held after reconstruction.
       await instance.startGateway();
 
       expect(tableExists(sharedPath, "agent_deletion_journal")).toBe(true);

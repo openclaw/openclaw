@@ -1,15 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/widget-script-syntax-measure.ts \
-//   --baseline <baseline widget-script-syntax.ts> [--candidate <candidate module>]
-// Add --allocation or --cpu-profile with --profiles <directory> for diagnostic passes.
-// Add --tool and use widget-tool.ts modules to measure execute() with a synthetic presenter.
-// For packaged-worker startup, use --baseline src/canvas/widget-script-parse.ts
-// --worker-entry dist/canvas/widget-script-syntax.worker.js in five fresh processes.
-// Keep the baseline module inside its checkout so its package imports resolve unchanged.
-// This measures the syntax owner, not Gateway transport, model latency, or document storage.
-// Acceptance: identical diagnostics; eliminate repeat parses; large unique scripts no longer
-// occupy the main thread for the parse (target <10 ms main-thread CPU per call).
-// Report worker startup, total CPU, wall latency, and allocations separately; do not hide
-// cold-start or >20% total-cost regressions behind the responsiveness improvement.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -118,7 +106,6 @@ async function loadCheck(file: string): Promise<Check> {
 const inspector = new Session();
 const profiling = values.allocation || values["cpu-profile"];
 const workerProfiler = profiling ? new GatewayBenchWorkerProfiler(inspector) : undefined;
-// Inspector messages to an idle, unref'ed pool worker do not keep Node alive.
 const profilingKeepalive = profiling ? setInterval(() => {}, 1000) : undefined;
 const workers = new Set<Worker>();
 const onWorker = (worker: Worker) => workers.add(worker);
@@ -190,7 +177,6 @@ async function measure(check: Check, inputs: string[]) {
     const synchronousMs = performance.now() - started;
     assert.equal(await pending, undefined);
     const elapsedMs = performance.now() - started;
-    // Let the timer observe synchronous calls as well as calls which yielded to a worker.
     await delay(0);
     clearInterval(heartbeat);
     observations.push({ elapsedMs, synchronousMs, longestGapMs });
@@ -283,7 +269,6 @@ try {
         }),
       );
     }
-    // Warm the parser/JIT and any retained worker before steady-state comparisons.
     for (let index = 0; index < 10; index++) {
       const input = widget(bytes, `warmup-${index}`);
       await baseline(input);
@@ -297,7 +282,6 @@ try {
       await baseline(repeated);
       await candidate(repeated);
       for (let sample = 0; sample < samples; sample++) {
-        // A1/A2 are identical-code controls; each B observation is paired with its preceding A.
         for (const [arm, check] of [
           ["A1", baseline],
           ["B1", candidate],

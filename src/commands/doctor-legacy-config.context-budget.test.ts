@@ -1,4 +1,3 @@
-// Load the shared migration mocks before their production consumers.
 // oxfmt-ignore
 import { useDoctorLegacyConfigFixture } from "./doctor/shared/legacy-config-fixture.test-support.js";
 import { expect, it } from "vitest";

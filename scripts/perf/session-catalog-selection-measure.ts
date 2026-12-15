@@ -1,8 +1,3 @@
-// Synthetic owner replay (no WebSocket/model latency claim):
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-catalog-selection-measure.ts
-//   --event-mix --operations 240 --yield-ms 0 --allocations --state-dir <fresh-dir> --output <json>
-// Run A/A-control/B five times. 24 polls = one virtual minute; real commits every 12 polls.
-// Separate allocation tracing from untraced latency/GC runs when using tail metrics as gates.
 import assert from "node:assert/strict";
 import { createHash, hash } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync, writeSync } from "node:fs";
@@ -37,7 +32,6 @@ const { values } = parseArgs({
     output: { type: "string" },
     allocations: { type: "boolean", default: false },
     unchanged: { type: "boolean", default: false },
-    // 12 staggered UI pollers (24/min), 16 streaming sessions, cron state every 10 s.
     "event-mix": { type: "boolean", default: false },
     adopted: { type: "boolean", default: false },
     "empty-catalogs": { type: "boolean", default: false },
@@ -81,7 +75,6 @@ process.env = {
   TMPDIR: process.env.TMPDIR,
 };
 const profilePath = path.join(stateDir, "allocation.heapprofile");
-// Identify the main isolate before imports can start database workers.
 writeGatewayGcTraceMarker("identify-start", profilePath);
 global.gc();
 writeGatewayGcTraceMarker("identify-stop", profilePath);
@@ -340,7 +333,6 @@ const observer = new PerformanceObserver((list) =>
 );
 const loop = monitorEventLoopDelay({ resolution: 1 });
 try {
-  // Two small sequential transactions; no transcripts or copied databases.
   for (const agentId of agents) {
     runOpenClawAgentWriteTransaction(
       (database) => {
@@ -366,7 +358,6 @@ try {
     selectionPreparations++;
     return prepareSelection(...args);
   };
-  // Supply the context fields consumed by catalog and sidebar reads.
   const context = bindSessionRowProjection(
     {
       getRuntimeConfig: () => cfg,
@@ -434,7 +425,6 @@ try {
         selectionPreparations,
       }
     : undefined;
-  // Keep warm comparisons settled; the empty-catalog initial read above owns its actual wait.
   await projection.prepareSelection();
   await projection.ensureMaterialized();
   async function golden() {
@@ -557,8 +547,6 @@ try {
   measuredStart = performance.now();
   for (let index = 0; index < operations; index++) {
     if (values["event-mix"]) {
-      // Replay owner publications, without pretending these are real model/socket frames.
-      // Unchanged transcript publications and runtime state must not replace stored entries.
       for (let active = 0; active < 16; active++) {
         const target = { agentId: "main", sessionKey: keyFor("main", active) };
         sessionChanges.emit({ ...target, scope: "runtime", facts: { kind: "unchanged" } });
@@ -572,7 +560,6 @@ try {
           scope: "automation",
         });
       }
-      // A completed turn commits usage/activity every 30 virtual seconds.
       if (index % 12 === 0) {
         const active = Math.floor(index / 12) % 16;
         replaceSessionEntrySync(
@@ -622,10 +609,8 @@ try {
       await settleQueue?.();
     }
     if (values["empty-catalogs"]) {
-      // Settle the same owner work on both revisions without charging it to an unrelated RPC.
       await projection.ensureMaterialized();
     }
-    // Preserve every response's byte order; no volatile fields are removed.
     responseSequence.update(JSON.stringify(result)).update("\n");
     await (yieldMs ? delay(yieldMs) : nextTurn());
   }
@@ -720,7 +705,6 @@ try {
     stateDir,
     profilePath: profile ? profilePath : null,
     counts,
-    // Driven workload rate; the provider has no automatic polling in this harness.
     adoptedCallsPerMinute: (counts.adoptedCalls * 60_000) / (measuredEnd - measuredStart),
     golden: {
       initial: initialGolden,

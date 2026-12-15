@@ -3,7 +3,6 @@ import type { ImageSanitizationLimits } from "../image-sanitization.js";
 import type { TranscriptPolicy } from "../transcript-policy.types.js";
 
 export type GenericReplayHistoryParams = {
-  /** Inter-session provenance has already been annotated by the caller. */
   messages: AgentMessage[];
   allowedToolNames?: Iterable<string>;
   policy: TranscriptPolicy;

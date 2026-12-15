@@ -2,7 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
-// Matrix tests cover send plugin behavior.
 import type * as TableRuntime from "openclaw/plugin-sdk/markdown-table-runtime";
 import type * as ChunkRuntime from "openclaw/plugin-sdk/reply-chunking";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
@@ -432,7 +431,6 @@ registerMatrixMediaTests({
 });
 
 function makeAacTimingFixture(mediaTicks: number, edits: readonly (number | undefined)[]): Buffer {
-  // Build just the MP4 timing and sample-description boxes read by the metadata parser.
   const timescale = 48_000;
   function words(...values: number[]) {
     const buffer = Buffer.alloc(values.length * 4);

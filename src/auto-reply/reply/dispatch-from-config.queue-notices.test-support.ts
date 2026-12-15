@@ -4,7 +4,10 @@ import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import { createCommandTurnContext } from "../command-turn-context.js";
 import type { MsgContext } from "../templating.js";
 import type { GetReplyOptions } from "../types.js";
-import { QUEUE_CAP_REJECTION_TEXT } from "./dispatch-from-config.payloads.js";
+import {
+  QUEUE_CAP_REJECTION_TEXT,
+  REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT,
+} from "./dispatch-from-config.payloads.js";
 import { diagnosticMocks, mocks } from "./dispatch-from-config.shared.test-harness.js";
 import { dispatchReplyFromConfig, setNoAbort } from "./dispatch-from-config.test-support.js";
 import { createQueueSettings, createQueueTestRun } from "./queue.test-helpers.js";
@@ -158,6 +161,7 @@ export function registerQueuedFollowupNoticeCases(): void {
 
   it.each([
     { phase: "still queued", reason: "steering-unavailable" },
+    { phase: "still queued behind a stuck turn", reason: "steering-unavailable" },
     { phase: "still queued", reason: "requester-mismatch" },
     { phase: "still queued", reason: "collaborative-steering-disabled" },
     { phase: "still queued", reason: "explicit-followup" },
@@ -166,6 +170,7 @@ export function registerQueuedFollowupNoticeCases(): void {
     { phase: "evicted during progress flush", reason: "steering-unavailable" },
   ] as const)("keeps $reason queue feedback consistent when $phase", async (scenario) => {
     const { phase, reason } = scenario;
+    const stuck = phase === "still queued behind a stuck turn";
     const durable = !("nonDurable" in scenario);
     setNoAbort();
     const sessionKey = `agent:agent:queue-notice:${reason}:${phase}`;
@@ -180,6 +185,9 @@ export function registerQueuedFollowupNoticeCases(): void {
     const deliveredTexts: string[] = [];
     const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
     mocks.routeReply.mockImplementation(async ({ payload }) => {
+      if (stuck) {
+        expect(payload.isStatusNotice).toBe(true);
+      }
       if (payload.text === "💬 Preparing the queue notice") {
         progressStarted.resolve();
         await releaseProgress.promise;
@@ -198,6 +206,9 @@ export function registerQueuedFollowupNoticeCases(): void {
         true,
       );
       runState.admission = { status: "accepted", mode: "followup", reason };
+      if (stuck) {
+        runState.queuedBehindStuckRun = true;
+      }
       if (phase === "evicted during progress flush") {
         await opts?.onItemEvent?.({
           itemId: "queue-progress",
@@ -260,6 +271,7 @@ export function registerQueuedFollowupNoticeCases(): void {
       const result = await dispatch;
       expect(deliveredTexts).toEqual([
         ...(phase === "evicted during progress flush" ? ["💬 Preparing the queue notice"] : []),
+        ...(stuck ? [REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT] : []),
         ...(phase === "still queued" && reason === "explicit-followup"
           ? [
               "Your message is queued for a new turn after the current turn finishes. It hasn’t changed the work already in progress.",
@@ -271,9 +283,10 @@ export function registerQueuedFollowupNoticeCases(): void {
             ]
           : []),
       ]);
-      expect(disposition.mock.calls).toEqual(phase === "still queued" ? [] : [["queue-cap-old"]]);
+      expect(disposition.mock.calls).toEqual(
+        phase === "still queued" || stuck ? [] : [["queue-cap-old"]],
+      );
       expect(result.noVisibleReplyFallbackEligible).toBeUndefined();
-      // Later eviction must not erase the initial acceptance or emit the never-queued fallback.
       expect(result.deferredToActiveRun).toBe("followup");
       expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
     } finally {

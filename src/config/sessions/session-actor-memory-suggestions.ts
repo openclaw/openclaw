@@ -71,7 +71,6 @@ export function mutateSessionActorMemorySuggestion(
       throw new Error("author pending suggestion limit reached");
     }
     const id = params.id ?? randomUUID();
-    // IDs share the agent's logical store, including other incognito sessions.
     for (const [, state] of context.entries()) {
       if (state.collaboration.suggestions.has(id)) {
         throw new Error("UNIQUE constraint failed: session_suggestions.id");

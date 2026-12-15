@@ -3,7 +3,6 @@ import { sleepWithAbort } from "@openclaw/retry";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
 import { monotonicNow } from "./monotonic-time.js";
 
-/** Release the refused RPC so reload can drain it; never replay an uncertain write. */
 export async function waitForPluginMutationAdmission<T>(
   timeoutMs: number,
   request: (remainingMs: number) => Promise<T>,

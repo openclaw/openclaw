@@ -31,8 +31,6 @@ import {
 } from "./control-ui-e2e-suite.test-support.ts";
 import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
-// Expensive boundary proof: one isolated Gateway and one actual exec/subagent pair.
-// This is NOT external-provider live proof; only the loopback provider is scripted.
 let instance: OpenClawTestInstance;
 let provider: Awaited<ReturnType<typeof startBackgroundWorkProvider>>;
 let artifactDir: string;
@@ -55,7 +53,6 @@ const suite = createControlUiE2eSuite({
   startServerBeforeBrowser: true,
   async startServer() {
     artifactDir = createControlUiE2eArtifactDir("background-work-real-gateway");
-    // Parent prepares built runtime/UI; never substitute a Vite/mock Gateway here.
     await fs.access("dist/control-ui/index.html");
     provider = await startBackgroundWorkProvider();
     const cleanup = () =>
@@ -116,7 +113,6 @@ async function capture(page: Page, name: string, focus: Locator) {
   const visibleText = (await page.locator("body").textContent()) ?? "";
   // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText separately proves rendered visible text.
   const renderedText = await page.locator("body").innerText();
-  // Synthetic content only. Never retain handoffs, fixture secrets or private fixture paths.
   for (const [category, secret] of [
     ["gatewayToken", instance.gatewayToken],
     ["hookToken", instance.hookToken],
@@ -149,7 +145,6 @@ suite.define(() => {
           colorScheme: "dark",
         });
         await context.addInitScript(() => {
-          // Real-Gateway contexts do not install the mock helper that seeds this preference.
           const key = "openclaw:control-ui:community-invite:v2";
           if (localStorage.getItem(key) === null) {
             localStorage.setItem(key, JSON.stringify({ dismissedAtMs: 1770000000000 }));
@@ -157,7 +152,6 @@ suite.define(() => {
         });
         const page = await context.newPage();
         const wire = observeBackgroundWorkRpc(page, signal);
-        // The scenario aborts before closing the page, including native test timeouts.
         const logFailure = () =>
           console.error(
             "[background-work-real-gateway] failure",
@@ -225,7 +219,6 @@ suite.define(() => {
         );
         const assertParent = async () => {
           expect(page.url()).toBe(parentUrl);
-          // Narrow background panels hide the conversation but retain its draft.
           const retainedComposer = parent.getByRole("textbox", {
             name: "Chat composer",
             exact: true,
@@ -258,7 +251,6 @@ suite.define(() => {
           ),
         ) as SessionsListResult;
         const childRow = roster.sessions.find((row) => row.key === childKey)!;
-        // Ordinary list rows may omit activeRunIds. Do not invent a singleton to enable row Stop.
         proof.child = {
           key: childKey,
           activeRunIds: childRow.activeRunIds ?? null,
@@ -372,7 +364,6 @@ suite.define(() => {
           ok: stoppedChild.response.ok,
         };
         await saveProof();
-        // The child's own pane Stops the exact run it shows; the reply names only that run.
         expect(paramsOf(stoppedChild)).toMatchObject({ sessionKey: childKey, runId: run.runId });
         expect(paramsOf(stoppedChild).clearQueued).toBeUndefined();
         expect(payloadOf(stoppedChild)).toEqual({ ok: true, aborted: true, runIds: [run.runId] });

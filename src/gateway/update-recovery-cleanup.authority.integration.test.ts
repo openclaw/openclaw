@@ -38,7 +38,6 @@ const observation = vi.hoisted(() => ({
   beforeAdmission: () => {},
 }));
 
-// Enable the production Gateway lock which ordinary in-process tests skip.
 vi.mock("../infra/gateway-lock.js", async (original) => {
   const actual = await original<typeof import("../infra/gateway-lock.js")>();
   return {
@@ -48,7 +47,6 @@ vi.mock("../infra/gateway-lock.js", async (original) => {
   };
 });
 
-// Observe the real authenticated dispatcher; do not replace admission or the handler.
 vi.mock(
   "./server/ws-connection/authenticated-request-dispatch.server-methods.runtime.js",
   async (original) => {
@@ -70,8 +68,6 @@ vi.mock(
   },
 );
 
-// The hook observes a completed filesystem effect, then invokes the real device
-// revocation owner. The original host admission still decides every grant/refusal.
 vi.mock("../infra/sqlite-worker-operation-admission.js", async (original) => {
   const actual = await original<typeof import("../infra/sqlite-worker-operation-admission.js")>();
   return {
@@ -325,7 +321,6 @@ it(
           observation.beforeAdmission = () => {
             if (!ownerRevoked && nextFiles.some((file) => !fs.existsSync(file))) {
               ownerRevoked = true;
-              // Revoke through the runtime owner; published revisions are immutable.
               publishCommandOwners([]);
             }
           };

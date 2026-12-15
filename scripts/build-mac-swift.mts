@@ -38,8 +38,6 @@ const signalHandlers = signals.map((signal) => {
   return { signal, handler };
 });
 await mkdir(resultsRoot, { recursive: true });
-// A checkout may live on a volume that rejects nested mounts. Only the mount
-// directories use Darwin's private temp storage; images and builds stay in work.
 const temporaryRoot = execFileSync("getconf", ["DARWIN_USER_TEMP_DIR"], {
   encoding: "utf8",
 }).trim();
@@ -70,7 +68,6 @@ try {
         let ownership: (typeof owned)[number] | undefined;
         try {
           await mkdir(path.dirname(lock), { recursive: true });
-          // SwiftPM's lock does not cover our checkout resource patches.
           await mkdir(lock);
           ownership = { arch, lock, work, treeSafe: true };
           owned.push(ownership);
@@ -107,7 +104,6 @@ try {
     );
   }
 } finally {
-  // All writers have settled before mounts, patched sources or locks are retired.
   for (const owner of owned) {
     if (!owner.treeSafe) {
       continue;

@@ -1,4 +1,3 @@
-/* The page's one moment of character: the mascot centered over the name, smaller than a hero. */
 .about-identity {
   display: flex;
   flex-direction: column;
@@ -78,7 +77,6 @@
   animation-delay: var(--lob-blink-delay, 0s);
 }
 
-/* Ambient greeting: mostly idle, waves once per loop; a poke replays it now. */
 .about-identity__clawd .lob-claw--r {
   animation: about-clawd-wave 11s ease-in-out infinite;
 }
@@ -98,8 +96,6 @@
   }
 }
 
-/* One-shot poke wave: the same gesture without the loop's long idle lead-in.
-   Duration must stay in sync with CLAWD_WAVE_MS in about-page.tsx. */
 .about-identity__clawd--wave .lob-claw--r {
   animation: about-clawd-poke-wave 1.4s ease-in-out;
 }
@@ -139,7 +135,6 @@
   line-height: 1.45;
 }
 
-/* The facts wrap as whole items, so a long version or branch never strands a separator. */
 .about-build__facts {
   display: flex;
   flex-wrap: wrap;
@@ -168,7 +163,6 @@
   color: var(--text);
 }
 
-/* Quiet at rest: one row-end icon per artifact, not a filled tile beside every fact. */
 .about-build .chat-copy-btn:not(:hover, :focus-visible, [data-copy-state]) {
   border-color: transparent;
   background: transparent;
@@ -207,23 +201,18 @@
   }
 }
 
-/* The shared icon box is 14px; a larger glyph would hang off its corner and leave the axis. */
 .about-build .chat-copy-btn svg {
   display: block;
   width: 14px;
   height: 14px;
 }
 
-/* A track the width of a row icon: the larger button overflows it evenly, so the
-   copy glyph shares the axis of the link arrows whatever size the button takes. */
 .settings-row.about-build > .settings-row__control {
   flex: 0 0 var(--list-row-icon-size);
   width: var(--list-row-icon-size);
   justify-content: center;
 }
 
-/* The shared narrow rule drops a described row's control to its own line; this
-   one is a single icon that belongs at the row end at every width. */
 @media (max-width: 640px) {
   .settings-row.about-build {
     flex-wrap: nowrap;

@@ -8,7 +8,6 @@ import {
 import { restoreCronOperatorSource } from "./cron-operator-source.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** Admit the saved requester once; named-person permission writers own later cancellation. */
 export async function withCronHostProcessSource<T>(
   params: {
     job: CronStoredJob;
@@ -19,7 +18,6 @@ export async function withCronHostProcessSource<T>(
   resolveGatewayContext: (() => GatewayRequestContext | undefined) | undefined,
   run: (abortSignal: AbortSignal | undefined) => Promise<T>,
 ) {
-  // Jobs without a stored source keep their existing profile/legacy execution path.
   const operator = await restoreCronOperatorSource({
     job: params.job,
     context: resolveGatewayContext?.(),

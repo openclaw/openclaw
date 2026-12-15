@@ -9,7 +9,6 @@ import { resolveOutboundChannelPlugin } from "../infra/outbound/channel-resoluti
 import { resolveMessageAgentBinding } from "../infra/outbound/message-agent-binding.js";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
 
-/** Capture the run's selected agent and config, not an account chosen by a prompt or by an announcement. */
 export function bindDashboardDiscordRead(
   cfg: OpenClawConfig,
   agentId: string,

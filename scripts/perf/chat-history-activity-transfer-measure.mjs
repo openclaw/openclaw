@@ -1,13 +1,3 @@
-/**
- * Measure history worker encoding, real reply transfer, and main-thread framing:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/chat-history-activity-transfer-measure.mjs \
- *   --base-source <baseline-module.ts> [--iterations 1000] [--pairs 5] [--allocation]
- * Snapshot the baseline encoder with its relative imports resolved to that checkout.
- * Use current source as --base-source for A/A. Run timing and allocation separately.
- * Counterbalanced arms use identical 200/2000-message first/back-scroll pages.
- * This measures the response owner, not complete Gateway RPC latency or socket I/O.
- * CPU/GC/heap belong to the named thread; RSS includes both resident workers.
- */
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { Session } from "node:inspector/promises";

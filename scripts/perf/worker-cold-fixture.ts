@@ -1,11 +1,3 @@
-// Offline setup only, before launching a Gateway against this synthetic fixture:
-// node --import ./scripts/tsx.mjs scripts/perf/worker-cold-fixture.ts --state-dir .local/worker-base
-// --count 257 selects 256 load histories plus one reserved post-idle history read
-// (default 128). Native maintenance batches may archive more than the requested
-// count; the summary records the actual total and selects exactly count keys. The
-// resulting worker-cold-summary.json lists current session keys for first/repeat
-// chat.history reads. Start from a fresh team-shape fixture for each comparison.
-// --resume verifies existing archive files and recovers a missing summary without archiving again.
 import assert from "node:assert/strict";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -60,7 +52,6 @@ process.env = {
 };
 
 try {
-  // Storage resolvers must first load after the synthetic environment is installed.
   const [
     agentDb,
     stateDb,
@@ -140,7 +131,6 @@ try {
                 ...config.session,
                 maintenance: {
                   ...config.session?.maintenance,
-                  // Warn mode disables unrelated deleted/reset archive retention pruning.
                   mode: "warn",
                   coldStorage: { enabled: true, afterDays: 0 },
                 },
@@ -170,8 +160,6 @@ try {
           sessions: sessions.slice(0, count),
         };
       } finally {
-        // Agent close drains registered readers; whole-state close retires their
-        // retained pools. Archive operation promises already join native exit.
         try {
           await agentDb.closeOpenClawAgentDatabasesAsync(root);
         } finally {
@@ -180,12 +168,8 @@ try {
       }
     },
   });
-  // Database closure may leave process-scoped native carriers/admission services warm.
   await lifecycle.drainGlobalSingletonLifecycleState("close");
-  // Source loading also owns esbuild's synchronous-service Worker outside runtime pools.
   await compiler.stop();
-  // State ownership requests heartbeat termination synchronously; join its native
-  // exit after release instead of mistaking the pending exit event for a live owner.
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([

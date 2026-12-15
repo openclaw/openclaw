@@ -134,7 +134,6 @@ export function registerBrowserAgentActRoutes(
         preserveWarmup:
           (action.kind === "resize" || action.kind === "evaluate") &&
           toBoolean(req.query.operatorInput) === false,
-        // Batch stays guarded because nested actions can read or return page data.
         enforceCurrentUrlAllowed: action.kind !== "resize" && action.kind !== "close",
         run: async ({
           cdpUrl,
@@ -207,8 +206,6 @@ export function registerBrowserAgentActRoutes(
                 ...extra,
               });
             };
-            // Nested batch aliases can differ from the request alias, so prefixes
-            // must stay unique across the full tab set before canonicalization.
             const actionTabs =
               action.kind === "batch" && !isExistingSession ? await profileCtx.listTabs() : [tab];
             if (!actionTabs.some((candidate) => candidate.targetId === tab.targetId)) {

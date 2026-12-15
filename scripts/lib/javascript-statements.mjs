@@ -1,7 +1,5 @@
 import { Parser } from "acorn";
 
-// Acorn's scope lists only append names, search with indexOf, and read the first
-// catch binding. Keep those arrays and validation rules; index repeated searches.
 class AppendOnlyScopeNames extends Array {
   firstIndices = new Map();
 
@@ -55,7 +53,6 @@ export function visitJavaScriptStatements(source, options, visit) {
       visit(program.body.splice(0));
     }
   };
-  // Keep one parser so module bindings, forward exports, and strictness span every batch.
   ArtifactParser.parse(source, {
     ecmaVersion: "latest",
     ...options,

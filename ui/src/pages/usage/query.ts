@@ -148,7 +148,6 @@ const setQueryTokensForKey = (query: string, key: string, values: string[]): str
   const normalizedKey = normalizeLowercaseStringOrEmpty(key);
   const remaining = new Map(values.map((value) => [normalizeLowercaseStringOrEmpty(value), value]));
   const tokens: string[] = [];
-  // Retained values keep their authored spelling and quotes; serialize only new selections.
   for (const term of extractQueryTerms(query)) {
     if (
       normalizeLowercaseStringOrEmpty(term.key ?? "") !== normalizedKey ||

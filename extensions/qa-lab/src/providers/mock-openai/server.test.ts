@@ -101,7 +101,6 @@ const emptySummaryMarker = "QA-COMPACTION-EMPTY-RECOVERED-SUMMARY";
 const reasoningSummaryMarker = "QA-COMPACTION-REASONING-RECOVERED-SUMMARY";
 const checkpointHeadings = CHECKPOINT_SECTIONS.map((section) => `## ${section}`);
 
-/** A checkpoint request: the conversation, then the instruction as the last user item. */
 function checkpointInput(conversation: string) {
   return [
     { role: "user", content: conversation },
@@ -233,7 +232,6 @@ function makeWhatsAppStructuredInput(
       }),
       "```",
     ].join("\n");
-    // Captured from the inbound context -> session projection -> Responses conversion.
     input.push(
       makeUserInput(
         [
@@ -689,7 +687,7 @@ describe("qa mock openai server", () => {
       userInputs(
         {
           role: "system",
-          content: [textBlock("Nothing to say: entire reply exactly NO_REPLY")],
+          content: [textBlock("With nothing to say, reply with exactly NO_REPLY")],
         },
         "QA routing marker: tool search qa check target=ask_user. Ask structured questions, then summarize their actual answers.",
         toolResult(
@@ -1325,8 +1323,6 @@ describe("qa mock openai server", () => {
     "handles captured current completion v4 for %s",
     async (terminalCase) => {
       const server = await startMockServer();
-      // Preserve the captured first-completion order: old spawn/receipt/ack,
-      // current plain handoff, then a separately projected runtime event.
       const event = [
         "[Internal task completion event]",
         "source: subagent",
@@ -2660,7 +2656,7 @@ describe("qa mock openai server", () => {
           ...input,
           ...outputItems(response),
           makeUserInput(
-            `${settledContinuation} If a tool failed, say so; never claim completion or success.`,
+            `${settledContinuation} Report unresolved tool failures and avoid claiming success for the work they block. If a retry confirms success, report that result.`,
           ),
         ],
         [],

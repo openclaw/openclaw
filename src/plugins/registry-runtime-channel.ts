@@ -15,7 +15,6 @@ import type { PluginRuntime } from "./runtime/types.js";
 type BuildContextParams = Parameters<PluginRuntime["channel"]["inbound"]["buildContext"]>[0];
 type BuiltContext = ReturnType<PluginRuntime["channel"]["inbound"]["buildContext"]>;
 
-/** Channel admission belongs to the exact registered record and closes on replacement. */
 export function createRegisteredChannelRuntimeResolver(
   state: PluginRegistryState,
   readChannel: (record: PluginRecord) => PluginRuntime["channel"],
@@ -88,8 +87,6 @@ export function createRegisteredChannelRuntimeResolver(
     ): Promise<BuiltContext>;
     function buildContext(params: BuildContextParams): BuiltContext;
     function buildContext(params: BuildContextParams): BuiltContext | Promise<BuiltContext> {
-      // Audit provenance is passive: stale closures still build the message context,
-      // but only the exact live trusted owner may attach participant evidence.
       return buildHostContext(params);
     }
     const inbound = {
@@ -119,7 +116,6 @@ export function createRegisteredChannelRuntimeResolver(
   };
 }
 
-/** Bind channel operations and route commits to the invoking plugin lifetime. */
 export function createScopedPluginChannelRuntime(
   channel: PluginRuntime["channel"],
   invokeSelectedRuntime: <T>(run: () => T) => T,

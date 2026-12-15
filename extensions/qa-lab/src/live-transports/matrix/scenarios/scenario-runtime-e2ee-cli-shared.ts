@@ -99,7 +99,6 @@ export function isMatrixQaCliBackupUsable(
 export function parseMatrixQaCliJson(result: MatrixQaCliRunResult): unknown {
   const stdout = result.stdout.trim();
   const stderr = result.stderr.trim();
-  // Nonempty stdout is authoritative, including malformed failure payloads.
   const payload = stdout || stderr;
   if (!payload) {
     throw new Error(`${formatMatrixQaCliCommand(result.args)} did not print JSON`);

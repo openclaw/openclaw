@@ -51,12 +51,10 @@ export type PreparedModelRuntimeCatalogPublicationHost = {
   getCancellationSignal: () => AbortSignal;
   getPendingReplacement: () => Promise<void> | undefined;
   getBuildTimeoutMs: () => number;
-  /** Same recovery configured publication installs; adopted owners replace those owners. */
   onPluginGenerationRetired: (owner: PreparedModelRuntimeOwner) => void;
   pending?: Promise<RemoteCatalogPublicationResult>;
 };
 
-/** Binds the prepared runtime's publication host to the catalog adoption operations. */
 export function createRemoteCatalogPublication(host: PreparedModelRuntimeCatalogPublicationHost) {
   return {
     applyRemoteModelCatalogUpdate: applyRemoteModelCatalogUpdateNow.bind(null, host),
@@ -64,13 +62,11 @@ export function createRemoteCatalogPublication(host: PreparedModelRuntimeCatalog
   };
 }
 
-/** Advances model-neutral config identity without rebuilding prepared generation artifacts. */
 function advancePreparedModelRuntimeConfigNow(
   host: PreparedModelRuntimeCatalogPublicationHost,
   config: OpenClawConfig,
 ): void {
   for (const owner of host.owners.values()) {
-    // Read-only owners include the config hash in their map key and remain bound to their lease.
     if (!owner.input.readOnly) {
       advancePreparedModelRuntimeOwnerConfig(owner, config);
     }
@@ -78,7 +74,6 @@ function advancePreparedModelRuntimeConfigNow(
   host.replyDispatchPublication.advanceConfig(config);
 }
 
-/** Downloads become visible only after an independently prepared rows/pricing generation commits. */
 function applyRemoteModelCatalogUpdateNow(
   host: PreparedModelRuntimeCatalogPublicationHost,
   getConfig: () => OpenClawConfig,
@@ -94,7 +89,6 @@ function applyRemoteModelCatalogUpdateNow(
       const config = getConfig();
       const update = await readRemoteModelCatalogUpdate(config);
       assertLifetime();
-      // The next catalog check retries if an overlapping config publication wins.
       const replacement = update ? host.getPendingReplacement() : undefined;
       if (replacement) {
         await replacement;
@@ -140,7 +134,6 @@ function applyRemoteModelCatalogUpdateNow(
   return racePromiseWithAbortSignal(completion, signal);
 }
 
-/** Rebuilds active owners after config/plugin runtime publication. */
 export async function refreshPreparedModelRuntimeSnapshotsNow(
   config: OpenClawConfig,
   options: PreparedModelRuntimeRefreshOptions,
@@ -155,7 +148,6 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     progress?: Parameters<typeof publishPreparedModelRuntimeOwnerBatch>[0]["progress"];
   },
 ): Promise<void> {
-  // Gateway startup may prepare owners before publishing the live config.
   const readPolicyConfig = context.gatewayLifecycleActive
     ? readRuntimeConfig
     : createRuntimeConfigReader(config);
@@ -194,8 +186,6 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     }
   }
   const candidates = entries.map(({ owner: existing, input }) => {
-    // Dynamic and standalone owners have different lifetime contracts. A configured publication
-    // must replace them so an older lease release cannot remove the committed generation.
     const owner = prepareModelRuntimeOwner(
       input,
       "configured",
@@ -203,7 +193,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
       existing?.provenance === "configured" ? existing : undefined,
     );
     owner.onPluginGenerationRetired = context.onPluginGenerationRetired.bind(undefined, owner);
-    owner.catalogInventory = inventories.get(
+    owner.catalogInventory ??= inventories.get(
       ownerKey({ ...input, runtimePluginSelections: undefined }),
     );
     return owner;
@@ -214,10 +204,9 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     agentBuildCompletions,
     buildTimeoutMs: progress ? undefined : context.buildTimeoutMs,
     isPublicationCurrent,
-    // Config replacement is one transaction. Per-owner auth supersession may retire individual
-    // candidates, while a newer config epoch stops every remaining build in this publication.
     isBuildCurrent: isPublicationCurrent,
     onBuildStats: options.onBuildStats,
+    retainNativeInventory: options.retainNativeInventory,
     selectPluginGeneration: options.preservePluginGenerations
       ? (owner) => owner.pluginGeneration
       : undefined,
@@ -228,8 +217,6 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
   });
 }
 
-// Published callbacks outlive replacement work. Their scope must not retain its predecessor
-// claims or remote catalog; only registration custody changes when the transaction commits.
 function createCatalogReplacementCallbacks(
   owners: Map<string, PreparedModelRuntimeOwner>,
   signal: AbortSignal,
@@ -244,7 +231,6 @@ function createCatalogReplacementCallbacks(
     isOwnerRegistered: (key: string, owner: PreparedModelRuntimeOwner) =>
       (state.committed ? owners : staged).get(key) === owner,
     onPluginGenerationRetired: (owner: PreparedModelRuntimeOwner) => {
-      // Unpublished loan retirement is checked at commit; published owners use normal recovery.
       if (state.committed) {
         recover(owner);
       }
@@ -252,7 +238,6 @@ function createCatalogReplacementCallbacks(
   };
 }
 
-/** Builds privately; only the final serialized commit replaces request-visible owners. */
 async function publishPreparedModelRuntimeCatalogReplacement(
   host: PreparedModelRuntimeCatalogPublicationHost,
   catalog: ActiveRemoteModelCatalog,
@@ -301,10 +286,6 @@ async function publishPreparedModelRuntimeCatalogReplacement(
       isPublicationCurrent: publication.isPublicationCurrent,
       isOwnerRegistered: publication.isOwnerRegistered,
     });
-    // Pricing preparation takes no signal; cancellation, shutdown and a stalled read must not
-    // leave adoption pending, so it shares the owner build deadline.
-    // AbortSignal.timeout cannot be cancelled and its timer retains this catalog's async scope.
-    // Own the deadline so settled pricing releases that scope before the timeout would fire.
     const pricingDeadline = new AbortController();
     const pricingTimer = setTimeout(
       () =>
@@ -322,12 +303,9 @@ async function publishPreparedModelRuntimeCatalogReplacement(
     } finally {
       clearTimeout(pricingTimer);
     }
-    // Readers keep the committed generation until each candidate has discovered its own rows.
-    // A failed discovery publishes the candidate's static rows, never the previous catalog's.
     await racePromiseWithAbortSignal(
       Promise.allSettled(
         candidates.map(async (owner, index) => {
-          // Catalog updates must preserve headless startup's deferred inventory acquisition.
           if (
             !claims[index]!.owner.catalogInventory &&
             !claims[index]!.owner.catalogAttempt &&
@@ -346,7 +324,6 @@ async function publishPreparedModelRuntimeCatalogReplacement(
     );
     await host.publicationQueue.enqueue(async () => {
       signal.throwIfAborted();
-      // One effect check keeps auth refreshes and retired plugins from publishing stale authority.
       if (
         claims.some(
           ({ owner, generation, input }) =>
@@ -361,7 +338,6 @@ async function publishPreparedModelRuntimeCatalogReplacement(
           "A remote catalog owner retired before publication",
         );
       }
-      // Keep new-run policy current without rebuilding model-neutral catalog facts.
       for (const [index, candidate] of candidates.entries()) {
         advancePreparedModelRuntimeOwnerConfig(candidate, claims[index]!.owner.input.config);
       }
@@ -377,7 +353,6 @@ async function publishPreparedModelRuntimeCatalogReplacement(
       }
       publication.state.committed = true;
       signal.removeEventListener("abort", retireCandidates);
-      // Existing leases retain their pair; other owners must rebuild before new admission.
       for (const owner of host.owners.values()) {
         if (owner.provenance !== "configured") {
           owner.needsRefresh = true;
@@ -392,7 +367,6 @@ async function publishPreparedModelRuntimeCatalogReplacement(
         retirePreparedModelRuntimeGeneration(owner);
         releasePreparedPluginPublication(owner);
         if (providerIds?.length) {
-          // Resume the admitted scoped demand, not the retired generation’s results.
           void replacement
             .loadFullModelCatalog?.({
               providerIds,

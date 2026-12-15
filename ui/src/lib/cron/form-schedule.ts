@@ -11,7 +11,6 @@ import type { CronFormState } from "./types.ts";
 registerCronEnglish();
 
 export function resolveCronScheduleAt(form: CronFormState): string | undefined {
-  // An untouched local minute still represents the instant from when the editor opened.
   if (form.scheduleAt && form.scheduleAt === form.originalScheduleAt?.local) {
     return form.originalScheduleAt.at;
   }
@@ -36,10 +35,6 @@ export function formatDateTimeLocal(input: string): string {
   return `${year}-${month}-${day}T${hour}:${minute}`;
 }
 
-// Render everyMs back to the largest unit that divides it exactly, falling through
-// to decimal seconds. Sub-second remainders are built from BigInt quotient/remainder,
-// not float division, so every accepted millisecond round-trips losslessly
-// through parseCronDurationMs when the job is resaved.
 export function parseEverySchedule(
   everyMs: number,
 ): Pick<CronFormState, "everyAmount" | "everyUnit"> {
@@ -162,10 +157,9 @@ export function buildCronSchedule(form: CronFormState, previous?: CronJob["sched
   if (form.scheduleExact) {
     staggerMs = 0;
   } else if (!staggerAmount) {
-    // Same-expression updates preserve omitted windows; new defaults must stay unspecified.
     const clearsSavedWindow =
       previous?.kind === "cron" && previous.expr === expr && previous.staggerMs !== undefined;
-    staggerMs = resolveDefaultCronStaggerMs(expr) ?? (clearsSavedWindow ? 0 : undefined);
+    staggerMs = clearsSavedWindow ? (resolveDefaultCronStaggerMs(expr) ?? 0) : undefined;
   } else {
     staggerMs = parseCronDurationMs(staggerAmount, form.staggerUnit, true);
     if (staggerMs === undefined) {

@@ -15,7 +15,6 @@ type WaitForTransportReadyParams = {
   check: () => Promise<{ ok: boolean; error?: string | null }>;
 };
 
-/** Polls until ready, timed out, or aborted, with bounded logging through the runtime sink. */
 export async function waitForTransportReady(params: WaitForTransportReadyParams): Promise<void> {
   const started = monotonicNow();
   const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 0, 0);
@@ -52,8 +51,6 @@ export async function waitForTransportReady(params: WaitForTransportReadyParams)
     }
 
     try {
-      // Abort is cooperative: `sleepWithAbort` may throw on abort, but callers treat abort as
-      // a quiet stop rather than a transport failure.
       await sleepWithAbort(pollIntervalMs, params.abortSignal);
     } catch (err) {
       if (params.abortSignal?.aborted) {
@@ -66,7 +63,3 @@ export async function waitForTransportReady(params: WaitForTransportReadyParams)
   logNotReady(timeoutMs);
   throw new Error(`${params.label} not ready (${lastError ?? "unknown error"})`);
 }
-
-/**
- * Lazy runtime SDK subpath for waiting until an outbound transport is ready.
- */

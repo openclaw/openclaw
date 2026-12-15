@@ -73,8 +73,6 @@ describe("formatCliBannerLine", () => {
 describe("future holiday tagline windows (2028-2030)", () => {
   beforeEach(() => vi.useFakeTimers());
 
-  // Sample the public banner across the random pool at a fixed UTC date so
-  // floating holidays remain visible without exporting the selection machinery.
   it.each([
     [2029, 10, 5],
     [2030, 9, 25],
