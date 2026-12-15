@@ -60,12 +60,12 @@ it("renders the full confirmation text without silent truncation", async () => {
   await expect(decision).resolves.toBe(true);
 });
 
-it("labels the unrendered remainder instead of hiding it when the text exceeds the display cap", async () => {
+it("allows inspection of the last page and return to the first before approval", async () => {
   const frame = document.createElement("iframe");
   document.body.append(frame);
   const confirmation = createMcpAppConfirm();
   const mounted = mountSolid(() => <McpAppConfirmation confirmation={confirmation} />);
-  const text = "y".repeat(25_000);
+  const text = JSON.stringify(["START" + "y".repeat(25_000) + "END"]);
   const decision = confirmation.request({
     frame,
     title: "Huge payload",
@@ -74,9 +74,14 @@ it("labels the unrendered remainder instead of hiding it when the text exceeds t
     isCurrent: () => true,
   });
   await waitForSolid(() => expect(mounted.getByRole("alertdialog")).toBeDefined());
-  expect(mounted.getByRole("alertdialog").textContent).toContain(
-    "+5000 more characters will be sent",
-  );
-  confirmation.finish(false);
+  const dialog = mounted.getByRole("alertdialog");
+  expect(dialog.textContent).toContain("Page 1 of 2");
+  expect(dialog.textContent).not.toContain("END");
+  mounted.getByRole("button", { name: "Next page" }).click();
+  await waitForSolid(() => expect(dialog.textContent).toContain("END"));
+  expect(dialog.textContent).toContain("Page 2 of 2");
+  mounted.getByRole("button", { name: "Previous page" }).click();
+  await waitForSolid(() => expect(dialog.textContent).toContain("START"));
+  mounted.getByRole("button", { name: "Cancel" }).click();
   await expect(decision).resolves.toBe(false);
 });

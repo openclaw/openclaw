@@ -181,6 +181,7 @@ export async function dispatchMcpAppMessage(
   if (options !== undefined && !messageOptions) {
     return false;
   }
+  const preview = JSON.stringify(params.content);
   if (
     params.role !== "user" ||
     !params.content.length ||
@@ -189,7 +190,7 @@ export async function dispatchMcpAppMessage(
       messageOptions.target !== "active" &&
       messageOptions.target !== "new") ||
     (messageOptions?.send !== undefined && messageOptions.send !== true) ||
-    JSON.stringify(params.content).length > 8 * 1024 * 1024 ||
+    preview.length > 8 * 1024 * 1024 ||
     !isWidgetFrameInteractable(frame) ||
     !allowWidgetPrompt(binding.sessionKey + "\0" + binding.viewId, Date.now())
   ) {
@@ -198,26 +199,6 @@ export async function dispatchMcpAppMessage(
   if (hasWidgetCommandHeuristic(normalizeWidgetPromptText(mcpAppMessageText(params.content)))) {
     return false;
   }
-  const preview = params.content
-    .map((block, index) => {
-      // The operator approves exactly what is dispatched: render the full
-      // actual content of every block. An optional title or URI is shown as a
-      // labeled header and never substitutes for the content it decorates.
-      const title = block._meta?.["openai/title"];
-      const header = typeof title === "string" && title.trim() ? `Title: ${title.trim()}\n` : "";
-      let body: string;
-      if (block.type === "text") {
-        body = block.text;
-      } else if (block.type === "resource_link") {
-        body = JSON.stringify(block, null, 2);
-      } else if (block.type === "resource") {
-        body = JSON.stringify(block.resource, null, 2);
-      } else {
-        body = block.type;
-      }
-      return `[${index + 1}/${params.content.length}] ${header}${body}`;
-    })
-    .join("\n\n");
   if (!(await confirm(preview)) || isCurrent?.() === false || !isWidgetFrameInteractable(frame)) {
     return false;
   }

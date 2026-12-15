@@ -35,6 +35,12 @@
   overflow-wrap: anywhere;
   user-select: text;
 }
+.mcp-app-confirm__pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 .mcp-app-confirm__actions {
   display: flex;
   flex-shrink: 0;

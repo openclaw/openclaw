@@ -1,13 +1,12 @@
-import { createMemo, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { registerMcpAppEnglish } from "../i18n/locales/en-mcp-app.ts";
+import { confirmationPages } from "../lib/mcp-app-confirm-text.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import type { McpAppConfirm } from "./mcp-app-confirm.ts";
 import "../styles/mcp-app-confirm.css";
 
 registerMcpAppEnglish();
-
-const PREVIEW_DISPLAY_LIMIT = 20_000;
 
 export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
   const projected = createMemo(() => projectOwner(props.confirmation, (owner) => owner.read()));
@@ -23,18 +22,10 @@ export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
         });
         const question = () =>
           t(decision.kind === "message" ? "mcpApp.confirmMessage" : "mcpApp.confirmFile");
-        // No silent truncation: the operator must be able to review the full
-        // content being approved. Very large payloads are capped for display
-        // with an explicit count of the characters that will still be sent.
-        const previewText = () => {
-          const text = decision.text;
-          if (text.length <= PREVIEW_DISPLAY_LIMIT) {
-            return text;
-          }
-          return `${text.slice(0, PREVIEW_DISPLAY_LIMIT)}${t("mcpApp.confirmMore", {
-            count: String(text.length - PREVIEW_DISPLAY_LIMIT),
-          })}`;
-        };
+        const pages = confirmationPages(
+          decision.kind === "file" ? JSON.stringify(decision.text) : decision.text,
+        );
+        const [page, setPage] = createSignal(0);
         return (
           <div
             class="mcp-app-confirm"
@@ -57,9 +48,37 @@ export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
                 {decision.title}
               </div>
               <div>{question()}</div>
-              <div class="mcp-app-confirm__preview" title={previewText()}>
-                {previewText()}
-              </div>
+              <Show when={pages.count > 1}>
+                <div class="mcp-app-confirm__pages">
+                  <button
+                    type="button"
+                    disabled={page() === 0}
+                    onClick={() => setPage(Math.max(0, page() - 1))}
+                  >
+                    {t("mcpApp.previousPage")}
+                  </button>
+                  <span aria-live="polite">
+                    {t("mcpApp.previewPage", {
+                      current: String(page() + 1),
+                      total: String(pages.count),
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={page() === pages.count - 1}
+                    onClick={() => setPage(Math.min(pages.count - 1, page() + 1))}
+                  >
+                    {t("mcpApp.nextPage")}
+                  </button>
+                </div>
+              </Show>
+              <Show when={page() + 1} keyed>
+                {(number) => (
+                  <div class="mcp-app-confirm__preview" tabindex="0" dir="ltr">
+                    {pages.read(number - 1)}
+                  </div>
+                )}
+              </Show>
             </div>
             <div class="mcp-app-confirm__actions">
               <button

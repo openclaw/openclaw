@@ -1,19 +1,17 @@
 import { expect, it } from "vitest";
-import { revealInvisibleConfirmChars } from "./mcp-app-confirm-text.ts";
-
-it("reveals invisible and bidi characters as visible escapes", () => {
-  expect(revealInvisibleConfirmChars("a\u200bb")).toBe("a[U+200B]b");
-  expect(revealInvisibleConfirmChars("safe\u202epath")).toBe("safe[U+202E]path");
-  expect(revealInvisibleConfirmChars("\u202b/home")).toBe("[U+202B]/home");
-  expect(revealInvisibleConfirmChars("x\ufeffy")).toBe("x[U+FEFF]y");
-  expect(revealInvisibleConfirmChars("\u{e0001}tag")).toBe("[U+E0001]tag");
-  expect(revealInvisibleConfirmChars("\u2066iso\u2069")).toBe("[U+2066]iso[U+2069]");
-  expect(revealInvisibleConfirmChars("flag\u{e0067}b\u{e0062}")).toBe("flag[U+E0067]b[U+E0062]");
-  expect(revealInvisibleConfirmChars("plain text")).toBe("plain text");
+import { confirmationPages, revealInvisibleConfirmChars } from "./mcp-app-confirm-text.ts";
+it("distinguishes controls from literal escape text and preserves JSON round trips", () => {
+  for (const char of ["\u200b", "\u202e", "\ufeff", "\u2066", "\u{e0067}"]) {
+    const shown = revealInvisibleConfirmChars(JSON.stringify(char));
+    expect(shown).not.toContain(char);
+    expect(JSON.parse(shown)).toBe(char);
+    expect(shown).not.toBe(revealInvisibleConfirmChars(JSON.stringify(shown.slice(1, -1))));
+  }
+  expect(revealInvisibleConfirmChars(JSON.stringify("a\u200db"))).toBe(JSON.stringify("a\u200db"));
 });
-
-it("keeps legitimate joiners intact and is idempotent", () => {
-  expect(revealInvisibleConfirmChars("co\u200doperate")).toBe("co\u200doperate");
-  const once = revealInvisibleConfirmChars("a\u200bb\u202ec");
-  expect(revealInvisibleConfirmChars(once)).toBe(once);
+it("keeps astral characters intact at page boundaries", () => {
+  const json = JSON.stringify("x".repeat(19998) + "😀tail");
+  const pages = confirmationPages(json);
+  expect(pages.read(1)).toBe('😀tail"');
+  expect(pages.read(0) + pages.read(1)).toBe(json);
 });

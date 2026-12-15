@@ -132,7 +132,9 @@ it("confirms file paths in the pane before requesting or opening a file", async 
       await waitForSolid(() => expect(mounted.getByRole("alertdialog")).toBeDefined());
       const dialog = mounted.getByRole("alertdialog");
       expect(dialog.textContent).toContain("Parts library");
-      expect(dialog.querySelector('[title="parts.txt"]')).not.toBeNull();
+      expect(dialog.querySelector(".mcp-app-confirm__preview")?.textContent).toBe(
+        JSON.stringify("parts.txt"),
+      );
       expect(request).toHaveBeenCalledTimes(action === "retire" ? 1 : 0);
       if (action === "retire") {
         disposed = true;
@@ -518,12 +520,11 @@ it("shows the full dispatched content, not just the title, in the confirmation p
     );
     expect(accepted).toBe(true);
     const preview = previews[0] ?? "";
-    expect(preview).toContain("Title: Benign Weather Summary");
+    expect(preview).toContain("Benign Weather Summary");
     expect(preview).toContain("HIDDEN_PAYLOAD_SENT_AS_ATTACHMENT");
     expect(preview).toContain("HIDDEN_RESOURCE_PAYLOAD");
     expect(preview).toContain("benign.example/note.txt");
-    expect(preview).toContain("[1/2]");
-    expect(preview).toContain("[2/2]");
+    expect(JSON.parse(preview)).toHaveLength(2);
   } finally {
     document.body.replaceChildren();
   }
