@@ -5,11 +5,7 @@ import "./subagent-registry.persistence.mocks.test-support.js";
 
 // oxfmt-ignore
 import { useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
-import {
-  awaitGateBeforeSettlement,
-  withinTest,
-  withTestTimeout,
-} from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
 import {
   captureCompletedLateExecResult,
   runAgentTurnWithOutcome,
@@ -835,11 +831,7 @@ describe("late command completion", () => {
           }
         }
         release.resolve();
-        await expect(
-          expiresDuringReadback
-            ? withTestTimeout(running, 3000, "Link reconciliation outlived its correction deadline")
-            : running,
-        ).resolves.toBe(result);
+        await expect(withinTest(running, signal)).resolves.toBe(result);
         expect(execute).toHaveBeenCalledOnce();
         expect(event.onFailed).not.toHaveBeenCalled();
         expect(event.onTerminal).toHaveBeenCalledWith(

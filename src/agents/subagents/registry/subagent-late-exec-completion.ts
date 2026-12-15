@@ -88,8 +88,8 @@ async function updateLateExecCompletion(
 
 type Correction = NonNullable<SubagentRunRecord["lateExecCompletion"]>;
 
-function linkedTo(correction: Correction | undefined, runId: string) {
-  return correction?.runId === runId || correction?.previousRunIds?.includes(runId) === true;
+function continuationRunIds(correction: Correction | undefined) {
+  return correction ? [...(correction.previousRunIds ?? []), correction.runId] : [];
 }
 
 export async function bindLateExecCompletion(params: {
@@ -100,12 +100,12 @@ export async function bindLateExecCompletion(params: {
 }): Promise<(() => Promise<void>) | undefined> {
   const { child, continuationRunId, sourceRunId } = params;
   const sources = [...getSubagentRunsForChildSession(child.sessionKey, child.agentId)].filter(
-    (entry) => entry.runId === sourceRunId || linkedTo(entry.lateExecCompletion, sourceRunId),
+    (entry) => [entry.runId, ...continuationRunIds(entry.lateExecCompletion)].includes(sourceRunId),
   );
   const source = sources.length === 1 ? sources[0] : undefined;
   const identity = source?.childSessionIdentity;
   if (!source || !identity?.sessionId || !permitsLateExecCompletion(source)) {
-    return;
+    return undefined;
   }
 
   const context = captureOpenClawStateWorkerContext();
@@ -144,8 +144,8 @@ export async function bindLateExecCompletion(params: {
           assertCurrent();
           if (stage === "capture" && !report) {
             const entry = current()!;
-            if (!linkedTo(entry.lateExecCompletion, continuationRunId)) {
-              return;
+            if (!continuationRunIds(entry.lateExecCompletion).includes(continuationRunId)) {
+              return undefined;
             }
             const answer = await readSubagentRunFinalAnswerEvidence({
               ...source,
@@ -169,27 +169,27 @@ export async function bindLateExecCompletion(params: {
             source,
             (entry) => {
               const previous = entry.lateExecCompletion;
+              const previousRunIds = continuationRunIds(previous);
+              const linked = previousRunIds.includes(continuationRunId);
               if (stage === "capture") {
                 if (entry.execution.outcome?.status !== "error") {
                   throw new Error("Watchdog failure publication is pending");
                 }
-                return linkedTo(previous, continuationRunId) ? report : undefined;
+                return linked ? report : undefined;
               }
-              if (linkedTo(previous, continuationRunId)) {
+              if (linked) {
                 return previous;
               }
               return {
                 runId: continuationRunId,
-                ...(previous
-                  ? { previousRunIds: [...(previous.previousRunIds ?? []), previous.runId] }
-                  : {}),
+                ...(previous ? { previousRunIds } : {}),
               };
             },
             assertCurrent,
           );
         } catch (error) {
           if (isSessionDeliveryGenerationRevokedError(error)) {
-            return;
+            return undefined;
           }
           throw error;
         } finally {
@@ -199,7 +199,7 @@ export async function bindLateExecCompletion(params: {
     });
 
   if (!(await persist("link"))) {
-    return;
+    return undefined;
   }
   return async () => {
     try {

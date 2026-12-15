@@ -31,10 +31,12 @@ import type { PendingInputScope } from "../config/sessions/session-pending-input
 import { parseSessionPendingInputMessage } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { isRestartResumeEntryOutOfScope } from "../config/sessions/session-restart-resume-scope.js";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import {
   acquireTranscriptLease,
   type TranscriptLease,
 } from "../config/sessions/transcript-lease.js";
+import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import {
@@ -157,10 +159,16 @@ export async function prepareRestartCompletionCustody(
         return false;
       }
       const runs = [...getSubagentRunsForRequesterSession(row.session_key)];
-      const parent = entries.find(({ sessionKey }) => sessionKey === row.session_key)?.entry;
+      const parent = entries.find(({ sessionKey, entry }) =>
+        matchesSessionTranscriptRef(
+          { sessionKey, sessionId: entry.sessionId },
+          row.session_key,
+          row.session_id,
+        ),
+      )?.entry;
       if (
-        parent?.sessionId === row.session_id &&
-        (!yieldedRunId || yieldedRunId === row.run_id) &&
+        parent &&
+        (!yieldedRunId || matchesPersistedClientRunId(yieldedRunId, row.run_id)) &&
         runs.some(
           (entry) =>
             entry.lateExecCompletion?.pendingMessage !== undefined &&
