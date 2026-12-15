@@ -3705,7 +3705,8 @@ exit 2
     calls.push({ args: fields.slice(cursor, cursor + argc), childWorkflowRef, dispatchRunName });
     cursor += argc;
   }
-  return { calls, result };
+  const summary = readOptionalText(env.GITHUB_STEP_SUMMARY);
+  return { calls, result, summary };
 }
 
 function fullReleaseChild(kind: string) {
@@ -9462,6 +9463,22 @@ test "$package_manager" = "pnpm@12.1.0"
       });
     },
   );
+
+  it.each([
+    ["artifact-docker", "[]", "no exact match observed"],
+    ["plugin-prerelease", "[101,102]", "multiple matches: [101,102]"],
+  ])("records unresolved %s dispatch without reposting", (kind, matches, outcome) => {
+    const child = fullReleaseChild(kind);
+    const { calls, result, summary } = runFullReleaseChildDispatch(child, {
+      MOCK_GH_DISPATCH_ERROR: "HTTP 500: Failed to run workflow dispatch",
+      MOCK_GH_MATCHES: matches,
+    });
+    expect(result.status).toBe(1);
+    expect(calls.filter(({ args }) => args[0] === "workflow")).toHaveLength(1);
+    expect(summary).toContain(`full-release-validation-77-2${child.nonceSuffix}`);
+    expect(summary).toMatch(/request SHA256: `[a-f0-9]{64}`/u);
+    expect(summary).toContain(outcome);
+  });
 
   it("recovers one ambiguous dispatch by exact name without reposting", () => {
     const { calls, result } = runFullReleaseChildDispatch(FULL_RELEASE_CHILD_DISPATCHES[0], {
