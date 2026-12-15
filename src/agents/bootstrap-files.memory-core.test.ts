@@ -159,7 +159,7 @@ it.each(["sandbox", "remote shared", "host", "disconnected host", "alternate hos
           (await readMemoryArtifactProvenance({ ...address, resourceId: null }))?.originClass,
         ).toBe("untrusted");
         await call(false, "apply_patch", {
-          input: `*** Begin Patch\n*** Delete File: ${toolPath}\n*** End`,
+          input: `*** Begin Patch\n*** Delete File: ${toolPath}\n*** End Patch`,
         });
         expect(await readMemoryArtifactProvenance(address)).toBeUndefined();
         expect(
@@ -343,7 +343,7 @@ it.runIf(process.platform !== "win32")(
         await fs.writeFile(path.join(remote, "MEMORY.md"), "externally reviewed replacement");
         expect(await load()).toEqual([]);
         await call(false, "apply_patch", {
-          input: "*** Begin Patch\n*** Delete File: MEMORY.md\n*** End",
+          input: "*** Begin Patch\n*** Delete File: MEMORY.md\n*** End Patch",
         });
         expect(await readMemoryArtifactProvenance(address)).toBeUndefined();
         expect(await readMemoryArtifactProvenance({ ...address, resourceId: null })).toEqual(

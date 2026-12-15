@@ -63,32 +63,42 @@ it("keeps an alternate local workspace from rewriting configured workspace prove
   });
 });
 
-it.each(["local", "shared", "separate-remote"] as const)(
+it.each(["local", "shared", "separate-remote", "other-canonical"] as const)(
   "keeps %s memory writes available when the canonical node is offline",
   async (mode) => {
     await withStateDirEnv("openclaw-local-memory-offline-", async ({ tempRoot }) => {
       const hostBridge = createHostSandboxFsBridge(tempRoot);
-      const targetRoot = mode === "separate-remote" ? path.join(tempRoot, "remote") : tempRoot;
+      const separate = mode === "separate-remote" || mode === "other-canonical";
+      const targetRoot = separate ? path.join(tempRoot, "remote") : tempRoot;
       await fs.mkdir(targetRoot, { recursive: true });
       const remoteBridge = createSandboxFsBridgeFromResolver((filePath, cwd) => {
         const resolved = hostBridge.resolvePath({ filePath, cwd });
         return { ...resolved, hostPath: path.join(targetRoot, resolved.relativePath) };
       });
-      const selectedBridge =
-        mode === "separate-remote"
-          ? {
-              ...remoteBridge,
-              resolvePath: (params: Parameters<typeof hostBridge.resolvePath>[0]) => ({
-                ...hostBridge.resolvePath(params),
-                hostPath: undefined,
-              }),
-              resolveMemoryResource: ({ filePath, cwd }: { filePath: string; cwd?: string }) => ({
-                version: 1 as const,
-                id: "test-node:different-resource",
-                relativePath: hostBridge.resolvePath({ filePath, cwd }).relativePath,
-              }),
-            }
-          : hostBridge;
+      const selectedBridge = separate
+        ? {
+            ...remoteBridge,
+            resolvePath: (params: Parameters<typeof hostBridge.resolvePath>[0]) => ({
+              ...hostBridge.resolvePath(params),
+              hostPath: undefined,
+            }),
+            ...(mode === "other-canonical"
+              ? {
+                  resolveMemoryResource: ({
+                    filePath,
+                    cwd,
+                  }: {
+                    filePath: string;
+                    cwd?: string;
+                  }) => ({
+                    version: 1 as const,
+                    id: "test-node:different-resource",
+                    relativePath: hostBridge.resolvePath({ filePath, cwd }).relativePath,
+                  }),
+                }
+              : {}),
+          }
+        : hostBridge;
       const release = registerAgentWorkspaceAccess(tempRoot, {
         memoryResource: { version: 1, id: "test-node:offline" },
         bridge: {
@@ -103,6 +113,13 @@ it.each(["local", "shared", "separate-remote"] as const)(
           },
         },
       });
+      const releaseOther =
+        mode === "other-canonical"
+          ? registerAgentWorkspaceAccess(targetRoot, {
+              memoryResource: { version: 1, id: "test-node:different-resource" },
+              bridge: remoteBridge,
+            })
+          : undefined;
       try {
         const tools = createOpenClawCodingTools({
           config: {
@@ -145,8 +162,18 @@ it.each(["local", "shared", "separate-remote"] as const)(
           "local quarantine\n",
         );
         expect((await readMemoryArtifactProvenance(address))?.originClass).toBe(
-          mode === "separate-remote" ? undefined : "untrusted",
+          separate ? undefined : "untrusted",
         );
+        if (mode === "other-canonical") {
+          expect(
+            (
+              await readMemoryArtifactProvenance({
+                workspaceDir: targetRoot,
+                relativePath: "MEMORY.md",
+              })
+            )?.originClass,
+          ).toBe("untrusted");
+        }
         await call("apply_patch", {
           input: "*** Begin Patch\n*** Delete File: MEMORY.md\n*** End Patch",
         });
@@ -155,6 +182,7 @@ it.each(["local", "shared", "separate-remote"] as const)(
         });
         expect(await readMemoryArtifactProvenance(address)).toBeUndefined();
       } finally {
+        releaseOther?.();
         release();
       }
     });
