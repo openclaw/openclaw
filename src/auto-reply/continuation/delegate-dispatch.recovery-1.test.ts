@@ -262,11 +262,27 @@ async function claimAsCrashedDispatch(
   now = Date.now(),
 ): Promise<{ record: ContinuationRecord; childRunId: string }> {
   const current = await readRecord(record.recordId);
+  const store = loadSessionStoreForRecoveryMock("/tmp/sessions.json");
+  const ownerEntry = store[current.ownerSessionKey] as
+    | { sessionId?: string; lifecycleRevision?: string }
+    | undefined;
+  const sessionId = ownerEntry?.sessionId ?? `sess-${current.recordId}`;
+  const lifecycleRevision = ownerEntry?.lifecycleRevision ?? `rev-${sessionId}`;
+  if (!ownerEntry) {
+    loadSessionStoreForRecoveryMock.mockReturnValue({
+      ...store,
+      [current.ownerSessionKey]: { sessionId, lifecycleRevision, updatedAt: now },
+    });
+  }
   const claimed = await claimContinuationSpawnAttempt({
     recordId: current.recordId,
     ownerSessionKey: current.ownerSessionKey,
     expectedRevision: current.revision,
     now,
+    stateJson: JSON.stringify({
+      ...JSON.parse(current.stateJson),
+      claimedRequesterOccurrence: { sessionId, lifecycleRevision },
+    }),
   });
   if (claimed.outcome !== "claimed") {
     throw new Error(`expected to claim ${record.recordId}, got ${claimed.outcome}`);
