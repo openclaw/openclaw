@@ -1,9 +1,17 @@
+import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { createMemo, type Accessor } from "solid-js";
+import { normalizeAgentModelRefForConfig } from "../../../../../src/config/model-input.js";
 import { resolveModelRuntimeRoute } from "../../../../../src/shared/model-runtime-route.js";
+import type { ModelCatalogEntry } from "../../../api/types.ts";
 import { t as translate } from "../../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import { resolveDaybreakAccessProgram } from "../../../lib/chat/daybreak-access-program.ts";
-import { resolvePreferredServerChatModelValue } from "../../../lib/chat/model-ref.ts";
+import {
+  buildQualifiedChatModelValue,
+  normalizeChatModelOverrideValue,
+  normalizeChatModelProviderId,
+  resolvePreferredServerChatModelValue,
+} from "../../../lib/chat/model-ref.ts";
 import {
   hasNoConnectedChatModel,
   prepareChatModelSelectCatalog,
@@ -17,6 +25,7 @@ import {
   resolveModelRuntimeEntry,
 } from "../../../lib/model-runtime-choice.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 import { ChatEffortPicker, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 import {
   prepareChatModelCatalog,
@@ -34,6 +43,32 @@ registerEnglishCatalog(registerModelControlsEnglish);
 function formatPickerModelLabel(label: string): string {
   const match = /^Default \((.+)\)$/u.exec(label);
   return match?.[1] ?? label;
+}
+
+function modelSettingsIdentity(
+  model: string | null | undefined,
+  provider: string | null | undefined,
+  catalog: ModelCatalogEntry[],
+): string {
+  const explicitProvider = normalizeChatModelProviderId(provider ?? "");
+  const value = explicitProvider
+    ? (model?.trim() ?? "")
+    : normalizeChatModelOverrideValue(model, catalog);
+  const ref = parseModelCatalogRef(value);
+  const providerId = explicitProvider || normalizeChatModelProviderId(ref?.provider ?? "");
+  const modelId =
+    ref &&
+    normalizeChatModelProviderId(ref.provider) === providerId &&
+    !(
+      explicitProvider &&
+      catalog.some(
+        (entry) =>
+          normalizeChatModelProviderId(entry.provider) === providerId && entry.id === value,
+      )
+    )
+      ? ref.modelId
+      : value;
+  return normalizeAgentModelRefForConfig(buildQualifiedChatModelValue(modelId, providerId));
 }
 
 const MODEL_SELECTION_SCOPE_LABELS = new Map([
@@ -89,7 +124,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         props.selectedAgentRuntime,
         props.modelSelectionLocked,
         props.sessionRowCurrent,
-        Boolean(session),
         session?.model,
         session?.modelProvider,
         session?.modelDisplayName,
@@ -124,7 +158,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedRuntimeOverride,
       modelSelectionLocked,
       sessionRowCurrent,
-      hasSelectedSession,
       sessionModel,
       sessionProvider,
       sessionModelDisplayName,
@@ -181,12 +214,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       modelCatalog,
     );
     const selectedValue = currentOverride || defaultModel;
-    const modelSettingsPending =
-      modelSwitching ||
-      (hasSelectedSession &&
-        modelOverrides !== undefined &&
-        Object.hasOwn(modelOverrides, sessionKey) &&
-        selectedValue !== sessionModelValue);
     const selectedEntry = catalog.entry(selectedValue);
     const labelValue =
       uninitialized && !retired && sessionRowCurrent ? rawCurrentOverride : selectedValue;
@@ -379,7 +406,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
-      modelSettingsPending,
       triggerBrandedLabel:
         brandedLabel && selectedEntry && (!modelSelectionLocked || currentOverride)
           ? resolveChatModelPickerLabel(selectedEntry, brandedLabel, triggerRuntime)
@@ -455,7 +481,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
-      modelSettingsPending,
       triggerBrandedLabel,
       triggerRuntime,
     } = selection();
@@ -470,10 +495,28 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         props.selectedSession.placement.inference === "worker"
       ) &&
       hasNoConnectedChatModel(props.modelCatalog, props.modelAuthStatusResult);
+    const thinkingSession =
+      props.thinkingSession ??
+      props.sessionsResult?.sessions.find((row) =>
+        areUiSessionKeysEquivalent(row.key, props.sessionKey),
+      );
+    const thinkingDefaults = props.thinkingDefaults ?? props.sessionsResult?.defaults;
+    const settingsTarget =
+      thinkingSession?.model || thinkingSession?.modelProvider ? thinkingSession : thinkingDefaults;
+    const modelSettingsPending =
+      props.modelSwitching ||
+      (props.modelOverrides !== undefined &&
+        Object.hasOwn(props.modelOverrides, props.sessionKey) &&
+        modelSettingsIdentity(currentOverride || defaultModel, undefined, props.modelCatalog) !==
+          modelSettingsIdentity(
+            settingsTarget?.model,
+            settingsTarget?.modelProvider,
+            props.modelCatalog,
+          ));
     const thinking = resolveChatThinkingSelectState({
       catalog: props.modelCatalog,
-      defaults: props.thinkingDefaults,
-      session: props.thinkingSession,
+      defaults: thinkingDefaults,
+      session: thinkingSession,
       sessionKey: props.sessionKey,
       sessionsResult: props.sessionsResult,
     });

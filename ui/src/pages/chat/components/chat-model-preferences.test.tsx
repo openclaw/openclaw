@@ -203,92 +203,113 @@ it("refreshes context choices when a replaced session has unchanged model facts"
   expect(view.container.querySelector(".chat-controls__context-trigger")).toBeNull();
 });
 
-it("keeps optimistic model labels responsive without editing unconfirmed settings", async () => {
-  const view = await controls({});
-  const option = (id: string) =>
-    view.container.querySelector<HTMLButtonElement>(`[data-chat-model-option="example/${id}"]`);
-  const selectSession = (model: string) => {
-    const sessions = createSessionsListResult({
-      model,
-      modelProvider: "example",
-      modelOverrideSource: "user",
-    });
-    const selectedSession = {
-      ...sessions.sessions[0]!,
-      thinkingLevel: "high",
-      thinkingLevels: [
-        { id: "medium", label: "Medium" },
-        { id: "high", label: "High" },
-      ],
+it.each(["materialized", "rowless", "provider collision"] as const)(
+  "keeps optimistic model labels responsive without editing unconfirmed settings (%s)",
+  async (state) => {
+    const view = await controls({});
+    if (state === "rowless") {
+      view.update({
+        selectedSession: undefined,
+        thinkingSession: undefined,
+        sessionsResult: createSessionsListResult({
+          omitSessionFromList: true,
+          defaultsModel: "primary",
+          defaultsProvider: "example",
+          defaultsThinkingLevels: view.selectedSession.thinkingLevels,
+          defaultsThinkingDefault: "high",
+        }),
+      });
+    } else if (state === "provider collision") {
+      const session = { ...view.selectedSession, model: "other", modelProvider: "previous" };
+      view.update({ selectedSession: session, thinkingSession: session });
+    }
+    const previousLabel = view.model.textContent;
+    const option = (id: string) =>
+      view.container.querySelector<HTMLButtonElement>(`[data-chat-model-option="example/${id}"]`);
+    const selectSession = (model: string) => {
+      const sessions = createSessionsListResult({
+        model,
+        modelProvider: "example",
+        modelOverrideSource: "user",
+      });
+      const selectedSession = {
+        ...sessions.sessions[0]!,
+        thinkingLevel: "high",
+        thinkingLevels: [
+          { id: "medium", label: "Medium" },
+          { id: "high", label: "High" },
+        ],
+      };
+      view.update({
+        selectedSession,
+        thinkingSession: selectedSession,
+        sessionsResult: sessions,
+      });
     };
-    view.update({
-      modelOverrides: {},
-      selectedSession,
-      thinkingSession: selectedSession,
-      sessionsResult: sessions,
+
+    view.update({ modelOverrides: { main: "example/other" } });
+    expect(view.model.textContent).toContain("other");
+    expect(view.model.getAttribute("aria-disabled")).toBe("false");
+    expect(view.effort.textContent).toContain("High");
+    expect(view.effort.getAttribute("aria-disabled")).toBe("true");
+    expect(view.slider.disabled).toBe(true);
+    expect(view.speed.disabled).toBe(true);
+    view.slider.value = "0";
+    view.slider.dispatchEvent(new Event("change", { bubbles: true }));
+    view.speed.click();
+    expect(view.onThinkingSelect).not.toHaveBeenCalled();
+    expect(view.onFastModeSelect).not.toHaveBeenCalled();
+    const picker = view.effort.closest("details")!;
+    picker.open = false;
+    view.effort.click();
+    expect(picker.open).toBe(false);
+
+    view.update({ modelOverrides: {} });
+    expect(view.model.textContent).toBe(previousLabel);
+    expect(view.effort.textContent).toContain("High");
+    expect(view.effort.getAttribute("aria-disabled")).toBe("false");
+    expect(view.slider.disabled).toBe(false);
+    expect(view.slider.dataset.chatThinkingValues).toBe("low,high");
+    expect(view.speed.disabled).toBe(false);
+    view.effort.click();
+    expect(picker.open).toBe(true);
+
+    view.update({ modelOverrides: { main: "example/other" } });
+    selectSession("other");
+    expect(view.effort.textContent).toContain("High");
+    expect(view.effort.getAttribute("aria-disabled")).toBe("false");
+    expect(view.slider.disabled).toBe(false);
+    expect(view.slider.dataset.chatThinkingValues).toBe("medium,high");
+    expect(view.speed.disabled).toBe(false);
+    view.update({ modelOverrides: {} });
+    expect(view.effort.getAttribute("aria-disabled")).toBe("false");
+    await waitForSolid(() => {
+      expect(option("other")?.getAttribute("aria-selected")).toBe("true");
+      expect(option("primary")?.getAttribute("aria-selected")).toBe("false");
     });
-  };
 
-  view.update({ modelOverrides: { main: "example/other" } });
-  expect(view.model.textContent).toContain("other");
-  expect(view.model.getAttribute("aria-disabled")).toBe("false");
-  expect(view.effort.textContent).toContain("High");
-  expect(view.effort.getAttribute("aria-disabled")).toBe("true");
-  expect(view.slider.disabled).toBe(true);
-  expect(view.speed.disabled).toBe(true);
-  view.slider.value = "0";
-  view.slider.dispatchEvent(new Event("change", { bubbles: true }));
-  view.speed.click();
-  expect(view.onThinkingSelect).not.toHaveBeenCalled();
-  expect(view.onFastModeSelect).not.toHaveBeenCalled();
-  const picker = view.effort.closest("details")!;
-  picker.open = false;
-  view.effort.click();
-  expect(picker.open).toBe(false);
+    view.update({
+      modelCatalog: [
+        { id: "other", name: "Other refreshed", provider: "example", supportsFastMode: true },
+        { id: "replacement", name: "Replacement", provider: "example", supportsFastMode: true },
+      ],
+    });
+    await waitForSolid(() => {
+      expect(option("other")?.textContent).toContain("Other refreshed");
+      expect(option("replacement")).not.toBeNull();
+      expect(option("primary")).toBeNull();
+    });
 
-  view.update({ modelOverrides: {} });
-  expect(view.model.textContent).toContain("primary");
-  expect(view.effort.textContent).toContain("High");
-  expect(view.effort.getAttribute("aria-disabled")).toBe("false");
-  expect(view.slider.disabled).toBe(false);
-  expect(view.slider.dataset.chatThinkingValues).toBe("low,high");
-  expect(view.speed.disabled).toBe(false);
-  view.effort.click();
-  expect(picker.open).toBe(true);
-
-  view.update({ modelOverrides: { main: "example/other" } });
-  selectSession("other");
-  expect(view.effort.textContent).toContain("High");
-  expect(view.effort.getAttribute("aria-disabled")).toBe("false");
-  expect(view.slider.disabled).toBe(false);
-  expect(view.slider.dataset.chatThinkingValues).toBe("medium,high");
-  expect(view.speed.disabled).toBe(false);
-  await waitForSolid(() => {
-    expect(option("other")?.getAttribute("aria-selected")).toBe("true");
-    expect(option("primary")?.getAttribute("aria-selected")).toBe("false");
-  });
-
-  view.update({
-    modelCatalog: [
-      { id: "other", name: "Other refreshed", provider: "example", supportsFastMode: true },
-      { id: "replacement", name: "Replacement", provider: "example", supportsFastMode: true },
-    ],
-  });
-  await waitForSolid(() => {
-    expect(option("other")?.textContent).toContain("Other refreshed");
-    expect(option("replacement")).not.toBeNull();
-    expect(option("primary")).toBeNull();
-  });
-
-  selectSession("replacement");
-  await waitForSolid(() => {
-    expect(option("replacement")?.getAttribute("aria-selected")).toBe("true");
-    expect(option("other")?.getAttribute("aria-selected")).toBe("false");
-    expect(view.model.textContent).toContain("Replacement");
-  });
-  expectDefined(option("other"), "refreshed model option").click();
-  expect(view.onModelSelect).toHaveBeenCalledWith("example/other", "main", undefined);
-});
+    selectSession("replacement");
+    await waitForSolid(() => {
+      expect(option("replacement")?.getAttribute("aria-selected")).toBe("true");
+      expect(option("other")?.getAttribute("aria-selected")).toBe("false");
+      expect(view.model.textContent).toContain("Replacement");
+    });
+    expectDefined(option("other"), "refreshed model option").click();
+    expect(view.onModelSelect).toHaveBeenCalledWith("example/other", "main", undefined);
+  },
+);
 
 it.each(["draft", "alias", "default"] as const)(
   "keeps coherent %s model settings editable",
@@ -300,6 +321,34 @@ it.each(["draft", "alias", "default"] as const)(
       agentDefaultModel: "example/primary",
     });
     expect(view.model.textContent).toContain("primary");
+    expect(view.effort.getAttribute("aria-disabled")).toBe("false");
+    expect(view.slider.disabled).toBe(false);
+    view.slider.value = "0";
+    view.slider.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(view.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("low", "main");
+  },
+);
+
+it.each([
+  ["legacy provider", "openai-codex/shared", "openai-codex", "shared", "openai"],
+  ["declared model alias", "gemini-3-pro", "google", "gemini-3.1-pro-preview", "google"],
+  ["literal namespaced id", "acme/foo-1", "acme", "acme/foo-1", "acme"],
+])(
+  "unlocks confirmed %s settings with a retained override",
+  async (_name, model, provider, id, canonicalProvider) => {
+    const view = await controls({});
+    const selectedSession = { ...view.selectedSession, model, modelProvider: provider };
+    view.update({
+      modelCatalog: [
+        { id, provider: canonicalProvider, name: "Confirmed model", supportsFastMode: true },
+        { id: "foo-1", provider: "acme", name: "Unprefixed sibling" },
+      ],
+      modelOverrides: { main: `${canonicalProvider}/${id}` },
+      selectedSession,
+      thinkingSession: selectedSession,
+    });
+    expect(view.model.textContent).toContain("Confirmed model");
+    expect(view.effort.textContent).toContain("High");
     expect(view.effort.getAttribute("aria-disabled")).toBe("false");
     expect(view.slider.disabled).toBe(false);
     view.slider.value = "0";
