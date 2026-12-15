@@ -611,6 +611,9 @@ it("keeps a personal view over activation defaults only while it remains availab
   await vi.waitFor(() => expect(selected()?.key).toBe("review/standard"));
   runtime.selectReplacement("composer", "review/personal");
   const original = selected()!;
+  original.host.ui.selectReplacement("composer", "standard");
+  expect(selected()?.key).toBe("review/personal");
+  original.host.ui.selectReplacement("composer", "personal");
   revision = "broken";
   await runtime.refresh();
   expect(selected()?.signal).toBe(original.signal);
@@ -631,6 +634,25 @@ it("keeps a personal view over activation defaults only while it remains availab
   revision = "reloaded";
   await runtime.refresh();
   expect(selected()?.key).toBe("review/standard");
+});
+
+it("lets only the selected plugin release a personal view back to Built-in", async () => {
+  const descriptors = [pluginDescriptor(), { ...pluginDescriptor(), pluginId: "peer" }];
+  const runtime = runtimeForRequest(async (method) =>
+    method === "plugins.controlUi.list" ? catalog(descriptors) : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+  });
+  runtime.start();
+  await vi.waitFor(() => expect(runtime.registrations("replacements")).toHaveLength(2));
+  const views = runtime.registrations("replacements");
+  const peer = views.find((entry) => entry.pluginId === "peer")!.host;
+  runtime.selectReplacement("workspace", "review/custom");
+  peer.ui.selectReplacement("workspace", null);
+  expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
+  runtime.selectedReplacement("workspace")!.host.ui.selectReplacement("workspace", null);
+  expect(runtime.selectedReplacement("workspace")).toBeUndefined();
 });
 
 it("clears a plugin view when a Gateway module replaces its bundled owner", async () => {
@@ -678,7 +700,11 @@ it("keeps an explicit Built-in workspace through reloads until reconnect", async
   const selected = () => runtime.selectedReplacement("workspace");
   runtime.start();
   await vi.waitFor(() => expect(selected()?.key).toBe("review/custom"));
+  const active = selected()!.host;
   runtime.selectReplacement("workspace", null);
+  active.ui.selectReplacement("workspace", null);
+  active.ui.selectReplacement("workspace", "custom");
+  expect(selected()).toBeUndefined();
   revision = "two";
   await runtime.refresh();
   expect(runtime.errors).toEqual([]);

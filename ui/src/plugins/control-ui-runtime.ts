@@ -626,8 +626,16 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   selectReplacement(
     surface: ControlUiSurface,
     key: string | null,
-    source: "user" | "plugin" = "user",
+    pluginSignal?: AbortSignal,
   ): void {
+    if (
+      pluginSignal &&
+      this.selected.get(surface)?.source === "user" &&
+      (key !== null || this.selectedReplacement(surface)?.host.signal !== pluginSignal)
+    ) {
+      return;
+    }
+    const source = pluginSignal ? "plugin" : "user";
     if (key === null) {
       if (source === "user") {
         this.selected.set(surface, { key, signal: null, source });
