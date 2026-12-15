@@ -50,6 +50,9 @@ function launch(options: Omit<PostgresLockWorkerInput, "connection" | "gates">) 
     { ...options, connection, gates: gates.buffer },
     { connection: connection! },
   );
+  const stopped = new Promise<void>((resolve) => {
+    worker.once("exit", () => resolve());
+  });
   const admission =
     options.mode === "receipt"
       ? createSqliteWorkerOperationAdmission((_request, grant) => grant())
@@ -72,6 +75,7 @@ function launch(options: Omit<PostgresLockWorkerInput, "connection" | "gates">) 
   return {
     wait: (event: Event) => events[event].promise,
     exited,
+    stopped,
     finish: () => admission?.finish(),
     receipts() {
       admission?.service();
@@ -104,6 +108,7 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
     }
     try {
       const exits = await Promise.allSettled(closing.map((worker) => worker.exited));
+      await Promise.all(closing.map((worker) => worker.stopped));
       const failed = exits.find((exit) => exit.status === "rejected");
       if (failed?.status === "rejected") {
         throw failed.reason;
@@ -253,6 +258,9 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
             kind: "completed",
             committed: { facts: { id: "second" } },
           });
+        await second.exited;
+        await second.stopped;
+        expect(scopes.map(token)).toEqual(afterSecond);
         first.release(2);
         await first.wait("transaction");
         await expect.poll(() => first.receipts()).toEqual(rollback ? [] : [{ id: "first" }]);
@@ -377,6 +385,47 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
     ]);
   });
 
+  it("keeps a later shared writer behind an already queued exclusive writer", async () => {
+    const identity = await fixture();
+    await admin.query("BEGIN");
+    await admin.query("SELECT pg_advisory_xact_lock_shared($1::bigint)", [identity.key]);
+    const exclusive = launch({
+      ...identity,
+      mode: "single",
+      id: "exclusive",
+      holdStatement: true,
+    });
+    const shared = launch({ ...identity, mode: "concurrent", id: "shared" });
+    workers.push(exclusive, shared);
+    await Promise.all([exclusive.wait("ready"), shared.wait("ready")]);
+    exclusive.release(0);
+    const blockedExclusive = () =>
+      admin.query<{ pid: number }>(
+        "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ExclusiveLock' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+      );
+    await expect.poll(async () => (await blockedExclusive()).rows).toHaveLength(1);
+    const exclusivePid = (await blockedExclusive()).rows[0]?.pid;
+    assert(exclusivePid !== undefined);
+    shared.release(0);
+    const blockedShared = () =>
+      admin.query<{ pid: number }>(
+        "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ShareLock' AND NOT granted AND $1 = ANY(pg_blocking_pids(pid))",
+        [exclusivePid],
+      );
+    await expect.poll(async () => (await blockedShared()).rows).toHaveLength(1);
+    expect(await rows(`SELECT id FROM "${identity.schema}".events`)).toEqual([]);
+    await admin.query("COMMIT");
+    await exclusive.wait("statement");
+    expect((await blockedShared()).rows).toHaveLength(1);
+    expect(await rows(`SELECT id FROM "${identity.schema}".events`)).toEqual([]);
+    exclusive.release(2);
+    await Promise.all([exclusive.wait("done"), shared.wait("done")]);
+    expect(await rows(`SELECT id FROM "${identity.schema}".events ORDER BY id`)).toEqual([
+      { id: "exclusive" },
+      { id: "shared" },
+    ]);
+  });
+
   it("keeps both increments when atomic writers update the same row", async () => {
     const identity = await fixture();
     await admin.query(
@@ -425,6 +474,7 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
       writer.release(0);
       await expect(writer.wait("done")).rejects.toThrow(/lock timeout/);
       await expect(writer.exited).rejects.toThrow(/lock timeout/);
+      await writer.stopped;
       workers.splice(workers.indexOf(writer), 1);
       expect(await rows(`SELECT id FROM "${identity.schema}".events`)).toEqual([]);
     },

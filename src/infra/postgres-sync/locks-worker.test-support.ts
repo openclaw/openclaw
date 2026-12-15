@@ -178,6 +178,9 @@ try {
             throw error;
           }
         }
+        if (!db.isOpen || db.isTransaction) {
+          throw new Error("Receipt fixture requires an open idle connection after transaction");
+        }
         post("transaction");
         wait(3);
         settleSqliteWorkerOperationContext(owner, "completed");
