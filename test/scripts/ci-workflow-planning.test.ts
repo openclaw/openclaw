@@ -2511,6 +2511,17 @@ describe("ci workflow guards", () => {
     );
   });
 
+  it("omits deployment workers only from the Control UI performance step", () => {
+    const workflow = readCiWorkflow();
+    const step = workflow.jobs["control-ui-performance"].steps.find(
+      (candidate: WorkflowStep) => candidate.name === "Check Control UI performance",
+    );
+    expect(step?.env?.OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE).toBe("0");
+    expect(
+      workflow.jobs["control-ui-performance"].env?.OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE,
+    ).toBeUndefined();
+  });
+
   it("keeps activity unit proof without unrelated dedicated UI E2E on a PR", () => {
     const manifest = runCiManifestFixture({
       bundledPlanner: true,

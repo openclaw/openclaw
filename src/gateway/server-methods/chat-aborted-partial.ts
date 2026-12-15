@@ -10,6 +10,7 @@ import {
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
+import { chatAbortMessageKey } from "../chat-abort-message.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
 import { broadcastChatError } from "./chat-broadcast.js";
@@ -109,7 +110,7 @@ export function captureAbortedPartial(params: {
         storePath,
         config: cfg,
         message: params.text,
-        idempotencyKey: `${runId}:assistant`,
+        idempotencyKey: chatAbortMessageKey(runId),
         abortMeta: { aborted: true, origin: abortOrigin, runId },
       },
     } as const;
