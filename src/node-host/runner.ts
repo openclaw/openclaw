@@ -21,6 +21,8 @@ import { isTruthyEnvValue } from "../infra/env.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
+import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
+import { acquirePackageReleaseLease } from "../infra/package-release-lease.js";
 import { logInfo } from "../logger.js";
 import { redactRegisteredSecretValues } from "../logging/secret-redaction-registry.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -57,6 +59,13 @@ import {
 } from "./openclaw-id-target.js";
 import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
+
+// The install root is process-stable; capture it before an upgrade can replace
+// package metadata, so the lease names the release this process runs from.
+const nodeHostInstallRoot = resolveOpenClawPackageRootSync({
+  argv1: process.argv[1],
+  moduleUrl: import.meta.url,
+});
 
 type NodeHostRunOptions = {
   preparedRuntime?: Awaited<ReturnType<typeof prepareNodeHostRuntime>>;
@@ -615,6 +624,17 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     autoUpdater?.wake();
   }
 
+  // A running node host keeps loading files from its release, so it holds the
+  // release lease for its lifetime; update collection preserves a leased release.
+  // The lease is dropped on shutdown, and a lease left by a dead process is ignored.
+  let releasePackageReleaseLease = () => {};
+  try {
+    if (nodeHostInstallRoot) {
+      releasePackageReleaseLease = acquirePackageReleaseLease(nodeHostInstallRoot);
+    }
+  } catch {
+    // Without a lease the release still survives collection for 24 hours.
+  }
   let stopping = false;
   const { promise: stopped, resolve: resolveStopped } = createDeferredCore();
   const lifetimeInterval = setInterval(() => {}, 1_000_000);
@@ -646,6 +666,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       throwCollectedErrors(failures, "node host shutdown cleanup failed");
     } finally {
       clearInterval(lifetimeInterval);
+      releasePackageReleaseLease();
     }
   };
   const finish = async (exitCode: number) => {

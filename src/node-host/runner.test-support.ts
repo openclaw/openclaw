@@ -66,6 +66,9 @@ const mocks = vi.hoisted(() => {
     startGatewayClientWhenEventLoopReady: vi.fn<typeof startGatewayClientWhenEventLoopReady>(
       async () => readiness(false),
     ),
+    // The runner leases its package release for its lifetime; tests observe the lease
+    // lifecycle here without touching a real release layout on disk.
+    acquirePackageReleaseLease: vi.fn<(runningRoot: string) => () => void>(() => () => {}),
     resolveGatewayCredentialsWithSecretInputs: vi.fn(async (_params: { config: unknown }) => ({})),
     activeRuntime: {
       invoke: vi.fn(async () => {}),
@@ -143,6 +146,11 @@ vi.mock("../infra/executable-path.js", () => ({
 
 // mock-isolation: Keep host PATH mutation outside the isolated runner fixture.
 vi.mock("../infra/path-env.js", () => ({ ensureOpenClawCliOnPath: vi.fn() }));
+
+// mock-isolation: Observe the package release lease without a real release layout on disk.
+vi.mock("../infra/package-release-lease.js", () => ({
+  acquirePackageReleaseLease: mocks.acquirePackageReleaseLease,
+}));
 
 // mock-isolation: runner suites drive config through fixtures; SQLite persistence has its own suite.
 vi.mock("./config.js", () => ({
