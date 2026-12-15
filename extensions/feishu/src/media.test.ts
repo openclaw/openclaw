@@ -137,6 +137,45 @@ const cfbOfficeBuffer = (streamName: string) =>
     { name: "Root Entry", type: 5, child: 1 },
     { name: streamName, type: 2 },
   ]);
+const cfbV4OfficeBuffer = (streamName: string) => {
+  const buffer = Buffer.alloc(12288);
+  Buffer.from("d0cf11e0a1b11ae1", "hex").copy(buffer, 0);
+  buffer.writeUInt16LE(0x003e, 24);
+  buffer.writeUInt16LE(4, 26);
+  buffer.writeUInt16LE(0xfffe, 28);
+  buffer.writeUInt16LE(12, 30);
+  buffer.writeUInt16LE(6, 32);
+  buffer.writeUInt32LE(1, 40);
+  buffer.writeUInt32LE(1, 44);
+  buffer.writeUInt32LE(0, 48);
+  buffer.writeUInt32LE(4096, 56);
+  buffer.writeUInt32LE(0xfffffffe, 60);
+  buffer.writeUInt32LE(0xfffffffe, 68);
+  buffer.writeUInt32LE(1, 76);
+  for (let offset = 80; offset < 512; offset += 4) {
+    buffer.writeUInt32LE(0xffffffff, offset);
+  }
+  const entries: CfbEntry[] = [
+    { name: "Root Entry", type: 5, child: 1 },
+    { name: streamName, type: 2 },
+  ];
+  entries.forEach((entry, index) => {
+    const offset = 4096 + index * 128;
+    buffer.write(entry.name, offset, "utf16le");
+    buffer.writeUInt16LE((entry.name.length + 1) * 2, offset + 64);
+    buffer.writeUInt8(entry.type, offset + 66);
+    buffer.writeUInt32LE(entry.left ?? 0xffffffff, offset + 68);
+    buffer.writeUInt32LE(entry.right ?? 0xffffffff, offset + 72);
+    buffer.writeUInt32LE(entry.child ?? 0xffffffff, offset + 76);
+    buffer.writeUInt32LE(0xfffffffe, offset + 116);
+  });
+  buffer.writeUInt32LE(0xfffffffe, 8192);
+  buffer.writeUInt32LE(0xfffffffd, 8196);
+  for (let offset = 8200; offset < 12288; offset += 4) {
+    buffer.writeUInt32LE(0xffffffff, offset);
+  }
+  return buffer;
+};
 const oggPage = (segment: string) => `OggS${"\0".repeat(22)}\x01${segment}`.padEnd(58, "\0");
 const vorbisMedia = webMedia("reply.ogg", "audio/ogg", oggPage("\x1e\x01vorbis"));
 const oggOpus = Buffer.from(oggPage("\x13OpusHead"));
@@ -349,6 +388,36 @@ describe("sendMediaFeishu msg_type routing", () => {
     ["unknown CFB stream", cfbOfficeBuffer("__substg1.0_0037001F")],
     ["malformed CFB header", Buffer.from("d0cf11e0a1b11ae1", "hex")],
   ] as const)("keeps %s staged as .bin on the stream upload type", async (_label, buffer) => {
+    loadWebMediaMock.mockResolvedValueOnce({
+      buffer,
+      fileName: "report.bin",
+      contentType: "application/x-cfb",
+    });
+
+    await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: "report.doc" });
+
+    expect(uploadData()).toMatchObject({ file_type: "stream", file_name: "report.doc" });
+    expect(messageData()).toMatchObject({ msg_type: "file" });
+  });
+
+  it("keeps version 4 legacy Office CFB content staged as .bin on its native upload type", async () => {
+    loadWebMediaMock.mockResolvedValueOnce({
+      buffer: cfbV4OfficeBuffer("WordDocument"),
+      fileName: "report.bin",
+      contentType: "application/x-cfb",
+    });
+
+    await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: "report.doc" });
+
+    expect(uploadData()).toMatchObject({ file_type: "doc", file_name: "report.doc" });
+    expect(messageData()).toMatchObject({ msg_type: "file" });
+  });
+
+  it("rejects CFB allocation metadata that expands beyond the physical sectors", async () => {
+    const buffer = cfbOfficeBuffer("WordDocument");
+    for (let offset = 76; offset < 512; offset += 4) {
+      buffer.writeUInt32LE(1, offset);
+    }
     loadWebMediaMock.mockResolvedValueOnce({
       buffer,
       fileName: "report.bin",

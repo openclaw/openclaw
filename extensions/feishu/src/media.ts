@@ -355,17 +355,19 @@ function feishuFileTypeFromCfb(buffer: Buffer): "doc" | "xls" | "ppt" | undefine
   if (buffer.readUInt16LE(28) !== 0xfffe) {
     return undefined;
   }
+  const majorVersion = buffer.readUInt16LE(26);
   const sectorShift = buffer.readUInt16LE(30);
-  if (sectorShift < 7 || sectorShift > 16) {
+  if (!((majorVersion === 3 && sectorShift === 9) || (majorVersion === 4 && sectorShift === 12))) {
     return undefined;
   }
   const sectorSize = 1 << sectorShift;
-  const sectorOffset = (sectorId: number) =>
-    sectorId < 0xfffffffa ? 512 + sectorId * sectorSize : -1;
-  const hasSector = (sectorId: number) => {
-    const offset = sectorOffset(sectorId);
-    return offset >= 512 && offset + sectorSize <= buffer.length;
-  };
+  const headerSize = majorVersion === 4 ? sectorSize : 512;
+  if (buffer.length < headerSize + sectorSize) {
+    return undefined;
+  }
+  const physicalSectors = Math.floor((buffer.length - headerSize) / sectorSize);
+  const sectorOffset = (sectorId: number) => headerSize + sectorId * sectorSize;
+  const hasSector = (sectorId: number) => sectorId < physicalSectors;
 
   const fatSectorIds: number[] = [];
   for (let offset = 76; offset < 512; offset += 4) {
@@ -395,13 +397,16 @@ function feishuFileTypeFromCfb(buffer: Buffer): "doc" | "xls" | "ppt" | undefine
     return undefined;
   }
 
+  if (fatSectorIds.length > physicalSectors || new Set(fatSectorIds).size !== fatSectorIds.length) {
+    return undefined;
+  }
   const fat: number[] = [];
   for (const fatSectorId of fatSectorIds) {
     if (!hasSector(fatSectorId)) {
       return undefined;
     }
     const offset = sectorOffset(fatSectorId);
-    for (let index = 0; index < sectorSize / 4; index++) {
+    for (let index = 0; index < sectorSize / 4 && fat.length < physicalSectors; index++) {
       fat.push(buffer.readUInt32LE(offset + index * 4));
     }
   }
