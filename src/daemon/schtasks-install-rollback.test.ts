@@ -790,6 +790,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(true);
     selected.actions[0]!.workingDirectory = npm;
     await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(`working directory "${npm}"`));
   } finally {
     await closeStateDatabaseForTest();
     process.argv = callerArgv;

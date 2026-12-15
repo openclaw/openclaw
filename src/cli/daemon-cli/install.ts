@@ -382,14 +382,20 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     );
     return false;
   }
+  const taskDirectory = task.status === "found" ? task.actions?.[0]?.workingDirectory : undefined;
   for (const file of new Set([
     replacement,
     runner,
     workingDirectory,
-    task.status === "found" ? task.actions?.[0]?.workingDirectory : undefined,
+    taskDirectory,
     ...launchers.keys(),
   ])) {
     if (file && (isPathInside(npmRoot, file) || isPathInside(npmRoot, await fs.realpath(file)))) {
+      const kind =
+        file === workingDirectory || file === taskDirectory ? "working directory" : "path";
+      defaultRuntime.log(
+        terminalText`Keeping npm because the Gateway ${kind} "${file}" is inside the npm package. Choose a location outside the package and retry the switch to Git.`,
+      );
       return false;
     }
   }
