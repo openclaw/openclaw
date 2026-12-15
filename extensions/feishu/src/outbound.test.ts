@@ -1092,9 +1092,6 @@ describe("Feishu media filename override (#205246)", () => {
   const aUrl = "/tmp/a.pdf";
   const bUrl = "/tmp/b.pdf";
 
-  // The uploader (sendMediaFeishu) uploads under the handed-over fileName and
-  // falls back to the media basename when none is given; assert the resulting
-  // upload name for each media call instead of mock property shapes.
   const uploadName = (index = 0) => {
     const call = mediaCall(index);
     return call?.fileName ?? call?.mediaUrl?.split("/").pop();

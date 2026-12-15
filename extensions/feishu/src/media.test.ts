@@ -177,6 +177,28 @@ const cfbV4OfficeBuffer = (streamName: string) => {
   return buffer;
 };
 const oggPage = (segment: string) => `OggS${"\0".repeat(22)}\x01${segment}`.padEnd(58, "\0");
+const zipBytes = Buffer.from("504b0304140000000800000000000000000000000000000000", "hex");
+const tarBytes = (() => {
+  const buffer = Buffer.alloc(1024);
+  buffer.write("ustar", 257);
+  return buffer;
+})();
+const gzipBytes = Buffer.from("1f8b0800000000000000", "hex");
+const exeBytes = Buffer.from("4d5a90000300000004000000ffff0000", "hex");
+const mp3Bytes = Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x00]), Buffer.alloc(500)]);
+const wavBytes = Buffer.from("524946462400000057415645666d7420", "hex");
+const webmBytes = Buffer.from(
+  "1a45dfa39f4286810142f7810142f2810442f381084282847765626d42878102",
+  "hex",
+);
+const isoBmffBytes = (brand: string) =>
+  Buffer.concat([
+    Buffer.from("0000001866747970", "hex"),
+    Buffer.from(brand.padEnd(4, " "), "latin1"),
+    Buffer.alloc(8),
+    Buffer.from(brand.padEnd(4, " "), "latin1"),
+  ]);
+const aviBytes = Buffer.from("5249464624000000415649204c495354", "hex");
 const vorbisMedia = webMedia("reply.ogg", "audio/ogg", oggPage("\x1e\x01vorbis"));
 const oggOpus = Buffer.from(oggPage("\x13OpusHead"));
 const uploadData = () => fileCreateMock.mock.calls[0]![0].data;
@@ -308,7 +330,7 @@ describe("sendMediaFeishu msg_type routing", () => {
     expect(messageData()).toMatchObject({ msg_type: "file" });
   });
 
-  it("keeps verified PDF content out of the video upload path", async () => {
+  it("keeps detected PDF content out of the video upload path", async () => {
     loadWebMediaMock.mockResolvedValueOnce(
       webMedia("report.mp4", "application/pdf", "%PDF-1.7 document"),
     );
@@ -335,7 +357,7 @@ describe("sendMediaFeishu msg_type routing", () => {
       "ppt",
     ],
   ] as const)(
-    "keeps verified Office content (%s) on its native upload type",
+    "keeps loader-reported Office content (%s) on its native upload type",
     async (contentType, fileName, fileType) => {
       loadWebMediaMock.mockResolvedValueOnce(webMedia("report.bin", contentType, "office-bytes"));
 
@@ -428,6 +450,359 @@ describe("sendMediaFeishu msg_type routing", () => {
 
     expect(uploadData()).toMatchObject({ file_type: "stream", file_name: "report.doc" });
     expect(messageData()).toMatchObject({ msg_type: "file" });
+  });
+
+  it.each([
+    ["voice.m4a", "audio/mp4", "voice.m4a"],
+    ["voice.m4a", "audio/x-m4a", "demo.mp4"],
+    ["book.m4b", "audio/mp4", "book.m4b"],
+    ["download", "audio/mp4", "voice.m4a"],
+    ["clip.mp4", "audio/mp4", "clip.mp4"],
+  ] as const)(
+    "keeps ambiguous M4A audio (%s, %s) out of the video upload path",
+    async (sourceName, contentType, displayName) => {
+      const isoBmff = Buffer.concat([
+        Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex"),
+        Buffer.from("audio-data"),
+      ]);
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer: isoBmff,
+        fileName: sourceName,
+        contentType,
+      });
+
+      await sendMedia({ mediaUrl: `https://example.com/${sourceName}`, fileName: displayName });
+
+      expect(uploadData()).toMatchObject({ file_type: "stream", file_name: displayName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+      expect(runFfmpegMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["demo.mp4", "notes.txt", "report.pdf"])(
+    "does not use the display name %s as the source type for unnamed URLs",
+    async (displayName) => {
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer: Buffer.from("generic-download-bytes"),
+        fileName: undefined,
+        contentType: "application/octet-stream",
+      });
+
+      await sendMedia({ mediaUrl: "https://example.com/", fileName: displayName });
+
+      expect(uploadData()).toMatchObject({ file_type: "stream", file_name: displayName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+      expect(runFfmpegMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a truncated CFB directory without a FAT entry on the stream upload type", async () => {
+    const buffer = cfbOfficeBuffer("WordDocument");
+    buffer.writeUInt32LE(0xffffffff, 76);
+    loadWebMediaMock.mockResolvedValueOnce({
+      buffer,
+      fileName: "report.bin",
+      contentType: "application/x-cfb",
+    });
+
+    await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: "report.doc" });
+
+    expect(uploadData()).toMatchObject({ file_type: "stream", file_name: "report.doc" });
+    expect(messageData()).toMatchObject({ msg_type: "file" });
+  });
+
+  it.each([
+    ["zip", zipBytes, "archive.mp4"],
+    ["tar", tarBytes, "report.pdf"],
+    ["gzip", gzipBytes, "report.docx"],
+    ["exe", exeBytes, "clip.mp4"],
+    ["webm", webmBytes, "clip.mp4"],
+    ["mp3", mp3Bytes, "report.pdf"],
+    ["wav", wavBytes, "report.docx"],
+    ["zip with a legacy Office suffix", zipBytes, "report.doc"],
+  ] as const)(
+    "does not let the source suffix type sniffed %s content (%s)",
+    async (_label, buffer, sourceName) => {
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer,
+        fileName: sourceName,
+        contentType: "application/octet-stream",
+      });
+
+      await sendMedia({ mediaUrl: `/tmp/${sourceName}` });
+
+      expect(uploadData()).toMatchObject({ file_type: "stream", file_name: sourceName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+      expect(runFfmpegMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["wav", wavBytes],
+    ["M4A-brand ISO-BMFF", isoBmffBytes("M4A")],
+    ["generic Ogg", Buffer.from(oggPage("\x05hello"), "latin1")],
+  ] as const)(
+    "keeps sniffed %s audio named clip.mp4 out of the video upload path",
+    async (_label, buffer) => {
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer,
+        fileName: "clip.mp4",
+        contentType: "application/octet-stream",
+      });
+
+      await sendMedia({ mediaUrl: "/tmp/clip.mp4" });
+
+      expect(uploadData()).toMatchObject({ file_type: "stream", file_name: "clip.mp4" });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+      expect(runFfmpegMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["sniffed QuickTime", isoBmffBytes("qt"), "voice.m4a", "audio/mp4"],
+    ["sniffed AVI", aviBytes, "book.m4b", "audio/mp4"],
+    ["loader-reported QuickTime", isoBmffBytes("isom"), "voice.m4a", "video/quicktime"],
+  ] as const)(
+    "lets explicit video (%s) past the M4A audio guard",
+    async (_label, buffer, sourceName, contentType) => {
+      loadWebMediaMock.mockResolvedValueOnce({ buffer, fileName: sourceName, contentType });
+
+      await sendMedia({ mediaUrl: `/tmp/${sourceName}` });
+
+      expect(uploadData()).toMatchObject({ file_type: "mp4", file_name: sourceName });
+      expect(messageData()).toMatchObject({ msg_type: "media" });
+    },
+  );
+
+  it.each([
+    ["sniffed video/x-m4v", isoBmffBytes("M4V"), "download", "video/x-m4v"],
+    [
+      ".m4v source suffix",
+      Buffer.from("generic-video-bytes"),
+      "clip.m4v",
+      "application/octet-stream",
+    ],
+  ] as const)(
+    "routes M4V video (%s) to the media upload path",
+    async (_label, buffer, sourceName, contentType) => {
+      loadWebMediaMock.mockResolvedValueOnce({ buffer, fileName: sourceName, contentType });
+
+      await sendMedia({ mediaUrl: `/tmp/${sourceName}` });
+
+      expect(uploadData()).toMatchObject({ file_type: "mp4", file_name: sourceName });
+      expect(messageData()).toMatchObject({ msg_type: "media" });
+    },
+  );
+
+  it.each([
+    ["report.docx", "doc"],
+    ["report.xlsx", "xls"],
+    ["report.pptx", "ppt"],
+    ["report.docm", "doc"],
+  ] as const)(
+    "keeps zip-sniffed OOXML content named %s on its native upload type",
+    async (sourceName, fileType) => {
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer: zipBytes,
+        fileName: sourceName,
+        contentType: "application/zip",
+      });
+
+      await sendMedia({ mediaUrl: `/tmp/${sourceName}` });
+
+      expect(uploadData()).toMatchObject({ file_type: fileType, file_name: sourceName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+    },
+  );
+
+  it.each([
+    ["report.doc", "doc"],
+    ["report.docx", "stream"],
+  ] as const)(
+    "classifies unrecognized CFB content named %s as %s",
+    async (sourceName, fileType) => {
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer: cfbOfficeBuffer("__substg1.0_0037001F"),
+        fileName: sourceName,
+        contentType: "application/x-cfb",
+      });
+
+      await sendMedia({ mediaUrl: `/tmp/${sourceName}` });
+
+      expect(uploadData()).toMatchObject({ file_type: fileType, file_name: sourceName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+    },
+  );
+
+  it.each([
+    ["leading-newline PDF", Buffer.from("\n%PDF-1.7 document"), "report.pdf", "pdf"],
+    ["generic bytes", Buffer.from("generic-download-bytes"), "report.docx", "doc"],
+  ] as const)(
+    "keeps the suffix fallback for %s when sniffing is inconclusive",
+    async (_label, buffer, sourceName, fileType) => {
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer,
+        fileName: sourceName,
+        contentType: "application/octet-stream",
+      });
+
+      await sendMedia({ mediaUrl: `/tmp/${sourceName}` });
+
+      expect(uploadData()).toMatchObject({ file_type: fileType, file_name: sourceName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+    },
+  );
+
+  it.each([
+    ["application/vnd.ms-word.template.macroenabled.12", "report.dotm", "doc"],
+    ["application/vnd.ms-excel.template.macroenabled.12", "report.xltm", "xls"],
+    ["application/vnd.ms-excel.sheet.binary.macroenabled.12", "report.xlsb", "xls"],
+    ["application/vnd.ms-powerpoint.slideshow.macroenabled.12", "report.ppsm", "ppt"],
+    ["application/vnd.ms-powerpoint.template.macroenabled.12", "report.potm", "ppt"],
+  ] as const)(
+    "keeps Office variant content (%s) staged as .bin on its native upload type",
+    async (contentType, fileName, fileType) => {
+      loadWebMediaMock.mockResolvedValueOnce(webMedia("report.bin", contentType, "office-bytes"));
+
+      await sendMedia({ mediaUrl: "/tmp/report.bin", fileName });
+
+      expect(uploadData()).toMatchObject({ file_type: fileType, file_name: fileName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+    },
+  );
+
+  it.each([
+    [".docm", "doc"],
+    [".dotx", "doc"],
+    [".dotm", "doc"],
+    [".xlsm", "xls"],
+    [".xltx", "xls"],
+    [".xltm", "xls"],
+    [".xlsb", "xls"],
+    [".pptm", "ppt"],
+    [".ppsx", "ppt"],
+    [".ppsm", "ppt"],
+    [".potx", "ppt"],
+    [".potm", "ppt"],
+  ] as const)("types generic %s sources as %s by suffix", async (ext, fileType) => {
+    const sourceName = `report${ext}`;
+    loadWebMediaMock.mockResolvedValueOnce({
+      buffer: Buffer.from("generic-download-bytes"),
+      fileName: sourceName,
+      contentType: "application/octet-stream",
+    });
+
+    await sendMedia({ mediaUrl: `/tmp/${sourceName}` });
+
+    expect(uploadData()).toMatchObject({ file_type: fileType, file_name: sourceName });
+    expect(messageData()).toMatchObject({ msg_type: "file" });
+  });
+
+  it.each([
+    [
+      "directory sector also listed as a FAT sector",
+      () => {
+        const buffer = cfbOfficeBuffer("WordDocument");
+        buffer.writeUInt32LE(2, 44);
+        buffer.writeUInt32LE(0, 80);
+        return buffer;
+      },
+    ],
+    [
+      "DIFAT sector also listed as a FAT sector",
+      () => {
+        const difat = Buffer.alloc(512, 0xff);
+        difat.writeUInt32LE(0xfffffffe, 508);
+        const buffer = Buffer.concat([cfbOfficeBuffer("WordDocument"), difat]);
+        buffer.writeUInt32LE(2, 68);
+        buffer.writeUInt32LE(2, 80);
+        return buffer;
+      },
+    ],
+    [
+      "DIFAT sector also used as a directory sector",
+      () => {
+        const buffer = Buffer.concat([cfbOfficeBuffer("WordDocument"), Buffer.alloc(512, 0xff)]);
+        buffer.writeUInt32LE(2, 68);
+        buffer.writeUInt32LE(2, 1024);
+        buffer.writeUInt32LE(0xfffffffe, 1032);
+        return buffer;
+      },
+    ],
+    [
+      "DIFAT entries expanding beyond the physical sectors",
+      () => {
+        const difat = Buffer.alloc(512);
+        for (let offset = 0; offset < 508; offset += 4) {
+          difat.writeUInt32LE(1, offset);
+        }
+        difat.writeUInt32LE(0xfffffffe, 508);
+        const buffer = Buffer.concat([cfbOfficeBuffer("WordDocument"), difat]);
+        buffer.writeUInt32LE(2, 68);
+        return buffer;
+      },
+    ],
+    [
+      "root child pointing at the root entry",
+      () =>
+        cfbBuffer([
+          { name: "Root Entry", type: 5, child: 0, right: 1 },
+          { name: "WordDocument", type: 2 },
+        ]),
+    ],
+    [
+      "sibling link pointing at the root entry",
+      () =>
+        cfbBuffer([
+          { name: "Root Entry", type: 5, child: 1 },
+          { name: "WordDocument", type: 2, right: 0 },
+        ]),
+    ],
+    [
+      "intermediate directory entry with an invalid type",
+      () =>
+        cfbBuffer([
+          { name: "Root Entry", type: 5, child: 1 },
+          { name: "Other", type: 3, right: 2 },
+          { name: "WordDocument", type: 2 },
+        ]),
+    ],
+    [
+      "stream name without a NUL terminator",
+      () => {
+        const buffer = cfbOfficeBuffer("WordDocument");
+        buffer.writeUInt16LE(0x58, 512 + 128 + 24);
+        return buffer;
+      },
+    ],
+    ["stream name with a leading space", () => cfbOfficeBuffer(" WordDocument")],
+    ["stream name with a trailing space", () => cfbOfficeBuffer("WordDocument ")],
+  ] as const)(
+    "keeps malformed CFB content (%s) on the stream upload type",
+    async (_label, build) => {
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer: build(),
+        fileName: "report.bin",
+        contentType: "application/x-cfb",
+      });
+
+      await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: "report.doc" });
+
+      expect(uploadData()).toMatchObject({ file_type: "stream", file_name: "report.doc" });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+    },
+  );
+
+  it("matches CFB stream names case-insensitively", async () => {
+    loadWebMediaMock.mockResolvedValueOnce({
+      buffer: cfbOfficeBuffer("worddocument"),
+      fileName: "report.bin",
+      contentType: "application/x-cfb",
+    });
+
+    await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: "report.doc" });
+
+    expect(uploadData()).toMatchObject({ file_type: "doc", file_name: "report.doc" });
   });
 
   it("rejects images exceeding the platform image-upload limit before contacting Feishu", async () => {

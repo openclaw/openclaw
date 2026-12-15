@@ -307,12 +307,24 @@ function detectFileType(fileName: string): "pdf" | "doc" | "xls" | "ppt" | "stre
       return "pdf";
     case ".doc":
     case ".docx":
+    case ".docm":
+    case ".dotx":
+    case ".dotm":
       return "doc";
     case ".xls":
     case ".xlsx":
+    case ".xlsm":
+    case ".xltx":
+    case ".xltm":
+    case ".xlsb":
       return "xls";
     case ".ppt":
     case ".pptx":
+    case ".pptm":
+    case ".ppsx":
+    case ".ppsm":
+    case ".potx":
+    case ".potm":
       return "ppt";
     default:
       return "stream";
@@ -323,20 +335,48 @@ const FEISHU_FILE_TYPE_BY_CONTENT_TYPE = new Map<string, "pdf" | "doc" | "xls" |
   ["application/pdf", "pdf"],
   ["application/msword", "doc"],
   ["application/vnd.ms-word.document.macroenabled.12", "doc"],
+  ["application/vnd.ms-word.template.macroenabled.12", "doc"],
   ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "doc"],
   ["application/vnd.openxmlformats-officedocument.wordprocessingml.template", "doc"],
   ["application/vnd.ms-excel", "xls"],
   ["application/vnd.ms-excel.sheet.macroenabled.12", "xls"],
+  ["application/vnd.ms-excel.template.macroenabled.12", "xls"],
+  ["application/vnd.ms-excel.sheet.binary.macroenabled.12", "xls"],
   ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xls"],
   ["application/vnd.openxmlformats-officedocument.spreadsheetml.template", "xls"],
   ["application/vnd.ms-powerpoint", "ppt"],
   ["application/vnd.ms-powerpoint.presentation.macroenabled.12", "ppt"],
+  ["application/vnd.ms-powerpoint.slideshow.macroenabled.12", "ppt"],
+  ["application/vnd.ms-powerpoint.template.macroenabled.12", "ppt"],
   ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "ppt"],
   ["application/vnd.openxmlformats-officedocument.presentationml.slideshow", "ppt"],
   ["application/vnd.openxmlformats-officedocument.presentationml.template", "ppt"],
 ]);
 
-const FEISHU_VIDEO_CONTENT_TYPES = new Set(["video/mp4", "video/quicktime", "video/x-msvideo"]);
+const FEISHU_VIDEO_CONTENT_TYPES = new Set([
+  "video/mp4",
+  "video/quicktime",
+  "video/x-msvideo",
+  "video/x-m4v",
+]);
+const FEISHU_OOXML_EXTS = new Set([
+  ".docx",
+  ".docm",
+  ".dotx",
+  ".dotm",
+  ".xlsx",
+  ".xlsm",
+  ".xltx",
+  ".xltm",
+  ".xlsb",
+  ".pptx",
+  ".pptm",
+  ".ppsx",
+  ".ppsm",
+  ".potx",
+  ".potm",
+]);
+const FEISHU_LEGACY_OFFICE_EXTS = new Set([".doc", ".xls", ".ppt"]);
 
 const CFB_SIGNATURE = Buffer.from("d0cf11e0a1b11ae1", "hex");
 const CFB_END_OF_CHAIN = 0xfffffffe;
@@ -374,6 +414,9 @@ function feishuFileTypeFromCfb(buffer: Buffer): "doc" | "xls" | "ppt" | undefine
     const sectorId = buffer.readUInt32LE(offset);
     if (sectorId !== CFB_NO_STREAM) {
       fatSectorIds.push(sectorId);
+      if (fatSectorIds.length > physicalSectors) {
+        return undefined;
+      }
     }
   }
   const visitedDifatSectors = new Set<number>();
@@ -389,6 +432,9 @@ function feishuFileTypeFromCfb(buffer: Buffer): "doc" | "xls" | "ppt" | undefine
       const sectorId = buffer.readUInt32LE(offset + index * 4);
       if (sectorId !== CFB_NO_STREAM) {
         fatSectorIds.push(sectorId);
+        if (fatSectorIds.length > physicalSectors) {
+          return undefined;
+        }
       }
     }
     difatSectorId = buffer.readUInt32LE(offset + sectorSize - 4);
@@ -397,7 +443,12 @@ function feishuFileTypeFromCfb(buffer: Buffer): "doc" | "xls" | "ppt" | undefine
     return undefined;
   }
 
-  if (fatSectorIds.length > physicalSectors || new Set(fatSectorIds).size !== fatSectorIds.length) {
+  const fatSectorIdSet = new Set(fatSectorIds);
+  if (
+    fatSectorIds.length > physicalSectors ||
+    fatSectorIdSet.size !== fatSectorIds.length ||
+    fatSectorIds.some((sectorId) => visitedDifatSectors.has(sectorId))
+  ) {
     return undefined;
   }
   const fat: number[] = [];
@@ -413,6 +464,7 @@ function feishuFileTypeFromCfb(buffer: Buffer): "doc" | "xls" | "ppt" | undefine
 
   type CfbDirectoryEntry = {
     name: string;
+    nameValid: boolean;
     type: number;
     left: number;
     right: number;
@@ -422,33 +474,47 @@ function feishuFileTypeFromCfb(buffer: Buffer): "doc" | "xls" | "ppt" | undefine
   const visitedDirectorySectors = new Set<number>();
   let directorySectorId = buffer.readUInt32LE(48);
   while (directorySectorId !== CFB_END_OF_CHAIN) {
-    if (!hasSector(directorySectorId) || visitedDirectorySectors.has(directorySectorId)) {
+    if (
+      !hasSector(directorySectorId) ||
+      visitedDirectorySectors.has(directorySectorId) ||
+      fatSectorIdSet.has(directorySectorId) ||
+      visitedDifatSectors.has(directorySectorId)
+    ) {
       return undefined;
     }
     visitedDirectorySectors.add(directorySectorId);
     const offset = sectorOffset(directorySectorId);
     for (let entryOffset = offset; entryOffset < offset + sectorSize; entryOffset += 128) {
       const nameLength = buffer.readUInt16LE(entryOffset + 64);
+      const nameValid =
+        nameLength >= 2 &&
+        nameLength <= 64 &&
+        nameLength % 2 === 0 &&
+        buffer.readUInt16LE(entryOffset + nameLength - 2) === 0;
       entries.push({
-        name:
-          nameLength >= 2 && nameLength <= 64 && nameLength % 2 === 0
-            ? buffer.toString("utf16le", entryOffset, entryOffset + nameLength - 2)
-            : "",
+        name: nameValid
+          ? buffer.toString("utf16le", entryOffset, entryOffset + nameLength - 2)
+          : "",
+        nameValid,
         type: buffer.readUInt8(entryOffset + 66),
         left: buffer.readUInt32LE(entryOffset + 68),
         right: buffer.readUInt32LE(entryOffset + 72),
         child: buffer.readUInt32LE(entryOffset + 76),
       });
     }
-    directorySectorId = fat[directorySectorId] ?? CFB_END_OF_CHAIN;
+    const nextDirectorySectorId = fat[directorySectorId];
+    if (nextDirectorySectorId === undefined) {
+      return undefined;
+    }
+    directorySectorId = nextDirectorySectorId;
   }
 
   const root = entries[0];
-  if (!root || root.type !== 5) {
+  if (!root || root.type !== 5 || !root.nameValid || root.child === 0) {
     return undefined;
   }
   const fileTypes = new Set<"doc" | "xls" | "ppt">();
-  const visitedEntries = new Set<number>();
+  const visitedEntries = new Set<number>([0]);
   const pending = [root.child];
   while (pending.length > 0) {
     const entryId = pending.pop() ?? CFB_NO_STREAM;
@@ -460,14 +526,12 @@ function feishuFileTypeFromCfb(buffer: Buffer): "doc" | "xls" | "ppt" | undefine
     }
     visitedEntries.add(entryId);
     const entry = entries[entryId];
-    if (!entry) {
+    if (!entry || !entry.nameValid || (entry.type !== 1 && entry.type !== 2)) {
       return undefined;
     }
     pending.push(entry.left, entry.right);
     if (entry.type === 2) {
-      const fileType = FEISHU_FILE_TYPE_BY_CFB_STREAM.get(
-        normalizeLowercaseStringOrEmpty(entry.name),
-      );
+      const fileType = FEISHU_FILE_TYPE_BY_CFB_STREAM.get(entry.name.toLowerCase());
       if (fileType) {
         fileTypes.add(fileType);
       }
@@ -503,20 +567,45 @@ async function resolveFeishuOutboundMediaKind(params: FeishuMedia): Promise<{
   }
 
   const loaderContentType = normalizeLowercaseStringOrEmpty(contentType).split(";")[0]?.trim();
-  for (const verifiedContentType of [detectedContentType, loaderContentType]) {
-    const fileType = verifiedContentType
-      ? FEISHU_FILE_TYPE_BY_CONTENT_TYPE.get(verifiedContentType)
+  for (const candidateContentType of [detectedContentType, loaderContentType]) {
+    const fileType = candidateContentType
+      ? FEISHU_FILE_TYPE_BY_CONTENT_TYPE.get(candidateContentType)
       : undefined;
     if (fileType) {
       return { fileType, msgType: "file" };
     }
-    if (verifiedContentType && FEISHU_VIDEO_CONTENT_TYPES.has(verifiedContentType)) {
-      return { fileType: "mp4", msgType: "media" };
+  }
+  const audioDisambiguated =
+    loaderContentType?.startsWith("audio/") === true ||
+    detectedContentType.startsWith("audio/") ||
+    detectedContentType === "application/ogg" ||
+    ext === ".m4a" ||
+    ext === ".m4b";
+  for (const candidateContentType of [detectedContentType, loaderContentType]) {
+    if (!candidateContentType || !FEISHU_VIDEO_CONTENT_TYPES.has(candidateContentType)) {
+      continue;
     }
+    if (candidateContentType === "video/mp4" && audioDisambiguated) {
+      continue;
+    }
+    return { fileType: "mp4", msgType: "media" };
   }
 
-  if ([".mp4", ".mov", ".avi"].includes(ext)) {
+  const sniffedDefiniteType =
+    detectedContentType !== "" && detectedContentType !== "application/octet-stream";
+  if (
+    !audioDisambiguated &&
+    !sniffedDefiniteType &&
+    [".mp4", ".mov", ".avi", ".m4v"].includes(ext)
+  ) {
     return { fileType: "mp4", msgType: "media" };
+  }
+
+  if (sniffedDefiniteType) {
+    const containerRescue =
+      (detectedContentType === "application/zip" && FEISHU_OOXML_EXTS.has(ext)) ||
+      (detectedContentType === "application/x-cfb" && FEISHU_LEGACY_OFFICE_EXTS.has(ext));
+    return { fileType: containerRescue ? detectFileType(fileName) : "stream", msgType: "file" };
   }
 
   return { fileType: detectFileType(fileName), msgType: "file" };
@@ -726,7 +815,7 @@ export async function sendMediaFeishu(
       return {
         buffer: media.buffer,
         fileName: fileName ?? media.fileName ?? "file",
-        sourceFileName: media.fileName ?? fileName ?? "file",
+        sourceFileName: media.fileName ?? "file",
         contentType: media.contentType,
       };
     }
