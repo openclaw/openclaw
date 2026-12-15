@@ -179,7 +179,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
       const goalUsage = admittedGoalBudget
         ? {
             admitted: admittedGoalBudget,
-            writerRunId: runId,
             succeeded: classifyAgentRunTerminalOutcome(terminal.outcome) === "success",
           }
         : undefined;

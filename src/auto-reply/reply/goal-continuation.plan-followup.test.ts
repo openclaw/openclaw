@@ -167,12 +167,17 @@ describe("Plan follow-up after a delivered answer", () => {
     }
   });
 
-  it.each(["budget_limited", "usage_limited"] as const)(
-    "does not bypass a newly %s Goal with a plan follow-up",
-    async (status) => {
+  it.each([
+    { status: "budget_limited", tokensUsed: 50 },
+    { status: "usage_limited", tokensUsed: 0 },
+    { status: "blocked", tokensUsed: 50 },
+    { status: "blocked", tokensUsed: 0, usageLimitedAt: 1 },
+  ] as const)(
+    "does not bypass a limited admitted Goal with a plan follow-up ($status, $tokensUsed)",
+    async (limited) => {
       const f = planFixture();
       const current = entry();
-      current.goal = { ...current.goal!, status, tokenBudget: 50 };
+      current.goal = { ...current.goal!, ...limited, tokenBudget: 50 };
       vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
       expect(
         await enqueueTurnSuccessor({

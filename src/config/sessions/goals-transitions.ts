@@ -79,6 +79,16 @@ function limitSessionGoalBudget(goal: SessionGoal, now: number): SessionGoal {
   return goal;
 }
 
+export function isSessionGoalBudgetLimited(goal: SessionGoal): boolean {
+  return (
+    goal.status === "budget_limited" ||
+    goal.status === "usage_limited" ||
+    goal.budgetLimitedAt !== undefined ||
+    goal.usageLimitedAt !== undefined ||
+    (goal.tokenBudget !== undefined && goal.tokensUsed >= goal.tokenBudget)
+  );
+}
+
 export type SessionGoalBudgetAdmission = Pick<SessionGoal, "id" | "tokensUsed" | "budgetWindow">;
 
 /** Aggregate model consumption, not the context observation from the last call. */
@@ -191,13 +201,7 @@ export function buildUpdatedSessionGoalStatus(
   ) {
     throw new SessionGoalTransitionError(`goal is already ${accounted.status}`);
   }
-  const resetsBudgetWindow =
-    options.status === "active" &&
-    (accounted.status === "budget_limited" ||
-      accounted.status === "usage_limited" ||
-      accounted.budgetLimitedAt !== undefined ||
-      accounted.usageLimitedAt !== undefined ||
-      (accounted.tokenBudget !== undefined && accounted.tokensUsed >= accounted.tokenBudget));
+  const resetsBudgetWindow = options.status === "active" && isSessionGoalBudgetLimited(accounted);
   const freshTokenStart = resetsBudgetWindow ? resolveEntryFreshTotalTokens(entry) : undefined;
   const next: SessionGoal = {
     ...accounted,

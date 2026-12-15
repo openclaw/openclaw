@@ -237,7 +237,10 @@ it("meters a budgeted Goal from usage a CLI backend reports", async () => {
     objective: "Index poems",
     tokenBudget: 100_000,
   });
-  fixture.setMeta({ usage: { input: 40_000, output: 5_000, total: 0 } });
+  fixture.setMeta({
+    usage: { input: 15_000, output: 5_000 },
+    diagnosticUsage: { input: 40_000, output: 5_000, total: 0 },
+  });
   context.execution.result.meta.executionTrace = { runner: "cli", fallbackUsed: false };
   setRuntimeConfigSnapshot(context.cfg);
   try {

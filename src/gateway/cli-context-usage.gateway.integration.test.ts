@@ -3,6 +3,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
 import { testing as cliBackends } from "../agents/cli-backends.test-support.js";
 import { claudeStreamEvent, claudeTextDelta } from "../agents/cli-output.test-helpers.js";
+import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/goals.js";
 import type { CliBackendExecute } from "../plugins/cli-backend.types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resetGatewayTestState } from "./gateway.test-support.js";
@@ -26,6 +27,7 @@ it(
         const model = "anthropic/claude-sonnet-4-6";
         const token = "synthetic-cli-context-token";
         let publishedTokens: number | undefined;
+        const storePath = state.path("agent", "openclaw-agent.sqlite");
         const gateway = await startGatewayWithClient({
           onEvent: ({ event, payload }) => {
             const session = asNullableRecord(asNullableRecord(payload)?.session);
@@ -44,6 +46,7 @@ it(
           cfg: {
             gateway: { mode: "local", auth: { mode: "token", token } },
             diagnostics: { enabled: false },
+            session: { store: storePath },
             agents: {
               entries: { main: {} },
               defaults: {
@@ -67,8 +70,20 @@ it(
               })
             ).sessions.find((entry) => entry.key === key);
           await gateway.client.request("sessions.subscribe", {});
+          const goal = await createSessionGoal({
+            storePath,
+            sessionKey: key,
+            objective: "Check CLI Goal budget",
+            tokenBudget: 70_000,
+            fallbackEntry: { sessionId: randomUUID(), updatedAt: Date.now() },
+          });
           let turnOffset = 0;
+          let missingUsage = false;
           const execute: CliBackendExecute = async function* () {
+            if (missingUsage) {
+              yield { type: "result", subtype: "success", result: "Done without a usage report" };
+              return;
+            }
             if (turnOffset === 0) {
               expect((await row())?.totalTokens).toBeUndefined();
             }
@@ -145,8 +160,32 @@ it(
               key,
               totalTokens: 28_534 + turnOffset,
               totalTokensFresh: true,
+              goal: {
+                id: goal.id,
+                tokensUsed: turnOffset === 0 ? 47_819 : 95_638,
+                status: turnOffset === 0 ? "active" : "budget_limited",
+              },
             });
           }
+          await updateSessionGoalStatus({ storePath, sessionKey: key, status: "active" });
+          missingUsage = true;
+          const unmetered = await gateway.client.request<{ status: string }>(
+            "agent",
+            {
+              sessionKey: key,
+              message: "Finish without a usage report.",
+              deliver: false,
+              idempotencyKey: randomUUID(),
+            },
+            { expectFinal: true, timeoutMs: 60000 },
+          );
+          expect(unmetered.status).toBe("ok");
+          expect((await row())?.goal).toMatchObject({
+            id: goal.id,
+            status: "usage_limited",
+            tokensUsed: 0,
+            budgetWindow: 1,
+          });
         } finally {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close({ reason: "CLI context test complete" });

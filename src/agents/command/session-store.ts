@@ -50,7 +50,6 @@ export async function updateSessionStoreAfterAgentRun(params: {
   goalUsage?: {
     admitted: SessionGoalBudgetAdmission;
     succeeded: boolean;
-    writerRunId: string;
   };
   compactionAccounting?: Extract<CompactionAccountingFact, { kind: "durable" }>;
   touchInteraction?: boolean;
@@ -224,13 +223,12 @@ export async function updateSessionStoreAfterAgentRun(params: {
       if (
         params.goalUsage &&
         context.existingEntry &&
-        isSameSessionLifecycleOwner(currentEntry, {
-          ...expectedSession,
-          activeWriterRunId: params.goalUsage.writerRunId,
-        })
+        isSameSessionLifecycleOwner(currentEntry, expectedSession)
       ) {
         const cliRun = result.meta.executionTrace?.runner === "cli";
-        const tokens = resolveSettledSessionGoalTokens(usage);
+        const tokens = resolveSettledSessionGoalTokens(
+          cliRun ? (result.meta.agentMeta?.diagnosticUsage ?? usage) : usage,
+        );
         if (
           (agentHarnessId === "openclaw" || cliRun) &&
           (tokens !== undefined ||

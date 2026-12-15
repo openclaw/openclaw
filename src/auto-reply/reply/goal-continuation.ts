@@ -2,7 +2,10 @@ import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
-import { accountSessionGoalUsage } from "../../config/sessions/goals-transitions.js";
+import {
+  accountSessionGoalUsage,
+  isSessionGoalBudgetLimited,
+} from "../../config/sessions/goals-transitions.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
@@ -538,15 +541,15 @@ async function enqueuePlanFollowup(params: SettledTurnSource): Promise<boolean> 
     undefined,
     params.reader,
   );
+  const goal = entry?.goal;
   const followup: PlanFollowup = {
     sessionId: params.expectedSession.sessionId,
     lifecycleRevision: params.expectedSession.lifecycleRevision,
   };
   if (
     !isSourceCurrent(params) ||
-    entry?.goal?.status === "active" ||
-    (entry?.goal?.id === params.admittedGoalId &&
-      (entry?.goal?.status === "budget_limited" || entry?.goal?.status === "usage_limited")) ||
+    goal?.status === "active" ||
+    (goal !== undefined && goal.id === params.admittedGoalId && isSessionGoalBudgetLimited(goal)) ||
     !isPlanFollowupCurrent(followup, entry)
   ) {
     return false;

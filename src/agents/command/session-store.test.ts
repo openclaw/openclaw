@@ -209,7 +209,6 @@ describe("updateSessionStoreAfterAgentRun", () => {
         ),
         goalUsage: {
           admitted: captureSessionGoalBudget(goal)!,
-          writerRunId,
           succeeded: scenario.succeeded,
         },
       });
