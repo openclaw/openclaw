@@ -10,7 +10,6 @@ import { CLAUDE_CLI_BACKEND_ID } from "./cli-constants.js";
 export type AnthropicServiceTier = "auto" | "standard_only";
 
 type LearnedFastModeUnsupported = {
-  ready(): Promise<void>;
   has(modelId: string): boolean;
   record(modelId: string): void;
 };

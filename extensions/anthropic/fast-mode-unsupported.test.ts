@@ -30,7 +30,7 @@ const plan = (modelId: string) =>
   });
 
 afterEach(() => {
-  setLearnedFastModeUnsupported({ ready: async () => {}, has: () => false, record: () => {} });
+  setLearnedFastModeUnsupported({ has: () => false, record: () => {} });
 });
 
 it("offers native fast mode to an unknown Claude model until Anthropic rejects it", async () => {

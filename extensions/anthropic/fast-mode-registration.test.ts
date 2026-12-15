@@ -23,6 +23,7 @@ afterAll(() => configureAiTransportHost(initialTransportHost));
 /** One plugin registration whose state store stops working once its registry is retired. */
 function register(storedUnsupported: string[], options: { failWrites?: boolean } = {}) {
   let retired = false;
+  let failWrites = options.failWrites ?? false;
   const warn = vi.fn();
   let provider: ProviderPlugin | undefined;
   const openKeyedStoreV2 = () => {
@@ -32,7 +33,7 @@ function register(storedUnsupported: string[], options: { failWrites?: boolean }
     return {
       entries: async () => storedUnsupported.map((key) => ({ key })),
       register: async (key: string) => {
-        if (options.failWrites) {
+        if (failWrites) {
           throw new Error("state write failed");
         }
         storedUnsupported.push(key);
@@ -54,6 +55,9 @@ function register(storedUnsupported: string[], options: { failWrites?: boolean }
     warn,
     retire: () => {
       retired = true;
+    },
+    recoverWrites: () => {
+      failWrites = false;
     },
   };
 }
@@ -90,6 +94,17 @@ it("reads stored fast-mode answers through the registration serving the request"
   expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
 });
 
+it("saves an answer learned through a retired registration through the live store", async () => {
+  const stored: string[] = [];
+  const retiring = register(stored);
+  const live = register(stored);
+  retiring.retire();
+
+  expect(await send(retiring.provider, "claude-opus-4-8", true)).toHaveProperty("speed", "fast");
+  await vi.waitFor(() => expect(stored).toEqual(["claude-opus-4-8"]));
+  expect(live.warn).not.toHaveBeenCalled();
+});
+
 it("keeps an answer one live registration learned for requests through another", async () => {
   const stored: string[] = [];
   const first = register(stored);
@@ -100,12 +115,14 @@ it("keeps an answer one live registration learned for requests through another",
   expect(await send(first.provider, "claude-fable-5-2")).not.toHaveProperty("speed");
 });
 
-it("saves an answer whose store write failed through the next live registration", async () => {
+it("saves an answer whose store write failed once a live store accepts writes", async () => {
   const stored: string[] = [];
-  const failing = register(stored, { failWrites: true });
-  expect(await send(failing.provider, "claude-opus-5-5", true)).toHaveProperty("speed", "fast");
+  const learning = register(stored, { failWrites: true });
+  expect(await send(learning.provider, "claude-opus-5-5", true)).toHaveProperty("speed", "fast");
 
-  const recovered = register(stored);
-  expect(await send(recovered.provider, "claude-opus-5-5")).not.toHaveProperty("speed");
+  const serving = register(stored, { failWrites: true });
+  expect(await send(serving.provider, "claude-opus-5-5")).not.toHaveProperty("speed");
+  serving.recoverWrites();
+  expect(await send(serving.provider, "claude-opus-5-5")).not.toHaveProperty("speed");
   await vi.waitFor(() => expect(stored).toEqual(["claude-opus-5-5"]));
 });

@@ -3,10 +3,15 @@ export type FastModeUnsupportedStore = {
   register(key: string, value: { learnedAt: number }): Promise<unknown>;
 };
 
-export type FastModeUnsupportedAnswers = { known: Set<string>; unsaved: Set<string> };
+/** Answers shared by every registration: `unsaved` ids have no saved row yet, `saving` ids a write in flight. */
+export type FastModeUnsupportedAnswers = {
+  known: Set<string>;
+  unsaved: Set<string>;
+  saving: Set<string>;
+};
 
 export function createFastModeUnsupportedAnswers(): FastModeUnsupportedAnswers {
-  return { known: new Set(), unsaved: new Set() };
+  return { known: new Set(), unsaved: new Set(), saving: new Set() };
 }
 
 export function createFastModeUnsupportedModels(params: {
@@ -14,18 +19,22 @@ export function createFastModeUnsupportedModels(params: {
   openStore: () => FastModeUnsupportedStore;
   warn: (message: string) => void;
 }) {
-  const { known, unsaved } = params.answers;
+  const { known, unsaved, saving } = params.answers;
   let store: FastModeUnsupportedStore | undefined;
   const open = () => (store ??= params.openStore());
   const warn = (error: unknown) =>
     params.warn(`anthropic: fast-mode capability state: ${String(error)}`);
-  const save = (modelId: string) => {
-    unsaved.add(modelId);
+  const save = (modelId: string, onError: (error: unknown) => void) => {
+    if (saving.has(modelId)) {
+      return;
+    }
+    saving.add(modelId);
     void Promise.resolve()
       .then(() => open().register(modelId, { learnedAt: Date.now() }))
-      .then(() => unsaved.delete(modelId), warn);
+      .then(() => unsaved.delete(modelId), onError)
+      .finally(() => saving.delete(modelId));
   };
-  let loaded: Promise<void> | undefined;
+  let loaded: Promise<boolean> | undefined;
   const load = () =>
     (loaded ??= Promise.resolve()
       .then(() => open().entries())
@@ -35,14 +44,22 @@ export function createFastModeUnsupportedModels(params: {
             known.add(row.key);
             unsaved.delete(row.key);
           }
-          for (const modelId of unsaved) {
-            save(modelId);
-          }
+          return true;
         },
-        (error: unknown) => warn(error),
+        (error: unknown) => {
+          warn(error);
+          return false;
+        },
       ));
   return {
-    ready: load,
+    /** Resolves whether this registration's store loaded; each call retries unsaved answers quietly. */
+    ready: () =>
+      load().then((readable) => {
+        for (const modelId of unsaved) {
+          save(modelId, () => {});
+        }
+        return readable;
+      }),
     has: (modelId: string) => {
       void load();
       return known.has(modelId);
@@ -52,7 +69,8 @@ export function createFastModeUnsupportedModels(params: {
         return;
       }
       known.add(modelId);
-      save(modelId);
+      unsaved.add(modelId);
+      save(modelId, warn);
     },
   };
 }

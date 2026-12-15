@@ -594,8 +594,9 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
       return async (...args) => {
         const stream = await loadStream();
         if (args[0].provider === PROVIDER_ID) {
-          setLearnedFastModeUnsupported(fastModeUnsupported);
-          await fastModeUnsupported.ready();
+          if (await fastModeUnsupported.ready()) {
+            setLearnedFastModeUnsupported(fastModeUnsupported);
+          }
         }
         return stream(...args);
       };
