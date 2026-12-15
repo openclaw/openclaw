@@ -86,20 +86,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   sessionsResult: SessionsListResult | null = null;
   sidebarContinuation?: SidebarContinuation;
 
-  async loadMoreSidebarSessions(): Promise<boolean | undefined> {
-    const sessions = this.context.sessions;
-    const connection = sessions.captureConnectionScope();
-    if (!connection) {
-      return undefined;
-    }
-    const selection = this.sessionListScopeKey;
-    const paging = loadSidebarPagination.peek() ?? (await loadSidebarPagination());
-    if (selection !== this.sessionListScopeKey || !sessions.isConnectionScopeCurrent(connection)) {
-      return undefined;
-    }
-    return paging.pageSidebarSessions(this);
-  }
-
   sessionsAgentId: string | null = null;
   sessionsLoading = false;
   sessionsStartupPending = false;

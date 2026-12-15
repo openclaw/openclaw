@@ -17,8 +17,10 @@ import * as toast from "../lib/toast.ts";
 import { createFrameClock } from "../test-helpers/animation-frame-clock.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
+import { loadSidebarPagination } from "./session-data-events.ts";
 import { SessionDataOwner } from "./session-data.ts";
 
+const { pageSidebarSessions } = await loadSidebarPagination();
 const cleanups: Array<() => void> = [];
 const pageSize = SIDEBAR_SESSION_ROSTER_LIMIT;
 type ListOptions = Parameters<SessionCapability["list"]>[0];
@@ -243,7 +245,7 @@ describe("filtered sidebar session event refresh", () => {
         pageSize + 1,
         true,
       );
-      await controller.loadMoreSidebarSessions();
+      await pageSidebarSessions(controller);
       expect(list.mock.lastCall?.[0]).toMatchObject({
         excludeSubagentKeys: true,
         excludeCron: true,
@@ -287,7 +289,7 @@ describe("filtered sidebar session event refresh", () => {
     controller.connect();
     await controller.refreshSidebarSessions();
     list.mockClear();
-    await controller.loadMoreSidebarSessions();
+    await pageSidebarSessions(controller);
     expect(list).toHaveBeenCalledOnce();
     expect(list.mock.lastCall?.[0]?.offset).toBe(pageSize);
     expect(list.mock.lastCall?.[0]).not.toHaveProperty("excludeSubagentKeys");
@@ -300,7 +302,7 @@ describe("filtered sidebar session event refresh", () => {
       ancestorSessions: [],
     });
     await vi.advanceTimersByTimeAsync(5_000);
-    await controller.loadMoreSidebarSessions();
+    await pageSidebarSessions(controller);
     expect(controller.sessionsResult?.sessions.map((row) => row.key)).toContain(target);
   });
 
@@ -310,8 +312,8 @@ describe("filtered sidebar session event refresh", () => {
       pageSize * 2 + 1,
       true,
     );
-    await controller.loadMoreSidebarSessions();
-    await controller.loadMoreSidebarSessions();
+    await pageSidebarSessions(controller);
+    await pageSidebarSessions(controller);
     const stale = rows[pageSize]!.key;
     const keys = () => controller.sessionsResult?.sessions.map((row) => row.key);
     expect(keys()).toContain(stale);
@@ -366,8 +368,8 @@ describe("filtered sidebar session event refresh", () => {
       pageSize * 2 + 1,
       true,
     );
-    await controller.loadMoreSidebarSessions();
-    await controller.loadMoreSidebarSessions();
+    await pageSidebarSessions(controller);
+    await pageSidebarSessions(controller);
     selectStatusFilter("all");
     await controller.refreshSidebarSessions();
     list.mockClear();
@@ -387,14 +389,14 @@ describe("filtered sidebar session event refresh", () => {
     );
     const old = createDeferred<Awaited<ReturnType<typeof list>>>();
     list.mockReturnValueOnce(old.promise);
-    const previous = controller.loadMoreSidebarSessions();
+    const previous = pageSidebarSessions(controller);
     await vi.waitFor(() =>
       expect(list).toHaveBeenCalledWith(expect.objectContaining({ excludeSubagentKeys: true })),
     );
     selectStatusFilter("archived");
     selectStatusFilter("all");
     await controller.refreshSidebarSessions();
-    const current = controller.loadMoreSidebarSessions();
+    const current = pageSidebarSessions(controller);
     old.resolve({ ...sessionPage([], 1), totalCount: 0, hasMore: false, nextOffset: null });
     await previous;
     expect(await current).toBe(true);
@@ -403,7 +405,7 @@ describe("filtered sidebar session event refresh", () => {
 
   it("refreshes displayed filtered membership and its terminal cursor", async () => {
     const { controller, list } = await readyController("archived");
-    await controller.loadMoreSidebarSessions();
+    await pageSidebarSessions(controller);
     expect(controller.sessionsResult?.hasMore).toBe(false);
     const key = "agent:main:replacement";
     list.mockResolvedValue({
@@ -588,9 +590,9 @@ describe("filtered sidebar session event refresh", () => {
         true,
       );
 
-      await controller.loadMoreSidebarSessions();
+      await pageSidebarSessions(controller);
       expectRows(pageSize);
-      await controller.loadMoreSidebarSessions();
+      await pageSidebarSessions(controller);
       expectRows(pageSize * 2);
       expectQuery({ involvingMe: true, offset: pageSize });
       await controller.refreshSidebarSessions();
@@ -626,9 +628,9 @@ describe("filtered sidebar session event refresh", () => {
       controller.refreshPresentation();
       expect(list).toHaveBeenCalledTimes(readsAfterMutation);
       expect(controller.sessionsAgentId).toBe("research");
-      await controller.loadMoreSidebarSessions();
+      await pageSidebarSessions(controller);
       expectRows(pageSize);
-      await controller.loadMoreSidebarSessions();
+      await pageSidebarSessions(controller);
       expectQuery({ agentId: "research", involvingMe: true, offset: pageSize });
       expectRows(pageSize * 2);
 

@@ -56,7 +56,7 @@ async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<void> {
   );
   const awaiting = new Map<string, number>();
   for (;;) {
-    const more = await host.sessionData.loadMoreSidebarSessions();
+    const more = await pageSidebarSessions(host.sessionData);
     if (
       more === undefined ||
       host.sessionData.context.sessions !== sessions ||

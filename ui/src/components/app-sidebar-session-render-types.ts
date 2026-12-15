@@ -72,7 +72,6 @@ export interface SessionListHost {
     | "childSessionErrorsByParent"
     | "dismissSessionListError"
     | "loadMoreSessionCatalog"
-    | "loadMoreSidebarSessions"
     | "presenceInstanceId"
     | "presencePayload"
     | "refreshSessionCatalogs"

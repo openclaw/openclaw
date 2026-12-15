@@ -35,6 +35,7 @@ import {
 import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { menuItemLabels, openSubmenu } from "../test-helpers/session-menu.ts";
 import "../test-helpers/app-sidebar-suite.ts";
+import { sidebarPagination } from "./app-sidebar-session-paging.ts";
 import {
   SIDEBAR_SESSION_PAGE_SIZE,
   storeSidebarSessionOwnerFilter,
@@ -329,7 +330,7 @@ describe("sidebar session feedback", () => {
     expect(button().disabled).toBe(true);
     expect(button().getAttribute("aria-busy")).toBe("true");
     button().click();
-    const repeated = sidebar.sessionData.loadMoreSidebarSessions();
+    const repeated = sidebar.loadMoreSidebarSessions();
     expect(harness.list).toHaveBeenCalledTimes(1);
     expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(keys.length);
     expect(button().textContent).toContain("Loading");
@@ -575,7 +576,7 @@ describe("sidebar session feedback", () => {
       nextOffset: null,
     });
     vi.useFakeTimers();
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebar.loadMoreSidebarSessions();
     const during = visible();
     await vi.advanceTimersByTimeAsync(7_001);
     expect(describeWorker).toHaveBeenCalledTimes(2);
@@ -618,7 +619,7 @@ describe("sidebar session feedback", () => {
     expect(list.mock.lastCall?.[0]?.excludeCron).toBe(true);
     expect(list.mock.lastCall?.[0]?.excludeSubagentKeys).toBe(true);
     expect(sidebar.findSidebarMenuSessionByKey(job.key)).toBeUndefined();
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebar.loadMoreSidebarSessions();
     expect(shown()).toBeDefined();
     setSessionsShowCron(sidebar.sessionOrganizer, true);
     try {
@@ -664,7 +665,7 @@ describe("sidebar session feedback", () => {
         limitApplied: limit,
       };
     });
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebar.loadMoreSidebarSessions();
     setSessionsShowCron(sidebar.sessionOrganizer, true);
     await vi.waitFor(() =>
       expect(list.mock.calls.some(([q]) => q?.excludeCron === false)).toBe(true),
@@ -689,7 +690,7 @@ describe("sidebar session feedback", () => {
         await sidebar.sessionData.refreshSidebarSessions();
       } else {
         list.mockResolvedValueOnce(first);
-        await sidebar.sessionData.loadMoreSidebarSessions();
+        await sidebarPagination.pageSidebarSessions(sidebar.sessionData);
       }
       const pending = createDeferred<typeof first>();
       list
@@ -698,7 +699,7 @@ describe("sidebar session feedback", () => {
         .mockResolvedValue({ ...first, hasMore: false, nextOffset: null });
       const refresh =
         status === "all"
-          ? sidebar.sessionData.loadMoreSidebarSessions()
+          ? sidebarPagination.pageSidebarSessions(sidebar.sessionData)
           : sidebar.sessionData.context.sessions.refreshList({
               ...sidebar.sessionData.sidebarContinuation!.scope,
               force: true,
@@ -734,7 +735,7 @@ describe("sidebar session feedback", () => {
       }));
       list.mockResolvedValue({ ...sessionsResult(rows), hasMore: false, nextOffset: null });
       vi.useFakeTimers();
-      await sidebar.sessionData.loadMoreSidebarSessions();
+      await sidebar.loadMoreSidebarSessions();
       await vi.advanceTimersByTimeAsync(0);
       expect(describeWorker).toHaveBeenCalledTimes(rows.length);
       describeWorker.mockClear();
@@ -806,7 +807,7 @@ describe("sidebar session feedback", () => {
     }));
     list.mockResolvedValue({ ...sessionsResult(children), hasMore: false, nextOffset: null });
     try {
-      await sidebar.sessionData.loadMoreSidebarSessions();
+      await sidebar.loadMoreSidebarSessions();
       await settleLitElement(sidebar);
       await sidebar.sessionData.context.connectionBootstrap.run({}, () => Promise.resolve());
       expect(describeWorker).toHaveBeenCalledOnce();
@@ -858,7 +859,7 @@ describe("sidebar session feedback", () => {
       });
       const children = () =>
         sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key);
-      await sidebar.sessionData.loadMoreSidebarSessions();
+      await sidebarPagination.pageSidebarSessions(sidebar.sessionData);
       await sidebar.sessionData.refreshSidebarSessions();
       expect(children()).toContain(child.key);
       expect(describeWorker).not.toHaveBeenCalled();
@@ -884,7 +885,7 @@ describe("sidebar session feedback", () => {
     const { sidebar, first, list, parent, worker, child, describeWorker, connection } =
       await mountWorkerPage();
     list.mockResolvedValue({ ...sessionsResult([...first.sessions, child]), hasMore: false });
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebar.loadMoreSidebarSessions();
     const children = () =>
       sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key);
     await vi.waitFor(() => expect(children()).toContain(child.key));
@@ -904,7 +905,7 @@ describe("sidebar session feedback", () => {
       session: key === outer.key ? outer : inner,
     }));
     list.mockResolvedValue({ ...sessionsResult([...first.sessions, child]), hasMore: false });
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebar.loadMoreSidebarSessions();
     const children = () =>
       sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key);
     await vi.waitFor(() => expect(children()).toContain(child.key));
@@ -947,7 +948,7 @@ describe("sidebar session feedback", () => {
     });
     const children = () =>
       sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key);
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebar.loadMoreSidebarSessions();
     await vi.waitFor(() => expect(children()).toContain(child.key));
     const pending = createDeferred<{ session: GatewaySessionRow }>();
     describeWorker.mockReturnValueOnce(pending.promise);
@@ -991,7 +992,7 @@ describe("sidebar session feedback", () => {
       nextOffset: null,
     });
     try {
-      await sidebar.sessionData.loadMoreSidebarSessions();
+      await sidebar.loadMoreSidebarSessions();
       await settleLitElement(sidebar);
       expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(child.key);
       expect(describeWorker).not.toHaveBeenCalled();
@@ -1035,7 +1036,7 @@ describe("sidebar session feedback", () => {
     });
     await settleLitElement(sidebar);
     list.mockClear().mockResolvedValue(first);
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebarPagination.pageSidebarSessions(sidebar.sessionData);
     await settleLitElement(sidebar);
     expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(owned.key);
     expect(describeWorker).not.toHaveBeenCalled();
@@ -1128,7 +1129,7 @@ describe("sidebar session feedback", () => {
       }
       pending.reject(busy);
       await vi.advanceTimersByTimeAsync(1000);
-      await sidebar.sessionData.loadMoreSidebarSessions();
+      await sidebar.loadMoreSidebarSessions();
       await vi.advanceTimersByTimeAsync(5999);
       expect(describeWorker).toHaveBeenCalledOnce();
       expect(describeWorker).toHaveBeenCalledWith(child.spawnedBy);
