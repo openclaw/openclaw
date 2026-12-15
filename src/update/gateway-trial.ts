@@ -150,7 +150,6 @@ export function schedulePluginMaintenance(): void {
 
 async function attachInstallerGitWrapper(previous: string, prefix: string): Promise<void> {
   try {
-    await (await import("./launcher.js")).writeLauncher(prefix);
     const { error } = await retireStandaloneGitWrapper({
       previousRoot: path.resolve(prefix, previous),
       replacementRoot: path.join(prefix, "openclaw"),
@@ -160,7 +159,7 @@ async function attachInstallerGitWrapper(previous: string, prefix: string): Prom
     }
   } catch (error) {
     log.warn(
-      `Could not refresh the release launcher or its Git wrapper: ${String(error)}`,
+      `Could not attach the installer Git wrapper to the release launcher: ${String(error)}`,
     );
   }
 }
@@ -181,6 +180,9 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       return;
     }
     if (outcome.status === "succeeded") {
+      await (await import("./launcher.js"))
+        .writeLauncher(prefix)
+        .catch((error: unknown) => log.warn(`Could not refresh the launcher: ${String(error)}`));
       await attachInstallerGitWrapper(trial.previous, prefix);
     }
     if (!trial.reported) {
