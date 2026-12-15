@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { chromium, webkit, type CDPSession, type Page, type Request } from "playwright";
+import { chromium, webkit, type CDPSession, type Request } from "playwright";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../src/gateway/control-ui-contract.js";
 import { encodeImageThumbnail } from "../src/gateway/managed-image-thumbnail-cache.js";
 import { encodePngRgb } from "../src/media/png-encode.js";

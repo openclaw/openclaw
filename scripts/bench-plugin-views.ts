@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { WORKBOARD_STATUSES, type WorkboardLink } from "@openclaw/workboard-contract";
-import { chromium, expect, type CDPSession, type Page } from "playwright/test";
+import { chromium, expect, type CDPSession } from "playwright/test";
 import { controlUiPluginAssetPrefix } from "../src/gateway/control-ui-plugin-assets-contract.js";
 import { readPluginControlUiAssets } from "../src/plugins/control-ui-assets.js";
 import type { PluginManifestControlUi } from "../src/plugins/manifest-types.js";
