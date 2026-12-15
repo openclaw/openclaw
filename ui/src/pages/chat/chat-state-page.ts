@@ -59,6 +59,7 @@ import {
   sessionWorkspaceForHost,
 } from "./components/chat-session-workspace-state.ts";
 import {
+  activeChatInputRecall,
   handleChatDraftChange,
   handleChatInputHistoryKey,
   resetChatInputHistoryNavigation,
@@ -285,7 +286,13 @@ export function createPageState(
     cacheChatAvatarSource(chatMessagesBySession, state, state, agentId, source);
   state.refreshCurrentChat = () => refreshPageChat(state);
   state.resetToolStream = () => resetToolStream(state);
-  state.resetChatInputHistoryNavigation = () => resetChatInputHistoryNavigation(state);
+  state.resetChatInputHistoryNavigation = () => {
+    const recall = activeChatInputRecall(state);
+    if (recall?.pending) {
+      Object.assign(state, recall.draft);
+    }
+    resetChatInputHistoryNavigation(state);
+  };
   state.scrollToBottom = (options) => {
     resetChatScroll(state);
     scheduleChatScroll(state, true, Boolean(options?.smooth), { source: "manual" });

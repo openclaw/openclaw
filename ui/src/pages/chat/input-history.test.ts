@@ -138,9 +138,15 @@ it("bounds recall by users and refreshes only after leaving a round", async () =
   expect(state.chatMessage).toBe("Draft to retain");
 });
 
-it.each(["original", "replacement", "unavailable"])(
-  "checks a handed-off draft against the opening transcript: %s",
-  async (sessionId) => {
+it.each([
+  ["original", false],
+  ["replacement", false],
+  ["unavailable", false],
+  ["replacement", true],
+  ["unavailable", true],
+] as const)(
+  "checks a handed-off draft against the opening transcript: %s, pending: %s",
+  async (sessionId, pending) => {
     const { state } = createNativeShowEarlierPane(
       vi.fn().mockImplementation(async () => {
         if (sessionId === "unavailable") {
@@ -155,14 +161,29 @@ it.each(["original", "replacement", "unavailable"])(
     const { state: dock } = createNativeShowEarlierPane(vi.fn(), 1);
     dock.currentSessionId = "original";
     dock.chatMessage = "Unsent Home follow-up.";
+    if (pending) {
+      dock.connected = true;
+      dock.chatMessages.unshift({
+        role: "user",
+        content: "Preview",
+        __openclaw: { id: "earlier", truncated: true },
+      });
+    }
     await handleChatInputHistoryKey(dock, keyInput("ArrowUp"));
+    if (pending) {
+      await handleChatInputHistoryKey(dock, keyInput("ArrowUp"), {
+        load: async () => null,
+        onError: vi.fn(),
+      });
+      expect(dock.chatInputRecall?.pending).toBeDefined();
+    }
     state.chatMessage = dock.chatMessage;
     state.chatInputRecall = dock.chatInputRecall;
     await loadChatHistory(state, { deferBranches: true });
     const down = handleChatInputHistoryKey(state, keyInput("ArrowDown"));
     expect(down).toBe(sessionId === "original");
     expect(state.chatMessage).toBe(
-      sessionId === "original" ? "Unsent Home follow-up." : "message 1",
+      sessionId === "original" || pending ? "Unsent Home follow-up." : "message 1",
     );
   },
 );

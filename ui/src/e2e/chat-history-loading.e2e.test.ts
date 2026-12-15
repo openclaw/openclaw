@@ -185,7 +185,7 @@ suite.define(() => {
         await bubble.waitFor();
         const input = page.locator(".agent-chat__composer-combobox textarea:visible").first();
         const notices = page.locator(".chat-topbar-notices");
-        const reload = notices.getByRole("button", { name: "Reload to show notice details" });
+        const reload = notices.getByRole("button", { name: "Reload chat notices" });
         await input.fill("Unsent");
         await input.press("Control+Home");
         await page.evaluate(() => document.fonts.ready);
