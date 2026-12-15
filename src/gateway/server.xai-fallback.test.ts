@@ -346,6 +346,7 @@ it(
           sessionKey,
           message: "Reply with the marker.",
           deliver: false,
+          ...(scenario === "fallback" ? { fastMode: "ultrafast" } : {}),
           idempotencyKey: `xai-${scenario}`,
         });
         const terminalReceived = createDeferred();
@@ -375,6 +376,10 @@ it(
           },
           { timeoutMs: 65_000 },
         );
+        expect(requests.length, scenario).toBeGreaterThan(0);
+        if (scenario === "fallback") {
+          expect(requests).toContain(fallbackModel);
+        }
         expect(completed.status, scenario).not.toBe("timeout");
         await withinTest(terminalReceived.promise, signal);
         terminalEvents.delete(started.runId);
@@ -382,6 +387,16 @@ it(
           messages: Array<{ role: string; content: unknown; stopReason?: string }>;
         }>("chat.history", { sessionKey, limit: 20 });
         const assistant = history.messages.findLast(isAssistantReply);
+        if (scenario === "fallback") {
+          const notices = history.messages.filter(
+            (message) =>
+              Reflect.get(message, "customType") === "openclaw.speed-fallback" &&
+              JSON.stringify(message.content).includes(primaryModel),
+          );
+          expect(notices).toHaveLength(1);
+          expect(JSON.stringify(notices[0]?.content)).toContain("Ultrafast and Fast");
+          expect(JSON.stringify(notices[0]?.content)).toContain("using Standard");
+        }
         const runEvents = events.filter((event) => event.runId === started.runId);
         check(requests[0]).toBe(primaryModel);
         check(requests.filter((requested) => requested === primaryModel)).toHaveLength(

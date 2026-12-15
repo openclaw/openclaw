@@ -1,5 +1,6 @@
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import { SPEED_FALLBACK_CUSTOM_TYPE } from "../../shared/speed-fallback.js";
 
 export type SessionTranscriptReplayGroup = {
   entryId: string;
@@ -17,6 +18,7 @@ export function isSessionTranscriptReplayMetadataType(type: unknown, customType:
     type === "thinking_level_change" ||
     type === "model_change" ||
     (type === "custom" && customType !== BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) ||
+    (type === "custom_message" && customType === SPEED_FALLBACK_CUSTOM_TYPE) ||
     type === "label" ||
     type === "session_info"
   );

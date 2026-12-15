@@ -66,7 +66,9 @@ export function readSessionActorMemoryReplayGroups(
       if (
         isSessionTranscriptReplayMetadataType(
           next.event.type,
-          next.event.type === "custom" ? next.event.customType : undefined,
+          next.event.type === "custom" || next.event.type === "custom_message"
+            ? next.event.customType
+            : undefined,
         )
       ) {
         continue;

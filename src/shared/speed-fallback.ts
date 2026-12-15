@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { formatInlineCodeSpan } from "./markdown-code.js";
 
 export type RequestSpeed = "ultrafast" | "fast" | "standard";
+export const SPEED_FALLBACK_CUSTOM_TYPE = "openclaw.speed-fallback";
 export type SpeedFallback = {
   provider: string;
   model: string;

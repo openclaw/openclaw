@@ -15,6 +15,7 @@ import { selectSessionTranscriptLeafControlledPath } from "../../config/sessions
 import { MIN_READABLE_SESSION_VERSION } from "../../config/sessions/version.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { projectModelContextMessages } from "../../shared/model-context-message.js";
+import { SPEED_FALLBACK_CUSTOM_TYPE } from "../../shared/speed-fallback.js";
 import { isOpenClawSubagentCompletionMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { SessionTreeEntry as CoreSessionTreeEntry } from "../runtime/index.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
@@ -186,6 +187,7 @@ export function isSessionContextMetadataEntry(entry: SessionEntry): boolean {
     entry.type === "thinking_level_change" ||
     entry.type === "model_change" ||
     entry.type === "custom" ||
+    (entry.type === "custom_message" && entry.customType === SPEED_FALLBACK_CUSTOM_TYPE) ||
     entry.type === "label" ||
     entry.type === "session_info"
   );

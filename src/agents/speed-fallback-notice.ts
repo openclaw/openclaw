@@ -5,11 +5,11 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   formatSpeedFallbackNotice,
   REQUEST_SPEEDS,
+  SPEED_FALLBACK_CUSTOM_TYPE,
   type SpeedFallback,
 } from "../shared/speed-fallback.js";
 
 const log = createSubsystemLogger("speed-fallback");
-const CUSTOM_TYPE = "openclaw.speed-fallback";
 
 export async function createSpeedFallbackNotifier(params: {
   scope?: SessionTranscriptWriteScope;
@@ -40,7 +40,7 @@ export async function createSpeedFallbackNotifier(params: {
       let changed = false;
       const result = await appendSessionTranscriptReport(scope, {
         kind: "custom",
-        customTypes: [CUSTOM_TYPE],
+        customTypes: [SPEED_FALLBACK_CUSTOM_TYPE],
         selectReport: (latest) => {
           const details = asOptionalRecord(latest?.details);
           const sameModel = details?.selectionKey === selectionKey;
@@ -59,7 +59,7 @@ export async function createSpeedFallbackNotifier(params: {
           }
           changed = true;
           return {
-            customType: CUSTOM_TYPE,
+            customType: SPEED_FALLBACK_CUSTOM_TYPE,
             display: fallback !== undefined,
             excludeFromContext: true,
             content: fallback ? formatSpeedFallbackNotice(fallback) : "",

@@ -214,13 +214,16 @@ export async function prepareCodexThreadRequestContext(
       });
   params.appServer = { ...params.appServer, serviceTier };
   params.preparedServiceTiers = serviceTiers;
-  params.preparedServiceTierRequest = options.serviceTierAdmission?.request ?? {
-    fastMode,
-    model: serviceTierModel,
-    provider: serviceTierProvider,
-    clientId: params.client.getInstanceId(),
-    catalogRevision: params.client.getModelCatalogRevision(),
-  };
+  params.preparedServiceTierRequest =
+    fastMode === true || fastMode === "ultrafast"
+      ? (options.serviceTierAdmission?.request ?? {
+          fastMode,
+          model: serviceTierModel,
+          provider: serviceTierProvider,
+          clientId: params.client.getInstanceId(),
+          catalogRevision: params.client.getModelCatalogRevision(),
+        })
+      : undefined;
   const source = params.params.hostCapabilities.retainSourceAuthority?.();
   const modelPolicyEnforced =
     params.nativeModelAdmission === undefined ||

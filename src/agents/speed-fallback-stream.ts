@@ -136,47 +136,45 @@ export function createSpeedFallbackStream(params: {
               },
             });
             const observedOptions = { ...options };
-            if (model.api === "openai-responses") {
-              const previous = options && responsesServiceTierObserver.get(options);
-              responsesServiceTierObserver.set(observedOptions, (observation) => {
-                previous?.(observation);
-                if (
-                  options?.signal?.aborted ||
-                  (observation.requestedTier !== "ultrafast" &&
-                    observation.requestedTier !== "priority")
-                ) {
-                  return;
-                }
-                const requested = observation.requestedTier === "ultrafast" ? "ultrafast" : "fast";
-                if (observation.rejected) {
-                  internallyRecovered = true;
-                }
-                const selected = observation.rejected
-                  ? resolveRequestSpeed(requested, supported, new Set([requested]))
-                  : observation.responseTier === "ultrafast"
-                    ? "ultrafast"
-                    : observation.responseTier === "priority" || observation.responseTier === "fast"
-                      ? "fast"
-                      : observation.responseTier === "default" ||
-                          observation.responseTier === "standard"
-                        ? "standard"
-                        : undefined;
-                if (
-                  selected &&
-                  REQUEST_SPEEDS.indexOf(selected) > REQUEST_SPEEDS.indexOf(requested)
-                ) {
-                  noteFallback({
-                    provider: model.provider,
-                    model: model.id,
-                    requested,
-                    selected,
-                    reason: observation.rejected
-                      ? "The Responses transport rejected the requested service tier and selected a lower tier."
-                      : "The Responses provider served the request at a lower service tier.",
-                  });
-                }
-              });
-            }
+            const previous = options && responsesServiceTierObserver.get(options);
+            responsesServiceTierObserver.set(observedOptions, (observation) => {
+              previous?.(observation);
+              if (
+                options?.signal?.aborted ||
+                (observation.requestedTier !== "ultrafast" &&
+                  observation.requestedTier !== "priority")
+              ) {
+                return;
+              }
+              const requested = observation.requestedTier === "ultrafast" ? "ultrafast" : "fast";
+              if (observation.rejected) {
+                internallyRecovered = true;
+              }
+              const selected = observation.rejected
+                ? resolveRequestSpeed(requested, supported, new Set([requested]))
+                : observation.responseTier === "ultrafast"
+                  ? "ultrafast"
+                  : observation.responseTier === "priority" || observation.responseTier === "fast"
+                    ? "fast"
+                    : observation.responseTier === "default" ||
+                        observation.responseTier === "standard"
+                      ? "standard"
+                      : undefined;
+              if (
+                selected &&
+                REQUEST_SPEEDS.indexOf(selected) > REQUEST_SPEEDS.indexOf(requested)
+              ) {
+                noteFallback({
+                  provider: model.provider,
+                  model: model.id,
+                  requested,
+                  selected,
+                  reason: observation.rejected
+                    ? "The Responses transport rejected the requested service tier and selected a lower tier."
+                    : "The Responses provider served the request at a lower service tier.",
+                });
+              }
+            });
             const source = await attemptStream(model, context, observedOptions);
             const iterator = source[Symbol.asyncIterator]();
             const pending: AssistantMessageEvent[] = [];

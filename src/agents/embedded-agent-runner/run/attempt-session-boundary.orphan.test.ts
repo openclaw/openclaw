@@ -38,6 +38,7 @@ import {
   withSessionManagerWrite,
 } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { createSpeedFallbackNotifier } from "../../speed-fallback-notice.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
@@ -200,6 +201,66 @@ async function withPersistedOrphanBoundary(
 }
 
 describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
+  it.each(["unanswered", "same-run-error", "other-run-error", "answered"] as const)(
+    "preserves the current-user replay boundary across a speed notice: %s",
+    async (reply) => {
+      await withPersistedOrphanBoundary(
+        { parent: false, metadata: false, idempotencyKey: "speed:user", selectedOwner: true },
+        async ({ manager, orphanId, target }) => {
+          const entry = manager.getEntry(orphanId);
+          assert(entry?.type === "message" && entry.message.role === "user");
+          const message = entry.message;
+          const recorder = createUserTurnTranscriptRecorder({
+            target: { ...target, sessionEntry: undefined },
+            message,
+          });
+          if (reply !== "unanswered") {
+            await manager.appendMessageAsync(
+              makeAssistantMessageFixture({
+                stopReason: reply === "answered" ? "stop" : "error",
+                errorMessage:
+                  reply === "answered" ? undefined : "400 service_tier priority is unsupported",
+                content: reply === "answered" ? [{ type: "text", text: "Fixture answer" }] : [],
+              }),
+            );
+          }
+          const notify = await createSpeedFallbackNotifier({
+            scope: target,
+            provider: "openai",
+            model: "fixture",
+            assertCurrent() {},
+            notify() {},
+          });
+          await notify({
+            provider: "openai",
+            model: "fixture",
+            requested: "ultrafast",
+            selected: "standard",
+            reason: "Catalog",
+          });
+          const replay = await preparePersistedCurrentUserTurn({
+            sessionManager: manager,
+            message,
+            recorder,
+            runId: reply === "other-run-error" ? "other" : "orphan-projection",
+          });
+          if (reply === "unanswered") {
+            assert(typeof replay === "function");
+            const admit = await replay();
+            assert.isDefined(admit);
+            const admitted = vi.fn();
+            await admit(admitted);
+            expect(admitted).toHaveBeenCalledOnce();
+          } else if (reply === "same-run-error") {
+            expect(replay).toBeUndefined();
+          } else {
+            expect(replay).toBe("already-delivered");
+          }
+        },
+      );
+    },
+  );
+
   it.each(["cron_execution"])(
     "keeps the Responses model prefix through bounded %s orphan recovery",
     async (sourceTool) => {

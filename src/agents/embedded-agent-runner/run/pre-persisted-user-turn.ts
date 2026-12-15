@@ -445,7 +445,17 @@ export async function preparePersistedCurrentUserTurn(params: {
     const currentId = sessionManager.resolveCurrentTurnEntryId((entry) =>
       isInterruptedTurnEntry(entry, runId),
     );
-    const current = currentId ? sessionManager.getEntry(currentId) : undefined;
+    let current = currentId ? sessionManager.getEntry(currentId) : undefined;
+    if (currentId && !current) {
+      await sessionManager[sessionManagerPrepareCurrentTurnReplay](
+        (entry) => isInterruptedTurnEntry(entry, runId),
+        (entry) => {
+          current = entry;
+          return false;
+        },
+        params.signal,
+      );
+    }
     if (
       current?.type === "message" &&
       ((current.message.role === "user" &&

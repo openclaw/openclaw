@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { sessionManagerPrepareCurrentTurnReplay } from "../../agents/sessions/session-manager-current-turn.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { createSpeedFallbackNotifier } from "../../agents/speed-fallback-notice.js";
 import {
@@ -23,6 +24,76 @@ afterEach(() => {
   closeOpenClawStateDatabaseForTest();
 });
 
+it.each([false, true])(
+  "keeps the current user replayable across a speed notice (display=%s)",
+  async (display) => {
+    const manager = SessionManager.inMemory();
+    const userId = await manager.appendMessageAsync({
+      role: "user",
+      content: "Fixture prompt",
+      timestamp: 1,
+    });
+    await manager.appendCustomMessageEntryAsync(
+      "openclaw.speed-fallback",
+      display ? "Using Standard." : "",
+      display,
+    );
+    expect(manager.resolveCurrentTurnEntryId()).toBe(userId);
+    const other = await manager.appendCustomMessageEntryAsync(
+      "unrelated-notice",
+      "A different report",
+      true,
+    );
+    expect(manager.resolveCurrentTurnEntryId()).toBe(other);
+  },
+);
+
+it("keeps a persisted current user replayable after notice hydration", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:replay",
+      sessionId: "replay",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const manager = await SessionManager.openAsync(scope);
+    const userId = await manager.appendMessageAsync({
+      role: "user",
+      content: "Fixture prompt",
+      timestamp: 1,
+    });
+    const notify = await createSpeedFallbackNotifier({
+      scope,
+      provider: "openai",
+      model: "fixture",
+      assertCurrent() {},
+      notify() {},
+    });
+    await manager.reloadPersistedTranscriptAsync();
+    expect(manager.resolveCurrentTurnEntryId()).toBe(userId);
+    const bounded = await SessionManager.openBoundedAsync(scope, { maxBytes: 4096, maxEvents: 10 });
+    expect(
+      (
+        await bounded[sessionManagerPrepareCurrentTurnReplay](
+          () => false,
+          (entry) => entry?.id === userId,
+        )
+      )?.entryId,
+    ).toBe(userId);
+    await notify({
+      provider: "openai",
+      model: "fixture",
+      requested: "ultrafast",
+      selected: "standard",
+      reason: "Catalog",
+    });
+    await manager.reloadPersistedTranscriptAsync();
+    expect(manager.resolveCurrentTurnEntryId()).toBe(userId);
+  });
+});
+
 it("shows the final downgrade once across turns and database reopen, then resets on a model change", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
@@ -40,6 +111,7 @@ it("shows the final downgrade once across turns and database reopen, then resets
     const assertCurrent = vi.fn();
     const prepare = (model = "speed-fixture") =>
       createSpeedFallbackNotifier({ scope, provider: "openai", model, assertCurrent, notify });
+    const initial = await prepare();
     const fallback = {
       provider: "openai",
       model: "speed-fixture",
@@ -47,9 +119,7 @@ it("shows the final downgrade once across turns and database reopen, then resets
       selected: "standard",
       reason: "The provider rejected priority.",
     } as const;
-    await (
-      await prepare()
-    )(fallback);
+    await initial(fallback);
     await (
       await prepare()
     )(fallback);

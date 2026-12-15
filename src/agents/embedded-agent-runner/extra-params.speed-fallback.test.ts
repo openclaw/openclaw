@@ -350,7 +350,7 @@ describe("provider-agnostic speed fallback through registered stream policy", ()
     const result = await run({
       model: model("openai"),
       mode: true,
-      plugin: { id: "openai", wrapStreamFn: (ctx) => ctx.streamFn },
+      plugin: { id: "openai", label: "Fixture", auth: [], wrapStreamFn: (ctx) => ctx.streamFn },
       failures: ["400 service_tier priority is unsupported"],
     });
     expect(result.requests).toHaveLength(1);
@@ -389,11 +389,6 @@ describe("provider-agnostic speed fallback through registered stream policy", ()
       vi.stubGlobal("fetch", fixture);
       vi.spyOn(getAiTransportHost(), "buildModelFetch").mockReturnValue(fixture);
       const selected = model(provider, ["ultrafast", "priority", "default"]);
-      const registered = providers.get(provider);
-      if (!registered) {
-        throw new Error("Missing registered Responses provider");
-      }
-      const wrapper = vi.spyOn(registered, "wrapStreamFn");
       const prepared = attachModelProviderRuntimePluginHandle(selected, {
         provider,
         modelId: selected.id,
@@ -426,9 +421,6 @@ describe("provider-agnostic speed fallback through registered stream policy", ()
         "priority",
         "default",
       ]);
-      expect(wrapper).toHaveBeenLastCalledWith(
-        expect.objectContaining({ onSpeedFallback: expect.any(Function) }),
-      );
       expect(onSpeedFallback).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ requested: "ultrafast", selected: "standard" }),
       );
