@@ -2,8 +2,10 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { getRuntimeConfig } from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import * as sessionAccessorStatus from "../config/sessions/session-accessor.sqlite-status.js";
 import * as sessionEntryJson from "../config/sessions/session-entry-json.js";
 import { writeUsage } from "../gateway/server-methods/usage.test-support.js";
+import { rankUsageOverviewPageRows } from "../shared/usage-overview.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import * as sessionUsageSchema from "../state/openclaw-agent-session-usage-schema.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -363,5 +365,72 @@ it("reports every key competing for a range session id, not only the winner", as
     expect("report" in result && result.report.rangeKeys.toSorted()).toEqual(
       [cron.sessionKey, shown.sessionKey].toSorted(),
     );
+  });
+});
+
+it("parses entries only for the requested page of a deep single-agent read", async () => {
+  await withOpenClawTestState({ label: "usage-overview-deep-page" }, async (state) => {
+    const now = Date.now();
+    const storePath = path.join(state.sessionsDir("main"), "sessions.json");
+    for (let index = 0; index < 12; index += 1) {
+      const scope = {
+        agentId: "main",
+        sessionKey: `agent:main:dashboard:deep-${index}`,
+        sessionId: `deep-${index}`,
+        storePath,
+      };
+      await upsertSessionEntryCore(scope, {
+        sessionId: scope.sessionId,
+        updatedAt: now - 60_000 - index * 1_000,
+      });
+      await writeUsage(scope, state.workspaceDir, 100, now - 60_000 - index * 1_000);
+    }
+    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
+      await loadSessionCostSummary({
+        agentId: "main",
+        sessionId,
+        sessionFile,
+        config: getRuntimeConfig(),
+      });
+    }
+    const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
+    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+    const parse = vi.spyOn(sessionAccessorStatus, "parseSessionEntryJson");
+    try {
+      const result = await readUsageOverviewSqlInWorker({
+        operation: {
+          kind: "overview-sql",
+          startMs: endMs + 1 - 96 * QUARTER_MS,
+          endMs,
+          dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+          grouping: "instance",
+          page: {
+            size: 10,
+            sort: "recent",
+            ascending: false,
+            selected: [],
+            hydrate: { offset: 8, limit: 2 },
+          },
+        },
+        agentId: "main",
+        listFiles: async () => [],
+        sessionFileOf: (sessionId) => `sqlite:${sessionId}`,
+        readCache: async (read) => read(db),
+        isCacheStore: () => true,
+      });
+      if (!("report" in result)) {
+        throw new Error("expected an overview report");
+      }
+      expect(result.report.page).toHaveLength(10);
+      expect(parse.mock.calls.length).toBeLessThanOrEqual(2);
+      const expected = rankUsageOverviewPageRows(
+        new Map(result.report.page.map((row) => [row.sessionKey, row])),
+        { ascending: false, selected: [], offset: 8, limit: 2 },
+      );
+      expect(expected).toHaveLength(2);
+      expect(Object.keys(result.report.entries).toSorted()).toEqual(expected.toSorted());
+    } finally {
+      parse.mockRestore();
+    }
   });
 });
