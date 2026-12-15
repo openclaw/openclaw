@@ -721,15 +721,19 @@ final class ChatSendHydrationTests: XCTestCase {
         return fixture
     }
 
+    private func nodeLoop(stopped: XCTestExpectation) -> Task<Void, Never> {
+        let cleanup = AsyncTestGate()
+        return Task {
+            await cleanup.wait()
+            stopped.fulfill()
+        }
+    }
+
     func testDroppedOperatorDuringForegroundHealthAlsoRetiresTheNodeLoop() async throws {
         let app = NodeAppModel()
         let fixture = try await self.holdForegroundHealth(app)
         let stopped = self.expectation(description: "Foreground recovery cancels the stale node loop")
-        let cleanup = AsyncTestGate()
-        app._test_setGatewayLoopTasks(node: Task {
-            await cleanup.wait()
-            stopped.fulfill()
-        })
+        app._test_setGatewayLoopTasks(node: self.nodeLoop(stopped: stopped))
 
         app.invalidateOperatorTalkRoute()
         await app.operatorSession.disconnect()
@@ -737,16 +741,16 @@ final class ChatSendHydrationTests: XCTestCase {
         await self.fulfillment(of: [stopped], timeout: 3)
     }
 
-    func testSameInputConnectKeepsHealthMonitoringOnTheRetainedRoute() async throws {
+    func testSameInputConnectStillRestartsTheRetainedRouteOnForegroundTimeout() async throws {
         let app = NodeAppModel()
         let fixture = try await self.holdForegroundHealth(app)
-        app._test_setGatewayLoopTasks(node: Task {}, operator: Task {})
+        let stopped = self.expectation(description: "A foreground timeout cancels the retained node loop")
+        app._test_setGatewayLoopTasks(node: self.nodeLoop(stopped: stopped), operator: Task {})
         app.applyGatewayConnectConfig(try XCTUnwrap(app.activeGatewayConnectConfig))
         XCTAssertTrue(app.isOperatorGatewayConnected)
 
-        let monitor = self.expectation(description: "The retained operator resumes health checks")
-        try await fixture.releaseHealth(ok: false, nextHealth: monitor)
-        await self.fulfillment(of: [monitor], timeout: 3)
+        await self.fulfillment(of: [stopped], timeout: 3)
+        try await fixture.releaseHealth()
     }
 
     func testRetiredHealthCheckCannotRefreshChatRoutingForANewActivation() async throws {
@@ -771,6 +775,9 @@ final class ChatSendHydrationTests: XCTestCase {
         await fixture.armHealth()
         app.setScenePhase(.active)
         await fixture.waitForHeldHealth()
+        app._test_setGatewayLoopTasks(node: Task {}, operator: Task {})
+        app.applyGatewayConnectConfig(try XCTUnwrap(app.activeGatewayConnectConfig))
+        XCTAssertTrue(app.isOperatorGatewayConnected)
         let monitor = expectation(description: "An unhealthy foreground reply starts the monitor without a retry wait")
         try await fixture.releaseHealth(ok: false, nextHealth: monitor)
         await self.fulfillment(of: [monitor], timeout: 3)

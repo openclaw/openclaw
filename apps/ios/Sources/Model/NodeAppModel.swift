@@ -752,7 +752,7 @@ final class NodeAppModel {
         }
 
         let routeGeneration: UInt64
-        let connectGeneration: UInt64
+        var connectGeneration: UInt64
         var step: Step
     }
 
@@ -3916,6 +3916,9 @@ extension NodeAppModel {
            !self.connection.isPaused,
            !forceReconnect
         {
+            if case .probe = self.pendingForegroundRecovery?.step {
+                self.pendingForegroundRecovery?.connectGeneration = self.gatewayConnectGeneration
+            }
             return
         }
 
