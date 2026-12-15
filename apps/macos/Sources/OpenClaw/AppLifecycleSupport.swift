@@ -109,10 +109,11 @@ import Sparkle
 
 @MainActor
 final class SparkleUpdaterController: NSObject, UpdaterProviding {
+    private let versionDisplay = SparkleVersionDisplay()
     private lazy var controller = SPUStandardUpdaterController(
         startingUpdater: false,
         updaterDelegate: self,
-        userDriverDelegate: nil)
+        userDriverDelegate: self.versionDisplay)
     let updateStatus = UpdateStatus()
     private var started = false
     private var gatewayUpdateChannel: String?

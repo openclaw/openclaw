@@ -1,0 +1,26 @@
+#if canImport(Sparkle)
+import Foundation
+import Testing
+@testable import OpenClaw
+
+struct SparkleVersionDisplayTests {
+    @Test func `compares release dates`() {
+        let english = Locale(identifier: "en_US")
+        let versions = SparkleVersionDisplay.comparison(installed: "2026.12.7", offered: "2026.12.11", locale: english)
+        #expect(versions == "2026.12.7 → 2026.12.11 (+4 days)")
+        let longer = SparkleVersionDisplay.comparison(
+            installed: "2023.12.30-beta.1",
+            offered: "2025.2.2",
+            locale: english)
+        #expect(longer == "2023.12.30-beta.1 → 2025.2.2 (+1 year, 1 month, 3 days)")
+        let leap = SparkleVersionDisplay.comparison(installed: "2024.2.28", offered: "2024.3.1", locale: english)
+        #expect(leap == "2024.2.28 → 2024.3.1 (+2 days)")
+    }
+
+    @Test(arguments: ["dev", "2026.2.29", "2026.3.1-beta.1", "2026.3.2"])
+    func `omits unreliable gaps`(installed: String) {
+        #expect(SparkleVersionDisplay
+            .comparison(installed: installed, offered: "2026.3.1") == "\(installed) → 2026.3.1")
+    }
+}
+#endif
