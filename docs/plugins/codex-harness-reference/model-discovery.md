@@ -147,7 +147,7 @@ response remains authoritative even if it contains no visible models; HTTP
 `401` and `403` return an empty catalog rather than exposing fallback models.
 
 <Note>
-Bundled `@openai/codex` `0.177.3` returned 12 visible models from `model/list`
+Bundled `@openai/codex` `0.177.4` returned 12 visible models from `model/list`
 while signed out, with GPT-6.3 Astra as its default. Check `/codex models`
 after signing in. Upgrades keep your configured model selections.
 </Note>
