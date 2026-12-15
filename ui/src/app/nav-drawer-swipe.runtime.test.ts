@@ -1,18 +1,21 @@
 /* @vitest-environment jsdom */
 import { afterEach, expect, it, vi } from "vitest";
 import { NavDrawerSwipeOwner } from "./nav-drawer-swipe.runtime.ts";
-vi.mock("./mobile-nav-layout.ts", () => ({ isMobileNavLayout: () => true }));
+
 const previousLayers = document.openClawModalLayers;
 let owner: NavDrawerSwipeOwner | undefined;
 let host: HTMLElement | undefined;
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   owner?.disconnect();
   host?.remove();
   document.openClawModalLayers = previousLayers;
 });
 
 function setupSwipe(target = "p", connecting = false) {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  vi.stubGlobal("innerWidth", 390);
   document.openClawModalLayers = new Set();
   const element = document.createElement("div");
   host = element;
@@ -76,19 +79,26 @@ it.each([
 });
 
 it.each([
-  { modal: "none", startX: 24 },
-  { modal: "before", startX: 24 },
-  { modal: "during", startX: 24 },
-  { modal: "connecting", startX: 24 },
-  { modal: "none", startX: 32 },
-  { modal: "none", startX: 33 },
-  { modal: "none", startX: 160 },
-  { modal: "none", startX: 56, android: true, target: "p", opens: true },
+  { modal: "none", startX: 24, opens: true },
+  { modal: "before", startX: 24, opens: false },
+  { modal: "during", startX: 24, opens: false },
+  { modal: "connecting", startX: 24, opens: false },
+  { modal: "none", startX: 32, target: "video", opens: true },
+  { modal: "none", startX: 33, target: "video", opens: false },
+  { modal: "none", startX: 195, opens: true },
+  { modal: "none", startX: 196, opens: false },
+  { modal: "none", startX: 160, target: "input", opens: false },
+  { modal: "none", startX: 160, android: true, opens: true },
   { modal: "none", startX: 56, android: true, target: "canvas", opens: false },
-  { modal: "none", startX: 81, android: true, target: "p", opens: false },
+  { modal: "none", startX: 160, native: true, opens: false },
+  { modal: "none", startX: 80, native: true, android: true, opens: true },
+  { modal: "none", startX: 81, native: true, android: true, opens: false },
 ])(
-  "opens only from the left edge when navigation is available ($modal, x=$startX)",
-  ({ modal, startX, android, target = "video", opens }) => {
+  "respects the swipe area and content ($modal, x=$startX, $target, native=$native, android=$android)",
+  ({ modal, startX, android, native, target = "p", opens }) => {
+    if (native) {
+      vi.stubGlobal("__OPENCLAW_NATIVE_WEB_CHROME__", true);
+    }
     if (android) {
       vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Android 14)");
     }
@@ -102,9 +112,8 @@ it.each([
     }
     const move = touch("touchmove", startX + 100);
     touch("touchend", startX + 100);
-    const shouldOpen = opens ?? (modal === "none" && startX <= 32);
-    expect(move.defaultPrevented).toBe(shouldOpen);
-    expect(open).toHaveBeenCalledTimes(shouldOpen ? 1 : 0);
+    expect(move.defaultPrevented).toBe(opens);
+    expect(open).toHaveBeenCalledTimes(opens ? 1 : 0);
   },
 );
 

@@ -1,6 +1,6 @@
 import { isAndroidBrowserPlatform } from "../lib/browser-platform.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { isMobileNavLayout } from "./mobile-nav-layout.ts";
+import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
 
 const EDGE_SWIPE_START_PX = 32;
 const ANDROID_CHAT_EDGE_PX = 80;
@@ -18,7 +18,7 @@ function ownsHorizontalDrag(target: Element, extendedEdge: boolean): boolean {
   }
   if (
     extendedEdge &&
-    target.matches("canvas, video, audio, pre, table, openclaw-canvas-widget-view")
+    target.matches("a[href], canvas, video, audio, pre, table, openclaw-canvas-widget-view")
   ) {
     return true;
   }
@@ -61,9 +61,9 @@ export class NavDrawerSwipeOwner {
     private readonly requestOpen: () => void,
   ) {}
 
-  private canOpen(): boolean {
+  private canOpen(mobileLayout = isMobileNavLayout()): boolean {
     return (
-      isMobileNavLayout() &&
+      mobileLayout &&
       !this.host.navDrawerOpen &&
       !this.host.onboardingMode &&
       !this.host.initialConnectionPending &&
@@ -93,7 +93,8 @@ export class NavDrawerSwipeOwner {
 
   private readonly handleStart = (event: TouchEvent): void => {
     this.reset();
-    if (!this.canOpen() || event.touches.length !== 1) {
+    const mobileLayout = isMobileNavLayout();
+    if (!this.canOpen(mobileLayout) || event.touches.length !== 1) {
       return;
     }
     const touch = event.touches[0];
@@ -110,7 +111,11 @@ export class NavDrawerSwipeOwner {
     }
     const offset = touch.clientX - content.getBoundingClientRect().left;
     const extendedEdge = offset > EDGE_SWIPE_START_PX;
-    if (
+    if (usesBrowserDrawer(mobileLayout)) {
+      if (touch.clientX > window.innerWidth / 2) {
+        return;
+      }
+    } else if (
       extendedEdge &&
       (offset > ANDROID_CHAT_EDGE_PX ||
         !isAndroidBrowserPlatform() ||
