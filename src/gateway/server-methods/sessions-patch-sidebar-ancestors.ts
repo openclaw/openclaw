@@ -100,7 +100,9 @@ export async function prepareSessionPatchSidebarAncestors(params: {
         throw changed();
       }
 
+      const optionalAncestor = params.move && retained.length > (params.move.parentKey ? 1 : 0);
       const read: Read = await prepareSessionMutationFacts({
+        ...(optionalAncestor ? { allowMissing: true as const } : {}),
         cfg: params.cfg,
         sessionKey: key,
         agentId,
@@ -110,7 +112,7 @@ export async function prepareSessionPatchSidebarAncestors(params: {
         assertCurrent();
         const target = read.readCurrent(params.getCurrentConfig()).target;
         if (!target) {
-          if (params.move && retained.length > (params.move.parentKey ? 1 : 0)) {
+          if (optionalAncestor) {
             missingAncestor = read;
             adopted = true;
             break;
