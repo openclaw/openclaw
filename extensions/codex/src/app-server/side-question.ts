@@ -73,7 +73,10 @@ import {
   resolveCodexNativeModelInputTools,
 } from "./native-model-input-tools.js";
 import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
-import { refreshCodexPluginAppApprovalPolicy } from "./plugin-thread-config.js";
+import {
+  buildDisabledAppsConfigPatch,
+  refreshCodexPluginAppApprovalPolicy,
+} from "./plugin-thread-config.js";
 import {
   assertCodexThreadForkResponse,
   assertCodexTurnStartResponse,
@@ -762,6 +765,8 @@ export async function runCodexAppServerSideQuestion(
                 for (const diagnostic of refreshed.diagnostics) {
                   embeddedAgentLog.warn(diagnostic.message);
                 }
+              } else if (!denyToolCalls) {
+                pluginAppsConfigPatch = buildDisabledAppsConfigPatch();
               }
               assertCurrentBinding();
               const response = assertCodexThreadForkResponse(
