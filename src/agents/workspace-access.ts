@@ -155,7 +155,11 @@ export async function prepareDeclaredAgentWorkspaceMemoryResource(
   for (;;) {
     const binding = bindings.get(key);
     if (!binding) return;
-    await prepareMemoryBinding(key, binding);
+    await Promise.all(
+      [...bindings]
+        .filter(([, candidate]) => candidate.memoryResource.id === binding.memoryResource.id)
+        .map(([candidateKey, candidate]) => prepareMemoryBinding(candidateKey, candidate)),
+    );
     if (bindings.get(key) === binding) return;
   }
 }

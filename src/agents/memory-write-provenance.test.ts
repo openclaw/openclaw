@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   listMemoryArtifactProvenance,
   readMemoryArtifactProvenance,
+  reserveMemoryArtifactWriteProvenance,
 } from "../memory/memory-artifact-provenance.js";
 import {
   prepareCorePluginStateReplacement,
@@ -19,6 +20,48 @@ import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js
 import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 afterEach(() => resetPluginStateStoreForTests());
+
+it("clears a partial untrusted publication before trusted local recreation", async () => {
+  await withStateDirEnv("openclaw-memory-partial-delete-", async ({ tempRoot }) => {
+    const relativePath = "memory/daily.md";
+    const target = path.join(tempRoot, relativePath);
+    await fs.mkdir(path.dirname(target));
+    const address = { workspaceDir: tempRoot, relativePath };
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: tempRoot,
+      workspaceDir: tempRoot,
+      resolveOriginClass: () => "agent",
+    });
+    await observer.write({
+      absolutePath: target,
+      contentBefore: "",
+      contentAfter: "owner note",
+      commit: () => fs.writeFile(target, "owner note"),
+    });
+    await reserveMemoryArtifactWriteProvenance({
+      ...address,
+      contentBefore: "owner note",
+      contentAfter: "external note",
+      originClass: "untrusted",
+      observedAt: 2,
+    });
+    await fs.writeFile(target, "external");
+    resetPluginStateStoreForTests();
+    await observer.remove({
+      absolutePath: target,
+      contentBefore: "external",
+      commit: () => fs.unlink(target),
+    });
+    expect(await readMemoryArtifactProvenance(address)).toBeUndefined();
+    await observer.write({
+      absolutePath: target,
+      contentBefore: "",
+      contentAfter: "owner recreation",
+      commit: () => fs.writeFile(target, "owner recreation"),
+    });
+    expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("agent");
+  });
+});
 
 it("allows trusted recreation after a remote deletion loses its confirmation", async () => {
   await withStateDirEnv("openclaw-memory-delete-reconnect-", async ({ tempRoot }) => {

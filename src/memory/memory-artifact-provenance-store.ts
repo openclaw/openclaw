@@ -25,6 +25,7 @@ export type StoredMemoryArtifactProvenance = MemoryArtifactProvenance & {
   workspaceKey: string;
   relativePath: string;
   reservationId: string;
+  inheritedQuarantines?: Array<MemoryArtifactProvenance & { pendingBeforeHash?: string }>;
   pendingWrite?: {
     beforeHash: string;
     previous?: MemoryArtifactProvenance;
@@ -82,10 +83,11 @@ export async function initializeMemoryArtifactResource(params: {
         maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
         overflowPolicy: "reject-new",
       });
-      if (await initialized.lookup(workspaceKey)) {
+      const sourceKey = resourceWorkspaceKey(params.workspaceDir, null);
+      const markerKey = `${workspaceKey}:${sourceKey}`;
+      if (await initialized.lookup(markerKey)) {
         return;
       }
-      const sourceKey = resourceWorkspaceKey(params.workspaceDir, null);
       const entries = await openMemoryArtifactProvenanceStore().entriesInKeyRange({
         keyStartInclusive: `${sourceKey}:`,
         keyEndExclusive: `${sourceKey};`,
@@ -99,14 +101,52 @@ export async function initializeMemoryArtifactResource(params: {
           relativePath: entry.value.relativePath,
         });
         if (stored) {
-          await store.registerIfAbsent(`${workspaceKey}:${sha256Hex(stored.relativePath)}`, {
-            ...stored,
-            workspaceKey,
-            reservationId: randomUUID(),
-          });
+          const key = `${workspaceKey}:${sha256Hex(stored.relativePath)}`;
+          let observation = await store.observe(key);
+          for (;;) {
+            const current = normalizeStoredProvenance(observation.value, {
+              workspaceKey,
+              relativePath: stored.relativePath,
+            });
+            const inherited: NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]> = [
+              ...(current?.inheritedQuarantines ?? []),
+              ...(stored.inheritedQuarantines ?? []),
+              ...(stored.originClass === "untrusted"
+                ? [
+                    {
+                      ...toPublicProvenance(stored),
+                      ...(stored.pendingWrite
+                        ? { pendingBeforeHash: stored.pendingWrite.beforeHash }
+                        : {}),
+                    },
+                  ]
+                : []),
+              ...(stored.pendingWrite?.previous?.originClass === "untrusted"
+                ? [stored.pendingWrite.previous]
+                : []),
+            ];
+            const unique = [
+              ...new Map(
+                inherited.map((record) => [
+                  `${record.fileHash}:${record.pendingBeforeHash ?? ""}`,
+                  record,
+                ]),
+              ).values(),
+            ];
+            const value = current
+              ? { ...current, ...(unique.length ? { inheritedQuarantines: unique } : {}) }
+              : { ...stored, workspaceKey };
+            const result = await store.compareAndApply(key, observation.comparison, {
+              operation: "update",
+              action: "set",
+              value: { ...value, reservationId: randomUUID() },
+            });
+            if (result.status !== "conflict") break;
+            observation = result.current;
+          }
         }
       }
-      await initialized.register(workspaceKey, { version: 1 });
+      await initialized.register(markerKey, { version: 1 });
     },
   });
 }
@@ -122,6 +162,15 @@ export function normalizeStoredProvenance(
     !isMemoryArtifactProvenance(value) ||
     typeof value.reservationId !== "string" ||
     value.reservationId.length === 0 ||
+    (value.inheritedQuarantines !== undefined &&
+      (!Array.isArray(value.inheritedQuarantines) ||
+        !value.inheritedQuarantines.every(
+          (record) =>
+            record.originClass === "untrusted" &&
+            isMemoryArtifactProvenance(record) &&
+            (record.pendingBeforeHash === undefined ||
+              /^[a-f0-9]{64}$/u.test(record.pendingBeforeHash)),
+        ))) ||
     (value.pendingWrite !== undefined &&
       (!value.pendingWrite ||
         !/^[a-f0-9]{64}$/u.test(value.pendingWrite.beforeHash) ||

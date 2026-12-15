@@ -4,8 +4,8 @@ import { isMissingPathError, readErrorCause } from "../infra/errors.js";
 import { resolveFilesystemPathPair } from "../infra/fs-safe-filesystem-worker.js";
 import { logWarn } from "../logger.js";
 import {
-  clearMemoryArtifactProvenance,
   normalizeMemoryArtifactRelativePath,
+  prepareMemoryArtifactProvenanceRemoval,
   recordMemoryArtifactWriteProvenance,
   reserveMemoryArtifactWriteProvenance,
 } from "../memory/memory-artifact-provenance.js";
@@ -279,10 +279,22 @@ export function createMemoryWriteProvenanceObserver(params: {
       const observe =
         Boolean(resolveHostPath) || targets.some((target) => target.resourceId !== null);
       const observed = await Promise.all(
-        targets.map(async (target) => ({
-          target,
-          before: observe ? await target.readContent() : contentBefore,
-        })),
+        targets.map(async (target) => {
+          const before = observe ? await target.readContent() : contentBefore;
+          return {
+            target,
+            before,
+            clear:
+              before === undefined
+                ? undefined
+                : await prepareMemoryArtifactProvenanceRemoval({
+                    workspaceDir: target.workspaceDir,
+                    resourceId: target.resourceId,
+                    relativePath: target.relativePath,
+                    contentBefore: before,
+                  }),
+          };
+        }),
       );
       let committed = false;
       try {
@@ -290,7 +302,7 @@ export function createMemoryWriteProvenanceObserver(params: {
         committed = true;
       } finally {
         await settleAll(
-          observed.map(async ({ target, before }) => {
+          observed.map(async ({ target, before, clear }) => {
             const removed = observe
               ? before !== undefined && (await target.readContent()) === undefined
               : committed;
@@ -299,12 +311,7 @@ export function createMemoryWriteProvenanceObserver(params: {
             }
             const { relativePath } = target;
             try {
-              await clearMemoryArtifactProvenance({
-                workspaceDir: target.workspaceDir,
-                resourceId: target.resourceId,
-                relativePath,
-                contentBefore: before,
-              });
+              await clear?.();
             } catch (error) {
               logWarn(`memory provenance cleanup failed for ${relativePath}: ${String(error)}`);
             }

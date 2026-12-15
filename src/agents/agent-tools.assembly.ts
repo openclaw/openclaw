@@ -172,7 +172,7 @@ export function* assembleOpenClawCodingTools(
   const containmentRoot = sandboxRoot ?? permissionRoot ?? codingRoot;
   const memoryWriteProvenance = createMemoryWriteProvenanceObserver({
     mutationRoot: sandboxRoot ?? workspaceRoot,
-    workspaceDir: sandboxRoot ?? workspaceRoot,
+    workspaceDir: sandbox?.agentWorkspaceDir ?? workspaceRoot,
     resolveHostPath: sandboxFsBridge
       ? (filePath) =>
           resolveSandboxHostFileIdentity({

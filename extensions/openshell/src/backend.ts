@@ -286,7 +286,11 @@ class OpenShellSandboxBackendImpl {
     const configured = asOptionalRecord(
       asOptionalRecord(fileTransfer?.workspaces)?.[workspace.agentId],
     );
-    if (configured?.remoteRoot !== workspace.remoteRoot || typeof configured.nodeId !== "string") {
+    if (
+      typeof configured?.remoteRoot !== "string" ||
+      path.posix.resolve(configured.remoteRoot) !== workspace.remoteRoot ||
+      typeof configured.nodeId !== "string"
+    ) {
       return undefined;
     }
     const result = await this.runRemoteShellScript({

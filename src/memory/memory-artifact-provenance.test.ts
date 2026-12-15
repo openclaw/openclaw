@@ -62,6 +62,42 @@ test("inherits quarantine before a declared remote workspace loses its local cop
   }
 });
 
+test("preserves distinct legacy quarantine hashes for a shared remote root", async ({
+  tempRoot,
+}) => {
+  const first = path.join(tempRoot, "first");
+  const second = path.join(tempRoot, "second");
+  await Promise.all([first, second].map((root) => mkdir(root)));
+  const address = (workspaceDir: string) => ({ workspaceDir, relativePath: "MEMORY.md" });
+  await write(address(first), "", "first quarantine", 1, "untrusted");
+  await write(address(second), "", "second quarantine", 2, "untrusted");
+  const memoryResource = { version: 1 as const, id: "test-node:shared-root" };
+  declareAgentWorkspaceAccess(first, memoryResource);
+  declareAgentWorkspaceAccess(second, memoryResource);
+  let content = "first quarantine";
+  const access = {
+    memoryResource,
+    bridge: {
+      readFile: async () => Buffer.from(content),
+      writeFile: async () => {},
+      stat: async () => null,
+    },
+  };
+  const releaseFirst = registerAgentWorkspaceAccess(first, access);
+  const releaseSecond = registerAgentWorkspaceAccess(second, access);
+  try {
+    await expectOrigin(address(first), "untrusted", 1);
+    content = "second quarantine";
+    await expectOrigin(address(first), "untrusted", 2);
+    await expectOrigin(address(second), "untrusted", 2);
+    content = "owner rewrite";
+    await expect(read(address(first))).resolves.toBeUndefined();
+  } finally {
+    releaseSecond();
+    releaseFirst();
+  }
+});
+
 test("quarantines unexpected bytes from a restarted untrusted reservation", async ({
   address,
   tempRoot,

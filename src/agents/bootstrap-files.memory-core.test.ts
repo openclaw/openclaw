@@ -55,8 +55,9 @@ it.runIf(process.platform !== "win32")(
       });
       const host = path.join(tempRoot, "host");
       const remote = path.join(tempRoot, "remote");
+      const taskWorkspace = path.join(tempRoot, "task");
       const other = path.join(tempRoot, "other");
-      await Promise.all([host, remote, other].map((root) => fs.mkdir(root)));
+      await Promise.all([host, remote, other, taskWorkspace].map((root) => fs.mkdir(root)));
       const address = { workspaceDir: host, relativePath: "MEMORY.md" };
       await recordMemoryArtifactWriteProvenance({
         ...address,
@@ -76,7 +77,7 @@ it.runIf(process.platform !== "win32")(
       const bridgeFor = (remoteRoot: string) =>
         createRemoteShellSandboxFsBridge({
           sandbox: createSandboxTestContext({
-            overrides: { workspaceDir: host, agentWorkspaceDir: host },
+            overrides: { workspaceDir: taskWorkspace, agentWorkspaceDir: host },
           }),
           runtime: {
             remoteWorkspaceDir: remoteRoot,
@@ -116,7 +117,7 @@ it.runIf(process.platform !== "win32")(
           modelId: "gpt-4.1",
           sandbox: createSandboxTestContext({
             overrides: {
-              workspaceDir: host,
+              workspaceDir: taskWorkspace,
               agentWorkspaceDir: host,
               containerWorkdir: "/workspace",
               fsBridge: selectedBridge,
