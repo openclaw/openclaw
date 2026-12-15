@@ -6,10 +6,11 @@ import {
   withOwnedSessionTranscriptWrites,
 } from "../config/sessions/transcript-write-context.js";
 import {
-  attachedEnvironment,
   cleanupWorkerTurnLauncherTest,
   createWorkerSessionTurnPlacementProvider,
+  createWorkerTurnTunnel,
   placements,
+  reconcileUnchangedLocalWorkspace,
   seedActivePlacement,
   SESSION_ID,
   SESSION_KEY,
@@ -17,6 +18,7 @@ import {
   setupWorkerTurnLauncherTest,
   turn,
   unusedEnvironments,
+  workerTurnEnvironments,
 } from "../gateway/worker-environments/worker-turn-launcher.test-support.js";
 import {
   prepareSystemAgentRunAdmission,
@@ -137,25 +139,30 @@ describe("independent placement caller scope", () => {
   });
 
   it.each(["live parent", "closed parent", "reused run id"])(
-    "registers a worker proxy without consuming authority from a %s",
+    "admits a remote-exec child without consuming authority from a %s",
     async (scenario) => {
       await seedActivePlacement();
       const reachedWorkerExecution = new Error("test worker execution reached");
-      const input = {
-        ...turn(scenario === "reused run id" ? "parent-run" : "child-worker-run"),
-        onExecutionStarted: () => {
-          expect(resolveActiveEmbeddedRunOwner(SESSION_ID)?.runId).toBe(input.runId);
-          throw reachedWorkerExecution;
-        },
-      };
-      installWorkerProvider({ ...unusedEnvironments(), get: attachedEnvironment });
+      const input = turn(scenario === "reused run id" ? "parent-run" : "child-worker-run");
+      const runLocal = vi.fn(async () => {
+        expect(placements.get(SESSION_ID)?.turnClaim).toMatchObject({
+          runId: input.runId,
+          sessionId: SESSION_ID,
+        });
+        throw reachedWorkerExecution;
+      });
+      installWorkerProvider(
+        workerTurnEnvironments(
+          createWorkerTurnTunnel({ reconcileWorkspace: reconcileUnchangedLocalWorkspace }),
+        ),
+      );
       try {
         let queued: Promise<void> | undefined;
         const { promise: ready, resolve: release } = createDeferred();
         await fromParent(async () => {
           const execute = async () => {
             await expect(
-              withSessionPlacementTurnAdmission(childClaim(input.runId), input, vi.fn()),
+              withSessionPlacementTurnAdmission(childClaim(input.runId), input, runLocal),
             ).rejects.toBe(reachedWorkerExecution);
           };
           if (scenario === "closed parent") {
@@ -166,6 +173,7 @@ describe("independent placement caller scope", () => {
         });
         release();
         await queued;
+        expect(runLocal).toHaveBeenCalledOnce();
         expectChildReleased();
       } finally {
         input.preparedRunAdmission.close();
