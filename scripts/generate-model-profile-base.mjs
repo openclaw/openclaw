@@ -440,7 +440,10 @@ export async function generateModelProfileModules(sources = profileSources) {
         throw new Error("Invalid profile-to-manifest default association: " + source);
       }
       if (
-        manifestDefaults.some((entry) => entry.pluginId === manifest.id && entry.model === model)
+        manifestDefaults.some(
+          (entry) =>
+            entry.pluginId === manifest.id && entry.provider === provider && entry.model === model,
+        )
       ) {
         throw new Error(
           `Duplicate manifest default for ${model} in ${manifestPath} from ${source}`,
