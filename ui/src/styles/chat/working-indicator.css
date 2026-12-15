@@ -711,10 +711,6 @@ button.chat-working-indicator__subagents:is(:hover, :focus-visible) {
   list-style: none;
 }
 
-.chat-handoff-resume {
-  max-width: 100%;
-}
-
 .chat-handoff-sessions li {
   display: flex;
   gap: 8px;
