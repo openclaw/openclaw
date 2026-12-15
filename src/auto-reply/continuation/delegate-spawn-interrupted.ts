@@ -109,7 +109,18 @@ export async function deliverOwedDelegateNotice(
     } catch {
       currentEntry = undefined;
     }
-    if (!currentEntry?.sessionId || !isSameSessionOccurrence(currentEntry, capturedOccurrence)) {
+    if (
+      !currentEntry?.sessionId ||
+      !isSameSessionOccurrence(
+        {
+          sessionId: currentEntry.sessionId,
+          ...(currentEntry.lifecycleRevision
+            ? { lifecycleRevision: currentEntry.lifecycleRevision }
+            : {}),
+        },
+        capturedOccurrence,
+      )
+    ) {
       log.warn(
         `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} holding owed notice because requester occurrence changed or is unreadable`,
       );
