@@ -160,11 +160,13 @@ async function startBackstop(browser: Browser): Promise<Backstop | undefined> {
     } catch (error) {
       reportBackstopIssue(error);
     }
-    void session.send("Fetch.continueRequest", { requestId: event.requestId }).catch((error) => {
-      if (!isRetiredFetchInterceptionError(error)) {
-        reportBackstopIssue(error);
-      }
-    });
+    void session
+      .send("Fetch.continueRequest", { requestId: event.requestId })
+      .catch((error: unknown) => {
+        if (!isRetiredFetchInterceptionError(error)) {
+          reportBackstopIssue(error);
+        }
+      });
   };
   try {
     session.on("Fetch.requestPaused", route);
