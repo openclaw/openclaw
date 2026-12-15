@@ -276,6 +276,18 @@ describe("full release child evidence producer", () => {
     ]);
   });
 
+  it("keeps a queued Docker job that finishes skipped out of executed evidence", () => {
+    const data = fixture("pluginPrereleaseCandidate");
+    const docker = data.jobs[1]!;
+    docker.name = "plugin-prerelease-docker-suite / OpenWebUI";
+    docker.conclusion = "skipped";
+    data.firstListing = structuredClone(data.jobs);
+    Object.assign(data.firstListing[1]!, { status: "queued", conclusion: null });
+    const { evidence } = sealed(data);
+    expect(evidence.workloadConclusion).toBe("success");
+    expect(evidence.jobs).toEqual([expect.objectContaining({ name: "resolve target" })]);
+  });
+
   it.each([false, true])(
     "waits for the exact prerelease Docker job before sealing (replaced=%s)",
     (replaced) => {

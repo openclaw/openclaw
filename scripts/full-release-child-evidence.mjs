@@ -38,21 +38,21 @@ function readJson(path, maxBytes) {
 // The workflow already needs the Docker suite, but the attempt listing can lag
 // its completion. Never seal a smaller inventory just because a job vanished.
 async function readSealJobs(client, runId, attempt, current, role) {
-  let observed = new Map();
+  const observed = new Map();
   for (let poll = 0; ; poll += 1) {
     const allJobs = await client.getRunAttemptJobs(runId, attempt, { requireComplete: true });
     if (allJobs.some((job) => String(job.run_id) !== runId || job.run_attempt !== attempt)) {
       throw new Error("Child evidence job inventory belongs to another attempt");
     }
-    const resolvedJobs = resolveReleaseAttemptJobs(allJobs, attempt, { allowRunning: current });
-    const byName = new Map(resolvedJobs.map((job) => [job.name, job.id]));
-    for (const [name, id] of observed) {
-      if (byName.get(name) !== id) {
+    const namesById = new Map(allJobs.map((job) => [job.id, job.name]));
+    for (const [id, name] of observed) {
+      if (namesById.get(id) !== name) {
         throw new Error(
           `Child evidence job identity changed while waiting for Docker in attempt ${attempt}`,
         );
       }
     }
+    const resolvedJobs = resolveReleaseAttemptJobs(allJobs, attempt, { allowRunning: current });
     const publishers = resolvedJobs.filter((job) => job.name === PUBLISHER_JOB);
     if (current && (publishers.length !== 1 || publishers[0].status !== "in_progress")) {
       throw new Error("Child evidence publisher job identity is ambiguous or inactive");
@@ -69,7 +69,9 @@ async function readSealJobs(client, runId, attempt, current, role) {
     ) {
       return { allJobs, activeJobs, publisher: publishers[0] };
     }
-    observed = byName;
+    for (const job of resolvedJobs) {
+      observed.set(job.id, job.name);
+    }
     await sleep(1000 * 2 ** poll);
   }
 }
