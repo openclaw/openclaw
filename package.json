@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.12.10",
+  "version": "2026.12.11",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -2616,7 +2616,7 @@
     "tsx": "4.23.15",
     "typescript": "7.1.0-dev.20261028.1",
     "unrun": "0.3.1",
-    "vite": "8.3.5",
+    "vite": "8.3.7",
     "vitest": "5.1.2"
   },
   "optionalDependencies": {

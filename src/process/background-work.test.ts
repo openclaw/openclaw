@@ -161,6 +161,21 @@ it.each([
   }
 });
 
+it("lets a concurrent owner run independent tasks up to the background budget", async () => {
+  const lane = getBackgroundOwnerLane("btw", { concurrent: true });
+  expect(getBackgroundOwnerLane("btw", { concurrent: true })).toBe(lane);
+  expect(() => getBackgroundOwnerLane("btw")).toThrow(
+    "already registered with different concurrency",
+  );
+  let started = 0;
+  const gates = [0, 1, 2, 3].map(() => park(lane, () => void started++));
+  await vi.waitFor(() => expect(started).toBe(3));
+  expectBackground({ activeCount: 3, queuedCount: 1, blockedBy: "group-budget" });
+  gates.forEach((gate) => gate.resolve());
+  await Promise.all(gates.map(({ run }) => run));
+  expect(started).toBe(4);
+});
+
 it("reads absent and empty background groups without creating lanes", () => {
   expectBackground();
   configureBackground([]);

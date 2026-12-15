@@ -350,7 +350,7 @@ export async function prepareUpdate(params: {
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
         : undefined;
-      if (pin && params.requestedChannel) {
+      if (pin && params.requestedChannel && params.requestedChannel !== pin.previousChannel) {
         if (Date.now() >= deadline) {
           return await timedOut();
         }
@@ -436,6 +436,7 @@ export async function prepareUpdate(params: {
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
+      await verifyServingRelease(serving, env);
       if (target.kind === "git") {
         const supported = await gitTargetSupportsReleaseUpdates(
           target.checkout,
@@ -646,7 +647,7 @@ export async function prepareUpdate(params: {
           ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
         },
       });
-      await verifyServingRelease(serving);
+      await verifyServingRelease(serving, env);
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(
