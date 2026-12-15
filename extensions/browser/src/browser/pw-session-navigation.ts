@@ -335,6 +335,7 @@ export async function gotoPageWithNavigationGuard(
     targetId?: string;
     signal?: AbortSignal;
     assertPageCurrent?: () => void | Promise<void>;
+    beforeGoto?: () => void;
   } & BrowserNavigationPolicyOptions,
 ): Promise<Response | null> {
   const navigationPolicy = withBrowserNavigationPolicy(opts.ssrfPolicy, {
@@ -396,6 +397,7 @@ export async function gotoPageWithNavigationGuard(
       await assertion;
     }
     navigationPolicy.assertNavigationCurrent?.();
+    opts.beforeGoto?.();
     response = await opts.page.goto(opts.url, { timeout: opts.timeoutMs });
   } catch (err) {
     navigationFailed = true;

@@ -137,6 +137,7 @@ function installBrowserMocks() {
       targetLookupError = new Error("Target lookup failed");
     },
     disconnect: () => browserEvents.emit("disconnected"),
+    emitPage: (event: string, value: unknown) => pageEvents.emit(event, value),
     mainFrame,
     pushOpenPage: () => openPages.push(page),
   };
@@ -547,6 +548,42 @@ describe("pw-session guarded browser navigation interception cleanup", () => {
     expect(f.pageGoto).toHaveBeenCalledWith(publicUrl, { timeout: 1000 });
     vi.useRealTimers();
     await expect(task).resolves.toBeNull();
+  });
+  it("keeps the full navigation download window when browser-level interception never answers", async () => {
+    vi.useFakeTimers();
+    const hung = Object.assign(new EventEmitter(), {
+      send: async (method: string) =>
+        method === "Fetch.enable" ? await new Promise(() => {}) : {},
+      detach: vi.fn(async () => {}),
+    });
+    const browser = f.page.context().browser();
+    if (!browser) {
+      throw new Error("expected a browser connection");
+    }
+    Object.assign(browser, { newBrowserCDPSession: async () => hung });
+    f.pushOpenPage();
+    const saveAs = vi.fn(async () => {
+      throw new Error("download save stub");
+    });
+    f.pageGoto.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      f.emitPage("download", {
+        url: () => "https://93.184.216.34/export.csv",
+        suggestedFilename: () => "export.csv",
+        saveAs,
+        cancel: async () => {},
+      });
+      throw new Error("page.goto: Download is starting");
+    });
+    const task = pwAi
+      .navigateViaPlaywright({ cdpPolicy: {}, cdpUrl, url: publicUrl, timeoutMs: 1000 })
+      .catch((error: unknown) => error);
+    // The download starts 1.2 s after capture was armed and 0.7 s after goto.
+    await vi.advanceTimersByTimeAsync(1300);
+    vi.useRealTimers();
+    const outcome = String(await task);
+    expect(saveAs, outcome).toHaveBeenCalledOnce();
+    expect(outcome).not.toContain("Download is starting");
   });
   it("surfaces navigation interception cleanup failure while the page remains open", async () => {
     const error = cleanupFailure(false);

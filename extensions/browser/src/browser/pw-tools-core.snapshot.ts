@@ -254,7 +254,7 @@ export async function navigateViaPlaywright(
   let currentTargetId = opts.targetId;
   let page = await getPageForTargetId(opts);
   let pageState = ensurePageState(page);
-  const navigate = async () =>
+  const navigate = async (beforeGoto?: () => void) =>
     await gotoPageWithNavigationGuard({
       cdpUrl: opts.cdpUrl,
       page,
@@ -265,6 +265,7 @@ export async function navigateViaPlaywright(
       assertNavigationCurrent: opts.assertNavigationCurrent,
       standingSsrfPolicy: opts.standingSsrfPolicy,
       targetId: currentTargetId,
+      beforeGoto,
       ...(opts.signal ? { signal: opts.signal } : {}),
       ...(opts.resolveOperationTarget
         ? {
@@ -297,7 +298,9 @@ export async function navigateViaPlaywright(
     });
     void downloadCapture.promise.catch(() => {});
     try {
-      const response = await navigate();
+      // Setup before goto, such as optional browser-level interception, must not shorten the
+      // download window.
+      const response = await navigate(downloadCapture.restartDeadline);
       downloadCapture.cancel();
       return { response };
     } catch (err) {

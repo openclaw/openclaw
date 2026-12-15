@@ -82,12 +82,14 @@ export function createDownloadCaptureForPage(
   armed: boolean;
   promise: Promise<BrowserDownloadResult>;
   cancel: () => void;
+  restartDeadline: () => void;
 } {
   if (opts.mode !== "explicit" && state.downloadWaiterDepth > 0) {
     return {
       armed: false,
       promise: new Promise<BrowserDownloadResult>(() => {}),
       cancel: () => {},
+      restartDeadline: () => {},
     };
   }
 
@@ -99,6 +101,7 @@ export function createDownloadCaptureForPage(
   let activeDownload: Download | undefined;
   let abort = () => {};
   let onClose = () => {};
+  let armDeadline = () => {};
 
   const releaseWaiter = () => {
     if (handler) {
@@ -147,12 +150,15 @@ export function createDownloadCaptureForPage(
     onClose = () => rejectCapture(new Error("Page closed before download started."));
     page.on("close", onClose);
     page.on("download", handler);
-    timer = setTimeout(
-      () => {
-        rejectCapture(new Error(opts.timeoutMessage ?? "Timeout waiting for download"));
-      },
-      Math.max(1, timeoutMs),
-    ).unref();
+    armDeadline = () => {
+      timer = setTimeout(
+        () => {
+          rejectCapture(new Error(opts.timeoutMessage ?? "Timeout waiting for download"));
+        },
+        Math.max(1, timeoutMs),
+      ).unref();
+    };
+    armDeadline();
     abort = () => {
       const reason = opts.signal?.reason;
       rejectCapture(reason instanceof Error ? reason : new Error("Download wait was cancelled"));
@@ -171,6 +177,13 @@ export function createDownloadCaptureForPage(
         return;
       }
       cleanup();
+    },
+    // Restarts the full wait while no download has started yet.
+    restartDeadline: () => {
+      if (timer) {
+        clearTimeout(timer);
+        armDeadline();
+      }
     },
   };
 }
