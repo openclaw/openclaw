@@ -183,17 +183,22 @@ it("uses the exact native skill IDs when MCP tools share the deferred names", as
   }
 });
 
-it("does not recommend an ambiguous deferred reader by name", async () => {
-  const { runtime, capabilityToolNames, prepared } = await promptFixture(false, "directory");
-  const foreign = createMcpStubTool("remote", "lookup");
-  foreign.name = "read";
-  const surface = runtime.compactTools([createStubTool("read"), foreign]);
-  capabilityToolNames.add("read");
-  expect(surface.tools.some((tool) => tool.name === "read")).toBe(false);
-  const refresh = await prepared.prepareToolPrompt!(surface.tools);
-  refresh(prepared.systemPromptText);
-  expect(prepared.promptCapabilities?.has("read")).toBe(false);
-});
+it.each(["read", "sessions_spawn"])(
+  "does not recommend an ambiguous deferred %s by name",
+  async (name) => {
+    const { runtime, capabilityToolNames, prepared } = await promptFixture(false, "directory");
+    const foreign = createMcpStubTool("remote", "lookup");
+    foreign.name = name;
+    const surface = runtime.compactTools([createStubTool(name), foreign]);
+    capabilityToolNames.add(name);
+    expect(surface.tools.some((tool) => tool.name === name)).toBe(false);
+    const refresh = await prepared.prepareToolPrompt!(
+      surface.tools.filter((tool) => tool.name !== "dispatch_action"),
+    );
+    refresh(prepared.systemPromptText);
+    expect(prepared.promptCapabilities?.has(name)).toBe(false);
+  },
+);
 
 it("keeps direct directory calls when discovery controls are refused", async () => {
   const { surface, prepared } = await promptFixture(false, "directory", true);

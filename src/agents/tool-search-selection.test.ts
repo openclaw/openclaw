@@ -208,7 +208,11 @@ describe("Tool Search selectors", () => {
     "advertises only executable discovery routes in %s mode",
     (mode) => {
       using ctx = catalog({}, mode);
-      const surface = applyCatalog(ctx, [tool("fixture_lookup")]);
+      const surface = applyCatalog(ctx, [
+        tool("fixture_lookup"),
+        tool("sessions_spawn"),
+        tool("sessions_spawn", "mcp"),
+      ]);
       for (const control of surface.tools) {
         if (control.name !== "tool_search") {
           markAgentToolExecutionUnavailable(control);
@@ -218,6 +222,7 @@ describe("Tool Search selectors", () => {
       expect(result.callableToolNames.includes("fixture_lookup")).toBe(mode === "directory");
       expect(result.toolSchemaDirectoryPrompt ?? "").not.toMatch(/dispatch_action|tool_describe/);
       if (mode === "directory") {
+        expect(result.callableToolNames).not.toContain("sessions_spawn");
         expect(result.toolSchemaDirectoryPrompt).toContain("Call a unique name directly.");
       } else {
         expect(result.toolSchemaDirectoryPrompt).toBeUndefined();

@@ -159,6 +159,18 @@ function filterTools<T extends NamedTool>(
     : applyEmbeddedAttemptToolsAllow([...tools], toolsAllow, { toolMeta });
 }
 
+export function exactIdOnlyPromptNames(entries: readonly ToolSearchCatalogEntry[]): Set<string> {
+  const seen = new Set<string>();
+  const exact = new Set<string>();
+  for (const entry of entries) {
+    if (entry.requiresExactId || seen.has(entry.name)) {
+      exact.add(entry.name);
+    }
+    seen.add(entry.name);
+  }
+  return exact;
+}
+
 export function canInvokePromptCatalog(
   callableTools: readonly NamedTool[],
   codeMode: boolean,
@@ -260,6 +272,10 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
       const catalogReachable =
         catalogCount > 0 &&
         canInvokePromptCatalog(callableTools, params.codeModeControlsEnabled, directDirectory);
+      const unreachableNames =
+        directDirectory && !controlNames.has(TOOL_CALL_RAW_TOOL_NAME)
+          ? exactIdOnlyPromptNames(catalog.ref.current?.entries ?? [])
+          : undefined;
       warnLargeCatalog(
         catalogReachable
           ? tools.filter((tool) => !catalog.controlNames.has(normalizeToolPolicyName(tool.name)))
@@ -290,7 +306,10 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
           ...callableTools.map((tool) => tool.name),
           ...(catalogReachable
             ? allowedEntries
-                .filter((entry) => isAgentToolExecutionAvailable(entry.tool))
+                .filter(
+                  (entry) =>
+                    !unreachableNames?.has(entry.name) && isAgentToolExecutionAvailable(entry.tool),
+                )
                 .map((entry) => entry.name)
             : []),
         ]),

@@ -25,7 +25,10 @@ import {
 } from "../../bootstrap-budget.js";
 import { buildCodeModeCatalogPrompt } from "../../code-mode.js";
 import { resolveOpenClawReferencePaths } from "../../docs-path.js";
-import { canInvokePromptCatalog } from "../../harness/prompt-tool-policy.js";
+import {
+  canInvokePromptCatalog,
+  exactIdOnlyPromptNames,
+} from "../../harness/prompt-tool-policy.js";
 import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
@@ -43,11 +46,7 @@ import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
-import {
-  buildRunGrantedToolDirectory,
-  buildToolSchemaDirectoryPrompt,
-  resolveToolSearchCatalogTool,
-} from "../../tool-search.js";
+import { buildRunGrantedToolDirectory, buildToolSchemaDirectoryPrompt } from "../../tool-search.js";
 import type { ToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
 import {
   buildWatchedSessionsPromptLines,
@@ -324,30 +323,26 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     }
     const skillDispatchIds: Partial<Record<"skills_read" | "skills_search", string>> = {};
     if (!params.codeModeActive && catalogEntries && catalogReachable) {
-      for (const name of ["read", "skills_read", "skills_search"] as const) {
-        if (
-          !capabilities.has(name) ||
-          tools.some((tool) => tool.name === name) ||
-          resolveToolSearchCatalogTool({ catalogRef: params.toolSearchCatalogRef }, name)
-        ) {
+      for (const name of exactIdOnlyPromptNames(catalogEntries)) {
+        if (!capabilities.has(name) || tools.some((tool) => tool.name === name)) {
           continue;
         }
-        const native = catalogEntries.filter(
-          (entry) =>
-            entry.name === name &&
-            entry.source === "openclaw" &&
-            isAgentToolExecutionAvailable(entry.tool),
-        );
         if (
-          name !== "read" &&
-          native.length === 1 &&
-          native[0] &&
+          (name === "skills_read" || name === "skills_search") &&
           tools.some((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME)
         ) {
-          skillDispatchIds[name] = native[0].id;
-        } else {
-          capabilities.delete(name);
+          const native = catalogEntries.filter(
+            (entry) =>
+              entry.name === name &&
+              entry.source === "openclaw" &&
+              isAgentToolExecutionAvailable(entry.tool),
+          );
+          if (native.length === 1 && native[0]) {
+            skillDispatchIds[name] = native[0].id;
+            continue;
+          }
         }
+        capabilities.delete(name);
       }
     }
     if (

@@ -1,5 +1,6 @@
 import { normalizeStructuredPromptSection } from "@openclaw/ai/internal/shared";
 import { buildCredentialSafetyPrompt } from "./credential-safety-prompt.js";
+import { isExecLikeToolName } from "./tool-error-summary.js";
 
 export const COMMUNICATION_GUIDANCE =
   "Match the user’s technical level. Prefer plain language and direct links or on-screen actions. Share terminal commands when requested or necessary.";
@@ -47,8 +48,7 @@ export function buildCareSection(
   availableTools: ReadonlySet<string>,
   backendOwnsTools = false,
 ): string[] {
-  const hasExec =
-    backendOwnsTools || availableTools.has("exec") || availableTools.has("sandbox_exec");
+  const hasExec = backendOwnsTools || [...availableTools].some(isExecLikeToolName);
   const canEdit =
     hasExec || ["edit", "write", "apply_patch"].some((name) => availableTools.has(name));
   return [
