@@ -215,8 +215,14 @@ device of the claw's owner account, in the control lane. The Gateway sends every
 through its owner-notification path.
 
 A mailbox ACK settles delivery. If the Gateway verifies the invite proof and the signed-in
-account's verified email differs from the invited address, the ACK includes the original
-message ID in a signed `incorrect_email` query parameter (repeated for each such message).
+account's verified email differs from the invited address, the Gateway records a refusal.
+The ACK includes a signed `incorrect_email` query parameter for each recorded message ID.
+
+If ACKs fail and all 200 receipt slots are full, the Gateway stops at the first message
+that needs another receipt. If its invitation expires before a slot opens, the Gateway
+can settle the message as expired without recording `incorrect_email`. A later request
+from the intended recipient can also expire while waiting behind it.
+
 The sending browser can check `GET /v1/session/invite-redemptions/{message_id}` with its
 claw-scoped session and device signature until the original message expires. Discovery returns
 `{ "code": "incorrect_email" }` for that sender's refusal and 204 when it has no result for
