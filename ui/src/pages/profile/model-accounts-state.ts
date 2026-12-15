@@ -249,6 +249,7 @@ export class ModelAccountsState {
     } finally {
       if (this.isCurrent(target, generation)) {
         this.action = null;
+        this.syncReconnect();
         this.schedulePoll(this.connectFlow?.step ? 2000 : 0);
         this.publish();
       }
@@ -280,6 +281,18 @@ export class ModelAccountsState {
         void this.loadAccounts();
       },
     );
+  }
+
+  syncReconnect(provider = this.props.target.read().reconnect) {
+    if (!provider || !this.connected || !this.target || this.action || this.connectFlow) {
+      return;
+    }
+    if (this.signIn) {
+      this.selectProvider(provider);
+    } else {
+      this.openSignIn(provider);
+    }
+    this.context.replace("profile", { hash: "#settings-profile-model-accounts" });
   }
 
   openSignIn(providerId?: string) {
@@ -473,6 +486,7 @@ export class ModelAccountsState {
         return;
       }
       this.applyConnectStatus(result);
+      this.syncReconnect();
       this.publish();
       if (this.connectFlow) {
         if (Date.now() >= flow.expiresAtMs) {

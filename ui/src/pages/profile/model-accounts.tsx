@@ -43,15 +43,7 @@ export function ModelAccounts(props: ModelAccountsProps) {
     const sync = () => {
       const snapshot = target.read();
       state.applySnapshot(snapshot);
-      const provider = snapshot.reconnect;
-      if (provider && state.connected && state.target && !state.action && !state.connectFlow) {
-        if (state.signIn) {
-          state.selectProvider(provider);
-        } else {
-          state.openSignIn(provider);
-        }
-        context.replace("profile", { hash: "#settings-profile-model-accounts" });
-      }
+      state.syncReconnect(snapshot.reconnect);
       state.publish();
     };
     const stopTarget = target.subscribe(sync);

@@ -24,6 +24,7 @@ import { personalSignInChanges } from "./personal-store.js";
 import { markAuthProfileSuccess, removeAuthProfilesAcrossOwnerStores } from "./profiles.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
+  getRuntimeAuthProfileStoreMetadataRevision,
   replaceRuntimeAuthProfileStoreSnapshots,
   setRuntimeAuthProfileStoreSnapshot,
 } from "./runtime-snapshots.js";
@@ -544,11 +545,27 @@ describe("inherited auth-profile usage persistence", () => {
       blockedUntil,
       source: "codex_rate_limits",
       agentDir: childAgentDir,
+      modelId: "limited",
     });
     expect(read()?.cooldownReason).toBeUndefined();
     expect(read()).toMatchObject({ blockedUntil, signInRejected: true });
-    await succeed(target, PRIMARY_ID);
+    const revision = () => getRuntimeAuthProfileStoreMetadataRevision(mainAgentDir);
+    const rejected = revision();
+    const useOtherModel = () =>
+      markAuthProfileSuccess({
+        store: target,
+        profileId: PRIMARY_ID,
+        provider: "openai",
+        agentDir: childAgentDir,
+        modelId: "available",
+      });
+    await useOtherModel();
     expect(read()?.signInRejected).toBeUndefined();
+    expect(read()?.blockedUntil).toBe(blockedUntil);
+    const recovered = revision();
+    expect(recovered).toBeGreaterThan(rejected);
+    await useOtherModel();
+    expect(revision()).toBe(recovered);
   });
 
   it("keeps an inherited primary blocked for the next child run", async () => {
