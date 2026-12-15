@@ -22,6 +22,8 @@ import { resolveNodeHostGatewayPlatformIdentity } from "../node-host/gateway-pla
 import { decodeClaudeCliNodeRunParams } from "../node-host/invoke-agent-cli-claude-params.js";
 import { runClaudeCliNodeCommand } from "../node-host/invoke-agent-cli-claude.js";
 import type { NodeInvokeRequestPayload } from "../node-host/invoke-types.js";
+import type { CliBackendPlugin } from "../plugins/cli-backend.types.js";
+import { loadBundledPluginPublicArtifactModuleSync } from "../plugins/public-surface-loader.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -82,6 +84,19 @@ async function fixture(
     `#!${process.execPath}\nif (process.argv.at(-1) === "--version") { process.stdout.write("2.1.299 (Claude Code)\\n"); process.exit(0); }\n${source}\n`,
     { mode: 0o700 },
   );
+  if (options.managed && options.capability !== false) {
+    // Load the real lazy policy and its process SDK before the wire idle clock starts.
+    // The node command still validates the executable again during the actual turn.
+    const policy = loadBundledPluginPublicArtifactModuleSync<{
+      assertClaudeManagedRuntimeSupported: NonNullable<CliBackendPlugin["validateExecution"]>;
+    }>({ dirName: "anthropic", artifactBasename: "cli-runtime-policy-api.js" });
+    await policy.assertClaudeManagedRuntimeSupported({
+      command: executable,
+      leadingArgv: [],
+      cwd: workspace,
+      env: process.env,
+    });
+  }
   const profile = ensureProfileForEmail("requester@example.test");
   const registry = new NodeRegistry({
     resolveCurrentPairingState: options.resolveCurrentPairingState,
@@ -391,7 +406,7 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
       const result = await f.execute(
         `Read ${selected.filePath}; run ${selected.baseDir}/scripts/check.sh`,
       );
-      expect(result.result.exitCode).toBe(0);
+      expect(result.result.exitCode, result.result.stderr).toBe(0);
       const actual = JSON.parse(f.output()) as Record<
         "skillPath" | "prompt" | "input" | "instruction" | "readRoot" | "hash" | "executed",
         string
