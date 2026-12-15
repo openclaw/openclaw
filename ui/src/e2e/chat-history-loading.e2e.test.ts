@@ -6,6 +6,7 @@ import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-scr
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { newChatPage } from "./chat-flow.test-support.ts";
 import { expectHistoryBoundaryState } from "./chat-history-boundary.test-support.ts";
+import { activePlacement, cloudSession } from "./cloud-session.test-support.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
 import { expectTranscriptLayoutCommitted } from "./claude-sessions.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -145,8 +146,19 @@ suite.define(() => {
       await suite.withPage(
         { viewport: { width: 390, height: 844 }, hasTouch: true },
         async ({ page }) => {
+          const now = Date.now();
+          const sessionKey = "agent:main:main";
+          const session = cloudSession(
+            sessionKey,
+            "Field trip",
+            now,
+            activePlacement(now, {
+              diskSpace: { status: "warning", availableBytes: 10, totalBytes: 100, observedAtMs: now },
+            }),
+          );
           const gateway = await installMockGateway(page, {
-            sessionKey: "agent:main:main",
+            sessionKey,
+            ...(block ? { sessions: [session], sessionInfo: session } : {}),
             methodResponses: { "chat.message.get": { ok: false, unavailableReason: "missing" } },
             historyMessages: [
               {
@@ -156,7 +168,6 @@ suite.define(() => {
               },
             ],
           });
-          await page.route("**/chat-full-message.runtime-*.js*", (route) => route.abort());
           let blocked = false;
           if (block) {
             await page.route("**/chat-notices-runtime-*.js*", (route) => {
@@ -170,7 +181,9 @@ suite.define(() => {
           const input = page.locator(".agent-chat__composer-combobox textarea:visible").first();
           await input.press("ArrowUp");
           await gateway.waitForRequest("chat.message.get");
-          const notice = page.locator(".chat-topbar-notices").getByRole("alert");
+          const notices = page.locator(".chat-topbar-notices");
+          const notice = notices.getByRole("alert");
+          await notice.getByRole("button", { name: "Dismiss error" }).waitFor();
           expect(await notice.textContent()).toContain(
             "Couldn’t load the full text of your earlier message.",
           );
@@ -184,6 +197,9 @@ suite.define(() => {
           expect(box!.y + box!.height).toBeLessThanOrEqual((await bubble.boundingBox())!.y);
           await notice.getByRole("button", { name: "Dismiss error" }).tap();
           await notice.waitFor({ state: "detached" });
+          if (block) {
+            expect(await notices.innerText()).toBe("Cloud session disk space is low");
+          }
           await input.press("ArrowUp");
           await retry.waitFor();
           await gateway.setMethodResponse("chat.message.get", {

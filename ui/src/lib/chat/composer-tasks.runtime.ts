@@ -1,7 +1,10 @@
 import { createStore } from "solid-js";
+import { registerChatDraftActionsEnglish } from "../../i18n/locales/en-chat-draft-actions.ts";
 import { focusComposerInput, readComposerEditor } from "../composer-input.ts";
-import { t } from "../reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../reactive/i18n.ts";
 import { listen } from "../reactive/listener.ts";
+
+registerEnglishCatalog(registerChatDraftActionsEnglish);
 
 export type ComposerProposalOutcome = "accepted" | "dismissed";
 export type ComposerTaskStep = { label: string; state: "running" | "done" | "failed" };

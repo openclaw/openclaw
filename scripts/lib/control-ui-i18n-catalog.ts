@@ -23,6 +23,7 @@ import { registerChatComposerMenuEnglish } from "../../ui/src/i18n/locales/en-ch
 import { registerChatComposerEnglish } from "../../ui/src/i18n/locales/en-chat-composer.ts";
 import { registerChatDetailsEnglish } from "../../ui/src/i18n/locales/en-chat-details.ts";
 import { registerChatDictationEnglish } from "../../ui/src/i18n/locales/en-chat-dictation.ts";
+import { registerChatDraftActionsEnglish } from "../../ui/src/i18n/locales/en-chat-draft-actions.ts";
 import { registerChatGoalsOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-goals-optional.ts";
 import { registerChatGoalsEnglish } from "../../ui/src/i18n/locales/en-chat-goals.ts";
 import { registerChatMediaEnglish } from "../../ui/src/i18n/locales/en-chat-media.ts";
@@ -31,7 +32,6 @@ import { registerChatMessageMetadataEnglish } from "../../ui/src/i18n/locales/en
 import { registerChatMoveToProjectEnglish } from "../../ui/src/i18n/locales/en-chat-move-to-project.ts";
 import { registerChatOutputsEnglish } from "../../ui/src/i18n/locales/en-chat-outputs.ts";
 import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-chat-permissions.ts";
-import { registerChatPrivateDraftEnglish } from "../../ui/src/i18n/locales/en-chat-private-draft.ts";
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
 import { registerChatPublicQrEnglish } from "../../ui/src/i18n/locales/en-chat-public-qr.ts";
 import { registerChatQuestionPanelEnglish } from "../../ui/src/i18n/locales/en-chat-question-panel.ts";
@@ -180,7 +180,7 @@ const sourceFiles = [
   "en-chat-message-metadata.ts",
   "en-chat-move-to-project.ts",
   "en-chat-media.ts",
-  "en-chat-private-draft.ts",
+  "en-chat-draft-actions.ts",
   "en-chat-provider-review.ts",
   "en-chat-public-qr.ts",
   "en-chat-question-panel.ts",
@@ -714,7 +714,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         attachments: registerChatComposerEnglish.catalog.chat.attachments,
         privateDraftReload: {
           ...registerChatComposerEnglish.catalog.chat.privateDraftReload,
-          ...registerChatPrivateDraftEnglish.catalog.chat.privateDraftReload,
+          ...registerChatDraftActionsEnglish.catalog.chat.privateDraftReload,
         },
         pullRequests,
       },
@@ -766,6 +766,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,
           ...registerChatComposerEnglish.catalog.chat.composer,
+          ...registerChatDraftActionsEnglish.catalog.chat.composer,
           ...registerChatTalkRelayEnglish.catalog.chat.composer,
           ...registerChatWorktreeEnglish.catalog.chat.composer,
           menu: registerChatComposerMenuEnglish.catalog.chat.composer.menu,

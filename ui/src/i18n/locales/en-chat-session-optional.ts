@@ -159,8 +159,7 @@ const catalog = {
       unavailableBody: "OpenAI declined this request; {model} is not authorized.",
     },
     diskSpace: {
-      warningTitle: "Cloud session disk space is low",
-      criticalTitle: "Cloud session disk space is critically low",
+      ...registerChatSessionEnglish.catalog.chat.diskSpace,
       warningBody:
         "{percent}% used · {free} free. Delete files you don’t need, or stop the cloud device before writing large files if you have access.",
       criticalBody:
@@ -168,7 +167,7 @@ const catalog = {
     },
     workerRuntimeInstall: {
       transferringTitle: "Preparing this device · {transferred} of {total} ({percent}%)",
-      installingTitle: "Preparing this device…",
+      installingTitle: registerChatSessionEnglish.catalog.chat.workerRuntimeInstall.installingTitle,
       transferringBody:
         "Transferring the update to this device: {transferred} of {total} ({percent}%). The next reply starts when it finishes.",
       installingBody: "Installing the update on this device.",

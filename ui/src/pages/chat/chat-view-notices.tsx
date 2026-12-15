@@ -63,6 +63,7 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 };
 
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
+  const disk = () => props.diskSpace?.status;
   const retry = () =>
     props.onRetryError ? (
       <button
@@ -76,26 +77,24 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
     ) : undefined;
   return (
     <div class="chat-topbar-notices">
-      <Show
-        when={
-          (props.diskSpace && props.diskSpace.status !== "ok") ||
-          props.workerRuntimeInstall ||
-          props.error
-        }
-      >
+      <Show when={props.error || props.workerRuntimeInstall || (disk() && disk() !== "ok")}>
         <ChatLazyBoundary
-          hideError={Boolean(props.error)}
+          hideError
           errorContent={
-            props.error ? (
-              <InlineAlert
-                tone="danger"
-                action={retry()}
-                onDismiss={props.onDismissError}
-                dismissLabel={t("chat.actions.dismissError")}
-              >
-                {formatUiExternalText(props.error).split(/\r?\n/u, 1)[0]}
-              </InlineAlert>
-            ) : undefined
+            <InlineAlert
+              tone={props.error || disk() === "critical" ? "danger" : "warning"}
+              action={retry()}
+              onDismiss={props.error ? props.onDismissError : undefined}
+              dismissLabel={t("chat.actions.dismissError")}
+            >
+              {props.error
+                ? formatUiExternalText(props.error).split(/\r?\n/u, 1)[0]
+                : disk() === "critical"
+                  ? t("chat.diskSpace.criticalTitle")
+                  : disk() === "warning"
+                    ? t("chat.diskSpace.warningTitle")
+                    : t("chat.workerRuntimeInstall.installingTitle")}
+            </InlineAlert>
           }
         >
           <ChatTopbarNoticesContent {...props} errorAction={retry()} />
