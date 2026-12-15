@@ -587,10 +587,11 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
             )?.protocolRunId,
           };
       const dispatch = () => {
-        const deliver = () =>
+        const deliver = (requesterCwd?: string) =>
           deliverSubagentAnnouncement({
             requesterSessionKey,
             requesterAgentId,
+            ...(requesterCwd ? { requesterCwd } : {}),
             triggerMessage: wakeMessage,
             subagentCompletions: pauseNotice ? undefined : settledCompletions(completionRows),
             requesterSessionOrigin,
@@ -640,10 +641,12 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
                 "Requester completion source changed before continuation admission.",
               );
             }
-            return subagentRuns.runWithCompletionBatchAuthority(settledBatch, (authority) =>
-              authority?.requesterOrigin || authority?.runtimePolicySessionKey
-                ? authority.runWithRequester(deliver)
-                : deliver(),
+            return subagentRuns.runWithCompletionBatchAuthority(
+              settledBatch,
+              (authority, requesterCwd) =>
+                authority?.requesterOrigin || authority?.runtimePolicySessionKey
+                  ? authority.runWithRequester(() => deliver(requesterCwd))
+                  : deliver(requesterCwd),
             );
           },
         );

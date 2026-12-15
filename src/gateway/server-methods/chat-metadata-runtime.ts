@@ -482,11 +482,18 @@ export function createGatewayChatMetadataRuntime(params: {
     }
     let generation: PreparedMetadataGeneration | undefined;
     let result: ModelsListResult | undefined;
-    try {
-      result = await readCurrent(request.agentId, async (read) => {
+    const readPrepared = () =>
+      readCurrent(request.agentId, async (read) => {
         generation = read;
         const prepared = await read.modelLists.read(request);
         return prepared ?? { isCurrent: () => true, read: () => undefined };
+      });
+    try {
+      result = await readPrepared().catch((error: unknown) => {
+        if (error instanceof ChatMetadataSnapshotUnavailableError) {
+          return readPrepared();
+        }
+        throw error;
       });
     } catch (error) {
       // A publication that retires the read's owner mid-flight is not a user-visible failure.

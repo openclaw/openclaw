@@ -126,7 +126,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         header.press(forDuration: 0.8)
         app.buttons["New Session in This Group"].tap()
         // Creating the session in this group opens it.
-        let created = app.otherElements["chat-agent-identity"]
+        let created = app.buttons["chat-agent-identity"]
         XCTAssertTrue(created.waitForExistence(timeout: 8))
         XCTAssertTrue(created.label.hasSuffix("New grouped session"), created.label)
         self.attachScreenshot(named: "sessions-groups-new-session")

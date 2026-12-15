@@ -9,6 +9,7 @@ import {
 } from "../../../../src/auto-reply/reply/commands-slash-parse.js";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { GatewaySessionRow, SessionGoal } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
@@ -360,10 +361,10 @@ export function chatGoalResumeBusy(host: ChatHost, row: GatewaySessionRow | unde
 export async function replaceExistingChatGoal(
   host: ChatHost,
   objective: string,
-): Promise<boolean | undefined> {
+): Promise<boolean | { id: string; updatedAt: number } | undefined> {
   const row = currentChatGoalSession(host);
   const goal = row?.goal;
-  if (!goal || goal.status === "complete") {
+  if (!goal) {
     return undefined;
   }
   const sessionKey = host.sessionKey;
@@ -383,7 +384,9 @@ export async function replaceExistingChatGoal(
     agentId,
   };
   try {
-    const { confirmChatGoalReplacement } = await import("./chat-goal-operations.runtime.ts");
+    const { confirmChatGoalReplacement } = await retryControlUiImport(
+      () => import("./chat-goal-operations.runtime.ts"),
+    );
     return await confirmChatGoalReplacement(host, objective, capture);
   } catch (error) {
     if (scopeIsCurrent()) {
@@ -572,7 +575,9 @@ export async function mutateChatGoal(
   }
   const admittedOperation = operation;
   try {
-    const { executeChatGoalOperation } = await import("./chat-goal-operations.runtime.ts");
+    const { executeChatGoalOperation } = await retryControlUiImport(
+      () => import("./chat-goal-operations.runtime.ts"),
+    );
     return await executeChatGoalOperation(
       host,
       target,

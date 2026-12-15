@@ -13,6 +13,7 @@ type SessionUsageUpdateParams = {
    * only when no chronology-qualified currentContextSnapshot was observed.
    */
   lastCallUsage?: NormalizedUsage;
+  promptCacheExpiresAt?: number;
   modelUsed?: string;
   providerUsed?: string;
   /** Session selection can differ from the response model used for billing. */
@@ -66,6 +67,7 @@ export function prepareSessionUsageUpdate(params: SessionUsageUpdateParams) {
         ? undefined
         : asNonNegativeFiniteNumber(params.estimatedCostUsd),
     lastCallUsage: params.lastCallUsage,
+    promptCacheExpiresAt: params.promptCacheExpiresAt,
     modelSelection,
     agentHarnessId: normalizeOptionalString(params.agentHarnessId),
     contextTokensUsed: params.contextTokensUsed,

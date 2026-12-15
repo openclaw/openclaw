@@ -26,7 +26,10 @@ export function restartResumeSelectionOwnsRetainedRun(
 
 export type PendingSessionShellCalls = {
   runId: string;
-  calls: { callId: string; key: string }[];
+  calls: ({ key: string } & (
+    | { callId: string; callIdDigest?: never }
+    | { callId?: never; callIdDigest: string }
+  ))[];
   notice?: {
     channel: string;
     to: string;

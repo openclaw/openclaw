@@ -283,7 +283,7 @@ it.each(["ENOENT", "ESRCH"])(
       code,
     );
     procfs.readdir.mockImplementation(async (dir) =>
-      dir === "/proc/100/task" ? ["100", "101", "102"] : ["200"],
+      dir === "/proc/100/task" ? ["100", "102", "101"] : ["200"],
     );
     const { onLimit, onDiagnostic } = watch();
     await vi.advanceTimersByTimeAsync(1000);

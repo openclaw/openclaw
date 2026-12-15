@@ -412,12 +412,13 @@ export class ModelRegistry {
     const sourceFields = buildSourceModelFields(
       materializeConfiguredProviderCatalogModels(
         this.config && projectConfigOntoRuntimeSourceSnapshot(this.config).models?.providers,
-        { manifestPlugins: this.pluginMetadataSnapshot },
+        { manifestPlugins: this.pluginMetadataSnapshot, useListing: !replace },
       ),
     );
     for (const [providerId, configured] of Object.entries(
       normalizeProviderMapKeys(
         materializeConfiguredProviderCatalogModels(this.config?.models?.providers, {
+          useListing: !replace,
           manifestPlugins: this.pluginMetadataSnapshot,
         }),
       ),

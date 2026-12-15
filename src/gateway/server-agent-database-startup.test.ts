@@ -18,6 +18,7 @@ import {
   markPreparedModelRuntimeSnapshotsStale,
   refreshPreparedModelRuntimeSnapshots,
 } from "../agents/prepared-model-runtime.js";
+import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default-path.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveStateDir } from "../config/paths.js";
 import {
@@ -103,9 +104,11 @@ async function closeDatabases() {
 }
 
 function expectPreparedModel(agentId: string) {
-  const input = listConfiguredOwnerInputs(getRuntimeConfig(), undefined, true).find(
-    (entry) => entry.agentId === agentId,
-  );
+  const input = listConfiguredOwnerInputs(
+    getRuntimeConfig(),
+    resolveDefaultAgentWorkspaceDir(),
+    true,
+  ).find((entry) => entry.agentId === agentId);
   expect(input).toBeDefined();
   expect(input && getPreparedModelRuntimeSnapshot(input)).toBeDefined();
 }
@@ -199,7 +202,10 @@ it.for([
         !process.versions.bun &&
         ["recover", "shutdown", "shutdown-preparation"].includes(outcome));
     testState.agentsConfig = { ownership: "explicit", entries: { main: {}, worker: {} } };
-    testState.agentConfig = { systemAgent: { agentId: "main" } };
+    testState.agentConfig = {
+      systemAgent: { agentId: "main" },
+      ...(agentId === "main" && outcome === "recover" ? { workspace: undefined } : {}),
+    };
     const recoverySecret = "synthetic-startup-recovery-secret";
     if (outcome === "recover") {
       vi.stubEnv("OPENCLAW_TEST_RECOVERY_SECRET", recoverySecret);
@@ -529,6 +535,7 @@ it.for([
         // while the default agent is still unavailable to protect inherited auth.
         await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
           gatewayLifecycle: true,
+          defaultWorkspaceDir: resolveDefaultAgentWorkspaceDir(),
           catalogMode: "static",
           allowGatewaySubagentBinding: true,
         });

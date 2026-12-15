@@ -23,6 +23,7 @@ it("exposes Scribe tools directly without changing ordinary tool placement", asy
   expect(mode("knowledge_status")).toBeUndefined();
   for (const [scribe, checkpoint] of [
     ["memory", "knowledge_memory_import_progress"],
+    [{ kind: "memory", sources: ["daily-notes"] }, "knowledge_memory_import_progress"],
     ["conversations", "knowledge_finish_conversation"],
   ] as const) {
     t.context.toolBindings = { knowledge_scribe: scribe };
@@ -56,6 +57,37 @@ it("reports the resolved scope before a store is provisioned", async () => {
     scope: "conversation:test-session",
     writesEnabled: true,
   });
+});
+
+it("keeps scribe progress in the private store's database, not the vault", async () => {
+  const { context, tool } = await registered();
+  expect(
+    await tool("knowledge_scribe_checkpoint", {
+      operation: "record",
+      scribe: "slack",
+      entries: [{ key: "channel/C1", state: { finished: "2026-12-07", newest: "1.0" } }],
+    }),
+  ).toEqual({ recorded: 1 });
+  expect(
+    (await tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" })).entries,
+  ).toMatchObject([{ key: "channel/C1", state: { finished: "2026-12-07", newest: "1.0" } }]);
+  expect((await tool("knowledge_status")).records).toBe(0);
+  await expect(
+    tool("knowledge_scribe_checkpoint", {
+      operation: "read",
+      scribe: "slack",
+      timezone: "Invalid/Zone",
+    }),
+  ).rejects.toThrow(/time zone/i);
+  context.memoryAudience = {
+    kind: "conversation",
+    agentId: "main",
+    sessionKey: "agent:main:discord:channel:test",
+    sessionId: "test-session",
+  };
+  await expect(
+    tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" }),
+  ).rejects.toThrow(/private store/);
 });
 
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {

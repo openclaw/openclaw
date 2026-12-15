@@ -288,6 +288,69 @@ describe("visible system status contract", () => {
   });
 });
 
+describe("server notices without a dedicated renderer", () => {
+  const custom = (customType: string, fields: Record<string, unknown> = {}) => ({
+    kind: "message" as const,
+    key: customType,
+    message: {
+      role: "custom",
+      customType,
+      content: `Notice from ${customType}.`,
+      display: true,
+      timestamp: 3000,
+      ...fields,
+    },
+  });
+
+  it.each(["subagent-completion-notice", "openclaw.system-note", "example.future-notice"])(
+    "shows %s in the SYSTEM row",
+    (customType) => {
+      expect(projectChatSystemNotice(custom(customType))).toEqual([
+        {
+          kind: "notice",
+          key: customType,
+          icon: "cpu",
+          label: "System",
+          text: `Notice from ${customType}.`,
+          timestamp: 3000,
+        },
+      ]);
+      expect(render([custom(customType).message], [])).toMatchObject([
+        { kind: "notice", label: "System", text: `Notice from ${customType}.` },
+      ]);
+    },
+  );
+
+  it.each([
+    ["a failed run", custom("run-failed-before-reply", { details: { error: "boom" } })],
+    ["a failed workspace recovery", custom("cloud-workspace-recovery-failed")],
+    [
+      "a workspace conflict",
+      custom("cloud-workspace-conflict", {
+        details: {
+          paths: ["notes.txt"],
+          stagedResultRef: "refs/openclaw/worker-results/synthetic-1",
+          totalCount: 1,
+        },
+      }),
+    ],
+    [
+      "nested tool activity",
+      custom("openclaw.nested-tool.v1", {
+        content: [{ type: "toolCall", id: "call-1", name: "exec", arguments: {} }],
+      }),
+    ],
+    [
+      "an image without text",
+      custom("example.image", {
+        content: [{ type: "image", data: "AAAA", mimeType: "image/png" }],
+      }),
+    ],
+  ])("leaves %s to its own renderer", (_name, item) => {
+    expect(projectChatSystemNotice(item)).toEqual([item]);
+  });
+});
+
 describe("plugin steering notices", () => {
   it.each([
     [{ pluginId: "release-helper", pluginName: "Release Helper" }, "Release Helper"],

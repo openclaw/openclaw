@@ -258,6 +258,7 @@ export async function cloneProjectCheckout(
               "git",
               "clone",
               "--progress",
+              "--filter=blob:none",
               ...PROJECT_MAINTENANCE_CONFIG.flatMap(([key, value]) => [
                 "--config",
                 `${key}=${value}`,

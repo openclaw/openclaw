@@ -1,3 +1,5 @@
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { For, Loading, createMemo, createSignal, isPending, latest, onSettled } from "solid-js";
 import {
   validateApprovalHistoryResult,
@@ -30,6 +32,7 @@ import { createCompactMsFormatter, createMsFormatter } from "../../lib/format.ts
 import { useApplication } from "../../lib/reactive/context.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import { ApprovalErrorNotice } from "./approval-error-notice.tsx";
 import { HistoryRow } from "./approval-history-row.tsx";
 import { GrantRow } from "./standing-grant-row.tsx";
@@ -389,7 +392,19 @@ export function ApprovalsPage() {
       if (!isCurrentRequest(client, gateway, generation)) {
         return;
       }
-      state.revocations.set(grantId, formatUiError(error));
+      const message = formatUiError(error);
+      if (
+        isGatewayProtocolResponseError(error) &&
+        error.gatewayCode === ErrorCodes.UNAVAILABLE &&
+        error.retryable &&
+        isRecord(error.details) &&
+        error.details.reason === "request-start-timeout"
+      ) {
+        state.revocations.delete(grantId);
+        showToast({ severity: "error", message });
+      } else {
+        state.revocations.set(grantId, message);
+      }
     }
     publish();
   }

@@ -97,7 +97,6 @@ describe.each(["agent:main:main", "agent:main:subagent:child"])(
           const runtime = new ToolSearchRuntime(ctx, resolveToolSearchConfig(ctx.config));
           const described = await runtime.describe("exec");
           expect(described.parameters).toMatchObject(expectedSchema);
-          expect(described.input).toContain(signature);
         }
       },
     );

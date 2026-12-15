@@ -520,6 +520,8 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         ...workers.map((record) =>
           summarizeWorkerEnvironment(record, summarizedAtMs, {
             includePreparedDetails: includeCurrentPreparedDetails,
+            nodeConnected:
+              !record.nodeDeviceId || Boolean(context.nodeRegistry.get(record.nodeDeviceId)),
           }),
         ),
       );
@@ -578,6 +580,8 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         Boolean(worker),
         worker
           ? summarizeWorkerEnvironment(worker, Date.now(), {
+              nodeConnected:
+                !worker.nodeDeviceId || Boolean(context.nodeRegistry.get(worker.nodeDeviceId)),
               includePreparedDetails:
                 params.includePreparedDetails === true &&
                 authorizeOperatorScopesForRequiredScope(ADMIN_SCOPE, client?.connect.scopes ?? [])

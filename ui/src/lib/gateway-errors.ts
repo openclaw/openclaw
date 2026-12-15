@@ -64,6 +64,18 @@ export async function formatMissingOperatorReadScopeMessage(
   }
 }
 
+export function isGatewaySessionTargetChangedError(
+  error: GatewayProtocolRequestError,
+  method: string,
+): boolean {
+  const details = asRecord(error.details);
+  return (
+    error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
+    details?.code === "SESSION_MUTATION_AUTHORIZATION_CHANGED" &&
+    details.method === method
+  );
+}
+
 /** Retry only a typed deadline or an explicitly retryable rejection of this read. */
 export function isRetryableGatewayReadError(
   error: unknown,

@@ -1,6 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
 import { formatChatWorkContext } from "../../../src/chat/work-context.js";
+import type { HomeSelectionTarget } from "../app/assistant-dock.ts";
 import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import { registerAssistantContextEnglish } from "../i18n/locales/en-assistant-context.ts";
 import { projectGateway } from "../lib/reactive/application.ts";
@@ -32,17 +33,9 @@ type Props = {
   workContextAttachment?: ChatWorkContext;
 };
 
-function HomeSelectionTargetRegistration(props: {
-  attachSelection: (text: string) => boolean;
-  canAttachSelection: (sourceNode?: Node | null) => boolean;
-}) {
+function HomeSelectionTargetRegistration(props: { resolveSelection: HomeSelectionTarget }) {
   const app = useApplication();
-  onSettled(() =>
-    app.assistantDock?.attachHomeSelectionTarget({
-      attachSelection: (text) => props.attachSelection(text),
-      canAttachSelection: (sourceNode) => props.canAttachSelection(sourceNode),
-    }),
-  );
+  onSettled(() => app.assistantDock?.attachHomeSelectionTarget(props.resolveSelection));
   return null;
 }
 
@@ -114,18 +107,6 @@ export function HomeSession(input: Partial<Props>) {
     updateSelectionAvailability();
     return stop;
   });
-  const attachSelectionText = (text: string, focus = false): boolean => {
-    if (!text.trim()) {
-      return false;
-    }
-    setSelection(truncateUtf16Safe(text, 640));
-    setIncludeContext(true);
-    if (focus) {
-      chatInputOwnerForContext(app).claim("dock");
-      pane?.focusComposerInput?.();
-    }
-    return true;
-  };
   const attachSelection = (event: MouseEvent) => {
     // Capture on the explicit action before focus clears the selection.
     event.preventDefault();
@@ -133,7 +114,11 @@ export function HomeSession(input: Partial<Props>) {
     if (!selected) {
       return;
     }
-    attachSelectionText(selected.toString());
+    const text = selected.toString();
+    if (text.trim()) {
+      setSelection(truncateUtf16Safe(text, 640));
+      setIncludeContext(true);
+    }
   };
   return (
     <openclaw-home-session ref={(element) => (host = element)}>
@@ -193,11 +178,26 @@ export function HomeSession(input: Partial<Props>) {
         <Show when={available()} fallback={<HomeSessionUnavailable agentId={agentId()} />}>
           <Show when={input.homeDock}>
             <HomeSelectionTargetRegistration
-              attachSelection={(text) => attachSelectionText(text, true)}
-              canAttachSelection={(sourceNode) =>
-                pane?.composerElement?.disabled !== true &&
-                (!sourceNode || !host.contains(sourceNode))
-              }
+              resolveSelection={(sourceNode) => {
+                const target = pane;
+                if (
+                  target?.composerElement?.disabled !== false ||
+                  (sourceNode && host.contains(sourceNode))
+                ) {
+                  return undefined;
+                }
+                return (annotation) => {
+                  if (
+                    target.composerElement?.disabled !== false ||
+                    !target.stageSelectionComment(annotation)
+                  ) {
+                    return false;
+                  }
+                  chatInputOwnerForContext(app).claim("dock");
+                  target.focusComposerInput();
+                  return true;
+                };
+              }}
             />
           </Show>
           <Show when={owner()} keyed>

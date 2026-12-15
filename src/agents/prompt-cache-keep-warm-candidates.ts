@@ -1,3 +1,10 @@
+import { preparedSessionTargetRelation } from "../config/sessions/prepared-session-store.js";
+import type { captureSessionModelContextView } from "../config/sessions/session-model-context-view.js";
+import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import {
+  sessionModelContextMemoryOwner,
+  type SessionTranscriptTargetBinding,
+} from "../config/sessions/transcript-target-binding.js";
 import { classifySessionKeyShape, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { isPromptCacheKeepWarmSessionKey } from "../sessions/prompt-cache-recovery.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
@@ -23,24 +30,139 @@ export type PromptCacheKeepWarmCandidate = {
 
 /**
  * An idle summary keep-warm generated while the session's cache was warm. The next request
- * boundary takes it and commits it only if the cache has gone cold since `endedAt` and the
- * branch still ends at `anchorEntryId`. Memory only: a restart loses it.
+ * boundary takes it and commits it only if the cache has gone cold after `expiresAt` and the
+ * original transcript prefix survives. Memory only: a restart loses it.
  */
 export type PromptCacheIdleCompaction = {
-  anchorEntryId: string;
-  route: { provider: string; model: string };
-  ttlMs: number;
-  /** When the summary response ended: the provider's last cache touch. */
+  source: TranscriptEntryAnchor;
+  route: { provider: string; model: string; authProfileId?: string };
+  expiresAt: number;
   endedAt: number;
   result: CompactionResult;
+  applicationAttempted?: true;
+  pendingAppend?: { itemId: string; before: ReturnType<typeof captureSessionModelContextView> };
 };
+
+type PreparedSlot = {
+  target: SessionTranscriptTargetBinding;
+  databasePath: string;
+  idle?: PromptCacheIdleCompaction;
+};
+
+class HeldIdleCompactions {
+  readonly #prepared = new Map<string, Set<PreparedSlot>>();
+  readonly #appends = new Map<string, Set<PromptCacheIdleCompaction>>();
+
+  #slot(key: string, target: SessionTranscriptTargetBinding, databasePath?: string) {
+    for (const slot of this.#prepared.get(key) ?? []) {
+      if (
+        preparedSessionTargetRelation(slot.target, target, slot.databasePath, databasePath) ===
+        "current"
+      ) {
+        return slot;
+      }
+    }
+    return undefined;
+  }
+
+  get(key: string, target: SessionTranscriptTargetBinding | undefined) {
+    for (const idle of this.#appends.get(key) ?? []) {
+      if (idle.pendingAppend?.before.isBoundTo(target)) {
+        return idle;
+      }
+    }
+    const idle = target && this.#slot(key, target)?.idle;
+    return idle?.pendingAppend ? undefined : idle;
+  }
+
+  #remove(key: string, slot: PreparedSlot) {
+    const slots = this.#prepared.get(key);
+    if (slots?.delete(slot) && slots.size === 0) {
+      this.#prepared.delete(key);
+    }
+  }
+
+  prepare(key: string, target: SessionTranscriptTargetBinding, databasePath: string) {
+    const slot: PreparedSlot = { target, databasePath };
+    const slots = this.#prepared.get(key) ?? new Set<PreparedSlot>();
+    const previous = this.#slot(key, target, databasePath);
+    if (previous) {
+      slots.delete(previous);
+    }
+    slots.add(slot);
+    this.#prepared.set(key, slots);
+    return {
+      hold: (idle: PromptCacheIdleCompaction) => {
+        if (this.#prepared.get(key)?.has(slot) && !this.get(key, target)) {
+          slot.idle = idle;
+        }
+      },
+      [Symbol.dispose]: () => {
+        if (!slot.idle) {
+          this.#remove(key, slot);
+        }
+      },
+    };
+  }
+
+  discard(key: string, idle: PromptCacheIdleCompaction) {
+    for (const slot of this.#prepared.get(key) ?? []) {
+      if (slot.idle === idle) {
+        this.#remove(key, slot);
+        return;
+      }
+    }
+  }
+
+  clear() {
+    this.#prepared.clear();
+  }
+
+  beginAppend(
+    idle: PromptCacheIdleCompaction,
+    pending: NonNullable<PromptCacheIdleCompaction["pendingAppend"]>,
+  ) {
+    idle.pendingAppend = pending;
+    const key = promptCacheKeepWarmCandidateKey(idle.source.agentId, idle.source.sessionKey);
+    const appends = this.#appends.get(key) ?? new Set<PromptCacheIdleCompaction>();
+    appends.add(idle);
+    this.#appends.set(key, appends);
+  }
+
+  settleAppend(idle: PromptCacheIdleCompaction, discard = false) {
+    const key = promptCacheKeepWarmCandidateKey(idle.source.agentId, idle.source.sessionKey);
+    const appends = this.#appends.get(key);
+    if (appends?.delete(idle) && appends.size === 0) {
+      this.#appends.delete(key);
+    }
+    delete idle.pendingAppend;
+    if (discard) {
+      this.discard(key, idle);
+    }
+  }
+
+  retireRotated(key: string, current: SessionTranscriptTargetBinding, databasePath?: string) {
+    for (const slot of this.#prepared.get(key) ?? []) {
+      if (
+        (databasePath ||
+          (sessionModelContextMemoryOwner in current &&
+            sessionModelContextMemoryOwner in slot.target)) &&
+        !slot.idle?.pendingAppend &&
+        preparedSessionTargetRelation(slot.target, current, slot.databasePath, databasePath) ===
+          "rotated"
+      ) {
+        this.#remove(key, slot);
+      }
+    }
+  }
+}
 
 export const promptCacheKeepWarmState = resolveGlobalSingleton(
   Symbol.for("openclaw.promptCacheKeepWarm"),
   () => ({
     candidates: new Map<string, PromptCacheKeepWarmCandidate>(),
     providerBackoffUntil: new Map<string, number>(),
-    held: new Map<string, PromptCacheIdleCompaction>(),
+    held: new HeldIdleCompactions(),
     recovered: false,
   }),
 );

@@ -4,6 +4,7 @@ export const BARNACLE = new Map([
   [264559031, 2971289],
 ]);
 const CLAWSWEEPER = 274271284;
+const SECURITY_BOUNDARY = "merge-risk: 🚨 security-boundary";
 const PROTECTED = new Set([
   "maintainer",
   "pinned",
@@ -20,7 +21,7 @@ const PROTECTED = new Set([
   "clawsweeper:needs-security-review",
   "security-review-required",
   "security-sensitive-changed",
-  "merge-risk: 🚨 security-boundary",
+  SECURITY_BOUNDARY,
 ]);
 const ROLES = new Set(["admin", "maintain", "write"]);
 const ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -81,11 +82,12 @@ export const verifiedComment = (comment, body, expectedAppId, existing = false) 
   (existing || comment.performed_via_github_app.id === expectedAppId);
 export const labelsOf = (pr) =>
   (pr.labels ?? []).map((label) => (typeof label === "string" ? label : label.name).toLowerCase());
-export function cheapProtection(pr) {
+export function cheapProtection(pr, policy = "response") {
   if (pr.state !== "open" || pr.merged || pr.locked) {
     return "closed-or-merged";
   }
-  if (labelsOf(pr).some((label) => PROTECTED.has(label))) {
+  const advisoryLabel = policy === "stale" && pr.head ? SECURITY_BOUNDARY : null;
+  if (labelsOf(pr).some((label) => label !== advisoryLabel && PROTECTED.has(label))) {
     return "protected-label";
   }
   if (!pr.head && labelsOf(pr).includes("enhancement")) {

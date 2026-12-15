@@ -168,12 +168,14 @@ export function hasSharedRateLimitEvidence(message: string | undefined): boolean
   );
 }
 
-/** Classify provider rate-limit text without deciding a caller's retry policy. */
 export function classifyRateLimitWindow(
-  message: string | undefined,
+  message: string | Pick<FailoverSignal, "message" | "errorType"> | undefined,
   nowMs = Date.now(),
 ): RateLimitWindow {
-  const raw = message?.trim();
+  if (typeof message === "object" && message.errorType === "usage_limit_reached") {
+    return { kind: "long" };
+  }
+  const raw = (typeof message === "object" ? message.message : message)?.trim();
   if (!raw) {
     return { kind: "unknown" };
   }
@@ -200,11 +202,15 @@ export function classifyRateLimitWindow(
 /** Apply the intra-attempt replay policy to one already-classified failover signal. */
 export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
-  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details">;
+  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details" | "errorType">;
 }): boolean {
   const reason =
     params.classification?.kind === "reason" ? params.classification.reason : undefined;
-  if (reason === "route_unavailable" || !hasTransientRetryEvidence(params.signal)) {
+  if (
+    (params.classification?.kind === "reason" && params.classification.sameModelRetry === false) ||
+    reason === "route_unavailable" ||
+    !hasTransientRetryEvidence(params.signal)
+  ) {
     return false;
   }
   const status = resolveRetrySignalStatus(params.signal);
@@ -219,7 +225,7 @@ export function shouldRetryFailoverSignal(params: {
   ) {
     return false;
   }
-  const hasLongLimitWindow = classifyRateLimitWindow(params.signal.message).kind === "long";
+  const hasLongLimitWindow = classifyRateLimitWindow(params.signal).kind === "long";
   return !(
     hasLongLimitWindow &&
     (reason === "billing" || reason === "rate_limit" || hasRateLimitRetryContext(params.signal))

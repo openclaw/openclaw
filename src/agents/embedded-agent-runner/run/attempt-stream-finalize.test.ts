@@ -118,7 +118,7 @@ function createFixture(overrides: FixtureOverrides = {}) {
         sessionManager,
         state: sessionRuntimeState,
         toolResultPromptProjectionState: {},
-        transport: { effectivePromptCacheRetention: undefined },
+        transport: { effectivePromptCacheRetention: undefined, effectiveExtraParams: {} },
       },
       toolBase: { nestedToolActivityState: createAttemptNestedToolActivityState() },
     },

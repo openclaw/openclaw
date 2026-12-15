@@ -346,6 +346,13 @@ describe("Bedrock Fable contract", () => {
     });
   });
 
+  it("requests stop details for Claude 5 contract models the plugin does not name", async () => {
+    const input = await capturePayload(claudeModel("us.anthropic.claude-haiku-5-5"), context(), {
+      reasoning: "high",
+    });
+    expect(input.additionalModelResponseFieldPaths).toEqual(["/stop_details"]);
+  });
+
   it("quarantines partial output when Mythos 5 returns a terminal refusal", async () => {
     const model = claudeModel("production-mythos", {
       name: "Production deployment",

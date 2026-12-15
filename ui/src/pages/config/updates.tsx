@@ -484,7 +484,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             >
               <p class="updates-event__body">{failure().summary}</p>
               <div class="settings-group updates-card" role="alert">
-                <p>{failure().next}</p>
+                <Show when={failure().next}>{(next) => <p>{next()}</p>}</Show>
                 <div class="updates-actions">
                   <Show when={askFirst()}>
                     <DiagnoseButton primary />
@@ -534,7 +534,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   <summary>{t("updates.history.showDetails")}</summary>
                   <div class="updates-disclosure__body">
                     <UpdateSteps run={state.run} />
-                    <UpdateFailureDetails run={state.run} />
+                    <UpdateFailureDetails run={state.run} shownNextAction={failure().next} />
                     <Show when={props.historyClient}>
                       {(client) => <DebugReport client={client()} runId={state.run.runId} />}
                     </Show>
@@ -748,7 +748,8 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
   const CheckButton = (buttonProps: { label: string }) => (
     <button
       type="button"
-      class="btn"
+      class="btn updates-check"
+      aria-busy={checking() ? "true" : undefined}
       title={
         checking()
           ? t("updates.page.checking")
@@ -760,6 +761,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       onClick={() => void props.onCheckStatus()}
     >
       {buttonProps.label}
+      <span
+        class="btn__spinner"
+        aria-hidden="true"
+        style={checking() ? undefined : { visibility: "hidden", animation: "none" }}
+      />
     </button>
   );
 

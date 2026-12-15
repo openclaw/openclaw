@@ -119,6 +119,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     ownerOptions,
     connected: page.cron().connected,
     status: page.cron().cronStatus,
+    statusError: page.cron().cronStatusError,
     jobs: page.cron().cronJobs,
     reads: page.reads,
     editingJob: page.cron().cronEditingJob,

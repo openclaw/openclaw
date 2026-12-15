@@ -124,6 +124,10 @@ export class DirectDictationControl extends EventTarget {
     return this.session?.active === true;
   }
 
+  get talkReady(): boolean {
+    return this.devicePicker.realtimeStatus === "ready";
+  }
+
   previewDraft(): string | undefined {
     return this.session?.active
       ? this.options.textarea.previewTranscript(this.place, this.session.transcript)

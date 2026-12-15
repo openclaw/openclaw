@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   freezeJsonSnapshot,
   freezeTrustedJsonSnapshot,
+  freezeTrustedTranscriptJsonTree,
   isDeeplyFrozenPlainData,
 } from "../../shared/immutable-data.js";
 import type { SessionTranscriptReadSnapshot } from "./session-history-read.types.js";
@@ -20,11 +21,14 @@ const immutableMapMethods = {
 
 /** Seal decoded transcript rows and retain ownership of their message payloads. */
 export function freezeTranscriptEvents<T extends readonly unknown[]>(events: T): T {
+  if (isOwnedTranscriptPayload(events)) {
+    return events;
+  }
   for (const event of events) {
     if (!event || typeof event !== "object" || isOwnedTranscriptPayload(event)) {
       continue;
     }
-    freezeTrustedJsonSnapshot(event);
+    freezeTrustedTranscriptJsonTree(event);
     retainOwnedTranscriptPayload(event);
     if (isRecord(event) && event.type === "message" && isRecord(event.message)) {
       retainOwnedTranscriptPayload(event.message);
@@ -145,12 +149,16 @@ export function cloneTranscriptView<T>(
   try {
     // SAFETY: Copying containers preserves the snapshot's shape and shared references.
     const cloned = copy(snapshot) as T;
-    // The copier owns plain containers; opaque/symbol members still need inspection.
-    return freeze
-      ? plain
-        ? freezeTrustedJsonSnapshot(cloned)
-        : freezeJsonSnapshot(cloned)
-      : cloned;
+    if (freeze) {
+      if (!plain) {
+        return freezeJsonSnapshot(cloned);
+      }
+      // Copied containers are private and all shared descendants are already sealed.
+      for (const container of copies.values()) {
+        Object.freeze(container);
+      }
+    }
+    return cloned;
   } catch (error) {
     if (!(error instanceof NativeCloneRequired)) {
       throw error;

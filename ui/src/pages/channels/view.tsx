@@ -22,7 +22,10 @@ import {
 import { settingsDraftFor } from "../../lib/config/settings-drafts.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import "../../components/modal-dialog.tsx";
+import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
+import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { channelDocsUrl } from "./hub-meta.ts";
 import { renderChannelDetail as ChannelDetail } from "./view.detail.tsx";
 import { renderChannelPairingPrompt, renderChannelPairingQueue } from "./view.pairing.tsx";
@@ -123,6 +126,23 @@ function ChannelStatusFeedback(props: { channels: ChannelsState }) {
 }
 
 export function ChannelsView(props: ChannelsProps) {
+  const detailsButtons = new Map<string, HTMLButtonElement>();
+  function detailRef(channelId: string) {
+    return elementRef<HTMLButtonElement>((button) => {
+      detailsButtons.set(channelId, button);
+      return () => {
+        if (detailsButtons.get(channelId) === button) {
+          detailsButtons.delete(channelId);
+        }
+      };
+    });
+  }
+  let detailOpener: HTMLButtonElement | undefined;
+  function showDetail(channelId: string, button: HTMLButtonElement) {
+    detailOpener = button;
+    props.onShowDetail(channelId);
+  }
+
   const snapshot = createMemo(() => props.channels.channelsSnapshot);
   // Keep channel IDs as row keys so status updates cannot retarget an in-flight click.
   const groups = createMemo(() => {
@@ -131,6 +151,31 @@ export function ChannelsView(props: ChannelsProps) {
       channelSnapshotEntryIsActive(current, key) ? "connected" : "available",
     );
   });
+  createPendingFocus(
+    () => {
+      groups();
+      const button = document.activeElement;
+      if (!(button instanceof HTMLButtonElement)) {
+        return null;
+      }
+      const channelId = button.dataset.channelDetail;
+      return channelId ? { button, channelId } : null;
+    },
+    {
+      requested: (target) =>
+        Boolean(
+          target &&
+          !target.button.isConnected &&
+          target.button.ownerDocument.activeElement === target.button.ownerDocument.body,
+        ),
+      focus: (target) => {
+        const replacement = target && detailsButtons.get(target.channelId);
+        if (replacement) {
+          focusProgrammatically(replacement, { preventScroll: true });
+        }
+      },
+    },
+  );
 
   return (
     <Show
@@ -164,7 +209,14 @@ export function ChannelsView(props: ChannelsProps) {
             </div>
           ) : (
             <For each={groups().connected}>
-              {(key) => <ConnectedRow channelId={key} props={props} />}
+              {(key) => (
+                <ConnectedRow
+                  channelId={key}
+                  props={props}
+                  detailRef={detailRef}
+                  onShowDetail={showDetail}
+                />
+              )}
             </For>
           )}
         </SettingsSection>
@@ -179,7 +231,14 @@ export function ChannelsView(props: ChannelsProps) {
           ) : (
             <>
               <For each={groups().available}>
-                {(key) => <AvailableRow channelId={key} props={props} />}
+                {(key) => (
+                  <AvailableRow
+                    channelId={key}
+                    props={props}
+                    detailRef={detailRef}
+                    onShowDetail={showDetail}
+                  />
+                )}
               </For>
               {renderBrowseAllRow(props)}
             </>
@@ -188,16 +247,23 @@ export function ChannelsView(props: ChannelsProps) {
         {renderChannelPairingQueue(props)}
       </SettingsPage>
       <Show when={props.selectedChannel} keyed>
-        {(channel) => (
-          <ChannelDetail
-            channelId={channel}
-            label={resolveChannelLabel(props, channel)}
-            pluginIconUrl={props.presentation.pluginIconUrls[channel]}
-            props={props}
-            onClose={() => props.onCloseDetail()}
-            onSetup={() => props.onStartSetup(channel)}
-          />
-        )}
+        {(channel) => {
+          const opener = detailOpener?.dataset.channelDetail === channel ? detailOpener : undefined;
+          detailOpener = undefined;
+          const returnFocusTarget =
+            opener && (() => (opener.isConnected ? opener : (detailsButtons.get(channel) ?? null)));
+          return (
+            <ChannelDetail
+              channelId={channel}
+              label={resolveChannelLabel(props, channel)}
+              pluginIconUrl={props.presentation.pluginIconUrls[channel]}
+              props={props}
+              returnFocusTarget={returnFocusTarget}
+              onClose={() => props.onCloseDetail()}
+              onSetup={() => props.onStartSetup(channel)}
+            />
+          );
+        }}
       </Show>
       {props.canAdmin ? <ChannelWizard {...props} /> : undefined}
       {renderChannelPairingPrompt(props)}
@@ -236,7 +302,14 @@ function resolveChannelDetailLabel(props: ChannelsProps, key: string): string | 
   return detail && detail !== resolveChannelLabel(props, key) ? detail : null;
 }
 
-function ConnectedRow(params: { channelId: string; props: ChannelsProps }) {
+type ChannelRowParams = {
+  channelId: string;
+  props: ChannelsProps;
+  detailRef: (channelId: string) => (button: HTMLButtonElement) => void;
+  onShowDetail: (channelId: string, button: HTMLButtonElement) => void;
+};
+
+function ConnectedRow(params: ChannelRowParams) {
   const label = createMemo(() => resolveChannelLabel(params.props, params.channelId));
   const statusIssue = createMemo(() =>
     params.props.channels.channelsSnapshot?.statusIssues?.find(
@@ -263,7 +336,9 @@ function ConnectedRow(params: { channelId: string; props: ChannelsProps }) {
       type="button"
       class="settings-row settings-row--nav channels-item"
       id={`channelsPage.channel.${params.channelId}`}
-      onClick={() => params.props.onShowDetail(params.channelId)}
+      ref={[params.detailRef(params.channelId)]}
+      data-channel-detail={params.channelId}
+      onClick={(event) => params.onShowDetail(params.channelId, event.currentTarget)}
     >
       <ChannelIcon
         channelId={params.channelId}
@@ -285,7 +360,7 @@ function ConnectedRow(params: { channelId: string; props: ChannelsProps }) {
   );
 }
 
-function AvailableRow(params: { channelId: string; props: ChannelsProps }) {
+function AvailableRow(params: ChannelRowParams) {
   const plugin = createMemo(() => resolveChannelPlugin(params.props, params.channelId));
   const label = createMemo(() => resolveChannelLabel(params.props, params.channelId));
   const description = createMemo(() =>
@@ -300,8 +375,10 @@ function AvailableRow(params: { channelId: string; props: ChannelsProps }) {
       <button
         type="button"
         class="channels-item__detail"
+        ref={[params.detailRef(params.channelId)]}
+        data-channel-detail={params.channelId}
         title={t("channels.hub.openDetails")}
-        onClick={() => params.props.onShowDetail(params.channelId)}
+        onClick={(event) => params.onShowDetail(params.channelId, event.currentTarget)}
       >
         <ChannelIcon
           channelId={params.channelId}

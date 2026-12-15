@@ -253,6 +253,27 @@ describe("tui session actions", () => {
       scope: readTuiSessionProjectionScope(state),
     });
 
+  it("keeps an explicit session choice when the Gateway first supplies its agents", async () => {
+    const { state, setSession, refreshAgents } = createHarness({
+      state: { initialSessionApplied: false },
+      context: { initialSessionInput: "agent:main:main" },
+      backend: {
+        loadHistory: async () => {
+          throw new Error("gateway unavailable");
+        },
+        listAgents: async () => ({
+          defaultId: "main",
+          mainKey: "main",
+          scope: "per-sender",
+          agents: [{ id: "main" }],
+        }),
+      },
+    });
+    await setSession("agent:main:early-choice");
+    await refreshAgents();
+    expect(state.currentSessionKey).toBe("agent:main:early-choice");
+  });
+
   it("keeps the cached agent roster when a refresh fails", async () => {
     const cachedAgents = [{ id: "cached", name: "Cached Agent" }];
     const agentNames = new Map([["cached", "Cached Agent"]]);

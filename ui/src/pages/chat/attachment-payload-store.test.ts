@@ -210,14 +210,23 @@ it("retains a pending video poster when a local message projects the same payloa
   expect(new Set(revoked)).toEqual(new Set(created.keys()));
 });
 
-it.each([0, 1])("restores images only within the 5 MiB cap (extra bytes: %i)", (extra) => {
+it.each([
+  ["image/png", 0],
+  ["image/png", 1],
+  ["application/pdf", 0],
+  ["application/pdf", 1],
+] as const)("restores %s within the 5 MiB cap (extra bytes: %i)", (mimeType, extra) => {
   const data = Buffer.alloc(5 * 1024 * 1024 + extra, 0xab).toString("base64");
-  const restored = replaceChatAttachmentsFromEditor([], [{ mimeType: "image/png", data }]);
+  const restored = replaceChatAttachmentsFromEditor(
+    [],
+    [{ mimeType, data, fileName: "attachment.bin" }],
+  );
   owned.push(...restored);
   if (extra) {
     expect(restored).toEqual([]);
   } else {
     expect(restored).toHaveLength(1);
-    expect(getChatAttachmentDataUrl(restored[0]!)).toBe(`data:image/png;base64,${data}`);
+    expect(restored[0]!.fileName).toBe("attachment.bin");
+    expect(getChatAttachmentDataUrl(restored[0]!)).toBe(`data:${mimeType};base64,${data}`);
   }
 });

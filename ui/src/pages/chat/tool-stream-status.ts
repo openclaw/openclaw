@@ -4,6 +4,7 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionOperationEvent } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
+import { readRequestedFastMode } from "../../../../src/shared/model-fallback-notice.js";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
 import { reconcileChatRunStartup } from "./chat-run-startup.ts";
@@ -254,6 +255,7 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
     host.fallbackClearTimer = null;
   }
   host.fallbackStatus = {
+    requestedFastMode: readRequestedFastMode(data.requestedFastMode),
     phase: phase === "fallback_cleared" ? "cleared" : "active",
     selected,
     active: phase === "fallback_cleared" ? selected : active,

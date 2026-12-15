@@ -1634,7 +1634,9 @@ async function preparationFixture(
     fixture.root,
     "bin/git",
     `#!${process.execPath}
-    if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['show', '${SOURCE_SHA}:package.json'])) process.exit(99);
+    const args = JSON.stringify(process.argv.slice(2));
+    if (args === JSON.stringify(['fetch', '--depth=1', '--no-tags', '--no-recurse-submodules', 'origin', '${SOURCE_SHA}'])) process.exit(0);
+    if (args !== JSON.stringify(['show', '${SOURCE_SHA}:package.json'])) process.exit(99);
     console.log(JSON.stringify({ version: ${JSON.stringify(selectedInputs.tag.slice(1))} }));
   `,
   );

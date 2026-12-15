@@ -1,5 +1,5 @@
 import { flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import type {
   WebSearchStatusResult,
@@ -13,6 +13,7 @@ import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
 import { createInitialConfigState } from "../../lib/config/config-state-model.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
+import "../../lib/toast-host.tsx";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -30,6 +31,15 @@ describe("Search settings", () => {
   const providerPath = pathForProvider("searxng");
   const ready = searchStatus("searxng", "SearXNG", { hint: "Self-hosted search" });
   const unsafeContent = '<img src=x onerror="alert(1)">';
+  const transportNotice =
+    "The Gateway did not return a test result. Check the connection, then run the test again.";
+  const providerNotice =
+    "The search provider could not authenticate. Check its credentials and account access.";
+  function mountToaster() {
+    const host = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    onTestFinished(() => host.remove());
+    return host;
+  }
   const searchResult = (overrides: Partial<WebSearchTestResult>): WebSearchTestResult => ({
     provider: "searxng",
     status: "ok",
@@ -123,7 +133,7 @@ describe("Search settings", () => {
     });
     await waitForSolid(() =>
       expect(page.element.querySelector('[role="alert"]')?.textContent).toContain(
-        "Couldn’t load search settings",
+        "The Gateway returned incomplete search settings.",
       ),
     );
     expect(page.input("Search query")).toBeNull();
@@ -139,7 +149,7 @@ describe("Search settings", () => {
     const page = await mount({ scopes: ["operator.sessions.read"], waitReady: false });
     await waitForSolid(() =>
       expect(page.element.querySelector('[role="alert"]')?.textContent).toContain(
-        "Couldn’t view web search settings. Ask an admin to grant read access.",
+        "This connection doesn’t have read access to web search settings. Ask the person who manages your access to grant it.",
       ),
     );
     expect(page.calls("webSearch.status")).toEqual([]);
@@ -153,7 +163,7 @@ describe("Search settings", () => {
     page.click("Refresh search status");
     await waitForSolid(() =>
       expect(page.element.querySelector('[role="alert"]')?.textContent).toContain(
-        "Couldn’t load search settings",
+        "The Gateway returned incomplete search settings.",
       ),
     );
     expect(page.input("Search query")).toBe(query);
@@ -199,6 +209,8 @@ describe("Search settings", () => {
     expect(query.value).toBe("Keep my search draft");
     expect(page.calls("webSearch.test")).toHaveLength(0);
     page.runtime.state.lastError = "Could not load search settings";
+    page.runtime.state.configReadFailed = true;
+    page.runtime.state.configFormDirty = true;
     page.runtime.publish();
     flush();
     page.click("Retry");
@@ -206,6 +218,23 @@ describe("Search settings", () => {
     expect(page.runtime.refresh).toHaveBeenCalledOnce();
     expect(page.runtime.refreshSchema).toHaveBeenCalledOnce();
     expect(page.runtime.retry).not.toHaveBeenCalled();
+  });
+
+  it("leaves rejected and unconfirmed drafts to the shared Settings save card", async () => {
+    const page = await mount();
+    page.runtime.state.configFormDirty = true;
+    page.runtime.state.configAutoSaveStatus = "rejected";
+    page.runtime.state.lastError = "Choose a supported value.";
+    page.runtime.publish();
+    flush();
+    expect(page.element.querySelector('[role="alert"]')).toBeNull();
+
+    page.runtime.state.configAutoSaveStatus = "error";
+    page.runtime.state.lastError = "Could not confirm the save.";
+    page.runtime.publish();
+    flush();
+    expect(page.element.querySelector('[role="alert"]')).toBeNull();
+    expect(page.button("Test search").disabled).toBe(true);
   });
 
   it.each([
@@ -486,6 +515,7 @@ describe("Search settings", () => {
   it.each(["success", "provider error", "request error"] as const)(
     "shows %s for the submitted query and clears health on editing",
     async (outcome) => {
+      const toaster = mountToaster();
       const page = await mount();
       const query = page.input("Search query");
       const button = page.button("Test search");
@@ -516,13 +546,19 @@ describe("Search settings", () => {
                     ],
                     citations: [{ title: "Unsafe", url: "javascript:alert(1)" }],
                   }
-                : { status: "error", error: "Previous provider error" },
+                : { status: "error", latencyMs: 37, error: providerNotice },
             ),
           );
         }
       }
       await page.settle();
-      page.expectText(outcome === "success" ? "Search succeeded" : "Couldn’t search. Try again.");
+      page.expectStatus(
+        outcome === "success"
+          ? "Search succeeded"
+          : outcome === "provider error"
+            ? "Search test failed"
+            : "No test result received",
+      );
       expect(query.disabled).toBe(false);
       expect(page.calls("webSearch.test")[0]?.[1]).toMatchObject({ query: "Query A" });
       if (outcome === "success") {
@@ -530,17 +566,24 @@ describe("Search settings", () => {
         page.expectText("SearXNG · 1 ms");
         page.expectNoText("Previous answer", "Docs");
         expect(page.element.querySelector("a[href], img")).toBeNull();
+        expect(toaster.toasts).toHaveLength(0);
       }
       if (outcome === "provider error") {
-        page.expectText("Previous provider error");
+        page.expectText("SearXNG · 37 ms");
+        page.expectNoText(providerNotice);
+        expect(toaster.toasts.map(({ options }) => options)).toEqual([
+          { severity: "error", message: providerNotice },
+        ]);
       }
       if (outcome === "request error") {
-        page.expectText("Previous transport error");
+        page.expectNoText("Previous transport error", transportNotice);
+        expect(toaster.toasts.map(({ options }) => options)).toEqual([
+          { severity: "error", message: transportNotice },
+        ]);
         const retry = pendingResult(searchResult({ content: "Previous retry" }));
         page.setTestResponse(retry.promise);
         button.click();
         await waitForSolid(() => {
-          page.expectNoText("Previous transport error");
           page.expectStatus("Searching…");
           expect(page.input("Search query")).toBe(query);
           expect(query.disabled).toBe(false);
@@ -564,6 +607,7 @@ describe("Search settings", () => {
   it.each(["success", "failure"] as const)(
     "keeps the next draft through a late %s",
     async (outcome) => {
+      const toaster = mountToaster();
       const page = await mount();
       const query = page.edit("Search query", "Query A", false);
       const pending = createDeferred<unknown>();
@@ -589,6 +633,7 @@ describe("Search settings", () => {
       expect(query.value).toBe("Query B");
       page.expectStatus("Not tested");
       page.expectNoText("Previous transport error", "Search succeeded");
+      expect(toaster.toasts).toHaveLength(0);
       page.setTestResponse(Promise.resolve(searchResult({ content: "New answer" })));
       page.click("Test search");
       await page.settle();
@@ -751,8 +796,14 @@ describe("Search configuration lifecycle", () => {
     const writeStarted = createDeferred<{ raw: string; baseHash: string }>();
     const searchResponse = options.searchResponse ?? Promise.resolve(testResult);
     let statusResponse: Promise<WebSearchStatusResult> | undefined;
+    let configReadError: GatewayRequestError | undefined;
     const responses: Record<string, (params: unknown) => Promise<unknown>> = {
-      "config.get": async () => structuredClone(stored),
+      "config.get": async () => {
+        if (configReadError) {
+          throw configReadError;
+        }
+        return structuredClone(stored);
+      },
       "config.schema": async () => ({ schema, uiHints: {}, version: "test-1", generatedAt: "" }),
       "config.set": (params) => {
         writeStarted.resolve(params as { raw: string; baseHash: string });
@@ -799,11 +850,48 @@ describe("Search configuration lifecycle", () => {
         ),
       writeStarted,
       setStored: (patch: Partial<ConfigSnapshot>) => Object.assign(stored, patch),
+      setConfigReadError: (error: GatewayRequestError) => (configReadError = error),
       setStatusResponse: (next: Promise<WebSearchStatusResult> | undefined) => {
         statusResponse = next;
       },
     };
   }
+
+  it("explains failed reference Save and Cancel without duplicating Search Settings feedback", async () => {
+    const page = await mount();
+    const feedback = page.mountSettingsFeedback();
+    page.click("Use a secret reference: Example API key");
+    const modal = await waitForSolid(() => {
+      const dialog = page.element.querySelector("dialog[open]");
+      expect(dialog).not.toBeNull();
+      return dialog!;
+    });
+    const identifier = modal.querySelector<HTMLInputElement>('input[aria-label="Identifier"]')!;
+    editInput(identifier, "SYNTHETIC_SEARCH_REFERENCE", false);
+    flush();
+    page.click("Save");
+    await page.writeStarted.promise;
+    page.rejectSave();
+    const alert = () => modal.querySelector('.callout[role="alert"]')?.textContent;
+    await waitForSolid(() => {
+      expect(alert()).toContain("The Gateway rejected the save");
+      expect(feedback.getByRole("status").textContent).toContain("Synthetic save rejected");
+      page.expectNoText("Synthetic save rejected");
+    });
+    page.setConfigReadError(
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "Synthetic read failed" }),
+    );
+    page.click("Cancel");
+    await waitForSolid(() => {
+      expect(alert()).toContain("OpenClaw couldn’t reload the configuration");
+      page.expectNoText("Synthetic read failed");
+      page.expectText("Search settings unavailable");
+      expect(page.button("Retry").disabled).toBe(false);
+    });
+    expect(identifier.value).toBe("SYNTHETIC_SEARCH_REFERENCE");
+    expect(page.calls("config.set")).toHaveLength(1);
+    expect(modal.querySelector(".app-toast")).toBeNull();
+  });
 
   it.each([
     { label: "Search endpoint", value: "https://replacement.example.test" },
@@ -856,7 +944,11 @@ describe("Search configuration lifecycle", () => {
     { label: "Search endpoint", phase: "pending reverted" },
     { label: "Example API key", phase: "rejected" },
   ])("blocks tests for a $phase $label save while allowing repair", async ({ label, phase }) => {
+    const toastHost = document.createElement("openclaw-toast-host");
+    document.body.append(toastHost);
+    onTestFinished(() => toastHost.remove());
     const page = await mount();
+    const feedback = phase === "rejected" ? page.mountSettingsFeedback() : null;
     const field = page.edit(label, "synthetic-replacement");
     const committed = page.runtime.flushFormChanges();
     await page.writeStarted.promise;
@@ -871,19 +963,27 @@ describe("Search configuration lifecycle", () => {
       page.rejectSave();
       await committed;
     }
-    flush();
     try {
-      expect(page.runtime.state.configFormDirty).toBe(phase !== "pending reverted");
-      expect(page.testButton().disabled).toBe(true);
+      await waitForSolid(() => {
+        expect(page.runtime.state.configFormDirty).toBe(phase !== "pending reverted");
+        expect(page.testButton().disabled).toBe(true);
+      });
       page.testButton().click();
       expect(page.calls("webSearch.test")).toHaveLength(0);
-      if (phase === "rejected") {
+      if (feedback) {
         await waitForSolid(() => {
           expect(field).toMatchObject({ isConnected: true, disabled: false });
           expect(page.input(label)).toBe(field);
+          expect(feedback.getByRole("status").textContent).toContain("Synthetic save rejected");
         });
-        page.expectText("Synthetic save rejected");
-        expect(page.button("Retry")).toBeDefined();
+        expect(page.element.querySelector('.callout[role="alert"]')).toBeNull();
+        page.expectNoText("Synthetic save rejected");
+        const retry = feedback.getByRole("button", { name: "Retry" });
+        expect(retry).toMatchObject({ disabled: false });
+        retry.click();
+        await waitForSolid(() => expect(page.calls("config.set")).toHaveLength(2));
+        expect(page.calls("config.set")[1]?.[1]).toEqual(page.calls("config.set")[0]?.[1]);
+        expect(toastHost.toasts).toHaveLength(0);
       }
     } finally {
       if (phase !== "rejected") {

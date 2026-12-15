@@ -92,22 +92,6 @@
   font-size: var(--control-ui-text-md);
 }
 
-/* The calendar reads like a select's chevron: same color, stroke, size and inset. */
-.oc-sheet__body input[type="date"] {
-  padding-inline-end: 10px;
-}
-
-.oc-sheet__body input[type="date"]::-webkit-calendar-picker-indicator {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  padding: 0;
-  background: var(--text-tertiary);
-  opacity: 1;
-  mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M8 2v4'/><path d='M16 2v4'/><rect width='18' height='18' x='3' y='4' rx='2'/><path d='M3 10h18'/></svg>")
-    center / contain no-repeat;
-}
-
 /* A customizable select can't ellipsize its own label, so a long value would push the chevron out. */
 @media not (forced-colors: active) {
   .oc-sheet__body .field select:not([multiple], [size]) {

@@ -30,6 +30,7 @@ import {
   isCurrentSessionControllerOperation,
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
+import { supersedeReplyPlanFollowup } from "../../sessions/session-controller.stop-runtime.js";
 import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
@@ -103,6 +104,20 @@ function resolveAcceptedSteerRunId(params: ActiveReplySteerParams): string {
       }) ??
       normalizeOptionalString(params.opts?.runId),
     "steered turn id",
+  );
+}
+
+export function yieldPlanFollowupToQueuedInput(
+  followupRun: FollowupRun,
+  activeReplyOperation: ReplyOperation | undefined,
+): boolean {
+  return (
+    activeReplyOperation !== undefined &&
+    followupRun.currentInboundEventKind !== "room_event" &&
+    (!followupRun.run.inputProvenance ||
+      followupRun.run.inputProvenance.kind === "external_user") &&
+    !hasReplySteeringRequesterMismatch(followupRun, activeReplyOperation) &&
+    supersedeReplyPlanFollowup(activeReplyOperation)
   );
 }
 
@@ -192,10 +207,15 @@ export async function runActiveReplySteer(
     parked.fallback();
     custodyFinished = true;
     const queueCapRejected = recordFollowupAdmission(reason);
+    const supersededPlanFollowup =
+      !queueCapRejected &&
+      isCurrentOwner() &&
+      yieldPlanFollowupToQueuedInput(followupRun, activeReplyOperation);
     diagnosticLogger.warn("steering rejected; applying follow-up policy", {
       reason,
       ...(runtimeReason ? { runtimeReason } : {}),
       ...(error ? { error: error.slice(0, 512) } : {}),
+      ...(supersededPlanFollowup ? { superseded: "plan-followup" } : {}),
       disposition: queueCapRejected ? "skipped-queue-cap" : "followup-policy",
       channel:
         followupRun.originatingChannel ??

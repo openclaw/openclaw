@@ -193,14 +193,13 @@ export async function buildCliAgentSystemPrompt(params: {
   });
 }
 
+export function findCliModelAlias(modelId: string, backend: CliBackendConfig): string | undefined {
+  return backend.modelAliases?.[modelId] || backend.modelAliases?.[modelId.toLowerCase()];
+}
+
 export function normalizeCliModel(modelId: string, backend: CliBackendConfig): string {
   const trimmed = modelId.trim();
-  if (!trimmed) {
-    return trimmed;
-  }
-  return (
-    backend.modelAliases?.[trimmed] || backend.modelAliases?.[trimmed.toLowerCase()] || trimmed
-  );
+  return (trimmed && findCliModelAlias(trimmed, backend)) || trimmed;
 }
 
 export function resolveSystemPromptUsage(params: {

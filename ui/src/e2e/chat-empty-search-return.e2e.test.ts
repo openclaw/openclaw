@@ -318,15 +318,14 @@ suite.define(() => {
     });
   });
 
-  it("reveals the whole matching phrase in a wide Markdown table", async () => {
+  it.each([false, true])("reveals the whole table match (inline equation: %s)", async (math) => {
     await suite.withPage({ viewport: { width: 600, height: 780 } }, async ({ page }) => {
       const headers = Array.from({ length: 10 }, (_, i) => `DeploymentRegion${i}`);
-      const query = "Deployment prod-us-east-1-canary";
-      const table = [
-        headers,
-        headers.map(() => "---"),
-        [...headers.slice(1), "**Deployment** prod-us-east-1-canary"],
-      ];
+      const query = math ? "Closing balance" : "Deployment prod-us-east-1-canary";
+      const value = math
+        ? String.raw`\(\frac{${"x+".repeat(35)}\text{Closing balance}}{2}\)`
+        : "**Deployment** prod-us-east-1-canary";
+      const table = [headers, headers.map(() => "---"), [...headers.slice(1), value]];
       await installMockGateway(page, {
         historyMessages: [
           chatMessage("user", "Compare the regions"),
@@ -335,7 +334,9 @@ suite.define(() => {
       });
       await page.goto(suite.server.baseUrl + "chat");
       const pane = page.locator(".chat-pane-cache__pane--active");
-      const match = pane.getByRole("cell", { name: query, exact: true });
+      const match = math
+        ? pane.locator(".katex-html").getByText(query, { exact: true })
+        : pane.getByRole("cell", { name: query, exact: true });
       await match.waitFor();
       const tableViewport = pane.locator(".markdown-table__viewport");
       await tableViewport.hover();
@@ -357,9 +358,11 @@ suite.define(() => {
             const viewport = cell.closest(".markdown-table__viewport")!;
             const bounds = viewport.getBoundingClientRect();
             const style = getComputedStyle(viewport);
+            const equation = cell.closest(".markdown-math-inline-group")?.getBoundingClientRect();
             return (
               phrase.left >= bounds.left + (Number.parseFloat(style.scrollPaddingLeft) || 0) &&
-              phrase.right <= bounds.right - (Number.parseFloat(style.scrollPaddingRight) || 0)
+              phrase.right <= bounds.right - (Number.parseFloat(style.scrollPaddingRight) || 0) &&
+              (!equation || (phrase.left >= equation.left && phrase.right <= equation.right))
             );
           }),
         )

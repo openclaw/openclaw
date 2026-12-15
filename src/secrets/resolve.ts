@@ -219,6 +219,12 @@ async function resolveProviderRefs({
           }
           return parsed;
         } catch (error) {
+          if (error instanceof SyntaxError) {
+            // oxlint-disable-next-line preserve-caught-error -- Parser errors can contain secret values.
+            throw new Error(
+              `File provider "${providerName}" (secrets.providers.${providerName}.path) is not valid JSON`,
+            );
+          }
           if (error instanceof FsSafeError && error.code === "timeout") {
             throw new Error(`File provider "${providerName}" timed out after ${timeoutMs}ms.`, {
               cause: error,

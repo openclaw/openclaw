@@ -3,11 +3,17 @@ import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
+import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
+import type { ContextEngine } from "../../../context-engine/types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
 } from "../../context-pressure.js";
+import {
+  matchesIdleCompactionHistory,
+  resolveIdleCompactionSource,
+} from "../../prompt-cache-idle-compaction.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -15,10 +21,17 @@ import {
 } from "../../prompt-cache-keep-warm-candidates.js";
 import type { StreamFn } from "../../runtime/index.js";
 import type { WarmCheckpointSummary } from "../../sessions/agent-session-compaction.js";
-import { agentSessionRunWarmCompaction } from "../../sessions/agent-session-types.js";
+import {
+  agentSessionRunWarmCompaction,
+  agentSessionRecoverPreparedCompaction,
+} from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerReadTranscriptEntry,
+} from "../../sessions/session-manager-view-types.js";
 import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { log } from "../logger.js";
@@ -42,9 +55,9 @@ import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
  */
 export function createEngineRequestedCompactionBoundary(params: {
   session: AgentSession;
-  runId: string;
+  runId?: string;
   contextTokenBudget: number;
-  isToolBoundarySafe: () => boolean;
+  isToolBoundarySafe?: () => boolean;
   compactionRequested: () => boolean;
   onRequested: () => void;
 }) {
@@ -64,7 +77,7 @@ export function createEngineRequestedCompactionBoundary(params: {
       params.session.agent.state.messages.findLast((message) => !hasRuntimeContextMarker(message))
         ?.role === "toolResult" &&
       params.session.agent.state.pendingToolCalls.size === 0 &&
-      params.isToolBoundarySafe()
+      params.isToolBoundarySafe?.()
     ) {
       params.onRequested();
       throw new RequestBoundaryCompactedSignal();
@@ -85,29 +98,16 @@ export function createEngineRequestedCompactionBoundary(params: {
   };
 }
 
-/**
- * The boundary compacts with a warm text summary: the session's next request plus one
- * summarize instruction. Context engines and memory-flush runs keep their own owners.
- */
-export function requestBoundaryOwnsCompaction(params: {
-  compactionEnabled: boolean;
-  contextEngineOwnsCompaction?: boolean;
-  operation?: string;
-  trigger?: string;
-}): boolean {
-  return (
-    params.compactionEnabled &&
-    !params.contextEngineOwnsCompaction &&
-    params.operation !== "settled-tool-finalization" &&
-    params.trigger !== "memory"
-  );
-}
-
 /** One attempt-local boundary, called only after the normal prompt projections have settled. */
 export function createRequestBoundaryCompaction(params: {
   session: AgentSession;
   contextTokenBudget: number;
   reserveTokens: number;
+  engineRequest?: {
+    owner: Pick<ContextEngine, "info">;
+    compactionRequested: () => boolean;
+    onRequested: () => void;
+  };
   maxOutputTokens?: number;
   runId?: string;
   /** Soft fallbacks and text commits may stop only where the tool batch can continue. */
@@ -139,9 +139,24 @@ export function createRequestBoundaryCompaction(params: {
   options: Parameters<StreamFn>[2],
   requestAnchor?: MeasuredRequestContext,
   fixedTokenPressure?: FixedRequestTokenPressure,
+  assembledView?: ReturnType<typeof captureSessionModelContextView>,
 ) => Promise<void> {
   let failed = false;
-  return async (streamFn, model, context, options, requestAnchor, fixedTokenPressure) => {
+  const engineBoundary =
+    params.engineRequest &&
+    createEngineRequestedCompactionBoundary({ ...params, ...params.engineRequest });
+  return async (
+    streamFn,
+    model,
+    context,
+    options,
+    requestAnchor,
+    fixedTokenPressure,
+    assembledView,
+  ) => {
+    if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
+      return engineBoundary(streamFn, model, context, options, requestAnchor, fixedTokenPressure);
+    }
     if (params.session.isCompacting) {
       return undefined;
     }
@@ -202,40 +217,19 @@ export function createRequestBoundaryCompaction(params: {
         ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
         : maintenance.estimatedPromptTokens,
     );
+    const { agentId, sessionKey } = params.postCompaction ?? {};
+    const idleKey =
+      agentId && sessionKey ? promptCacheKeepWarmCandidateKey(agentId, sessionKey) : undefined;
     // A commit ends this attempt so its retry starts from the compacted transcript; the loop
     // still holds the uncompacted context. Returns only when nothing was committed.
-    const compact = async (
-      summary: WarmCheckpointSummary | undefined,
+    const finishCompaction = async (
+      compacted: { result: PromptCacheIdleCompaction["result"]; tokensAfter: number },
       idle?: PromptCacheIdleCompaction,
-    ): Promise<void> => {
-      const hooks =
-        params.hookContext || params.postCompaction
-          ? await import("../compaction-hooks.js")
-          : undefined;
-      if (params.hookContext) {
-        await hooks!.runCompactionHooks({
-          ...params.hookContext,
-          assertActive,
-          phase: "before",
-          metrics: {
-            messageCountOriginal: context.messages.length,
-            messageCountBefore: context.messages.length,
-            tokenCountOriginal: outgoing.estimatedPromptTokens,
-            tokenCountBefore: outgoing.estimatedPromptTokens,
-          },
-        });
-      }
-      // Every summary request, warm or cold, runs under the compaction timeout.
-      const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
-        timeoutMs: params.timeoutMs,
-        hooksHandled: Boolean(params.hookContext),
-        ...(idle ? { precomputed: idle.result } : {}),
-      });
-      assertActive();
-      if (!compacted) {
-        return;
-      }
+    ) => {
       if (idle) {
+        if (idleKey) {
+          promptCacheKeepWarmState.held.discard(idleKey, idle);
+        }
         log.info("Idle compaction applied", {
           precomputed: true,
           sessionKey: params.postCompaction?.sessionKey,
@@ -245,10 +239,12 @@ export function createRequestBoundaryCompaction(params: {
         });
       }
       if (params.postCompaction) {
-        await hooks!.runPostCompactionSideEffects({ ...params.postCompaction, assertActive });
+        const { runPostCompactionSideEffects } = await import("../compaction-hooks.js");
+        await runPostCompactionSideEffects({ ...params.postCompaction, assertActive });
       }
       if (params.hookContext) {
-        await hooks!.runCompactionHooks({
+        const { runCompactionHooks } = await import("../compaction-hooks.js");
+        await runCompactionHooks({
           ...params.hookContext,
           assertActive,
           phase: "after",
@@ -264,41 +260,134 @@ export function createRequestBoundaryCompaction(params: {
       params.onCompacted();
       throw new RequestBoundaryCompactedSignal();
     };
+    const compact = async (
+      summary: WarmCheckpointSummary | undefined,
+      idle?: PromptCacheIdleCompaction,
+    ): Promise<void> => {
+      if (params.hookContext) {
+        const { runCompactionHooks } = await import("../compaction-hooks.js");
+        await runCompactionHooks({
+          ...params.hookContext,
+          assertActive,
+          phase: "before",
+          metrics: {
+            messageCountOriginal: context.messages.length,
+            messageCountBefore: context.messages.length,
+            tokenCountOriginal: outgoing.estimatedPromptTokens,
+            tokenCountBefore: outgoing.estimatedPromptTokens,
+          },
+        });
+      }
+      // Every summary request, warm or cold, runs under the compaction timeout.
+      const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
+        timeoutMs: params.timeoutMs,
+        hooksHandled: Boolean(params.hookContext),
+        ...(idle ? { precomputed: idle } : {}),
+      });
+      assertActive();
+      if (!compacted) {
+        return;
+      }
+      await finishCompaction(compacted, idle);
+    };
     // Keep-warm's idle summary applies once, to the first request after the cache went cold,
     // while the branch still ends at the reply it summarized plus input that arrived since.
-    const { agentId, sessionKey } = params.postCompaction ?? {};
-    const idleKey =
-      agentId && sessionKey ? promptCacheKeepWarmCandidateKey(agentId, sessionKey) : undefined;
-    const idle = idleKey ? promptCacheKeepWarmState.held.get(idleKey) : undefined;
+    const manager = params.session.sessionManager;
+    const idle = idleKey
+      ? promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())
+      : undefined;
     if (idleKey && idle) {
-      promptCacheKeepWarmState.held.delete(idleKey);
-      const branch = params.session.sessionManager.getBranch();
-      const anchorIndex = branch.findIndex((entry) => entry.id === idle.anchorEntryId);
-      const stale =
-        anchorIndex < 0 ||
-        !branch.some((entry) => entry.id === idle.result.firstKeptEntryId) ||
-        branch
-          .slice(anchorIndex + 1)
-          .some(
-            (entry) =>
-              entry.type === "compaction" ||
-              entry.type === "reset" ||
-              entry.type === "model_change" ||
-              (entry.type === "message" && entry.message.role === "assistant"),
-          ) ||
+      const requestView = captureSessionModelContextView(manager);
+      const isAssembledHistoryCurrent = () =>
+        assembledView?.isCurrent(manager, (id) => {
+          const entry = manager[sessionManagerReadTranscriptEntry](id);
+          return entry?.type === "custom" &&
+            (entry.customType === "openclaw.system-prompt" ||
+              entry.customType === "openclaw.cache-ttl")
+            ? entry.parentId
+            : undefined;
+        });
+      let source: Awaited<ReturnType<typeof resolveIdleCompactionSource>>;
+      const matchesHistory = () =>
+        matchesIdleCompactionHistory(
+          idle,
+          source,
+          manager,
+          manager[sessionManagerReadTranscriptBranch](),
+        );
+      const discard = () => {
+        promptCacheKeepWarmState.held.discard(idleKey, idle);
+      };
+      const checkRequest = () => {
+        assertActive();
+        if (!requestView.isCurrent(manager) || isAssembledHistoryCurrent() === false) {
+          if (!matchesHistory()) {
+            discard();
+          }
+          params.onCompacted();
+          throw new RequestBoundaryCompactedSignal();
+        }
+      };
+      const readSourceAndCheckRequest = async (justReloaded = false) => {
+        const lookup = resolveIdleCompactionSource(idle, manager, requestOptions.signal);
+        if (lookup instanceof Promise) {
+          source = await lookup;
+          checkRequest();
+        } else {
+          source = lookup;
+        }
+        if (
+          (lookup instanceof Promise || (!justReloaded && !matchesHistory())) &&
+          manager.getSessionTarget()
+        ) {
+          await manager.reloadPersistedTranscriptAsync(requestOptions.signal);
+        }
+        checkRequest();
+      };
+      const reconcile = async () => {
+        await manager.reloadPersistedTranscriptAsync(requestOptions.signal);
+        if (idle.pendingAppend) {
+          assertActive();
+          const recovered = await params.session[agentSessionRecoverPreparedCompaction](
+            idle,
+            Boolean(params.hookContext),
+            requestOptions.signal,
+          );
+          assertActive();
+          if (recovered) {
+            await finishCompaction(recovered, idle);
+          }
+        }
+        await readSourceAndCheckRequest(true);
+        if (!matchesHistory()) {
+          discard();
+        }
+      };
+      if (idle.applicationAttempted) {
+        await reconcile();
+      }
+      const ineligible =
         model.provider !== idle.route.provider ||
         model.id !== idle.route.model ||
+        params.authProfileId !== idle.route.authProfileId ||
+        params.postCompaction?.config?.agents?.defaults?.compaction?.enabled === false ||
         params.isToolBoundarySafe?.() !== true ||
-        // Turning keep-warm or idle compaction off also drops a summary held before the change.
         params.postCompaction?.config?.agents?.defaults?.promptCacheKeepWarm === false ||
-        params.postCompaction?.config?.agents?.defaults?.compaction?.idle !== true;
-      if (stale || Date.now() <= idle.endedAt + idle.ttlMs) {
+        params.postCompaction?.config?.agents?.defaults?.compaction?.idle === false;
+      if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
+        await readSourceAndCheckRequest();
+      }
+      const stale = ineligible || !matchesHistory();
+      if (stale || Date.now() <= idle.expiresAt) {
+        checkRequest();
+        discard();
         log.debug(
           `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
         );
-      } else {
-        // Nothing committed: the normal threshold check below still runs.
+      } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
+        idle.applicationAttempted = true;
         await compact(undefined, idle);
+        await reconcile();
       }
     }
     if (conservativeInputTokens < softTriggerTokens) {

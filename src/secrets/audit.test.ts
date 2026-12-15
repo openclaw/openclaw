@@ -198,6 +198,28 @@ describe("secrets audit", () => {
     await fs.rm(fixture.rootDir, { recursive: true, force: true });
   });
 
+  it("keeps malformed file provider contents out of audit findings", async () => {
+    const filePath = path.join(fixture.rootDir, "secrets.json");
+    await fs.writeFile(filePath, '{"openai": Plainsyntheticpw4471}', { mode: 0o600 });
+    await writeConfig({
+      secrets: {
+        providers: { vault: { source: "file", path: filePath, mode: "json" } },
+      },
+      ...modelsConfig(modelProvider({ source: "file", provider: "vault", id: "/openai" })),
+    });
+
+    const report = await audit();
+    expect(report.findings).toEqual([
+      expect.objectContaining({
+        code: "REF_UNRESOLVED",
+        jsonPath: "models.providers.openai.apiKey",
+        message:
+          'Failed to resolve file:vault:/openai (File provider "vault" (secrets.providers.vault.path) is not valid JSON).',
+      }),
+    ]);
+    expect(JSON.stringify(report)).not.toContain("Plainsynth");
+  });
+
   describe("store SecretRef resolution", () => {
     const config = (alias: string, source: "env" | "store") => ({
       secrets: { providers: { [alias]: { source } } },

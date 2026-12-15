@@ -9,6 +9,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { isSystemEventStoreCurrent } from "../infra/system-event-ownership.js";
 import {
+  enqueueDeferredSystemEventEntry,
   enqueueSystemEventEntry,
   peekSystemEventEntries,
   type SystemEvent,
@@ -159,7 +160,17 @@ export function enqueueSessionStateNotice(params: {
     return;
   }
   const storePath = params.watcherStorePath ?? null;
-  const occurrence = enqueueSystemEventEntry(
+  // An accepted notice will refill this store's durable backlog when it is acknowledged.
+  const enqueue =
+    params.queueOnly &&
+    peekSystemEventEntries(params.watcherSessionKey).some(
+      (event) =>
+        event.sessionStorePath === storePath &&
+        Boolean(event.contextKey && decodeSessionStateNoticeContextKey(event.contextKey)),
+    )
+      ? enqueueDeferredSystemEventEntry
+      : enqueueSystemEventEntry;
+  const occurrence = enqueue(
     sessionStateNoticeText(params.targetSessionKey, params.lastSeenSequence),
     {
       sessionKey: params.watcherSessionKey,

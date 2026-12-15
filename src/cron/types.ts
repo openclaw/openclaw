@@ -353,8 +353,12 @@ type CronExternalContent = {
 // disable/remove/replace, fencing same-schedule ABA admission.
 export type CronJobState = Omit<
   CronJobWire["state"],
-  "deliverySuppressionReason" | "lastStatus"
+  "admissionDeferred" | "deliverySuppressionReason" | "lastStatus"
 > & {
+  admissionDeferred?: NonNullable<CronJobWire["state"]["admissionDeferred"]> & {
+    /** Store-private first eligible time, retained across admission retries. */
+    activeHoursEligibleAtMs?: number;
+  };
   /** Exact startup catch-up slot protected from future-slot repair across restarts. */
   startupCatchupAtMs?: number;
   /** Exact paced completion slot protected from future-slot repair until consumed. */

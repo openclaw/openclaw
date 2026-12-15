@@ -1,3 +1,4 @@
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 // Whatsapp tests cover approval reactions plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -92,6 +93,7 @@ function buildReactionMessage(params: {
 
 describe("WhatsApp approval reactions", () => {
   beforeEach(() => {
+    whatsappRuntime.setWhatsAppRuntime(createPluginRuntimeMock());
     reactionStores.forEach((store) => store.clearForTest());
     resolverMocks.resolveWhatsAppApproval.mockReset();
     resolverMocks.resolveWhatsAppApproval.mockResolvedValue({
@@ -249,9 +251,60 @@ describe("WhatsApp approval reactions", () => {
         channel: "whatsapp",
         accountId: "default",
         senderId: "+15551230000",
+        conversationId: "120363401234567890@g.us",
       });
     },
   );
+
+  it.each([
+    { name: "DM wildcard", allowFrom: ["*"], groupPolicy: "allowlist", allowed: false },
+    {
+      name: "mixed approvers",
+      allowFrom: ["*", "+15551230000"],
+      groupPolicy: "allowlist",
+      allowed: false,
+    },
+    { name: "open group", allowFrom: ["*"], groupPolicy: "open", allowed: true },
+  ] as const)("applies group sender policy with $name", async (testCase) => {
+    const remoteJid = "120363401234567890@g.us";
+    await registerExecApprovalTarget({ remoteJid });
+    const cfg = {
+      channels: {
+        whatsapp: {
+          allowFrom: [...testCase.allowFrom],
+          groupPolicy: testCase.groupPolicy,
+          groupAllowFrom: ["+15551230000"],
+        },
+      },
+    };
+    const react = (sender: string) =>
+      maybeResolveWhatsAppApprovalReaction({
+        cfg,
+        accountId: "default",
+        msg: buildReactionMessage({ remoteJid, participant: `${sender}@s.whatsapp.net` }),
+        resolveInboundJid: resolveJidToE164,
+      });
+    await expect(react("15551230001")).resolves.toBe(true);
+    if (!testCase.allowed) {
+      expect(resolverMocks.resolveWhatsAppApproval).not.toHaveBeenCalled();
+      await expect(
+        resolveWhatsAppApprovalReactionTargetWithPersistence({
+          accountId: "default",
+          remoteJid,
+          messageId: "approval-message",
+          reactionKey: "👍",
+        }),
+      ).resolves.not.toBeNull();
+      await expect(react("15551230000")).resolves.toBe(true);
+    }
+    expect(resolverMocks.resolveWhatsAppApproval).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        conversationId: remoteJid,
+        senderId: testCase.allowed ? "+15551230001" : "+15551230000",
+        decision: "allow-once",
+      }),
+    );
+  });
 
   it("consumes a losing reaction binding and reports the canonical first answer", async () => {
     await registerExecApprovalTarget({
@@ -320,6 +373,7 @@ describe("WhatsApp approval reactions", () => {
       channel: "whatsapp",
       accountId: "default",
       senderId: "+15551230001",
+      conversationId: "276853659042038@lid",
     });
   });
 
@@ -385,8 +439,28 @@ describe("WhatsApp approval reactions", () => {
       channel: "whatsapp",
       accountId: "default",
       senderId: testCase.actorId,
+      conversationId: testCase.storedRemoteJid,
     });
   });
+
+  it.each(["15551230000@s.whatsapp.net", "120363401234567891@g.us"])(
+    "does not settle a group reaction against a different chat: %s",
+    async (reactionRemoteJid) => {
+      await registerExecApprovalTarget({ remoteJid: reactionRemoteJid });
+      const handled = await maybeResolveWhatsAppApprovalReaction({
+        cfg: approvalConfig(["*"]),
+        accountId: "default",
+        msg: buildReactionMessage({
+          remoteJid: "120363401234567890@g.us",
+          reactionRemoteJid,
+          participant: "15551230000@s.whatsapp.net",
+        }),
+        resolveInboundJid: resolveJidToE164,
+      });
+      expect(handled).toBe(false);
+      expect(resolverMocks.resolveWhatsAppApproval).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not use a group reaction actor as a direct-chat target candidate", async () => {
     await registerExecApprovalTarget({ remoteJid: "15551230000@s.whatsapp.net" });

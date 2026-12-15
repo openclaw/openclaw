@@ -84,18 +84,38 @@ describe("mobile publication review", () => {
     expect(onConfirm).toHaveBeenCalledOnce();
   });
 
-  it("keeps recovery available without exposing the current branch for an unknown result", () => {
-    const onPublish = vi.fn();
-    render({
-      publication: publication({ locked: true, onPublish }),
-      branch: sessionBranch(),
-    });
-    locked();
-    text(["The outcome is unknown."]);
-    expect(query('[aria-haspopup="menu"]')).toBeNull();
-    expect(onPublish).not.toHaveBeenCalled();
-    expect(action().disabled).toBe(false);
-  });
+  it.each(["enabled", "absent", "disabled"] as const)(
+    "describes an unknown result without requiring an available retry (%s)",
+    (retry) => {
+      const onPublish = vi.fn();
+      render({
+        publication: publication({
+          locked: true,
+          selection: {
+            source: "personal",
+            account: interrupted.confirmation.account,
+            generation: interrupted.confirmation.generation,
+          },
+          canPublishPersonal: retry !== "absent",
+          onPublish: retry === "absent" ? undefined : onPublish,
+          personalReady: retry !== "disabled",
+        }),
+        branch: sessionBranch(),
+      });
+      locked();
+      text([
+        "OpenClaw can’t confirm whether GitHub completed the publication. If you select Retry publication, it uses the original request and account.",
+      ]);
+      expect(query('[aria-haspopup="menu"]')).toBeNull();
+      expect(onPublish).not.toHaveBeenCalled();
+      if (retry === "absent") {
+        expect(query(".chat-pr__create")).toBeNull();
+      } else {
+        expect(action().textContent?.trim()).toBe("Retry publication");
+        expect(action().disabled).toBe(retry === "disabled");
+      }
+    },
+  );
 
   it("offers recovery instead of account changes when the options are unavailable", () => {
     const onSelect = vi.fn();

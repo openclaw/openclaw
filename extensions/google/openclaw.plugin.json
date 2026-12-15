@@ -83,6 +83,7 @@
         "api": "google-generative-ai",
         "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
         "family": "google",
+        "defaultUtilityModel": "gemini-3.5-flash-lite",
         "models": [
           {
             "id": "gemini-4-argon",

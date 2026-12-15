@@ -21,6 +21,12 @@ import {
   SessionVisibilitySchema,
 } from "./sessions-sharing-values.js";
 
+const SessionYieldWaitReasonSchema = Type.Union([
+  Type.Literal("children"),
+  Type.Literal("background-command"),
+  Type.Literal("message"),
+]);
+
 /** Existing directory on a paired session host; never a Gateway-owned checkout. */
 export const SessionDeviceFolderSchema = closedObject({
   deviceId: NonEmptyString,
@@ -206,6 +212,9 @@ export const SessionRowSchema = Type.Object(
     /** Running background exec processes; absent when none remain. */
     backgroundProcessCount: Type.Optional(Type.Integer({ minimum: 1 })),
     waitingForBackgroundProcess: Type.Optional(Type.Boolean()),
+    yieldWaitReasons: Type.Optional(
+      Type.Array(SessionYieldWaitReasonSchema, { minItems: 1, maxItems: 3 }),
+    ),
     lastRunError: Type.Optional(Type.String()),
     suppressErrorNotice: Type.Optional(Type.Boolean()),
     providerReview: Type.Optional(SessionProviderReviewProjectionSchema),
@@ -322,6 +331,7 @@ export const SessionRowSchema = Type.Object(
     totalTokensFresh: Type.Optional(Type.Boolean()),
     contextTokens: Type.Optional(Type.Number()),
     estimatedCostUsd: Type.Optional(Type.Number()),
+    promptCacheExpiresAt: Type.Optional(Type.Number()),
     model: Type.Optional(Type.String()),
     modelProvider: Type.Optional(Type.String()),
     /** Prepared catalog name for the selected model, not the model serving a run. */

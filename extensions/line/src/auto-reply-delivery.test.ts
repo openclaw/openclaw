@@ -254,22 +254,12 @@ describe("deliverLineAutoReply", () => {
     );
   });
 
-  it("delivers a bare audio URL through the shared media builder", async () => {
-    const { buildMediaMessage, replyMessageLine, pushMessagesLine } = createMediaDeps();
+  it("delivers a bare audio URL as an audio reply", async () => {
+    const { replyMessageLine, pushMessagesLine } = createMediaDeps();
 
     const result = await deliverMedia("https://example.com/voice.m4a");
 
     expect(result.status).toBe("delivered");
-    expect(buildMediaMessage).toHaveBeenCalledWith(
-      "https://example.com/voice.m4a",
-      {
-        mediaKind: undefined,
-        previewImageUrl: undefined,
-        durationMs: undefined,
-        trackingId: undefined,
-      },
-      "line:user:1",
-    );
     expect(replyMessageLine).toHaveBeenCalledExactlyOnceWith(
       ...replyArgs([
         { type: "audio", originalContentUrl: "https://example.com/voice.m4a", duration: 60_000 },

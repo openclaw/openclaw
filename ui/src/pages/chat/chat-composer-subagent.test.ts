@@ -708,6 +708,9 @@ describe("subagent composer", () => {
       const banner = container.querySelector(".agent-chat__disabled-banner");
       const navigate = banner?.querySelector<HTMLButtonElement>("button");
       expect(navigate?.disabled).toBe(lineage === null);
+      expect(navigate?.getAttribute("title")).toBe(
+        lineage === null ? "OpenClaw doesn’t have a link to the parent session." : null,
+      );
       if (parentLoaded) {
         expect(banner?.textContent).toContain("Investigation request");
         navigate?.click();

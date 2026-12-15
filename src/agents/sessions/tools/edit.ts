@@ -201,7 +201,7 @@ export function createEditTool(
             ) {
               return textResult<EditToolDetails>(
                 `Successfully replaced ${editCount} block(s) in ${path}.`,
-                { changed: true, diff: "", patch: "" },
+                { changed: true, diff: "" },
               );
             }
             if (normalizedError.message.includes(EDIT_MISMATCH_MESSAGE)) {

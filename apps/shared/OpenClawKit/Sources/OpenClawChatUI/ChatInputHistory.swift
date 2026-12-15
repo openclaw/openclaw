@@ -347,11 +347,12 @@ extension OpenClawChatViewModel {
         }
         self.inputHistoriesBySession[currentKey, default: ChatInputHistory()].resetNavigation()
         self.inputHistoriesBySession[nextKey, default: ChatInputHistory()].resetNavigation()
-        self.replyTarget = nil
+        self.savedReplyTargetsBySession[currentKey] = self.replyTarget
     }
 
     func restoreComposerAfterSessionSwitch() {
         let key = self.composerSessionKey(for: self.sessionKey)
+        self.replyTarget = self.savedReplyTargetsBySession.removeValue(forKey: key)
         guard self.composerDraftStore != nil else {
             self.applyRecalledInput(self.draftsBySession[key] ?? "", advancesRevision: false)
             return

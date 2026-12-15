@@ -32,7 +32,7 @@ export async function getServiceActionPreflightFailure(
         () => readConfigFileSnapshot({ observe: false }),
         "start",
         (value) => value,
-        json,
+        { json },
       );
     } else {
       snapshot = await readConfigFileSnapshot({

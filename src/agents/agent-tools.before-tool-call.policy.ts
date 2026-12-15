@@ -24,6 +24,7 @@ import type {
 } from "../plugins/types.js";
 import { isPlainObject } from "../utils.js";
 import {
+  cancelPendingToolApproval,
   mergeParamsWithApprovalOverrides,
   resolveBeforeToolCallApprovalOutcome,
 } from "./agent-tools.before-tool-call.approval.js";
@@ -109,6 +110,7 @@ export async function runBeforeToolCallHookForRun(
       args.ctx?.cwd || args.ctx?.sandbox
         ? {
             ...(args.ctx.cwd ? { cwd: args.ctx.cwd } : {}),
+            ...(args.ctx.remoteCwd ? { remoteCwd: true } : {}),
             ...(args.ctx.sandbox ? { sandbox: args.ctx.sandbox } : {}),
             ...(args.signal ? { signal: args.signal } : {}),
           }
@@ -388,15 +390,43 @@ export async function runBeforeToolCallHookForRun(
       };
       const didReEvaluateTrustedPolicies = shouldRunTrustedPolicies && hookMutatedParams;
       if (didReEvaluateTrustedPolicies) {
-        const outcome = await evaluatePostHookCandidate(postHookCandidateParams);
+        const ordinary = hookResult?.requireApproval;
+        let snapshot: unknown;
+        let outcome: HookOutcome;
+        try {
+          if (ordinary) {
+            snapshot = cloneHookIsolationValue("before_tool_call", postHookCandidateParams);
+          }
+          outcome = await evaluatePostHookCandidate(postHookCandidateParams);
+        } catch (err) {
+          if (ordinary) {
+            cancelPendingToolApproval(ordinary);
+          }
+          throw err;
+        }
         if (outcome.blocked) {
+          if (ordinary) {
+            cancelPendingToolApproval(ordinary);
+          }
           return outcome;
         }
         if (outcome.deferredApproval) {
-          if (hookResult?.requireApproval) {
-            outcome.deferredApproval.followingApproval = hookResult.requireApproval;
+          if (ordinary) {
+            outcome.deferredApproval.followingApproval = ordinary;
+            outcome.deferredApproval.followingApprovalParams = snapshot;
           }
           return outcome;
+        }
+        if (ordinary && !isDeepStrictEqual(snapshot, outcome.params)) {
+          cancelPendingToolApproval(ordinary);
+          return {
+            blocked: true,
+            kind: "failure",
+            disposition: "blocked",
+            deniedReason: "plugin-approval",
+            reason: "Tool parameters changed after ordinary approval request",
+            params: snapshot,
+          };
         }
         postHookCandidateParams = outcome.params;
         finalApprovalResolution = outcome.approvalResolution ?? finalApprovalResolution;

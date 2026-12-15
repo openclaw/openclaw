@@ -115,7 +115,7 @@ suite.define(() => {
       const retry = initialTurn.getByRole("button", { name: "Retry queued message" });
       await retry.waitFor({ state: "visible" });
       await pollLocatorText(initialTurn.locator(".chat-send-status")).toContain("Not sent");
-      const alert = page.getByRole("alert").filter({ hasText: "Couldn’t start this session" });
+      const alert = page.getByRole("alert").filter({ hasText: "Session setup needs attention" });
       await alert.waitFor({ state: "visible" });
       await alert.locator("summary").click();
       const details = alert.locator(".lazy-view-error__detail");
@@ -162,7 +162,7 @@ suite.define(() => {
       const messageId = "late-active-first-turn";
       const message = "Continue the saved cloud task";
       const diagnostic =
-        "Device setup is still in progress. Retry to check the existing device. Your message hasn’t been sent.";
+        "Device setup was still in progress at the last check. Your message hasn’t been sent. Retry checks setup first.";
       const placement = activePlacement("late-active-retry", "/workspace/cloud-proof");
       const sessions = createdSessionListResult(sessionKey);
       const session = { ...sessions.sessions[0], sessionId, placement };
@@ -206,7 +206,8 @@ suite.define(() => {
       await pollLocatorText(initialTurn.locator(".chat-send-status")).toContain("Not sent");
       const alert = page.getByRole("alert").filter({ hasText: diagnostic });
       await alert.waitFor({ state: "visible" });
-      await pollLocatorText(alert).toContain("Couldn’t start this session");
+      await pollLocatorText(alert).toContain("Session setup needs attention");
+      expect(await alert.textContent()).not.toContain("Couldn’t start this session");
       expect(await composer.isDisabled()).toBe(false);
       await composer.fill("Follow-up waiting for startup recovery");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);

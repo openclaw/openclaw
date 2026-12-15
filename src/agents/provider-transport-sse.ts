@@ -10,21 +10,17 @@ const SSE_NONOK_BODY_MAX_BYTES = 64 * 1024;
 
 /** Max decoded characters buffered while waiting for the next SSE event boundary. */
 const SSE_SANITIZE_BUFFER_MAX_CHARS = 16 * 1024 * 1024;
+const SSE_SANITIZE_BATCH_MAX_CHARS = 32 * 1024;
+const SSE_EVENT_DELIMITER = /\r\n\r\n|\n\n|\r\r/g;
+const SSE_READABLE_DATA_FIELD = /(?:^|[\r\n])data:[^\S\r\n]*\S/u;
 
 export function hasReadableSseData(block: string): boolean {
-  return block
-    .split(/\r\n|\n|\r/)
-    .some((line) => line.startsWith("data:") && line.slice("data:".length).trim().length > 0);
+  return SSE_READABLE_DATA_FIELD.test(block);
 }
 
-export function findSseEventBoundary(
-  buffer: string,
-  startIndex = 0,
-): { index: number; length: number } | undefined {
-  const delimiter = /\r\n\r\n|\n\n|\r\r/g;
-  delimiter.lastIndex = startIndex;
-  const match = delimiter.exec(buffer);
-  return match ? { index: match.index, length: match[0].length } : undefined;
+export function findSseEventEnd(buffer: string, startIndex = 0): number {
+  SSE_EVENT_DELIMITER.lastIndex = startIndex;
+  return SSE_EVENT_DELIMITER.test(buffer) ? SSE_EVENT_DELIMITER.lastIndex : -1;
 }
 
 export async function cancelReaderBestEffort(
@@ -108,27 +104,38 @@ export function prepareOpenAISdkSseResponse(
   let bomBytes = 0;
 
   const enqueueSanitized = (controller: ReadableStreamDefaultController<Uint8Array>): boolean => {
-    for (;;) {
-      const boundary = findSseEventBoundary(buffer, scanOffset);
-      if (!boundary) {
-        // A delimiter can straddle chunks; only its last three characters need revisiting.
-        scanOffset = Math.max(0, buffer.length - 3);
-        if (buffer.length > SSE_SANITIZE_BUFFER_MAX_CHARS) {
-          throw new Error(
-            `SSE response exceeded max buffer size (${SSE_SANITIZE_BUFFER_MAX_CHARS} chars) without event boundary`,
-          );
-        }
-        return false;
+    let consumed = 0;
+    let batch = "";
+    // Batch only the complete events already buffered from the upstream read.
+    while (!batch || consumed < SSE_SANITIZE_BATCH_MAX_CHARS) {
+      const end = findSseEventEnd(buffer, scanOffset);
+      if (end === -1) {
+        break;
       }
-      const block = buffer.slice(0, boundary.index + boundary.length);
-      buffer = buffer.slice(boundary.index + boundary.length);
-      scanOffset = 0;
+      if (batch && end > SSE_SANITIZE_BATCH_MAX_CHARS) {
+        break;
+      }
+      const block = buffer.slice(consumed, end);
+      scanOffset = consumed = end;
       // OpenAI's SDK tries to JSON.parse event-only or blank-data SSE messages.
       if (hasReadableSseData(block)) {
-        controller.enqueue(encoder.encode(block));
-        return true;
+        batch += block;
       }
     }
+    buffer = buffer.slice(consumed);
+    if (batch) {
+      scanOffset = 0;
+      controller.enqueue(encoder.encode(batch));
+      return true;
+    }
+    // A delimiter can straddle chunks; only its last three characters need revisiting.
+    scanOffset = Math.max(0, buffer.length - 3);
+    if (buffer.length > SSE_SANITIZE_BUFFER_MAX_CHARS) {
+      throw new Error(
+        `SSE response exceeded max buffer size (${SSE_SANITIZE_BUFFER_MAX_CHARS} chars) without event boundary`,
+      );
+    }
+    return false;
   };
 
   const body = new ReadableStream<Uint8Array>({

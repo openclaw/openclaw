@@ -483,7 +483,7 @@ describe("plugin service registration identity", () => {
 });
 
 describe("typed hook registration diagnostics", () => {
-  it("ignores non-finite typed hook priorities and emits a registration warning", () => {
+  it("warns on NaN and preserves infinite priorities", () => {
     const { builder, createRecord } = createRegistrationFixture();
     const record = createRecord("bad-priority-plugin");
     builder.registerTypedHook(record, "before_tool_call", () => undefined, {
@@ -498,19 +498,14 @@ describe("typed hook registration diagnostics", () => {
 
     expect(builder.registry.typedHooks.map((hook) => hook.priority)).toEqual([
       undefined,
-      undefined,
+      Number.POSITIVE_INFINITY,
       10,
     ]);
     expect(builder.registry.diagnostics).toEqual([
       expect.objectContaining({
         pluginId: record.id,
         level: "warn",
-        message: 'typed hook "before_tool_call" ignores non-finite priority (NaN)',
-      }),
-      expect.objectContaining({
-        pluginId: record.id,
-        level: "warn",
-        message: 'typed hook "before_tool_call" ignores non-finite priority (Infinity)',
+        message: 'typed hook "before_tool_call" ignores invalid priority',
       }),
     ]);
   });

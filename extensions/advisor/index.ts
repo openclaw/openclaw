@@ -35,6 +35,8 @@ type Session = {
   toolCalls: number;
   since: number;
   review?: AbortController;
+  deadline?: ReturnType<PluginServiceSchedulerV1["schedule"]>;
+  active: boolean;
   /** The correction already delivered to this run; the next review must not repeat it. */
   lastCorrection?: string;
   /** Started tool calls without a result; a fork taken now would misreport them. */
@@ -42,7 +44,11 @@ type Session = {
 };
 
 function cancelReview(session: Session | undefined, reason: string) {
-  session?.review?.abort(new DOMException(reason, "AbortError"));
+  if (session) {
+    session.active = false;
+    session.deadline?.cancel();
+    session.review?.abort(new DOMException(reason, "AbortError"));
+  }
 }
 
 /** The model decides; code only reads the reply's shape. `undefined` means malformed. */
@@ -168,11 +174,21 @@ export default definePluginEntry({
       );
     }
 
+    function scheduleDeadline(run: AdmittedRun, session: Session) {
+      if (everyMs > 0 && session.active && scheduler && !scheduler.signal.aborted) {
+        session.deadline = scheduler.schedule({
+          id: `deadline:${run.sessionKey}`,
+          atMs: session.since + everyMs,
+          run: () => maybeReview(run),
+        });
+      }
+    }
+
     function maybeReview(run: AdmittedRun) {
       const session = sessions.get(run.sessionKey);
       // Codex fills a missing tool output with a synthetic "aborted" result in forks, so a due
       // review waits until every started call has its real result.
-      if (!session || session.review || session.pending.size > 0 || !scheduler) {
+      if (!session?.active || session.review || session.pending.size > 0 || !scheduler) {
         return;
       }
       const due =
@@ -188,7 +204,7 @@ export default definePluginEntry({
         id: `review:${run.sessionKey}`,
         delayMs: 0,
         run: async () => {
-          if (session.review !== cancel) {
+          if (session.review !== cancel || cancel.signal.aborted) {
             return;
           }
           // A call may have started since this review was queued; stay due and retry at its result.
@@ -196,11 +212,13 @@ export default definePluginEntry({
             session.review = undefined;
             return;
           }
+          session.deadline?.cancel();
           session.toolCalls = 0;
           session.since = Date.now();
           await review(run.sessionKey, session, cancel.signal).finally(() => {
             if (session.review === cancel) {
               session.review = undefined;
+              scheduleDeadline(run, session);
             }
           });
         },
@@ -271,11 +289,14 @@ export default definePluginEntry({
           const session = sessions.get(run.sessionKey);
           // A new user turn makes advice about the previous one stale.
           cancelReview(session, "new_user_turn");
-          sessions.set(run.sessionKey, {
+          const next: Session = {
             toolCalls: session?.toolCalls ?? 0,
             since: run.startedAt,
             pending: new Set(),
-          });
+            active: true,
+          };
+          sessions.set(run.sessionKey, next);
+          scheduleDeadline(run, next);
           ctx.setRunContext(RUN_CONTEXT_NAMESPACE, { ...run, armed: true });
         }
         if (event.stream === "tool" && (phase === "start" || phase === "result")) {

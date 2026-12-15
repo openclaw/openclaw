@@ -89,7 +89,8 @@ suite.define(() => {
       await header.waitFor();
       expect(await header.textContent()).toContain("Missing files");
       const notice = page.locator(".callout", {
-        hasText: "SKILL.md line 6 refers to ./templates/brief.md, which isn't there, and 2 more",
+        hasText:
+          "Line 6 of SKILL.md refers to ./templates/brief.md, which OpenClaw can’t find. Other unresolved references: 2",
       });
       await notice.waitFor();
       const fix = notice.getByRole("button", { name: "Fix in chat", exact: true });
@@ -126,7 +127,7 @@ suite.define(() => {
       await page.getByRole("link", { name: "Open Slide deck details", exact: true }).click();
       await page
         .locator(".callout", {
-          hasText: "SKILL.md line 9 refers to ./themes/dark.css, which isn't there",
+          hasText: "Line 9 of SKILL.md refers to ./themes/dark.css, which OpenClaw can’t find.",
         })
         .waitFor();
       expect(await page.getByRole("button", { name: "Fix in chat", exact: true }).count()).toBe(0);

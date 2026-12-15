@@ -421,7 +421,7 @@ suite.define(() => {
         await page.locator('a.markdown-file-link[data-file-path="unsupported.html"]').click();
         await panel
           .getByRole("status")
-          .filter({ hasText: "Use Source or Download for the original file." })
+          .filter({ hasText: "Switch to Source to see the HTML." })
           .waitFor();
         await assertSourceAndDownload(page, panel, unsupportedHtml, "unsupported.html");
         await page

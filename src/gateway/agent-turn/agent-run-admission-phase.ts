@@ -1,5 +1,8 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { createPreparedModelCatalogProviderNormalizer } from "../../agents/model-catalog-provider-normalizer.js";
+import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
 import { scopePreparedModelRuntimeLease } from "../../agents/prepared-model-runtime-generation-scope.js";
 import {
   acquireAgentRunPreparedModelRuntime,
@@ -7,6 +10,7 @@ import {
   type PreparedModelRuntimeLease,
   type PreparedReplyDispatchRuntime,
 } from "../../agents/prepared-model-runtime.js";
+import { registerPreparedModelRuntimePublicationListener } from "../../agents/prepared-model-runtime.publication-events.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import type { FollowupCompletionOwner } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import type {
@@ -29,10 +33,12 @@ import {
   isRpcSourceRegistered,
   updateRpcSourceSessionId,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
+import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
 import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
 import { assertParentSubagentResumeSuccessorCurrent } from "../session-subagent-resume.js";
 import { formatForLog } from "../ws-log.js";
@@ -73,6 +79,55 @@ import {
   captureAgentTurnRequesterAuthority,
   retainAgentTurnOperatorRun,
 } from "./agent-turn-source-admission.js";
+
+function waitForPendingAgentModel(
+  params: PrepareAgentRunDispatchParams,
+  model: { provider: string; model: string; harness: string },
+  signal: AbortSignal,
+) {
+  if (model.harness !== "openclaw" || params.request.thinking === "off") {
+    return undefined;
+  }
+  const owner = getPublishedPreparedModelCatalogOwnerSnapshot({
+    config: params.cfgForAgent ?? params.cfg,
+    agentId: params.activeSessionAgentId,
+  });
+  if (!owner || !(owner.readFullModelCatalog?.() ?? owner.modelCatalog).pendingProviders?.length) {
+    return undefined;
+  }
+  const provider = createPreparedModelCatalogProviderNormalizer(
+    owner.metadataSnapshot,
+    owner.config,
+  )(model.provider);
+  const pending = () => {
+    if (!owner.isCurrent()) {
+      return false;
+    }
+    const catalog = owner.readFullModelCatalog?.() ?? owner.modelCatalog;
+    if (!catalog.pendingProviders?.includes(provider)) {
+      return false;
+    }
+    const row =
+      findModelInCatalog(catalog.entries, provider, model.model) ??
+      findModelInCatalog(owner.modelCatalog.entries, provider, model.model);
+    return (
+      row?.reasoning === undefined ||
+      (row.nativeRuntime !== undefined && row.nativeRuntime !== "openclaw")
+    );
+  };
+  if (!pending()) {
+    return undefined;
+  }
+  const ready = createDeferredCore();
+  const unsubscribe = registerPreparedModelRuntimePublicationListener(() => {
+    if (!pending()) {
+      ready.resolve();
+    }
+  });
+  return createSessionModelCatalogWait([signal], "The message was not sent")
+    .run(() => ready.promise)
+    .finally(unsubscribe);
+}
 
 export async function prepareAgentRunDispatch(
   params: PrepareAgentRunDispatchParams,
@@ -346,6 +401,14 @@ export async function prepareAgentRunDispatch(
   let replyDispatchRuntime: PreparedReplyDispatchRuntime;
   let preparedModelRuntime: PreparedAgentRunModelRuntime;
   try {
+    const listing = waitForPendingAgentModel(
+      params,
+      resolvedRuntime,
+      activeRunAbort.controller.signal,
+    );
+    if (listing) {
+      await listing;
+    }
     const loadReplyDispatchRuntime =
       params.context.loadReplyDispatchRuntime ?? loadPublishedGatewayReplyDispatchRuntime;
     const publishedRuntime = await loadReplyDispatchRuntime({

@@ -19,6 +19,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   applyEmbeddedToolEntryCap,
 } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
 import { prepareSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
@@ -39,6 +40,7 @@ import { DirectoryCache } from "../infra/outbound/directory-cache.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillSnapshot } from "../skills/types.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 import {
   buildMcpToolSchema,
@@ -81,6 +83,7 @@ type McpLoopbackScopeParams = {
   authProfileStore?: AuthProfileStore;
   authProfileStoreAgentDir?: string;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+  skillsSnapshot?: SkillSnapshot;
   /** Run-owned configured MCP tools; only an exclusive CLI run supplies them. */
   bundledTools?: readonly AnyAgentTool[];
   /** Host-selected coding owners for pre-grant projection only. */
@@ -88,6 +91,7 @@ type McpLoopbackScopeParams = {
   messageActionTurnCapability?: string;
   /** Memory audience of the authenticating run-bound grant; cached per grant token. */
   memoryAudience?: MemoryAudience;
+  observeMemoryImport?: MemoryScribeWork["observe"];
   grantToken?: string;
   /**
    * Liveness of the authenticating client grant. Deliberately absent from the
@@ -359,11 +363,20 @@ async function constructMcpLoopbackTools(
     ...context,
     messageActionTurnCapability: params.messageActionTurnCapability,
     memoryAudience: params.memoryAudience,
+    ...(params.observeMemoryImport
+      ? {
+          toolBindings: {
+            ...context.toolBindings,
+            knowledge_memory_import_progress: params.observeMemoryImport,
+          },
+        }
+      : {}),
     toolsAllow,
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,
     skillLibraryAuthoring: params.skillLibraryAuthoring,
+    skillsSnapshot: params.skillsSnapshot,
     bundledTools: params.bundledTools,
     nativeCronCreatorToolAllowlist: context.nativeCronCreatorToolAllowlist ?? undefined,
     agentDir: params.authProfileStoreAgentDir,

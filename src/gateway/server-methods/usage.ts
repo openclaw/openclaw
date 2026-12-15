@@ -219,15 +219,15 @@ export const usageHandlers: GatewayRequestHandlers = {
     const groupingMode: UsageGroupingMode =
       p.groupBy === "family" || p.includeHistorical === true ? "family" : "instance";
     // The overview of everything the operator may see sums its population in SQL and reads
-    // rows only for the table page and the selected sessions; filters and the whole history
-    // (with its untimestamped usage) keep per-session rows.
+    // rows only for the table page, the selected sessions, and the sessions a date selection
+    // matches; filters, hours, and the whole history (with its untimestamped usage) keep
+    // per-session rows.
     const sqlOverview: UsageOverviewSqlPageOrder | undefined =
       p.projection === "overview" &&
       !includeUntimestamped &&
       !specificKey &&
       !creatorKey &&
       !p.query?.trim() &&
-      !p.selectedDays?.length &&
       !p.selectedHours?.length &&
       p.recentKeys === undefined
         ? {
@@ -235,6 +235,7 @@ export const usageHandlers: GatewayRequestHandlers = {
             sort: p.sort ?? "recent",
             ascending: p.sortDirection === "asc",
             selected: p.selectedSessions ?? [],
+            ...(p.selectedDays?.length ? { days: p.selectedDays } : {}),
           }
         : undefined;
 
@@ -292,7 +293,21 @@ export const usageHandlers: GatewayRequestHandlers = {
                 )
               : undefined;
           const summed =
-            summedAgents && summarizeUsageOverviewSql({ agents: summedAgents, config });
+            summedAgents &&
+            summarizeUsageOverviewSql({
+              agents: summedAgents,
+              config,
+              page: { ...sqlOverview!, offset: Math.max(0, p.offset ?? 0), limit },
+            });
+          // Rows load for the table page and the selected sessions only.
+          const rowKeys = new Set([...(summed?.pageKeys ?? []), ...(p.selectedSessions ?? [])]);
+          const pageAgents = summedAgents?.map((agent) => ({
+            agentId: agent.agentId,
+            page: agent.report.page.filter((row) => rowKeys.has(row.sessionKey)),
+            historyElsewhere: agent.report.pageHistoryElsewhere.filter((row) =>
+              rowKeys.has(row.sessionKey),
+            ),
+          }));
           const visibleEntries = await budget.read(
             () =>
               selectUsageSessions({
@@ -304,11 +319,11 @@ export const usageHandlers: GatewayRequestHandlers = {
                 startMs,
                 endMs,
                 visibilityFilter,
-                ...(summedAgents
+                ...(pageAgents
                   ? {
                       page: {
-                        sessions: summedAgents.flatMap((agent) =>
-                          agent.report.page.map((row) => ({
+                        sessions: pageAgents.flatMap((agent) =>
+                          agent.page.map((row) => ({
                             agentId: agent.agentId,
                             sessionId: row.sessionId,
                             mtime: row.mtimeMs,
@@ -317,13 +332,17 @@ export const usageHandlers: GatewayRequestHandlers = {
                           })),
                         ),
                         keys: new Set(
-                          summedAgents.flatMap((agent) =>
-                            agent.report.page.map((row) => row.sessionKey),
+                          pageAgents.flatMap((agent) =>
+                            agent.page.flatMap((row) =>
+                              row.historyOwnerKey
+                                ? [row.sessionKey, row.historyOwnerKey]
+                                : [row.sessionKey],
+                            ),
                           ),
                         ),
                         historyElsewhere: new Set(
-                          summedAgents.flatMap((agent) =>
-                            agent.report.pageHistoryElsewhere.map(
+                          pageAgents.flatMap((agent) =>
+                            agent.historyElsewhere.map(
                               (row) => `${row.sessionKey}\0${row.sessionId}`,
                             ),
                           ),
@@ -391,13 +410,13 @@ export const usageHandlers: GatewayRequestHandlers = {
               }
             }
           }
-          // Pending and stale sessions refresh in the background; stale rows already count.
+          // Sessions without rows and broken chains refresh in the background; stored rows count.
           const cacheStatus: UsageCacheStatus | undefined = summed
             ? {
-                status: summed.pending + summed.stale > 0 ? "refreshing" : "fresh",
+                status: summed.queued > 0 ? "refreshing" : "fresh",
                 cachedFiles: summed.cachedFiles - summed.pending,
-                pendingFiles: summed.pending + summed.stale,
-                staleFiles: summed.stale,
+                pendingFiles: summed.queued,
+                staleFiles: 0,
                 ...(summed.refreshedAt > 0 ? { refreshedAt: summed.refreshedAt } : {}),
               }
             : loadedSummaries.cacheStatus;
@@ -722,11 +741,12 @@ export const usageHandlers: GatewayRequestHandlers = {
               aggregates: accumulator.finish(),
             };
       }
-      // p95 comes from the transcript at read time: the range from its most recently active
-      // sessions' timed turns, each row from all of its own. A session selection narrows the
-      // range to the selected sessions, and a restricted viewer's range to its visible
-      // sessions; other filters do not. A range or row without any timed transcript turn
-      // (all cold-stored or deleted) keeps the largest stored quarter p95 the fold carries.
+      // Detail p95 comes from the transcript at read time: the range from its most recently
+      // active sessions' timed turns, each row from all of its own. A session selection narrows
+      // the range to the selected sessions, and a restricted viewer's range to its visible
+      // sessions; other filters do not. A range or row without any timed transcript turn (all
+      // cold-stored or deleted) keeps the largest stored quarter p95 the fold carries. The
+      // overview reads only the usage tables and keeps that stored p95.
       const selection = p.selectedSessions?.length ? new Set(p.selectedSessions) : undefined;
       const explicit =
         specificKey !== null || selection !== undefined || visibilityFilter !== undefined;
@@ -771,35 +791,38 @@ export const usageHandlers: GatewayRequestHandlers = {
         latencyReads = { config, revision: latencyRevision, reads: new Map() };
       }
       const { reads } = latencyReads;
-      const latencies = await budget.read(
-        () =>
-          runUsageAgentTasks(
-            [...latencyAgents].map(([agentId, agent]) => async () => {
-              const readKey = JSON.stringify([
-                agentId,
-                startMs,
-                endMs,
-                agent.population,
-                agent.rows,
-              ]);
-              let read = reads.get(readKey);
-              if (!read) {
-                read = loadUsageLatencyFromCache({
-                  config,
-                  agentId,
-                  startMs,
-                  endMs,
-                  population: agent.population,
-                  rows: agent.rows,
-                });
-                reads.set(readKey, read);
-                void read.catch(() => reads.delete(readKey));
-              }
-              return { agent, latency: await read };
-            }),
-          ),
-        () => [],
-      );
+      const latencies =
+        p.projection === "overview"
+          ? []
+          : await budget.read(
+              () =>
+                runUsageAgentTasks(
+                  [...latencyAgents].map(([agentId, agent]) => async () => {
+                    const readKey = JSON.stringify([
+                      agentId,
+                      startMs,
+                      endMs,
+                      agent.population,
+                      agent.rows,
+                    ]);
+                    let read = reads.get(readKey);
+                    if (!read) {
+                      read = loadUsageLatencyFromCache({
+                        config,
+                        agentId,
+                        startMs,
+                        endMs,
+                        population: agent.population,
+                        rows: agent.rows,
+                      });
+                      reads.set(readKey, read);
+                      void read.catch(() => reads.delete(readKey));
+                    }
+                    return { agent, latency: await read };
+                  }),
+                ),
+              () => [],
+            );
       let rangeP95: number | undefined;
       const rowP95 = new Map<number, number>();
       for (const { agent, latency } of latencies) {

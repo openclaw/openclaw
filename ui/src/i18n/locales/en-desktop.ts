@@ -29,7 +29,8 @@ const enDesktop = {
     loading: "Loading desktop sources…",
     empty: "No desktop sources yet.",
     sourceUnavailable: "This desktop is unavailable. Try again when the device is ready.",
-    hostDesktopOff: "Desktop access is off. This will share the Gateway host's screen.",
+    hostDesktopOff:
+      "Desktop access is off on the computer running OpenClaw. This panel connects to that computer, not the device running your browser.",
     hostDesktopEnableHint:
       "Enable it to view and control the screen of the machine running your Gateway.",
     hostScreenSharingSetupHint:
@@ -58,8 +59,8 @@ const enDesktop = {
     switchingToViewing: "Switching to view only…",
     controlling: "Controlling",
     connectionLost: "Disconnected",
-    connectionError: "Couldn’t connect to the desktop. Try again.",
-    inventoryError: "Couldn’t load desktops. Try again.",
+    connectionError: "Couldn’t connect to the desktop",
+    inventoryError: "Couldn’t load desktops",
     credentialsTitle: "Connect to desktop",
     emptyTitle: "No desktops yet",
     backToViewing: "Back to viewing",
@@ -74,13 +75,13 @@ const enDesktop = {
     audio: {
       unavailable: "Audio unavailable",
       setupUnavailable:
-        "Audio unavailable. Ask an admin to check PulseAudio and pulseaudio-utils, then restart this desktop.",
+        "You can still use the desktop without sound. If you need audio, ask whoever manages the desktop to check pulseaudio and pulseaudio-utils, then restart it.",
       reconnect: "Reconnect desktop for audio",
       connecting: "Connecting desktop audio…",
       unmute: "Unmute desktop audio",
       mute: "Mute desktop audio",
       blocked:
-        "Audio playback was blocked. Allow sound for this site, then click Unmute desktop audio again.",
+        "Couldn’t play desktop audio. Allow sound for this site if it’s blocked, then select Unmute desktop audio.",
       unsupported:
         "Desktop audio requires a browser with Web Audio support. Try a current browser.",
       failed: "Desktop audio disconnected or could not start. Reconnect the desktop to try again.",
@@ -113,12 +114,11 @@ const enDesktop = {
     unknownReason: "unknown reason",
     errors: {
       pictureInPictureFailed:
-        "Couldn’t open or update Picture-in-Picture. Check browser permissions and try again from the desktop viewer.",
+        "Couldn’t show the desktop in Picture-in-Picture. Try opening it again from the desktop viewer.",
       listFailed: "Couldn’t load desktop sources. Try again. {error}",
       fullscreenFailed: "Couldn’t change fullscreen mode. Try again. {error}",
       securityFailed: "Couldn’t secure the desktop connection. Reconnect to try again. {reason}",
-      connectionFailed:
-        "Reconnect. If it fails again, check the browser console and desktop service logs.",
+      connectionFailed: "Reconnect to the desktop to try again.",
     },
   },
 } satisfies TranslationMap;

@@ -12,6 +12,7 @@ import {
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import type { ModelAuthStatusResult } from "../../gateway/server-methods/models-auth-status.types.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { shortenHomePath } from "../../utils.js";
 import { loadModelsConfig } from "./load-config.js";
@@ -144,6 +145,157 @@ export async function modelsAuthListCommand(
     }
     runtime.log(
       terminalText`- ${profile.label} [${details.join("; ")}]${profile.recoveryHint ? ` — ${profile.recoveryHint}` : ""}`,
+    );
+  }
+}
+
+export function renderGatewayModelsAuthList(
+  status: ModelAuthStatusResult,
+  opts: { provider?: string; agent?: string; json?: boolean },
+  runtime: RuntimeEnv,
+): void {
+  if (status.unavailable) {
+    throw new Error(status.unavailable.message);
+  }
+  const provider = opts.provider?.trim() ? resolveProviderIdForAuth(opts.provider) : undefined;
+  const matchingProviders = status.providers.filter((entry) => {
+    if (!provider) {
+      return true;
+    }
+    return (
+      resolveProviderIdForAuth(entry.provider) === provider ||
+      resolveProviderIdForAuth(entry.authProvider ?? entry.provider) === provider
+    );
+  });
+  const profiles = matchingProviders
+    .flatMap((entry) => {
+      const normalizedProvider = resolveProviderIdForAuth(entry.authProvider ?? entry.provider);
+      return entry.profiles.map((profile) => {
+        const expiresAt =
+          profile.type === "api_key" ? undefined : timestampMsToIsoString(profile.expiry?.at);
+        const blockedUntil = timestampMsToIsoString(profile.blockedUntil);
+        const cooldownUntil = timestampMsToIsoString(profile.cooldownUntil);
+        const disabledUntil = timestampMsToIsoString(profile.disabledUntil);
+        const label = profile.displayName
+          ? `${profile.profileId} (${profile.displayName})`
+          : profile.email
+            ? `${profile.profileId} (${profile.email})`
+            : profile.profileId;
+        return {
+          id: profile.profileId,
+          provider: normalizedProvider,
+          type: profile.type,
+          label,
+          status: profile.status,
+          ...(profile.source ? { source: profile.source } : {}),
+          ...(profile.email ? { email: profile.email } : {}),
+          ...(profile.displayName ? { displayName: profile.displayName } : {}),
+          ...(expiresAt ? { expiresAt } : {}),
+          ...(blockedUntil
+            ? {
+                blockedUntil,
+                ...(profile.blockedReason ? { blockedReason: profile.blockedReason } : {}),
+                ...(profile.blockedSource ? { blockedSource: profile.blockedSource } : {}),
+                blockedScope: profile.blockedScope ?? (profile.blockedModel ? "model" : "profile"),
+                ...(profile.blockedModel ? { blockedModel: profile.blockedModel } : {}),
+              }
+            : {}),
+          ...(cooldownUntil ? { cooldownUntil } : {}),
+          ...(disabledUntil ? { disabledUntil } : {}),
+          ...(cooldownUntil && profile.cooldownReason
+            ? { cooldownReason: profile.cooldownReason }
+            : {}),
+          ...(cooldownUntil && profile.cooldownClassification
+            ? { cooldownClassification: profile.cooldownClassification }
+            : {}),
+          ...(disabledUntil && profile.disabledReason
+            ? { disabledReason: profile.disabledReason }
+            : {}),
+          ...(profile.recoveryHint ? { recoveryHint: profile.recoveryHint } : {}),
+        };
+      });
+    })
+    .toSorted((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
+
+  const shadowedEnvKeys = matchingProviders.flatMap((entry) => {
+    if (entry.apiKey?.source !== "env" || entry.apiKey.shadowedByProfiles !== true) {
+      return [];
+    }
+    const shadowedBy =
+      entry.effectiveProfileOrder && entry.effectiveProfileOrder.length > 0
+        ? entry.effectiveProfileOrder
+        : entry.profiles.map((profile) => profile.profileId);
+    if (shadowedBy.length === 0) {
+      return [];
+    }
+    return [
+      {
+        provider: resolveProviderIdForAuth(entry.authProvider ?? entry.provider),
+        envVar: entry.apiKey.envVar ?? null,
+        shadowedBy,
+      },
+    ];
+  });
+
+  if (opts.json) {
+    writeRuntimeJson(runtime, {
+      agentId: opts.agent ?? null,
+      provider: provider || null,
+      profiles,
+      ...(shadowedEnvKeys.length > 0 ? { shadowedEnvKeys } : {}),
+    });
+    return;
+  }
+
+  if (opts.agent) {
+    runtime.log(terminalText`Agent: ${opts.agent}`);
+  }
+  runtime.log("Auth state store: live Gateway");
+  if (provider) {
+    runtime.log(terminalText`Provider: ${provider}`);
+  }
+  if (profiles.length === 0) {
+    runtime.log("Profiles: (none)");
+    return;
+  }
+  runtime.log("Profiles:");
+  for (const profile of profiles) {
+    const details = [`${profile.provider}/${profile.type}`];
+    if (profile.source) {
+      details.push(profile.source);
+    }
+    if (profile.status && profile.status !== "ok" && profile.status !== "static") {
+      details.push(profile.status);
+    }
+    if (profile.expiresAt) {
+      details.push(`expires ${profile.expiresAt}`);
+    }
+    if (profile.blockedUntil) {
+      const reason = profile.blockedReason ? `:${profile.blockedReason}` : "";
+      const source = profile.blockedSource ? ` via ${profile.blockedSource}` : "";
+      const scope =
+        profile.blockedScope === "model"
+          ? ` for model${profile.blockedModel ? ` ${profile.blockedModel}` : ""}`
+          : " for profile";
+      details.push(`blocked${reason}${source}${scope} until ${profile.blockedUntil}`);
+    }
+    if (profile.cooldownUntil) {
+      const diagnostic = profile.cooldownClassification ?? profile.cooldownReason;
+      details.push(`cooldown${diagnostic ? `:${diagnostic}` : ""} until ${profile.cooldownUntil}`);
+    }
+    if (profile.disabledUntil) {
+      details.push(
+        `disabled${profile.disabledReason ? `:${profile.disabledReason}` : ""} until ${profile.disabledUntil}`,
+      );
+    }
+    runtime.log(
+      terminalText`- ${profile.label} [${details.join("; ")}]${profile.recoveryHint ? ` — ${profile.recoveryHint}` : ""}`,
+    );
+  }
+  for (const shadowed of shadowedEnvKeys) {
+    const envLabel = shadowed.envVar ? `env ${shadowed.envVar}` : "env API key";
+    runtime.log(
+      terminalText`Note: ${envLabel} for ${shadowed.provider} is shadowed by saved profile(s): ${shadowed.shadowedBy.join(", ")}`,
     );
   }
 }

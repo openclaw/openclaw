@@ -40,7 +40,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     screen: "Drive operator web UI",
     theme: "List, select, and create appearance themes",
     terminal: "Manage operator-opened terminals (never open shells; input follows exec policy)",
-    canvas: "Present/eval/snapshot Canvas",
+    canvas: "Present/hide/navigate Canvas",
     nodes: "Paired node status/control/media",
     [AUTOMATIONS_TOOL_NAME]: "Schedule/wake automations (call it automations, never cron)",
     message: "Message/channel actions",

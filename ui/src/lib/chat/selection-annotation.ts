@@ -24,6 +24,9 @@ export function readChatSelectionAnnotation(value: unknown): ChatSelectionAnnota
     ...(typeof value.quoteText === "string" ? { quoteText: value.quoteText } : {}),
     comment: value.comment,
     sessionKey: value.sessionKey,
+    ...(typeof value.destinationSessionKey === "string"
+      ? { destinationSessionKey: value.destinationSessionKey }
+      : {}),
     start: value.start,
     end: value.end,
     ...(typeof value.messageId === "string" ? { messageId: value.messageId } : {}),

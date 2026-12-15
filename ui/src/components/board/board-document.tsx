@@ -373,9 +373,11 @@ function createBoardDocument(
   return {
     update,
     dispose: releaseProvider,
+    retry: () => providerLease?.retrySnapshot(),
     read: (passive: boolean) => ({
       kind: documentState,
       error: errorText,
+      canRetry: !passive && providerLease !== null && props.gatewaySnapshot?.phase === "connected",
       board: presentation(passive),
     }),
   };
@@ -388,6 +390,7 @@ function BoardDocumentContent(
   host: SolidBridgeElement<BoardDocumentProps>,
 ) {
   const context = useOptionalApplication();
+  let dashboard: HTMLElement | undefined;
   const readPresentationScope = () =>
     context ? gatewayPresentationScope(context.gateway) : undefined;
   const { owner: document, view: projection } = projectCallbackOwner(
@@ -428,10 +431,17 @@ function BoardDocumentContent(
         ? t("dashboardDocument.notFound")
         : t("dashboardDocument.unavailable");
   return (
-    <main class="board-document" aria-label={t("board.label")}>
+    <main
+      ref={(node) => {
+        dashboard = node;
+      }}
+      class="board-document"
+      aria-label={t("board.label")}
+      tabindex={-1}
+    >
       {props.onDocumentClose ? (
         <button
-          class="btn btn--ghost board-document__close"
+          class="btn btn--ghost board-document__close board-document__action"
           type="button"
           onClick={() => props.onDocumentClose?.()}
         >
@@ -444,10 +454,40 @@ function BoardDocumentContent(
           <PanelLoadingSkeleton variant="board" label={t("common.loading")} />
         </Show>
         <Show when={state().kind === "error"}>
-          <div class="board-document__state board-document__state--error" role="alert">
-            {props.passive
-              ? state().error
-              : t("dashboardDocument.loadFailed", { error: state().error })}
+          <div class="board-document__state board-document__state--error">
+            <div class="stack">
+              <span role="alert">
+                {props.passive
+                  ? state().error
+                  : t("dashboardDocument.loadFailed", { error: state().error })}
+              </span>
+              <Show when={state().canRetry}>
+                <button
+                  type="button"
+                  class="btn board-document__action board-document__retry"
+                  onClick={(event) => {
+                    const button = event.currentTarget;
+                    const focused = button.matches(":focus");
+                    void document.retry()?.then(() => {
+                      if (
+                        !dashboard?.isConnected ||
+                        props.passive ||
+                        !focused ||
+                        document.read(false).kind !== "ready"
+                      ) {
+                        return;
+                      }
+                      const { activeElement, body } = dashboard.ownerDocument;
+                      if (activeElement === button || activeElement === body) {
+                        dashboard.focus();
+                      }
+                    });
+                  }}
+                >
+                  {t("common.retry")}
+                </button>
+              </Show>
+            </div>
           </div>
         </Show>
         <Show when={["missing-session", "not-found", "unavailable"].includes(state().kind)}>

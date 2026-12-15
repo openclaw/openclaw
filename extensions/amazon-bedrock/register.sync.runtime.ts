@@ -15,6 +15,7 @@ import {
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
+  requiresClaudeDefaultSampling,
   type BedrockDiscoveryConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { createPayloadPatchStreamWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -30,8 +31,6 @@ import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapte
 import { streamSimpleBedrock } from "./stream.runtime.js";
 import {
   isAmazonErgoModel,
-  isLatestAdaptiveBedrockModelRef,
-  isOpus47OrNewerBedrockModelRef,
   resolveBedrockNativeThinkingLevelMap,
   resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
@@ -147,7 +146,7 @@ async function resolveAppProfileTraits(
             ? "claude-short"
             : "claude"
           : undefined,
-      omitTemperature: modelArns.some(isOpus47OrNewerBedrockModelRef),
+      omitTemperature: modelArns.some((id) => requiresClaudeDefaultSampling({ id })),
     };
     appProfileTraitsCache.set(modelId, traits);
     return traits;
@@ -158,7 +157,7 @@ async function resolveAppProfileTraits(
     // return the heuristic fallback but allow retry on the next request.
     return {
       cachePolicy: isAnthropicBedrockModel(modelId) ? "claude-short" : undefined,
-      omitTemperature: isOpus47OrNewerBedrockModelRef(modelId),
+      omitTemperature: requiresClaudeDefaultSampling({ id: modelId }),
     };
   } finally {
     client?.destroy();
@@ -353,8 +352,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       const opus5 = resolveClaudeOpus5ModelIdentity(modelRef) !== undefined;
       const sonnet5 = resolveClaudeSonnet5ModelIdentity(modelRef) !== undefined;
       const canonicalModelId = resolveClaudeModelIdentity(modelRef);
-      const opus47OrNewer =
-        isOpus47OrNewerBedrockModelRef(modelId) || isOpus47OrNewerBedrockModelRef(canonicalModelId);
       const supportsNativeMax = supportsBedrockNativeMaxEffort(modelId, model?.params);
       const heuristicMatch = isAnthropicBedrockModel(modelId);
       // Opaque application profiles may resolve to Claude through GetInferenceProfile.
@@ -413,8 +410,7 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
         currentPluginConfig?.discovery?.region;
       const mayNeedCacheInjection =
         isBedrockAppInferenceProfile(modelId) && !resolveBedrockPromptCachePolicy(modelRef);
-      const shouldOmitTemperature =
-        opus47OrNewer || fable5 || isLatestAdaptiveBedrockModelRef(modelId, model?.params);
+      const shouldOmitTemperature = requiresClaudeDefaultSampling(modelRef);
       const shouldPatchMaxThinking = supportsNativeMax && thinkingLevel === "max";
       const shouldPatchPayload = shouldOmitTemperature || shouldPatchMaxThinking;
 
@@ -428,7 +424,7 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       }
       return (streamModel, context, options) => {
         const merged = { ...options, ...(region ? { region } : {}) };
-        if (opus47OrNewer || fable5) {
+        if (shouldOmitTemperature) {
           delete merged.temperature;
         }
 

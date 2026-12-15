@@ -35,7 +35,11 @@ export const plural = (key: string, n: number) =>
   t(`${key}.${n === 1 ? "one" : "other"}`, { count: n.toLocaleString() });
 
 /** A run that errored, or was skipped because it could not complete. */
-const runFailed = (run: ScribeRun) => run.status === "error" || run.completionStatus === "failed";
+const schedulerFailed = (run: ScribeRun) =>
+  run.status === "error" || run.completionStatus === "failed";
+/** A run the scheduler finished whose reply ends `Scribe status: failed`. */
+const reportedFailed = (run: ScribeRun) => statusFromText(run.summary ?? "")?.state === "failed";
+const runFailed = (run: ScribeRun) => schedulerFailed(run) || reportedFailed(run);
 
 // "3 recent runs, all succeeded" / "1 of 3 recent runs failed" from run history.
 export function runsSummary(runs: ScribeRun[]) {
@@ -112,7 +116,8 @@ export function renderScribeRunHistory(
     }
     // A run in its own session keeps its chat history there, not in the scribe’s parent session;
     // the Automations page shows it, also after that session is cleaned up.
-    let summary: string | HTMLElement = failed ? "" : runText(run);
+    // A reported failure's status line is its explanation; a scheduler failure has only its error.
+    let summary: string | HTMLElement = schedulerFailed(run) ? "" : runText(run);
     if (job && run.runId && run.sessionKey && run.sessionKey !== session?.key) {
       const params = new URLSearchParams({ job: job.id, run: run.runId });
       const href = `${basePath}/automations?${params}`;
@@ -123,7 +128,7 @@ export function renderScribeRunHistory(
           "knowledge-quiet knowledge-small",
         ),
       );
-    } else if (failed) {
+    } else if (schedulerFailed(run)) {
       const diagnostic = run.error ? redact(run.error).trim() : "";
       if (diagnostic) {
         const disclosure = el("details");

@@ -7,6 +7,7 @@ import {
   type ErrorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation.js";
 import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
@@ -427,7 +428,10 @@ export async function prepareSessionWorkspaceForRun(params: {
         startRun: projectIdentity?.start,
       };
       const project = gitUrl
-        ? await materializeProjectClone({ cfg, gitUrl }, cloneOptions)
+        ? await materializeProjectClone(
+            { cfg, gitUrl },
+            { ...cloneOptions, leaseWaitMs: WORKTREE_CREATE_LEASE_WAIT_MS },
+          )
         : undefined;
       projectIdentity?.assertSelected();
       assertRunOwnership();

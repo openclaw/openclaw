@@ -37,6 +37,10 @@ import {
   type ReplyOperation,
   getSessionControllerOperation,
 } from "../../sessions/session-controller.js";
+import {
+  claimSessionControllerInput,
+  releaseSessionControllerClaim,
+} from "../../sessions/session-controller.mailbox.js";
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { clearReplyRunForResetBySessionId } from "../../sessions/session-controller.stop-runtime.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
@@ -64,7 +68,9 @@ import {
   type FollowupRun,
   type QueueSettings,
 } from "./queue.js";
+import { createQueueSettings, createQueueTestRun } from "./queue.test-helpers.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
+import { enqueueFollowupRun as enqueueQueuedFollowupRun } from "./queue/enqueue.js";
 import { createReplyActorFixture } from "./reply-actor.test-support.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import {
@@ -832,6 +838,147 @@ describe("runReplyAgent active steering", () => {
       runId: undefined,
       activeRunId: undefined,
     });
+  });
+
+  async function startPlanFollowupTurn() {
+    const plan = createQueueTestRun(
+      { prompt: "Check the plan", messageId: "plan-nudge", planFollowup: { sessionId: "session" } },
+      { agentId: "main", sessionId: "session", sessionKey: "main" },
+    );
+    expect(enqueueQueuedFollowupRun("main", plan, createQueueSettings({ mode: "steer" }))).toBe(
+      true,
+    );
+    const claim = await claimSessionControllerInput(plan);
+    const planTurn = createReplyOperation({
+      sessionKey: "main",
+      sessionId: "session",
+      turnKind: "queued_followup",
+      resetTriggered: false,
+      upstreamAbortSignal: claim.abortController.signal,
+      mailboxClaim: claim,
+    });
+    return {
+      planTurn,
+      start: async (requesterPrincipalKey: string | undefined) => {
+        await planTurn.bindToolAuthoritySnapshotAsync({
+          requesterPrincipalKey,
+          fingerprint: () => "plan-followup-authority",
+          project: () => "plan-followup-authority",
+        });
+        planTurn.setPhase("running");
+      },
+      async [Symbol.asyncDispose]() {
+        planTurn.complete();
+        releaseSessionControllerClaim(claim);
+        await claim.settlement.promise;
+      },
+    };
+  }
+
+  it("lets human input supersede a running plan follow-up it cannot steer", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    await using plan = await startPlanFollowupTurn();
+    const { followupRun, run } = createMinimalRun({
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start(prepareReplyToolAuthority(followupRun).requesterPrincipalKey);
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(state.backendQueueMessageMock).not.toHaveBeenCalled();
+    expect(parkedSteer.fallback).toHaveBeenCalledOnce();
+    expect(plan.planTurn.result).toEqual({ kind: "aborted", code: "aborted_for_supersession" });
+    expect(state.activeBackendCancelMock).toHaveBeenCalledWith("superseded");
+    expect(warning).toHaveBeenCalledWith("steering rejected; applying follow-up policy", {
+      reason: "tool_authority_mismatch",
+      superseded: "plan-followup",
+      disposition: "followup-policy",
+      channel: "whatsapp",
+      sessionKey: plan.planTurn.key,
+      runId: undefined,
+      activeRunId: "plan-run",
+    });
+  });
+
+  it("lets a Gateway-rejected steer supersede a running plan follow-up", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    await using plan = await startPlanFollowupTurn();
+    vi.mocked(enqueueFollowupRun).mockReturnValueOnce(true);
+    const { followupRun, run } = createMinimalRun({
+      opts: {
+        messageInjectionDisposition: "rejected",
+        messageInjectionRejection: { status: "rejected", reason: "tool_authority_mismatch" },
+      },
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start(prepareReplyToolAuthority(followupRun).requesterPrincipalKey);
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(plan.planTurn.result).toEqual({ kind: "aborted", code: "aborted_for_supersession" });
+    expect(warning).toHaveBeenCalledWith(
+      "steering rejected; applying follow-up policy",
+      expect.objectContaining({
+        reason: "tool_authority_mismatch",
+        superseded: "plan-followup",
+        disposition: "followup-queued",
+      }),
+    );
+  });
+
+  it("keeps another requester's running plan follow-up", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    await using plan = await startPlanFollowupTurn();
+    const { run } = createMinimalRun({
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start("another-requester");
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(parkedSteer.fallback).toHaveBeenCalledOnce();
+    expect(plan.planTurn.result).toBeNull();
+    expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
+    expect(warning).toHaveBeenCalledWith(
+      "steering rejected; applying follow-up policy",
+      expect.not.objectContaining({ superseded: expect.anything() }),
+    );
+  });
+
+  it("keeps a running plan follow-up that already absorbed steered input", async () => {
+    using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    await using plan = await startPlanFollowupTurn();
+    const { followupRun, run } = createMinimalRun({
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start(prepareReplyToolAuthority(followupRun).requesterPrincipalKey);
+    plan.planTurn.markSteeredInputAccepted({ inboundAudio: false });
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(parkedSteer.fallback).toHaveBeenCalledOnce();
+    expect(plan.planTurn.result).toBeNull();
+    expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
+    expect(warning).toHaveBeenCalledWith(
+      "steering rejected; applying follow-up policy",
+      expect.not.objectContaining({ superseded: expect.anything() }),
+    );
   });
 
   it("keeps the continuing Telegram task's typing alive after an accepted steer", async () => {

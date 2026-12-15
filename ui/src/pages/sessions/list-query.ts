@@ -12,6 +12,8 @@ export function buildSessionsListQuery(
     includeUnknown: boolean;
     statusFilter: SessionArchivedFilter;
     searchQuery?: string;
+    groupFilter?: string | null;
+    ownerFilter?: string | null;
   },
   linkedSessionKey?: string | null,
   search = filters.searchQuery,
@@ -40,5 +42,7 @@ export function buildSessionsListQuery(
     includeLastMessage: false,
     archivedFilter: filters.statusFilter,
     ...(scopeAgentId ? { agentId: scopeAgentId } : {}),
+    ...(!deepLinkSessionKey && filters.groupFilter ? { group: filters.groupFilter } : {}),
+    ...(!deepLinkSessionKey && filters.ownerFilter ? { ownerId: filters.ownerFilter } : {}),
   };
 }

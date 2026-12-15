@@ -139,7 +139,7 @@ it("preserves tied order and first-selected metadata when cohorts interleave", (
       { toolUsage: { totalCalls: 1, uniqueTools: 1, tools: [{ name: "first", count: 1 }] } },
     ),
     row(
-      "a-later",
+      "c-later",
       { A: 10 },
       { toolUsage: { totalCalls: 1, uniqueTools: 1, tools: [{ name: "later", count: 1 }] } },
     ),

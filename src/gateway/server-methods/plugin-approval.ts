@@ -205,6 +205,7 @@ export function createPluginApprovalHandlers(
         // Always server-generate the ID — never accept plugin-provided IDs.
         // Kind-prefix so /approve routing can distinguish plugin vs exec IDs deterministically.
         const record = manager.create(request, timeoutMs, `plugin:${randomUUID()}`);
+        record.pluginReviewEvidence = p.reviewEvidence;
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
           bindAudit?.(record, {

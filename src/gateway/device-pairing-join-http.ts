@@ -1,13 +1,35 @@
 // Public single-use exchange for device-pairing join codes.
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { OpenClawConfig } from "../config/types.js";
 import { redeemDevicePairingJoinCode } from "../infra/device-pairing-join-code.js";
 import { isDevicePairingJoinCode } from "../pairing/join-code.js";
+import { resolveConfiguredPairingPublicUrl } from "../pairing/setup-code.js";
+import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { AUTH_RATE_LIMIT_SCOPE_DEVICE_JOIN, type AuthRateLimiter } from "./auth-rate-limit.js";
 import { sendJson } from "./http-common.js";
 import { withSerializedRateLimitAttempt } from "./rate-limit-attempt-serialization.js";
 
-/** Handle the core-owned /j namespace before hooks, plugins, and the Control UI SPA. */
+export async function isDevicePairingJoinContextPath(
+  contextPath: string,
+  config: OpenClawConfig,
+): Promise<boolean> {
+  const endpoints = [resolveConfiguredPairingPublicUrl(config), config.gateway?.remote?.url];
+  if (
+    endpoints.some(
+      (endpoint) => endpoint && URL.parse(endpoint)?.pathname.replace(/\/+$/u, "") === contextPath,
+    )
+  ) {
+    return true;
+  }
+  const result = await executeExistingOpenClawStateRead(
+    {},
+    { type: "devicePairingJoin.hasContextPath", input: { contextPath, nowMs: Date.now() } },
+    { current: true },
+  );
+  return result?.matches ?? false;
+}
+
 export async function handleDevicePairingJoinHttpRequest(params: {
   req: IncomingMessage;
   res: ServerResponse;

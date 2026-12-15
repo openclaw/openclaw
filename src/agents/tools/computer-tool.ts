@@ -435,6 +435,7 @@ export function createComputerTool(options?: {
     executionMode: "sequential",
     // Observing a desktop repeats by design; input actions still count.
     repeatable: { actions: ["screenshot", "wait"] },
+    interruptible: (args) => isRecord(args) && args.action === "wait",
     description: buildComputerToolDescription(initialCapabilities, targetScope),
     parameters: parameterSchema,
     prepareArguments: prepareComputerArguments,

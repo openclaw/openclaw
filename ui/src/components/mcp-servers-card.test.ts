@@ -387,7 +387,10 @@ it.each(unavailableLoginCases)(
       expect(controls.length).toBeGreaterThan(0);
       expect(controls.every((button) => button.disabled)).toBe(true);
       expect(
-        controls.every((button) => button.title === "You need admin access to change MCP servers."),
+        controls.every(
+          (button) =>
+            button.title === "Only admins can change MCP servers. Ask an admin to make the change.",
+        ),
       ).toBe(true);
       expect(enabledSwitch(card, "docs").disabled).toBe(true);
       enabledSwitch(card, "docs").click();
@@ -454,6 +457,25 @@ it.each(["target replacement", "agent selection", "disconnect", "capability drop
     );
   },
 );
+it("shows the missing target fallback only when the row has no URL or command to display", async () => {
+  const { card, harness } = await mountCard({
+    servers: {
+      draft: { transport: "streamable-http" },
+      http: { url: "https://spruce.example.invalid/catalog" },
+      local: { command: "birch-fixture-tool", args: ["sample-leaf-label"] },
+      private: { url: "__OPENCLAW_REDACTED__", transport: "streamable-http" },
+    },
+  });
+  const target = (name: string) =>
+    card.querySelector(`[data-mcp-name="${name}"] .mcp-server-row__target`)?.textContent?.trim();
+  expect(target("draft")).toBe("No URL or command");
+  expect(target("http")).toBe("https://spruce.example.invalid/catalog");
+  expect(target("local")).toBe("birch-fixture-tool");
+  expect(target("private")).toBe("__OPENCLAW_REDACTED__");
+  openRow(card, "draft");
+  expect(target("draft")).toBe("No URL or command");
+  expect(harness.patch).not.toHaveBeenCalled();
+});
 it.each([
   [
     "docs",
@@ -520,12 +542,24 @@ it.each([
   expect(harness.patch.mock.calls[0]?.[0]).not.toHaveProperty("replacePaths");
   expect(card.querySelector(".mcp-server-form")).toBeNull();
 });
+const invalidTargetMessage =
+  "For Streamable HTTP or SSE, enter an HTTP or HTTPS URL. For Stdio, enter a command line with matching quotes if needed.";
 it.each([
-  ["bad name!", httpTransport, docsServer.url, "Server names use"],
-  ["new", "stdio", docsServer.url, "valid command line"],
-  ["new", httpTransport, "npx mcp", "valid command line"],
-  ["new", "stdio", 'npx mcp "unfinished', "valid command line"],
-  ["docs", httpTransport, httpSseUrl, "An MCP server named “docs” already exists."],
+  [
+    "bad name!",
+    httpTransport,
+    docsServer.url,
+    "Start the name with A–Z, a–z, or 0–9. After that, you can also use dots, dashes, and underscores.",
+  ],
+  ["new", "stdio", docsServer.url, invalidTargetMessage],
+  ["new", httpTransport, "npx mcp", invalidTargetMessage],
+  ["new", "stdio", 'npx mcp "unfinished', invalidTargetMessage],
+  [
+    "docs",
+    httpTransport,
+    httpSseUrl,
+    "An MCP server named “docs” already exists. Choose an unused name.",
+  ],
 ] as const)("rejects %s / %s / %s before patching", async (name, transport, target, error) => {
   const { card, harness } = await mountCard({ servers: { docs: docsServer } });
   await submitAddForm(card, name, target, transport);
@@ -712,6 +746,29 @@ it("clears session tools on selection changes and ignores an earlier session's r
     "tools.effective",
     "tools.effective",
   ]);
+});
+
+it("labels a matching session diagnostic without marking other or disabled servers", async () => {
+  const detail = "The cached catalog could not list notes for this session.";
+  const { card } = await mountStatusCard(
+    {
+      agentId: "main",
+      profile: "full",
+      groups: [],
+      notices: ["docs", "off"].map((serverName) => ({
+        id: `mcp-server-diagnostic:${serverName}`,
+        severity: "warning",
+        message: `MCP server "${serverName}": ${detail}`,
+        servers: [serverName],
+      })),
+    },
+    { docs: docsServer, other: docsServer, off: { ...docsServer, enabled: false } },
+  );
+  await waitForFast(() => expect(rowStatus(card, "docs")).toBe("Issue reported"));
+  expect(rowStatus(card, "other")).toBe("No tools");
+  expect(rowStatus(card, "off")).toBe("");
+  openRow(card, "docs");
+  expect(card.querySelector(".mcp-server-row__note")?.textContent?.trim()).toBe(detail);
 });
 
 it("does not call an unused server failing before a session has connected it", async () => {

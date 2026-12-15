@@ -21,13 +21,14 @@ function reconcileAll(ctx: PassContext, eligible: Generations, records: Environm
       signal.throwIfAborted();
       const key = pool.groupKey(record);
       const generation = key ? eligible.get(key) : undefined;
+      let presenceAdmitted = false;
       const before = () => {
         signal.throwIfAborted();
         if (record.destroyRequestedAtMs === null && generation) {
           if (generation.deferred) {
             throw new Error("Prepared worker maintenance is deferred");
           }
-          pool.assertGenerationCurrent(ctx, generation);
+          pool.assertGenerationCurrent(ctx, generation, presenceAdmitted);
           if (
             !store.isPreparedIntentWithinCapacity({
               environmentId: record.environmentId,
@@ -36,6 +37,7 @@ function reconcileAll(ctx: PassContext, eligible: Generations, records: Environm
           ) {
             throw new Error("Prepared worker no longer satisfies its maintenance policy");
           }
+          presenceAdmitted = true;
         }
       };
       const latest = store.get(record.environmentId);

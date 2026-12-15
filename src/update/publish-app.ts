@@ -49,12 +49,12 @@ export async function publishAppRelease(
     let release = path.join(prefix, "releases", buildId, "openclaw");
     const target = path.relative(prefix, release);
     const inFlight = await readTrial(prefix);
-    if (inFlight && ["pending", "trial", "restoring"].includes(inFlight.phase)) {
-      if (inFlight.target !== target) {
-        throw new Error(`Update ${inFlight.runId} is already running.`);
-      }
-      // An interrupted handoff resumes its own trial; the app restarts the service again.
+    // An interrupted handoff resumes its own trial; an unstarted trial for another build is replaced.
+    if (inFlight?.target === target && ["pending", "trial", "restoring"].includes(inFlight.phase)) {
       return inFlight;
+    }
+    if (inFlight?.phase === "trial" || inFlight?.phase === "restoring") {
+      throw new Error(`Update ${inFlight.runId} is already running.`);
     }
     // A retry reuses the identical build it already published.
     if (!(await fs.stat(release).catch(() => null))) {

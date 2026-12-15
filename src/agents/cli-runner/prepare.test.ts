@@ -116,6 +116,7 @@ import {
 } from "../cli-session.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
+import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { claimPendingAgentQuestionAnswerFromCaller } from "../harness/gateway-question.js";
 import { withQuestionGateway } from "../harness/gateway-question.test-support.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
@@ -224,9 +225,6 @@ function createCliBackendConfig(params: TestCliBackendParams = {}): OpenClawConf
   defaultTestCliBackend = buildDefaultTestCliBackend(params);
   return {};
 }
-
-const SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE =
-  "- Group/channel: stale/joke/light ack/low-value chatter => reaction or silence. Needed text reply => `message(action=send)`; final text private.";
 
 function createLoopbackRuntime() {
   return {
@@ -2038,7 +2036,6 @@ describe("prepareCliRunContext", () => {
     },
     {
       name: "falls back to stored session metadata",
-      chatType: undefined,
       sessionEntryChatType: "channel" as const,
       expectedChatType: "channel" as const,
     },
@@ -2064,7 +2061,7 @@ describe("prepareCliRunContext", () => {
     expect(resolveBootstrapContextForRun).toHaveBeenCalledWith(
       expect.objectContaining({ chatType: testCase.expectedChatType }),
     );
-    expect(context.systemPrompt).toContain(SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE);
+    expect(context.systemPrompt).toContain("a reaction may be enough.");
   });
 
   it("invalidates content drift when the backend cannot receive a resumed system prompt", async () => {
@@ -2527,6 +2524,7 @@ describe("prepareCliRunContext", () => {
       config: createCliBackendConfig({ bundleMcp: true }),
       toolsAllow: ["read", "web_search"],
     });
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
     await expect(run).rejects.toThrow(
       `CLI backend "test-cli" cannot enforce this run's tool cap. Upgrade its plugin and retry; if current, ask its maintainer to add exact-cap support. OpenClaw did not start the run.`,
     );
@@ -2861,15 +2859,15 @@ describe("prepareCliRunContext", () => {
     });
 
     const cleanupScope = createAgentCleanupScope();
-    await expect(
-      cleanupScope.run(() =>
-        fixture.prepare({
-          provider: "settings-cli",
-          disableTools: true,
-          oneShotCliRun: true,
-        }),
-      ),
-    ).rejects.toThrow(
+    const run = cleanupScope.run(() =>
+      fixture.prepare({
+        provider: "settings-cli",
+        disableTools: true,
+        oneShotCliRun: true,
+      }),
+    );
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
+    await expect(run).rejects.toThrow(
       "did not enforce exact per-run tool availability during execution preparation",
     );
     expect(prepareExecution).toHaveBeenCalledWith(

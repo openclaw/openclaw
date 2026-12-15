@@ -123,7 +123,7 @@ export async function createTrialPending(
   prefix = resolvePrefix(),
 ): Promise<Trial> {
   const previous = await readTrial(prefix);
-  if (previous && ["pending", "trial", "restoring"].includes(previous.phase)) {
+  if (previous?.phase === "trial" || previous?.phase === "restoring") {
     throw new Error(`An update trial is already ${previous.phase} (${previous.runId}).`);
   }
   const trial: Trial = {

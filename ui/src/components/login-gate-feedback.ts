@@ -192,6 +192,23 @@ export function resolveLoginFailureFeedback(
     });
   }
 
+  if (
+    lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE ||
+    lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY
+  ) {
+    return buildFeedback(rawError, "login.failure.deviceTokenRepair", {
+      kind: "auth-failed",
+      placement: "form",
+      tone: "warn",
+      titleKey:
+        lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE
+          ? "staleTitle"
+          : "legacyTitle",
+      stepKeys: [],
+      docsHref: "https://docs.openclaw.ai/web/control-ui/connect-and-pair",
+    });
+  }
+
   if (lastErrorCode === ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID) {
     return buildFeedback(rawError, "login.failure.bootstrapInvalid", {
       kind: "bootstrap-invalid",
@@ -201,7 +218,7 @@ export function resolveLoginFailureFeedback(
         "stepOpen",
         {
           key: "stepJson",
-          commands: ["openclaw dashboard --json"],
+          commands: ["openclaw dashboard --json --browser-only"],
         },
       ],
       docsHref: "https://docs.openclaw.ai/cli/dashboard",

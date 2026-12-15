@@ -218,7 +218,7 @@ it("offers Retry when reading the job fails temporarily", async () => {
     vi.fn().mockRejectedValueOnce(new Error("Timed out")).mockResolvedValue(job),
   );
   const retry = await waitForSolid(() => card.getByRole("button", { name: "Retry" }));
-  expect(card.getByRole("status").textContent).toContain("Automation unavailable");
+  expect(card.getByText("Couldn’t load automation details", { exact: true })).toBeDefined();
   retry.click();
   await waitForSolid(() => expect(card.getByRole("link", { name: /Weekly notes/ })).toBeDefined());
 });
@@ -285,6 +285,8 @@ it("retires an in-flight exact read on disconnect, even when the reconnect reuse
   const snapshot = card.source.gateway.snapshot;
   card.source.publish({ ...snapshot, phase: "reconnecting" });
   flush();
+  expect(card.getByText("Couldn’t load automation details", { exact: true })).toBeDefined();
+  expect(card.queryByRole("button", { name: "Retry" })).toBeNull();
   expect(triggers(card)).toHaveLength(0);
   card.source.publish(snapshot);
   await waitForSolid(() =>

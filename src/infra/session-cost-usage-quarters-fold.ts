@@ -1,3 +1,4 @@
+import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
 import { ROW, type createUsageOverviewBatchBuilder } from "./session-cost-usage-overview-batch.js";
 import {
   addColumn,
@@ -49,7 +50,7 @@ import {
 
 /**
  * Folds quarter rows into packed overview rows: matrices indexed by report day,
- * call-wide model id and call-wide tool id, reset per family.
+ * model id and tool id, reset per family.
  */
 
 // The per-day vector matches the packed day row after its date id.
@@ -68,7 +69,7 @@ const WEEKDAY_TOKENS = 24;
 const HOUR_MESSAGES = 31;
 const HOUR_ERRORS = 55;
 
-/** Call-wide ids for model pairs and tool names, so per-row sums index typed vectors. */
+/** Family-local ids for model pairs and tool names, so sums index typed vectors. */
 function createIds() {
   const providers = new Map<string | null, Map<string | null, number>>();
   const models: Array<readonly [string | null, string | null]> = [];
@@ -133,7 +134,7 @@ class TouchedSet {
  * overview row. One fold serves a whole worker call; `finishInto` resets it.
  */
 export function createUsageOverviewFold(range: UsageQuarterRange) {
-  const ids = createIds();
+  let ids = createIds();
   let dayCapacity = 32;
   let modelCapacity = 8;
   let toolCapacity = 32;
@@ -169,6 +170,9 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
     if (dayCount > dayCapacity || modelCount > modelCapacity) {
       const nextDays = Math.max(dayCapacity, dayCount > dayCapacity ? dayCount * 2 : 0);
       const nextModels = Math.max(modelCapacity, modelCount > modelCapacity ? modelCount * 2 : 0);
+      if (nextDays * nextModels * DM_WIDTH * Float64Array.BYTES_PER_ELEMENT > 32 * 1024 * 1024) {
+        throw new UsageMemoryLimitError();
+      }
       const grownDays = new Float64Array(nextDays * DAY_WIDTH);
       grownDays.set(days);
       days = grownDays;
@@ -751,6 +755,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
       touchedModels.clear();
       touchedDayModels.clear();
       touchedTools.clear();
+      ids = createIds();
       extraTotals.fill(0);
       extraMessages.fill(0);
       hours.fill(0);

@@ -5,7 +5,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { colorize, theme } from "../../../packages/terminal-core/src/theme.js";
 import {
-  formatAutoRefreshExpiry,
+  formatOAuthSignInDeadline,
   formatRemainingShort,
   type AuthHealthSummary,
 } from "../../agents/auth-health.js";
@@ -42,18 +42,15 @@ export function formatProviderAuthProfileCounts(
   return `${profiles.count} (${profiles.oauth} oauth, ${profiles.token} token, ${profiles.apiKey} api-key)`;
 }
 
-export async function formatAuthProfileStatus(
+export function formatAuthProfileStatus(
   profile: AuthHealthSummary["profiles"][number],
-  store: AuthProfileStore,
-  cfg: OpenClawConfig,
   rich: boolean,
-): Promise<string> {
+): string {
   if (profile.reasonCode === "refresh_failed") {
     return colorize(rich, theme.error, "OAuth refresh failed. Sign in again.");
   }
-  const refreshExpiry = await formatAutoRefreshExpiry(profile, store, cfg);
-  if (refreshExpiry) {
-    return colorize(rich, theme.warn, refreshExpiry);
+  if (profile.type === "oauth" && profile.status === "expired") {
+    return colorize(rich, theme.error, "Sign-in expired. Sign in again.");
   }
   if (profile.status === "static") {
     return colorize(rich, theme.muted, "static");
@@ -69,9 +66,16 @@ export async function formatAuthProfileStatus(
     tone[profile.status],
     profile.status === "missing" ? "unknown" : profile.status,
   );
-  const expiry = profile.expiresAt
-    ? `expires in ${formatRemainingShort(profile.remainingMs)}`
-    : "expires unknown";
+  const deadline = formatOAuthSignInDeadline(profile);
+  if (deadline) {
+    return `${status} ${deadline}`;
+  }
+  const expiry =
+    profile.type === "oauth" && profile.status === "ok"
+      ? "(auto-refresh configured)"
+      : profile.expiresAt
+        ? `expires in ${formatRemainingShort(profile.remainingMs)}`
+        : "expires unknown";
   return `${status} ${expiry}`;
 }
 

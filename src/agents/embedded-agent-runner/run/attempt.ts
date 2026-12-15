@@ -26,6 +26,7 @@ import {
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
 import { resolveAgentDir } from "../../agent-scope.js";
+import { waitForInFlightExec } from "../../bash-process-control.js";
 import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
@@ -329,6 +330,7 @@ async function runEmbeddedAttemptOwned(
     if (
       flush &&
       (toolSearchControlsEnabledForRun ||
+        codeModeControlsEnabledForRun ||
         toolsRaw.every((tool) => flush.memoryFlushPin.tools.some((pin) => pin.name === tool.name)))
     ) {
       params = { ...params, ...flush };
@@ -681,6 +683,9 @@ async function runEmbeddedAttemptOwned(
     const releaseTools = async () => {
       const cleanupReason = resolveCleanupReason();
       try {
+        if (params.oneShotCliRun && cleanupReason === "completion") {
+          await waitForInFlightExec(params.sessionKey?.trim() || params.sessionId);
+        }
         await cleanupStep("embedded-registered-resources", async () => {
           try {
             await releasePreparedTools?.(cleanupReason);

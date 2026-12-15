@@ -5,6 +5,7 @@ import {
   prepareSessionRowPublicationScope,
   sessionChangeAffectsStoredRow,
 } from "../sessions/session-row-facts.js";
+import { projectSessionUtilitySelection } from "./session-utility-route.js";
 
 type EntryState = {
   agentId: string;
@@ -27,13 +28,7 @@ export function projectActivitySummaryEntry(entry: SessionEntry, route = entry) 
     category: entry.category,
     owner: entry.owner,
     createdActor: entry.createdActor,
-    providerOverride: route.providerOverride,
-    modelOverride: route.modelOverride,
-    modelOverrideSource: route.modelOverrideSource,
-    modelOverrideRouteResolution: route.modelOverrideRouteResolution,
-    modelOverrideFallbackOriginProvider: route.modelOverrideFallbackOriginProvider,
-    modelOverrideFallbackOriginModel: route.modelOverrideFallbackOriginModel,
-    authProfileOverride: route.authProfileOverride,
+    ...projectSessionUtilitySelection(route),
   };
 }
 

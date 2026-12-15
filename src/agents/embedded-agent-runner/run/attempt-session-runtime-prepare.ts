@@ -652,6 +652,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     }
   }
   resources.trajectoryRecorder = trajectoryRecorder;
+  if (process.env.OPENCLAW_BUILD_PRIVATE_QA === "1" && trajectoryRecorder && toolSearchCatalogRef) {
+    const recorder = trajectoryRecorder;
+    const catalogRef = toolSearchCatalogRef;
+    catalogRef.recordSearchDiscovery = (data) => recorder.recordEvent("tool.search.result", data);
+    (catalogRef.onDispose ??= new Set()).add(() => {
+      delete catalogRef.recordSearchDiscovery;
+    });
+  }
 
   const transport = await prepareEmbeddedAttemptTransport({
     attempt,

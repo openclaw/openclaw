@@ -1,7 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
+import { GatewayProtocolRequestError } from "../../packages/gateway-client/src/protocol-request.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
+import { redactToolPayloadText } from "../logging/redact.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { VERSION } from "../version.js";
 import { OpenClawChannelBridge } from "./channel-bridge.js";
@@ -248,11 +251,40 @@ export async function serveOpenClawChannelMcp(opts: OpenClawMcpServeOptions = {}
       }),
     },
     async ({ kind, id, decision }) => {
-      const result = await bridge.respondToApproval({ kind, id, decision });
-      return {
-        content: [{ type: "text", text: "approval resolved" }],
-        structuredContent: { result },
-      };
+      try {
+        const result = await bridge.respondToApproval({ kind, id, decision });
+        return {
+          content: [{ type: "text", text: "approval resolved" }],
+          structuredContent: { result },
+        };
+      } catch (error) {
+        if (
+          !(error instanceof GatewayProtocolRequestError) ||
+          error.gatewayCode !== "INVALID_REQUEST" ||
+          !isRecord(error.details) ||
+          (error.details.reason !== "APPROVAL_NOT_FOUND" &&
+            error.details.reason !== "APPROVAL_ALREADY_RESOLVED")
+        ) {
+          throw error;
+        }
+        const remediation = toText(error.details.remediation);
+        const failure = {
+          code: error.gatewayCode,
+          reason: error.details.reason,
+          message: redactToolPayloadText(error.message),
+          ...(remediation ? { remediation: redactToolPayloadText(remediation) } : {}),
+        };
+        return {
+          content: [
+            {
+              type: "text",
+              text: [failure.message, failure.remediation].filter(Boolean).join("\n\n"),
+            },
+          ],
+          structuredContent: { error: failure },
+          isError: true,
+        };
+      }
     },
   );
   const transport = new StdioServerTransport();

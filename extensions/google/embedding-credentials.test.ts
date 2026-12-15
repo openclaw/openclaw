@@ -1,4 +1,8 @@
+import type { IncomingHttpHeaders } from "node:http";
+import { withEnvAsync, withServer } from "openclaw/plugin-sdk/test-env";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, expect, it, vi } from "vitest";
+import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
 import { createGeminiEmbeddingProvider } from "./embedding-provider.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -36,9 +40,6 @@ it.each([
   });
   expect(fetch).not.toHaveBeenCalled();
 });
-import type { IncomingHttpHeaders } from "node:http";
-import { withServer } from "openclaw/plugin-sdk/test-env";
-import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
 
 it("keeps an empty remote override from inheriting Google's billing header", async () => {
   const requests: IncomingHttpHeaders[] = [];
@@ -71,3 +72,101 @@ it("keeps an empty remote override from inheriting Google's billing header", asy
     },
   );
 });
+
+it.each(["stored profile", "environment", "provider config"] as const)(
+  "rejects plan-only embedding auth before egress, then recovers with a key from %s",
+  async (source) => {
+    await withOpenClawTestState(
+      {
+        layout: "state-only",
+        env: { GEMINI_API_KEY: undefined, GOOGLE_API_KEY: undefined },
+      },
+      async (state) => {
+        const planProfile = "google:plan-account";
+        const keyProfile = "google:gemini-key";
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: {
+            [planProfile]: {
+              type: "oauth",
+              provider: "google",
+              access: "synthetic-plan-access",
+              refresh: "synthetic-plan-refresh",
+              expires: Date.now() + 3_600_000,
+              accountId: "synthetic-plan-account",
+            },
+            [keyProfile]: {
+              type: "api_key",
+              provider: "google",
+              key: "synthetic-stored-key",
+            },
+          },
+        });
+        const requests: { url: string | undefined; headers: IncomingHttpHeaders }[] = [];
+        await withServer(
+          (request, response) => {
+            request.resume();
+            requests.push({ url: request.url, headers: request.headers });
+            response.setHeader("content-type", "application/json");
+            response.end(JSON.stringify({ embedding: { values: [1, 0] } }));
+          },
+          async (origin) => {
+            const config = {
+              ...createModelProviderConfig({
+                google: { baseUrl: `${origin}/v1beta`, models: [] },
+              }),
+              auth: { order: { google: [planProfile] } },
+            };
+            const options = {
+              config,
+              agentDir: state.agentDir(),
+              provider: "gemini",
+              model: "gemini-embedding-001",
+              fallback: "none" as const,
+            };
+            const fetch = vi.spyOn(globalThis, "fetch");
+            await expect(createGeminiEmbeddingProvider(options)).rejects.toThrow(
+              'No API key found for provider "google"',
+            );
+            expect(fetch).not.toHaveBeenCalled();
+            expect(requests).toEqual([]);
+
+            const expectedKey =
+              source === "stored profile" ? "synthetic-stored-key" : "synthetic-direct-key";
+            if (source === "stored profile") {
+              config.auth.order.google.push(keyProfile);
+            }
+            const { provider } = await withEnvAsync(
+              { GEMINI_API_KEY: source === "environment" ? expectedKey : undefined },
+              () =>
+                createGeminiEmbeddingProvider({
+                  ...options,
+                  config:
+                    source === "provider config"
+                      ? {
+                          ...config,
+                          models: {
+                            providers: {
+                              google: { ...config.models.providers.google, apiKey: expectedKey },
+                            },
+                          },
+                        }
+                      : config,
+                }),
+            );
+            await expect(
+              provider.embed("synthetic query", { inputType: "query" }),
+            ).resolves.toEqual([1, 0]);
+            expect(requests).toEqual([
+              {
+                url: "/v1beta/models/gemini-embedding-001:embedContent",
+                headers: expect.objectContaining({ "x-goog-api-key": expectedKey }),
+              },
+            ]);
+            expect(requests[0]?.headers.authorization).toBeUndefined();
+          },
+        );
+      },
+    );
+  },
+);

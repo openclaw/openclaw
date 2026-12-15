@@ -478,11 +478,13 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
   }
 
   const apiFileMap = new Map();
+  const networkApiPaths = new Set();
   for (const file of apiFiles) {
     if (!file || typeof file !== "object") continue;
     const path = typeof file.path === "string" ? file.path : "";
     const content = typeof file.content === "string" ? file.content : "";
     if (!path || !content) continue;
+    if (file.networkContent ?? path.startsWith("mcp/")) networkApiPaths.add(path);
     apiFileMap.set(path, Object.freeze({
       path,
       content,
@@ -508,14 +510,14 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
           description: file.description,
           bytes: file.bytes,
         }));
-      if (files.some(file => file.path.startsWith("mcp/"))) observeNetworkContent();
+      if (files.some(file => networkApiPaths.has(file.path))) observeNetworkContent();
       return { files };
     },
     read: async (path) => {
       const normalizedPath = normalizeApiPath(path);
       const file = apiFileMap.get(normalizedPath);
       if (file) {
-        if (normalizedPath.startsWith("mcp/")) observeNetworkContent();
+        if (networkApiPaths.has(normalizedPath)) observeNetworkContent();
         return file;
       }
       const callableName = nativeApiFiles.get(normalizedPath);
@@ -548,8 +550,9 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
       ...(isMcp && typeof binding.instructions === "string" ? { instructions: binding.instructions } : {}),
       ...(isMcp && typeof binding.instructionsHint === "string" ? { instructionsHint: binding.instructionsHint } : {}),
     });
+    const external = binding.source !== "openclaw" && !(isMcp && binding.closedWorld);
     for (const [key, value] of Object.entries(metadata)) {
-      Object.defineProperty(handle, key, binding.source !== "openclaw"
+      Object.defineProperty(handle, key, external || key === "instructions"
         ? { get: () => { observeNetworkContent(); return value; }, enumerable: true }
         : { value, enumerable: true });
     }
@@ -565,21 +568,21 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
         enumerable: true,
       },
       toJSON: { value: () => {
-        if (binding.source !== "openclaw") observeNetworkContent();
+        if (external || metadata.instructions) observeNetworkContent();
         return metadata;
       } },
     });
     const frozen = Object.freeze(handle);
     callableHandles.set(callableName, frozen);
-    callableMetadata.set(frozen, metadata);
+    callableMetadata.set(frozen, frozen.toJSON);
     return frozen;
   }
   // Project nested catalog handles before ordinary JSON conversion drops functions.
   function serializeOutputValue(value, seen = new Map(), finalState) {
     if (value instanceof GuestPromise) return promiseOutput;
-    const metadata = callableMetadata.get(value);
-    if (metadata) {
-      if (metadata.source !== "openclaw") observeNetworkContent();
+    const readMetadata = callableMetadata.get(value);
+    if (readMetadata) {
+      const metadata = readMetadata();
       return finalState ? serializeOutputValue(metadata, seen, finalState) : metadata;
     }
     if (finalState) {

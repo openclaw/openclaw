@@ -20,11 +20,15 @@ type BeforeToolCallMetadata = {
   executionWrappers?: readonly ToolExecutionWrapper[];
 };
 
+export type BeforeToolCallMetadataScope = {
+  entries: WeakMap<symbol, BeforeToolCallMetadata> | undefined;
+};
+
 // Symbols survive spreads and plugin views without projecting host context.
 // Source-transformed SDK modules and compiled hosts must recognize the same marker.
 const metadataByMarker = resolveGlobalSingleton(
   Symbol.for("openclaw.beforeToolCallMetadata"),
-  () => new WeakMap<symbol, BeforeToolCallMetadata>(),
+  () => new WeakMap<symbol, BeforeToolCallMetadata | BeforeToolCallMetadataScope>(),
 );
 
 type BeforeToolCallMetadataTool = AnyAgentTool & {
@@ -36,15 +40,37 @@ function getBeforeToolCallMetadata(
   tool: BeforeToolCallMetadataTool,
 ): BeforeToolCallMetadata | undefined {
   const marker = tool[BEFORE_TOOL_CALL_WRAPPED];
-  return marker ? metadataByMarker.get(marker) : undefined;
+  if (!marker) {
+    return undefined;
+  }
+  const value = metadataByMarker.get(marker);
+  return value && ("entries" in value ? value.entries?.get(marker) : value);
+}
+
+export function getBeforeToolCallMetadataScope(
+  tool: BeforeToolCallMetadataTool,
+): BeforeToolCallMetadataScope | undefined {
+  const marker = tool[BEFORE_TOOL_CALL_WRAPPED];
+  const value = marker ? metadataByMarker.get(marker) : undefined;
+  return value && "entries" in value ? value : undefined;
+}
+
+function retainBeforeToolCallMetadata(
+  marker: symbol,
+  metadata: BeforeToolCallMetadata,
+  scope: BeforeToolCallMetadataScope | undefined,
+): void {
+  scope?.entries?.set(marker, metadata);
+  metadataByMarker.set(marker, scope ?? metadata);
 }
 
 export function bindBeforeToolCallMetadata(
   tool: AnyAgentTool,
   { sourceTool, ...metadata }: BeforeToolCallMetadata & { sourceTool: AnyAgentTool },
+  scope?: BeforeToolCallMetadataScope,
 ): void {
   const marker = Symbol("beforeToolCallMetadata");
-  metadataByMarker.set(marker, metadata);
+  retainBeforeToolCallMetadata(marker, metadata, scope);
   Object.defineProperties(tool, {
     [BEFORE_TOOL_CALL_WRAPPED]: { value: marker, enumerable: true },
     // Reading through a plugin view retains every outer source-execution guard.
@@ -72,8 +98,9 @@ export function clearBeforeToolCallWrappedMarker(tool: BeforeToolCallMetadataToo
   delete tool[BEFORE_TOOL_CALL_WRAPPED];
 }
 
-export function isToolWrappedWithBeforeToolCallHook(tool: AnyAgentTool): boolean {
-  return getBeforeToolCallMetadata(tool) !== undefined;
+export function isToolWrappedWithBeforeToolCallHook(tool: BeforeToolCallMetadataTool): boolean {
+  const marker = tool[BEFORE_TOOL_CALL_WRAPPED];
+  return marker !== undefined && metadataByMarker.has(marker);
 }
 
 /** Toggle diagnostic event emission on an existing before_tool_call wrapper. */
@@ -97,16 +124,23 @@ export function copyBeforeToolCallMetadata(
   wrapExecution?: ToolExecutionWrapper,
 ): void {
   const sourceMarker = source[BEFORE_TOOL_CALL_WRAPPED];
-  const metadata = sourceMarker ? metadataByMarker.get(sourceMarker) : undefined;
-  if (!sourceMarker || !metadata) {
+  const value = sourceMarker && metadataByMarker.get(sourceMarker);
+  if (!sourceMarker || !value) {
     return;
   }
-  const marker = wrapExecution ? Symbol("beforeToolCallMetadata") : sourceMarker;
-  if (wrapExecution) {
-    metadataByMarker.set(marker, {
-      ...metadata,
-      executionWrappers: Object.freeze([...(metadata.executionWrappers ?? []), wrapExecution]),
-    });
+  let marker = sourceMarker;
+  const scope = "entries" in value ? value : undefined;
+  const metadata = "entries" in value ? value.entries?.get(sourceMarker) : value;
+  if (wrapExecution && metadata) {
+    marker = Symbol("beforeToolCallMetadata");
+    retainBeforeToolCallMetadata(
+      marker,
+      {
+        ...metadata,
+        executionWrappers: Object.freeze([...(metadata.executionWrappers ?? []), wrapExecution]),
+      },
+      scope,
+    );
   }
   // Normalizers may already carry the marker. Reattaching it to a plugin view
   // invokes plugin admission even though no metadata changes.

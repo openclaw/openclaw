@@ -235,7 +235,11 @@ suite.define(() => {
           status,
           requestId: "upgrade-1",
         });
-        await item.getByText(new RegExp(status)).waitFor();
+        const message =
+          status === "expired"
+            ? "The admin access request expired. Select Retry to request access again."
+            : "The admin access request wasn’t approved. Select Retry to request access again.";
+        await item.getByText(message, { exact: true }).waitFor();
         await gateway.deferNext("device.scopes.waitUpgrade");
         await item.getByRole("button", { name: "Retry", exact: true }).click();
         await expect

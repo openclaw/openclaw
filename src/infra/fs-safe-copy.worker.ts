@@ -191,18 +191,6 @@ if (parentPort) {
             );
             return { type: "exec-scratch", directory };
           });
-        case "exec-state-paths":
-          return await control.runNativeSection(async () => {
-            const { resolvePathViaExistingAncestorSync } = await import("./boundary-path.js");
-            const { isPathInside } = await import("./path-guards.js");
-            // A symlink outside the state directory can still lead into it.
-            const state = resolvePathViaExistingAncestorSync(command.stateDir);
-            const inside = command.targets.some((target) => {
-              const canonical = resolvePathViaExistingAncestorSync(target);
-              return canonical === state || isPathInside(state, canonical);
-            });
-            return { type: "exec-state-paths", inside };
-          });
         case "scratch": {
           if (!channel) {
             throw new Error("Scratch cleanup requires its live host channel");

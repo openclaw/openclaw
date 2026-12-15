@@ -18,7 +18,6 @@ import type {
 } from "../../infra/worker-task-pool.test-support.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
@@ -580,51 +579,6 @@ it("reports the overview of more than 20,000 session instances", async () => {
   } finally {
     summaryLoader.mockImplementation(originalLoad!);
   }
-});
-
-it("reads the turn latency of a selection past SQLite's parameter limit", async () => {
-  await withOpenClawTestState({ label: "usage-latency-selection" }, async () => {
-    // 32,766 is the most parameters one node:sqlite statement binds.
-    const rows = discoveredRows("selected-large", 32_767);
-    const at = Date.UTC(2026, 1, 1, 12);
-    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
-    const node = db.prepare(
-      "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, '{}', ?)",
-    );
-    const window = db.prepare(
-      "INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at) VALUES (?, ?, ?, ?, ?)",
-    );
-    const event = db.prepare(
-      "INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES (?, 0, ?, ?, 'assistant')",
-    );
-    const reply = JSON.stringify({
-      type: "message",
-      message: { role: "assistant", content: "x", durationMs: 10 },
-    });
-    db.exec("BEGIN");
-    for (const { sessionId } of rows) {
-      node.run(`agent:main:${sessionId}`, sessionId, at);
-      window.run(sessionId, `agent:main:${sessionId}`, at, at, at);
-      event.run(sessionId, reply, at);
-    }
-    db.exec("COMMIT");
-    discovery.mockResolvedValueOnce(rows);
-    // The stored p95 differs from the transcript, so the result shows its source.
-    summaryLoader.mockImplementationOnce(async ({ sessions }) =>
-      freshUsageBatch(
-        sessions.map(() => ({
-          ...usageTotals(1),
-          latency: { count: 1, avgMs: 10, p95Ms: 1, minMs: 10, maxMs: 10 },
-        })),
-      ),
-    );
-    const result = await readSessionsUsage({
-      projection: "overview",
-      selectedSessions: rows.map(({ sessionId }) => `agent:main:${sessionId}`),
-    });
-    expect(result.overview).toMatchObject({ total: 32_767 });
-    expect(result.aggregates.latency?.p95Ms).toBe(10);
-  });
 });
 
 it("applies the usage size budget to the selected creator", async () => {

@@ -22,6 +22,28 @@ afterEach(async () => {
 });
 
 describe("application update status response ownership", () => {
+  it("admits one manual checkout refresh until it settles", async () => {
+    const discovery = pendingReply({});
+    const read = vi.fn((checkout: boolean) => (checkout ? discovery.promise : {}));
+    const { overlays } = gatewayTest(updateStatusRequest(read));
+    await flushMicrotasks();
+    read.mockClear();
+
+    const first = overlays.refreshUpdateStatus();
+    const duplicate = overlays.refreshUpdateStatus();
+    expect(read.mock.calls).toEqual([[true], [false]]);
+    expect(duplicate).toBe(first);
+    expect(overlays.snapshot.updateStatusRefreshing).toBe(true);
+
+    discovery.resolve({});
+    await expect(first).resolves.toBe(true);
+    await expect(duplicate).resolves.toBe(true);
+    expect(read.mock.calls).toEqual([[true], [false], [false]]);
+    expect(overlays.snapshot.updateStatusRefreshing).toBe(false);
+    await expect(overlays.refreshUpdateStatus()).resolves.toBe(true);
+    expect(read.mock.calls.filter(([checkout]) => checkout)).toHaveLength(2);
+  });
+
   it("keeps newer status when an older response is still formatting its failure", async () => {
     const formatting = pendingReply<updateHelpers.UpdateFailureTriage | null>(null);
     const formattingStarted = pendingReply<void>(undefined);

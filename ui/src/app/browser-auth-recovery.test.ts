@@ -6,7 +6,12 @@ import { registerSettingsEnglish } from "../i18n/locales/en-settings.ts";
 import { getRenderedModalDialog, installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { startBrowserAuthRecovery } from "./browser-auth-recovery.tsx";
-import { fetchControlUiResource, subscribeBrowserAuthRestored } from "./browser-http.ts";
+import {
+  fetchControlUiResource,
+  notifyBrowserAuthRestored,
+  subscribeBrowserAuthRestored,
+} from "./browser-http.ts";
+import { fetchWithControlUiAuth } from "./control-ui-auth.ts";
 import { dispatchPreloadError } from "./stale-chunk-reload.test-support.ts";
 import { installStaleChunkReloadListener, scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 
@@ -70,6 +75,232 @@ describe("browser sign-in recovery", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it.each([
+    { status: 401, challenge: true },
+    { status: 401, challenge: false },
+  ])(
+    "preserves Bearer routes and recovers a Basic read ($status, challenge=$challenge)",
+    async ({ status, challenge }) => {
+      getAuth = () => ({ settings: { token: "secret" } });
+      const requests: Array<{ path: string; authorization: string | null }> = [];
+      vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        const path = new URL(url, window.location.origin).pathname;
+        const authorization = headers.get("Authorization");
+        requests.push({ path, authorization });
+        if (path.endsWith("/ordinary") && authorization === "Bearer secret") {
+          return new Response("ordinary");
+        }
+        if (
+          path.endsWith("/basic") &&
+          authorization === null &&
+          headers.get("X-OpenClaw-Gateway-Authorization") === "Bearer secret"
+        ) {
+          return new Response("dual");
+        }
+        return new Response(null, {
+          status,
+          headers: challenge ? { "WWW-Authenticate": 'Basic realm="proxy"' } : {},
+        });
+      });
+      const read = (path: string) =>
+        fetchControlUiResource(`/nested/${path}`, {
+          headers: { Authorization: "Bearer secret" },
+        });
+      expect(await (await read("ordinary")).text()).toBe("ordinary");
+      expect(await (await read("basic")).text()).toBe("dual");
+      expect(requests.filter((r) => r.path.endsWith("/ordinary"))).toHaveLength(2);
+      expect(requests.filter((r) => r.path.endsWith("/basic")).map((r) => r.authorization)).toEqual(
+        [null],
+      );
+    },
+  );
+
+  it("reuses a verified read transport and recovers an older backend", async () => {
+    getAuth = () => ({ settings: { token: "secret" } });
+    let olderBackend = false;
+    const transports: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
+      const headers = new Headers(init.headers);
+      const dedicated = headers.get("X-OpenClaw-Gateway-Authorization") === "Bearer secret";
+      transports.push(dedicated ? "dedicated" : "ordinary");
+      const accepted = olderBackend ? !dedicated : dedicated;
+      return new Response(accepted ? "resource" : null, {
+        status: accepted ? 200 : 401,
+        headers: accepted && dedicated ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } : {},
+      });
+    });
+    const read = () =>
+      fetchWithControlUiAuth(
+        "/nested/resource",
+        {
+          signal: new AbortController().signal,
+        },
+        ["secret"],
+        () => true,
+      );
+    expect(await (await read()).text()).toBe("resource");
+    expect(await (await read()).text()).toBe("resource");
+    expect(transports.splice(0)).toEqual(["dedicated", "dedicated"]);
+    olderBackend = true;
+    expect(await (await read()).text()).toBe("resource");
+    expect(await (await read()).text()).toBe("resource");
+    expect(transports).toEqual(["dedicated", "ordinary", "dedicated", "ordinary"]);
+  });
+
+  it("recovers a proxy redirect without disclosing a Gateway credential", async () => {
+    getAuth = () => ({ settings: { token: "secret" } });
+    const probes: Array<{ credential: boolean; redirect: RequestRedirect | undefined }> = [];
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      const credential =
+        headers.has("Authorization") || headers.has("X-OpenClaw-Gateway-Authorization");
+      if (init.method === "HEAD") {
+        probes.push({ credential, redirect: init.redirect });
+      }
+      if (credential && init.redirect === "error") {
+        throw new TypeError("Redirect blocked");
+      }
+      if (!credential && init.method === "HEAD" && init.redirect === "manual") {
+        return redirectResponse();
+      }
+      throw new TypeError("Unexpected credential-bearing redirect");
+    });
+    await expect(
+      fetchControlUiResource("/nested/resource", {
+        headers: { Authorization: "Bearer secret" },
+      }),
+    ).rejects.toThrow("Redirect blocked");
+    await finishRenewal();
+    await getRenderedModalDialog(document.body);
+    expect(probes).toEqual([
+      { credential: true, redirect: "error" },
+      { credential: false, redirect: "manual" },
+      { credential: true, redirect: "error" },
+      { credential: false, redirect: "manual" },
+    ]);
+  });
+
+  it("selects the current hello transport without preliminary requests", async () => {
+    let capability = true;
+    getAuth = () => ({
+      hello: { features: { capabilities: capability ? ["gateway-http-authorization-v1"] : [] } },
+      settings: { token: "secret" },
+    });
+    const requests: Array<{ method: string; ordinary: string | null; dedicated: string | null }> =
+      [];
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      requests.push({
+        method: init.method ?? "GET",
+        ordinary: headers.get("Authorization"),
+        dedicated: headers.get("X-OpenClaw-Gateway-Authorization"),
+      });
+      return new Response(null, { status: 204 });
+    });
+    const request = (method: string) =>
+      fetchWithControlUiAuth(
+        "/nested/resource",
+        {
+          method,
+          signal: new AbortController().signal,
+        },
+        ["secret"],
+        () => true,
+      );
+    await Promise.all([request("PUT"), request("POST"), request("GET")]);
+    notifyBrowserAuthRestored();
+    await request("PUT");
+    capability = false;
+    await request("PUT");
+    capability = true;
+    await request("PUT");
+    expect(requests.map((r) => r.method)).toEqual(["PUT", "POST", "GET", "PUT", "PUT", "PUT"]);
+    expect(requests.map((r) => [r.ordinary, r.dedicated])).toEqual([
+      [null, "Bearer secret"],
+      [null, "Bearer secret"],
+      [null, "Bearer secret"],
+      [null, "Bearer secret"],
+      ["Bearer secret", null],
+      [null, "Bearer secret"],
+    ]);
+  });
+
+  it.each([
+    { capability: true, accepted: false, rejected: true, retries: true },
+    { capability: true, accepted: true, rejected: true, retries: false },
+    { capability: true, accepted: false, rejected: false, retries: false },
+    { capability: false, accepted: false, rejected: false, retries: false },
+  ])(
+    "requires this mutation's pre-dispatch rejection (capability=$capability, accepted=$accepted, rejected=$rejected)",
+    async ({ capability, accepted, rejected, retries }) => {
+      getAuth = () => ({
+        hello: { features: { capabilities: capability ? ["gateway-http-authorization-v1"] : [] } },
+        settings: { token: "expired" },
+        password: "secret",
+      });
+      const writes: string[] = [];
+      vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit = {}) => {
+        const headers = new Headers(init.headers);
+        const credential =
+          headers.get("X-OpenClaw-Gateway-Authorization") ?? headers.get("Authorization") ?? "";
+        writes.push(`${init.method}:${credential}`);
+        if (credential === "Bearer secret") {
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, {
+          status: 401,
+          headers: {
+            ...(accepted ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } : {}),
+            ...(rejected ? { "X-OpenClaw-Gateway-Authorization-Rejected": "v1" } : {}),
+          },
+        });
+      });
+      const request = fetchWithControlUiAuth(
+        "/nested/upload",
+        {
+          method: "PUT",
+          signal: new AbortController().signal,
+        },
+        ["expired", "secret"],
+        () => true,
+      );
+      if (capability && !accepted && !rejected) {
+        await expect(request).rejects.toThrow("on every Gateway route");
+      } else {
+        expect((await request).status).toBe(retries ? 204 : 401);
+      }
+      expect(writes.filter((entry) => entry.startsWith("PUT:"))).toEqual(
+        retries ? ["PUT:Bearer expired", "PUT:Bearer secret"] : ["PUT:Bearer expired"],
+      );
+    },
+  );
+
+  it("reports the older Gateway's Basic conflict after the actual request", async () => {
+    getAuth = () => ({ hello: { features: { capabilities: [] } }, settings: { token: "secret" } });
+    const methods: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit = {}) => {
+      methods.push(init.method ?? "GET");
+      return new Response(null, {
+        status: 401,
+        headers: { "WWW-Authenticate": 'Basic realm="proxy"' },
+      });
+    });
+    await expect(
+      fetchWithControlUiAuth(
+        "/nested/upload",
+        {
+          method: "PUT",
+          signal: new AbortController().signal,
+        },
+        ["secret", "backup"],
+        () => true,
+      ),
+    ).rejects.toThrow("Update the Gateway");
+    expect(methods[0]).toBe("PUT");
+    expect(methods.filter((method) => method === "PUT")).toEqual(["PUT"]);
   });
 
   it.each(["browser", "native"])(
@@ -290,11 +521,13 @@ describe("browser sign-in recovery", () => {
     let signedIn = false;
     const credentials: string[] = [];
     mockFailedRead((init) => {
-      expect(init.redirect).toBe("manual");
+      const headers = new Headers(init.headers);
+      const dedicated = headers.get("X-OpenClaw-Gateway-Authorization");
+      expect(init.redirect).toBe(dedicated ? "error" : "manual");
       if (!signedIn) {
         return redirectResponse();
       }
-      const authorization = new Headers(init.headers).get("Authorization") ?? "";
+      const authorization = headers.get("Authorization") ?? dedicated ?? "";
       credentials.push(authorization);
       return authorization === "Bearer stored-password"
         ? new Response(null, { headers: { "content-type": "application/json" } })
@@ -334,7 +567,10 @@ describe("browser sign-in recovery", () => {
       if (probes === 3) {
         return probe.promise;
       }
-      expect(new Headers(init.headers).get("Authorization")).toBe("Bearer replacement-token");
+      const headers = new Headers(init.headers);
+      expect(headers.get("Authorization") ?? headers.get("X-OpenClaw-Gateway-Authorization")).toBe(
+        "Bearer replacement-token",
+      );
       return success();
     });
     await failedRead();

@@ -12,6 +12,7 @@ import {
   isAgentDatabaseInspectionPendingError,
   resolveGatewayReadRetryDelayMs,
 } from "../../lib/gateway-availability.ts";
+import { isGatewaySessionTargetChangedError } from "../../lib/gateway-errors.ts";
 
 export const CHAT_HISTORY_RETRY_WINDOW_MS = 60_000;
 
@@ -94,13 +95,9 @@ export function isRetryableChatReadError(
 }
 
 export function isChatSubscriptionTargetChanged(error: unknown): boolean {
-  if (!(error instanceof GatewayRequestError) || error.gatewayCode !== "INVALID_REQUEST") {
-    return false;
-  }
-  const details = asOptionalRecord(error.details);
   return (
-    details?.code === "SESSION_MUTATION_AUTHORIZATION_CHANGED" &&
-    details.method === "sessions.messages.subscribe"
+    error instanceof GatewayRequestError &&
+    isGatewaySessionTargetChangedError(error, "sessions.messages.subscribe")
   );
 }
 

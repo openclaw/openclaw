@@ -4,10 +4,18 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Agent, type AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Message } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { renderSolidColorPngBase64 } from "../../../test/helpers/live-image-probe.js";
+import { buildMemorySystemPromptAddition } from "../../context-engine/delegate.js";
+import * as engineRegistry from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
+import {
+  clearMemoryPluginState,
+  registerTestMemoryPromptBuilder,
+  type MemoryPromptSectionParams,
+} from "../../plugins/memory-state.test-fixtures.js";
 import { expectCollected, expectLiveObjects } from "../../test-utils/retention.js";
+import { createTurnBoundary } from "../harness/context-engine-turn.test-support.js";
 import { sanitizeToolUseResultPairing } from "../session-transcript-repair.js";
 import { estimateMessageTokenPressure } from "../sessions/context-token-pressure.js";
 import { convertToLlm } from "../sessions/messages.js";
@@ -226,6 +234,48 @@ describe("installToolResultContextGuard", () => {
 });
 
 describe("installContextEngineLoopHook", () => {
+  it("renders owner-scoped memory once per active tool set during assembly", async () => {
+    onTestFinished(clearMemoryPluginState);
+    const prepare = vi.fn(({ agentId, availableTools }: MemoryPromptSectionParams) => {
+      if (!agentId) {
+        throw new Error("Memory recall requires a session owner");
+      }
+      return [`${agentId}: ${[...availableTools].join(",")}`];
+    });
+    registerTestMemoryPromptBuilder(prepare);
+    const engine = makeEngine();
+    engine.assemble.mockImplementation(async ({ availableTools = new Set(), citationsMode }) => ({
+      messages: [
+        makeUser(buildMemorySystemPromptAddition({ availableTools, citationsMode }) ?? ""),
+      ],
+      estimatedTokens: 0,
+    }));
+    const tools = new Set<string>();
+    const memoryPrompt = {
+      agentId: "research",
+      citationsMode: "on",
+      sandboxed: true,
+      projectKey: "lab",
+    } as const;
+    const sessionKey = "agent:research:main";
+    const { run } = hook(engine, {
+      memoryPrompt,
+      sessionKey,
+      deferredTurn: { prompt: "inspect", availableTools: tools },
+    });
+    const messages = exchange();
+    for (const name of ["memory_search", "memory_search", "memory_get"]) {
+      tools.clear();
+      tools.add(name);
+      messages.push(makeToolResult("read", "result"));
+      expect((await run(messages))[0]).toMatchObject({ content: `research: ${name}` });
+    }
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ ...memoryPrompt, agentSessionKey: sessionKey }),
+    );
+  });
+
   it.each(["live", "deferred"] as const)(
     "budgets %s assembly in the mid-turn precheck's units",
     async (mode) => {
@@ -337,21 +387,39 @@ describe("installContextEngineLoopHook", () => {
     const history = makeUser("earlier turn");
     const folded = { ...output, content: [textBlock("[folded f1]")] } as AgentMessage;
     const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
-    const { run } = hook(
-      { ...engine, info: { ...engine.info, activeTurnProjection: "tool-results" } },
-      {
-        deferredTurn: { prompt: "inspect", availableTools: new Set<string>() },
-        getPrePromptMessageCount: () => 1,
-        getCurrentUserIdempotencyKey: () => "run:user",
-      },
-    );
-    engine.assemble.mockImplementationOnce(async ({ messages }) => ({
-      messages: messages.map((message) =>
-        message.role === "toolResult" && message.toolCallId === "call_1" ? folded : message,
-      ),
+    const scope = createTurnBoundary("/tmp/store", "turn").admission;
+    const restored = [history, user, call, output];
+    const onCompactionRequest = vi.fn();
+    const retry = () =>
+      hook(
+        { ...engine, info: { ...engine.info, id: "legacy", activeTurnProjection: "tool-results" } },
+        {
+          deferredTurn: { prompt: "inspect", availableTools: new Set<string>() },
+          getPrePromptMessageCount: () => restored.length,
+          getCurrentUserIdempotencyKey: () => "run:user",
+          retryAdmission: { ...scope, idempotencyKey: "run:user" },
+          onCompactionRequest,
+        },
+      );
+    const { run } = retry();
+    using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
+    byteLimit.mockReturnValue(4096);
+    engine.assemble.mockImplementation(async ({ messages }) => ({
+      messages: [
+        makeUser("x".repeat(9216)),
+        history,
+        user,
+        ...messages
+          .slice(1)
+          .map((message) =>
+            message.role === "toolResult" && message.toolCallId === "call_1" ? folded : message,
+          ),
+      ],
       estimatedTokens: 0,
+      requestCompaction: true,
     }));
-    const view = await run([history, user, call, output]);
+    const view = await run(restored);
+    expect(onCompactionRequest).toHaveBeenLastCalledWith(false);
     expect(view).toEqual([history, user, call, folded]);
     expect(view[2]).toBe(call);
     const offered = engine.assemble.mock.lastCall![0].messages;
@@ -363,6 +431,10 @@ describe("installContextEngineLoopHook", () => {
     ]);
     expect(offered[1]).toEqual(user);
     expect(offered[1]).not.toBe(user);
+    const added = makeUser("Continue");
+    expect(await retry().run([...restored, added])).toEqual([...view, added]);
+    expect(await run([...restored, added])).toEqual([...view, added]);
+    expect(onCompactionRequest).toHaveBeenLastCalledWith(true);
     // Rewriting the admitted prompt, by replacement or in place, is refused; the
     // request goes out unassembled with the prompt the host admitted.
     const next = [history, user, call, output, makeAssistant("again"), makeToolResult("c2", "ok")];
@@ -701,7 +773,12 @@ describe("installContextEngineLoopHook", () => {
     const remove = installContextEngineLoopHook({
       agent,
       contextEngine: {
-        info: { id: "retention-engine", name: "Retention Engine", version: "0.0.1" },
+        info: {
+          id: "retention-engine",
+          name: "Retention Engine",
+          version: "0.0.1",
+          ownsCompaction: true,
+        },
         ingest: async () => ({ ingested: true }),
         assemble: async () => ({ messages: [makeUser("assembled")], estimatedTokens: 0 }),
         compact: async () => {

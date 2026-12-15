@@ -12,8 +12,10 @@ import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/a
 import { createAssistantOutput } from "../../../../packages/ai/src/transports/assistant-output.js";
 import { convertResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import * as engineRegistry from "../../../context-engine/registry.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import {
   freezeJsonSnapshot,
@@ -21,8 +23,10 @@ import {
   isPlainData,
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
+import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
+import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { buildInitialContext } from "../../sessions/session-manager-codec.js";
 import { sessionManagerReadInitialContext } from "../../sessions/session-manager-current-turn.js";
@@ -621,20 +625,65 @@ it.each([
   },
 );
 
-it("gives embedded pre-turn assembly the runtime context without transcript rewrites", async () => {
+function completedRead(id: string, output = id) {
+  const call = createAssistantOutput(model);
+  call.content = [{ type: "toolCall", id, name: "read", arguments: {} }];
+  call.stopReason = "toolUse";
+  return [call, makeTextToolResult(id, "read", output, false, 2)] as const;
+}
+
+function retryFixture(requested = true) {
   const fixture = createFixture();
-  const assemble = vi.fn<ContextEngine["assemble"]>(async ({ messages }) => ({
-    messages,
+  mocks.readEntry.mockResolvedValue(undefined);
+  const { input } = fixture;
+  input.resolveActiveContextEnginePluginId = () => "probe-plugin";
+  Object.assign(input.attempt, {
+    resumeAfterEngineCompaction: requested ? true : undefined,
+    replayCurrentTranscript: true,
+    onContextEngineTurnCandidate: vi.fn(),
+    userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
+  });
+  return fixture;
+}
+
+async function checkRetryHistory(requested: boolean) {
+  const { input, agent, messages, assertActive } = retryFixture(requested);
+  const [previous] = messages;
+  const user = {
+    role: "user" as const,
+    content: "Read the file. ".repeat(220),
+    idempotencyKey: "turn",
+    timestamp: 1,
+  };
+  const steer = { role: "user" as const, content: "Read the second file too.", timestamp: 3 };
+  const [call, result] = completedRead("read-1");
+  const [secondCall, secondResult] = completedRead("read-2");
+  messages.unshift({ ...steer, content: "Oldest" }, { ...steer, content: "Older" });
+  messages.push(user, call, result, steer, secondCall, secondResult);
+  const summary = { ...steer, content: "Recent history. ".repeat(100) };
+  using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
+  byteLimit.mockReturnValue(4096);
+  const imported = [{ ...summary, content: "x".repeat(9 * 1024) }, summary, { ...user }];
+  const assemble = vi.fn<ContextEngine["assemble"]>(async () => ({
+    messages: imported,
     estimatedTokens: 0,
   }));
-  Object.assign(fixture.input, {
+  Object.assign(input, {
     activeContextEngine: { info: { id: "probe", name: "probe" }, assemble },
     agentDir: "/tmp/s11-hierarchy/agent",
-    resolveActiveContextEnginePluginId: () => "probe-plugin",
   });
-  Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
-  Object.assign(fixture.input.attempt, { contextTokenBudget: 64_000 });
-  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  Object.assign(input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
+  Object.assign(input.attempt, {
+    sandboxSessionKey: "agent:main:telegram:direct:reader",
+    config: { ...input.attempt.config, channels: { telegram: { dmHistoryLimit: 1 } } },
+    contextTokenBudget: 64_000,
+  });
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  const steered = [steer, secondCall, expect.objectContaining(secondResult)];
+  expect(assemble.mock.calls[0]?.[0].messages).toEqual(requested ? [previous] : steered);
+  expect(agent.state.messages).toEqual(
+    requested ? [summary, user, call, expect.objectContaining(result), ...steered] : [user],
+  );
   const runtimeContext = assemble.mock.calls[0]?.[0].runtimeContext;
   expect(runtimeContext).toMatchObject({
     cwd: "/tmp/s11-hierarchy/task",
@@ -643,4 +692,49 @@ it("gives embedded pre-turn assembly the runtime context without transcript rewr
     llm: { complete: expect.any(Function) },
   });
   expect(runtimeContext).not.toHaveProperty("rewriteTranscriptEntries");
+}
+it.each([true, false])("retains the active turn only on an engine retry (%s)", checkRetryHistory);
+
+it("keeps earlier history that fits beside the projected read on a compaction retry", async () => {
+  const { input, agent, messages, assertActive } = retryFixture();
+  const earlier = {
+    role: "user" as const,
+    content: "Earlier decision. ".repeat(120),
+    timestamp: 0,
+  };
+  const task = { ...earlier, content: "Read the file.", idempotencyKey: "turn", timestamp: 1 };
+  const [call, raw] = completedRead("read", "raw ".repeat(5_500));
+  const digest = makeTextToolResult("read", "read", "folded result", false, 2);
+  messages.splice(0, messages.length, earlier, task, call, raw);
+  const price = (rows: AgentMessage[]) => estimateVariableRequestTokens(rows, "");
+  const available = price([task, call, raw]) + 64;
+  expect(price(messages)).toBeGreaterThan(available);
+  expect(price([earlier, task, call, digest])).toBeLessThan(available);
+
+  const engine = createContextEngine({
+    info: {
+      id: "projector",
+      name: "Projector",
+      ownsCompaction: true,
+      activeTurnProjection: "tool-results",
+    },
+    assemble: async ({ messages: rows, tokenBudget = Infinity }) => {
+      const view = rows.map((row) =>
+        row.role === "toolResult" ? { ...row, content: digest.content } : row,
+      );
+      const kept = price(view) <= tokenBudget ? view : view.slice(1);
+      return { messages: kept, estimatedTokens: price(kept) };
+    },
+  });
+  input.activeContextEngine = engine;
+  input.attempt.contextTokenBudget =
+    input.prepared.sessionRuntime.agentSession.settingsManager.getCompactionReserveTokens() +
+    available;
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  const projected = await engine.assemble({
+    sessionId: input.attempt.sessionId,
+    messages: agent.state.messages,
+    tokenBudget: available,
+  });
+  expect(projected.messages).toEqual([earlier, task, call, expect.objectContaining(digest)]);
 });

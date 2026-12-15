@@ -10,6 +10,7 @@ import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "./types.js";
 export type SessionEntryUsageUpdate = {
   usage?: NormalizedUsage;
   lastCallUsage?: NormalizedUsage;
+  promptCacheExpiresAt?: number;
   modelSelection: { provider?: string; model?: string };
   agentHarnessId?: string;
   contextTokensUsed?: number;
@@ -100,6 +101,7 @@ export function projectSessionEntryUsageUpdate(
     systemPromptReport: update.preserveUserFacingRunState
       ? entry.systemPromptReport
       : (update.systemPromptReport ?? entry.systemPromptReport),
+    promptCacheExpiresAt: update.promptCacheExpiresAt,
     updatedAt,
   };
   if (!update.preserveUserFacingRunState) {

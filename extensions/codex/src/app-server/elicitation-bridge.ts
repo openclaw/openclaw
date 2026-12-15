@@ -40,6 +40,7 @@ type ApprovalPropertyContext = {
 type BridgeableApprovalElicitation = {
   title: string;
   description: string;
+  reviewEvidence?: string;
   requestedSchema: JsonObject;
   meta: JsonObject;
   persistHintsMode?: "legacy" | "explicit";
@@ -210,6 +211,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
     hostCapabilities: params.paramsForRun.hostCapabilities,
     title: approvalPrompt.title,
     description: approvalPrompt.description,
+    reviewEvidence: approvalPrompt.reviewEvidence,
     allowedDecisions: approvalPrompt.allowedDecisions,
     toolName: "codex_mcp_tool_approval",
     ...persistence,
@@ -409,6 +411,7 @@ async function buildPluginPolicyElicitationResponse(params: {
     hostCapabilities: params.paramsForRun.hostCapabilities,
     title: approvalPrompt.title,
     description: approvalPrompt.description,
+    reviewEvidence: approvalPrompt.reviewEvidence,
     allowedDecisions:
       mode === "ask"
         ? allowedDecisions.filter((decision) => decision !== "allow-always")
@@ -445,6 +448,20 @@ function readApprovalElicitation(
   }
 
   const meta = isJsonObject(requestParams["_meta"]) ? requestParams["_meta"] : {};
+  // Codex supplies these facts on the originating elicitation itself. The
+  // pending request owns its callback; a native-item/display-value join does not.
+  const reviewEvidence =
+    typeof requestParams.serverName === "string" && typeof meta.tool_name === "string"
+      ? JSON.stringify(
+          {
+            server: requestParams.serverName,
+            tool: meta.tool_name,
+            ...(Object.hasOwn(meta, "tool_params") ? { arguments: meta.tool_params } : {}),
+          },
+          null,
+          2,
+        )
+      : undefined;
   const title =
     sanitizeDisplayText(readNonBlankString(requestParams.message) ?? "") ||
     (source.kind === "plugin"
@@ -467,10 +484,12 @@ function readApprovalElicitation(
       meta: descriptionMeta,
       requestedSchema,
       serverName: sanitizeOptionalDisplayText(serverName),
+      hasReviewEvidence: reviewEvidence !== undefined,
       // Plugin and computer-use prompts have their own policies, not an MCP config remedy.
       remedy:
         source.kind === "mcp" && serverName ? formatMcpCodexApprovalRemedy(serverName) : undefined,
     }),
+    ...(reviewEvidence !== undefined ? { reviewEvidence } : {}),
     requestedSchema,
     meta,
     ...(source.kind !== "computer-use"
@@ -517,6 +536,7 @@ function buildApprovalDescription(params: {
   meta: JsonObject;
   requestedSchema: JsonObject;
   serverName: string | undefined;
+  hasReviewEvidence: boolean;
   remedy?: string;
 }): string {
   const connectorName = sanitizeOptionalDisplayText(
@@ -537,7 +557,7 @@ function buildApprovalDescription(params: {
     params.remedy,
     toolDescription,
   ].filter((line): line is string => Boolean(line));
-  const paramLines = readDisplayParamLines(params.meta);
+  const paramLines = params.hasReviewEvidence ? [] : readDisplayParamLines(params.meta);
   const propertyLines = readPropertyDescriptionLines(params.requestedSchema);
   return [
     params.title,

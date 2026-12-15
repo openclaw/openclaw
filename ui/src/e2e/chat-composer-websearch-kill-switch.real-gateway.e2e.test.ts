@@ -190,12 +190,16 @@ suite.define(() => {
         const item = await openMenu(page, ".agent-chat__input");
         await expect.poll(() => item.getAttribute("aria-checked")).toBe("false");
         expect(await item.isDisabled()).toBe(false);
-        expect(await tooltipTitleText(item)).toContain("Remove");
+        expect(await tooltipTitleText(item)).toBe(
+          "Web search is off for this Gateway. Select Web search to clear this session’s choice to turn it on.",
+        );
         await item.click();
         await expect.poll(readOverrides).toEqual(siblings);
         await expect.poll(() => item.isDisabled()).toBe(true);
         expect(await item.getAttribute("aria-checked")).toBe("false");
-        await expect.poll(() => tooltipTitleText(item)).toContain("tools.web.search.enabled");
+        await expect
+          .poll(() => tooltipTitleText(item))
+          .toBe("Web search is off for this Gateway. It can’t be turned on for a single session.");
         await item.evaluate((node) =>
           node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })),
         );
@@ -212,7 +216,9 @@ suite.define(() => {
         const draftItem = await openMenu(page, ".new-session-page__composer");
         expect(await draftItem.getAttribute("aria-checked")).toBe("false");
         expect(await draftItem.isDisabled()).toBe(true);
-        expect(await tooltipTitleText(draftItem)).toContain("tools.web.search.enabled");
+        expect(await tooltipTitleText(draftItem)).toBe(
+          "Web search is off for this Gateway. It can’t be turned on for a single session.",
+        );
         await draftItem.evaluate((node) =>
           node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })),
         );

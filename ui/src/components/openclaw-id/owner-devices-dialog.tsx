@@ -25,6 +25,7 @@ import type {
 } from "../../lib/openclaw-id/types.ts";
 import { openClawIdUiError, type OpenClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { IconButton } from "../solid/icon-button.tsx";
 import { Icon } from "../solid/icon.tsx";
@@ -226,7 +227,9 @@ export function showOwnerDevicesDialog(params: { client: GatewayBrowserClient })
           const statement = await signOwnerDeviceRevocation(current, device);
           await params.client.request("openclawId.authority", { action: "submit", statement });
         } catch (failure) {
-          setError(openClawIdUiError(failure, "remove"));
+          if (!modal.settled) {
+            showToast({ severity: "error", message: openClawIdUiError(failure, "remove").message });
+          }
         } finally {
           await refresh();
           revocationPending = false;

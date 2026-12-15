@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { stat } from "node:fs/promises";
 import nodeModule from "node:module";
 import { setImmediate } from "node:timers/promises";
-import { WebSocketServer } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 const [mode, workspaceDir, runtimeUrl, launchDescriptorUrl, admissionUrl, websocketDataUrl] =
   process.argv.slice(2);
 const { WORKER_PROTOCOL_FEATURES, WORKER_PUBLIC_INGRESS_PATH, WORKER_RPC_SET_VERSION } =
@@ -22,6 +23,10 @@ let preparationStarted = false;
 let preparationCleaned = false;
 const githubStarted = Promise.withResolvers();
 let githubSignal;
+let githubStartedBeforeConnect = false;
+channel("net.client.socket").subscribe(() => {
+  githubStartedBeforeConnect = githubSignal !== undefined;
+});
 process.on("worker-github:started", (signal) => {
   githubSignal = signal;
   githubStarted.resolve();
@@ -55,7 +60,13 @@ const hooks = nodeModule.registerHooks({
       return nextResolve(specifier, context);
     }
     importsRequested.push(name);
-    const preparation = `
+    const preparation =
+      name === "github"
+        ? `
+      process.emit("worker-import:started", "${name}");
+      process.emit("worker-import:finished", "${name}", process.env.OPENCLAW_STATE_DIR);
+    `
+        : `
       const released = once(process, "worker-import:release:${name}");
       process.emit("worker-import:started", "${name}");
       const [reject] = await released;
@@ -70,8 +81,7 @@ const hooks = nodeModule.registerHooks({
              ? `export async function prepareWorkerGitHubEnvironment({ signal }) {
            const released = once(process, "worker-github:release");
            process.emit("worker-github:started", signal);
-           await released;
-           return { managedLocalIdentity: true };
+           return { managedLocalIdentity: true, checkoutReady: released.then(() => {}) };
          }`
              : ""
          }
@@ -95,6 +105,28 @@ const { runWorkerDescriptor } = await import(runtimeUrl);
 const controller = new AbortController();
 const connected = Promise.withResolvers();
 const disconnected = Promise.withResolvers();
+const helloWritten = Promise.withResolvers();
+// oxlint-disable-next-line typescript/unbound-method -- Every call supplies the actual socket via .call.
+const send = WebSocket.prototype.send;
+let releaseHelloWrite;
+if (mode === "accepted") {
+  WebSocket.prototype.send = function (data, options, callback) {
+    if (
+      typeof data === "string" &&
+      typeof options === "function" &&
+      JSON.parse(data).method === "connect"
+    ) {
+      return send.call(this, data, (error) => {
+        releaseHelloWrite = () => {
+          releaseHelloWrite = undefined;
+          options(error);
+        };
+        helloWritten.resolve();
+      });
+    }
+    return send.call(this, data, options, callback);
+  };
+}
 const gateway = new WebSocketServer({ host: "127.0.0.1", port: 0 });
 gateway.on("connection", (socket) => {
   socket.once("close", () => disconnected.resolve());
@@ -164,14 +196,23 @@ try {
   const runtimeStateDir = process.env.OPENCLAW_STATE_DIR;
   assert.notEqual(runtimeStateDir, previousStateDir);
   assert((await stat(runtimeStateDir)).isDirectory());
+  if (mode === "accepted") {
+    await helloWritten.promise;
+    await setImmediate();
+    assert.deepEqual(
+      importsRequested,
+      ["github"],
+      "Turn imports must wait for the hello write callback",
+    );
+    releaseHelloWrite();
+  }
+  await Promise.all([...importsStarted.values()].map(({ promise }) => promise));
   assert.deepEqual(
     importsRequested.toSorted((a, b) => a.localeCompare(b)),
     names.toSorted((a, b) => a.localeCompare(b)),
     "Turn imports must start while hello is pending",
   );
-  await Promise.all([...importsStarted.values()].map(({ promise }) => promise));
   assert.deepEqual(work, [], "Importing must not start turn work before hello");
-  release("github");
   await githubStarted.promise;
   if (mode !== "import-error") {
     release("embedded");
@@ -298,11 +339,18 @@ try {
     );
   }
   assert.equal(preparationCleaned, mode !== "import-error");
+  assert.equal(
+    githubStartedBeforeConnect,
+    true,
+    "Assignment-owned GitHub preparation must start before connecting",
+  );
   assert.equal(process.env.OPENCLAW_STATE_DIR, previousStateDir);
   assert.equal(process.env.OPENCLAW_CONFIG_PATH, previousConfigPath);
   await assert.rejects(stat(runtimeStateDir), { code: "ENOENT" });
   console.log(JSON.stringify({ mode, passed: true }));
 } finally {
+  releaseHelloWrite?.();
+  WebSocket.prototype.send = send;
   controller.abort();
   for (const name of names) {
     release(name);

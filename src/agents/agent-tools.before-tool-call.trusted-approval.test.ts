@@ -385,9 +385,17 @@ describe("trusted approval rewrite isolation", () => {
     });
   });
 
-  it.each(["deny", "allow-once"] as const)(
-    "resumes deferred replacement approvals in order: %s",
-    async (decision) => {
+  it.each([
+    ["defer", "deny", false, true],
+    ["defer", "allow-once", true, true],
+    ["defer", "allow-once", false, false],
+    ["defer", "allow-once", false, true],
+    ["request", "allow-once", true, true],
+    ["request", "deny", false, true],
+  ] as const)(
+    "binds ordinary approval: mode=%s trusted=%s adjusted=%s applicable=%s",
+    async (approvalMode, decision, adjusted, applicable) => {
+      const onResolution = vi.fn();
       const registry = createEmptyPluginRegistry();
       registry.trustedToolPolicies = [
         {
@@ -400,7 +408,7 @@ describe("trusted approval rewrite isolation", () => {
               event.params.value === "updated"
                 ? {
                     requireApproval: { title: "Trusted", description: "Review update" },
-                    params: { value: "normalized" },
+                    ...(adjusted ? { params: { value: "normalized" } } : {}),
                   }
                 : undefined,
           },
@@ -409,16 +417,8 @@ describe("trusted approval rewrite isolation", () => {
       setActivePluginRegistry(registry);
       runBeforeToolCallMock.mockResolvedValue({
         params: { value: "updated" },
-        requireApproval: { title: "Ordinary", description: "Confirm update" },
+        requireApproval: { title: "Ordinary", description: "Confirm update", onResolution },
       });
-      const outcome = await runBeforeToolCallHook({
-        toolName: "example",
-        params: { value: "original" },
-        approvalMode: "defer",
-      });
-      if (outcome.blocked || !outcome.deferredApproval) {
-        throw new Error("Expected deferred approval");
-      }
       const titles: string[] = [];
       const broker = new EmbeddedPluginApprovalBroker((event) => {
         if (event.event === "plugin.approval.requested") {
@@ -432,14 +432,26 @@ describe("trusted approval rewrite isolation", () => {
       setEmbeddedMode(true);
       setEmbeddedPluginApprovalBroker(broker);
       try {
-        const result = await requestDeferredPluginToolApproval({
-          deferredApproval: outcome.deferredApproval,
+        const outcome = await runBeforeToolCallHook({
+          toolName: "example",
+          params: { value: "original" },
+          approvalMode,
         });
-        expect(titles).toEqual(decision === "deny" ? ["Trusted"] : ["Trusted", "Ordinary"]);
+        const result =
+          !outcome.blocked && outcome.deferredApproval
+            ? await requestDeferredPluginToolApproval({
+                deferredApproval: outcome.deferredApproval,
+                canApplyParams: () => applicable,
+              })
+            : outcome;
+        const allowed = decision === "allow-once" && !adjusted && applicable;
+        expect(titles).toEqual(allowed ? ["Trusted", "Ordinary"] : ["Trusted"]);
         expect(result).toMatchObject(
-          decision === "deny"
-            ? { blocked: true }
-            : { blocked: false, params: { value: "normalized" } },
+          allowed ? { blocked: false, params: { value: "updated" } } : { blocked: true },
+        );
+        expect(onResolution).toHaveBeenCalledTimes(1);
+        expect(onResolution).toHaveBeenCalledWith(
+          allowed ? PluginApprovalResolutions.ALLOW_ONCE : PluginApprovalResolutions.CANCELLED,
         );
       } finally {
         broker.stop();

@@ -1,7 +1,7 @@
 /** One line that keeps its end: the start gives way when the value does not fit. */
-export function MiddleTruncated(props: { head: string; tail: string }) {
+export function MiddleTruncated(props: { head: string; tail: string; class?: string }) {
   return (
-    <span class="plugin-metadata__middle" title={`${props.head}${props.tail}`}>
+    <span class={["plugin-metadata__middle", props.class]} title={`${props.head}${props.tail}`}>
       <span>{props.head}</span>
       <span>{props.tail}</span>
     </span>

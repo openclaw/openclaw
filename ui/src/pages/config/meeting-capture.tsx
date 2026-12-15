@@ -70,6 +70,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
   const [editError, setEditError] = createSignal<string | null>(null);
   const [editedProviderId, setEditedProviderId] = createSignal("");
   const [locatorRequirements, setLocatorRequirements] = createSignal<SourceProvider["autoStart"]>();
+  let sourceEditorOpener: HTMLButtonElement | undefined;
   let editedSource: unknown;
   let sourceDraft: Record<string, unknown> = {};
   let originalLocatorRequirements: SourceProvider["autoStart"];
@@ -108,13 +109,14 @@ export function MeetingCaptureSettings(props: SettingsProps) {
     const value = transcriptConfig()?.autoStart;
     return Array.isArray(value) ? value : [];
   }
-  function editSource(index: number | "new" | null) {
+  function editSource(index: number | "new" | null, opener?: HTMLButtonElement) {
     // The keyed form survives same-editor clicks. Keep its draft and captured
     // source together until Cancel, save, or a different editor ends ownership.
     if (editing() === index) {
       return;
     }
 
+    sourceEditorOpener = opener;
     editedSource = typeof index === "number" ? sources()[index] : undefined;
     sourceDraft = { ...asNullableRecord(editedSource) };
     setLocatorRequirements((originalLocatorRequirements = undefined));
@@ -127,6 +129,10 @@ export function MeetingCaptureSettings(props: SettingsProps) {
       typeof providerId === "string" ? providerId : "",
     );
     setEditError(null);
+  }
+  function closeSourceEditor() {
+    sourceEditorOpener?.focus();
+    editSource(null);
   }
   function selectProvider(providerId: string) {
     if (editedProviderId() !== providerId) {
@@ -218,7 +224,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
       updatedSources[index] = source;
     }
     context.runtimeConfig.patchForm(["transcripts", "autoStart"], updatedSources);
-    editSource(null);
+    closeSourceEditor();
   }
   function knownCaptureStatus() {
     // A pending health refresh retains the last status from the current connection.
@@ -334,13 +340,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
               control={
                 <>
                   {" "}
-                  <button
-                    type="button"
-                    class="btn"
-                    onClick={() => {
-                      editSource(null);
-                    }}
-                  >
+                  <button type="button" class="btn" onClick={closeSourceEditor}>
                     {t("common.cancel")}
                   </button>
                   <button type="submit" class="btn" disabled={disabled() || !editedProviderId()}>
@@ -443,7 +443,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
                     class="btn"
                     disabled={disabled()}
                     aria-label={t("meetingCapture.editSourceNumber", { number: String(index + 1) })}
-                    onClick={() => editSource(index)}
+                    onClick={(event) => editSource(index, event.currentTarget)}
                   >
                     <Icon name="edit" />
                     {t("meetingCapture.edit")}
@@ -557,7 +557,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
               <button
                 class="btn"
                 disabled={disabled() || !status()?.providers.some(supportsAutoStartSetup)}
-                onClick={() => editSource("new")}
+                onClick={(event) => editSource("new", event.currentTarget)}
               >
                 <Icon name="plus" />
                 {t("meetingCapture.addSource")}

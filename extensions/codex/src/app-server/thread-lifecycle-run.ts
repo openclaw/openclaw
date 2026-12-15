@@ -154,7 +154,12 @@ export async function startOrResumeThread(
       });
       serviceTierAdmission = context.serviceTierAdmission;
       if (!params.inferenceRoute) {
-        assertCodexNativeContextFallbackAllowed(params.client, binding?.threadId, turnContext);
+        assertCodexNativeContextFallbackAllowed(
+          params.client,
+          binding?.threadId,
+          turnContext,
+          "before-thread-write",
+        );
       }
       // Stable context always uses the cached native thread carrier. A relay carries
       // per-turn plugin context for this request only; recompute after route changes.

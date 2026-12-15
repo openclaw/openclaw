@@ -809,8 +809,24 @@ jobs:
           VITEST: "1"
         run: pnpm build qaRuntime
 
+      - name: Prepare Telegram worker compiler crash traces
+        id: compiler-trace
+        if: github.event_name == 'schedule' && matrix.task == 'extension-file-shard' && matrix.extensions_csv == 'telegram'
+        continue-on-error: true
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends strace
+          fi
+          trace_dir=$(mktemp -d "$RUNNER_TEMP/worker-traces.XXXXXX")
+          strace -fqk --seccomp-bpf --trace=none --signal=SIGSEGV -o "$trace_dir/probe" \
+            sh -c 'trap : SEGV; kill -s SEGV "$$"'
+          grep -Eq '^[[:space:]]*> /' "$trace_dir/probe"
+          echo "directory=$trace_dir" >> "$GITHUB_OUTPUT"
+
       - name: Run extension shard
         env:
+          OPENCLAW_VITEST_COMPILER_TRACE_DIR: ${{ steps.compiler-trace.outputs.directory }}
           BOAT_TEST_RUNNER: ${{ github.event_name != 'workflow_dispatch' && github.run_attempt == 1 && startsWith(matrix.runner_label || matrix.runner, 'boat') }}
           NODE_OPTIONS: --max-old-space-size=8192
           OPENCLAW_ENABLE_PRIVATE_QA_CLI: "1"
@@ -864,6 +880,14 @@ jobs:
               exit 1
               ;;
           esac
+
+      - name: Upload worker compiler crash trace
+        if: failure() && steps.compiler-trace.outputs.directory != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.check_name }}-compiler-trace-${{ github.run_attempt }}
+          path: ${{ steps.compiler-trace.outputs.directory }}/vitest-compiler-*.txt
+          if-no-files-found: ignore
 
   plugin-prerelease-inspector:
     permissions:

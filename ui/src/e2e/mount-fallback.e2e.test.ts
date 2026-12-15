@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { serveControlUiStartupRequest } from "../../../src/gateway/control-ui-availability.js";
 import { inlineControlUiStatusSidebar } from "../../config/control-ui-status-sidebar.ts";
 import { pauseVirtualClock, type ControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -24,7 +25,26 @@ let syntheticModuleRenders = false;
 async function startRegisteredElementFixture(): Promise<ControlUiE2eServer> {
   const indexHtml = inlineControlUiStatusSidebar(await readFile(indexHtmlPath, "utf8"));
   const server = createServer((request, response) => {
-    const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (url.searchParams.has("starting")) {
+      void serveControlUiStartupRequest(
+        request,
+        response,
+        { ok: false, status: "starting", uptimeMs: 0, pendingReason: "fixture startup" },
+        url,
+        { controlUiEnabled: true, controlUiBasePath: "" },
+      )
+        .then((served) => {
+          if (!served) {
+            response.writeHead(404).end();
+          }
+        })
+        .catch((error: unknown) => {
+          response.destroy(error instanceof Error ? error : new Error(String(error)));
+        });
+      return;
+    }
+    const { pathname } = url;
     const module = pathname === "/src/main.ts";
     const body =
       pathname === "/src/main.ts"
@@ -104,6 +124,38 @@ const registeredElementSuite = createControlUiE2eSuite({
 });
 
 registeredElementSuite.define(() => {
+  it("keeps compact startup and stalled-mount headings on the same line", async () => {
+    await registeredElementSuite.withPage({ ...pageOptions, hasTouch: true }, async ({ page }) => {
+      await preparePage(page);
+      await page.route("**/src/main.ts", () => {});
+      const url = registeredElementSuite.server.baseUrl;
+      for (const viewport of [
+        { width: 390, height: 844 },
+        { width: 820, height: 1180 },
+      ]) {
+        await page.setViewportSize(viewport);
+        expect((await page.goto(url + "?starting"))?.status()).toBe(503);
+        const starting = page.getByRole("heading", { name: "OpenClaw is starting", exact: true });
+        await starting.waitFor();
+        const startupBox = (await starting.boundingBox())!;
+
+        await page.goto(url, { waitUntil: "commit" });
+        await page.locator("#openclaw-boot-shell").waitFor();
+        await page.clock.runFor(12_001);
+        const stalled = page.getByRole("heading", {
+          name: "OpenClaw is still loading",
+          exact: true,
+        });
+        await stalled.waitFor();
+        const stalledBox = (await stalled.boundingBox())!;
+        expect(Math.abs(startupBox.y - stalledBox.y)).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(startupBox.x + startupBox.width / 2 - stalledBox.x - stalledBox.width / 2),
+        ).toBeLessThanOrEqual(1);
+      }
+    });
+  });
+
   it.each(["dark", "light"] as const)(
     "uses the saved %s palette for both sidebar surfaces before the app loads",
     async (themeMode) => {

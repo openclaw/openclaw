@@ -131,26 +131,32 @@ describe("elevenlabs speech provider", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("normalizes model and voice-setting overrides before telephony synthesis", async () => {
-    await provider.synthesizeTelephony?.({
-      ...request,
-      providerConfig: {
-        apiKey: "xi-test",
-        modelId: "eleven_multilingual_v2",
-        voiceSettings: { stability: -1, similarityBoost: 2, style: Number.NaN, speed: 1.5 },
-      },
-      providerOverrides: { modelId: "eleven_turbo_v2_5", voiceSettings: { speed: 0.5 } },
-    });
-    const { body } = sentRequest();
-    expect(body).toHaveProperty("model_id", "eleven_flash_v2_5");
-    expect(body).toHaveProperty("voice_settings", {
-      stability: 0.5,
-      similarity_boost: 0.75,
-      style: 0,
-      use_speaker_boost: true,
-      speed: 0.7,
-    });
-  });
+  it.each([
+    ["eleven_turbo_v2_5", "eleven_flash_v2_5"],
+    ["eleven_monolingual_v1", "eleven_multilingual_v2"],
+  ])(
+    "normalizes %s and voice-setting overrides before telephony synthesis",
+    async (modelId, expectedModel) => {
+      await provider.synthesizeTelephony?.({
+        ...request,
+        providerConfig: {
+          apiKey: "xi-test",
+          modelId: "eleven_multilingual_v2",
+          voiceSettings: { stability: -1, similarityBoost: 2, style: Number.NaN, speed: 1.5 },
+        },
+        providerOverrides: { modelId, voiceSettings: { speed: 0.5 } },
+      });
+      const { body } = sentRequest();
+      expect(body).toHaveProperty("model_id", expectedModel);
+      expect(body).toHaveProperty("voice_settings", {
+        stability: 0.5,
+        similarity_boost: 0.75,
+        style: 0,
+        use_speaker_boost: true,
+        speed: 0.7,
+      });
+    },
+  );
 
   it("validates ElevenLabs voice ID length and character rules", () => {
     for (const [value, expected] of [

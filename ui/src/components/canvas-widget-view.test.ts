@@ -772,6 +772,8 @@ describe("Canvas widget view", () => {
   it("does not wake the agent for offline or resource-download errors", async () => {
     const { view, frame } = await loaded("cv_network_error");
     message(frame, { type: "openclaw:widget-runtime-error", message: "Failed to fetch" });
+    await settle(view);
+    expect(notice(view)).toContain("Couldn’t load this widget.");
     connection(view, "reconnecting");
     message(frame, { type: "openclaw:widget-runtime-error", message: "d3 is not defined" });
     await settle(view);
@@ -822,7 +824,7 @@ describe("Canvas widget view", () => {
         sessionKey: view.sessionKey,
         text: `Inline widget "${expectedTitle}" (${docId}) threw a script error after rendering: ${expectedMessage}, line 12, column 7. Fix the script and show the widget again; if show_widget is unavailable in this turn, reply with the corrected widget code and show it on the next turn.`,
       });
-      expect(notice(view)).toBe(`Couldn’t run this widget. Try again. ${expectedMessage}`);
+      expect(notice(view)).toBe(`Widget script error: ${expectedMessage}`);
       expect(view.querySelector("iframe")).toBe(frame);
       view.remove();
       const remount = await frameFor(mount(client, docId));
@@ -863,7 +865,7 @@ describe("Canvas widget view", () => {
       const frame = await frameFor(view);
       message(frame, { type: "openclaw:widget-runtime-error", message: "Missing element" });
       await view.updateComplete;
-      expect(notice(view)).toBe("Couldn’t run this widget. Try again. Missing element");
+      expect(notice(view)).toBe("Widget script error: Missing element");
       expect(client.request.mock.calls.filter(([method]) => method === "wake")).toHaveLength(0);
       expect(view.querySelector("iframe")).toBe(frame);
     },

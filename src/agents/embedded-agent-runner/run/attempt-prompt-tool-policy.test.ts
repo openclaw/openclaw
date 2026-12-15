@@ -2,8 +2,15 @@ import { vi, expect, it } from "vitest";
 import * as hostHookState from "../../../plugins/host-hook-state.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { markAgentToolExecutionUnavailable } from "../../agent-tool-availability.js";
+import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
-import type { ToolSearchCatalogEntry, ToolSearchCatalogRef } from "../../tool-search.js";
+import {
+  applyToolSearchCatalog,
+  createToolSearchCatalogRef,
+  createToolSearchTools,
+  type ToolSearchCatalogEntry,
+  type ToolSearchCatalogRef,
+} from "../../tool-search.js";
 import { resolvePromptBuildHookResult } from "./attempt-prompt-helpers.js";
 import {
   applyResolvedToolPromptFinalizer,
@@ -183,4 +190,58 @@ it("preserves an explicit empty per-turn tool allowlist", async () => {
     },
   });
   expect(result.toolsAllow).toEqual([]);
+});
+
+it("narrows and restores direct-call guidance for selector-excluded tools across prompt policies", async () => {
+  const browser = createStubTool("browser");
+  const lookup = createStubTool("lookup");
+  const catalogRef = createToolSearchCatalogRef();
+  const config = { tools: { toolSearch: { enabled: true, exclude: [{ name: "browser" }] } } };
+  const controls = createToolSearchTools({ config, catalogRef });
+  const compacted = applyToolSearchCatalog({
+    tools: [...controls, browser, lookup],
+    config,
+    catalogRef,
+  });
+  let activeToolNames = compacted.tools.map((tool) => tool.name);
+  const definitions = toToolDefinitions(compacted.tools);
+  const policy = createPromptBuildToolPolicy({
+    session: {
+      getActiveToolNames: () => activeToolNames,
+      getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+      setActiveToolsByName: (names) => {
+        activeToolNames = names;
+      },
+    },
+    effectiveTools: compacted.tools,
+    uncompactedEffectiveTools: [browser, lookup],
+    tools: compacted.tools,
+    catalogRef,
+    codeModeControlsEnabled: false,
+  });
+  const describeControl = compacted.tools.find((tool) => tool.name === "tool_describe")!;
+  const dispatchControl = compacted.tools.find((tool) => tool.name === "dispatch_action")!;
+
+  await expect(describeControl.execute("desc-1", { id: "browser" })).rejects.toThrow(
+    "Call it directly by its declared name",
+  );
+  await expect(dispatchControl.execute("call-1", { id: "browser", args: {} })).rejects.toThrow(
+    "Call it directly by its declared name",
+  );
+
+  policy.apply(["lookup"]);
+  await expect(describeControl.execute("desc-2", { id: "browser" })).rejects.toThrow(
+    "Unknown tool id: browser",
+  );
+  await expect(dispatchControl.execute("call-2", { id: "browser", args: {} })).rejects.toThrow(
+    "Unknown tool id: browser",
+  );
+
+  policy.apply(undefined);
+  await expect(describeControl.execute("desc-3", { id: "browser" })).rejects.toThrow(
+    "Call it directly by its declared name",
+  );
+  await expect(dispatchControl.execute("call-3", { id: "browser", args: {} })).rejects.toThrow(
+    "Call it directly by its declared name",
+  );
 });

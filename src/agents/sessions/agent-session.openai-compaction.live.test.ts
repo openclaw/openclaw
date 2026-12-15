@@ -48,7 +48,8 @@ const STRESS_PROFILE = FULL_CONTEXT
       // Build pressure across turns without overflowing the first complete runner request.
       chunkChars: 60_000,
       maxTurns: 8,
-      maxOutputTokens: 8_192,
+      // Leave room for the warm checkpoint instruction beside the short replies.
+      maxOutputTokens: 4_096,
       providerTimeoutMs: 2 * 60 * 1000,
       testTimeoutMs: 10 * 60 * 1000,
     };
@@ -387,8 +388,9 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
         if (usage?.state !== "available") {
           throw new Error("seed turn did not report provider context usage");
         }
-        // A smaller configured window creates real host pressure without a large provider request.
-        modelDefinition.contextTokens = Math.max(8_000, usage.totalTokens + 1_024);
+        // Trigger at the small-window reserve boundary while leaving a quarter of the window
+        // for the checkpoint instruction and output; overflowing it deliberately drops tool data.
+        modelDefinition.contextTokens = Math.max(8_000, Math.ceil((usage.totalTokens * 4) / 3));
         expect(modelDefinition.contextTokens).toBeLessThan(48_000);
         await rm(sourceFile);
         await run("compact", "Reply exactly with the durable verification marker from the file.");

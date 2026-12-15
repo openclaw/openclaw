@@ -165,6 +165,8 @@ async function resolveNativeHookRelayPreToolUseApproval(
 ): Promise<NativeHookRelayDeferredApprovalOutcome> {
   const outcome = await nativeHookRelayDeferredToolApprovalRequester({
     deferredApproval: pendingApproval.deferredApproval,
+    canApplyParams: (candidate) =>
+      !nativeHookRelayParamsWereRewritten(pendingApproval.originalParamsFingerprint, candidate),
     signal,
   });
   if (outcome.blocked) {

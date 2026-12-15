@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
 import { runningRow as makeRunningRow } from "../test-helpers/app-sidebar-session-narration.ts";
 import { sidebarVisibleRowsInOrder } from "./app-sidebar-personal-navigation.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
@@ -14,6 +15,33 @@ beforeEach(() => {
   projection = new SidebarSessionProjection();
 });
 afterEach(() => vi.restoreAllMocks());
+
+it("reuses the held Home lookup across routed lineage changes", () => {
+  const key = vi.fn(() => " AGENT:MAIN:MAIN ");
+  const home = {
+    get key() {
+      return key();
+    },
+    kind: "direct" as const,
+    updatedAt: 1,
+  };
+  const rows = [home];
+  expect(projection.mainSessionRow("main", rows, null)).toBe(home);
+  key.mockClear();
+  expect(
+    projection.mainSessionRow("main", rows, {
+      key: "agent:main:other",
+      kind: "direct",
+      updatedAt: 1,
+    }),
+  ).toBe(home);
+  expect(projection.mainSessionRow("main", rows, null)).toBe(home);
+  expect(key).not.toHaveBeenCalled();
+  const successor = { key: "agent:main:main", kind: "direct" as const, updatedAt: 2 };
+  expect(projection.mainSessionRow("main", [successor], null)).toBe(successor);
+  expect(projection.mainSessionRow("agent:work:main", rows, successor)).toBeNull();
+  expect(projection.mainSessionRow("main", [], successor)).toBe(successor);
+});
 const project = (rows: SidebarRecentSession[], overrides: Partial<ProjectionInput> = {}) =>
   projection.project(projectionInput(rows, overrides));
 const sectionIds = (rows: SidebarRecentSession[], overrides: Partial<ProjectionInput>) =>
@@ -61,6 +89,30 @@ function projectionInput(
     ...overrides,
   };
 }
+
+it("uses the displayed project-group order without counting a collapsed slice as a lost page", () => {
+  const crabbox = { kind: "workspace", name: "Crabbox", path: "/repo/Crabbox" } as const;
+  const openclaw = { kind: "workspace", name: "OpenClaw", path: "/repo/OpenClaw" } as const;
+  const rows = [
+    sessionRow("oc-review", { workContext: openclaw, category: "Review" }),
+    sessionRow("cb-review", { workContext: crabbox, category: "Review" }),
+    sessionRow("oc-direct", { workContext: openclaw }),
+  ];
+  const result = project(rows, {
+    grouping: "project",
+    nestProjectGroups: true,
+    collapsedSections: new Set([projectSessionGroupId(crabbox.path, "Review")]),
+  });
+  expect(result.visibleRows.map(({ label }) => label)).toEqual(["oc-direct", "oc-review"]);
+  expect(
+    result.sections
+      .filter((section) => section.project)
+      .map(({ totalRowCount, visibleRowCount }) => [totalRowCount, visibleRowCount]),
+  ).toEqual([
+    [1, 1],
+    [2, 2],
+  ]);
+});
 
 const narrate = (session: SidebarRecentSession, line: string) =>
   project([session], {

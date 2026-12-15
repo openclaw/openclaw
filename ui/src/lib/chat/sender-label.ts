@@ -1,7 +1,7 @@
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as normalizeLabelPart } from "@openclaw/normalization-core/string-coerce";
 import type { SessionParticipantIdentity } from "../../../../packages/gateway-protocol/src/schema/session-participant.js";
-import { readTranscriptSenderIdentity } from "../../../../src/chat/sender-identity.js";
+import { readTranscriptSenderIdentity } from "./sender-identity.ts";
 
 // Keep legacy labels readable without treating their UUID suffix as profile evidence.
 const OPAQUE_ID_LABEL_SUFFIX_RE =

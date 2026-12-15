@@ -17,6 +17,7 @@ import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { clearConfigCache, getRuntimeConfig } from "../config/config.js";
 import * as goalOperationReads from "../config/sessions/goals-operations-read.js";
 import {
+  appendTranscriptMessage,
   loadSessionEntry,
   loadTranscriptEventsSync,
   patchSessionEntryCore,
@@ -307,6 +308,46 @@ function holdGoalReceipt() {
 }
 
 describe("Goal chat admission and continuation", () => {
+  it("starts a Goal after an interrupted chat without replacing its history or replaying work", async () => {
+    const previousMessage = "Inspect the rendering performance before making changes.";
+    await appendTranscriptMessage(scope(), {
+      message: { role: "user", content: previousMessage },
+    });
+    await patchSessionEntryCore(scope(), () => ({ abortedLastRun: true }));
+    expect(loadSessionEntry(scope())).toMatchObject({ sessionId, abortedLastRun: true });
+    expect(loadSessionEntry(scope())?.goal).toBeUndefined();
+
+    runEmbeddedAgent.mockImplementationOnce(async (params) => {
+      await patchSessionEntryCore(scope(), (entry) => ({
+        goal: entry.goal && { ...entry.goal, status: "complete", completedAt: Date.now() },
+      }));
+      return goalAgentResult(params.sessionId, "Rendering verified.");
+    });
+    const request = goalStart("Fix the rendering and verify the result.");
+    const started = await rpc("chat.send", request);
+    expect(started.mock.calls[0]).toMatchObject({
+      0: true,
+      1: { status: "started", runId: request.idempotencyKey },
+    });
+    await waitForDispatchEnd();
+    expect(loadSessionEntry(scope())).toMatchObject({
+      sessionId,
+      abortedLastRun: false,
+      goal: { objective: request.message, status: "complete" },
+    });
+    expect(userMessages()).toEqual([
+      expect.objectContaining({ content: previousMessage }),
+      expect.objectContaining({ content: request.message }),
+    ]);
+    const replay = await rpc("chat.send", request);
+    expect(replay.mock.calls[0]?.[1]).toMatchObject({
+      replayed: true,
+      runId: request.idempotencyKey,
+    });
+    expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+    expect(userMessages()).toHaveLength(2);
+  });
+
   registerGoalChatSpawnCases({
     scope,
     runEmbeddedAgent,

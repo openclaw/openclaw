@@ -357,6 +357,17 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
   },
   {
     build: () => ({
+      output: Type.Optional(
+        Type.Literal("file", {
+          description:
+            "For read/channel-list: save the complete JSON result to a private file; return path and bytes instead of inline content.",
+        }),
+      ),
+    }),
+    actions: ["read", "channel-list"],
+  },
+  {
+    build: () => ({
       limit: optionalPositiveIntegerSchema({ description: "Maximum number of results to return." }),
       pageSize: optionalPositiveIntegerSchema(),
       pageToken: optionalStringSchema(),

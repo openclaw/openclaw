@@ -103,11 +103,12 @@ enum ChatMarkdownPreprocessor {
     }
 
     private struct MarkdownImageCollector: MarkupWalker {
-        private let sourceMap: MarkdownSourceMap
+        private let markdown: String
+        private lazy var sourceMap = MarkdownSourceMap(self.markdown)
         private(set) var images: [MarkdownImageOccurrence] = []
 
         init(markdown: String) {
-            self.sourceMap = MarkdownSourceMap(markdown)
+            self.markdown = markdown
         }
 
         mutating func visitImage(_ image: Markdown.Image) {

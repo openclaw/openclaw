@@ -8,7 +8,7 @@ import {
 } from "./tool-hook-matcher.js";
 
 function normalizeHookPriority(priority: number | undefined): number {
-  return typeof priority === "number" && Number.isFinite(priority) ? priority : 0;
+  return typeof priority === "number" && !Number.isNaN(priority) ? priority : 0;
 }
 
 /** Get hooks for a specific hook name, sorted by priority (higher first). */

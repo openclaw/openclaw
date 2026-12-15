@@ -86,6 +86,7 @@ export type CompactionStatus = {
 };
 
 export type FallbackStatus = {
+  requestedFastMode?: import("../../api/types.ts").FastMode;
   phase?: "active" | "cleared";
   selected: string;
   active: string;

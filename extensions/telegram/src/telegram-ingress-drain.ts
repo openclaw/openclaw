@@ -88,6 +88,20 @@ function telegramSpooledLaneKey(update: unknown, botInfo?: TelegramBotInfo): str
   });
 }
 
+function getTelegramLegacyLaneReadFilter(laneKey: string) {
+  const match = /^(telegram:-?\d+)(?::(?:topic:\d+|approval|control))?$/.exec(laneKey);
+  const baseLaneKey = match?.[1];
+  if (!baseLaneKey) {
+    return {};
+  }
+  // Telegram migrates old rows only between a chat's base and topic lanes. The
+  // drain rechecks these candidates against canReconcileTelegramLegacyLane.
+  return {
+    laneKeyAliases: [baseLaneKey],
+    laneKeyPrefixes: [`${baseLaneKey}:topic:`],
+  };
+}
+
 function requireTelegramSpooledUpdateId(update: unknown): number {
   const updateId = resolveTelegramUpdateId(update);
   if (updateId === null) {
@@ -546,6 +560,7 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
           accountId: params.accountId,
           botInfo: params.botInfo,
         }),
+      getReconciliationLaneReadFilter: getTelegramLegacyLaneReadFilter,
       ...(params.onLog ? { onLog: params.onLog } : {}),
     },
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),

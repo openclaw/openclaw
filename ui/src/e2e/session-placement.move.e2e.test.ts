@@ -172,7 +172,7 @@ suite.define(() => {
       expect(await page.locator('[data-value="device:offline"]').isDisabled()).toBe(true);
       expect(await page.locator('[data-value="device:nonhost"]').isDisabled()).toBe(true);
       await page.getByText("No session slots are available", { exact: false }).waitFor();
-      await page.getByText("Device unavailable", { exact: false }).waitFor();
+      await page.getByText("This device isn’t connected.", { exact: false }).waitFor();
       await page.getByText("Session hosting is disabled", { exact: false }).waitFor();
       expect(await gateway.getRequests("node.list")).toHaveLength(0);
       await page.locator('[data-value="device:writer-runner"]').click();

@@ -164,6 +164,31 @@ struct ChatReadingPositionTests {
         #expect(landed.map { after.frame.minY - $0.y } == before.frame.minY - 1173)
     }
 
+    @Test(arguments: [44.0, 105.333])
+    func cachedLastPageHoldsReadingPositionAtTop(removed: CGFloat) {
+        var policy = ChatReadingPolicy()
+        policy.setMode(nil)
+        let key = Self.key()
+        let before = Self.row(key, y: 300)
+        policy.olderPageWillPrepend(Self.geometry(offset: 0, content: 6000), rows: [before], finishesCachedPage: true)
+        let after = Self.row(key, y: before.frame.minY - removed)
+        let write = Self.layout(&policy, Self.geometry(offset: 0, content: 6000 - removed), rows: [after])
+        #expect(abs((write?.y ?? 0) + removed) < 0.001)
+        #expect(abs(policy.cachedPageTopRoom - removed) < 0.001)
+        var duringDrag = ChatReadingGeometry(offsetY: -removed - 100, contentHeight: 6000 - removed,
+                                             viewportHeight: 600, insetTop: 100 + removed, insetBottom: 0,
+                                             roomTop: removed)
+        let releasedAtRest = policy.releaseCachedPageRoomIfPastTop(duringDrag)
+        #expect(!releasedAtRest)
+        duringDrag.offsetY = -101
+        let releasedInsideRoom = policy.releaseCachedPageRoomIfPastTop(duringDrag)
+        #expect(!releasedInsideRoom)
+        duringDrag.offsetY = -100
+        let releasedAtBoundary = policy.releaseCachedPageRoomIfPastTop(duringDrag)
+        #expect(releasedAtBoundary)
+        #expect(policy.cachedPageTopRoom == 0)
+    }
+
     @Test func `a rested prepend follows 438 points of late growth above the keyed row`() {
         var policy = ChatReadingPolicy()
         policy.setMode(nil)

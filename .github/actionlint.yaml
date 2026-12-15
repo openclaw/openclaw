@@ -43,6 +43,9 @@ paths:
     ignore:
       - '^unexpected key "cache-mode" for "workflow" section\.'
   # GitHub Actions supports concurrency.queue, but actionlint does not yet model it.
+  .github/workflows/control-ui-locale-refresh.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
   .github/workflows/openclaw-performance.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'

@@ -40,6 +40,10 @@ Use `--mode now` to submit a system event to ordinary session execution. It
 targets the **main** session by default and waits behind existing work. The
 legacy default mode, `next-heartbeat`, waits for a suitable scheduled
 automation for that session. It reports an error if no eligible automation exists.
+Omit `--session-key` to queue a deferred event before the first main chat.
+Accepting it creates the conversation. If an earlier webhook is waiting for its
+reminder to open main after an upgrade, let that reminder run before retrying.
+If the reminder cannot run, adjust its active hours or schedule. Disabling it discards the waiting notice.
 When that automation is due, your event starts a separate turn with your
 permissions. The scheduled automation keeps its own permissions and instructions.
 A one-shot reminder can receive the event even if it must wait for its active
@@ -55,6 +59,8 @@ If a cron reminder’s next run is outside its active hours, another reminder ca
 receive the notice while the first one is still outside its active hours, even
 if the first reminder skips several scheduled runs. This also works
 when the schedule and active hours use different time zones.
+An interval reminder also lets another reminder carry the notice before its next
+active window opens, without predicting when the interval will next run.
 If the Gateway restarts before that automation runs, the event stays with it
 when the original sign-in can be recovered. If the sign-in was not saved,
 including for events accepted before requester tracking, the Gateway refuses the

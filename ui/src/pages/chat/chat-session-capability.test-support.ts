@@ -49,6 +49,7 @@ export function createSessionCapabilityFixture(
       dispose: () => {},
     }),
     observeList: () => ({ refresh: async () => {}, dispose: () => {} }),
+    refreshList: async () => {},
     deletionState: () => undefined,
     acknowledgeHiddenRuns: async () => [],
     think: () => undefined,

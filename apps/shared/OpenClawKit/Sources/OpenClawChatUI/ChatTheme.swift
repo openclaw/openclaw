@@ -73,6 +73,7 @@ public enum OpenClawChatTheme {
     private enum IOSPalette {
         #if os(iOS)
         static let lightMutedSurface = UIColor(red: 239 / 255.0, green: 238 / 255.0, blue: 237 / 255.0, alpha: 1)
+        static let darkMutedSurface = UIColor(red: 35 / 255.0, green: 35 / 255.0, blue: 34 / 255.0, alpha: 1)
         /// Assistant cards share the app's dark raised tone, but have a different light surface.
         static let darkRaisedSurface = OpenClawIOSBrand.raisedSurface.resolvedColor(
             with: UITraitCollection(userInterfaceStyle: .dark))
@@ -153,6 +154,12 @@ public enum OpenClawChatTheme {
         AnyShapeStyle(self.adaptiveColor(light: .tertiarySystemBackground, dark: IOSPalette.darkPanelRaised))
         #endif
     }
+
+    #if os(iOS)
+    static var contentBlock: Color {
+        self.adaptiveColor(light: IOSPalette.lightMutedSurface, dark: IOSPalette.darkMutedSurface)
+    }
+    #endif
 
     static var userBubble: Color {
         #if os(macOS)

@@ -96,7 +96,11 @@ function findChatOwners(params: VisibleActiveSessionRunSelection): SessionContro
   if (params.storePath !== undefined) {
     const chat = captureRuntimeSessionTarget(
       { storePath: params.storePath, physicalPaths: params.physicalPaths },
-      { sessionKey: params.canonicalKey, aliases: [params.requestedKey], agentId },
+      {
+        sessionKey: params.canonicalKey,
+        aliases: params.requestedKey === params.canonicalKey ? undefined : [params.requestedKey],
+        agentId,
+      },
     );
     return findSessionControllerEntries(chat.sessionKey, chat);
   }
@@ -161,6 +165,7 @@ export function resolveVisibleActiveSessionRunState(
     includeTerminalPersistence?: boolean;
   },
   matchesGateway = captureGatewayScopeMatcher(params.resolveGatewayContext),
+  owners = findChatOwners(params),
 ): VisibleActiveSessionRunState {
   const { canonicalKey, requestedKey, defaultAgentId } = params;
   const sessionId = params.sessionId?.trim();
@@ -168,7 +173,6 @@ export function resolveVisibleActiveSessionRunState(
     params.agentId ??
     parseAgentSessionKey(canonicalKey)?.agentId ??
     parseAgentSessionKey(requestedKey)?.agentId;
-  const owners = new Set(findChatOwners(params));
   const trackedRuns =
     params.trackedActiveRuns ??
     collectTrackedActiveSessionRuns(params.includeTerminalPersistence, undefined, matchesGateway);
@@ -177,7 +181,7 @@ export function resolveVisibleActiveSessionRunState(
   let trackedRunning = false;
   let trackedQueued = false;
   for (const active of trackedRuns) {
-    if (!owners.has(active.owner)) {
+    if (!owners.includes(active.owner)) {
       continue;
     }
     if (active.terminalPersistence) {
@@ -227,7 +231,7 @@ export function resolveVisibleActiveSessionRunState(
     index: params.projectedAgentRunIndex,
   });
   // The chat's own active turn, including native attempts without RPC metadata.
-  const localOperations = [...owners].flatMap((entry) =>
+  const localOperations = owners.flatMap((entry) =>
     entry.active &&
     matchesGateway(entry.active) &&
     entry.attachment?.projectSessionActive !== false &&
@@ -350,27 +354,31 @@ export function createVisibleActiveSessionRunProjector(
     return resolveVisibleActiveSessionRunState(
       {
         ...params,
-        resolveGatewayContext,
-        physicalPaths,
         projectedAgentRunIndex,
         trackedRpcSourceRefs,
         trackedActiveRuns: owners.flatMap((owner) => byOwner.get(owner) ?? []),
       },
       matchesGateway,
+      owners,
     );
   };
+  let identities: Set<string> | undefined;
   const candidateSessionIdsOrKeys = (): ReadonlySet<string> => {
-    const identities = new Set([
-      ...candidateKeys,
-      ...candidateIds,
-      ...listActiveSubagentSessionKeys(),
-    ]);
-    for (const owner of byOwner.keys()) {
-      for (const alias of owner.aliases) {
-        identities.add(alias);
+    if (!identities) {
+      identities = new Set(candidateKeys);
+      for (const id of candidateIds) {
+        identities.add(id);
       }
+      for (const key of listActiveSubagentSessionKeys()) {
+        identities.add(key);
+      }
+      for (const owner of byOwner.keys()) {
+        for (const alias of owner.aliases) {
+          identities.add(alias);
+        }
+      }
+      identities.delete("");
     }
-    identities.delete("");
     return identities;
   };
   return Object.assign(project, { candidateSessionIdsOrKeys });

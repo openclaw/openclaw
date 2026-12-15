@@ -14,7 +14,9 @@ import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import "./custom-elements.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { showPluginMcpPreview, type PluginMcpPreview } from "./mcp-preview.tsx";
 import { renderPluginCapabilitySection as PluginCapabilitySection } from "./overview.tsx";
+import { PluginPreviewIdentity } from "./preview-identity.tsx";
 import { showPluginToolPreview, type PluginToolPreview } from "./tool-preview.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
@@ -53,18 +55,18 @@ function createPluginPreviewOwner(
   onChange: () => void,
 ) {
   let active: PluginSkillPreviewState | null = null;
-  let toolAbort = new AbortController();
+  let capabilityAbort = new AbortController();
   onSettled(() => () => {
     active = null;
-    toolAbort.abort();
+    capabilityAbort.abort();
   });
   const preview = {
     get state() {
       return active;
     },
     async open(request: SkillRequest, identity?: SkillPreviewIdentity): Promise<void> {
-      toolAbort.abort();
-      toolAbort = new AbortController();
+      capabilityAbort.abort();
+      capabilityAbort = new AbortController();
       const pending: PluginSkillPreviewState = {
         request,
         identity,
@@ -114,7 +116,12 @@ function createPluginPreviewOwner(
 
     openTool(tool: PluginToolPreview): void {
       preview.close();
-      void showPluginToolPreview(tool, toolAbort.signal);
+      void showPluginToolPreview(tool, capabilityAbort.signal);
+    },
+
+    openMcpServer(server: PluginMcpPreview): void {
+      preview.close();
+      void showPluginMcpPreview(server, capabilityAbort.signal);
     },
 
     retry(): void {
@@ -126,8 +133,8 @@ function createPluginPreviewOwner(
     /** Dismissal, route changes and connection changes retire outstanding reads. */
     close(this: void): void {
       active = null;
-      toolAbort.abort();
-      toolAbort = new AbortController();
+      capabilityAbort.abort();
+      capabilityAbort = new AbortController();
       onChange();
     },
   };
@@ -175,48 +182,12 @@ export function PluginSkillPreview(props: {
                   "border-block-end": "1px solid var(--border)",
                 }}
               >
-                <div class="plugin-catalog-row__main" style={{ gap: "12px" }}>
-                  <span
-                    class="plugin-capability__icon"
-                    aria-hidden="true"
-                    style={{
-                      width: "40px",
-                      height: "40px",
-                      flex: "none",
-                      border: "0",
-                      "border-radius": "calc(10px * var(--openclaw-corner-radius-scale))",
-                      background: "color-mix(in srgb, var(--text) 5%, transparent)",
-                      color: "var(--muted)",
-                    }}
-                  >
-                    <Icon name="bookOpenText" />
-                  </span>
-                  <div class="plugin-catalog-row__text" style={{ gap: "3px" }}>
-                    <div
-                      class="plugin-card-title-row"
-                      style={{ "flex-wrap": "wrap", gap: "2px 8px" }}
-                    >
-                      <h2
-                        class="oc-dialog__title"
-                        style={{
-                          "font-size": "var(--control-ui-text-lg)",
-                          "min-height": "0",
-                          "line-height": "1.2",
-                        }}
-                      >
-                        {state().request.skillName}
-                      </h2>
-                      <Show when={state().identity?.publisher}>
-                        {(publisher) => <span class="plugin-card-author">@{publisher()}</span>}
-                      </Show>
-                    </div>
-                    <Show when={state().identity?.description?.trim()}>
-                      {(description) => (
-                        <p class="plugin-skill-dialog__description">{description()}</p>
-                      )}
-                    </Show>
-                  </div>
-                </div>
+                <PluginPreviewIdentity
+                  icon="bookOpenText"
+                  title={state().request.skillName}
+                  publisher={state().identity?.publisher}
+                  description={state().identity?.description}
+                />
                 <IconButton
                   size={28}
                   class="oc-dialog__close"

@@ -13,6 +13,7 @@ import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
 import { readSourceReplyProgress } from "../../../sessions/session-controller.contracts.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../../utils/message-channel-constants.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
@@ -596,7 +597,18 @@ async function completeEmbeddedRun(
                 ...input.payloadsForTerminalPath,
                 setReplyPayloadMetadata(
                   { text: TRUNCATED_REPLY_NOTICE_TEXT },
-                  { hostNotice: true },
+                  {
+                    hostNotice: true,
+                    sourceReplyTranscriptMirror:
+                      (input.runParams.messageChannel ?? input.runParams.messageProvider) ===
+                        INTERNAL_MESSAGE_CHANNEL && input.runParams.sessionKey
+                        ? {
+                            sessionKey: input.runParams.sessionKey,
+                            text: TRUNCATED_REPLY_NOTICE_TEXT,
+                            idempotencyKey: `${input.runParams.runId}:truncated-reply`,
+                          }
+                        : undefined,
+                  },
                 ),
               ]
             : input.payloadsForTerminalPath;

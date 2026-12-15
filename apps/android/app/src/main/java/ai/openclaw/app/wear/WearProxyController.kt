@@ -176,7 +176,9 @@ internal class WearProxyController(
                 -> hasOperatorAdminScope() && supportsSessionModelCatalog()
 
                 // Only a captured connection can keep the roster and the lookup on one Gateway.
-                WearProxyCapability.ScopedSessionSelectionLookup -> gatewayRoute != null
+                WearProxyCapability.ScopedSessionSelectionLookup,
+                WearProxyCapability.NotificationSessionSelectionLookup,
+                -> gatewayRoute != null
 
                 WearProxyCapability.SessionSelectionLookup -> false
 
@@ -331,7 +333,8 @@ internal class WearProxyController(
   }
 
   private suspend fun listSessions(params: JsonObject): JsonObject {
-    params.requireOnly("limit", "offset", "search", "selectedSessionKey", "gatewayRoute")
+    params.requireOnly("limit", "offset", "search", "selectedSessionKey", "gatewayRoute", "notification")
+    val fromNotification = params.optionalBooleanParam("notification") == true
     val limit = params.intParam("limit", default = DEFAULT_SESSION_LIMIT, range = 1..MAX_SESSION_LIMIT)
     val offset = params.optionalIntParam("offset", range = 0..MAX_SESSION_OFFSET)
     val search = params.optionalStringParam("search", MAX_SEARCH_QUERY_CHARS)?.trim()?.takeIf(String::isNotEmpty)
@@ -356,9 +359,11 @@ internal class WearProxyController(
         .asArrayOrNull()
         ?.mapNotNull { projectSession(it, agentId) }
         .orEmpty()
+    val selectedAgentId =
+      resolveAgentIdFromMainSessionKey(selectedSessionKey)?.takeIf { fromNotification || it == agentId }
     val selectedSessionValid =
       selectedSessionKey
-        ?.takeIf { selectedKey -> agentId != null && resolveAgentIdFromMainSessionKey(selectedKey) == agentId }
+        ?.takeIf { selectedAgentId != null }
         ?.takeIf { selectedKey -> sessions.none { session -> session.stringOrNull("key") == selectedKey } }
         ?.let { selectedKey ->
           val lookupResult =
@@ -367,7 +372,7 @@ internal class WearProxyController(
               put("allowMissing", true)
               put("includeGlobal", false)
               put("includeUnknown", false)
-              agentId?.let { put("agentId", it.takeCodePoints(MAX_AGENT_ID_CHARS)) }
+              put("agentId", checkNotNull(selectedAgentId).takeCodePoints(MAX_AGENT_ID_CHARS))
             }
           lookupResult["ok"].booleanPrimitiveOrNull() == true && lookupResult.stringOrNull("key") == selectedKey
         } ?: false
@@ -376,6 +381,7 @@ internal class WearProxyController(
       gatewayRoute?.let { put("gatewayRoute", it) }
       agentId?.let { put("activeAgentId", it.takeCodePoints(MAX_AGENT_ID_CHARS)) }
       if (selectedSessionKey != null) put("selectedSessionValid", selectedSessionValid)
+      if (selectedSessionValid) put("selectedSessionAgentId", selectedAgentId)
       gatewayResult["nextOffset"].longPrimitiveOrNull()?.let { put("nextOffset", it) }
       gatewayResult["hasMore"].booleanPrimitiveOrNull()?.let { put("hasMore", it) }
       gatewayResult["totalCount"].longPrimitiveOrNull()?.let { put("totalCount", it) }

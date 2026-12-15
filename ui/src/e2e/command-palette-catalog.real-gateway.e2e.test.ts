@@ -723,9 +723,9 @@ suite.define(() => {
             expect.objectContaining({ provider: "ollama", id: "read-failure-fixture:latest" }),
           );
           await expect.poll(() => rejectedCatalogReplies).toBeGreaterThan(0);
-          const status = page
-            .locator(".cmd-palette [role=status]")
-            .filter({ hasText: "Couldn’t search models" });
+          const status = page.locator(".cmd-palette [role=status]").filter({
+            hasText: "OpenClaw couldn’t load the model list. Edit your search to try again.",
+          });
           await status.waitFor({ state: "visible" });
           expect(await published.count()).toBe(1);
           if (captureEnabled) {

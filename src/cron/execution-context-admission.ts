@@ -43,6 +43,7 @@ import {
   unadmittedScheduledOccurrence,
 } from "./scheduled-occurrence.js";
 import { resolveCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
+import { assertCronScriptToolScopes } from "./script-activation.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
 import type { CronParentUnavailable, CronStoredJob } from "./types.js";
 
@@ -286,6 +287,12 @@ export async function admitScheduledOccurrence(
                 requester,
               )
             : undefined;
+        if (
+          requesterAdmission?.ceiling &&
+          (job.payload.kind === "script" || job.trigger !== undefined)
+        ) {
+          assertCronScriptToolScopes(requesterAdmission.ceiling, run.toolsAllow);
+        }
         const facts = assembleScheduledAdmissionFacts(
           {
             cfg: run.cfg,

@@ -293,7 +293,7 @@ export function setup(
   const releaseRuntime = vi.fn(async () => {});
   const readPromptCacheContext = vi
     .spyOn(workerTurnOwners, "readWorkerTurnPromptCacheContext")
-    .mockReturnValue({ boundaryCount: 0 });
+    .mockReturnValue({});
   const acquireRuntimeLease = vi.fn<Deps["acquireRuntimeLease"]>(async (runtimeParams) => {
     scope.agentDir = runtimeParams.agentDir;
     const leased = { ...preparedModelRuntime, agentDir: runtimeParams.agentDir };

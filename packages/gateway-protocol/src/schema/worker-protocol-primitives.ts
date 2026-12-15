@@ -43,7 +43,7 @@ export const WorkerProviderIdSchema = Type.String({
   pattern: "^\\S(?:.*\\S)?$",
 });
 
-const WorkerFrameIdSchema = Type.String({
+export const WorkerFrameIdSchema = Type.String({
   minLength: 1,
   maxLength: WORKER_PROTOCOL_MAX_FRAME_ID_LENGTH,
 });

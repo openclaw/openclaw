@@ -175,6 +175,7 @@ test.for([
     );
     runningSession(started.details);
     await withinTest(waitForExecScope(sessionKey), signal);
+    await vi.waitFor(() => expect(receipts).toHaveLength(1), { timeout: 5_000 });
     const receipt = expectDefined(receipts.at(-1), "completion receipt");
     expect(await withinTest(receipt.accepted, signal)).toEqual({ ok: true });
     const outcome = await withinTest(receipt.settled, signal);

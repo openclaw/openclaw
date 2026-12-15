@@ -589,13 +589,10 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     }
     let priority: number | undefined;
     if (opts?.priority !== undefined) {
-      if (typeof opts.priority === "number" && Number.isFinite(opts.priority)) {
+      if (typeof opts.priority === "number" && !Number.isNaN(opts.priority)) {
         priority = opts.priority;
       } else {
-        reportRegistrationWarning(
-          record,
-          `typed hook "${hookName}" ignores non-finite priority (${String(opts.priority)})`,
-        );
+        reportRegistrationWarning(record, `typed hook "${hookName}" ignores invalid priority`);
       }
     }
     record.hookCount += 1;

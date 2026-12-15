@@ -107,6 +107,8 @@ export async function settleTrialHistory(
               : "the previous release was restored",
           ].join("; "),
       ...(succeeded && downtimeMs !== undefined ? { downtimeMs } : {}),
+      // The launcher rolled back a release that did not start in time; automatic updates pause on it.
+      ...(!succeeded ? { diagnostics: { failure: { step: "activated-gateway-startup" } } } : {}),
     },
     { env },
   );

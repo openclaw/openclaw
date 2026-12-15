@@ -643,6 +643,13 @@
             "start": "设置…",
             "dialogTitle": "从 Slack 中学习",
             "submit": "开始"
+          },
+          "notion": {
+            "blurb": "通过 Notion 插件读取你编辑过或创建的页面，保存其中的决策、承诺和项目状态，并持续更新相关人员和项目的信息。它绝不会更改 Notion 中的任何内容。你可以运行一次，也可以让它随着页面变化持续学习。",
+            "cadence": "一次或持续",
+            "start": "设置…",
+            "dialogTitle": "从 Notion 学习",
+            "submit": "开始"
           }
         },
         "sessionNotCreated": "无法创建记录员的会话。",
@@ -677,7 +684,8 @@
             "other": "已保存至少 {count} 条记录"
           }
         },
-        "reported": "Scribe 报告：{summary}"
+        "reported": "Scribe 报告：{summary}",
+        "missingTools": "此智能体无法运行此记录任务。所需工具不可用：{tools}。请选择已启用这些工具的智能体，或请管理员检查其工具策略。尚未启动任何操作。"
       },
       "scribeDialog": {
         "plugin": {
@@ -760,7 +768,23 @@
         "useGenerated": "使用生成的提示词",
         "starting": "正在启动",
         "startFailed": "无法确认记录员是否已启动。你的选择和提示词仍保留在此处。",
-        "firstRunFailed": "自动化任务已保存，但无法确认首次运行是否已开始。请关闭此对话框，并在 Scribes 中查看记录员。"
+        "firstRunFailed": "自动化任务已保存，但无法确认首次运行是否已开始。请关闭此对话框，并在 Scribes 中查看记录员。",
+        "notion": {
+          "ongoingHint": "每天上午 6:00 检查新增和编辑过的页面。",
+          "onceHint": "处理完以下页面后停止。",
+          "which": "选择页面",
+          "connection": "通过归属于 Gateway 的 Notion 插件连接进行读取：每个智能体都以登录该连接的账号身份读取 Notion。记录员仅执行读取操作，绝不会更改 Notion 中的任何内容。",
+          "edited": "你编辑过的页面",
+          "editedHint": "需要 Notion Business 或 Enterprise 套餐。如果使用其他套餐，运行将停止，并提示你选择下方选项。",
+          "created": "你创建的页面",
+          "createdHint": "适用于所有 Notion 套餐。读取你自起始日期以来创建的页面，并持续跟踪每个页面最多 90 天。不包含由他人创建、你仅编辑过的页面。",
+          "since": {
+            "7d": "最近 7 天",
+            "30d": "最近 30 天",
+            "today": "今天（从今天零点开始）"
+          },
+          "sinceHint": "按页面的编辑时间（你编辑过的页面）或创建时间（你创建的页面）计算。已收录到知识库的页面仅在发生变化时才会重新读取。"
+        }
       },
       "stores": {
         "agent": "智能体",
@@ -1704,6 +1728,13 @@
             "start": "設定…",
             "dialogTitle": "從 Slack 學習",
             "submit": "開始"
+          },
+          "notion": {
+            "blurb": "透過 Notion 外掛程式讀取您編輯或建立的 Notion 頁面，並儲存其中的決策、承諾事項和專案狀態，讓相關人物與專案的資訊保持最新。它不會變更 Notion 中的任何內容。您可以執行一次，或讓它隨著頁面變更持續學習。",
+            "cadence": "單次或持續",
+            "start": "設定…",
+            "dialogTitle": "從 Notion 學習",
+            "submit": "開始"
           }
         },
         "sessionNotCreated": "無法建立記錄員的工作階段。",
@@ -1738,7 +1769,8 @@
             "other": "已儲存至少 {count} 筆記錄"
           }
         },
-        "reported": "Scribe 回報：{summary}"
+        "reported": "Scribe 回報：{summary}",
+        "missingTools": "此代理無法執行此記錄作業。所需工具無法使用：{tools}。請選擇已啟用這些工具的代理，或請管理員檢查其工具政策。尚未啟動任何作業。"
       },
       "scribeDialog": {
         "plugin": {
@@ -1821,7 +1853,23 @@
         "useGenerated": "使用產生的提示詞",
         "starting": "正在啟動",
         "startFailed": "無法確認 scribe 是否已啟動。你的選項和提示詞仍保留在此處。",
-        "firstRunFailed": "自動化已儲存，但無法確認首次執行是否成功。請關閉此對話框，並前往 Scribes 查看 scribe。"
+        "firstRunFailed": "自動化已儲存，但無法確認首次執行是否成功。請關閉此對話框，並前往 Scribes 查看 scribe。",
+        "notion": {
+          "ongoingHint": "每天上午 6:00 檢查新增和編輯過的頁面。",
+          "onceHint": "處理完下列頁面後即停止。",
+          "which": "要讀取的頁面",
+          "connection": "透過屬於 Gateway 的 Notion 外掛程式連線讀取：每個代理程式都會以登入的帳號讀取 Notion。記錄員只會讀取，不會變更 Notion 中的任何內容。",
+          "edited": "您編輯的頁面",
+          "editedHint": "需要 Notion Business 或 Enterprise 方案。若使用其他方案，執行將停止，並提示您選擇下方選項。",
+          "created": "您建立的頁面",
+          "createdHint": "適用於所有 Notion 方案。讀取您自起始日期起建立的頁面，並追蹤每個頁面最多 90 天。不會涵蓋由他人建立、您僅編輯過的頁面。",
+          "since": {
+            "7d": "最近 7 天",
+            "30d": "最近 30 天",
+            "today": "今天（從今天凌晨起）"
+          },
+          "sinceHint": "以頁面的編輯時間（您編輯的頁面）或建立時間（您建立的頁面）為準。已收錄於知識中的頁面，只有在內容變更時才會重新讀取。"
+        }
       },
       "stores": {
         "agent": "代理程式",
@@ -2765,6 +2813,13 @@
             "start": "Configurar…",
             "dialogTitle": "Aprender com o Slack",
             "submit": "Iniciar"
+          },
+          "notion": {
+            "blurb": "Lê as páginas do Notion que você editou ou criou por meio do plugin do Notion e salva as decisões, os compromissos e o estado dos projetos registrados nelas, mantendo atualizadas as informações sobre as pessoas e os projetos mencionados. Nunca altera nada no Notion. Execute uma vez ou mantenha o aprendizado ativo à medida que as páginas mudam.",
+            "cadence": "Uma vez ou continuamente",
+            "start": "Configurar…",
+            "dialogTitle": "Aprender com o Notion",
+            "submit": "Iniciar"
           }
         },
         "sessionNotCreated": "Não foi possível criar a sessão do escriba.",
@@ -2799,7 +2854,8 @@
             "other": "Pelo menos {count} registros salvos"
           }
         },
-        "reported": "Scribe informou: {summary}"
+        "reported": "Scribe informou: {summary}",
+        "missingTools": "Este agente não pode executar este scribe. As ferramentas necessárias não estão disponíveis: {tools}. Escolha um agente com essas ferramentas habilitadas ou peça a um administrador para revisar a política de ferramentas dele. Nada foi iniciado."
       },
       "scribeDialog": {
         "plugin": {
@@ -2882,7 +2938,23 @@
         "useGenerated": "Usar prompt gerado",
         "starting": "Iniciando",
         "startFailed": "Não foi possível confirmar que o scribe foi iniciado. Suas escolhas e seu prompt continuam aqui.",
-        "firstRunFailed": "A automação foi salva, mas sua primeira execução não foi confirmada. Feche esta caixa de diálogo e verifique o scribe em Scribes."
+        "firstRunFailed": "A automação foi salva, mas sua primeira execução não foi confirmada. Feche esta caixa de diálogo e verifique o scribe em Scribes.",
+        "notion": {
+          "ongoingHint": "Verifica se há páginas novas e editadas todos os dias às 6h.",
+          "onceHint": "Processa as páginas abaixo e depois para.",
+          "which": "Quais páginas",
+          "connection": "Lê por meio da conexão do plugin do Notion, que pertence ao Gateway: todos os agentes leem o Notion usando a conta que fez login. O escriba apenas lê: nunca altera nada no Notion.",
+          "edited": "Páginas que você editou",
+          "editedHint": "Requer um plano Notion Business ou Enterprise. Em outros planos, a execução é interrompida e solicita que você escolha a opção abaixo.",
+          "created": "Páginas que você criou",
+          "createdHint": "Funciona em qualquer plano do Notion. Lê as páginas que você criou desde a data de início e acompanha cada uma por até 90 dias. Não inclui páginas criadas por outras pessoas que você apenas editou.",
+          "since": {
+            "7d": "Últimos 7 dias",
+            "30d": "Últimos 30 dias",
+            "today": "Hoje (desde o início do dia)"
+          },
+          "sinceHint": "Considera a data em que a página foi editada (Páginas que você editou) ou criada (Páginas que você criou). As páginas que já estão no Conhecimento só são lidas novamente quando há alterações."
+        }
       },
       "stores": {
         "agent": "Agente",
@@ -3826,6 +3898,13 @@
             "start": "Einrichten…",
             "dialogTitle": "Aus Slack lernen",
             "submit": "Starten"
+          },
+          "notion": {
+            "blurb": "Liest über das Notion-Plugin die Seiten, die du bearbeitet oder erstellt hast, und speichert die darin enthaltenen Entscheidungen, Zusagen und Projektstände. So bleiben die Informationen zu den darin genannten Personen und Projekten aktuell. In Notion wird dabei nie etwas geändert. Führe den Vorgang einmal aus oder lass ihn bei Seitenänderungen weiterlernen.",
+            "cadence": "Einmalig oder fortlaufend",
+            "start": "Einrichten…",
+            "dialogTitle": "Aus Notion lernen",
+            "submit": "Starten"
           }
         },
         "sessionNotCreated": "Die Sitzung des Schreibassistenten konnte nicht erstellt werden.",
@@ -3860,7 +3939,8 @@
             "other": "Mindestens {count} Datensätze gespeichert"
           }
         },
-        "reported": "Scribe meldete: {summary}"
+        "reported": "Scribe meldete: {summary}",
+        "missingTools": "Dieser Agent kann diesen Scribe nicht ausführen. Erforderliche Tools sind nicht verfügbar: {tools}. Wähle einen Agenten, bei dem diese Tools aktiviert sind, oder bitte einen Administrator, die Tool-Richtlinie des Agenten zu überprüfen. Es wurde nichts gestartet."
       },
       "scribeDialog": {
         "plugin": {
@@ -3943,7 +4023,23 @@
         "useGenerated": "Generierten Prompt verwenden",
         "starting": "Wird gestartet",
         "startFailed": "Der Start des Scribes konnte nicht bestätigt werden. Ihre Auswahl und Ihr Prompt sind weiterhin vorhanden.",
-        "firstRunFailed": "Die Automatisierung wurde gespeichert, aber ihre erste Ausführung konnte nicht bestätigt werden. Schließen Sie diesen Dialog und prüfen Sie den Scribe unter Scribes."
+        "firstRunFailed": "Die Automatisierung wurde gespeichert, aber ihre erste Ausführung konnte nicht bestätigt werden. Schließen Sie diesen Dialog und prüfen Sie den Scribe unter Scribes.",
+        "notion": {
+          "ongoingHint": "Prüft täglich um 6:00 Uhr auf neue und bearbeitete Seiten.",
+          "onceHint": "Verarbeitet die unten aufgeführten Seiten und stoppt dann.",
+          "which": "Welche Seiten",
+          "connection": "Liest über die Verbindung des Notion-Plugins, die zum Gateway gehört: Jeder Agent liest Notion mit dem Konto, das sich angemeldet hat. Der Scribe liest nur: Er ändert nie etwas in Notion.",
+          "edited": "Von dir bearbeitete Seiten",
+          "editedHint": "Erfordert einen Notion Business- oder Enterprise-Tarif. Bei einem anderen Tarif stoppt der Durchlauf und fordert dich auf, die folgende Option zu wählen.",
+          "created": "Von dir erstellte Seiten",
+          "createdHint": "Funktioniert mit jedem Notion-Tarif. Liest Seiten, die du seit dem Startdatum erstellt hast, und verfolgt jede davon bis zu 90 Tage lang. Seiten, die jemand anderes erstellt hat und die du nur bearbeitet hast, werden nicht erfasst.",
+          "since": {
+            "7d": "Die letzten 7 Tage",
+            "30d": "Die letzten 30 Tage",
+            "today": "Heute (ab Tagesbeginn)"
+          },
+          "sinceHint": "Maßgeblich ist der Zeitpunkt, zu dem eine Seite bearbeitet (Von dir bearbeitete Seiten) oder erstellt (Von dir erstellte Seiten) wurde. Seiten, die bereits in Knowledge enthalten sind, werden nur bei Änderungen erneut gelesen."
+        }
       },
       "stores": {
         "agent": "Agent",
@@ -4887,6 +4983,13 @@
             "start": "Configurar…",
             "dialogTitle": "Aprender de Slack",
             "submit": "Iniciar"
+          },
+          "notion": {
+            "blurb": "Lee las páginas de Notion que editaste o creaste a través del plugin de Notion y guarda las decisiones, los compromisos y el estado de los proyectos que contienen, manteniendo actualizada la información sobre las personas y los proyectos que aparecen en ellas. Nunca cambia nada en Notion. Ejecútalo una vez o deja que siga aprendiendo a medida que cambian las páginas.",
+            "cadence": "Una vez o de forma continua",
+            "start": "Configurar…",
+            "dialogTitle": "Aprender de Notion",
+            "submit": "Iniciar"
           }
         },
         "sessionNotCreated": "No se pudo crear la sesión del escriba.",
@@ -4921,7 +5024,8 @@
             "other": "Al menos {count} registros guardados"
           }
         },
-        "reported": "Scribe informó: {summary}"
+        "reported": "Scribe informó: {summary}",
+        "missingTools": "Este agente no puede ejecutar este scribe. Las herramientas necesarias no están disponibles: {tools}. Elige un agente que tenga estas herramientas habilitadas o pide a un administrador que revise su política de herramientas. No se ha iniciado nada."
       },
       "scribeDialog": {
         "plugin": {
@@ -5004,7 +5108,23 @@
         "useGenerated": "Usar las instrucciones generadas",
         "starting": "Iniciando",
         "startFailed": "No se pudo confirmar que el scribe se haya iniciado. Tus elecciones e instrucciones siguen aquí.",
-        "firstRunFailed": "La automatización se guardó, pero no se pudo confirmar su primera ejecución. Cierra este diálogo y revisa el scribe en Scribes."
+        "firstRunFailed": "La automatización se guardó, pero no se pudo confirmar su primera ejecución. Cierra este diálogo y revisa el scribe en Scribes.",
+        "notion": {
+          "ongoingHint": "Busca páginas nuevas y editadas todos los días a las 6:00 a. m.",
+          "onceHint": "Procesa las páginas que aparecen a continuación y luego se detiene.",
+          "which": "Qué páginas",
+          "connection": "Lee a través de la conexión del plugin de Notion, que pertenece al Gateway: todos los agentes leen Notion con la cuenta que inició sesión. El escriba solo lee: nunca cambia nada en Notion.",
+          "edited": "Páginas que editaste",
+          "editedHint": "Requiere un plan Notion Business o Enterprise. Si tienes otro plan, la ejecución se detiene y te indica que elijas la opción de abajo.",
+          "created": "Páginas que creaste",
+          "createdHint": "Funciona con todos los planes de Notion. Lee las páginas que creaste desde la fecha de inicio y hace un seguimiento de cada una durante un máximo de 90 días. No incluye las páginas creadas por otras personas que tú solo editaste.",
+          "since": {
+            "7d": "Los últimos 7 días",
+            "30d": "Los últimos 30 días",
+            "today": "Hoy (desde el comienzo del día)"
+          },
+          "sinceHint": "Se cuenta desde el momento en que se editó una página (Páginas que editaste) o se creó (Páginas que creaste). Las páginas que ya están en Conocimiento solo se vuelven a leer cuando cambian."
+        }
       },
       "stores": {
         "agent": "Agente",
@@ -5948,6 +6068,13 @@
             "start": "設定…",
             "dialogTitle": "Slack から学習",
             "submit": "開始"
+          },
+          "notion": {
+            "blurb": "Notionプラグインを通じて、あなたが編集または作成したNotionページを読み取り、そこに記された決定事項、約束、プロジェクトの状況を保存します。ページ内の人物やプロジェクトの情報も最新の状態に保ちます。Notion内の情報を変更することはありません。1回だけ実行することも、ページの変更に合わせて継続的に学習させることもできます。",
+            "cadence": "一度のみ、または継続",
+            "start": "設定…",
+            "dialogTitle": "Notionから学習",
+            "submit": "開始"
           }
         },
         "sessionNotCreated": "記録係のセッションを作成できませんでした。",
@@ -5982,7 +6109,8 @@
             "other": "少なくとも{count}件のレコードを保存しました"
           }
         },
-        "reported": "Scribeからの報告：{summary}"
+        "reported": "Scribeからの報告：{summary}",
+        "missingTools": "このエージェントでは、このスクライブを実行できません。必要なツールが利用できません: {tools}。これらのツールが有効になっているエージェントを選択するか、管理者にツールポリシーの確認を依頼してください。何も開始されていません。"
       },
       "scribeDialog": {
         "plugin": {
@@ -6065,7 +6193,23 @@
         "useGenerated": "生成されたプロンプトを使用",
         "starting": "開始中",
         "startFailed": "スクライブの開始を確認できませんでした。選択内容とプロンプトは保持されています。",
-        "firstRunFailed": "自動化は保存されましたが、初回の実行を確認できませんでした。このダイアログを閉じて、Scribes でスクライブを確認してください。"
+        "firstRunFailed": "自動化は保存されましたが、初回の実行を確認できませんでした。このダイアログを閉じて、Scribes でスクライブを確認してください。",
+        "notion": {
+          "ongoingHint": "毎日午前6:00に、新規作成または編集されたページを確認します。",
+          "onceHint": "以下のページを処理してから停止します。",
+          "which": "対象ページ",
+          "connection": "Gatewayに属するNotionプラグインの接続を通じて読み取ります。すべてのエージェントは、サインインしたアカウントとしてNotionを読み取ります。スクライブは読み取り専用で、Notion内の情報を変更することはありません。",
+          "edited": "あなたが編集したページ",
+          "editedHint": "NotionのBusinessまたはEnterpriseプランが必要です。それ以外のプランでは実行を停止し、以下のオプションを選択するよう案内します。",
+          "created": "あなたが作成したページ",
+          "createdHint": "Notionのすべてのプランで利用できます。開始日以降にあなたが作成したページを読み取り、各ページを最大90日間追跡します。他の人が作成し、あなたが編集のみを行ったページは対象外です。",
+          "since": {
+            "7d": "過去7日間",
+            "30d": "過去30日間",
+            "today": "今日（今日の午前0時から）"
+          },
+          "sinceHint": "ページの編集日時（あなたが編集したページ）または作成日時（あなたが作成したページ）を基準に判定します。ナレッジにすでに登録されているページは、変更があった場合にのみ再度読み取ります。"
+        }
       },
       "stores": {
         "agent": "エージェント",
@@ -7009,6 +7153,13 @@
             "start": "설정…",
             "dialogTitle": "Slack에서 학습",
             "submit": "시작"
+          },
+          "notion": {
+            "blurb": "Notion 플러그인을 통해 내가 편집하거나 만든 페이지를 읽고, 페이지의 결정 사항, 약속, 프로젝트 상태를 저장하여 관련 인물과 프로젝트 정보를 최신 상태로 유지합니다. Notion의 내용은 전혀 변경하지 않습니다. 한 번만 실행하거나 페이지가 변경될 때마다 계속 학습하도록 설정할 수 있습니다.",
+            "cadence": "일회성 또는 지속 실행",
+            "start": "설정…",
+            "dialogTitle": "Notion에서 학습",
+            "submit": "시작"
           }
         },
         "sessionNotCreated": "기록 도우미의 세션을 만들지 못했습니다.",
@@ -7043,7 +7194,8 @@
             "other": "기록 최소 {count}개 저장됨"
           }
         },
-        "reported": "Scribe 보고: {summary}"
+        "reported": "Scribe 보고: {summary}",
+        "missingTools": "이 에이전트는 이 스크라이브를 실행할 수 없습니다. 필요한 도구를 사용할 수 없습니다: {tools}. 해당 도구가 활성화된 에이전트를 선택하거나 관리자에게 도구 정책 검토를 요청하세요. 아무 작업도 시작되지 않았습니다."
       },
       "scribeDialog": {
         "plugin": {
@@ -7126,7 +7278,23 @@
         "useGenerated": "생성된 프롬프트 사용",
         "starting": "시작 중",
         "startFailed": "scribe가 시작되었는지 확인하지 못했습니다. 선택 항목과 프롬프트는 그대로 유지됩니다.",
-        "firstRunFailed": "자동화는 저장되었지만 첫 실행은 확인되지 않았습니다. 이 대화상자를 닫고 Scribes에서 scribe를 확인하세요."
+        "firstRunFailed": "자동화는 저장되었지만 첫 실행은 확인되지 않았습니다. 이 대화상자를 닫고 Scribes에서 scribe를 확인하세요.",
+        "notion": {
+          "ongoingHint": "매일 오전 6:00에 새 페이지와 편집된 페이지를 확인합니다.",
+          "onceHint": "아래 페이지를 모두 처리한 후 중지합니다.",
+          "which": "대상 페이지",
+          "connection": "Gateway에 속한 Notion 플러그인 연결을 통해 읽습니다. 모든 에이전트는 로그인한 계정으로 Notion을 읽습니다. 기록 에이전트는 읽기만 하며, Notion의 내용은 전혀 변경하지 않습니다.",
+          "edited": "내가 편집한 페이지",
+          "editedHint": "Notion Business 또는 Enterprise 요금제가 필요합니다. 다른 요금제를 사용 중이면 실행이 중지되고 아래 옵션을 선택하라는 안내가 표시됩니다.",
+          "created": "내가 만든 페이지",
+          "createdHint": "모든 Notion 요금제에서 사용할 수 있습니다. 시작일 이후 내가 만든 페이지를 읽고 각 페이지의 변경 사항을 최대 90일 동안 추적합니다. 다른 사람이 만들고 내가 편집만 한 페이지는 포함되지 않습니다.",
+          "since": {
+            "7d": "최근 7일",
+            "30d": "최근 30일",
+            "today": "오늘(오늘 0시부터)"
+          },
+          "sinceHint": "페이지가 편집된 시점(내가 편집한 페이지) 또는 생성된 시점(내가 만든 페이지)을 기준으로 합니다. 이미 지식에 저장된 페이지는 변경된 경우에만 다시 읽습니다."
+        }
       },
       "stores": {
         "agent": "에이전트",
@@ -8070,6 +8238,13 @@
             "start": "Configurer…",
             "dialogTitle": "Apprendre à partir de Slack",
             "submit": "Démarrer"
+          },
+          "notion": {
+            "blurb": "Lit les pages Notion que vous avez modifiées ou créées via le plugin Notion et enregistre les décisions, les engagements et l’état des projets qu’elles contiennent, en maintenant à jour les informations sur les personnes et les projets qui y figurent. Ne modifie jamais rien dans Notion. Lancez-le une seule fois ou laissez-le continuer à apprendre au fil des modifications des pages.",
+            "cadence": "Une seule fois ou en continu",
+            "start": "Configurer…",
+            "dialogTitle": "Apprendre à partir de Notion",
+            "submit": "Démarrer"
           }
         },
         "sessionNotCreated": "Impossible de créer la session du scribe.",
@@ -8104,7 +8279,8 @@
             "other": "Au moins {count} entrées enregistrées"
           }
         },
-        "reported": "Scribe a indiqué : {summary}"
+        "reported": "Scribe a indiqué : {summary}",
+        "missingTools": "Cet agent ne peut pas exécuter ce scribe. Les outils requis ne sont pas disponibles : {tools}. Choisissez un agent pour lequel ces outils sont activés, ou demandez à un administrateur de vérifier sa politique d’utilisation des outils. Rien n’a été lancé."
       },
       "scribeDialog": {
         "plugin": {
@@ -8187,7 +8363,23 @@
         "useGenerated": "Utiliser l’instruction générée",
         "starting": "Démarrage",
         "startFailed": "Impossible de confirmer le démarrage du scribe. Vos choix et votre instruction sont toujours disponibles ici.",
-        "firstRunFailed": "L’automatisation a été enregistrée, mais sa première exécution n’a pas été confirmée. Fermez cette boîte de dialogue et vérifiez le scribe dans Scribes."
+        "firstRunFailed": "L’automatisation a été enregistrée, mais sa première exécution n’a pas été confirmée. Fermez cette boîte de dialogue et vérifiez le scribe dans Scribes.",
+        "notion": {
+          "ongoingHint": "Recherche les pages nouvelles et modifiées chaque jour à 6 h.",
+          "onceHint": "Parcourt les pages ci-dessous, puis s’arrête.",
+          "which": "Quelles pages",
+          "connection": "Utilise la connexion du plugin Notion, qui appartient à Gateway : chaque agent lit Notion avec le compte utilisé pour se connecter. Le scribe se limite à la lecture : il ne modifie jamais rien dans Notion.",
+          "edited": "Pages que vous avez modifiées",
+          "editedHint": "Nécessite un forfait Notion Business ou Enterprise. Avec un autre forfait, l’exécution s’arrête et vous invite à choisir l’option ci-dessous.",
+          "created": "Pages que vous avez créées",
+          "createdHint": "Fonctionne avec tous les forfaits Notion. Lit les pages que vous avez créées depuis la date de début et suit chacune d’elles pendant 90 jours maximum. Ne prend pas en compte les pages créées par quelqu’un d’autre que vous avez seulement modifiées.",
+          "since": {
+            "7d": "Les 7 derniers jours",
+            "30d": "Les 30 derniers jours",
+            "today": "Aujourd’hui (depuis le début de la journée)"
+          },
+          "sinceHint": "Se base sur la date de modification d’une page (Pages que vous avez modifiées) ou sur sa date de création (Pages que vous avez créées). Les pages déjà présentes dans Knowledge ne sont relues que lorsqu’elles changent."
+        }
       },
       "stores": {
         "agent": "Agent",
@@ -9131,6 +9323,13 @@
             "start": "सेट अप करें…",
             "dialogTitle": "Slack से सीखें",
             "submit": "शुरू करें"
+          },
+          "notion": {
+            "blurb": "Notion प्लगइन के ज़रिए आपके संपादित या बनाए गए Notion पेज पढ़ता है और उनमें दर्ज निर्णयों, प्रतिबद्धताओं और प्रोजेक्ट की स्थिति को सहेजता है, ताकि उनमें शामिल लोगों और प्रोजेक्ट की जानकारी अद्यतित रहे। यह Notion में कभी कुछ नहीं बदलता। इसे एक बार चलाएँ या पेज बदलने के साथ इसे सीखते रहने दें।",
+            "cadence": "एक बार या निरंतर",
+            "start": "सेट अप करें…",
+            "dialogTitle": "Notion से सीखें",
+            "submit": "शुरू करें"
           }
         },
         "sessionNotCreated": "स्क्राइब का सत्र नहीं बनाया जा सका।",
@@ -9165,7 +9364,8 @@
             "other": "कम से कम {count} रिकॉर्ड सहेजे गए"
           }
         },
-        "reported": "Scribe ने बताया: {summary}"
+        "reported": "Scribe ने बताया: {summary}",
+        "missingTools": "यह एजेंट इस स्क्राइब को नहीं चला सकता। आवश्यक टूल उपलब्ध नहीं हैं: {tools}। ऐसा एजेंट चुनें जिसमें ये टूल सक्षम हों, या किसी व्यवस्थापक से इसकी टूल नीति की समीक्षा करने को कहें। कुछ भी शुरू नहीं किया गया।"
       },
       "scribeDialog": {
         "plugin": {
@@ -9248,7 +9448,23 @@
         "useGenerated": "जनरेट किए गए प्रॉम्प्ट का उपयोग करें",
         "starting": "शुरू हो रहा है",
         "startFailed": "स्क्राइब के शुरू होने की पुष्टि नहीं हो सकी। आपके विकल्प और प्रॉम्प्ट अभी भी यहाँ मौजूद हैं।",
-        "firstRunFailed": "ऑटोमेशन सहेज लिया गया, लेकिन उसके पहले रन की पुष्टि नहीं हो सकी। यह डायलॉग बंद करें और Scribes में स्क्राइब की स्थिति जाँचें।"
+        "firstRunFailed": "ऑटोमेशन सहेज लिया गया, लेकिन उसके पहले रन की पुष्टि नहीं हो सकी। यह डायलॉग बंद करें और Scribes में स्क्राइब की स्थिति जाँचें।",
+        "notion": {
+          "ongoingHint": "हर दिन सुबह 6:00 बजे नए और संपादित पेजों की जाँच करता है।",
+          "onceHint": "नीचे दिए गए पेजों को पढ़ता है, फिर रुक जाता है।",
+          "which": "कौन-से पेज",
+          "connection": "Notion प्लगइन के कनेक्शन के ज़रिए पढ़ता है, जो Gateway का है: हर एजेंट साइन इन किए गए खाते के रूप में Notion पढ़ता है। स्क्राइब केवल पढ़ता है: यह Notion में कभी कुछ नहीं बदलता।",
+          "edited": "आपके संपादित किए गए पेज",
+          "editedHint": "Notion Business या Enterprise प्लान ज़रूरी है। किसी अन्य प्लान पर प्रक्रिया रुक जाती है और आपको नीचे दिया गया विकल्प चुनने के लिए कहती है।",
+          "created": "आपके बनाए गए पेज",
+          "createdHint": "हर Notion प्लान पर काम करता है। आरंभ तिथि से आपके बनाए गए पेज पढ़ता है और हर पेज में होने वाले बदलावों पर 90 दिनों तक नज़र रखता है। किसी और के बनाए गए वे पेज इसमें शामिल नहीं होते जिन्हें आपने केवल संपादित किया है।",
+          "since": {
+            "7d": "पिछले 7 दिन",
+            "30d": "पिछले 30 दिन",
+            "today": "आज (आज की शुरुआत से)"
+          },
+          "sinceHint": "गणना पेज के संपादित होने (आपके संपादित किए गए पेज) या बनाए जाने (आपके बनाए गए पेज) के समय से की जाती है। ज्ञान में पहले से मौजूद पेज केवल बदलने पर ही दोबारा पढ़े जाते हैं।"
+        }
       },
       "stores": {
         "agent": "एजेंट",
@@ -10192,6 +10408,13 @@
             "start": "إعداد…",
             "dialogTitle": "التعلّم من Slack",
             "submit": "بدء"
+          },
+          "notion": {
+            "blurb": "يقرأ صفحات Notion التي عدّلتها أو أنشأتها عبر إضافة Notion، ويحفظ ما تتضمنه من قرارات والتزامات وحالة المشاريع، مع إبقاء معلومات الأشخاص والمشاريع الواردة فيها محدّثة. لا يغيّر أي شيء في Notion مطلقًا. شغّله مرة واحدة، أو دعه يواصل التعلّم مع تغيّر الصفحات.",
+            "cadence": "مرة واحدة أو باستمرار",
+            "start": "إعداد…",
+            "dialogTitle": "التعلّم من Notion",
+            "submit": "بدء"
           }
         },
         "sessionNotCreated": "تعذّر إنشاء جلسة المدوّن.",
@@ -10226,7 +10449,8 @@
             "other": "تم حفظ {count} سجلات على الأقل"
           }
         },
-        "reported": "أفاد المدوّن: {summary}"
+        "reported": "أفاد المدوّن: {summary}",
+        "missingTools": "لا يستطيع هذا الوكيل تشغيل هذا المدوّن. الأدوات المطلوبة غير متاحة: {tools}. اختر وكيلاً تكون هذه الأدوات مفعّلة لديه، أو اطلب من أحد المسؤولين مراجعة سياسة الأدوات الخاصة به. لم يبدأ أي شيء."
       },
       "scribeDialog": {
         "plugin": {
@@ -10309,7 +10533,23 @@
         "useGenerated": "استخدام التوجيه المُنشأ",
         "starting": "جارٍ البدء",
         "startFailed": "تعذّر التأكد من بدء الكاتب. لا تزال اختياراتك والتوجيه محفوظة هنا.",
-        "firstRunFailed": "تم حفظ الأتمتة، لكن لم يتم تأكيد تشغيلها الأول. أغلق هذا الحوار وتحقق من الكاتب في Scribes."
+        "firstRunFailed": "تم حفظ الأتمتة، لكن لم يتم تأكيد تشغيلها الأول. أغلق هذا الحوار وتحقق من الكاتب في Scribes.",
+        "notion": {
+          "ongoingHint": "يتحقق من الصفحات الجديدة والمعدّلة يوميًا في الساعة 6:00 صباحًا.",
+          "onceHint": "يقرأ الصفحات أدناه، ثم يتوقف.",
+          "which": "الصفحات المطلوب قراءتها",
+          "connection": "يقرأ عبر اتصال إضافة Notion التابع للبوابة: يقرأ كل وكيل محتوى Notion باستخدام الحساب الذي سجّل الدخول. يكتفي المدوّن بالقراءة، ولا يغيّر أي شيء في Notion مطلقًا.",
+          "edited": "الصفحات التي عدّلتها",
+          "editedHint": "يتطلب خطة Notion Business أو Enterprise. عند استخدام خطة أخرى، يتوقف التشغيل ويطلب منك تحديد الخيار أدناه.",
+          "created": "الصفحات التي أنشأتها",
+          "createdHint": "يعمل مع جميع خطط Notion. يقرأ الصفحات التي أنشأتها منذ تاريخ البدء ويتابع كلًا منها لمدة تصل إلى 90 يومًا. لا يشمل الصفحات التي أنشأها شخص آخر واكتفيت بتعديلها.",
+          "since": {
+            "7d": "آخر 7 أيام",
+            "30d": "آخر 30 يومًا",
+            "today": "اليوم (من بداية اليوم)"
+          },
+          "sinceHint": "يُحتسب النطاق الزمني بناءً على وقت تعديل الصفحة (الصفحات التي عدّلتها) أو إنشائها (الصفحات التي أنشأتها). لا تُقرأ الصفحات الموجودة بالفعل في المعرفة مجددًا إلا عند تغيّرها."
+        }
       },
       "stores": {
         "agent": "الوكيل",
@@ -11253,6 +11493,13 @@
             "start": "Configura…",
             "dialogTitle": "Apprendi da Slack",
             "submit": "Avvia"
+          },
+          "notion": {
+            "blurb": "Legge le pagine Notion che hai modificato o creato tramite il plugin Notion e ne salva decisioni, impegni e stato dei progetti, mantenendo aggiornate le informazioni sulle persone e sui progetti citati. Non modifica mai nulla in Notion. Eseguilo una sola volta oppure lascia che continui ad apprendere man mano che le pagine cambiano.",
+            "cadence": "Una sola volta o in modo continuativo",
+            "start": "Configura…",
+            "dialogTitle": "Apprendi da Notion",
+            "submit": "Avvia"
           }
         },
         "sessionNotCreated": "Impossibile creare la sessione dello scriba.",
@@ -11287,7 +11534,8 @@
             "other": "Almeno {count} record salvati"
           }
         },
-        "reported": "Scribe ha segnalato: {summary}"
+        "reported": "Scribe ha segnalato: {summary}",
+        "missingTools": "Questo agente non può eseguire questo scribe. Gli strumenti richiesti non sono disponibili: {tools}. Scegli un agente con questi strumenti abilitati oppure chiedi a un amministratore di verificarne i criteri di utilizzo degli strumenti. Non è stato avviato nulla."
       },
       "scribeDialog": {
         "plugin": {
@@ -11370,7 +11618,23 @@
         "useGenerated": "Usa il prompt generato",
         "starting": "Avvio in corso",
         "startFailed": "Impossibile confermare l’avvio dello scribe. Le tue scelte e il prompt sono ancora qui.",
-        "firstRunFailed": "L’automazione è stata salvata, ma la prima esecuzione non è stata confermata. Chiudi questa finestra di dialogo e controlla lo scribe in Scribes."
+        "firstRunFailed": "L’automazione è stata salvata, ma la prima esecuzione non è stata confermata. Chiudi questa finestra di dialogo e controlla lo scribe in Scribes.",
+        "notion": {
+          "ongoingHint": "Controlla ogni giorno alle 6:00 se ci sono pagine nuove o modificate.",
+          "onceHint": "Elabora le pagine qui sotto, poi si ferma.",
+          "which": "Quali pagine",
+          "connection": "Legge tramite la connessione del plugin Notion, che appartiene al Gateway: ogni agente legge Notion usando l’account con cui è stato effettuato l’accesso. Lo scriba si limita a leggere: non modifica mai nulla in Notion.",
+          "edited": "Pagine che hai modificato",
+          "editedHint": "Richiede un piano Notion Business o Enterprise. Con un altro piano, l’esecuzione si interrompe e ti invita a scegliere l’opzione qui sotto.",
+          "created": "Pagine che hai creato",
+          "createdHint": "Funziona con tutti i piani Notion. Legge le pagine che hai creato a partire dalla data di inizio e segue ciascuna per un massimo di 90 giorni. Non include le pagine create da altri che hai soltanto modificato.",
+          "since": {
+            "7d": "Gli ultimi 7 giorni",
+            "30d": "Gli ultimi 30 giorni",
+            "today": "Oggi (dall’inizio della giornata)"
+          },
+          "sinceHint": "Si basa sulla data di modifica (Pagine che hai modificato) o di creazione (Pagine che hai creato) della pagina. Le pagine già presenti in Knowledge vengono lette di nuovo solo quando cambiano."
+        }
       },
       "stores": {
         "agent": "Agente",
@@ -12314,6 +12578,13 @@
             "start": "Ayarla…",
             "dialogTitle": "Slack'ten öğren",
             "submit": "Başlat"
+          },
+          "notion": {
+            "blurb": "Düzenlediğiniz veya oluşturduğunuz Notion sayfalarını Notion eklentisi üzerinden okur; bu sayfalardaki kararları, taahhütleri ve proje durumunu kaydederek ilgili kişi ve proje bilgilerini güncel tutar. Notion'da hiçbir şeyi değiştirmez. Bir kez çalıştırın veya sayfalar değiştikçe öğrenmeye devam etmesini sağlayın.",
+            "cadence": "Tek seferlik veya sürekli",
+            "start": "Ayarla…",
+            "dialogTitle": "Notion'dan öğren",
+            "submit": "Başlat"
           }
         },
         "sessionNotCreated": "Yazıcının oturumu oluşturulamadı.",
@@ -12348,7 +12619,8 @@
             "other": "En az {count} kayıt kaydedildi"
           }
         },
-        "reported": "Scribe bildirdi: {summary}"
+        "reported": "Scribe bildirdi: {summary}",
+        "missingTools": "Bu ajan bu scribe'ı çalıştıramıyor. Gerekli araçlar kullanılamıyor: {tools}. Bu araçların etkin olduğu bir ajan seçin veya bir yöneticiden ajanın araç politikasını incelemesini isteyin. Hiçbir işlem başlatılmadı."
       },
       "scribeDialog": {
         "plugin": {
@@ -12431,7 +12703,23 @@
         "useGenerated": "Oluşturulan istemi kullan",
         "starting": "Başlatılıyor",
         "startFailed": "Scribe'ın başlatıldığı doğrulanamadı. Seçimleriniz ve isteminiz hâlâ burada.",
-        "firstRunFailed": "Otomasyon kaydedildi ancak ilk çalıştırması doğrulanamadı. Bu iletişim kutusunu kapatıp Scribes üzerinden scribe'ı kontrol edin."
+        "firstRunFailed": "Otomasyon kaydedildi ancak ilk çalıştırması doğrulanamadı. Bu iletişim kutusunu kapatıp Scribes üzerinden scribe'ı kontrol edin.",
+        "notion": {
+          "ongoingHint": "Her gün saat 06.00'da yeni ve düzenlenmiş sayfaları kontrol eder.",
+          "onceHint": "Aşağıdaki sayfaları işler, ardından durur.",
+          "which": "Hangi sayfalar",
+          "connection": "Gateway'e ait Notion eklentisi bağlantısı üzerinden okur: her ajan Notion'ı oturum açmış hesap üzerinden okur. Yazman yalnızca okur; Notion'da hiçbir şeyi değiştirmez.",
+          "edited": "Düzenlediğiniz sayfalar",
+          "editedHint": "Notion Business veya Enterprise planı gerektirir. Başka bir planda çalıştırma durur ve aşağıdaki seçeneği seçmeniz istenir.",
+          "created": "Oluşturduğunuz sayfalar",
+          "createdHint": "Tüm Notion planlarında çalışır. Başlangıç tarihinden itibaren oluşturduğunuz sayfaları okur ve her birini 90 güne kadar takip eder. Başkasının oluşturduğu ve sizin yalnızca düzenlediğiniz sayfaları kapsamaz.",
+          "since": {
+            "7d": "Son 7 gün",
+            "30d": "Son 30 gün",
+            "today": "Bugün (bugünün başlangıcından itibaren)"
+          },
+          "sinceHint": "Sayfanın düzenlendiği (Düzenlediğiniz sayfalar) veya oluşturulduğu (Oluşturduğunuz sayfalar) tarihi esas alır. Bilgi bölümünde zaten bulunan sayfalar yalnızca değiştiklerinde yeniden okunur."
+        }
       },
       "stores": {
         "agent": "Ajan",
@@ -13375,6 +13663,13 @@
             "start": "Налаштувати…",
             "dialogTitle": "Навчання на основі Slack",
             "submit": "Почати"
+          },
+          "notion": {
+            "blurb": "Читає сторінки Notion, які ви редагували або створили, через плагін Notion і зберігає зафіксовані в них рішення, зобов’язання та стан проєктів, підтримуючи актуальність відомостей про згаданих людей і проєкти. Ніколи нічого не змінює в Notion. Запустіть один раз або налаштуйте постійне навчання в міру змін на сторінках.",
+            "cadence": "Одноразово або постійно",
+            "start": "Налаштувати…",
+            "dialogTitle": "Навчання на основі Notion",
+            "submit": "Почати"
           }
         },
         "sessionNotCreated": "Не вдалося створити сеанс писаря.",
@@ -13409,7 +13704,8 @@
             "other": "Збережено записів: щонайменше {count}"
           }
         },
-        "reported": "Звіт писаря: {summary}"
+        "reported": "Звіт писаря: {summary}",
+        "missingTools": "Цей агент не може запустити цього писаря. Потрібні інструменти недоступні: {tools}. Виберіть агента, для якого ввімкнено ці інструменти, або попросіть адміністратора переглянути його політику використання інструментів. Нічого не запущено."
       },
       "scribeDialog": {
         "plugin": {
@@ -13492,7 +13788,23 @@
         "useGenerated": "Використати згенерований промпт",
         "starting": "Запуск",
         "startFailed": "Не вдалося підтвердити запуск писаря. Ваш вибір і промпт збережено тут.",
-        "firstRunFailed": "Автоматизацію збережено, але її перший запуск не підтверджено. Закрийте це діалогове вікно й перевірте писаря в розділі «Писарі»."
+        "firstRunFailed": "Автоматизацію збережено, але її перший запуск не підтверджено. Закрийте це діалогове вікно й перевірте писаря в розділі «Писарі».",
+        "notion": {
+          "ongoingHint": "Перевіряє наявність нових і відредагованих сторінок щодня о 6:00.",
+          "onceHint": "Опрацьовує наведені нижче сторінки, а потім зупиняється.",
+          "which": "Які сторінки",
+          "connection": "Читає через підключення плагіна Notion, яке належить Gateway: кожен агент читає Notion від імені облікового запису, через який виконано вхід. Записувач лише читає: він ніколи нічого не змінює в Notion.",
+          "edited": "Сторінки, які ви редагували",
+          "editedHint": "Потрібен тариф Notion Business або Enterprise. На іншому тарифі виконання зупиниться, і ви отримаєте вказівку вибрати варіант нижче.",
+          "created": "Сторінки, які ви створили",
+          "createdHint": "Працює на будь-якому тарифі Notion. Читає сторінки, які ви створили починаючи з початкової дати, і відстежує кожну протягом щонайбільше 90 днів. Не охоплює сторінки, створені іншими людьми, які ви лише редагували.",
+          "since": {
+            "7d": "Останні 7 днів",
+            "30d": "Останні 30 днів",
+            "today": "Сьогодні (від початку дня)"
+          },
+          "sinceHint": "Відлік ведеться від моменту редагування («Сторінки, які ви редагували») або створення («Сторінки, які ви створили») сторінки. Сторінки, які вже є в базі знань, повторно читаються лише після змін."
+        }
       },
       "stores": {
         "agent": "Агент",
@@ -14436,6 +14748,13 @@
             "start": "Siapkan…",
             "dialogTitle": "Belajar dari Slack",
             "submit": "Mulai"
+          },
+          "notion": {
+            "blurb": "Membaca halaman Notion yang Anda edit atau buat melalui plugin Notion dan menyimpan keputusan, komitmen, serta status proyek di dalamnya, sehingga informasi tentang orang dan proyek di halaman tersebut tetap terkini. Tidak pernah mengubah apa pun di Notion. Jalankan sekali, atau biarkan terus mempelajari halaman saat ada perubahan.",
+            "cadence": "Sekali atau berkelanjutan",
+            "start": "Siapkan…",
+            "dialogTitle": "Pelajari dari Notion",
+            "submit": "Mulai"
           }
         },
         "sessionNotCreated": "Tidak dapat membuat sesi pencatat.",
@@ -14470,7 +14789,8 @@
             "other": "Setidaknya {count} catatan disimpan"
           }
         },
-        "reported": "Scribe melaporkan: {summary}"
+        "reported": "Scribe melaporkan: {summary}",
+        "missingTools": "Agen ini tidak dapat menjalankan scribe ini. Alat yang diperlukan tidak tersedia: {tools}. Pilih agen yang memiliki alat-alat tersebut dalam keadaan aktif, atau minta administrator meninjau kebijakan alatnya. Tidak ada proses yang dimulai."
       },
       "scribeDialog": {
         "plugin": {
@@ -14553,7 +14873,23 @@
         "useGenerated": "Gunakan prompt yang dihasilkan",
         "starting": "Memulai",
         "startFailed": "Tidak dapat memastikan scribe telah dimulai. Pilihan dan prompt Anda masih tersimpan di sini.",
-        "firstRunFailed": "Otomatisasi telah disimpan, tetapi proses pertamanya belum dapat dipastikan. Tutup dialog ini dan periksa scribe di Scribes."
+        "firstRunFailed": "Otomatisasi telah disimpan, tetapi proses pertamanya belum dapat dipastikan. Tutup dialog ini dan periksa scribe di Scribes.",
+        "notion": {
+          "ongoingHint": "Memeriksa halaman baru dan yang diedit setiap hari pukul 06.00.",
+          "onceHint": "Memproses halaman di bawah ini, lalu berhenti.",
+          "which": "Pilihan halaman",
+          "connection": "Membaca melalui koneksi plugin Notion milik Gateway: setiap agen membaca Notion menggunakan akun yang digunakan untuk masuk. Pencatat hanya membaca: tidak pernah mengubah apa pun di Notion.",
+          "edited": "Halaman yang Anda edit",
+          "editedHint": "Memerlukan paket Notion Business atau Enterprise. Pada paket lain, proses akan berhenti dan meminta Anda memilih opsi di bawah ini.",
+          "created": "Halaman yang Anda buat",
+          "createdHint": "Berfungsi pada semua paket Notion. Membaca halaman yang Anda buat sejak tanggal mulai dan memantau setiap halaman hingga 90 hari. Halaman yang dibuat orang lain dan hanya Anda edit tidak tercakup.",
+          "since": {
+            "7d": "7 hari terakhir",
+            "30d": "30 hari terakhir",
+            "today": "Hari ini (sejak awal hari ini)"
+          },
+          "sinceHint": "Dihitung sejak halaman diedit (Halaman yang Anda edit) atau dibuat (Halaman yang Anda buat). Halaman yang sudah ada di Pengetahuan hanya dibaca ulang jika ada perubahan."
+        }
       },
       "stores": {
         "agent": "Agen",
@@ -15497,6 +15833,13 @@
             "start": "Skonfiguruj…",
             "dialogTitle": "Ucz się ze Slacka",
             "submit": "Rozpocznij"
+          },
+          "notion": {
+            "blurb": "Odczytuje strony utworzone lub edytowane przez Ciebie za pośrednictwem wtyczki Notion i zapisuje zawarte w nich decyzje, zobowiązania oraz stan projektów, aktualizując informacje o wspomnianych osobach i projektach. Nigdy niczego nie zmienia w Notion. Uruchom go raz lub pozwól mu stale uczyć się na podstawie zmian na stronach.",
+            "cadence": "Jednorazowo lub na bieżąco",
+            "start": "Skonfiguruj…",
+            "dialogTitle": "Ucz się z Notion",
+            "submit": "Rozpocznij"
           }
         },
         "sessionNotCreated": "Nie udało się utworzyć sesji skryby.",
@@ -15531,7 +15874,8 @@
             "other": "Zapisane rekordy: co najmniej {count}"
           }
         },
-        "reported": "Skryba zgłosił: {summary}"
+        "reported": "Skryba zgłosił: {summary}",
+        "missingTools": "Ten agent nie może uruchomić tego skryby. Wymagane narzędzia są niedostępne: {tools}. Wybierz agenta z włączonymi tymi narzędziami lub poproś administratora o sprawdzenie zasad dostępu agenta do narzędzi. Nic nie zostało uruchomione."
       },
       "scribeDialog": {
         "plugin": {
@@ -15614,7 +15958,23 @@
         "useGenerated": "Użyj wygenerowanego promptu",
         "starting": "Uruchamianie",
         "startFailed": "Nie udało się potwierdzić uruchomienia skryby. Wybrane opcje i prompt są nadal dostępne.",
-        "firstRunFailed": "Automatyzacja została zapisana, ale nie potwierdzono jej pierwszego uruchomienia. Zamknij to okno i sprawdź skrybę w Scribes."
+        "firstRunFailed": "Automatyzacja została zapisana, ale nie potwierdzono jej pierwszego uruchomienia. Zamknij to okno i sprawdź skrybę w Scribes.",
+        "notion": {
+          "ongoingHint": "Codziennie o 6:00 sprawdza, czy pojawiły się nowe lub zmienione strony.",
+          "onceHint": "Przetwarza poniższe strony, a następnie kończy działanie.",
+          "which": "Które strony",
+          "connection": "Odczytuje dane przez połączenie wtyczki Notion należące do Gateway: każdy agent odczytuje Notion przy użyciu konta, na którym się zalogowano. Skryba tylko odczytuje dane: nigdy niczego nie zmienia w Notion.",
+          "edited": "Strony edytowane przez Ciebie",
+          "editedHint": "Wymaga planu Notion Business lub Enterprise. W przypadku innego planu przetwarzanie zostanie zatrzymane i pojawi się prośba o wybranie poniższej opcji.",
+          "created": "Strony utworzone przez Ciebie",
+          "createdHint": "Działa w każdym planie Notion. Odczytuje strony utworzone przez Ciebie od daty początkowej i śledzi każdą z nich przez maksymalnie 90 dni. Pomija strony utworzone przez inne osoby, które były przez Ciebie jedynie edytowane.",
+          "since": {
+            "7d": "Ostatnie 7 dni",
+            "30d": "Ostatnie 30 dni",
+            "today": "Dzisiaj (od początku dnia)"
+          },
+          "sinceHint": "Uwzględnia datę edycji strony (Strony edytowane przez Ciebie) lub jej utworzenia (Strony utworzone przez Ciebie). Strony już zapisane w Wiedzy są odczytywane ponownie tylko wtedy, gdy się zmienią."
+        }
       },
       "stores": {
         "agent": "Agent",
@@ -16558,6 +16918,13 @@
             "start": "ตั้งค่า…",
             "dialogTitle": "เรียนรู้จาก Slack",
             "submit": "เริ่ม"
+          },
+          "notion": {
+            "blurb": "อ่านหน้า Notion ที่คุณแก้ไขหรือสร้างผ่านปลั๊กอิน Notion แล้วบันทึกการตัดสินใจ ข้อตกลง และสถานะโปรเจกต์จากหน้าเหล่านั้น เพื่อให้ข้อมูลบุคคลและโปรเจกต์ที่กล่าวถึงเป็นปัจจุบัน โดยไม่เปลี่ยนแปลงสิ่งใดใน Notion คุณสามารถเรียกใช้ครั้งเดียว หรือให้เรียนรู้อย่างต่อเนื่องเมื่อหน้ามีการเปลี่ยนแปลง",
+            "cadence": "ครั้งเดียวหรือต่อเนื่อง",
+            "start": "ตั้งค่า…",
+            "dialogTitle": "เรียนรู้จาก Notion",
+            "submit": "เริ่ม"
           }
         },
         "sessionNotCreated": "ไม่สามารถสร้างเซสชันของผู้จดบันทึกได้",
@@ -16592,7 +16959,8 @@
             "other": "บันทึกข้อมูลแล้วอย่างน้อย {count} รายการ"
           }
         },
-        "reported": "Scribe รายงานว่า: {summary}"
+        "reported": "Scribe รายงานว่า: {summary}",
+        "missingTools": "เอเจนต์นี้ไม่สามารถเรียกใช้สไครบ์นี้ได้ เครื่องมือที่จำเป็นไม่พร้อมใช้งาน: {tools} โปรดเลือกเอเจนต์ที่เปิดใช้เครื่องมือเหล่านี้ หรือขอให้ผู้ดูแลระบบตรวจสอบนโยบายเครื่องมือของเอเจนต์นี้ ยังไม่มีการเริ่มดำเนินการใด ๆ"
       },
       "scribeDialog": {
         "plugin": {
@@ -16675,7 +17043,23 @@
         "useGenerated": "ใช้พรอมต์ที่สร้างขึ้น",
         "starting": "กำลังเริ่ม",
         "startFailed": "ไม่สามารถยืนยันได้ว่า scribe เริ่มทำงานแล้ว ตัวเลือกและพรอมต์ของคุณยังอยู่ที่นี่",
-        "firstRunFailed": "บันทึกการทำงานอัตโนมัติแล้ว แต่ยังยืนยันการรันครั้งแรกไม่ได้ ปิดกล่องโต้ตอบนี้แล้วตรวจสอบ scribe ใน Scribes"
+        "firstRunFailed": "บันทึกการทำงานอัตโนมัติแล้ว แต่ยังยืนยันการรันครั้งแรกไม่ได้ ปิดกล่องโต้ตอบนี้แล้วตรวจสอบ scribe ใน Scribes",
+        "notion": {
+          "ongoingHint": "ตรวจสอบหน้าใหม่และหน้าที่มีการแก้ไขทุกวันเวลา 6:00 น.",
+          "onceHint": "ประมวลผลหน้าด้านล่างทั้งหมด แล้วหยุด",
+          "which": "หน้าที่ต้องการอ่าน",
+          "connection": "อ่านผ่านการเชื่อมต่อของปลั๊กอิน Notion ซึ่งเป็นของ Gateway โดยเอเจนต์ทุกตัวจะอ่าน Notion ในนามบัญชีที่ลงชื่อเข้าใช้ ผู้จดบันทึกจะอ่านเท่านั้น และไม่เปลี่ยนแปลงสิ่งใดใน Notion",
+          "edited": "หน้าที่คุณแก้ไข",
+          "editedHint": "ต้องใช้แผน Notion Business หรือ Enterprise หากใช้แผนอื่น การทำงานจะหยุดและแจ้งให้คุณเลือกตัวเลือกด้านล่าง",
+          "created": "หน้าที่คุณสร้าง",
+          "createdHint": "ใช้ได้กับ Notion ทุกแผน อ่านหน้าที่คุณสร้างตั้งแต่วันที่เริ่มต้น และติดตามแต่ละหน้าได้นานสูงสุด 90 วัน โดยจะไม่ครอบคลุมหน้าที่ผู้อื่นสร้างและคุณเพียงแค่แก้ไข",
+          "since": {
+            "7d": "7 วันที่ผ่านมา",
+            "30d": "30 วันที่ผ่านมา",
+            "today": "วันนี้ (ตั้งแต่เริ่มต้นวัน)"
+          },
+          "sinceHint": "นับจากเวลาที่หน้าได้รับการแก้ไข (หน้าที่คุณแก้ไข) หรือสร้างขึ้น (หน้าที่คุณสร้าง) หน้าที่อยู่ในคลังความรู้แล้วจะถูกอ่านซ้ำเฉพาะเมื่อมีการเปลี่ยนแปลง"
+        }
       },
       "stores": {
         "agent": "เอเจนต์",
@@ -17619,6 +18003,13 @@
             "start": "Thiết lập…",
             "dialogTitle": "Học từ Slack",
             "submit": "Bắt đầu"
+          },
+          "notion": {
+            "blurb": "Đọc các trang Notion bạn đã chỉnh sửa hoặc tạo thông qua plugin Notion và lưu lại các quyết định, cam kết và trạng thái dự án trong đó, đồng thời cập nhật thông tin về những người và dự án được đề cập. Không bao giờ thay đổi bất cứ nội dung nào trong Notion. Chạy một lần hoặc tiếp tục học khi các trang thay đổi.",
+            "cadence": "Một lần hoặc liên tục",
+            "start": "Thiết lập…",
+            "dialogTitle": "Học từ Notion",
+            "submit": "Bắt đầu"
           }
         },
         "sessionNotCreated": "Không thể tạo phiên cho tác nhân ghi chép.",
@@ -17653,7 +18044,8 @@
             "other": "Đã lưu ít nhất {count} bản ghi"
           }
         },
-        "reported": "Scribe đã báo cáo: {summary}"
+        "reported": "Scribe đã báo cáo: {summary}",
+        "missingTools": "Tác tử này không thể chạy trình ghi chép này. Các công cụ bắt buộc hiện không khả dụng: {tools}. Hãy chọn một tác tử đã bật các công cụ này hoặc nhờ quản trị viên xem xét chính sách công cụ của tác tử. Chưa có tác vụ nào được khởi chạy."
       },
       "scribeDialog": {
         "plugin": {
@@ -17736,7 +18128,23 @@
         "useGenerated": "Dùng câu lệnh được tạo",
         "starting": "Đang khởi động",
         "startFailed": "Không thể xác nhận scribe đã khởi động. Các lựa chọn và câu lệnh của bạn vẫn được giữ ở đây.",
-        "firstRunFailed": "Đã lưu tác vụ tự động, nhưng chưa xác nhận được lượt chạy đầu tiên. Đóng hộp thoại này và kiểm tra scribe trong Scribes."
+        "firstRunFailed": "Đã lưu tác vụ tự động, nhưng chưa xác nhận được lượt chạy đầu tiên. Đóng hộp thoại này và kiểm tra scribe trong Scribes.",
+        "notion": {
+          "ongoingHint": "Kiểm tra các trang mới và đã chỉnh sửa hằng ngày lúc 6:00 sáng.",
+          "onceHint": "Xử lý lần lượt các trang bên dưới rồi dừng.",
+          "which": "Chọn trang",
+          "connection": "Đọc thông qua kết nối của plugin Notion, thuộc về Gateway: mọi tác nhân đều đọc Notion bằng tài khoản đã đăng nhập. Trình ghi chép chỉ đọc: không bao giờ thay đổi bất cứ nội dung nào trong Notion.",
+          "edited": "Trang bạn đã chỉnh sửa",
+          "editedHint": "Cần có gói Notion Business hoặc Enterprise. Nếu dùng gói khác, quá trình chạy sẽ dừng và yêu cầu bạn chọn tùy chọn bên dưới.",
+          "created": "Trang bạn đã tạo",
+          "createdHint": "Hoạt động với mọi gói Notion. Đọc các trang bạn đã tạo kể từ ngày bắt đầu và theo dõi từng trang trong tối đa 90 ngày. Không bao gồm các trang do người khác tạo mà bạn chỉ chỉnh sửa.",
+          "since": {
+            "7d": "7 ngày qua",
+            "30d": "30 ngày qua",
+            "today": "Hôm nay (từ đầu ngày hôm nay)"
+          },
+          "sinceHint": "Tính từ thời điểm trang được chỉnh sửa (Trang bạn đã chỉnh sửa) hoặc được tạo (Trang bạn đã tạo). Các trang đã có trong Kiến thức chỉ được đọc lại khi có thay đổi."
+        }
       },
       "stores": {
         "agent": "Tác nhân",
@@ -18680,6 +19088,13 @@
             "start": "Instellen…",
             "dialogTitle": "Leren van Slack",
             "submit": "Starten"
+          },
+          "notion": {
+            "blurb": "Leest via de Notion-plugin de Notion-pagina’s die je hebt bewerkt of gemaakt en slaat de besluiten, toezeggingen en projectstatus daaruit op. Zo blijven de gegevens over de genoemde personen en projecten actueel. Er wordt nooit iets in Notion gewijzigd. Voer dit eenmalig uit of laat het leerproces doorgaan wanneer pagina’s veranderen.",
+            "cadence": "Eenmalig of doorlopend",
+            "start": "Instellen…",
+            "dialogTitle": "Leren van Notion",
+            "submit": "Starten"
           }
         },
         "sessionNotCreated": "De sessie van de schrijver kon niet worden aangemaakt.",
@@ -18714,7 +19129,8 @@
             "other": "Minstens {count} records opgeslagen"
           }
         },
-        "reported": "Scribe meldde: {summary}"
+        "reported": "Scribe meldde: {summary}",
+        "missingTools": "Deze agent kan deze scribe niet uitvoeren. Vereiste tools zijn niet beschikbaar: {tools}. Kies een agent waarvoor deze tools zijn ingeschakeld, of vraag een beheerder om het toolbeleid van de agent te controleren. Er is niets gestart."
       },
       "scribeDialog": {
         "plugin": {
@@ -18797,7 +19213,23 @@
         "useGenerated": "Gegenereerde prompt gebruiken",
         "starting": "Bezig met starten",
         "startFailed": "Er kon niet worden bevestigd dat de scribe is gestart. Je keuzes en prompt staan hier nog.",
-        "firstRunFailed": "De automatisering is opgeslagen, maar de eerste uitvoering is niet bevestigd. Sluit dit dialoogvenster en controleer de scribe in Scribes."
+        "firstRunFailed": "De automatisering is opgeslagen, maar de eerste uitvoering is niet bevestigd. Sluit dit dialoogvenster en controleer de scribe in Scribes.",
+        "notion": {
+          "ongoingHint": "Controleert elke dag om 6:00 uur op nieuwe en bewerkte pagina’s.",
+          "onceHint": "Verwerkt de onderstaande pagina’s en stopt daarna.",
+          "which": "Welke pagina’s",
+          "connection": "Leest via de verbinding van de Notion-plugin, die bij de Gateway hoort: elke agent leest Notion met het account waarmee is ingelogd. De scribe leest alleen en wijzigt nooit iets in Notion.",
+          "edited": "Pagina’s die je hebt bewerkt",
+          "editedHint": "Vereist een Notion Business- of Enterprise-abonnement. Bij een ander abonnement stopt de verwerking en krijg je de melding om de onderstaande optie te kiezen.",
+          "created": "Pagina’s die je hebt gemaakt",
+          "createdHint": "Werkt met elk Notion-abonnement. Leest pagina’s die je sinds de startdatum hebt gemaakt en volgt elke pagina maximaal 90 dagen. Pagina’s die iemand anders heeft gemaakt en die je alleen hebt bewerkt, worden niet meegenomen.",
+          "since": {
+            "7d": "De afgelopen 7 dagen",
+            "30d": "De afgelopen 30 dagen",
+            "today": "Vandaag (vanaf het begin van vandaag)"
+          },
+          "sinceHint": "Gaat uit van het moment waarop een pagina is bewerkt (Pagina’s die je hebt bewerkt) of gemaakt (Pagina’s die je hebt gemaakt). Pagina’s die al in Knowledge staan, worden alleen opnieuw gelezen als ze veranderen."
+        }
       },
       "stores": {
         "agent": "Agent",
@@ -19741,6 +20173,13 @@
             "start": "راه‌اندازی…",
             "dialogTitle": "یادگیری از Slack",
             "submit": "شروع"
+          },
+          "notion": {
+            "blurb": "صفحه‌های Notion را که ویرایش یا ایجاد کرده‌اید، از طریق افزونهٔ Notion می‌خواند و تصمیم‌ها، تعهدات و وضعیت پروژهٔ آن‌ها را ذخیره می‌کند و اطلاعات افراد و پروژه‌های ذکرشده در آن‌ها را به‌روز نگه می‌دارد. هرگز چیزی را در Notion تغییر نمی‌دهد. می‌توانید آن را یک بار اجرا کنید یا اجازه دهید با تغییر صفحه‌ها به یادگیری ادامه دهد.",
+            "cadence": "یک‌باره یا مستمر",
+            "start": "راه‌اندازی…",
+            "dialogTitle": "یادگیری از Notion",
+            "submit": "شروع"
           }
         },
         "sessionNotCreated": "ایجاد نشست برای ثبت‌کننده ممکن نشد.",
@@ -19775,7 +20214,8 @@
             "other": "حداقل {count} رکورد ذخیره شد"
           }
         },
-        "reported": "گزارش Scribe: {summary}"
+        "reported": "گزارش Scribe: {summary}",
+        "missingTools": "این عامل نمی‌تواند این کاتب را اجرا کند. ابزارهای لازم در دسترس نیستند: {tools}. عاملی را انتخاب کنید که این ابزارها برایش فعال باشند، یا از یک مدیر بخواهید سیاست استفاده از ابزارهای آن را بررسی کند. هیچ کاری آغاز نشد."
       },
       "scribeDialog": {
         "plugin": {
@@ -19858,7 +20298,23 @@
         "useGenerated": "استفاده از دستور ایجادشده",
         "starting": "در حال شروع",
         "startFailed": "شروع scribe تأیید نشد. انتخاب‌ها و دستور شما همچنان اینجا هستند.",
-        "firstRunFailed": "خودکارسازی ذخیره شد، اما اولین اجرای آن تأیید نشد. این پنجره را ببندید و scribe را در بخش Scribes بررسی کنید."
+        "firstRunFailed": "خودکارسازی ذخیره شد، اما اولین اجرای آن تأیید نشد. این پنجره را ببندید و scribe را در بخش Scribes بررسی کنید.",
+        "notion": {
+          "ongoingHint": "هر روز ساعت ۶:۰۰ صبح، صفحه‌های جدید و ویرایش‌شده را بررسی می‌کند.",
+          "onceHint": "صفحه‌های زیر را پردازش می‌کند و سپس متوقف می‌شود.",
+          "which": "کدام صفحه‌ها",
+          "connection": "از طریق اتصال افزونهٔ Notion که متعلق به Gateway است، اطلاعات را می‌خواند: هر عامل با همان حسابی که وارد شده است، Notion را می‌خواند. کاتب فقط اطلاعات را می‌خواند و هرگز چیزی را در Notion تغییر نمی‌دهد.",
+          "edited": "صفحه‌هایی که ویرایش کرده‌اید",
+          "editedHint": "به طرح Business یا Enterprise در Notion نیاز دارد. در طرح‌های دیگر، اجرا متوقف می‌شود و از شما می‌خواهد گزینهٔ زیر را انتخاب کنید.",
+          "created": "صفحه‌هایی که ایجاد کرده‌اید",
+          "createdHint": "با همهٔ طرح‌های Notion کار می‌کند. صفحه‌هایی را که از تاریخ شروع ایجاد کرده‌اید می‌خواند و هرکدام را تا ۹۰ روز پیگیری می‌کند. صفحه‌هایی را که شخص دیگری ایجاد کرده و شما فقط ویرایش کرده‌اید، شامل نمی‌شود.",
+          "since": {
+            "7d": "۷ روز گذشته",
+            "30d": "۳۰ روز گذشته",
+            "today": "امروز (از ابتدای امروز)"
+          },
+          "sinceHint": "مبنای محاسبه، زمان ویرایش صفحه (صفحه‌هایی که ویرایش کرده‌اید) یا ایجاد آن (صفحه‌هایی که ایجاد کرده‌اید) است. صفحه‌هایی که از قبل در دانش هستند، فقط در صورت تغییر دوباره خوانده می‌شوند."
+        }
       },
       "stores": {
         "agent": "عامل",
@@ -20802,6 +21258,13 @@
             "start": "Настроить…",
             "dialogTitle": "Обучение на основе Slack",
             "submit": "Начать"
+          },
+          "notion": {
+            "blurb": "Читает страницы Notion, которые вы редактировали или создали, через плагин Notion и сохраняет описанные в них решения, обязательства и состояние проектов, поддерживая актуальность сведений о людях и проектах. Ничего не меняет в Notion. Запустите один раз или настройте постоянное изучение страниц по мере их изменения.",
+            "cadence": "Однократно или постоянно",
+            "start": "Настроить…",
+            "dialogTitle": "Изучить Notion",
+            "submit": "Начать"
           }
         },
         "sessionNotCreated": "Не удалось создать сеанс писца.",
@@ -20836,7 +21299,8 @@
             "other": "Сохранено записей: не менее {count}"
           }
         },
-        "reported": "Отчёт Scribe: {summary}"
+        "reported": "Отчёт Scribe: {summary}",
+        "missingTools": "Этот агент не может запустить этот скрайб. Необходимые инструменты недоступны: {tools}. Выберите агента, у которого включены эти инструменты, или попросите администратора проверить политику использования инструментов для этого агента. Ничего не было запущено."
       },
       "scribeDialog": {
         "plugin": {
@@ -20919,7 +21383,23 @@
         "useGenerated": "Использовать сгенерированный промпт",
         "starting": "Запуск",
         "startFailed": "Не удалось подтвердить запуск scribe. Выбранные параметры и промпт сохранены в этом окне.",
-        "firstRunFailed": "Автоматизация сохранена, но её первый запуск не подтверждён. Закройте это окно и проверьте scribe в Scribes."
+        "firstRunFailed": "Автоматизация сохранена, но её первый запуск не подтверждён. Закройте это окно и проверьте scribe в Scribes.",
+        "notion": {
+          "ongoingHint": "Проверяет наличие новых и изменённых страниц каждый день в 6:00.",
+          "onceHint": "Обрабатывает указанные ниже страницы, затем останавливается.",
+          "which": "Какие страницы",
+          "connection": "Читает через подключение плагина Notion, принадлежащее Gateway: каждый агент читает Notion от имени учётной записи, с которой выполнен вход. Сборщик знаний только читает: он ничего не меняет в Notion.",
+          "edited": "Страницы, которые вы редактировали",
+          "editedHint": "Требуется тариф Notion Business или Enterprise. На другом тарифе обработка остановится и предложит выбрать вариант ниже.",
+          "created": "Страницы, которые вы создали",
+          "createdHint": "Работает на любом тарифе Notion. Читает страницы, которые вы создали начиная с указанной даты, и отслеживает каждую из них до 90 дней. Не охватывает страницы, созданные другими людьми, которые вы только редактировали.",
+          "since": {
+            "7d": "За последние 7 дней",
+            "30d": "За последние 30 дней",
+            "today": "Сегодня (с начала дня)"
+          },
+          "sinceHint": "Отсчёт ведётся по дате редактирования («Страницы, которые вы редактировали») или создания («Страницы, которые вы создали»). Страницы, уже добавленные в базу знаний, читаются повторно только при изменении."
+        }
       },
       "stores": {
         "agent": "Агент",
@@ -21863,6 +22343,13 @@
             "start": "Konfigurera…",
             "dialogTitle": "Lär av Slack",
             "submit": "Starta"
+          },
+          "notion": {
+            "blurb": "Läser Notion-sidorna du har redigerat eller skapat via Notion-pluginet och sparar beslut, åtaganden och projektstatus från dem, så att informationen om personerna och projekten på sidorna hålls uppdaterad. Ändrar aldrig något i Notion. Kör en gång eller låt den fortsätta lära sig när sidorna ändras.",
+            "cadence": "En gång eller löpande",
+            "start": "Konfigurera…",
+            "dialogTitle": "Lär från Notion",
+            "submit": "Starta"
           }
         },
         "sessionNotCreated": "Det gick inte att skapa skrivarens session.",
@@ -21897,7 +22384,8 @@
             "other": "Minst {count} poster sparade"
           }
         },
-        "reported": "Scribe rapporterade: {summary}"
+        "reported": "Scribe rapporterade: {summary}",
+        "missingTools": "Den här agenten kan inte köra den här skribenten. Nödvändiga verktyg är inte tillgängliga: {tools}. Välj en agent där dessa verktyg är aktiverade eller be en administratör att granska agentens verktygspolicy. Ingenting startades."
       },
       "scribeDialog": {
         "plugin": {
@@ -21980,7 +22468,23 @@
         "useGenerated": "Använd genererad instruktion",
         "starting": "Startar",
         "startFailed": "Det gick inte att bekräfta att skribenten startade. Dina val och din instruktion finns kvar här.",
-        "firstRunFailed": "Automatiseringen sparades, men den första körningen kunde inte bekräftas. Stäng dialogrutan och kontrollera skribenten i Scribes."
+        "firstRunFailed": "Automatiseringen sparades, men den första körningen kunde inte bekräftas. Stäng dialogrutan och kontrollera skribenten i Scribes.",
+        "notion": {
+          "ongoingHint": "Söker efter nya och redigerade sidor varje dag kl. 06.00.",
+          "onceHint": "Går igenom sidorna nedan och stannar sedan.",
+          "which": "Vilka sidor",
+          "connection": "Läser via Notion-pluginets anslutning, som tillhör Gateway: alla agenter läser Notion med det konto som loggade in. Skrivaren läser bara och ändrar aldrig något i Notion.",
+          "edited": "Sidor du har redigerat",
+          "editedHint": "Kräver ett Notion Business- eller Enterprise-abonnemang. Med ett annat abonnemang avbryts körningen och du uppmanas att välja alternativet nedan.",
+          "created": "Sidor du har skapat",
+          "createdHint": "Fungerar med alla Notion-abonnemang. Läser sidor du har skapat sedan startdatumet och följer var och en i upp till 90 dagar. Sidor som någon annan har skapat och som du bara har redigerat kommer inte med.",
+          "since": {
+            "7d": "De senaste 7 dagarna",
+            "30d": "De senaste 30 dagarna",
+            "today": "Idag (från dagens början)"
+          },
+          "sinceHint": "Räknar från när en sida redigerades (Sidor du har redigerat) eller skapades (Sidor du har skapat). Sidor som redan finns i Knowledge läses bara på nytt när de ändras."
+        }
       },
       "stores": {
         "agent": "Agent",
@@ -22924,6 +23428,13 @@
             "start": "Configura…",
             "dialogTitle": "Aprèn de Slack",
             "submit": "Inicia"
+          },
+          "notion": {
+            "blurb": "Llegeix les pàgines de Notion que has editat o creat a través del connector de Notion i en desa les decisions, els compromisos i l'estat dels projectes, mantenint al dia la informació sobre les persones i els projectes que hi apareixen. No canvia mai res a Notion. Executa'l una vegada o deixa que continuï aprenent a mesura que les pàgines canviïn.",
+            "cadence": "Una vegada o de manera contínua",
+            "start": "Configura…",
+            "dialogTitle": "Aprèn de Notion",
+            "submit": "Inicia"
           }
         },
         "sessionNotCreated": "No s'ha pogut crear la sessió de l'escriba.",
@@ -22958,7 +23469,8 @@
             "other": "Com a mínim {count} registres desats"
           }
         },
-        "reported": "Scribe ha informat: {summary}"
+        "reported": "Scribe ha informat: {summary}",
+        "missingTools": "Aquest agent no pot executar aquest scribe. Les eines necessàries no estan disponibles: {tools}. Trieu un agent que tingui aquestes eines habilitades o demaneu a un administrador que revisi la seva política d'eines. No s'ha iniciat res."
       },
       "scribeDialog": {
         "plugin": {
@@ -23041,7 +23553,23 @@
         "useGenerated": "Fes servir les instruccions generades",
         "starting": "S’està iniciant",
         "startFailed": "No s’ha pogut confirmar que l’escriba s’hagi iniciat. Les teves opcions i instruccions continuen aquí.",
-        "firstRunFailed": "L’automatització s’ha desat, però no s’ha confirmat la primera execució. Tanca aquest diàleg i comprova l’escriba a Scribes."
+        "firstRunFailed": "L’automatització s’ha desat, però no s’ha confirmat la primera execució. Tanca aquest diàleg i comprova l’escriba a Scribes.",
+        "notion": {
+          "ongoingHint": "Comprova si hi ha pàgines noves o editades cada dia a les 6:00 del matí.",
+          "onceHint": "Processa les pàgines següents i després s'atura.",
+          "which": "Quines pàgines",
+          "connection": "Llegeix a través de la connexió del connector de Notion, que pertany al Gateway: tots els agents llegeixen Notion amb el compte amb què s'ha iniciat la sessió. L'escriba només llegeix: no canvia mai res a Notion.",
+          "edited": "Pàgines que has editat",
+          "editedHint": "Requereix un pla Notion Business o Enterprise. Amb qualsevol altre pla, l'execució s'atura i et demana que triïs l'opció següent.",
+          "created": "Pàgines que has creat",
+          "createdHint": "Funciona amb tots els plans de Notion. Llegeix les pàgines que has creat des de la data d'inici i fa el seguiment de cadascuna durant un màxim de 90 dies. No inclou les pàgines creades per altres persones que tu només has editat.",
+          "since": {
+            "7d": "Els darrers 7 dies",
+            "30d": "Els darrers 30 dies",
+            "today": "Avui (des de l'inici del dia)"
+          },
+          "sinceHint": "Compta des del moment en què s'ha editat una pàgina (Pàgines que has editat) o s'ha creat (Pàgines que has creat). Les pàgines que ja són a Coneixement només es tornen a llegir quan canvien."
+        }
       },
       "stores": {
         "agent": "Agent",

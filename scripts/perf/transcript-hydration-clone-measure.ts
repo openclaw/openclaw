@@ -2,7 +2,7 @@
  * Main-thread hydration publication: freeze a decoded 5K-entry worker reply,
  * adopt it into SessionManager, then publish initial model context.
  * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-hydration-clone-measure.ts
- *   --output /isolated/result.json [--owner-file /isolated/base-codec.ts] [--allocation]
+ *   --output /isolated/result.json [--owner-file /isolated/base-codec.ts] [--allocation | --counts]
  * Run five counterbalanced A/A and A/B pairs; allocation separately from timing.
  * Acceptance: identical history/context bytes, lower CPU and allocation, no >20%
  * p95/max-task regression. Transport, SQL, and unrelated workspace size are excluded.
@@ -29,6 +29,8 @@ const { values } = parseArgs({
     entries: { type: "string", default: "5000" },
     "result-bytes": { type: "string", default: "16384" },
     allocation: { type: "boolean", default: false },
+    counts: { type: "boolean", default: false },
+    "rotate-memo": { type: "boolean", default: false },
   },
 });
 assert(values.output && globalThis.gc, "--output and --expose-gc required");
@@ -42,6 +44,7 @@ const ownerUrl = new URL("../../src/agents/sessions/session-manager-codec.ts", i
 const replaced = registerPerfOwnerReplacement(ownerUrl.href, values["owner-file"]);
 const { SessionManagerCore } = await import("../../src/agents/sessions/session-manager-core.js");
 const { buildInitialContext } = await import("../../src/agents/sessions/session-manager-codec.js");
+const { freezeTrustedJsonSnapshot } = await import("../../src/shared/immutable-data.js");
 const { freezeTranscriptSnapshot } =
   await import("../../src/config/sessions/transcript-snapshot.js");
 assert(!values["owner-file"] || replaced(), "Baseline owner was not loaded");
@@ -91,6 +94,14 @@ let expectedContext: string | undefined;
 const times: number[] = [];
 const cpu: number[] = [];
 const allocations: number[] = [];
+const sealTimes: number[] = [];
+const contextTimes: number[] = [];
+const counts: {
+  hydrationFreezes: number;
+  contextFreezes: number;
+  contextDefinedContainers: number;
+  nativeClones: number;
+}[] = [];
 const inspector = new Session();
 const hostBefore = loadavg();
 for (let iteration = -2; iteration < operations; iteration++) {
@@ -98,20 +109,68 @@ for (let iteration = -2; iteration < operations; iteration++) {
   const snapshot = structuredClone(fixture);
   await setImmediate();
   globalThis.gc();
+  if (values["rotate-memo"]) {
+    freezeTranscriptSnapshot(snapshot);
+    freezeTrustedJsonSnapshot(Array.from({ length: 262_145 }, () => ({})));
+  }
   if (values.allocation && iteration >= 0) {
     await startCollectedHeapSampling(inspector, 32768);
   }
+  const freeze = Object.freeze;
+  const clone = globalThis.structuredClone;
+  const defineProperty = Object.defineProperty;
+  const definedContainers = new Set<unknown>();
+  let freezes = 0;
+  let nativeClones = 0;
+  if (values.counts) {
+    Object.freeze = new Proxy(freeze, {
+      apply(target, receiver, args) {
+        freezes++;
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    globalThis.structuredClone = (value, options) => {
+      nativeClones++;
+      return clone(value, options);
+    };
+    Object.defineProperty = (target, key, attributes) => {
+      definedContainers.add(target);
+      return defineProperty(target, key, attributes);
+    };
+  }
   const beforeCpu = process.threadCpuUsage();
   const beforeTime = performance.now();
-  freezeTranscriptSnapshot(snapshot);
-  manager.adopt({ kind: "full", snapshot });
-  const branch = manager[sessionManagerReadTranscriptBranch]();
-  const context = buildInitialContext(branch);
-  const elapsed = performance.now() - beforeTime;
-  const used = process.threadCpuUsage(beforeCpu);
-  if (iteration >= 0) {
-    times.push(elapsed);
-    cpu.push((used.user + used.system) / 1000);
+  let branch: ReturnType<ReloadManager[typeof sessionManagerReadTranscriptBranch]>;
+  let context: ReturnType<typeof buildInitialContext>;
+  try {
+    freezeTranscriptSnapshot(snapshot);
+    const afterSeal = performance.now();
+    const hydrationFreezes = freezes;
+    manager.adopt({ kind: "full", snapshot });
+    definedContainers.clear();
+    const beforeContext = performance.now();
+    branch = manager[sessionManagerReadTranscriptBranch]();
+    context = buildInitialContext(branch);
+    const finished = performance.now();
+    const used = process.threadCpuUsage(beforeCpu);
+    if (iteration >= 0) {
+      times.push(finished - beforeTime);
+      cpu.push((used.user + used.system) / 1000);
+      sealTimes.push(afterSeal - beforeTime);
+      contextTimes.push(finished - beforeContext);
+      if (values.counts) {
+        counts.push({
+          hydrationFreezes,
+          contextFreezes: freezes - hydrationFreezes,
+          contextDefinedContainers: definedContainers.size,
+          nativeClones,
+        });
+      }
+    }
+  } finally {
+    Object.freeze = freeze;
+    globalThis.structuredClone = clone;
+    Object.defineProperty = defineProperty;
   }
   if (values.allocation && iteration >= 0) {
     allocations.push(
@@ -133,6 +192,7 @@ writeFileSync(
       operations,
       entries,
       resultBytes,
+      rotateMemo: values["rotate-memo"],
       scope: "main-thread freeze, reload adoption and initial context; no SQL or transport",
       ownerHash: hash("sha256", readFileSync(values["owner-file"] ?? ownerUrl)),
       historyHash,
@@ -146,6 +206,9 @@ writeFileSync(
         : undefined,
       times,
       cpu,
+      sealTimes,
+      contextTimes,
+      counts: values.counts ? counts : undefined,
       hostBefore,
       hostAfter: loadavg(),
     },

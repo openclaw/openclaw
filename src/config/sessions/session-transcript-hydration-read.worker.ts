@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import type { WorkerTaskChannel } from "../../infra/worker-task-server.js";
 import type { SessionTranscriptActiveContextReadOptions } from "./session-accessor.sqlite-active-context-read.js";
@@ -160,6 +161,62 @@ async function readTranscriptHydration(
   }
   if (!consume) {
     throw new Error("Full transcript hydration requires its host channel");
+  }
+  const messageIdempotencyKey = request.messageIdempotencyKey;
+  if (messageIdempotencyKey !== undefined) {
+    const { readIdempotencyKeyOwner, readTranscriptMessageByScopedIdempotencyKey } =
+      await import("./session-accessor.sqlite-transcript-identity.js");
+    const {
+      findAssistantTranscriptEventInDatabase,
+      readTranscriptEventId,
+      readTranscriptIdentityByEventId,
+    } = await import("./session-accessor.sqlite-read.js");
+    return streamSessionTranscriptHydration(request, consume, control, (database) => {
+      const sessionId = request.resolvedScope.sessionId;
+      const owner = readIdempotencyKeyOwner(database, sessionId, messageIdempotencyKey);
+      const indexed = owner
+        ? readTranscriptMessageByScopedIdempotencyKey(
+            database,
+            {
+              ...request.resolvedScope,
+              sessionKey: request.resolvedScope.sessionKey ?? request.target.sessionKey ?? "",
+            },
+            messageIdempotencyKey,
+            "scan",
+          )
+        : undefined;
+      const indexedMessage = indexed?.message;
+      if (
+        owner &&
+        isRecord(indexedMessage) &&
+        indexedMessage.role === "assistant" &&
+        indexedMessage.idempotencyKey === messageIdempotencyKey
+      ) {
+        const later = findAssistantTranscriptEventInDatabase(
+          database,
+          sessionId,
+          messageIdempotencyKey,
+          owner.seq,
+        );
+        const laterEventId = later ? readTranscriptEventId(later.event) : undefined;
+        const laterIdentity =
+          laterEventId === undefined
+            ? undefined
+            : readTranscriptIdentityByEventId(database, sessionId, laterEventId);
+        return { sequences: [laterIdentity?.seq ?? owner.seq] };
+      }
+      const match = findAssistantTranscriptEventInDatabase(
+        database,
+        sessionId,
+        messageIdempotencyKey,
+      );
+      const eventId = match ? readTranscriptEventId(match.event) : undefined;
+      const identity =
+        eventId === undefined
+          ? undefined
+          : readTranscriptIdentityByEventId(database, sessionId, eventId);
+      return { sequences: identity ? [identity.seq] : [] };
+    });
   }
   return streamSessionTranscriptHydration(request, consume, control);
 }

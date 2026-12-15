@@ -385,6 +385,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
           }
           tools={page().state.detail?.tools}
           onOpenTool={(tool) => page().skillPreview.openTool(tool)}
+          onOpenMcpServer={(server) => page().skillPreview.openMcpServer(server)}
           skillsSection={
             skills().length
               ? renderPluginSkillsSection(skills(), (skill) =>
@@ -484,6 +485,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                     promptBlockedReason={page().recommendedPrompts.blockedReason()}
                     connected={page().gateway.connected}
                     skillsSection={catalogSkillsSection()}
+                    onOpenMcpServer={(server) => page().skillPreview.openMcpServer(server)}
                     preview={page().state.catalogDetail?.preview}
                     result={page().state.catalogDetail?.result ?? null}
                     error={page().state.catalogDetail?.error}
@@ -550,6 +552,12 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                   }}
                   onInstall={(id) => void page().installCatalogEntry(id)}
                   onRetryInstall={(id) => void page().consent.retryInstall(`install:${id}`)}
+                  onSignIn={
+                    canCallGatewayMethod(page().gateway.snapshot, "mcp.authLogin", "operator.admin")
+                      ? (pluginId, serverName) => void page().mcpLogin.start(serverName, pluginId)
+                      : undefined
+                  }
+                  signInBusy={page().mcpLogin.busy}
                   busy={page().state.busy}
                   messages={page().state.messages}
                   onContinueInstall={(id, request) =>
@@ -591,7 +599,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
         controller={props.page.mcpLogin.dialog}
         browserSignIn
         signInIcon={
-          <Show when={detailPluginId()}>
+          <Show when={page().mcpLogin.subject() ?? detailPluginId()}>
             {(pluginId) => (
               <PluginArtTile
                 registerIcon={page().icons.register}

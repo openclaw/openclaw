@@ -463,7 +463,7 @@ describe("hook security", () => {
     expect(skipped).not.toHaveBeenCalled();
   });
 
-  it("keeps deterministic priority ordering even when a registration carries a non-finite priority", async () => {
+  it("keeps deterministic priority ordering even when priorities include NaN and infinities", async () => {
     const runOrderFor = async (priorities: Array<{ id: string; priority: number }>) => {
       const order: string[] = [];
       const runner = createHookRunner(
@@ -502,6 +502,6 @@ describe("hook security", () => {
 
     expect(orderA).toEqual(["high", "nan", "guard"]);
     expect(orderB).toEqual(["high", "nan", "guard"]);
-    expect(orderInf).toEqual(["high", "pos-inf", "neg-inf", "guard"]);
+    expect(orderInf).toEqual(["pos-inf", "high", "guard", "neg-inf"]);
   });
 });

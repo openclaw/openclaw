@@ -30,6 +30,27 @@ async function openCompact(page: Page) {
 }
 
 suite.define(() => {
+  it("restores the overlay opener only when dismissal removes the focused control", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, { methodResponses });
+      await page.goto(suite.server.baseUrl + "debug");
+      const opener = page.getByRole("button", { name: /^Open overlay/u });
+      const panel = page.getByRole("complementary", { name: "System busyness" });
+      for (const key of ["Enter", "Escape"]) {
+        await opener.press("Enter");
+        await panel.getByRole("button", { name: "Close", exact: true }).press(key);
+        await panel.waitFor({ state: "hidden" });
+        expect(await opener.evaluate((element) => element === document.activeElement)).toBe(true);
+      }
+      await opener.press("Enter");
+      await panel.waitFor();
+      const outside = page.getByRole("textbox", { name: "Params (JSON)" });
+      await outside.press("Escape");
+      await panel.waitFor({ state: "hidden" });
+      expect(await outside.evaluate((element) => element === document.activeElement)).toBe(true);
+    });
+  });
+
   it("remembers dragged placement through reload, resizing and quick size transitions", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, reducedMotion: "no-preference" },
@@ -109,6 +130,27 @@ suite.define(() => {
           await page.evaluate(() => localStorage.getItem("openclaw.debug-overlay.position")),
         ).toBe(saved);
 
+        await page.mouse.move(moved.x + 20, moved.y + 12);
+        await page.mouse.down();
+        await page.mouse.move(1279, 899, { steps: 4 });
+        await page.setViewportSize({ width: 760, height: 580 });
+        await settle(panel);
+        const corner = (await panel.boundingBox())!;
+        expect(corner.x + corner.width).toBeCloseTo(752, 0);
+        expect(corner.y + corner.height).toBeCloseTo(572, 0);
+        const layoutOrigin = () =>
+          panel.evaluate((element: HTMLElement) => [element.offsetLeft, element.offsetTop]);
+        const cornerOrigin = await layoutOrigin();
+        await page.mouse.move(220, 200);
+        const held = (await panel.boundingBox())!;
+        expect(held.x).toBeCloseTo(200, 0);
+        expect(held.y).toBeCloseTo(188, 0);
+        expect(await layoutOrigin()).toEqual(cornerOrigin);
+        await page.mouse.up();
+        expect(await panel.boundingBox()).toEqual(held);
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await settle(panel);
+
         await page.emulateMedia({ reducedMotion: "reduce" });
         await panel.getByRole("button", { name: "Expand system busyness" }).click();
         await settle(panel);
@@ -146,14 +188,26 @@ suite.define(() => {
         const box = (await panel.locator("header").boundingBox())!;
         const before = (await panel.boundingBox())!;
         const cdp = await context.newCDPSession(page);
-        await cdp.send("Input.dispatchTouchEvent", {
-          type: "touchStart",
-          touchPoints: [{ x: box.x + 40, y: box.y + 12 }],
-        });
-        await cdp.send("Input.dispatchTouchEvent", {
-          type: "touchMove",
-          touchPoints: [{ x: box.x + 10, y: box.y - 108 }],
-        });
+        const drag = async () => {
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchStart",
+            touchPoints: [{ x: box.x + 40, y: box.y + 12 }],
+          });
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: box.x + 10, y: box.y - 108 }],
+          });
+        };
+        await drag();
+        const held = (await panel.boundingBox())!;
+        expect(held.x).toBeCloseTo(before.x - 30, 0);
+        expect(held.y).toBeCloseTo(before.y - 120, 0);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+        expect(await panel.boundingBox()).toEqual(before);
+        expect(
+          await page.evaluate(() => localStorage.getItem("openclaw.debug-overlay.position")),
+        ).toBeNull();
+        await drag();
         await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
         expect((await panel.boundingBox())!.x).toBeCloseTo(before.x - 30, 0);
         expect((await panel.boundingBox())!.y).toBeCloseTo(before.y - 120, 0);

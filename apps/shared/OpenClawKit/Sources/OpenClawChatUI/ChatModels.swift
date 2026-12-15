@@ -132,8 +132,8 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     public let mimeType: String?
     public let fileName: String?
     public let artifactId: String?
-    public let url: String?
-    public let openUrl: String?
+    public internal(set) var url: String?
+    public internal(set) var openUrl: String?
     public let alt: String?
     public let width: Int?
     public let height: Int?
@@ -169,6 +169,8 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     }
 
     #if os(iOS)
+    var confirmedAlbumPreviewID: String?
+
     var localImageData: Data? {
         if case let .localImage(bytes) = self.payload { return bytes }
         return nil
@@ -1115,6 +1117,14 @@ public struct OpenClawChatSessionInfo: Codable, Sendable {
         self.activeRunIds = activeRunIds
         self.reasoningLevel = nil
     }
+
+    fileprivate init(sessionRow: OpenClawChatSessionEntry) {
+        self.key = sessionRow.key
+        self.agentId = sessionRow.agentId
+        self.hasActiveRun = sessionRow.hasActiveRun
+        self.activeRunIds = sessionRow.activeRunIds
+        self.reasoningLevel = sessionRow.reasoningLevel
+    }
 }
 
 public struct OpenClawAgentActivityItem: Codable, Hashable, Sendable {
@@ -1191,6 +1201,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     /// Page cursor for the rows before this page; absent once the session start is loaded.
     public let olderCursor: String?
     public let hasMore: Bool?
+    public let windowReset: Bool?
 
     public init(
         sessionKey: String,
@@ -1204,7 +1215,8 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         kind: String? = nil,
         deltaCursor: String? = nil,
         olderCursor: String? = nil,
-        hasMore: Bool? = nil)
+        hasMore: Bool? = nil,
+        windowReset: Bool? = nil)
     {
         self.sessionKey = sessionKey
         self.sessionId = sessionId
@@ -1219,6 +1231,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         self.deltaCursor = deltaCursor
         self.olderCursor = olderCursor
         self.hasMore = hasMore
+        self.windowReset = windowReset
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1232,8 +1245,12 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         self.sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         self.messages = try values.decodeIfPresent([AnyCodable].self, forKey: .messages)
         self.thinkingLevel = try values.decodeIfPresent(String.self, forKey: .thinkingLevel)
-        self.sessionInfo = try values.decodeIfPresent(OpenClawChatSessionInfo.self, forKey: .sessionInfo)
         self.sessionRow = try? values.decodeIfPresent(OpenClawChatSessionEntry.self, forKey: .sessionInfo)
+        self.sessionInfo = if let sessionRow = self.sessionRow {
+            OpenClawChatSessionInfo(sessionRow: sessionRow)
+        } else {
+            try values.decodeIfPresent(OpenClawChatSessionInfo.self, forKey: .sessionInfo)
+        }
         self.inFlightRun = try values.decodeIfPresent(OpenClawChatInFlightRun.self, forKey: .inFlightRun)
         self.inputConsumptions = try values.decodeIfPresent([InputConsumption].self, forKey: .inputConsumptions)
         self.pendingInputs = try? values.decode(PendingInputs.self, forKey: .pendingInputs)
@@ -1243,11 +1260,12 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         self.olderCursor = ChatPayloadDecoding.trimmedNonEmptyString(
             try? values.decode(String.self, forKey: .olderCursor))
         self.hasMore = try? values.decode(Bool.self, forKey: .hasMore)
+        self.windowReset = try values.decodeIfPresent(Bool.self, forKey: .windowReset)
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessionKey, sessionId, messages, thinkingLevel, sessionInfo, inFlightRun, inputConsumptions
-        case pendingInputs, inputReceipts, activity, kind, deltaCursor, olderCursor, hasMore
+        case pendingInputs, inputReceipts, activity, kind, deltaCursor, olderCursor, hasMore, windowReset
     }
 }
 
@@ -1297,6 +1315,7 @@ public struct OpenClawChatCreateSessionResponse: Codable, Sendable {
 public struct OpenClawChatEditorAttachment: Codable, Sendable {
     public let mimeType: String
     public let data: String
+    public var fileName: String?
 }
 
 public struct OpenClawChatRewindResponse: Codable, Sendable {

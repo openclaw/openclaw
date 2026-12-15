@@ -115,15 +115,21 @@ it("does not treat an accepted edit as completion of a newer clone", async () =>
   try {
     await harness.editJob(page, job.id);
     await dom.waitForElement(page, "#cron-name");
-    dom.click(page, dom.testId("cron-submit"));
+    const submit = await dom.waitForElement<HTMLButtonElement>(page, dom.testId("cron-submit"));
+    submit.focus();
+    submit.click();
     await waitFor(() => expect(request).toHaveBeenCalledWith("cron.update", expect.anything()));
     const editor = page.querySelector<HTMLFieldSetElement>(".cron-editor")!;
     expect(editor.disabled).toBe(true);
     expect(editor.getAttribute("aria-busy")).toBe("true");
     expect(page.querySelector<HTMLInputElement>("#cron-name")!.matches(":disabled")).toBe(true);
-    const submit = page.querySelector<HTMLButtonElement>(dom.testId("cron-submit"))!;
-    expect(submit.disabled).toBe(true);
+    expect(submit.matches(":disabled")).toBe(false);
+    expect(submit.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(submit);
     expect(submit.textContent).toContain("Saving");
+    submit.click();
+    await page.settle();
+    expect(dom.callsFor(request, "cron.update")).toHaveLength(1);
     // Exercise controller intent replacement; the ordinary clone button is busy-disabled.
     startCronClone(page.cron, job);
     page.cron.cronCreateOpen = true;

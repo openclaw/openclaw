@@ -303,6 +303,7 @@ export async function installPluginDirectoryIntoExtensions(params: {
   mode: "install" | "update";
   dryRun: boolean;
   prepareOnly?: boolean;
+  publishDependenciesOnly?: boolean;
   copyErrorPrefix: string;
   hasDeps: boolean;
   sourceHardlinks?: "package-manager" | "reject";
@@ -378,7 +379,8 @@ export async function installPluginDirectoryIntoExtensions(params: {
   };
   const packageInstallParams = {
     sourceDir: params.sourceDir,
-    targetDir,
+    targetDir: params.publishDependenciesOnly ? path.join(targetDir, "node_modules") : targetDir,
+    publishDependenciesOnly: params.publishDependenciesOnly,
     mode: params.mode,
     timeoutMs: params.timeoutMs,
     workTimeoutMs: params.workTimeoutMs,

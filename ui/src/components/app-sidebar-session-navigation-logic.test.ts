@@ -12,6 +12,7 @@ import {
   buildReconciledSidebarZone,
   collectSidebarSessionRowsByKey,
   createSidebarSessionRowsComparator,
+  findSidebarSessionRow,
   resolveSidebarMainSessionKey,
 } from "./app-sidebar-session-navigation-logic.ts";
 import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
@@ -22,6 +23,82 @@ import {
   type SidebarSessionAttention,
 } from "./app-sidebar-session-types.ts";
 import { TeamSessionSlots } from "./solid/session-presentation.tsx";
+
+it("indexes held pin backing rows once while preserving route and source precedence", () => {
+  const key = vi.fn(() => "agent:main:pin");
+  const held: GatewaySessionRow = {
+    get key() {
+      return key();
+    },
+    kind: "direct",
+    updatedAt: 1,
+  };
+  const duplicate = { key: "agent:main:pin", kind: "direct" as const, updatedAt: 2 };
+  const placeholder = { ...duplicate, titlePending: true };
+  const result: SessionsListResult = {
+    ts: 1,
+    path: "",
+    count: 2,
+    defaults: { modelProvider: null, model: null, contextTokens: null },
+    sessions: [held, duplicate],
+  };
+  const input = {
+    sessionKey: duplicate.key,
+    navigationState: { visibleSessionRows: [placeholder], routeOnlyRow: placeholder },
+    sessionResultsByAgent: { main: result },
+    backingOnly: true,
+  };
+  expect(findSidebarSessionRow(input)).toBe(held);
+  key.mockClear();
+  expect(findSidebarSessionRow({ ...input, sessionKey: "agent:main:missing" })).toBeUndefined();
+  expect(findSidebarSessionRow(input)).toBe(held);
+  expect(key).not.toHaveBeenCalled();
+  expect(findSidebarSessionRow({ ...input, backingOnly: false })).toBe(placeholder);
+  expect(
+    findSidebarSessionRow({
+      ...input,
+      sessionResultsByAgent: { main: { ...result, sessions: [duplicate] } },
+    }),
+  ).toBe(duplicate);
+  expect(
+    findSidebarSessionRow({
+      ...input,
+      navigationState: { ...input.navigationState, visibleSessionRows: [placeholder, duplicate] },
+    }),
+  ).toBe(duplicate);
+});
+
+it("does not collect an unrelated child graph for an archived tree root", () => {
+  const links = vi.fn(() => ["agent:main:subagent:worker"]);
+  const archived: GatewaySessionRow = {
+    key: "agent:main:archived",
+    kind: "direct",
+    updatedAt: 1,
+    archived: true,
+  };
+  const unrelated: GatewaySessionRow = {
+    key: "agent:main:unrelated",
+    kind: "direct",
+    updatedAt: 1,
+    get childSessions() {
+      return links();
+    },
+  };
+  const projected = projectSessionTree({
+    roots: [archived],
+    rowsByKey: new Map([
+      [archived.key, archived],
+      [unrelated.key, unrelated],
+    ]),
+    loadingChildKeys: new Set(),
+    resolveAttention: () => ({ kind: "none" }),
+    toSidebarSession: (row) => projectSidebarSession(row),
+  });
+  expect(projected[0]?.key).toBe(archived.key);
+  expect(projected[0]?.children).toEqual([]);
+  expect(projected[0]?.childSessionKeys).toEqual([]);
+  expect(links).not.toHaveBeenCalled();
+});
 
 it("does not manufacture personal pins from plugin defaults", () => {
   const pluginNavigation = [
@@ -371,7 +448,7 @@ describe("sidebar navigation lineage ownership", () => {
         sessions: { describe: request },
         client: createTestGatewayClient(request),
         sessionKey: cached.key,
-        knownRows: known,
+        knownRows: () => known,
         isCurrent: () => true,
       });
       expect(lineage?.topmostRow).toBe(canonical);
@@ -657,7 +734,7 @@ describe("sidebar navigation lineage ownership", () => {
       sessions: { describe: vi.fn() },
       client: {} as Parameters<typeof fetchSessionLineage>[0]["client"],
       sessionKey: child.key,
-      knownRows,
+      knownRows: () => knownRows,
       isCurrent: () => true,
     });
 
@@ -694,7 +771,7 @@ describe("sidebar navigation lineage ownership", () => {
       sessions: { describe: vi.fn() },
       client: {} as Parameters<typeof fetchSessionLineage>[0]["client"],
       sessionKey: child.key,
-      knownRows: new Map([controlParent, childWithBlankParent].map((row) => [row.key, row])),
+      knownRows: () => new Map([controlParent, childWithBlankParent].map((row) => [row.key, row])),
       isCurrent: () => true,
     });
 

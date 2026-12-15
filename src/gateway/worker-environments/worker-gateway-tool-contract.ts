@@ -15,6 +15,7 @@ export type WorkerGatewayToolRuntime = {
   getInheritedToolNames(authorized: (name: string) => boolean): readonly string[];
   /** Whether this turn may call the named prepared tool; a listed tool can still be refused. */
   isToolCallable(name: string): boolean;
+  recordPlacementToolPolicyDenial(toolId: string, toolCallId: string): void;
   getSurface(identity: WorkerConnectionIdentity): Promise<WorkerToolSurface>;
   getPromptProjection(identity: WorkerConnectionIdentity): Promise<{
     tools: NonNullable<WorkerInferenceContext["tools"]>;

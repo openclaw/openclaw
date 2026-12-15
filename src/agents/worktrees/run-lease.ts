@@ -14,6 +14,7 @@ import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-work
 import { sleep } from "../../utils/sleep.js";
 import {
   assertManagedWorktreeRemovalComplete,
+  lockState,
   lockWorktreeForProcess,
   unlockWorktree,
 } from "./git-lock.js";
@@ -135,7 +136,10 @@ async function releaseGitLock(cleanup: LeaseCleanup): Promise<boolean> {
       const record = await readRegistryWorktree(cleanup.context, cleanup.id);
       if (record) {
         await recordRegistryWorktreeActivity(cleanup.context.environment, record);
-        await unlockWorktree(record);
+        const lock = await lockState(record);
+        if (lock.kind === "live" && lock.pid === process.pid) {
+          await unlockWorktree(record);
+        }
       }
     } catch (error) {
       log.warn(`failed to unlock worktree ${cleanup.id}: ${errorMessage(error)}`);

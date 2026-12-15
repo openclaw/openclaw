@@ -2,6 +2,7 @@
  * Owns request/wait routing, embedded approval bridging, deferred approvals,
  * timeout classification, and owner-provided approval outcomes.
  */
+import { isDeepStrictEqual } from "node:util";
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { sanitizeApprovalScope } from "../infra/approval-scope.js";
@@ -16,6 +17,7 @@ import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/
 import {
   DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
   MAX_PLUGIN_APPROVAL_TIMEOUT_MS,
+  PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
 } from "../infra/plugin-approvals.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { cloneHookIsolationValue } from "../plugins/hook-isolation.js";
@@ -97,6 +99,10 @@ export function mergeParamsWithApprovalOverrides(
       ...Object.getOwnPropertyDescriptors(approvalParams),
     },
   );
+}
+
+export function cancelPendingToolApproval(approval: PluginApprovalRequest): void {
+  notifyPluginApprovalResolution(approval, PluginApprovalResolutions.CANCELLED);
 }
 
 function notifyPluginApprovalResolution(
@@ -223,8 +229,10 @@ async function requestPluginToolApproval(params: PluginToolApprovalParams): Prom
   // hold the lane indefinitely while the approval is still genuinely pending.
   const deadlineMonotonicMs =
     monotonicNow() +
-    (addTimerTimeoutGraceMs(resolvePluginToolApprovalTimeoutMs(params.approval), 10_000) ??
-      DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000);
+    (addTimerTimeoutGraceMs(
+      resolvePluginToolApprovalTimeoutMs(params.approval),
+      PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
+    ) ?? DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + PLUGIN_APPROVAL_RESPONSE_GRACE_MS);
   let pending = true;
   let resolved = false;
   const release = params.ctx?.runId
@@ -253,7 +261,8 @@ async function requestPluginToolApprovalDecision(
     : undefined;
   const timeoutMs = resolvePluginToolApprovalTimeoutMs(approval);
   const gatewayTimeoutMs =
-    addTimerTimeoutGraceMs(timeoutMs, 10_000) ?? DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000;
+    addTimerTimeoutGraceMs(timeoutMs, PLUGIN_APPROVAL_RESPONSE_GRACE_MS) ??
+    DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + PLUGIN_APPROVAL_RESPONSE_GRACE_MS;
   const allowedDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions(approval);
   const resolveDecision = (decision: unknown): HookOutcome | undefined => {
     const resolution = resolvePermittedPluginApprovalResolution(decision, allowedDecisions);
@@ -436,7 +445,7 @@ async function requestPluginToolApprovalDecision(
     if (outcome) {
       return outcome;
     }
-    const fallbackTimeoutReason = approval.timeoutReason ?? "Approval timed out";
+    const fallbackTimeoutReason = approval.timeoutReason || "Approval timed out";
     const timeoutReason =
       requestResult?.deliveryRoute === "turn-source"
         ? await buildPluginApprovalFailureReason({
@@ -491,6 +500,7 @@ async function requestPluginToolApprovalDecision(
 /** Resolve a deferred plugin approval request at the later execution boundary. */
 export async function requestDeferredPluginToolApproval(params: {
   deferredApproval: DeferredPluginToolApproval;
+  canApplyParams?: (args: unknown) => boolean;
   signal?: AbortSignal;
 }): Promise<HookOutcome> {
   const deferred = params.deferredApproval;
@@ -510,7 +520,22 @@ export async function requestDeferredPluginToolApproval(params: {
     notifyPluginApprovalResolution(deferred.followingApproval, PluginApprovalResolutions.CANCELLED);
     return result;
   }
-  // The ordinary request must use the trusted result, not reapply hook overrides.
+  if (!isDeepStrictEqual(result.params, deferred.followingApprovalParams)) {
+    cancelPendingToolApproval(deferred.followingApproval);
+    return pluginApprovalFailure(
+      deferred.baseParams,
+      "Tool parameters changed after ordinary approval request",
+      "blocked",
+    );
+  }
+  if (params.canApplyParams && !params.canApplyParams(result.params)) {
+    cancelPendingToolApproval(deferred.followingApproval);
+    return pluginApprovalFailure(
+      deferred.baseParams,
+      "Native relay cannot apply rewritten tool parameters",
+      "blocked",
+    );
+  }
   return requestPluginToolApproval({
     approval: deferred.followingApproval,
     toolName: deferred.toolName,

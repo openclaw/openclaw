@@ -2,6 +2,7 @@
  * Shared body-stream cleanup for guarded fetch consumers (`fetchWithSsrFGuard`
  * callers that re-wrap streaming responses).
  */
+import { runWithMainThreadTask } from "../main-thread-stall.js";
 import { runBestEffortCleanup } from "../non-fatal-cleanup.js";
 
 // Catches wrapper bodies abandoned without cancel/consume so guarded dispatchers
@@ -40,6 +41,7 @@ function attachBodyAbort(
 type BodyStreamOptions = {
   body: ReadableStream<Uint8Array>;
   cleanup: () => Promise<void> | void;
+  task?: string;
   refreshTimeout?: () => void;
   signal?: AbortSignal;
   /** Adds request-owner diagnostics before releasing the failed body's resources. */
@@ -51,6 +53,7 @@ function wrapBodyStream(
   errorSource: "cancellation" | "release",
 ): ReadableStream<Uint8Array> {
   const reader = params.body.getReader();
+  const { task } = params;
   let finalized = false;
   let abortAttached = false;
   let detachAbort = () => {};
@@ -104,7 +107,7 @@ function wrapBodyStream(
             controller.error(failure);
             await finalize();
           };
-          onChunk = (chunk) => {
+          const forwardChunk = (chunk: ReadableStreamReadResult<Uint8Array>) => {
             try {
               if (chunk.done) {
                 controller.close();
@@ -117,6 +120,9 @@ function wrapBodyStream(
               return onError(error);
             }
           };
+          onChunk = task
+            ? (chunk) => runWithMainThreadTask(task, () => forwardChunk(chunk), null)
+            : forwardChunk;
         },
         pull(controller: ReadableStreamDefaultController<Uint8Array>) {
           const signal = params.signal;

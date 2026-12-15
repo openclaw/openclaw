@@ -35,7 +35,7 @@ import {
   resolveThinkingLevelInput,
 } from "../../lib/chat/thinking.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
-import { formatCompactTokenCount, formatCost } from "../../lib/format.ts";
+import { formatCompactTokenCount, formatCost, formatCountdown } from "../../lib/format.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { resolveSessionContextLimit } from "../../lib/sessions/context-budget.ts";
@@ -514,6 +514,16 @@ async function executeUsageCard(
     }
     if (session.model) {
       lines.push(t("chat.commandResults.usage.model", { model: `\`${session.model}\`` }));
+    }
+    if (session.promptCacheExpiresAt !== undefined) {
+      const now = Date.now();
+      lines.push(
+        session.promptCacheExpiresAt > now
+          ? t("chat.commandResults.usage.promptCacheWarm", {
+              time: `**${formatCountdown(session.promptCacheExpiresAt, now)}**`,
+            })
+          : t("chat.commandResults.usage.promptCacheExpired"),
+      );
     }
     return { content: lines.join("\n") };
   } catch (err) {

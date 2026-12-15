@@ -64,6 +64,7 @@ const mocks = vi.hoisted(() => ({
     vi.fn<typeof import("../daemon/schtasks-control.js").suspendScheduledTaskAutoStartForUpdate>(),
   resume:
     vi.fn<typeof import("../daemon/schtasks-control.js").resumeScheduledTaskAutoStartAfterUpdate>(),
+  task: vi.fn<typeof import("../daemon/schtasks-state-probe.js").probeScheduledTaskState>(),
 }));
 vi.mock("../daemon/service-process-membership.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service-process-membership.js")>()),
@@ -96,6 +97,10 @@ vi.mock("../daemon/schtasks-control.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/schtasks-control.js")>()),
   suspendScheduledTaskAutoStartForUpdate: mocks.suspend,
   resumeScheduledTaskAutoStartAfterUpdate: mocks.resume,
+}));
+vi.mock("../daemon/schtasks-state-probe.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/schtasks-state-probe.js")>()),
+  probeScheduledTaskState: mocks.task,
 }));
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service.js")>()),
@@ -168,14 +173,6 @@ beforeEach(() => {
   mocks.resident.mockReset();
   mocks.audit.mockResolvedValue({ ok: true, issues: [] });
   mocks.installPlanBuilt = false;
-  for (const native of [mocks.suspend, mocks.resume]) {
-    native.mockImplementation(async (_env, options) => {
-      options?.assertCurrent?.();
-      await options?.beforeMutation?.();
-      options?.assertCurrent?.();
-      return true;
-    });
-  }
 });
 afterEach(() => {
   ttyMock.restore();
@@ -331,6 +328,26 @@ async function runInstallationCase(params: {
       }
       let running = !initiallyStopped;
       let enabled = params.nativePolicy !== "disabled-before";
+      mocks.task.mockImplementation(() =>
+        params.windowsStartupEntry
+          ? { status: "missing" }
+          : { status: "found", state: running ? 4 : enabled ? 3 : 1, enabled },
+      );
+      for (const [native, next] of [
+        [mocks.suspend, false],
+        [mocks.resume, true],
+      ] as const) {
+        native.mockImplementation(async (_env, options) => {
+          if (!next && !enabled) {
+            return false;
+          }
+          options?.assertCurrent?.();
+          await options?.beforeMutation?.();
+          options?.assertCurrent?.();
+          enabled = next;
+          return true;
+        });
+      }
       const pid = mocks.gatewayPid;
       mocks.resident.mockImplementation(() => (running ? { pid } : undefined));
       let nativeInspectionReads = 0;
@@ -457,6 +474,9 @@ async function runInstallationCase(params: {
                 programArguments: plan.programArguments,
                 environment: { HOME: home },
               };
+              if (params.platform === "win32") {
+                enabled = true;
+              }
               running = true;
             },
           );
@@ -871,6 +891,7 @@ async function runInstallationCase(params: {
         }
         if (params.platform === "win32") {
           expect(mocks.suspend).toHaveBeenCalledOnce();
+          expect(enabled).toBe(!installFails);
         }
       } finally {
         await maintenance?.release();
@@ -909,6 +930,7 @@ it.each<InstallationCase>([
   { platform: "linux", inspectionScenario: "slow-admission" },
   { platform: "linux", stopFailsWithPairedDevice: true },
   { platform: "linux", inspectionScenario: "competing-update" },
+  { platform: "win32" },
   { platform: "win32", installFails: true, releaseStateBeforeFinish: true },
   { platform: "win32", definitionRepair: "not-needed", windowsStartupEntry: true },
   { platform: "linux", revoked: "unchanged" },
@@ -944,13 +966,16 @@ it.each<InstallationCase>([
   runInstallationCase({ ...scenario, mode: "direct" }),
 );
 
-it("leaves a disabled Windows Scheduled Task stopped and names the start command", async () =>
-  runInstallationCase({
-    platform: "win32",
-    mode: "maintenance",
-    definitionRepair: "not-needed",
-    nativePolicy: "disabled-before",
-  }));
+it.each(["not-needed", undefined] as const)(
+  "leaves a disabled Windows Scheduled Task stopped and names the start command (definition repair: %s)",
+  async (definitionRepair) =>
+    runInstallationCase({
+      platform: "win32",
+      mode: "maintenance",
+      definitionRepair,
+      nativePolicy: "disabled-before",
+    }),
+);
 
 it.each([false, true])(
   "recovers a disabled, unloaded LaunchAgent unless the operator requested the stop (operator disable: %s)",

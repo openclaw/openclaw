@@ -206,21 +206,6 @@ export function isWaived(
   );
 }
 
-// Any grant for this child, including job- or step-scoped ones, means the
-// operator expects prior evidence to be reused rather than rerun.
-export function hasChildRoleWaiver(
-  { targetVersion, targetSha, childRole },
-  waivers = RELEASE_VALIDATION_WAIVERS,
-) {
-  return waivers.some(
-    (waiver) =>
-      !waiver.qualificationExemption &&
-      waiver.targetVersion === targetVersion &&
-      (waiver.targetSha === undefined || waiver.targetSha === targetSha) &&
-      waiver.childRole === childRole,
-  );
-}
-
 const SUCCESSFUL_CONCLUSIONS = new Set(["success", "skipped", "neutral"]);
 
 export function isFailedReleaseJob(job) {

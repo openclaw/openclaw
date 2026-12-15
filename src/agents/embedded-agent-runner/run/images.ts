@@ -312,6 +312,7 @@ export async function detectAndLoadPromptImages(
     imageOrder?: PromptImageOrderEntry[];
     mediaImageLayout?: MediaImageLayout;
   },
+  signal?: AbortSignal,
 ): Promise<{
   images: ImageContent[];
   imageFactIndexes: ImageFactIndex[];
@@ -321,6 +322,7 @@ export async function detectAndLoadPromptImages(
   loadedCount: number;
   skippedCount: number;
 }> {
+  signal?.throwIfAborted();
   const counts = { failedMediaCount: 0, loadedCount: 0, skippedCount: 0 };
   if (!params.model.input?.includes("image")) {
     return {
@@ -441,7 +443,7 @@ export async function detectAndLoadPromptImages(
     const loadedMedia = await loadMediaFromRef(
       ref,
       // Agent sanitization owns resizing for inline and replayed images alike.
-      { ...params, maxBytes: MAX_IMAGE_INPUT_BYTES, signal: undefined },
+      { ...params, maxBytes: MAX_IMAGE_INPUT_BYTES, signal },
       "Native image",
       attachment,
     );
@@ -462,6 +464,7 @@ export async function detectAndLoadPromptImages(
   const promptImages: PromptImageEntry[] = [];
   const failedMediaReasons = new Set<PromptImageFailureReason>();
   for (const slot of slots) {
+    signal?.throwIfAborted();
     // Gateway-owned transcripts retain managed facts, not necessarily inline bytes.
     // A missing inline block must hydrate its exact fact on replay, just like an offloaded slot.
     const ref = slot.factIndex === undefined ? undefined : refsByFact.get(slot.factIndex);
@@ -515,6 +518,7 @@ export async function detectAndLoadPromptImages(
   const sanitized: PromptImageEntry[] = [];
   let dropped = 0;
   for (const entry of promptImages) {
+    signal?.throwIfAborted();
     if (entry.derivative) {
       sanitized.push({ image: entry.image, factIndex: entry.factIndex });
       continue;

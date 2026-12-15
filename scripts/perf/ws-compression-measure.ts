@@ -37,6 +37,7 @@ import {
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { createDeflateRaw } from "node:zlib";
 import { type WebSocket, WebSocketServer } from "ws";
 import { createGatewayBroadcaster } from "../../src/gateway/server-broadcast.js";
 import { GatewayClientRegistry } from "../../src/gateway/server/client-registry.js";
@@ -177,13 +178,24 @@ const fixtures = Array.from({ length: 32 }, (_, index) => {
               ],
         },
       }
-    : event === "agent"
+    : event === "sessions.changed"
       ? {
-          runId: `synthetic-${index}`,
-          stream: "tool",
-          data: { phase: "result", result: { content: [{ type: "text", text }] } },
+          sessionKey: "agent:synthetic:sidebar",
+          phase: "message",
+          ts: 1700000000000 + index,
+          session: {
+            key: "agent:synthetic:sidebar",
+            displayName: "Synthetic session",
+            lastMessagePreview: text,
+          },
         }
-      : { fixture: index, text };
+      : event === "agent"
+        ? {
+            runId: `synthetic-${index}`,
+            stream: "tool",
+            data: { phase: "result", result: { content: [{ type: "text", text }] } },
+          }
+        : { fixture: index, text };
 });
 const fixtureJson = fixtures.map((payload) => JSON.stringify(payload));
 const clients = new GatewayClientRegistry();
@@ -233,13 +245,27 @@ const bySize = new Map<number, { wallMs: number[]; cpuUs: number; bytes: number;
 let externalPeak = 0;
 let ownedBufferBytes = 0;
 let ownedBufferCalls = 0;
+let compressCalls = 0;
+let deflateWrites = 0;
 const countBuffers = values.allocations || values.buffers;
 const allocUnsafe = Buffer.allocUnsafe.bind(Buffer);
 const allocUnsafeSlow = Buffer.allocUnsafeSlow.bind(Buffer);
 const concat = Buffer.concat.bind(Buffer);
+const probe = createDeflateRaw();
+const handle = Object.getPrototypeOf(Reflect.get(probe, "_handle")) as {
+  writeSync: (...args: unknown[]) => void;
+};
+const writeSync = handle.writeSync;
+probe.close();
 // Count explicit backing requests only during synchronous broadcast work.
 // This complements V8 sampling, which does not include native Buffer storage.
 if (countBuffers) {
+  handle.writeSync = function (...args) {
+    if (measuring && sending) {
+      deflateWrites++;
+    }
+    return writeSync.apply(this, args);
+  };
   const count = (allocate: typeof Buffer.allocUnsafe, owned: boolean) => (size: number) => {
     if (measuring && sending) {
       explicitBufferBytes += size;
@@ -357,10 +383,20 @@ try {
     assert.equal(socket.extensions, "permessage-deflate");
     socket.on("error", fail);
     streams.push(request.socket);
+    const codec = installCodec(socket);
+    if (countBuffers && codec) {
+      const compress = codec.compress;
+      codec.compress = (frame) => {
+        if (measuring && sending) {
+          compressCalls++;
+        }
+        return compress(frame);
+      };
+    }
     clients.add({
       connId: `synthetic-${index}`,
       preparedRecipientProfileId: `profile-${profileIds[index]}`,
-      socket: createTransport(socket, request.socket, installCodec(socket)),
+      socket: createTransport(socket, request.socket, codec),
       usesSharedGatewayAuth: false,
       connect: {
         minProtocol: 3,
@@ -524,6 +560,8 @@ try {
       memory,
       ownedBufferBytesPerBroadcast: countBuffers ? ownedBufferBytes / batches : undefined,
       ownedBufferCallsPerBroadcast: countBuffers ? ownedBufferCalls / batches : undefined,
+      compressCallsPerBroadcast: countBuffers ? compressCalls / batches : undefined,
+      deflateWritesPerBroadcast: countBuffers ? deflateWrites / batches : undefined,
       sendWall: tails(sendWallMs),
       bySize: Object.fromEntries(
         [...bySize].map(([size, stats]) => [
@@ -567,6 +605,7 @@ try {
       wireBytesPerBroadcast: wireBytes / batches,
       hashCorrectness: true,
       hashes: expectedHashes,
+      wireHashes: report.wireHashes,
       latency: tails(latencies),
       latencyUnit: burst === 1 ? "broadcast" : "burst",
       eventLoopDelay: {
@@ -594,6 +633,7 @@ try {
     }),
   );
 } finally {
+  handle.writeSync = writeSync;
   Buffer.allocUnsafe = allocUnsafe;
   Buffer.allocUnsafeSlow = allocUnsafeSlow;
   Buffer.concat = concat;

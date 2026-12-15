@@ -60,7 +60,7 @@ async function whileContended<T>(
   }
 }
 
-it("services Gateway events while manual finalization waits for a writer", async () => {
+it("services Gateway events and settles the original run after writer contention", async () => {
   await withOpenClawTestState({ label: "cron-finalization-contention" }, async (fixture) => {
     const now = Date.now();
     const storePath = fixture.statePath("cron", "jobs.json");
@@ -90,13 +90,17 @@ it("services Gateway events while manual finalization waits for a writer", async
           return execute(context, command);
         }
         observed += 1;
+        if (observed === 1) {
+          return Promise.reject(Object.assign(new Error("database is locked"), { errcode: 5 }));
+        }
         return whileContended(context.admission.databasePath, "cron.finalizeRuns", () =>
           execute(context, command),
         );
       });
     try {
       expect(await run(state, job.id, "force")).toMatchObject({ ok: true, ran: true });
-      expect(observed).toBe(1);
+      expect(observed).toBe(2);
+      expect(runner).toHaveBeenCalledOnce();
       const persisted = (await loadCronStore(storePath)).jobs[0];
       expect(persisted?.state.lastRunStatus).toBe("ok");
       expect(persisted?.state.runningAtMs).toBeUndefined();

@@ -88,6 +88,7 @@ export function createWorkerPlacementRedispatch(params: {
           ? { deviceId: nodeDeviceId }
           : {}),
         inheritedProfile: { providerId, profileSnapshot },
+        reusePreparedSetup: true,
       },
       undefined,
       assertCurrent,

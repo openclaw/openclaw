@@ -2,6 +2,7 @@ import {
   createAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
@@ -36,6 +37,8 @@ export type RestoredGatewayOperatorAuthority = {
   authenticatedUserProfile?: GatewayAuthenticatedUserProfile;
   release: () => void;
 };
+
+type RestoredOperatorAdmission = RestoredGatewayOperatorAuthority & { config: OpenClawConfig };
 
 type QueuedRecoveryParams = {
   source: unknown;
@@ -98,7 +101,9 @@ export async function restoreScheduledAutomationOperator(
   );
   if (params.executionHost === "gateway" && admitted.authority.rolePolicy?.sandboxRequired) {
     admitted.release();
-    throw new OperatorRefusalError("sandbox-required");
+    throw new OperatorRefusalError("automation-host-sandbox-required", {
+      action: "run this automation",
+    });
   }
   return admitted;
 }
@@ -118,7 +123,7 @@ async function admitStart(
   grant: "operator.sessions.write" | "operator.talk" | "operator.cron" | "operator.write",
   action: string,
   originStartGrant?: "operator.cron",
-): Promise<RestoredGatewayOperatorAuthority> {
+): Promise<RestoredOperatorAdmission> {
   const admitted = await admitQueuedSource(params, originStartGrant);
   const { channelRecoverySource, scopes } = admitted.authority;
   if (
@@ -139,7 +144,7 @@ async function admitStart(
 async function admitQueuedSource(
   params: QueuedRecoveryParams,
   originStartGrant = params.liveAuthority?.originStartGrant,
-): Promise<RestoredGatewayOperatorAuthority> {
+): Promise<RestoredOperatorAdmission> {
   params.assertCurrent();
   const captured = decodeQueuedOperatorRecoverySource(params.source);
   // Same-process work keeps its live facts; a saved channel owner is admitted again from config.
@@ -171,7 +176,7 @@ async function admitQueuedSource(
     prepared.identity?.release();
     throw error;
   }
-  const admitted = decideOperatorAdmission(facts, prepared);
+  const admitted = { ...decideOperatorAdmission(facts, prepared), config: prepared.config };
   const ceiling =
     facts.kind === "gateway"
       ? facts.snapshot.participationCeiling

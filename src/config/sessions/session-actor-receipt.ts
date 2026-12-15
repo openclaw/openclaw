@@ -148,6 +148,19 @@ export function restoreSessionActorCommittedOutcome<Value>(
   if (!receipt.postimage.target) {
     throw new Error("Session actor receipt target is unavailable");
   }
+  for (const { event } of receipt.transcript.appendedEvents ?? []) {
+    if (
+      !isRecord(event) ||
+      event.type !== "custom" ||
+      event.customType !== "openclaw.system-prompt"
+    ) {
+      continue;
+    }
+    const { data } = event;
+    if (isRecord(data) && typeof data.prefix === "string" && data.renderedPrefix === data.prefix) {
+      data.renderedPrefix = data.prefix;
+    }
+  }
   // SAFETY: The full receipt carries the target; an admitted preimage supplies it for a reference.
   return outcome as CommittedOutcome<Value>;
 }

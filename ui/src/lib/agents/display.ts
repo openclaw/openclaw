@@ -90,6 +90,15 @@ export function normalizeAgentLabel(
   );
 }
 
+export function countAgentLabels(agents: readonly AgentRosterEntry[]) {
+  const counts = new Map<string, number>();
+  for (const agent of agents) {
+    const label = normalizeAgentLabel(agent);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return counts;
+}
+
 export function normalizeAgentTargetLabel(
   agent: AgentRosterEntry,
   hydratedIdentity?: Pick<AgentIdentityResult, "name" | "nameSource"> | null,

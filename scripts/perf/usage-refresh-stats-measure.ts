@@ -508,7 +508,7 @@ if (values.prepare) {
       readStore: async (_agentId, _storePath, read) => scope.run(database, read),
       // Direct statistics modes measure kernels only. Summary uses the real worker's pacing.
       yieldRead: async () => {},
-      readCheckpoint: (marker) => checkpoints.get(marker.sessionId),
+      readCheckpoint: async (marker) => checkpoints.get(marker.sessionId),
     });
     const markers = ids.map((id) => ({
       agentId: "main",

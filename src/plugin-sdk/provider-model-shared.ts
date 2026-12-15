@@ -208,6 +208,7 @@ export {
   supportsClaudeFastMode,
   supportsClaudeNativeMaxEffort,
   supportsClaudeNativeXhighEffort,
+  usesClaude5RequestContract,
 } from "@openclaw/llm-core";
 export type {
   UnifiedModelCatalogEntry,

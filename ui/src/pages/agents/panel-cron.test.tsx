@@ -1,10 +1,15 @@
 /* @vitest-environment jsdom */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { flush } from "solid-js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { startConnect } from "../../api/gateway-handshake.test-support.ts";
+import { MockWebSocket } from "../../api/gateway-socket.test-support.ts";
+import { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronJobsListResult, CronStatus } from "../../api/types.ts";
 import { buildAgentContext } from "../../lib/agents/display.ts";
+import "../../lib/toast-host.tsx";
 import {
   createTestGatewayClient,
   type GatewayRequestHandler,
@@ -219,6 +224,66 @@ describe("Agent Cron native reads and actions", () => {
       "/automations?job=50&tab=settings",
     );
     expect(jobRow(container, "Job 00")).toBe(row);
+  });
+
+  it("toasts one confirmed pre-dispatch failure and leaves an uncertain reply inline", async () => {
+    const message = "The server could not start the request within 30 seconds. Please try again.";
+    const error = {
+      code: "UNAVAILABLE",
+      message,
+      retryable: true,
+      details: { reason: "request-start-timeout" },
+    };
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const transport = new GatewayBrowserClient({ url: "ws://127.0.0.1:18789" });
+    let runs = 0;
+    const { container } = mount((method, params) => {
+      if (method === "cron.run") {
+        if (++runs === 1) {
+          return transport.request(method, params);
+        }
+        throw new GatewayRequestError(error);
+      }
+      return method === "cron.status"
+        ? { enabled: true, jobs: 1, nextWakeAtMs: null }
+        : pageOf([job("main")]);
+    });
+    const host = document.createElement("openclaw-toast-host");
+    document.body.append(host);
+    try {
+      await host.updateComplete;
+      const { ws, connectFrame } = await startConnect(transport);
+      ws.emitMessage({
+        type: "res",
+        id: connectFrame.id,
+        ok: true,
+        payload: gatewayHelloForMethods(["cron.run"]),
+      });
+      await waitForSolid(() => expect(transport.connected).toBe(true));
+      await waitForSolid(() => expect(button(container, "Run now").disabled).toBe(false));
+      button(container, "Run now").click();
+      await waitForSolid(() => expect(button(container, "Run now").disabled).toBe(true));
+      expect(host.querySelector(".app-toast--error")).toBeNull();
+      const request = JSON.parse(ws.sent.at(-1) ?? "null") as { method: string; id: string };
+      expect(request.method).toBe("cron.run");
+      ws.emitMessage({ type: "res", id: request.id, ok: false, error });
+      await waitForSolid(() => {
+        expect(host.querySelectorAll(".app-toast--error")).toHaveLength(1);
+        expect(host.textContent).toContain("Job main: The server could not start the request");
+        expect(container.textContent).not.toContain(message);
+        expect(button(container, "Run now").disabled).toBe(false);
+      });
+      expect(runs).toBe(1);
+
+      button(container, "Run now").click();
+      await waitForSolid(() => expect(container.textContent).toContain(message));
+      expect(host.querySelectorAll(".app-toast--error")).toHaveLength(1);
+      expect(runs).toBe(2);
+    } finally {
+      host.remove();
+      transport.stop();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("reports a failed run, retries, and releases pending presentation when the selected agent changes", async () => {

@@ -16,13 +16,16 @@ import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-l
 import { isLocalPortalHostname } from "../../lib/gateway-locality.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import {
+  findClosedPermanentPortal,
   findPortal,
   portalPinKey,
   portalSidebarEntry,
 } from "../../lib/portals/portal-directory.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { rememberSectionLocation, sectionLocation } from "../../lib/section-navigation.ts";
 import { probePortalReachable, type PortalReachability } from "./portal-reachability.ts";
+import { portalsRouteSearch, readPortalsRoute } from "./portals-route-search.ts";
 
 export type PortalsPresentation = {
   embedded: boolean;
@@ -46,6 +49,7 @@ export function createPortals(
 ) {
   let active = true;
   let presentationPending = false;
+  let restoreLanding = true;
   let presentationLifetime = Promise.withResolvers<void>();
   let listLifetime = Promise.withResolvers<void>();
   function retirePresentation() {
@@ -372,14 +376,33 @@ export function createPortals(
     portals: readonly PortalSummary[],
     closedPermanent: readonly ClosedPermanentPortal[] = state.closedPermanent,
   ) {
+    const { embedded, routePortalId: previousAddress, requestedPortalId } = presentation();
+    // Only a fresh landing restores the last choice. Wait for the list so an app removed
+    // while this page was away cannot take over a bare /portals visit.
+    let restoredAddress: string | null = null;
+    if (restoreLanding && !embedded && !previousAddress) {
+      const remembered = sectionLocation(context.gateway, "portals")?.options.search;
+      const key = remembered ? readPortalsRoute({ search: remembered }).portalId : null;
+      if (findPortal(portals, key) || findClosedPermanentPortal(closedPermanent, key)) {
+        restoredAddress = key;
+      }
+    }
+    restoreLanding = false;
+    const previouslyOpen = findPortal(state.portals, previousAddress ?? state.selectedPortalId);
+    const closedCurrent =
+      !embedded &&
+      previouslyOpen &&
+      !previouslyOpen.permanent &&
+      state.closingPortalIds.has(previouslyOpen.id) &&
+      !findPortal(portals, previouslyOpen.id);
     state.portals = [...portals];
     state.closedPermanent = [...closedPermanent];
     const previousPortalId = state.selectedPortalId;
-    const routePortalId = presentation().routePortalId;
+    const routePortalId = closedCurrent ? null : (previousAddress ?? restoredAddress);
     // A deep link selects exactly one app, including when that app is closed or gone.
     const selectedPortalId = state.pendingEnvironmentId
       ? null
-      : (presentation().requestedPortalId ??
+      : (requestedPortalId ??
         (routePortalId
           ? findPortal(portals, routePortalId)?.id
           : (portals.find((portal) => portal.id === previousPortalId)?.id ?? portals[0]?.id)) ??
@@ -387,12 +410,27 @@ export function createPortals(
     state.selectedPortalId = selectedPortalId;
     state.loaded = true;
     state.error = null;
+    const selectedPortal = portals.find((portal) => portal.id === selectedPortalId);
+    if (!embedded) {
+      const closed = findClosedPermanentPortal(closedPermanent, routePortalId);
+      const key = selectedPortal ? portalPinKey(selectedPortal) : closed ? routePortalId : null;
+      const search = portalsRouteSearch({ portalId: key, expanded: false });
+      if (key || !routePortalId) {
+        rememberSectionLocation(
+          context.gateway,
+          "portals",
+          key ? { route: "portals", options: { search } } : null,
+        );
+      }
+      if (closedCurrent || restoredAddress) {
+        context.replace("portals", { search });
+      }
+    }
     for (const id of state.closeFailures.keys()) {
       if (!portals.some((portal) => portal.id === id)) {
         state.closeFailures.delete(id);
       }
     }
-    const selectedPortal = portals.find((portal) => portal.id === selectedPortalId);
     if (selectedPortal) {
       ensurePortalProbe(selectedPortal, selectedPortalId !== previousPortalId);
     } else {

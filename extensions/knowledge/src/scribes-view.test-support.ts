@@ -37,6 +37,7 @@ export function fixture(world: {
   jobs?: unknown[];
   history?: Record<string, unknown[]>;
   runs?: unknown[];
+  missingTools?: string[];
   canWrite?: boolean;
   canAdmin?: boolean;
   /** plugins.inspect answer for the Granola plugin; absent reads as not installed. */
@@ -122,8 +123,10 @@ export function fixture(world: {
   const load = vi.fn(async () => true);
   const scribesTab = document.createElement("button");
   const invoke = vi.fn();
+  const preflight = vi.fn(async () => ({ missing: world.missingTools ?? [] }));
   const ui = {
     feature: { invoke },
+    base: { invoke: preflight },
     s: { context: { host }, scribe: "", storesSnapshot: undefined, tab: "scribes" },
     live: () => true,
     viewedAgent: () => "main",
@@ -142,7 +145,7 @@ export function fixture(world: {
     page.replaceChildren(target);
     return target;
   };
-  return { ui, calls, request, create, open, load, render, page, scribesTab, invoke };
+  return { ui, calls, request, create, open, load, render, page, scribesTab, invoke, preflight };
 }
 export const reviewSession = {
   "Scribe · Knowledge Consolidation": {

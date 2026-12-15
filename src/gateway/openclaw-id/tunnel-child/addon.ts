@@ -57,6 +57,7 @@ export type IrohBinding = {
   bind(opts: {
     secretKey: Uint8Array;
     relayUrl?: string;
+    relayUrls?: string[];
     alpns?: Uint8Array[];
     bindAddr?: string;
   }): Promise<IrohEndpoint>;

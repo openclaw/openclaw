@@ -73,6 +73,20 @@ for (const directory of ["home", "state", "tmp"]) {
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
 const candidateHead = git("rev-parse", "HEAD").trim();
 const diff = git("diff", values["baseline-ref"] ?? "HEAD", "--", "src", "packages");
+const removedSources = new Set(
+  git(
+    "diff",
+    "--no-renames",
+    "--name-only",
+    "--diff-filter=D",
+    values["baseline-ref"] ?? "HEAD",
+    "--",
+    "src",
+    "packages",
+  )
+    .trim()
+    .split("\n"),
+);
 const changedSources = new Set(
   [
     git("diff", "--name-only", values["baseline-ref"] ?? "HEAD", "--", "src", "packages"),
@@ -82,6 +96,9 @@ const changedSources = new Set(
 const candidateSources = Object.fromEntries(
   await Promise.all(
     [...changedSources].map(async (file) => {
+      if (removedSources.has(file)) {
+        return [file, null];
+      }
       const bytes = await fs.readFile(path.join(root, file));
       return [file, createHash("sha256").update(bytes).digest("hex")];
     }),
@@ -121,9 +138,9 @@ assert(
 );
 const transformedFiles = { baseline: [], candidate: [] };
 let compiler;
-async function prepareSources(sourceRoot, side) {
+async function prepareSources(sourceRoot, side, files) {
   const directory = path.join(output, `prepared-${side}-source`);
-  for (const file of baselineFiles) {
+  for (const file of files) {
     const input = await fs.readFile(path.join(sourceRoot, file), "utf8");
     let source = input;
     try {
@@ -148,9 +165,12 @@ async function prepareSources(sourceRoot, side) {
   }
   return directory;
 }
-const preparedBaselineDir = baselineDir ? await prepareSources(baselineDir, "baseline") : undefined;
-const preparedCandidateDir = baselineFiles.length
-  ? await prepareSources(root, "candidate")
+const candidateFiles = baselineFiles.filter((file) => !removedSources.has(file));
+const preparedBaselineDir = baselineDir
+  ? await prepareSources(baselineDir, "baseline", baselineFiles)
+  : undefined;
+const preparedCandidateDir = candidateFiles.length
+  ? await prepareSources(root, "candidate", candidateFiles)
   : undefined;
 const env = {
   PATH: process.env.PATH,
@@ -413,7 +433,7 @@ for (let sample = 0; sample < samples; sample++) {
             diagnostics: diagnostics.port2,
             baselineDir:
               values.control || side === "baseline" ? preparedBaselineDir : preparedCandidateDir,
-            baselineFiles,
+            baselineFiles: values.control || side === "baseline" ? baselineFiles : candidateFiles,
           },
           transferList: [diagnostics.port2],
           env,
@@ -468,13 +488,13 @@ for (let sample = 0; sample < samples; sample++) {
           ]);
           await taskReady.promise;
           const coldReadyMs = performance.now() - started;
-          const requestTask = async (sessionIndex) => {
+          const requestPage = async (input) => {
             const id = ++sequence;
             const task = Promise.withResolvers();
             pending.set(id, task);
             tasks.port1.postMessage({
               taskId: id,
-              input: requests[sessionIndex][kind],
+              input,
               interactive: true,
               nativeSections: new SharedArrayBuffer(4),
               taskContext: { deletedAgentDatabaseFences: [] },
@@ -484,6 +504,24 @@ for (let sample = 0; sample < samples; sample++) {
               throw new Error(JSON.stringify(reply));
             }
             return reply.value;
+          };
+          const requestTask = async (sessionIndex) => {
+            const input = requests[sessionIndex][kind];
+            const first = await requestPage(input);
+            if (kind !== "session-entry-list") {
+              return first;
+            }
+            const entries = first.entries;
+            let afterSessionKey = first.nextSessionKey;
+            while (afterSessionKey !== undefined) {
+              const page = await requestPage({
+                ...input,
+                scope: { ...input.scope, afterSessionKey },
+              });
+              entries.push(...page.entries);
+              afterSessionKey = page.nextSessionKey;
+            }
+            return { kind, entries };
           };
           const diagnostic = (operation) => {
             const id = ++sequence;

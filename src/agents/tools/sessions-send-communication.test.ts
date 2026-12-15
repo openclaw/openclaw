@@ -431,6 +431,64 @@ describe("sessions_send communication boundary", () => {
     await denied(input);
     expectNoApprovalOrDelivery(input);
   });
+  it.each([
+    ["source", true, false, false, ["receive"]],
+    ["target", false, true, false, ["send"]],
+    ["both", true, true, false, []],
+    ["inferred", false, false, false, ["send", "receive"]],
+    ["tightened", true, true, true, ["send"]],
+  ] as const)(
+    "consumes only each endpoint's explicit session consent: %s",
+    async (_name, sourceConsent, targetConsent, tightened, expected) => {
+      const source = endpoint("source", {
+        ...askSend,
+        permissionMode: "full",
+        ...(sourceConsent ? { fullAccessConsentSessionId: "source" } : {}),
+      });
+      const target = endpoint("target", {
+        ...askReceive,
+        permissionMode: "full",
+        fullAccessConsentSessionId: targetConsent ? "target" : "retired-target",
+      });
+      const input = {
+        ...operation(source, target),
+        sourcePermissionPolicy: {
+          root: "/workspace",
+          mode: "full" as const,
+          ...(sourceConsent ? { fullAccessConsentSessionId: "source" } : {}),
+        },
+        ...(tightened ? { sourceExecOverrides: { ask: "always" as const } } : {}),
+      };
+      await delivered(input);
+      expect(state.approve.mock.calls.map(([request]) => request.approval.direction)).toEqual(
+        expected,
+      );
+    },
+  );
+
+  it("does not retain automatic recipient consent after its selection is withdrawn", async () => {
+    const target = endpoint("target", {
+      ...askReceive,
+      permissionMode: "full",
+      fullAccessConsentSessionId: "target",
+    });
+    const input = operation(undefined, target);
+    using gate = await openGate(input);
+    delete target.entry!.fullAccessConsentSessionId;
+    changed(input, {
+      facts: {
+        kind: "entry",
+        sessionId: target.entry!.sessionId,
+        previousSessionId: undefined,
+        category: null,
+        clearMembers: false,
+        communicationBinding: communicationEntryBinding(target.entry),
+      },
+    });
+    await expect(gate.callGateway(agentRequest(input))).rejects.toThrow("changed");
+    expectNoApprovalOrDelivery(input);
+  });
+
   it("asks sender then recipient for exact content and waits for both human decisions", async () => {
     const input = operation(endpoint("source", askSend), endpoint("target", askReceive));
     const send = createDeferredCore();

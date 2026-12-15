@@ -322,7 +322,9 @@ describe("cron ownership access matrix", () => {
         admissionSource,
       });
       if (requester) {
-        expect(workspaceError).toContain("owning conversation");
+        expect(workspaceError).toContain(
+          "This automation can only use the workspace of the conversation that created it.",
+        );
       } else {
         expect(workspaceError).toBeUndefined();
       }

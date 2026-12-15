@@ -21,6 +21,77 @@ afterEach(() => document.body.replaceChildren());
 
 describe.runIf(browserMode)("Review layout", () => {
   it.each([true, false])(
+    "retries the exact failed scope and opens the selected patch (mobile=%s)",
+    async (mobile) => {
+      const { page } = await import("vitest/browser");
+      await page.viewport(mobile ? 390 : 1440, mobile ? 844 : 900);
+      const owner = { sessionKey: "agent:main:review", agentId: "main" };
+      const scope = { scope: "uncommitted" } as const;
+      const filePath = (suffix: string) =>
+        "observatory/Calibration verification — " + suffix + ".md";
+      const result: SessionsDiffResult = {
+        sessionKey: owner.sessionKey,
+        additions: 2,
+        deletions: 2,
+        files: ["Amber", "Violet"].map((suffix) => ({
+          path: filePath(suffix),
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          patch: "@@ -1 +1 @@\n-baseline\n+" + suffix + " exact patch",
+        })),
+      };
+      const pending = Promise.withResolvers<SessionsDiffResult>();
+      onTestFinished(() => pending.resolve(result));
+      const loader = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("Changes read refused"))
+        .mockReturnValueOnce(pending.promise);
+      const mounted = mountSolid(() =>
+        createComponent(SessionDiffPanel, {
+          mobile,
+          owner,
+          scopeRequest: { owner, scope },
+          execNode: null,
+          loader,
+          loadFileText: null,
+          openFile: null,
+          revealFile: null,
+        }),
+      );
+      const panel = mounted.container.querySelector<HTMLElement>("openclaw-session-diff")!;
+      panel.style.cssText = `display:flex;position:fixed;inset-block:0;right:0;width:${mobile ? 390 : 480}px`;
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      await expect.element(page.getByText("Changes read refused", { exact: false })).toBeVisible();
+      await expect.element(retry, { timeout: 2_000 }).toBeVisible();
+      expect(loader).toHaveBeenCalledExactlyOnceWith(scope);
+      await retry.click();
+      await waitForSolid(() => expect(loader).toHaveBeenNthCalledWith(2, scope, { refresh: true }));
+      expect(document.activeElement === panel).toBe(true);
+
+      pending.resolve(result);
+      const file = (suffix: string) =>
+        page.getByRole("button", { name: filePath(suffix) + " — Modified", exact: true });
+      const amber = file("Amber");
+      const violet = file("Violet");
+      await expect.element(violet).toBeVisible();
+      expect(document.activeElement === panel).toBe(true);
+      if (mobile) {
+        await amber.click();
+        await violet.click();
+      }
+      await violet.click();
+      await expect.element(violet).toHaveAttribute("aria-expanded", "true");
+      await expect.element(amber).toHaveAttribute("aria-expanded", "false");
+      await expect.element(page.getByText("Violet exact patch", { exact: true })).toBeVisible();
+      const violetFile = violet.element().closest("section")!;
+      expect(violetFile.textContent).toContain("Violet exact patch");
+      expect(violetFile.textContent).not.toContain("Amber exact patch");
+      await expect.element(violet).toHaveFocus();
+    },
+  );
+
+  it.each([true, false])(
     "shows a long filename in the diff heading with mobile=%s",
     async (mobile) => {
       const { userEvent } = await import("vitest/browser");

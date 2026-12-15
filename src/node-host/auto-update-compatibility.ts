@@ -109,9 +109,10 @@ export async function assertNodeRuntimeUpdateCompatible(params: {
     current.indeterminate.length ||
     current.pendingMigrations?.length
   ) {
-    throw new Error(
-      `Node auto-update deferred: existing databases require migration or repair. ${MANUAL_UPDATE_GUIDANCE}`,
-    );
+    const reason = current.indeterminate.length
+      ? `could not check existing databases. ${current.indeterminate.map((database) => database.reason).join(" ")}`
+      : "existing databases require migration or repair.";
+    throw new Error(`Node auto-update deferred: ${reason} ${MANUAL_UPDATE_GUIDANCE}`);
   }
   const statePath = resolveOpenClawStateSqlitePath(env);
   if (!(await statIfExists(statePath))) {

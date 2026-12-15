@@ -88,7 +88,7 @@ it("uses session speed and publishes a downgrade for a direct credential", async
     { requestedTier: "ultrafast", responseTier: "priority" },
   ]);
   for (const fastMode of [false, true]) {
-    runtime.readPromptCacheContext.mockReturnValue({ boundaryCount: 0, fastMode });
+    runtime.readPromptCacheContext.mockReturnValue({ fastMode });
     const inferenceRequest = request();
     Object.assign(inferenceRequest.options, { fastMode: "ultrafast" });
     await complete(runtime, inferenceRequest);
@@ -99,7 +99,6 @@ it("uses session speed and publishes a downgrade for a direct credential", async
 it("uses the shared Auto deadline across repeated worker inference requests", async () => {
   const runtime = setup({ sessionId: SESSION_ID, updatedAt: 1, fastMode: false });
   runtime.readPromptCacheContext.mockReturnValue({
-    boundaryCount: 0,
     fastMode: "auto",
     fastModeStartedAtMs: 100,
     fastModeAutoOnSeconds: 1,

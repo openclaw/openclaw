@@ -620,6 +620,44 @@ describe("trusted-proxy auth", () => {
     });
   }
 
+  it.each([
+    {
+      name: "matches a mixed-case email allowlist entry",
+      allowedUser: "Nick@Example.com",
+      user: "nick@example.com",
+      allowed: true,
+    },
+    {
+      name: "matches a mixed-case email header without rewriting it",
+      allowedUser: "nick@example.com",
+      user: "Nick@Example.com",
+      allowed: true,
+    },
+    {
+      name: "matches a non-email identity exactly",
+      allowedUser: "Nick",
+      user: "Nick",
+      allowed: true,
+    },
+    {
+      name: "rejects a non-email identity with different case",
+      allowedUser: "Nick",
+      user: "nick",
+      allowed: false,
+    },
+  ])("$name", async ({ allowedUser, user, allowed }) => {
+    await expect(
+      authorizeTrustedProxy({
+        auth: { ...auth, trustedProxy: { ...trustedProxy, allowUsers: [allowedUser] } },
+        headers: { ...identityHeaders, "x-forwarded-user": user },
+      }),
+    ).resolves.toEqual(
+      allowed
+        ? { ok: true, method: "trusted-proxy", user }
+        : { ok: false, reason: "trusted_proxy_user_not_allowed" },
+    );
+  });
+
   it("rejects trusted-proxy headers from the host non-loopback interface address", async () => {
     mockLocalInterfaces("10.0.0.1");
     await expect(authorizeTrustedProxy()).resolves.toEqual({

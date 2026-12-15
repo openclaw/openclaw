@@ -158,6 +158,7 @@ export function scheduleGatewayRequestStart(
         request.method === "update.status" ||
         request.method === "update.run");
     const independentRead =
+      (request.method === "health" && params?.probe !== true) ||
       request.method === "models.list" ||
       request.method === "chat.history" ||
       request.method === "board.get" ||
@@ -172,6 +173,8 @@ export function scheduleGatewayRequestStart(
       request.method === "cron.list" ||
       request.method === "push.web.vapidPublicKey" ||
       request.method === "sessions.github.options" ||
+      request.method === "progressCard.get" ||
+      request.method === "controlUi.sessionPullRequests.subscribe" ||
       request.method === "workboard.cards.list" ||
       request.method === "workboard.boards.list" ||
       request.method === "github.preview" ||

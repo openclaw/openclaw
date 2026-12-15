@@ -321,7 +321,9 @@ suite.define(() => {
       await page.clock.fastForward(30_001);
       await page.clock.runFor(100);
 
-      await page.getByText("Session did not connect within 30 seconds.", { exact: true }).waitFor();
+      await page
+        .getByText("The terminal session didn’t become ready in time.", { exact: true })
+        .waitFor();
       const close = await gateway.waitForRequest("terminal.close");
       expect(close.params).toEqual({ sessionId: "claude-terminal-timeout" });
       expect(await page.locator("openclaw-terminal-panel .tabstrip-tab").count()).toBe(0);

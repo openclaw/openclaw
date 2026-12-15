@@ -1,6 +1,7 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
   resolveUiDefaultAgentId,
@@ -20,6 +21,62 @@ export function createSessionsArchive(host: {
   refresh: (scope: SessionsPageRequestScope) => Promise<unknown>;
   agentId: (key: string, context: ApplicationContext) => string | undefined;
 }) {
+  const loadOperations = () =>
+    retryControlUiImport(() => import("../../components/session-organizer-archive.runtime.ts"));
+
+  function actionHost(scope: SessionsPageRequestScope) {
+    return {
+      sessionData: {
+        isSessionMutationScopeCurrent: () => host.isCurrent(scope),
+        publishSessionMutationError: (_candidate: unknown, error: unknown) => {
+          host.publishError(scope, error);
+        },
+        refreshSidebarSessions: async () => {
+          await host.refresh(scope);
+        },
+      },
+      pruneSidebarSessionEntry: (key: string) => {
+        scope.context.navigation.update({
+          sidebarEntries: scope.context.navigation.snapshot.sidebarEntries.filter(
+            (entry) => entry !== "session:" + key,
+          ),
+        });
+      },
+      selectSession: (key: string) => {
+        selectApplicationSession({
+          selection: scope.context.agentSelection,
+          gateway: scope.gateway,
+          sessionKey: key,
+          agentId: host.agentId(key, scope.context),
+        });
+      },
+      sidebarSessionStatusFilter: () => "all" as const,
+    };
+  }
+
+  function actionRow(row: GatewaySessionRow, hasDescendants = false) {
+    return {
+      ...row,
+      label: resolveSessionDisplayName(row.key, row),
+      pinned: row.pinned === true,
+      active: false,
+      hasArchiveDescendants: hasDescendants,
+    };
+  }
+
+  function mutationScopeFor(scope: SessionsPageRequestScope, row?: GatewaySessionRow) {
+    const fallbackAgentId =
+      scope.context.agentSelection.state.selectedId ??
+      resolveUiDefaultAgentId({
+        agentsList: scope.context.agents.state.agentsList,
+        hello: scope.gateway.snapshot.hello,
+      });
+    return {
+      ...scope,
+      selectedAgentId: row ? resolveUiSessionRowAgentId(row, fallbackAgentId) : fallbackAgentId,
+    };
+  }
+
   async function archive(
     row: GatewaySessionRow,
     hasDescendants = false,
@@ -30,28 +87,12 @@ export function createSessionsArchive(host: {
     }
     host.clearError();
     try {
-      const operations = await import("../../components/session-organizer-archive.runtime.ts");
+      const operations = await loadOperations();
       if (!host.isCurrent(scope)) {
         return "stale";
       }
-      const session = {
-        ...row,
-        label: resolveSessionDisplayName(row.key, row),
-        pinned: row.pinned === true,
-        active: false,
-        hasArchiveDescendants: hasDescendants,
-      };
-      const mutationScope = {
-        ...scope,
-        selectedAgentId: resolveUiSessionRowAgentId(
-          row,
-          scope.context.agentSelection.state.selectedId ??
-            resolveUiDefaultAgentId({
-              agentsList: scope.context.agents.state.agentsList,
-              hello: scope.gateway.snapshot.hello,
-            }),
-        ),
-      };
+      const session = actionRow(row, hasDescendants);
+      const mutationScope = mutationScopeFor(scope, row);
       const choice = await operations.confirmSessionArchive(session, mutationScope, () =>
         host.isCurrent(scope),
       );
@@ -59,33 +100,7 @@ export function createSessionsArchive(host: {
         return;
       }
       return operations.archiveConfirmedSessionsWithUndo(
-        {
-          sessionData: {
-            isSessionMutationScopeCurrent: () => host.isCurrent(scope),
-            publishSessionMutationError: (_candidate, error) => {
-              host.publishError(scope, error);
-            },
-            refreshSidebarSessions: async () => {
-              await host.refresh(scope);
-            },
-          },
-          pruneSidebarSessionEntry: (key) => {
-            scope.context.navigation.update({
-              sidebarEntries: scope.context.navigation.snapshot.sidebarEntries.filter(
-                (entry) => entry !== "session:" + key,
-              ),
-            });
-          },
-          selectSession: (key) => {
-            selectApplicationSession({
-              selection: scope.context.agentSelection,
-              gateway: scope.gateway,
-              sessionKey: key,
-              agentId: host.agentId(key, scope.context),
-            });
-          },
-          sidebarSessionStatusFilter: () => "all",
-        },
+        actionHost(scope),
         choice.kind === "tree" ? choice.rows : [session],
         mutationScope,
       );
@@ -93,5 +108,28 @@ export function createSessionsArchive(host: {
       return host.publishError(scope, error);
     }
   }
-  return { archive };
+
+  async function archiveMany(
+    rows: readonly GatewaySessionRow[],
+  ): Promise<SessionsPageMutationResult | void> {
+    const scope = host.captureScope({ allowDeferred: true });
+    if (!scope || rows.length === 0) {
+      return;
+    }
+    host.clearError();
+    try {
+      const operations = await loadOperations();
+      if (!host.isCurrent(scope)) {
+        return "stale";
+      }
+      return operations.archiveSessionsWithUndo(
+        actionHost(scope),
+        rows.map((row) => actionRow(row)),
+        mutationScopeFor(scope),
+      );
+    } catch (error) {
+      return host.publishError(scope, error);
+    }
+  }
+  return { archive, archiveMany };
 }

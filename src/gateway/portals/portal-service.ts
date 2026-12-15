@@ -265,6 +265,7 @@ function portalIngressHostname(host: string | undefined): string | undefined {
 function createPortalProxyHandlers(
   resolveRuntime: (req: IncomingMessage) => PortalRuntimeEntry | undefined,
   tls: boolean,
+  getGatewayIdentityHeaders?: () => readonly string[],
 ) {
   return {
     request: (req: IncomingMessage, res: ServerResponse) => {
@@ -276,7 +277,13 @@ function createPortalProxyHandlers(
       }
       runtime.responses.add(res);
       res.once("close", () => runtime.responses.delete(res));
-      handlePortalProxyRequest({ req, res, target: runtime.portal, tls });
+      handlePortalProxyRequest({
+        req,
+        res,
+        target: runtime.portal,
+        tls,
+        identityHeaders: getGatewayIdentityHeaders?.(),
+      });
     },
     upgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => {
       const runtime = resolveRuntime(req);
@@ -296,6 +303,7 @@ function createPortalProxyHandlers(
         target: runtime.portal,
         upgradedSockets: runtime.upgradedSockets,
         tls,
+        identityHeaders: getGatewayIdentityHeaders?.(),
       });
     },
   };
@@ -306,6 +314,7 @@ export function createGatewayPortalService(params: {
   httpBindHosts: readonly string[];
   tlsOptions?: TlsOptions;
   httpServers: HttpServer[];
+  getGatewayIdentityHeaders?: () => readonly string[];
   ingress?: GatewayPortalIngressConfig;
   managedTailscale?: boolean;
   gatewayOrigins?: readonly string[];
@@ -325,8 +334,15 @@ export function createGatewayPortalService(params: {
   } = { delayMs: 0, started: false, failing: false, onChanged: () => {}, warn: () => {} };
   const operations = new Map<string, Promise<void>>();
   let closed = false;
+  const isGatewayListener = (target: PortalTarget) =>
+    target.kind === "local" &&
+    params.httpServers.some((server) => {
+      const address = server.address();
+      return address !== null && typeof address !== "string" && address.port === target.port;
+    });
   const isAvailable = (runtime: PortalRuntimeEntry) =>
     !closed &&
+    !isGatewayListener(runtime.portal.target) &&
     !runtime.revoked &&
     !runtime.ingressSignal?.aborted &&
     (!runtime.claim || runtime.claim.isActive());
@@ -359,7 +375,11 @@ export function createGatewayPortalService(params: {
     ? createPortalIngress({
         port: params.ingress.port,
         httpServers: params.httpServers,
-        ...createPortalProxyHandlers((req) => lookupIngress(req.headers.host), true),
+        ...createPortalProxyHandlers(
+          (req) => lookupIngress(req.headers.host),
+          true,
+          params.getGatewayIdentityHeaders,
+        ),
       })
     : undefined;
 
@@ -510,6 +530,11 @@ export function createGatewayPortalService(params: {
           if (closed) {
             throw new Error("portals unavailable");
           }
+          if (isGatewayListener(target)) {
+            throw new Error(
+              "Portal target cannot be a Gateway-owned listener. Choose your app’s port.",
+            );
+          }
           input.assertCurrent?.();
           input.ownerSignal?.throwIfAborted();
           let existing = entries.get(id);
@@ -594,6 +619,7 @@ export function createGatewayPortalService(params: {
               return runtime?.portal === portal && isAvailable(runtime) ? runtime : undefined;
             },
             Boolean(managed || tlsOptions),
+            params.getGatewayIdentityHeaders,
           );
           const servers = ingress
             ? []

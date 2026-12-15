@@ -107,7 +107,7 @@ function streamInput(messages: unknown[] = [], currentAttemptAssistant?: unknown
     abortable: async (promise) => await promise,
     prePromptMessageCount: 0,
     nestedToolActivityState: createAttemptNestedToolActivityState(),
-    cache: { retention: undefined },
+    cache: { retention: undefined, promptCacheTtl: undefined },
     shouldFlushForContextEngine: false,
   };
   return { input, sessionManager };

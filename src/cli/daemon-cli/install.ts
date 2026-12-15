@@ -49,7 +49,11 @@ import {
   assertGatewayServiceUpdateCurrent,
   isUpdateOwnedGatewayServiceCommand,
 } from "../../daemon/service-update-authority.js";
-import { resolveGatewayService, type GatewayServiceCommandConfig } from "../../daemon/service.js";
+import {
+  resolveGatewayService,
+  stageGatewayBunLaunchAgent,
+  type GatewayServiceCommandConfig,
+} from "../../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../../daemon/systemd-exec.js";
 import { installGatewayTerminalCli } from "../../daemon/terminal-cli.js";
 import { resolveGatewayAuth } from "../../gateway/auth.js";
@@ -154,6 +158,32 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   const service = resolveGatewayService();
+  if (
+    opts.stageOnly &&
+    process.platform === "darwin" &&
+    opts.force &&
+    opts.runtime === "bun" &&
+    opts.runtimePath &&
+    !opts.expectedRuntimePin &&
+    !opts.restoreServiceCli
+  ) {
+    try {
+      const staged = await stageGatewayBunLaunchAgent({
+        env: process.env,
+        runtimePath: opts.runtimePath,
+      });
+      emitMessage({
+        ok: true,
+        result: staged ? "installed" : "already-installed",
+        message: staged
+          ? "Gateway service files refreshed."
+          : "Keeping the Gateway’s custom launcher and its saved settings.",
+      });
+    } catch (error) {
+      fail(`Gateway refresh failed: ${String(error)}`);
+    }
+    return;
+  }
   let existingServiceCommand: GatewayServiceCommandConfig | null;
   try {
     existingServiceCommand = await service.readCommand(process.env, {
@@ -181,7 +211,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     loaded = false;
   }
   if (opts.stageOnly && (process.platform !== "linux" || !loaded || !opts.force)) {
-    fail("File-only refresh requires an installed, enabled Linux Gateway service and --force.");
+    fail(
+      "File-only refresh requires --force and an enabled Linux Gateway or a saved macOS Gateway with an explicit Bun runtime path.",
+    );
     return;
   }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);

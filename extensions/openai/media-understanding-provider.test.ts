@@ -372,6 +372,18 @@ describe("provider-owned audio transcription", () => {
 });
 
 describe("transcribeOpenAiAudio", () => {
+  it("uses language autodetection when auto is configured", async () => {
+    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
+      text: "Speech transcription check OK.",
+    });
+
+    await expect(transcribe({ language: " auto ", fetchFn })).resolves.toEqual({
+      model: "gpt-transcribe",
+      text: "Speech transcription check OK.",
+    });
+    expectForm(getRequest().init, { language: null, "languages[]": null });
+  });
+
   it.each([undefined, "Bearer override"])(
     "builds the request with authorization override %s",
     async (authorization) => {
