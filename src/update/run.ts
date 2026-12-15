@@ -50,7 +50,7 @@ import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { forecastStateDatabaseCheck } from "../state/state-database-check-advisory.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
-import { attachLauncher, markForwarding } from "./attach-launcher.js";
+import { attachLauncher, markForwarding, waitForGitStarts } from "./attach-launcher.js";
 import type { checkRelease } from "./check-release.js";
 import {
   checkUpdateInstallationSlot,
@@ -62,7 +62,7 @@ import {
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkNodeNpm, preflight } from "./preflight.js";
-import { prepareGit, type PrepareResult } from "./prepare-git.js";
+import { prepareGit } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
   captureServingRelease,
@@ -82,13 +82,7 @@ import {
   resolvePrefix,
   type Trial,
 } from "./store.js";
-import {
-  gitTargetIsCurrent,
-  gitTargetSupportsReleaseUpdates,
-  resolveTarget,
-  resolveTargetKind,
-  type UpdateTarget,
-} from "./target.js";
+import * as targets from "./target.js";
 
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
@@ -130,6 +124,9 @@ export async function prepareUpdate(params: {
   const prefix = resolvePrefix(env);
   const node = params.node ?? process.execPath;
   const recordStep = (step: UpdateRunStep) => recordUpdateRunStepAsync(params.runId, step, { env });
+  const completedStep = async (step: string, detail: string) => {
+    await recordStep({ step, status: "completed", detail });
+  };
   const recordPhase = (phase: UpdateRunPhase, patch: UpdateRunPhasePatch = {}) =>
     recordUpdateRunPhaseAsync(params.runId, phase, patch, { env });
   const finishRun = (result: FinishUpdateRunInput) =>
@@ -186,8 +183,8 @@ export async function prepareUpdate(params: {
   };
   const timedOut = () =>
     fail("timeout", "The update timed out before staging the release. Run the update again.");
-  const resolveCandidate = (options: Parameters<typeof resolveTarget>[0]) =>
-    resolveTarget(options).catch((error: unknown) => {
+  const resolveCandidate = (options: Parameters<typeof targets.resolveTarget>[0]) =>
+    targets.resolveTarget(options).catch((error: unknown) => {
       throw error instanceof UpdatePreMutationError
         ? error
         : new UpdatePreMutationError("no-target", `No update target: ${formatErrorMessage(error)}`);
@@ -213,7 +210,7 @@ export async function prepareUpdate(params: {
       await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
       const pin = params.gitPin;
-      let target: UpdateTarget | undefined;
+      let target: targets.UpdateTarget | undefined;
       let owner: Awaited<ReturnType<typeof readGitPinInstallation>>;
       if (pin) {
         target = await resolveCandidate({
@@ -301,7 +298,7 @@ export async function prepareUpdate(params: {
         ? ({ kind: "package" } as const)
         : await detectUpdateInstall(runningRoot);
       const packageInstall = install.kind === "package";
-      const targetKind = resolveTargetKind(install.kind, params.requestedChannel);
+      const targetKind = targets.resolveTargetKind(install.kind, params.requestedChannel);
       const residentPackage = packageInstall && (await hasReleaseUpdateOwner(env));
       if (packageInstall && !residentPackage && (await isNodeOnlyUpdateInstallation(env))) {
         return await fail(
@@ -324,9 +321,8 @@ export async function prepareUpdate(params: {
           return await fail("missing-tool", refusal.message, refusal.detail);
         }
       }
-      const releases = path.join(prefix, "releases");
-      const globalPackage =
-        targetKind === "package" && !runningRoot.startsWith(releases + path.sep);
+      const inReleases = runningRoot.startsWith(path.join(prefix, "releases") + path.sep);
+      const globalPackage = targetKind === "package" && !inReleases;
       const firstSwitch = params.firstDevSwitch;
       if (firstSwitch) {
         const servingPackage =
@@ -389,16 +385,11 @@ export async function prepareUpdate(params: {
           (firstSwitch?.devTarget && resolveDevUpdateTargetRevision(firstSwitch.devTarget)),
         timeoutMs: remainingMs(),
         staging: staging.path,
-        onReplaySkipped: async (detail) => {
-          await recordStep({ step: "prepare:local-replay", status: "completed", detail });
-        },
+        onReplaySkipped: (detail) => completedStep("prepare:local-replay", detail),
       });
+      const summary = { kind: target.kind, version: target.version };
       await recordPhase("staging", {
-        target: {
-          kind: target.kind,
-          version: target.version,
-          ...(target.kind === "git" ? { sha: target.sha } : {}),
-        },
+        target: target.kind === "git" ? { ...summary, sha: target.sha } : summary,
       });
       if (
         target.kind === "package" &&
@@ -415,7 +406,7 @@ export async function prepareUpdate(params: {
         !firstSwitch &&
         target.kind === "git" &&
         !(pin && params.sha && (superseded || serving.selection?.sourceRollback)) &&
-        (await gitTargetIsCurrent(target, servingSha, remainingMs()))
+        (await targets.gitTargetIsCurrent(target, servingSha, remainingMs()))
       ) {
         return await current(target.version);
       }
@@ -425,12 +416,11 @@ export async function prepareUpdate(params: {
           `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
         );
       }
+      const installation = { runningRoot, prefix, env };
       const checked = await preflight({
+        ...installation,
         target,
-        runningRoot,
-        prefix,
         node,
-        env,
         checkoutToCheck: firstSwitch && target.kind === "git" ? target.checkout : undefined,
       });
       if (!checked.ok) {
@@ -438,11 +428,9 @@ export async function prepareUpdate(params: {
       }
       await verifyServingRelease(serving, env);
       if (target.kind === "git") {
-        const supported = await gitTargetSupportsReleaseUpdates(
-          target.checkout,
-          target.sha,
-          remainingMs(),
-        ).catch(() => undefined);
+        const supported = await targets
+          .gitTargetSupportsReleaseUpdates(target.checkout, target.sha, remainingMs())
+          .catch(() => undefined);
         if (supported === undefined) {
           return await fail(
             "git-target-lookup-failed",
@@ -463,27 +451,15 @@ export async function prepareUpdate(params: {
           ...(status === "in_progress" ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
         });
       };
-      const prepared: PrepareResult =
+      const build = { staging: staging.path, node, timeoutMs: remainingMs(), onStep };
+      const prepared =
         target.kind === "git"
-          ? await prepareGit({
-              checkout: target.checkout,
-              runningRoot,
-              sha: target.sha,
-              replayedRoot: target.replayedRoot,
-              staging: staging.path,
-              node,
-              timeoutMs: remainingMs(),
-              onStep,
-            })
+          ? await prepareGit({ ...target, ...build, runningRoot })
           : await preparePackage({
-              spec: target.spec,
-              archivePath: target.archivePath,
-              staging: staging.path,
+              ...target,
+              ...build,
               npm: nodeNpm ? [nodeNpm] : resolveNpmCommand([]),
-              node,
-              timeoutMs: remainingMs(),
               env,
-              onStep,
             });
       if (!prepared.ok) {
         return await fail(
@@ -600,22 +576,16 @@ export async function prepareUpdate(params: {
       }
       const warnings: string[] = [];
       const { launcher, previous } = await attachLauncher({
-        prefix,
-        runningRoot,
+        ...installation,
         selected: serving.selection?.capture.target,
         convertService: globalPackage,
-        env,
         warn: (message) => warnings.push(message),
       });
       if (target.kind === "git" && target.checkout !== runningRoot) {
         await markForwarding(target.checkout, launcher, prefix);
       }
       if (warnings.length > 0) {
-        await recordStep({
-          step: "service-definition",
-          status: "completed",
-          detail: warnings.join("\n"),
-        });
+        await completedStep("service-definition", warnings.join("\n"));
       }
       if (servingVersion && (compareSemverStrings(servingVersion, prepared.version) ?? 0) > 0) {
         const schemas = await readReleaseSchemas(releaseRoot);
@@ -638,6 +608,17 @@ export async function prepareUpdate(params: {
             status: "failed",
             detail: `The npm entry could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
           });
+        }
+      }
+      if (install.kind === "git" && (serving.selection || inReleases)) {
+        try {
+          await waitForGitStarts(launcher, env, remainingMs());
+        } catch (error) {
+          return await fail(
+            "launcher-start-unverified",
+            "OpenClaw could not confirm that startup has finished. Wait for OpenClaw to start, then retry the update.",
+            formatErrorMessage(error),
+          );
         }
       }
       const record = await recordPhase("activating", {
@@ -672,10 +653,7 @@ export async function prepareUpdate(params: {
       if (superseded) {
         await interruptSuperseded(superseded);
       }
-      return {
-        status: "pending",
-        ...(firstSwitch ? { record } : {}),
-      };
+      return firstSwitch ? { status: "pending", record } : { status: "pending" };
     } catch (error) {
       if (error instanceof UpdatePreMutationError) {
         return await fail(error.reason, error.message);

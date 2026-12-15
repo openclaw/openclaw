@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -14,6 +15,7 @@ import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
+import * as gatewayLock from "../infra/gateway-lock.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { toPublicUpdateRun } from "../infra/update-run-record.js";
@@ -31,6 +33,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { runReleaseUpdateCli } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
+import { legacyLauncherSource } from "./legacy-launcher.test-support.js";
 import * as prepareGitModule from "./prepare-git.js";
 import { executable, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
@@ -865,6 +868,69 @@ describe("preparing the selected Git release", () => {
         expect((await fixture.git("-C", next, "rev-parse", "HEAD")).stdout.trim()).toBe(
           fixture.servingSha,
         );
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "keeps the pending release when a loaded Git launcher has not yet read the trial",
+    async () => {
+      const { prefix, serving, updater, targetSha } = await selectedRelease();
+      const launcher = path.join(prefix, "openclaw-launcher.mjs");
+      await fs.writeFile(launcher, legacyLauncherSource);
+      await fs.writeFile(path.join(serving, "dist", "index.js"), "");
+      const hold = path.join(root, "hold.cjs");
+      await fs.writeFile(
+        hold,
+        `const fs = require("node:fs");
+        const read = fs.readFileSync;
+        fs.readFileSync = (file, ...args) => {
+          if (file === ${JSON.stringify(path.join(prefix, "releases", ".trial"))}) {
+            fs.writeSync(1, "loaded");
+            fs.readSync(0, Buffer.alloc(1), 0, 1, null);
+          }
+          return read(file, ...args);
+        };`,
+      );
+      const child = spawn(node, ["--require", hold, launcher, "gateway"], {
+        env: { ...process.env, NODE_OPTIONS: "" },
+      });
+      const exited = once(child, "exit");
+      try {
+        expect(String(await Promise.race([once(child.stdout, "data"), exited]))).toBe("loaded");
+        const pid = child.pid;
+        assert(pid);
+        const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+        const resume = () => child.stdin.end("x");
+        vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity")
+          .mockResolvedValueOnce({
+            pid,
+            startTime: 0,
+            createdAt: new Date(0).toISOString(),
+            port: 18789,
+          })
+          .mockImplementationOnce(async () => {
+            resume();
+            await exited;
+            return undefined;
+          });
+        const result = await prepareUpdate({
+          runId,
+          runningRoot: updater,
+          runningVersion: targetVersion,
+          channel: "dev",
+          sha: targetSha,
+          node,
+        });
+        if (!child.stdin.writableEnded) {
+          resume();
+        }
+        expect((await exited)[0]).toBe(0);
+        expect(result.status).toBe("pending");
+        expect(await readTrial()).toMatchObject({ runId, phase: "pending", attempts: 0 });
+      } finally {
+        child.kill();
+        await exited;
       }
     },
   );

@@ -5,9 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
+import { resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
+import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { waitForGitStarts } from "./attach-launcher.js";
 import { writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
 import type { Trial } from "./store.js";
 
@@ -627,24 +631,55 @@ describe("resident update launcher", () => {
     expect((await run.exited)[0]).toBe(0);
   });
 
-  it("leaves a pending trial for another profile untouched", async () => {
-    const { state, prefix, launcher } = await fixture("ready();");
-    const trial = {
-      ...(await pending(prefix)),
-      config: path.join(state, ".openclaw", "openclaw.json"),
-    };
-    await writeTrial(trial, prefix);
-    const run = start(launcher, ["--profile", "other", "gateway", "run"], undefined, {
-      OPENCLAW_HOME: state,
-      OPENCLAW_PROFILE: "default",
-      OPENCLAW_STATE_DIR: "",
-      OPENCLAW_CONFIG_PATH: "",
-    });
-    await output(run.child, "READY", run.stdout);
-    expect(run.stdout()).toContain("READY null");
-    expect(run.stdout()).toContain("OLD");
-    expect(await readTrial(prefix)).toEqual(trial);
-  });
+  it.each(["argument", "environment"])(
+    "preserves trials without blocking updates for another profile selected by %s",
+    async (selector) => {
+      const { state, prefix, launcher } = await fixture(
+        "ready();",
+        "console.log('OLD', process.pid); ready();",
+      );
+      const trial = {
+        ...(await pending(prefix)),
+        config: path.join(state, ".openclaw", "openclaw.json"),
+      };
+      await writeTrial(trial, prefix);
+      const env = {
+        HOME: state,
+        OPENCLAW_HOME: "undefined",
+        OPENCLAW_PROFILE: "default",
+        OPENCLAW_STATE_DIR: "",
+        OPENCLAW_CONFIG_PATH: "",
+      };
+      const other = {
+        ...env,
+        OPENCLAW_STATE_DIR: path.join(state, ".openclaw-other"),
+        OPENCLAW_CONFIG_PATH: selector === "argument" ? "" : path.join(state, "rescue.json"),
+      };
+      const run =
+        selector === "argument"
+          ? start(launcher, ["--profile", "other", "gateway", "run"], undefined, env)
+          : start(launcher, ["gateway", "run"], undefined, other);
+      await output(run.child, "READY", run.stdout);
+      expect(run.stdout()).toContain("READY null");
+      expect(run.stdout()).toContain("OLD");
+      const pid = Number(/OLD (\d+)/u.exec(run.stdout())?.[1]);
+      const { ownerLockPath, configPath } = resolveGatewayLockPaths(other);
+      await fs.mkdir(path.dirname(ownerLockPath), { recursive: true });
+      await fs.writeFile(
+        ownerLockPath,
+        JSON.stringify({
+          pid,
+          configPath,
+          port: 18789,
+          createdAt: new Date().toISOString(),
+          startTime: getFileLockProcessStartTime(pid),
+          processNamespace: readGatewayLockProcessNamespace(),
+        }),
+      );
+      await waitForGitStarts(launcher, env, 5_000);
+      expect(await readTrial(prefix)).toEqual(trial);
+    },
+  );
 
   it("does not count attempts, commit, or roll back when another Gateway uses the trial slot", async () => {
     const { state, prefix, launcher, clock } = await fixture(`

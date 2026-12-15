@@ -138,6 +138,16 @@ export function resolveGitReleaseEntrypointForForwardingTree(
   } catch {
     return null;
   }
+  const launcher = readGitReleaseForwardingLauncher(root, checkDeadline);
+  if (!launcher) {
+    return null;
+  }
+  const release = resolveGitReleaseEntrypointForLauncher(launcher, checkDeadline);
+  checkDeadline?.();
+  return release && fs.existsSync(release) ? release : null;
+}
+
+export function readGitReleaseForwardingLauncher(root: string, checkDeadline?: () => void) {
   checkDeadline?.();
   if (!fs.existsSync(path.join(root, "release-launcher-forward.mjs"))) {
     return null;
@@ -161,9 +171,7 @@ export function resolveGitReleaseEntrypointForForwardingTree(
       return null;
     }
     checkDeadline?.();
-    const release = resolveGitReleaseEntrypointForLauncher(launcher, checkDeadline);
-    checkDeadline?.();
-    return release && fs.existsSync(release) ? release : null;
+    return launcher;
   }
   return null;
 }
