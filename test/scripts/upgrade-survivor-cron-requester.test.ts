@@ -8,6 +8,7 @@ import {
   classifyOccurrence,
   matrixCells,
   matrixJob,
+  matrixPluginSource,
   readRefusalCauses,
   relayPlan,
   relayWitness,
@@ -635,7 +636,7 @@ it("builds every roles, requester, target and payload cell once with its creatio
   expect(surface("gateway-owner", "main")).toBe("cli");
   expect(surface("gateway-owner", "session")).toBe("control-ui-chat-tool");
   expect(surface("channel", "isolated")).toBe("telegram-chat-tool");
-  expect(surface("none", "main")).toBe("subagent-chat-tool");
+  expect(surface("none", "main")).toBe("plugin-service");
   const trigger = cells.find((cell) => cell.payload === "trigger" && cell.target === "session")!;
   const job = matrixJob(trigger, "agent:main:dashboard:abc");
   expect(job.sessionTarget).toBe("session:agent:main:dashboard:abc");
@@ -687,6 +688,61 @@ it.each([
   [{}, "unknown"],
 ])("reads the requester a stored job resolves to (%#)", (job, kind) => {
   expect(storedRequesterKind(job)).toBe(kind);
+});
+
+it("schedules inbox jobs from the installed plugin's Gateway service", async () => {
+  const root = tempDirs.make("cron-matrix-plugin-");
+  const entry = path.join(root, "index.mjs");
+  const source = matrixPluginSource.replace(
+    /^import \{ definePluginEntry \} from .*$/mu,
+    "const definePluginEntry = (entry) => entry;",
+  );
+  expect(source).not.toBe(matrixPluginSource);
+  writeFileSync(entry, source);
+  const plugin = (await import(entry)).default;
+  let service: { start: (ctx: unknown) => void; stop: () => void } | undefined;
+  plugin.register({ registerService: (value: typeof service) => (service = value) });
+  const added: unknown[] = [];
+  const cron = {
+    add: async (job: { name: string }) => {
+      added.push(job);
+      if (job.name === "bad") {
+        throw new Error("refused");
+      }
+      return { id: `job-${added.length}` };
+    },
+  };
+  const inbox = path.join(root, "cron-matrix-plugin");
+  mkdirSync(inbox, { recursive: true });
+  writeFileSync(
+    path.join(inbox, "requests.json"),
+    JSON.stringify({ a: { name: "good" }, b: { name: "bad" } }),
+  );
+  const previous = process.env.OPENCLAW_STATE_DIR;
+  process.env.OPENCLAW_STATE_DIR = root;
+  try {
+    service!.start({ getCron: () => cron, stateDir: root });
+    await expect
+      .poll(() => {
+        try {
+          return JSON.parse(readFileSync(path.join(inbox, "results.json"), "utf8"));
+        } catch {
+          return undefined;
+        }
+      })
+      .toEqual({ ready: true, a: { jobId: "job-1" }, b: { error: "refused" } });
+  } finally {
+    service!.stop();
+    if (previous === undefined) {
+      delete process.env.OPENCLAW_STATE_DIR;
+    } else {
+      process.env.OPENCLAW_STATE_DIR = previous;
+    }
+  }
+  expect(added).toEqual([
+    { agentId: "main", name: "good" },
+    { agentId: "main", name: "bad" },
+  ]);
 });
 
 it("calls only offered tools and records the rest as not offered", () => {
@@ -834,7 +890,7 @@ it("fails the matrix when a cell was not built the way its row claims", () => {
   ]);
   expect(report.text.split("\n")[0]).toBe("ran-on-12.11 & refused-after-upgrade = 0");
   expect(report.text).toContain("harness misses = 1");
-  expect(report.text).toContain("| subagent-chat-tool | profile | admitted (harness miss:");
+  expect(report.text).toContain("| plugin-service | profile | admitted (harness miss:");
   expect(report.failed).toBe(true);
 });
 
@@ -856,6 +912,7 @@ it.skipIf(process.platform === "win32").each([0, 1])(
         `set -eu
 SCENARIO=cron-requester-admission
 baseline_version=2026.12.11
+OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT="$UNIT_ROOT"
 ARTIFACT_ROOT="$UNIT_ROOT"
 BASELINE_DOCTOR_LOG="$UNIT_ROOT/doctor.log"
 COMMAND_TIMEOUT=900s
@@ -881,6 +938,7 @@ echo unreachable >>"$UNIT_ROOT/events"`,
     expect(events).toEqual([
       "cron-matrix-published-package unset",
       "cron-matrix-configure unset",
+      "cron-matrix-plugin-install unset",
       "cron-matrix-baseline-doctor unset",
       "cron-matrix-baseline-start 0",
       "cron-matrix-baseline-seed unset",

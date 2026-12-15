@@ -791,6 +791,7 @@ function matrixPaths(p) {
     secrets: path.join(p.state, "cron-matrix-secrets.json"),
     service: path.join(dir, "service.json"),
     fixture: path.join(dir, "fixture.json"),
+    plugin: path.join(p.state, "cron-matrix-plugin"),
   };
 }
 export function creationSurface(requester, target) {
@@ -798,7 +799,7 @@ export function creationSurface(requester, target) {
     return "telegram-chat-tool";
   }
   if (requester === "none") {
-    return "subagent-chat-tool";
+    return "plugin-service";
   }
   if (requester === "member-profile" || target === "current" || target === "session") {
     return "control-ui-chat-tool";
@@ -1092,6 +1093,88 @@ function configureMatrix(p) {
     update: { checkOnStart: false },
     cron: { enabled: true },
   });
+  writeMatrixPlugin(path.join(p.runtime, "cron-matrix-plugin"));
+}
+const matrixPluginId = "cron-matrix-scheduler";
+export const matrixPluginSource = `import fs from "node:fs";
+import path from "node:path";
+import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+
+export default definePluginEntry({
+  id: "${matrixPluginId}",
+  name: "Cron matrix scheduler",
+  description: "Schedules the automations listed in its inbox from its Gateway service.",
+  register(api) {
+    let timer;
+    api.registerService({
+      id: "${matrixPluginId}",
+      start(ctx) {
+        const dir = path.join(process.env.OPENCLAW_STATE_DIR || ctx.stateDir, "cron-matrix-plugin");
+        fs.mkdirSync(dir, { recursive: true });
+        const read = (name) => {
+          try {
+            return JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+          } catch {
+            return {};
+          }
+        };
+        const write = (name, value) => {
+          const file = path.join(dir, name);
+          fs.writeFileSync(file + ".tmp", JSON.stringify(value));
+          fs.renameSync(file + ".tmp", file);
+        };
+        let busy = false;
+        const tick = async () => {
+          if (busy) return;
+          busy = true;
+          try {
+            const results = read("results.json");
+            const cron = ctx.getCron?.();
+            results.ready = Boolean(cron);
+            for (const [id, job] of Object.entries(cron ? read("requests.json") : {})) {
+              if (results[id]) continue;
+              try {
+                const created = await cron.add({ agentId: "main", ...job });
+                const jobId = created?.id ?? created?.job?.id;
+                results[id] = jobId ? { jobId } : { error: JSON.stringify(created).slice(0, 300) };
+              } catch (error) {
+                results[id] = { error: String(error?.message ?? error).slice(0, 300) };
+              }
+            }
+            write("results.json", results);
+          } finally {
+            busy = false;
+          }
+        };
+        timer = setInterval(() => void tick(), 500);
+      },
+      stop() {
+        clearInterval(timer);
+      },
+    });
+  },
+});
+`;
+function writeMatrixPlugin(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  writeJson(path.join(dir, "package.json"), {
+    name: `openclaw-${matrixPluginId}`,
+    version: "1.0.0",
+    type: "module",
+    openclaw: {
+      extensions: ["./index.js"],
+      compat: { pluginApi: `>=${matrixBaseline}`, minGatewayVersion: matrixBaseline },
+    },
+  });
+  writeJson(path.join(dir, "openclaw.plugin.json"), {
+    id: matrixPluginId,
+    name: "Cron matrix scheduler",
+    description: "Schedules the automations listed in its inbox from its Gateway service.",
+    categories: ["scheduling"],
+    activation: { onStartup: true },
+    configSchema: { type: "object", additionalProperties: false },
+  });
+  fs.writeFileSync(path.join(dir, "index.js"), matrixPluginSource);
 }
 async function readBody(req) {
   const chunks = [];
@@ -1160,7 +1243,6 @@ async function serveMatrix(p) {
     effects: {},
     witness: {},
     hello: {},
-    spawn: {},
     lastResults: {},
     telegram: { calls: {}, sent: [] },
   };
@@ -1183,11 +1265,7 @@ async function serveMatrix(p) {
             observation.hello[name] = (observation.hello[name] ?? 0) + 1;
           }
         }
-        const spawn = /^CRM-SPAWN:([\w.-]+)/mu.exec(prompt)?.[1];
-        if (spawn) {
-          observation.spawn[spawn] = results.map((result) => clip(result, 300));
-        }
-        const create = spawn ? undefined : /CRM-CREATE:([\w.-]+)/u.exec(prompt)?.[1];
+        const create = /CRM-CREATE:([\w.-]+)/u.exec(prompt)?.[1];
         if (create && outcomes && offered.size > 0) {
           observation.create[create] = outcomes;
         }
@@ -1436,6 +1514,23 @@ function cliCreate(cell, job, secrets) {
   }
   return createdId(run.stdout.slice(run.stdout.indexOf("{")));
 }
+async function pluginCreate(m, id, job) {
+  const requests = path.join(m.plugin, "requests.json");
+  fs.mkdirSync(m.plugin, { recursive: true });
+  writeJson(requests, { ...(fs.existsSync(requests) ? readJson(requests) : {}), [id]: job });
+  const result = await until(
+    () => {
+      try {
+        return readJson(path.join(m.plugin, "results.json"))[id];
+      } catch {
+        return undefined;
+      }
+    },
+    `Scheduler plugin did not handle ${id}`,
+    60_000,
+  );
+  return result.jobId ? { jobId: result.jobId } : { error: clip(result.error) };
+}
 async function requesterSession(ctx, requester, open) {
   try {
     ctx.sessions[requester] = await open();
@@ -1458,25 +1553,22 @@ async function createCell(ctx, cell) {
     if (cell.surface === "cli") {
       return cliCreate(cell, job, ctx.secrets);
     }
+    if (cell.surface === "plugin-service") {
+      return await pluginCreate(ctx.m, cell.id, job);
+    }
     const create = [
       `CRM-CREATE:${cell.id}`,
       toolLine("automations", { action: "plan", names: [job.name] }),
       toolLine("automations", { action: "add", job }),
     ].join("\n");
-    const message =
-      cell.surface === "subagent-chat-tool"
-        ? [`CRM-SPAWN:${cell.id}`, toolLine("sessions_spawn", { task: create, mode: "run" })].join(
-            "\n",
-          )
-        : create;
-    if (cell.surface === "control-ui-chat-tool" || cell.surface === "subagent-chat-tool") {
+    if (cell.surface === "control-ui-chat-tool") {
       await matrixCall(ctx.clients[cell.requester], "chat.send", {
         sessionKey: ctx.sessions[cell.requester],
         idempotencyKey: `create-${cell.id}`,
-        message,
+        message: create,
       });
     } else {
-      await telegramInject(message);
+      await telegramInject(create);
     }
     const results = await until(
       () => {
@@ -1490,10 +1582,9 @@ async function createCell(ctx, cell) {
   } catch (error) {
     const service = readJson(ctx.m.service);
     const sent = service.telegram.sent.at(-1)?.text;
-    const spawned = service.spawn[cell.id];
     return {
       error: clip(
-        `${error instanceof Error ? error.message : String(error)}${cell.requester === "channel" && sent ? ` (bot said: ${sent})` : ""}${spawned ? ` (spawn: ${spawned.join(" | ") || "no tool result"})` : ""}`,
+        `${error instanceof Error ? error.message : String(error)}${cell.requester === "channel" && sent ? ` (bot said: ${sent})` : ""}`,
         500,
       ),
       harness: error?.code !== "ERR_ASSERTION",
@@ -1627,12 +1718,16 @@ async function seedMatrix(p, packageRoot) {
         "Telegram DM session was not listed",
       );
     });
-    ctx.clients.none = ctx.sentinel;
-    await requesterSession(
-      ctx,
-      "none",
-      async () => (await matrixCall(ctx.sentinel, "sessions.create", { agentId: "main" })).key,
-    );
+    await requesterSession(ctx, "none", async () => {
+      await until(() => {
+        try {
+          return readJson(path.join(m.plugin, "results.json")).ready === true;
+        } catch {
+          return false;
+        }
+      }, "Installed scheduler plugin service did not get the Gateway scheduler");
+      return (await matrixCall(ctx.sentinel, "sessions.create", { agentId: "main" })).key;
+    });
     writeJson(m.fixture, fixture);
     for (const cell of matrixCells(lane)) {
       fixture.cells.push({ ...cell, created: await createCell(ctx, cell) });
