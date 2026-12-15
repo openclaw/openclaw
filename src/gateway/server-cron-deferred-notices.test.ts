@@ -323,6 +323,7 @@ it.each([
   "empty scratch",
   "continuation",
   "interrupted",
+  "interrupted scheduled edit",
   "interrupted force",
   "interrupted edit",
 ])("handles overdue overflow after a one-shot is corrected (%s)", async (mode) => {
@@ -546,7 +547,7 @@ it.each([
         cron.update(job.id, { schedule: { kind: "at", at }, enabled: true }),
       ).rejects.toThrow("edit rejected");
       expect(cron.getJob(job.id)?.enabled).toBe(false);
-    } else if (mode === "interrupted") {
+    } else if (mode === "interrupted" || mode === "interrupted scheduled edit") {
       const store = noticeStore(job.id);
       const prior = (await store.entries()).find(({ value }) => value.text === b);
       expect.assert(prior);
@@ -563,22 +564,28 @@ it.each([
       cron.stop();
       await cron.waitForIdle();
       const followUp = now + 300_000;
-      await writeCronStoreSnapshot({
-        storePath: resolveDefaultCronStorePath(process.env),
-        jobs: [
-          {
-            ...stopped,
-            enabled: true,
-            state: {
-              lastRunAtMs: now,
-              lastRunStatus: "ok",
-              nextRunAtMs: followUp,
-              pacedNextRunAtMs: followUp,
-              runningAtMs: followUp,
-            },
-          },
-        ],
-      });
+      const storePath = resolveDefaultCronStorePath(process.env);
+      const pending = {
+        ...stopped,
+        enabled: true,
+        state: {
+          lastRunAtMs: now,
+          lastRunStatus: "ok" as const,
+          nextRunAtMs: followUp,
+          pacedNextRunAtMs: followUp,
+        },
+      };
+      if (mode === "interrupted scheduled edit") {
+        const { queueStore, scheduled } = await import("../cron/store/run-queue.test-support.js");
+        const queue = await queueStore(storePath, [pending], followUp);
+        await queue.request([scheduled(storePath, pending, followUp)]);
+        expect((await queue.drain()).launches).toHaveLength(1);
+      } else {
+        await writeCronStoreSnapshot({
+          storePath,
+          jobs: [{ ...pending, state: { ...pending.state, runningAtMs: followUp } }],
+        });
+      }
       now = followUp + 120_000;
       cron = createCron(gateway());
       await cron.start();
@@ -587,6 +594,10 @@ it.each([
         notBeforeRunAtMs: priorDeadline,
         overflowForJobCreatedAtMs: job.createdAtMs,
       });
+      if (mode === "interrupted scheduled edit") {
+        expect(cron.getJob(job.id)?.enabled).toBe(true);
+        await cron.update(job.id, { state: { lastError: "updated" } });
+      }
     } else if (mode.startsWith("interrupted")) {
       const next = start + 2 * day;
       await cron.update(job.id, { schedule, enabled: true });
@@ -717,6 +728,10 @@ it.each([
     await cron.run(job.id, "due");
     now += day;
     await cron.run(job.id, "due");
+    if (mode === "interrupted scheduled edit") {
+      expect(turns).toEqual([[a], [], ["future"], []]);
+      return;
+    }
     const discarded = mode === "unread" || mode === "disable" || mode.startsWith("interrupted");
     expect(turns).toEqual([[a], [], discarded ? [] : [b], mode === "continuation" ? [c] : []]);
   } finally {
