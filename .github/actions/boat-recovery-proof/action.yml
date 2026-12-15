@@ -1,0 +1,47 @@
+name: Synthetic Boat recovery receipts
+description: Produce public fixture identities for the temporary recovery proof.
+inputs:
+  role:
+    description: Allocation role
+    required: true
+  emit-vm:
+    description: Upload the VM fixture
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PROBE_ROLE: ${{ inputs.role }}
+      run: |
+        node <<'NODE'
+        const { createHash } = require("node:crypto");
+        const fs = require("node:fs");
+        const path = require("node:path");
+        const role = process.env.PROBE_ROLE;
+        const hash = createHash("sha256").update([
+          process.env.GITHUB_REPOSITORY, process.env.GITHUB_WORKFLOW_REF,
+          process.env.GITHUB_RUN_ID, process.env.GITHUB_RUN_ATTEMPT, role,
+        ].join("\n")).digest("hex");
+        const leaseID = `cbx_${hash.slice(0, 12)}`;
+        fs.writeFileSync(path.join(process.env.RUNNER_TEMP, `boat-${role}-vm.json`), JSON.stringify({
+          leaseID, id: "bx_recoveryproof", createdAt: "2026-12-15T00:00:00Z",
+        }));
+        fs.writeFileSync(path.join(process.env.RUNNER_TEMP, `boat-${role}-runner.json`), JSON.stringify({
+          version: 1, leaseID, scope: "orgs/openclaw", runnerID: 941,
+          name: `release-${role}-${hash.slice(0, 20)}`,
+        }));
+        NODE
+    - if: inputs.emit-vm == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ format('boat-release-{0}-{1}-{2}-vm', github.run_id, github.run_attempt, inputs.role) }}
+        path: ${{ format('{0}/boat-{1}-vm.json', runner.temp, inputs.role) }}
+        if-no-files-found: error
+        retention-days: 1
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ format('boat-release-{0}-{1}-{2}-runner', github.run_id, github.run_attempt, inputs.role) }}
+        path: ${{ format('{0}/boat-{1}-runner.json', runner.temp, inputs.role) }}
+        if-no-files-found: error
+        retention-days: 1

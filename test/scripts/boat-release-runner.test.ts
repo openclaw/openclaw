@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHmac } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -129,7 +130,16 @@ if (args.includes("deletion")) {
     rmSync(join(root, "boat-" + role + "-runner.json"), { force: true });
     writeFileSync(output, "");
   };
-  return { run, value, calls, history, freshJob, output };
+  return { run, value, calls, history, freshJob, output, root };
+}
+
+function authenticatedFixtureReceipt<T>(receipt: T) {
+  return {
+    receipt,
+    signature: createHmac("sha256", "fixture-secret")
+      .update(JSON.stringify(["openclaw-boat-receipt-v1", "f".repeat(40), receipt]))
+      .digest("hex"),
+  };
 }
 
 function priorAllocationJob() {
@@ -159,7 +169,7 @@ function recoveryFixture() {
     expired: false,
     workflow_run: { id: 123, head_sha: "f".repeat(40) },
     file: `boat-decision-${kind}.json`,
-    receipt: JSON.parse(f.value(kind)),
+    receipt: authenticatedFixtureReceipt(JSON.parse(f.value(kind))),
   }));
   const job = priorAllocationJob();
   const history = {
@@ -178,6 +188,57 @@ linuxRunnerTest("does not query earlier allocations on a first attempt", () => {
   const f = fixture();
   expect(f.run("recover").status).toBe(0);
   expect(f.calls()).toEqual([]);
+});
+
+linuxRunnerTest("seals each validated receipt without exposing the hosted key", () => {
+  const f = fixture();
+  expect(f.run("provision").status).toBe(0);
+  expect(f.run("register", { BOAT_VM_RECEIPT: f.value("vm") }).status).toBe(0);
+  for (const kind of ["vm", "runner"] as const) {
+    const receipt = f.value(kind);
+    const result = f.run(`seal-${kind}`, {
+      [kind === "vm" ? "BOAT_VM_RECEIPT" : "BOAT_RUNNER_RECEIPT"]: receipt,
+    });
+    expect(result.status).toBe(0);
+    const file = join(f.root, `boat-decision-${kind}.json`);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(
+      authenticatedFixtureReceipt(JSON.parse(receipt)),
+    );
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(`${result.stdout}${result.stderr}`).not.toContain("fixture-secret");
+  }
+});
+
+linuxRunnerTest("refuses unsigned workflow artifacts before resource cleanup", () => {
+  const f = recoveryFixture();
+  for (const artifact of f.history.artifacts) {
+    artifact.receipt = artifact.receipt.receipt;
+  }
+  const result = f.recover();
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("not authenticated");
+  expect(f.calls().some((args) => args.includes("delete") || args[1] === "unregister")).toBe(false);
+});
+
+linuxRunnerTest.each(["vm", "runner"])("refuses a forged %s artifact", (kind) => {
+  const f = recoveryFixture();
+  const artifact = expectDefined(
+    f.history.artifacts.find((candidate) => candidate.name.endsWith(`-${kind}`)),
+    "Artifact",
+  );
+  artifact.receipt.receipt = { ...artifact.receipt.receipt, injected: true };
+  const result = f.recover();
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("not authenticated");
+  expect(f.calls().some((args) => args.includes("delete") || args[1] === "unregister")).toBe(false);
+});
+
+linuxRunnerTest("refuses artifact authentication after the hosted key changes", () => {
+  const f = recoveryFixture();
+  const result = f.recover("2", { BOAT_API_KEY: "rotated-fixture-key" });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("not authenticated");
+  expect(f.calls().some((args) => args.includes("delete") || args[1] === "unregister")).toBe(false);
 });
 
 linuxRunnerTest("reconciles old receipts before a replacement can be allocated", () => {
@@ -274,7 +335,7 @@ linuxRunnerTest.each([false, true])(
     const runner = expectDefined(
       f.history.artifacts.find((artifact) => artifact.name.endsWith("-runner")),
       "Runner receipt",
-    ).receipt;
+    ).receipt.receipt;
     f.history.artifacts = f.history.artifacts.filter((artifact) => artifact.name.endsWith("-vm"));
     f.history.runners = registered ? [{ name: runner.name }] : [];
     const result = f.recover();
@@ -298,7 +359,10 @@ linuxRunnerTest.each(["expired", "different-head", "different-job-head", "differ
       f.job.head_sha = "e".repeat(40);
     }
     if (mode === "different-lease") {
-      artifact.receipt.leaseID = "cbx_other";
+      artifact.receipt = authenticatedFixtureReceipt({
+        ...artifact.receipt.receipt,
+        leaseID: "cbx_other",
+      });
     }
     const result = f.recover();
     expect(result.status).not.toBe(0);

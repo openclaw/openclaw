@@ -459,6 +459,11 @@ runner registration; a registration failure still uploads any validated runner
 receipt it produced. Download receipts from the original attempt when recovery
 needs its allocation identity. An interrupted or failed upload can leave no
 artifact, so artifact absence does not prove that no resource was created.
+The hosted provisioner authenticates each artifact receipt with an HMAC using
+the existing Boat API key and source SHA. Recovery verifies it before resource
+cleanup because other jobs in the run can upload artifacts. A missing or invalid
+signature, including after rotating the Boat key, requires manual reconciliation
+and a new workflow run. Same-run cleanup still uses the original job outputs.
 
 Before a nightly retry allocates another runner, its hosted recovery step checks
 all earlier attempts. An allocation step that never started needs no cleanup.

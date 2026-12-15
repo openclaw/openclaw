@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -16,11 +17,11 @@ import { fileURLToPath } from "node:url";
 
 const [command, role] = process.argv.slice(2);
 if (
-  !["recover", "provision", "register", "cleanup"].includes(command) ||
+  !["recover", "provision", "register", "cleanup", "seal-vm", "seal-runner"].includes(command) ||
   !["decision", "drain", "nightly"].includes(role)
 ) {
   throw new Error(
-    "Usage: boat-release-runner.mjs recover|provision|register|cleanup decision|drain|nightly",
+    "Usage: boat-release-runner.mjs recover|provision|register|cleanup|seal-vm|seal-runner decision|drain|nightly",
   );
 }
 const env = process.env;
@@ -136,6 +137,34 @@ function runnerReceipt(text, expected = { leaseID, label }) {
   return receipt;
 }
 
+function receiptSignature(receipt) {
+  if (!env.BOAT_API_KEY || !env.GITHUB_SHA) {
+    throw new Error("Authenticating Boat receipts requires the hosted Boat key and source SHA.");
+  }
+  return createHmac("sha256", env.BOAT_API_KEY)
+    .update(JSON.stringify(["openclaw-boat-receipt-v1", env.GITHUB_SHA, receipt]))
+    .digest("hex");
+}
+
+function authenticateReceipt(text, kind, previous) {
+  const envelope = JSON.parse(text);
+  if (
+    !envelope ||
+    Object.keys(envelope).toSorted().join(",") !== "receipt,signature" ||
+    typeof envelope.signature !== "string" ||
+    !/^[a-f0-9]{64}$/.test(envelope.signature) ||
+    !timingSafeEqual(
+      Buffer.from(envelope.signature, "hex"),
+      Buffer.from(receiptSignature(envelope.receipt), "hex"),
+    )
+  ) {
+    throw new Error(
+      `Original Boat ${kind} receipt for attempt ${previous} is not authenticated; reconcile that allocation and start a new workflow run.`,
+    );
+  }
+  return JSON.stringify(envelope.receipt);
+}
+
 function githubCollection(endpoint, field, token) {
   const result = run("gh", ["api", "--paginate", "--slurp", endpoint], 60_000, undefined, {
     ...childEnv,
@@ -205,7 +234,7 @@ function downloadReceipt(artifact, kind, root, previous) {
   if (!stat.isFile() || stat.size > 4096) {
     throw new Error(`Original Boat ${kind} receipt is not a bounded regular file.`);
   }
-  return readFileSync(path, "utf8");
+  return authenticateReceipt(readFileSync(path, "utf8"), kind, previous);
 }
 
 function recover() {
@@ -318,7 +347,18 @@ function recover() {
   }
 }
 
-if (command === "recover") {
+if (command === "seal-vm" || command === "seal-runner") {
+  const kind = command === "seal-vm" ? "vm" : "runner";
+  const receipt =
+    kind === "vm"
+      ? vmReceipt(env.BOAT_VM_RECEIPT || "null")
+      : runnerReceipt(env.BOAT_RUNNER_RECEIPT || "null");
+  const path = join(env.RUNNER_TEMP, `boat-${role}-${kind}.json`);
+  writeFileSync(path, JSON.stringify({ receipt, signature: receiptSignature(receipt) }), {
+    mode: 0o600,
+  });
+  chmodSync(path, 0o600);
+} else if (command === "recover") {
   recover();
 } else if (command === "provision") {
   const smallNightly = role === "nightly";
