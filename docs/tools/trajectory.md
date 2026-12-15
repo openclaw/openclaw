@@ -135,7 +135,7 @@ OpenClaw compacts the trace and in backups made before then. Use the export
 command to inspect or share a session.
 </Warning>
 
-Runs older than 14 days are removed. After that, the oldest runs are removed until
+Runs older than `session.maintenance.trajectoryMaxAge` (14 days by default) are removed. After that, the oldest runs are removed until
 the total fits `session.maintenance.trajectoryMaxBytes` (512 MiB by default). A
 Gateway crash can lose the most recent events.
 

@@ -62,6 +62,7 @@ export function createMemoryTrajectoryRuntimeSink(
           type: "session.trajectory.append",
           input: {
             ...input,
+            maxAgeMs: params.readRetentionPolicy?.().maxAgeMs,
             maxGlobalRuntimeBytes: params.readRetentionPolicy?.().maxGlobalRuntimeBytes,
           },
         },
