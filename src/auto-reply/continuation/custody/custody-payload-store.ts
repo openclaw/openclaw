@@ -208,7 +208,7 @@ export async function transferContinuationCustodyPayloadOwnership(
   ).write(payloadPath(attachmentId), text, {
     atomic: true,
     private: true,
-    durable: "file",
+    durable: true,
   });
   return "transferred";
 }

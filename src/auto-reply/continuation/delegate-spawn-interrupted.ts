@@ -77,7 +77,7 @@ function interruptedNoticeSource(
 
 class StaleRequesterOccurrenceError extends Error {
   constructor() {
-    super("requester occurrence changed before notice settlement commit");
+    super("requester occurrence mismatch at settlement commit");
     this.name = "StaleRequesterOccurrenceError";
   }
 }
