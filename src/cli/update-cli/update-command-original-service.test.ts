@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, aroundEach, beforeEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
 import { readConfigFileSnapshot } from "../../config/io.runtime.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -589,9 +590,12 @@ it.for([
       );
     }
     if (scenario === "schema-newer") {
-      expect(
+      assert(newerAgentBytes !== undefined, "Expected the captured agent database");
+      expectBytesEqual(
         await fs.readFile(resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env })),
-      ).toEqual(newerAgentBytes);
+        newerAgentBytes,
+        "agent database after refused recovery",
+      );
     } else {
       expect(
         loadSessionEntryReadOnly({
@@ -612,8 +616,11 @@ it.for([
     expect(execution).not.toHaveProperty("updateRecoveryBackup");
     if (scenario === "schema-newer") {
       // Do not reopen the newer schema using this runtime to make an assertion.
-      expect(await fs.readFile(resolveOpenClawStateSqlitePath(state.env))).toEqual(
+      assert(newerSharedBytes !== undefined, "Expected the captured shared database");
+      expectBytesEqual(
+        await fs.readFile(resolveOpenClawStateSqlitePath(state.env)),
         newerSharedBytes,
+        "shared database after refused recovery",
       );
     } else {
       expect(
@@ -666,7 +673,11 @@ it("refuses B ledger admission independently from compatible service A state", a
       pendingRecoveryReason: expect.any(String),
       result: { status: "error", recovery: { serviceRestartSafe: false } },
     });
-    expect(await fs.readFile(resolveOpenClawStateSqlitePath(parentEnv))).toEqual(parentBytes);
+    expectBytesEqual(
+      await fs.readFile(resolveOpenClawStateSqlitePath(parentEnv)),
+      parentBytes,
+      "parent database after refused recovery",
+    );
   });
   expect(mocks.restart).not.toHaveBeenCalled();
 });
