@@ -129,6 +129,8 @@ function AttachmentTile(props: {
     Boolean(
       props.entry.preparation || (props.entry.errorMessage && att().mimeType.startsWith("video/")),
     );
+  const compressionLabel = () =>
+    t(failed() ? "chat.attachments.retryCompression" : "chat.attachments.compressToFit");
   const failureLabel = () =>
     t(props.entry.errorMessage ?? "chat.attachments.readFailed", {
       names: att().fileName ?? t("chat.attachments.attachedFile"),
@@ -178,17 +180,16 @@ function AttachmentTile(props: {
                         <button
                           type="button"
                           class="chat-attachment-compress"
+                          aria-label={
+                            failed()
+                              ? `${compressionLabel()}: ${att().fileName?.trim() || t("chat.attachments.attachedFile")}`
+                              : undefined
+                          }
                           title={failed() ? undefined : t("chat.attachments.compressionHint")}
                           disabled={props.controls.disabled}
                           onClick={() => props.entry.read.compress?.()}
                         >
-                          <span>
-                            {t(
-                              failed()
-                                ? "chat.attachments.retryCompression"
-                                : "chat.attachments.compressToFit",
-                            )}
-                          </span>
+                          <span>{compressionLabel()}</span>
                         </button>
                       </span>
                     )

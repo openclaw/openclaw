@@ -213,10 +213,14 @@ suite.define(() => {
           });
         });
         await page.goto(suite.server.baseUrl + "chat");
-        await page.locator(".agent-chat__composer-combobox textarea").fill("Keep this draft.");
-        const expectError = async (error: string) => {
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        const draft = "Keep this draft.";
+        await composer.fill(draft);
+        const expectError = async (name: string, error: string) => {
           await expect.poll(() => button(page, "Send message").isEnabled()).toBe(true);
-          const tile = page.locator(".chat-attachment-thumb--error");
+          const tile = page
+            .locator(".chat-attachment-thumb--error")
+            .filter({ has: button(page, `Remove ${name}`) });
           const status = tile.getByRole("status");
           await status.waitFor();
           expect(await status.count()).toBe(1);
@@ -224,26 +228,37 @@ suite.define(() => {
           const bounds = await status.boundingBox();
           expect(bounds?.width).toBeGreaterThan(8);
           expect(bounds?.height).toBeGreaterThan(8);
-          await button(page, "Retry compression").waitFor();
+          const retryName = `Retry compression: ${name}`;
+          const retry = tile.getByRole("button", { name: retryName, exact: true });
+          await retry.waitFor();
+          expect(await button(page, retryName).count()).toBe(1);
+          expect(await retry.textContent()).toBe("Retry compression");
           expect(await page.locator(".app-toast").count()).toBe(0);
-          expect(await page.locator(".agent-chat__composer-combobox textarea").inputValue()).toBe(
-            "Keep this draft.",
-          );
+          expect(await composer.inputValue()).toBe(draft);
         };
         await upload(page, "invalid.mp4", Buffer.alloc(256 * 1024));
         await button(page, "Compress to fit").click();
-        await expectError("Couldn’t compress this video. Try again.");
-        await button(page, "Remove invalid.mp4").click();
-        expect(await page.locator(".chat-attachment-thumb--error").count()).toBe(0);
+        const invalidReason = "Couldn’t compress this video. Try again.";
+        await expectError("invalid.mp4", invalidReason);
         await upload(page, "unsupported.mp4");
         await button(page, "Compress to fit").click();
         await expectError(
+          "unsupported.mp4",
           "This browser can’t compress this video. Attach a smaller video instead.",
         );
+        expect(await page.locator(".chat-attachment-thumb--error").count()).toBe(2);
+        expect(await button(page, "Retry compression").count()).toBe(0);
         unavailable = false;
-        await button(page, "Retry compression").click();
-        await page.locator(".chat-attachment-thumb--preparation").waitFor({ state: "detached" });
-        await button(page, "Remove unsupported.mp4").waitFor();
+        await button(page, "Retry compression: unsupported.mp4").click();
+        const removeUnsupported = button(page, "Remove unsupported.mp4");
+        await page
+          .locator(".chat-attachment-thumb--preparation")
+          .filter({ has: removeUnsupported })
+          .waitFor({ state: "detached" });
+        await removeUnsupported.waitFor();
+        await expectError("invalid.mp4", invalidReason);
+        expect(await page.locator(".chat-attachment-thumb--error").count()).toBe(1);
+        await button(page, "Remove invalid.mp4").click();
         expect(await page.locator(".chat-attachment-thumb--error").count()).toBe(0);
         expect(await gateway.getRequests("chat.send")).toEqual([]);
         expect(await button(page, "Send message").isEnabled()).toBe(true);
