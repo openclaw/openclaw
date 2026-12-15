@@ -627,13 +627,11 @@ export function setUserProfileAuthLink(
       ) {
         throw new Error("Personal model account does not belong to this profile and provider.");
       }
-      if (record.links[params.provider]?.authProfileId !== params.authProfileId) {
-        record.links[params.provider] = {
-          authProfileId: params.authProfileId,
-          updatedAt: Date.now(),
-        };
-        writeLinks(db, owner, record);
-      }
+      record.links[params.provider] = {
+        authProfileId: params.authProfileId,
+        updatedAt: Date.now(),
+      };
+      writeLinks(db, owner, record);
       params.assertCurrent?.("commit");
       return accountLinks(record);
     },

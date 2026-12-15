@@ -281,6 +281,37 @@ describe("sidebar attention source publication", () => {
     expectCalls(request, 5);
   });
 
+  it("keeps a dismissed personal failure across default switches until that account recovers", async () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const reconnect = { provider: "openai", displayName: "OpenAI", type: "oauth" as const };
+    const failed = { profileId: "first", reconnect };
+    const status: ModelAuthStatusResult = { ...emptyAuth(), personalAccounts: [failed] };
+    const harness = gateway(
+      inventoryRequest(
+        () => cronPage(),
+        () => status,
+      ),
+      true,
+    );
+    const attention = activate(harness);
+    const select = async (profileId: string, rejected: boolean) => {
+      status.personalAccounts = [{ profileId, reconnect: rejected ? reconnect : undefined }];
+      invalidateModelAuthStatusRequests(harness.gateway.snapshot.client!);
+      harness.emitEvent("chat.metadata.changed", { authChanged: true });
+      await settleRefresh();
+    };
+    await waitLabels("OpenAI");
+    attention.dismiss(attention.entries[0]!.dismissal!);
+    await select("second", false);
+    await select("first", true);
+    expectLabels();
+    await select("second", true);
+    expectLabels("OpenAI");
+    await select("first", false);
+    await select("first", true);
+    expectLabels("OpenAI");
+  });
+
   it("dismisses only the broken account until it recovers", async () => {
     vi.stubGlobal("localStorage", createStorageMock());
     let accounts = ["work", "studio"];

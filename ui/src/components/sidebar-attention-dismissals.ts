@@ -190,8 +190,8 @@ export function isSidebarAttentionDismissed(
   return dismissals[dismissal.kind]?.includes(dismissal.signature) === true;
 }
 
-export function sharedAccountScope(profileId: string) {
-  return `shared:${JSON.stringify(profileId)}\n`;
+export function accountScope(kind: "personal" | "shared", profileId: string) {
+  return `${kind}:${JSON.stringify(profileId)}\n`;
 }
 
 export function reconcileSidebarAttentionDismissals(params: {
@@ -209,12 +209,17 @@ export function reconcileSidebarAttentionDismissals(params: {
     if (signature.startsWith("agent:")) {
       return !signature.startsWith(`agent:${scope.modelAuthAgentId}\n`);
     }
+    if (signature.startsWith("personal:")) {
+      return !scope.modelAuthStatus?.personalAccounts?.some(({ profileId }) =>
+        signature.startsWith(accountScope("personal", profileId)),
+      );
+    }
     return (
       signature.startsWith("shared:") &&
       !scope.modelAuthStatus?.providers.some((provider) =>
         provider.profiles.some(
           (profile) =>
-            profile.shared && signature.startsWith(sharedAccountScope(profile.profileId)),
+            profile.shared && signature.startsWith(accountScope("shared", profile.profileId)),
         ),
       )
     );

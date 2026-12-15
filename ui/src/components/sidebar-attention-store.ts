@@ -500,7 +500,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
               if (currentAuth() && status && !status.unavailable) {
                 if (
                   !this.#buildAccountEntries &&
-                  (status.personalReconnects?.length ||
+                  (status.personalAccounts?.some((account) => account.reconnect) ||
                     status.providers.some(
                       (provider) =>
                         provider.status === "missing" ||

@@ -52,6 +52,7 @@ import { abortChatRunsForProvider } from "../chat-abort.js";
 import { refreshModelAuthStateAfterMutation } from "../model-auth-refresh.js";
 import { hasGatewayAdminScope, WRITE_SCOPE } from "../operator-scopes.js";
 import { loadDeferredCatalog, readPreparedCatalog } from "../server-model-catalog-auth.js";
+import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { formatForLog } from "../ws-log.js";
 import { hasCurrentPersonalGatewaySource } from "./gateway-personal-caller.js";
 import {
@@ -67,11 +68,16 @@ import type {
   ModelAuthLogoutResult,
   ModelAuthStatusProvider,
   ModelAuthStatusResult,
+  PersonalModelAccountStatus,
 } from "./models-auth-status.types.js";
 import { getProviderUsageRuntimeSnapshot } from "./provider-usage-runtime.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
+import type {
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+  GatewayRequestHandlers,
+} from "./types.js";
 import { prepareUserModelAccountAction } from "./users-model-account-access.js";
 import { assertValidParams } from "./validation.js";
 
@@ -226,6 +232,51 @@ async function refreshAfterCredentialMutation(
     log.warn(`credential change saved but auth refresh failed: ${formatForLog(error)}`);
     return "Model auth changes were saved, but the Gateway could not refresh them. Run `openclaw gateway restart` to apply the saved changes.";
   }
+}
+
+async function readPersonalAccountStatus(options: GatewayRequestHandlerOptions, now: number) {
+  const { client, context } = options;
+  const requester = client?.authenticatedUserProfile?.profileId;
+  if (
+    !requester ||
+    !context.modelAccountConnectService ||
+    !hasCurrentPersonalGatewaySource(client, context) ||
+    !(hasGatewayAdminScope(client) || client.connect.scopes?.includes(WRITE_SCOPE)) ||
+    !(await listUserProfileAuthLinksAsync(requester)).length
+  ) {
+    return;
+  }
+  const result: Pick<ModelAuthStatusResult, "personalAccounts" | "personalExpiryAt"> = {};
+  const action = await prepareUserModelAccountAction(options);
+  const { profiles } = await readPersonalCatalogProfiles(
+    { requesterProfileId: action.owner },
+    captureOpenClawStateReadWorkerContext(),
+  );
+  action.assertCurrent();
+  let catalog: ReturnType<typeof context.modelAccountConnectService.catalog> | undefined;
+  for (const [profileId, profile] of Object.entries(profiles)) {
+    const selected: PersonalModelAccountStatus = { profileId };
+    const { credential } = profile;
+    const { expiresAt, rejected } = personalSignInStatus(profile);
+    if (rejected || (expiresAt !== undefined && expiresAt <= now)) {
+      catalog ??= context.modelAccountConnectService.catalog(action);
+      const provider = catalog.providers.find((entry) => entry.id === credential.provider);
+      if (!provider) {
+        continue;
+      }
+      selected.reconnect = {
+        provider: provider.id,
+        displayName: provider.label,
+        account: credential.email || credential.displayName,
+        lastUsedAt: profile.usageStats?.lastUsed,
+        type: credential.type,
+      };
+    } else if (expiresAt !== undefined && expiresAt > now) {
+      result.personalExpiryAt = Math.min(result.personalExpiryAt ?? Infinity, expiresAt);
+    }
+    (result.personalAccounts ??= []).push(selected);
+  }
+  return result;
 }
 
 export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
@@ -767,44 +818,12 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         providerCapabilities,
         usageRefreshAt,
       };
-      const requester = client?.authenticatedUserProfile?.profileId;
-      if (
-        requester &&
-        context.modelAccountConnectService &&
-        hasCurrentPersonalGatewaySource(client, context) &&
-        (includeProfileIdentity || client.connect.scopes?.includes(WRITE_SCOPE)) &&
-        (await listUserProfileAuthLinksAsync(requester)).length
-      ) {
-        const action = await prepareUserModelAccountAction(options);
-        const { links, profiles } = await readPersonalCatalogProfiles(
-          { requesterProfileId: action.owner },
-          captureOpenClawStateReadWorkerContext(),
-        );
-        action.assertCurrent();
-        let catalog: ReturnType<typeof context.modelAccountConnectService.catalog> | undefined;
-        for (const link of links) {
-          const profile = profiles[link.authProfileId];
-          if (!profile) {
-            continue;
-          }
-          const { credential } = profile;
-          const { expiresAt, rejected } = personalSignInStatus(profile);
-          if (rejected || (expiresAt !== undefined && expiresAt <= now)) {
-            catalog ??= context.modelAccountConnectService.catalog(action);
-            const provider = catalog.providers.find((entry) => entry.id === credential.provider);
-            if (!provider) {
-              continue;
-            }
-            (result.personalReconnects ??= []).push({
-              provider: provider.id,
-              displayName: provider.label,
-              account: credential.email || credential.displayName,
-              lastConnectedAt: Math.max(link.updatedAt, profile.usageStats?.lastUsed ?? 0),
-              type: credential.type,
-            });
-          } else if (expiresAt !== undefined && expiresAt > now) {
-            result.personalExpiryAt = Math.min(result.personalExpiryAt ?? Infinity, expiresAt);
-          }
+      try {
+        const personal = await readPersonalAccountStatus(options, now);
+        Object.assign(result, personal);
+      } catch (error) {
+        if (options.signal?.aborted || error instanceof SessionMutationAuthorizationChangedError) {
+          throw error;
         }
       }
       respond(true, result, undefined);

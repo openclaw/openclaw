@@ -9,7 +9,7 @@ import {
   needsAccountReconnect,
   listEffectiveModelAuthProviders,
 } from "../lib/model-auth.ts";
-import { sharedAccountScope } from "./sidebar-attention-dismissals.ts";
+import { accountScope } from "./sidebar-attention-dismissals.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 registerSidebarAttentionEnglish();
@@ -79,12 +79,15 @@ export function buildSidebarAttentionEntries(params: {
       }),
     });
   };
-  for (const personal of params.modelAuthStatus?.personalReconnects ?? []) {
+  for (const { profileId, reconnect: personal } of params.modelAuthStatus?.personalAccounts ?? []) {
+    if (!personal) {
+      continue;
+    }
     reconnect(
       personal.provider,
       personal.displayName,
       personal.account,
-      JSON.stringify([personal.provider, personal.lastConnectedAt]),
+      accountScope("personal", profileId) + (personal.lastUsedAt ?? ""),
       personal.type,
     );
   }
@@ -115,7 +118,7 @@ export function buildSidebarAttentionEntries(params: {
         provider.displayName,
         modelAccountLabel(profile, provider.profiles),
         profile.shared
-          ? sharedAccountScope(profile.profileId) + (profile.lastUsedAt ?? "")
+          ? accountScope("shared", profile.profileId) + (profile.lastUsedAt ?? "")
           : `${signature}\n${JSON.stringify([profile.profileId, profile.lastUsedAt])}`,
         profile.type,
         profile,
