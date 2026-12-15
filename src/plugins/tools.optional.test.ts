@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
+import { createRuntimePluginWork } from "../agents/runtime-plugin-work.js";
 import { bindToolPolicyNames } from "../agents/tool-operation-identity.js";
 import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "../agents/tool-policy.js";
@@ -19,6 +20,7 @@ import { resolveInstalledPluginIndexPolicyHash } from "./installed-plugin-index-
 import type { PluginLoadOptions } from "./loader-types.js";
 import { adoptProcessPluginCache, createPluginCache } from "./plugin-cache.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import { PluginInvocationScope } from "./plugin-invocation-scope.js";
 import { makeEmptyPluginMetadataOwners } from "./plugin-metadata-empty.test-support.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { markPluginRegistryRetired } from "./registry-lifecycle.js";
@@ -764,6 +766,68 @@ describe("resolvePluginTools optional tools", () => {
       }
     },
   );
+
+  it("retains nested turn work only when a factory supplies a tool or invokes another capability", async () => {
+    const pluginId = "conditional";
+    const name = "conditional_tool";
+    let available = false;
+    let nested: (() => void) | undefined;
+    const factory = vi.fn(() => {
+      nested?.();
+      return available ? makeTool(name) : null;
+    });
+    const loaded = createToolRegistry([createNamedToolEntry(pluginId, name, { factory })]);
+    const instance = expectDefined(getPluginInstance(loaded.plugins[0]!), "tool instance");
+    const registry = expectDefined(instance.owner?.registry, "tool registry");
+    installToolManifestSnapshot({
+      config: createContext().config,
+      plugin: createToolManifest(pluginId, [name]),
+    });
+    const registryByInstance = new Map([[instance, registry]]);
+    const outer = createRuntimePluginWork("prepared-generation-lease");
+    const inner = createRuntimePluginWork("prepared-generation-lease");
+    const parent = new PluginInvocationScope(registry, [instance], {
+      work: outer,
+      registryByInstance,
+    });
+    const child = new PluginInvocationScope(registry, [instance], {
+      work: inner,
+      registryByInstance,
+      parent,
+    });
+    const resolve = () =>
+      child.run(() =>
+        resolvePluginTools({
+          ...createResolveToolsParams({ toolAllowlist: [name] }),
+          runtimeRegistry: registry,
+        }),
+      );
+    try {
+      expect(resolve()).toEqual([]);
+      expect(factory).toHaveBeenCalledOnce();
+      expect(instance.retainedWorkCount).toBe(0);
+      available = true;
+      const [tool] = resolve();
+      expect(instance.retainedWorkCount).toBe(2);
+      available = false;
+      expect(resolve()).toEqual([]);
+      expect(instance.retainedWorkCount).toBe(2);
+      await expect(tool!.execute("late", {}, undefined)).resolves.toMatchObject({
+        content: [{ text: "ok" }],
+      });
+      inner.release();
+      expect(instance.retainedWorkCount).toBe(1);
+      nested = instance.wrap(() => {});
+      expect(resolve()).toEqual([]);
+      expect(instance.retainedWorkCount).toBe(2);
+    } finally {
+      child.release();
+      parent.release();
+      inner.release();
+      outer.release();
+      await instance.dispose();
+    }
+  });
 
   it("keeps a supplied owner while loading a missing sibling after warm-up", async () => {
     const retainedFactory = vi.fn(() => ({
