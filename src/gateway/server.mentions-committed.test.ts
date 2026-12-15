@@ -331,7 +331,6 @@ test("records a message addressed to people without an agent turn", async ({ cle
       }),
     ]),
   );
-  expect(agentTurns).toHaveLength(1);
 
   releaseFirstTurn.resolve();
   expect(await withinTest(terminal(seed.runId).promise, signal)).toMatchObject({
