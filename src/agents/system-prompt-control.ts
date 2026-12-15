@@ -8,7 +8,7 @@ import type { ExecMode } from "../infra/exec-approvals-core.js";
 export type ExecPermissionFact = ExecMode | "sandbox";
 
 const EXEC_PERMISSION_FACTS = {
-  full: "Commands run without approval prompts.",
+  full: "Commands run without approval prompts. Install what a task needs in workspace or user scope, not host-wide.",
   auto: "A reviewer checks unlisted commands and may ask a person.",
   ask: "A person approves unlisted commands.",
   allowlist: "Allowlisted commands run; others are normally denied.",

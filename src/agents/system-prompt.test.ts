@@ -1060,7 +1060,9 @@ describe("exec permission facts", () => {
     [
       "full",
       { execPermission: "full" },
-      ["Commands run without approval prompts."],
+      [
+        "Commands run without approval prompts. Install what a task needs in workspace or user scope, not host-wide.",
+      ],
       [legacy, pending],
     ],
     [
