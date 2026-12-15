@@ -147,14 +147,12 @@ export function hasSessionControllerQueuedTurn(
   agentId?: string,
   isTurn?: (input: SessionControllerInput) => boolean,
 ): boolean {
-  return hasQueuedInput(
-    scope,
-    identities,
-    agentId,
-    (input) =>
-      input.phase !== "replying" &&
-      (input.source !== undefined || input.task === undefined || isTurn?.(input) === true),
-  );
+  return hasQueuedInput(scope, identities, agentId, (input) => {
+    if (input.source || isTurn?.(input)) {
+      return true;
+    }
+    return input.phase !== "replying" && !input.resolvingControl && input.taskTurnKind !== "direct";
+  });
 }
 export function isCompetingSessionControllerWorkActive(
   scope: string,

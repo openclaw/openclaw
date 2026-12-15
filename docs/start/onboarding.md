@@ -27,7 +27,7 @@ Open the app. The welcome screen introduces OpenClaw and asks where it runs:
 1. Leave **On this Mac** selected and choose **Next**. The app prepares its
    runtime and starts a local Gateway, showing each step as it runs.
 2. Connect your AI. OpenClaw checks the connection with a live AI test.
-3. When the test passes, setup closes and the dashboard opens.
+3. When a new primary model passes the test, your first conversation opens.
 
 If you already have a model configured, OpenClaw keeps it. To connect to a
 Gateway on another computer, select **On another computer** before continuing.
@@ -156,9 +156,20 @@ See [AI connection options](/start/onboarding#ai-connection-options) below for l
 local models, and custom endpoints.
 </Step>
 <Step title="Start chatting">
-After verifying a primary model, OpenClaw opens your agent's chat so you can
-send your first message. A utility-only model cannot run the agent, so **Ask
-OpenClaw** opens to help you add one. If you already had a model configured,
+On a fresh setup, verifying a primary model opens **🦞 Welcome to OpenClaw**, a saved
+conversation with Molty, your default agent. OpenClaw gives the agent that name
+and the lobster avatar unless you named it during setup. The conversation opens
+empty, then your configured model introduces itself. You don’t need to type first.
+When the Mac app connects to a local Gateway, the welcome can show up to three
+optional plugin cards for apps on the Gateway’s Mac. The app does not need to
+start the Gateway itself. OpenClaw compares app names with OpenClaw-published
+document, productivity, inbox and scheduling plugins in the public ClawHub
+catalog, and shows the most downloaded matches. The comparison runs locally. It does not send your app list to
+ClawHub or the model, install a plugin, or sign in to an app without your choice. If there are
+no matches, the welcome gives general examples instead. You can type immediately
+or return to the conversation from the sidebar. A utility-only model cannot run
+the agent, so **Ask OpenClaw** opens
+to help you add one. If you already had a model configured,
 the normal dashboard opens instead. If the chat window cannot open, your setup
 is still saved; click the OpenClaw menu bar icon to continue without
 reconnecting your AI.

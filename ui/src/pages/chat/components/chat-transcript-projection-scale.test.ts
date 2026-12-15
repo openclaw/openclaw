@@ -384,6 +384,10 @@ describe("transcript projection", () => {
           ),
       );
       const earlierReasoning = { itemId: "earlier", text: "Earlier thought", startedAt: 3_500 };
+      const reasoning = (text: string) => ({
+        runId: "active",
+        items: [earlierReasoning, { itemId: "thinking", text, startedAt: 4_000 }],
+      });
       const props = {
         ...threadProps("projection-scale", "agent:main:projection-scale", messages),
         runId: "active",
@@ -397,13 +401,7 @@ describe("transcript projection", () => {
           updatedAt: 1,
           reasoningLevel: "on",
         },
-        reasoning:
-          kind === "reasoning"
-            ? {
-                runId: "active",
-                items: [earlierReasoning, { itemId: "thinking", text: "Reply", startedAt: 4_000 }],
-              }
-            : null,
+        reasoning: kind === "reasoning" ? reasoning("Reply") : null,
       };
       const transcript = createTestTranscript(props.paneId);
       const build = vi.spyOn(chatThreadBuild, "buildChatItems");
@@ -424,10 +422,7 @@ describe("transcript projection", () => {
         if (kind === "answer") {
           props.stream = stream;
         } else {
-          props.reasoning = {
-            runId: "active",
-            items: [earlierReasoning, { itemId: "thinking", text: stream, startedAt: 4_000 }],
-          };
+          props.reasoning = reasoning(stream);
         }
         reads = 0;
         project();
