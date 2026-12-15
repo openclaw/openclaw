@@ -37,6 +37,7 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { waitForGooglePlanChatPaste } from "./plan-chat-paste.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
+import { GOOGLE_PLAN_DEFAULT_MODEL_ID } from "./plan-models.js";
 import { relayGooglePlanCode } from "./plan-node-relay.js";
 
 // OpenClaw's Google `Desktop app` client, allowlisted by Google for OpenClaw only; forks must
@@ -53,7 +54,7 @@ const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
 const TOKEN_TIMEOUT_MS = 30_000;
 const TOKEN_MAX_BYTES = 256 * 1024;
 
-export const GOOGLE_PLAN_DEFAULT_MODEL = "google/gemini-4-hydrogen";
+export const GOOGLE_PLAN_DEFAULT_MODEL = `google/${GOOGLE_PLAN_DEFAULT_MODEL_ID}`;
 const SIGN_IN_NOTE =
   'Sign in with the Google account that has your Google AI Ultra plan, and keep "Use your Google Account to access generative AI capabilities" checked.';
 // Google shows this page, and never redirects, for an account the plan sign-in does not serve.

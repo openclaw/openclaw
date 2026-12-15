@@ -70,6 +70,7 @@ function hasEntryCredential(
       hasAuthProfileForProvider({
         provider: providerId,
         authStore,
+        capability: "web-search",
         authProfileStoreSource: authStore ? undefined : resolveAuthProfileStoreSource?.(),
         agentDir:
           agentDir?.trim() || (authStore ? undefined : resolveDefaultAgentDir(config ?? {})),
