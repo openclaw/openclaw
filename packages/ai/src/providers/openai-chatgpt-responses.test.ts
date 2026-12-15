@@ -229,6 +229,36 @@ describe("streamOpenAICodexResponses transport", () => {
     });
   });
 
+  it.each([
+    { id: "gpt-6-astra", baseUrl: "https://chatgpt.com/backend-api/codex", expected: 0.072 },
+    { id: "gpt-6.1-sol", baseUrl: "https://chatgpt.com/backend-api/codex", expected: 0.072 },
+    { id: "gpt-6-astra", baseUrl: "https://proxy.example/backend-api/codex", expected: 0.012 },
+    { id: "gpt-6.1-sol", baseUrl: "https://proxy.example/backend-api/codex", expected: 0.012 },
+  ])("prices $id Ultrafast on $baseUrl", async ({ id, baseUrl, expected }) => {
+    const event = completion();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        sseResponse({
+          ...event,
+          response: {
+            ...event.response,
+            service_tier: "ultrafast",
+            usage: { input_tokens: 1_000, output_tokens: 1_000, total_tokens: 2_000 },
+          },
+        }),
+      ),
+    );
+    const result = await run({ transport: "sse" }, context, {
+      ...model,
+      id,
+      baseUrl,
+      cost: { input: 2, output: 10, cacheRead: 0, cacheWrite: 0 },
+    });
+    expect(result.stopReason).toBe("stop");
+    expect(result.usage.cost.total).toBeCloseTo(expected, 10);
+  });
+
   it("preserves max reasoning without catalog metadata", async () => {
     expect(
       await simplePayload({ reasoning: "max" }, { ...model, id: "gpt-5.6-sol" }),

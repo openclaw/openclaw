@@ -9,7 +9,10 @@ import {
   type BaseOpenAIStreamOptions,
 } from "../provider-options.js";
 import { prepareModelRequestBody } from "../transports/model-request-body.js";
-import { isNativeOpenAIEndpoint } from "../transports/openai-completions-compat.js";
+import {
+  isNativeOpenAIEndpoint,
+  usesNativeOpenAICodexResponsesBackend,
+} from "../transports/openai-completions-compat.js";
 import {
   responsesServiceTierObserver,
   type OpenAIResponsesRequestParams,
@@ -97,7 +100,7 @@ const ultrafastPricing = new Map<string, ResponsesServiceTierPrice>([
 export function applyResponsesServiceTierPricing(
   usage: Usage,
   serviceTier: ResponseCreateParamsStreaming["service_tier"] | "fast" | undefined,
-  model: Pick<Model, "id"> & Partial<Pick<Model, "baseUrl">>,
+  model: Pick<Model, "id"> & Partial<Pick<Model, "baseUrl" | "api" | "provider">>,
   baseUrl = model.baseUrl,
 ): void {
   let multiplier = 1;
@@ -108,7 +111,18 @@ export function applyResponsesServiceTierPricing(
     const rate = ultrafast
       ? ultrafastPricing.get(model.id.replace(/^openai\//, "").replace(/-\d{4}-\d{2}-\d{2}$/, ""))
       : fastPricing.get(model.id);
-    if (rate && (!rate.nativeOnly || !baseUrl || isNativeOpenAIEndpoint({ baseUrl }))) {
+    if (
+      rate &&
+      (!rate.nativeOnly ||
+        !baseUrl ||
+        isNativeOpenAIEndpoint({ baseUrl }) ||
+        (ultrafast &&
+          usesNativeOpenAICodexResponsesBackend({
+            api: model.api,
+            provider: model.provider,
+            baseUrl,
+          })))
+    ) {
       multiplier =
         rate.promotion && Date.now() < rate.promotion.endsAt
           ? rate.promotion.multiplier
