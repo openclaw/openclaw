@@ -151,7 +151,10 @@ async function resolveTalkResponseFromConfig(params: {
       : undefined;
     const providerConfig = realtime.providers?.[effectiveProvider ?? ""] ?? {};
     const realtimeProvider = getRealtimeVoiceProvider(effectiveProvider, params.runtimeConfig);
-    const publicRealtime = stripReplicatedVoiceAliases(realtime);
+    const publicRealtime = stripReplicatedVoiceAliases(realtime, {
+      providerId: effectiveProvider,
+      providerVoices: realtimeProvider?.voices,
+    });
     const projection = projectInternalRealtimeVoicePublicProjection({
       ...(realtimeProvider ? { provider: realtimeProvider } : {}),
       providerId: effectiveProvider,

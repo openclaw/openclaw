@@ -58,6 +58,7 @@ import { appendTalkClientTranscript } from "../client-transcript.js";
 import { talkRequestError } from "../request-error.js";
 import {
   assertTalkClientSessionEntryDeadline,
+  bindRealtimeVoiceLaunchOptions,
   buildRealtimeInstructions,
   buildRealtimeVoiceLaunchOptions,
   buildTalkRealtimeConfig,
@@ -163,6 +164,13 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       clientControl,
     });
     const providerCapabilities = resolution.capabilities;
+    const boundLaunchOptions = bindRealtimeVoiceLaunchOptions({
+      launchOptions,
+      provider: resolution.provider,
+      providerConfig: resolution.providerConfig,
+      capabilities: providerCapabilities,
+      config: runtimeConfig,
+    });
     const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
       providerCapabilities,
       "browser-session",
@@ -460,7 +468,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
           : { runAgentConsult: gatewayControlOwner.runAgentConsult }),
         ...controlRequest,
         ...(tools.length > 0 ? { tools } : {}),
-        ...launchOptions,
+        ...boundLaunchOptions,
       };
       const assertCommitAllowed = composeSessionSourceAssertion(
         [sessionMutationCommitGuard, assertTargetCurrent],

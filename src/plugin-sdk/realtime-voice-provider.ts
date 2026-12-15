@@ -672,3 +672,10 @@ export {
 } from "../talk/audio-output-port.js";
 export { isRealtimeVoiceAudioAudible } from "../talk/audio-energy.js";
 export { createRealtimeVoiceOutputActivityTracker } from "../talk/output-activity-tracker.js";
+export {
+  isReplicatedVoiceId,
+  providerOwnsVoice,
+  resolveProviderBoundVoice,
+  stripReplicatedVoiceAliases,
+  type ReplicatedVoiceOwnership,
+} from "../talk/replicated-voice.js";

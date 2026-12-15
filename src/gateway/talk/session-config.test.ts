@@ -111,3 +111,27 @@ it("keeps replicated voice IDs on the Google realtime route", async () => {
   });
   expect(preset.voice).toBe("alloy");
 });
+
+it("binds launch voices to the resolved provider without dropping provider-owned IDs", async () => {
+  const { bindRealtimeVoiceLaunchOptions } = await import("./session-config.js");
+  const base = {
+    provider: { id: "xai", defaultModel: "grok-realtime", voices: ["voice_support", "ara"] },
+    providerConfig: { model: "grok-realtime" },
+  };
+  expect(
+    bindRealtimeVoiceLaunchOptions({
+      ...base,
+      launchOptions: { voice: "voicekey_dummyAbCd+Ef/Gh==" },
+    }).voice,
+  ).toBeUndefined();
+  expect(
+    bindRealtimeVoiceLaunchOptions({ ...base, launchOptions: { voice: "voice_support" } }).voice,
+  ).toBe("voice_support");
+  expect(
+    bindRealtimeVoiceLaunchOptions({
+      provider: { id: "google", defaultModel: "gemini-4-live", voices: [] },
+      providerConfig: {},
+      launchOptions: { voice: "voicekey_dummyAbCd+Ef/Gh==" },
+    }).voice,
+  ).toBe("voicekey_dummyAbCd+Ef/Gh==");
+});

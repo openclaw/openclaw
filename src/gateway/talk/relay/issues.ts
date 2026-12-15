@@ -24,7 +24,13 @@ export function resolveTalkRealtimeRelayPresentation(
   const publicConfig = projectInternalRealtimeVoicePublicConfig({
     provider: params.provider,
     providerConfig: params.providerConfig,
-    config: stripReplicatedVoiceAliases({ model, voice }),
+    config: stripReplicatedVoiceAliases(
+      { model, voice },
+      {
+        providerId: params.provider.id,
+        providerVoices: [...voices, ...(params.provider.voices ?? [])],
+      },
+    ),
   });
   const publicModel = publicConfig.model;
   const publicVoice = normalizeOptionalString(publicConfig.voice);

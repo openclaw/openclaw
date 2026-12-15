@@ -4,8 +4,10 @@ import type {
 } from "openclaw/plugin-sdk/realtime-voice";
 import {
   type InternalRealtimeVoiceProviderApi,
+  isReplicatedVoiceId,
   REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
+  stripReplicatedVoiceAliases,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
@@ -13,7 +15,6 @@ import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
 export const GOOGLE_REALTIME_DEFAULT_MODEL = "gemini-3.1-flash-live-preview";
 const LIVE_4 = "gemini-4-live";
 const LIVE_TRANSLATE = "gemini-4-live-translate";
-const GOOGLE_REPLICATED_VOICE_ID_RE = /^(?:voice|voicekey)_[A-Za-z0-9_+/=-]+$/;
 
 export function isGemini4LiveModel(model: string): boolean {
   return model === LIVE_4 || model === `models/${LIVE_4}`;
@@ -44,28 +45,15 @@ export function resolveGoogleReplicatedVoiceModelError(
 }
 
 export function isGoogleReplicatedVoiceId(voice: string): boolean {
-  return GOOGLE_REPLICATED_VOICE_ID_RE.test(voice);
-}
-
-const REPLICATED_VOICE_FIELDS = ["voice", "speakerVoice", "speakerVoiceId"] as const;
-
-function isReplicatedVoiceValue(value: unknown): value is string {
-  return typeof value === "string" && isGoogleReplicatedVoiceId(value.trim());
+  return isReplicatedVoiceId(voice);
 }
 
 export function projectRealtimeVoicePublicProjection(ctx: {
   providerConfig: Record<string, unknown>;
   config: Record<string, unknown>;
 }): { config: Record<string, unknown> } {
-  const publicConfig = { ...ctx.config };
-  let stripped = false;
-  for (const field of REPLICATED_VOICE_FIELDS) {
-    if (isReplicatedVoiceValue(publicConfig[field])) {
-      delete publicConfig[field];
-      stripped = true;
-    }
-  }
-  return stripped ? { config: publicConfig } : { config: ctx.config };
+  const projected = stripReplicatedVoiceAliases(ctx.config, { providerId: "google" });
+  return projected === ctx.config ? { config: ctx.config } : { config: projected };
 }
 
 const audioFormats = [

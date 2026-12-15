@@ -76,4 +76,28 @@ describe("resolveTalkRealtimeRelayPresentation", () => {
     expect(presentation.voice).toBeUndefined();
     expect(presentation.selection.voice).toBeUndefined();
   });
+
+  it("keeps an opaque voice ID owned by the resolved non-Google provider", () => {
+    const provider = {
+      id: "xai",
+      label: "xAI Realtime",
+      defaultModel: "grok-realtime",
+      models: ["grok-realtime"],
+      voices: ["voice_support", "ara"],
+      capabilities: {
+        transports: ["gateway-relay"],
+        inputAudioFormats: [],
+        outputAudioFormats: [],
+      },
+    } as unknown as RealtimeVoiceProviderPlugin;
+    const presentation = resolveTalkRealtimeRelayPresentation({
+      provider,
+      providerConfig: { model: "grok-realtime", voice: "voice_support" },
+      voice: "voice_support",
+      clientCapabilities: [],
+      voiceSelectionVoices: ["voice_support", "ara"],
+    });
+    expect(presentation.voice).toBe("voice_support");
+    expect(presentation.selection.voice).toBe("voice_support");
+  });
 });
