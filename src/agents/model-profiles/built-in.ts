@@ -66,7 +66,7 @@ function profileId({ metadata }: AgentProfileV2Resource) {
 const baseProfile = parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML);
 const baseProfileId = profileId(baseProfile);
 const packIdentity = `${baseProfile.metadata.namespace}/built-in`;
-const profiles = [baseProfile, ...hostBindings.map(([profile]) => profile)];
+const profiles = [...new Set([baseProfile, ...hostBindings.map(([profile]) => profile)])];
 const profilesWithReasoningDefault = profiles.filter(
   (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
 );
