@@ -24,12 +24,16 @@ import {
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileDisplayNameTarget } from "../../agents/auth-profiles/display-name.js";
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
+import { personalSignInStatus } from "../../agents/auth-profiles/personal-store.js";
 import { refreshRuntimeAuthProfileStoreSources } from "../../agents/auth-profiles/runtime-snapshots.js";
+import { readPersonalCatalogProfiles } from "../../agents/auth-profiles/sqlite-read.js";
 import type { RuntimeAuthProfileStore } from "../../agents/auth-profiles/types.js";
 import {
+  hasPermanentSignInFailure,
   isActiveUnusableWindow,
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
+import { resolveLegacyInheritedAuthDir } from "../../agents/legacy-inherited-auth-dir.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
@@ -41,12 +45,15 @@ import type { ProviderAuthMethod } from "../../plugins/provider-authentication.t
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { refreshActiveProviderAuthRuntimeSnapshot } from "../../secrets/runtime.js";
+import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunsForProvider } from "../chat-abort.js";
 import { refreshModelAuthStateAfterMutation } from "../model-auth-refresh.js";
-import { hasGatewayAdminScope } from "../operator-scopes.js";
+import { hasGatewayAdminScope, WRITE_SCOPE } from "../operator-scopes.js";
 import { loadDeferredCatalog, readPreparedCatalog } from "../server-model-catalog-auth.js";
 import { formatForLog } from "../ws-log.js";
+import { hasCurrentPersonalGatewaySource } from "./gateway-personal-caller.js";
 import {
   captureLocalStateMutationGuard,
   localStateOwnerChangedError,
@@ -65,6 +72,7 @@ import { getProviderUsageRuntimeSnapshot } from "./provider-usage-runtime.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
+import { prepareUserModelAccountAction } from "./users-model-account-access.js";
 import { assertValidParams } from "./validation.js";
 
 const log = createSubsystemLogger("models-auth-status");
@@ -419,7 +427,8 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       respond(true, result, undefined);
     });
   },
-  "models.authStatus": async ({ params, respond, context, client }) => {
+  "models.authStatus": async (options) => {
+    const { params, respond, context, client } = options;
     const now = Date.now();
     const refreshRequested = Boolean(params.refresh);
     const includeProfileIdentity = hasGatewayAdminScope(client);
@@ -507,6 +516,11 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         awaitRefresh: Boolean(params.refreshUsage),
       });
 
+      const sharedStore = agentDir === resolveLegacyInheritedAuthDir(cfg);
+      const localProfileIds = new Set(
+        store.runtimeLocalProfileIds ??
+          Object.keys(store.profiles).filter((profileId) => !externalProfileIds.has(profileId)),
+      );
       const providers: ModelAuthStatusProvider[] = [];
       for (const prov of authHealth.providers) {
         const providerKey = normalizeProviderId(prov.provider);
@@ -523,10 +537,6 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         const localOrderStored =
           storedOrderKey !== undefined &&
           store.runtimeLocalOrderProviderIds?.includes(storedOrderKey);
-        const localProfileIds = new Set(
-          store.runtimeLocalProfileIds ??
-            Object.keys(store.profiles).filter((profileId) => !externalProfileIds.has(profileId)),
-        );
         const providerOrderLocked = configBoundAuthProviders.has(authProviderKey);
         const configuredOrderLocked = profileOrder.order !== undefined && !profileOrder.fromStore;
         const usageProfile =
@@ -566,7 +576,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           profiles: prov.profiles.map((prof) => {
             const metadata = resolveAuthProfileMetadata({ cfg, store, profileId: prof.profileId });
             const usageStats = readAuthProfileUsageStats(store, prof.profileId);
-            const lastUsedAt = usageStats?.lastUsed;
+            const lastUsedAt = Math.max(
+              usageStats?.lastUsed ?? 0,
+              usageStats?.lastInheritedUse ?? 0,
+            );
             const blockedActive = isActiveUnusableWindow(usageStats?.blockedUntil, now);
             const blockedUntil = blockedActive ? usageStats?.blockedUntil : undefined;
             const blockedModel =
@@ -643,6 +656,15 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               ...(recoveryHint ? { recoveryHint } : {}),
             };
             if (includeProfileIdentity) {
+              if (
+                !externalProfileIds.has(prof.profileId) &&
+                (sharedStore || !localProfileIds.has(prof.profileId))
+              ) {
+                profile.shared = true;
+              }
+              if (hasPermanentSignInFailure(usageStats)) {
+                profile.reconnectRequired = true;
+              }
               const credential = store.profiles[prof.profileId];
               profile.refreshExpiresAt =
                 credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
@@ -745,6 +767,46 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         providerCapabilities,
         usageRefreshAt,
       };
+      const requester = client?.authenticatedUserProfile?.profileId;
+      if (
+        requester &&
+        context.modelAccountConnectService &&
+        hasCurrentPersonalGatewaySource(client, context) &&
+        (includeProfileIdentity || client.connect.scopes?.includes(WRITE_SCOPE)) &&
+        (await listUserProfileAuthLinksAsync(requester)).length
+      ) {
+        const action = await prepareUserModelAccountAction(options);
+        const { links, profiles } = await readPersonalCatalogProfiles(
+          { requesterProfileId: action.owner },
+          captureOpenClawStateReadWorkerContext(),
+        );
+        action.assertCurrent();
+        let catalog: ReturnType<typeof context.modelAccountConnectService.catalog> | undefined;
+        for (const link of links) {
+          const profile = profiles[link.authProfileId];
+          if (!profile) {
+            continue;
+          }
+          const { credential } = profile;
+          const { expiresAt, rejected } = personalSignInStatus(profile);
+          if (rejected || (expiresAt !== undefined && expiresAt <= now)) {
+            catalog ??= context.modelAccountConnectService.catalog(action);
+            const provider = catalog.providers.find((entry) => entry.id === credential.provider);
+            if (!provider) {
+              continue;
+            }
+            (result.personalReconnects ??= []).push({
+              provider: provider.id,
+              displayName: provider.label,
+              account: credential.email || credential.displayName,
+              lastConnectedAt: Math.max(link.updatedAt, profile.usageStats?.lastUsed ?? 0),
+              type: credential.type,
+            });
+          } else if (expiresAt !== undefined && expiresAt > now) {
+            result.personalExpiryAt = Math.min(result.personalExpiryAt ?? Infinity, expiresAt);
+          }
+        }
+      }
       respond(true, result, undefined);
     });
   },

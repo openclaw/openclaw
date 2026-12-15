@@ -23,6 +23,8 @@ export type ModelAuthStatusProfile = Pick<
   nameManagedByConfig?: true;
   email?: string;
   lastUsedAt?: number;
+  reconnectRequired?: true;
+  shared?: true;
   cooldownUntil?: number;
   cooldownReason?: string;
   cooldownClassification?: string;
@@ -80,6 +82,14 @@ export type ModelProviderCapability = {
 export type ModelAuthStatusResult = {
   ts: number;
   providers: ModelAuthStatusProvider[];
+  personalReconnects?: {
+    provider: string;
+    displayName: string;
+    account?: string;
+    lastConnectedAt: number;
+    type: ModelAuthStatusProfile["type"];
+  }[];
+  personalExpiryAt?: number;
   usageRefreshAt?: number;
   unavailable?: {
     code: "PREPARED_MODEL_AUTH_UNAVAILABLE";
