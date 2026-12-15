@@ -1273,6 +1273,7 @@ it.for([
                       expect(record.request.description).toContain("${OCF_SYNTHETIC_REVIEW_B}");
                       expect(record.request.description).not.toContain("synthetic-fallback");
                       expect(record.request.description).not.toContain("synthetic-env-value");
+                      expect(record.request.description).not.toContain("COMPLETE_COMMAND_END");
                       expect(JSON.stringify(engine.historySince(0))).not.toContain(
                         "OCF_SYNTHETIC_REVIEW",
                       );
@@ -1500,9 +1501,11 @@ it.for([
                     expect(evidence[0]?.request.description).toContain(
                       reference
                         ? JSON.stringify(value)
-                        : longText
-                          ? "COMPLETE_PROPOSAL_END"
-                          : "COMPLETE_COMMAND_END",
+                        : mixedTemplate
+                          ? "${OCF_SYNTHETIC_REVIEW_A:-<redacted>}"
+                          : longText
+                            ? "COMPLETE_PROPOSAL_END"
+                            : "COMPLETE_COMMAND_END",
                     );
                     expect(evidence[0]?.request.description).not.toContain(
                       "synthetic-hidden-value",

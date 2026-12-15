@@ -277,7 +277,7 @@ it("renders configuration JSON without adding backslash escapes", async () => {
   );
   const { page } = await createPage(request, operator(), systemId);
   await waitForSolid(() => expect(text(page, "[data-system-agent-evidence]")).toBe(full));
-  const rendered = text(page, "[data-system-agent-evidence]");
+  const rendered = text(page, "[data-system-agent-evidence]") ?? "";
   expect(JSON.parse(rendered.slice("set config mcp.servers.docs to ".length))).toEqual(value);
   expect(decision(page).disabled).toBe(false);
 });
