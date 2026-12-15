@@ -279,6 +279,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       const previousOutput = output;
       const previousUsage = usage;
+      if (!claudeStreamJson && ["text", "thinking", "toolStart"].includes(event.kind)) {
+        usageObserver.observe({ type: "message" }, usage);
+      }
       const state: CliEventProjectionState = {
         assistantText,
         customThinkingText,
@@ -297,7 +300,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       });
       ({ assistantText, customThinkingText, sessionId, usage, output, sawCustomJsonlEvent } =
         state);
-      if (claudeStreamJson && event.kind === "result") {
+      if (event.kind === "result") {
         usage = usageObserver.observeCustomResult(event.usage, previousUsage);
         if (output) {
           output = { ...output, usage };

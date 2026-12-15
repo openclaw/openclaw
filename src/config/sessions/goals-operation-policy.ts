@@ -10,6 +10,7 @@ import {
   buildUpdatedSessionGoalObjective,
   buildUpdatedSessionGoalStatus,
 } from "./goals-transitions.js";
+import { projectSessionGoal } from "./goals.js";
 import type { InternalSessionEntry as SessionEntry, SessionGoal } from "./types.js";
 
 export function deriveSessionGoalStartId(sessionId: string, idempotencyKey: string): string {
@@ -112,6 +113,6 @@ export function createSessionGoalOperationResult(
     sessionId,
     goalId: goal?.id ?? operation.goalId,
     status: operation.action === "clear" ? "cleared" : "updated",
-    ...(goal ? { goal } : {}),
+    ...(goal ? { goal: projectSessionGoal(goal) } : {}),
   };
 }

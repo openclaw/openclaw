@@ -5,6 +5,7 @@ import {
   clearSessionGoal,
   createSessionGoal,
   getSessionGoal,
+  projectSessionGoal,
   updateSessionGoalStatus,
 } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -85,6 +86,7 @@ export function createGetGoalTool(options: GoalToolOptions): AnyAgentTool {
       });
       return jsonResult({
         ...snapshot,
+        ...(snapshot.goal ? { goal: projectSessionGoal(snapshot.goal) } : {}),
         ...(snapshot.goal && snapshot.goal.status !== "active"
           ? {
               nextAction:
@@ -121,7 +123,7 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
         { sessionKey: scope.sessionKey, goalId: goal.id },
         options.pluginExecutionAuthority,
       );
-      return jsonResult({ status: "created", goal });
+      return jsonResult({ status: "created", goal: projectSessionGoal(goal) });
     },
   };
 }
@@ -167,7 +169,7 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
         priorAgentGoalUpdate = { id: goal.id, updatedAt: goal.updatedAt };
         return jsonResult({
           status: "updated",
-          goal,
+          goal: projectSessionGoal(goal),
           nextAction:
             "Goal status was updated, but no reply was sent to the user. Continue this turn and provide the requested visible final response.",
         });

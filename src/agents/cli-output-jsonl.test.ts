@@ -11,6 +11,7 @@ import {
   createClaudeParser,
   createClaudeBackend,
   createGeminiBackend,
+  createPluginParser,
   joinJsonlFrames,
 } from "./cli-output.test-helpers.js";
 import { deriveSessionTotalTokens } from "./usage.js";
@@ -84,6 +85,121 @@ describe("parseCliJsonl", () => {
     parseCliJsonl(joinJsonlFrames(...frames), createClaudeBackend("claude"));
   const settled = (output: ReturnType<typeof readClaude>) =>
     resolveSettledSessionGoalTokens(output.diagnosticUsage ?? output.usage);
+
+  it.each(
+    (["json", "jsonl"] as const).flatMap((outputMode) =>
+      [
+        {
+          label: "measured zero",
+          stats: { total_tokens: 0 },
+          tokens: 0,
+          availability: "available",
+        },
+        {
+          label: "partial output",
+          stats: { output_tokens: 5 },
+          tokens: undefined,
+          availability: "unavailable",
+        },
+        {
+          label: "complete total",
+          stats: { total_tokens: 12 },
+          tokens: 12,
+          availability: "available",
+        },
+        {
+          label: "complete components",
+          stats: { input_tokens: 9, output_tokens: 3 },
+          tokens: 12,
+          availability: "available",
+        },
+        { label: "missing report", stats: {}, tokens: undefined, availability: undefined },
+        {
+          label: "explicit unavailable",
+          stats: { total_tokens: 12, usageReport: { state: "unavailable" } },
+          tokens: undefined,
+          availability: undefined,
+        },
+      ].map((sample) => ({
+        label: sample.label,
+        stats: sample.stats,
+        tokens: sample.tokens,
+        availability: sample.availability,
+        outputMode,
+      })),
+    ),
+  )(
+    "settles Gemini $outputMode $label without using a context observation",
+    ({ stats, tokens, outputMode, availability }) => {
+      const output = parseCliOutput({
+        raw: JSON.stringify({ type: "result", status: "success", result: "done", stats }),
+        backend: createGeminiBackend(),
+        providerId: "google-gemini-cli",
+        outputMode,
+      });
+      expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(tokens);
+      expect(output.diagnosticUsage?.usageReport?.state).toBe(availability);
+    },
+  );
+
+  it("retains settled JSON usage across trailing non-result log records", () => {
+    const output = parseCliOutput({
+      raw: joinJsonlFrames(
+        { response: "done", usage: { input_tokens: 9, output_tokens: 3 } },
+        { type: "debug", detail: "closed" },
+      ),
+      backend: createGeminiBackend(),
+      providerId: "google-gemini-cli",
+      outputMode: "json",
+    });
+    expect(output.text).toBe("done");
+    expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(12);
+  });
+
+  it.each([
+    {
+      name: "late aggregate",
+      first: undefined,
+      final: { input: 9, output: 3, total: 12 },
+      work: false,
+      tokens: 12,
+    },
+    {
+      name: "refined aggregate",
+      first: { input: 5, output: 1, total: 6 },
+      final: { input: 9, output: 3, total: 12 },
+      work: false,
+      tokens: 12,
+    },
+    {
+      name: "metadata-only result",
+      first: { input: 9, output: 3, total: 12 },
+      final: undefined,
+      work: false,
+      tokens: 12,
+    },
+    {
+      name: "unmetered later work",
+      first: { input: 9, output: 3, total: 12 },
+      final: undefined,
+      work: true,
+      tokens: undefined,
+    },
+  ])("settles generic plugin $name as one completed report", ({ first, final, work, tokens }) => {
+    const parser = createPluginParser({
+      parseJsonlEvent: (line) =>
+        line === "work"
+          ? { kind: "text", text: "Later work" }
+          : {
+              kind: "result",
+              text: line === "first" ? "Done" : undefined,
+              usage: line === "first" ? first : final,
+            },
+    });
+    parser.push(["first", ...(work ? ["work"] : []), "final", ""].join("\n"));
+    parser.finish();
+    expect(resolveSettledSessionGoalTokens(parser.getOutput()?.diagnosticUsage)).toBe(tokens);
+  });
 
   describe("query usage provenance", () => {
     it.each([
@@ -799,6 +915,13 @@ describe("parseCliJsonl", () => {
       text: "dialect says hello",
       sessionId: "session-dialect",
       usage: { input: 12, output: 3, cacheRead: 4, cacheWrite: 7, total: undefined },
+      diagnosticUsage: {
+        input: 12,
+        output: 3,
+        cacheRead: 4,
+        cacheWrite: 7,
+        total: undefined,
+      },
     });
   });
 
@@ -911,7 +1034,12 @@ describe("parseCliJsonl", () => {
       "google-gemini-cli",
     );
 
-    expect(result).toEqual({ text, sessionId: "gemini-session-123", usage });
+    expect(result).toEqual({
+      text,
+      sessionId: "gemini-session-123",
+      usage,
+      diagnosticUsage: { ...usage, usageReport: { state: "available" } },
+    });
   });
 
   it.each([
@@ -975,7 +1103,12 @@ describe("parseCliJsonl", () => {
       undefined,
     ],
   ] as const)("parses Claude JSONL with %s", (_name, raw, text, usage) => {
-    expect(parseCliJsonl(raw)).toEqual({ text, sessionId, usage });
+    expect(parseCliJsonl(raw)).toEqual({
+      text,
+      sessionId,
+      usage,
+      diagnosticUsage: usage,
+    });
   });
 
   it("captures the last Claude session_id when an ephemeral id precedes the canonical one", () => {

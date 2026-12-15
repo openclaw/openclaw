@@ -227,7 +227,7 @@ export async function updateSessionStoreAfterAgentRun(params: {
       ) {
         const cliRun = result.meta.executionTrace?.runner === "cli";
         const tokens = resolveSettledSessionGoalTokens(
-          cliRun ? (result.meta.agentMeta?.diagnosticUsage ?? usage) : usage,
+          cliRun ? result.meta.agentMeta?.diagnosticUsage : usage,
         );
         if (
           (agentHarnessId === "openclaw" || cliRun) &&

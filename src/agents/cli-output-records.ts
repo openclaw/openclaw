@@ -10,7 +10,79 @@ import type {
   CliToolUseStartDelta,
   CliUsage,
 } from "./cli-output-contracts.js";
-import { normalizeUsage, type UsageLike } from "./usage.js";
+import { normalizeUsage, type NormalizedUsage, type UsageLike } from "./usage.js";
+
+export function isCliTokenCount(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function readCliOutputCount(raw: UsageLike) {
+  return (
+    raw.output ??
+    raw.outputTokens ??
+    raw.output_tokens ??
+    raw.completionTokens ??
+    raw.completion_tokens ??
+    raw.predicted_n ??
+    raw.timings?.predicted_n
+  );
+}
+
+export function readCliTotalCount(raw: UsageLike) {
+  return raw.total ?? raw.totalTokens ?? raw.total_tokens;
+}
+
+function completeMeasurement(raw: UsageLike | undefined): boolean {
+  if (!raw || raw.usageReport?.state === "unavailable") {
+    return false;
+  }
+  const total = readCliTotalCount(raw);
+  const input =
+    raw.input ??
+    raw.inputTokens ??
+    raw.input_tokens ??
+    raw.promptTokens ??
+    raw.prompt_tokens ??
+    raw.prompt_n ??
+    raw.timings?.prompt_n;
+  return total !== undefined
+    ? isCliTokenCount(total)
+    : isCliTokenCount(input) && isCliTokenCount(readCliOutputCount(raw));
+}
+
+export function measureCliUsage(raw: UsageLike) {
+  const normalized = normalizeUsage(raw);
+  const positive = readCliUsage({ usage: raw });
+  const complete = completeMeasurement(raw);
+  const known =
+    positive ??
+    (complete ? { ...normalized, usageReport: { state: "available" as const } } : undefined);
+  return { normalized, positive, complete, known };
+}
+
+export function readCliUsageMeasurement(parsed: Record<string, unknown>) {
+  let supplied = false;
+  for (const raw of [
+    isRecord(parsed.message) ? parsed.message.usage : undefined,
+    parsed.usage,
+    parsed.stats,
+  ]) {
+    if (isRecord(raw)) {
+      supplied = true;
+      const measurement = measureCliUsage(raw);
+      if (measurement.known) {
+        return { supplied, ...measurement };
+      }
+    }
+  }
+  return {
+    supplied,
+    complete: false,
+    known: undefined,
+    positive: undefined,
+    normalized: undefined,
+  };
+}
 
 export function isClaudeCliProvider(providerId: string): boolean {
   return normalizeLowercaseStringOrEmpty(providerId) === "claude-cli";
@@ -577,17 +649,24 @@ export function parseCliJson(
   const unwrapResultText = Boolean(providerId && isClaudeCliProvider(providerId));
   let sessionId: string | undefined;
   let usage: CliUsage | undefined;
+  let diagnosticUsage: NormalizedUsage | undefined;
   let text = "";
   let sawStructuredOutput = false;
   for (const parsed of parsedRecords) {
     sessionId = pickCliSessionId(parsed, backend) ?? sessionId;
     usage = readCliUsage(parsed) ?? usage;
+    const measurement = readCliUsageMeasurement(parsed);
+    const report: NormalizedUsage | undefined = measurement.known && {
+      ...measurement.known,
+      usageReport: { state: measurement.complete ? "available" : "unavailable" },
+    };
     const terminalFailure = claudeDialect ? readClaudeTerminalFailure(parsed) : undefined;
     if (terminalFailure && !(terminalFailure.reason === "turn_stopped" && text.trim())) {
       return {
         text: "",
         sessionId,
         usage,
+        diagnosticUsage: report,
         errorText: resolveCliTerminalErrorText(parsed, terminalFailure),
         terminalFailure,
       };
@@ -604,7 +683,7 @@ export function parseCliJson(
             : isRecord(parsed.error) && Boolean(readNestedErrorMessage(parsed.error)))));
     const errorText = shouldClassifyError ? collectExplicitCliErrorText(parsed) : "";
     if (errorText) {
-      return { text: "", sessionId, usage, errorText };
+      return { text: "", sessionId, usage, diagnosticUsage: report, errorText };
     }
     const nextText =
       collectCliText(parsed.message) ||
@@ -617,6 +696,9 @@ export function parseCliJson(
         ? unwrapNestedCliResultText(nextText)
         : nextText
     ).trim();
+    if (trimmedText || measurement.supplied || parsed.type === "result") {
+      diagnosticUsage = report;
+    }
     if (trimmedText) {
       text = trimmedText;
       sawStructuredOutput = true;
@@ -630,7 +712,7 @@ export function parseCliJson(
   if (!text && !sawStructuredOutput) {
     return null;
   }
-  return { text, sessionId, usage };
+  return { text, sessionId, usage, diagnosticUsage };
 }
 
 export function parseClaudeCliJsonlResult(params: {

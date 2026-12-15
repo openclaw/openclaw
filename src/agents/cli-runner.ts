@@ -714,7 +714,7 @@ async function runPreparedCliAgentOwned(
         });
         if (childUsage && runResult.meta.agentMeta) {
           const { totalTokens, ...buckets } = pricedUsage.usage;
-          const parent = output.diagnosticUsage ?? output.usage;
+          const parent = output.diagnosticUsage;
           const parentReport = output.diagnosticUsage?.usageReport?.state;
           const tokensComplete =
             !childUsage.incomplete &&

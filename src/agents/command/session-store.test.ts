@@ -14,6 +14,8 @@ import {
 } from "../../config/sessions/goals-transitions.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { parseCliOutput } from "../cli-output.js";
+import { createGeminiBackend } from "../cli-output.test-helpers.js";
 import { publishEmbeddedRequestContext } from "../embedded-agent-runner/run/attempt-context-accounting.js";
 import { modelDefinition } from "../model-auth.fixtures.test-support.js";
 import { recordCliCompactionInStore } from "./session-store.js";
@@ -221,7 +223,11 @@ describe("updateSessionStoreAfterAgentRun", () => {
       await s.seed({ activeWriterRunId: writerRunId, goal });
       await s.update({
         result: runResult(
-          { agentHarnessId: scenario.harness, usage: scenario.usage },
+          {
+            agentHarnessId: scenario.harness,
+            usage: scenario.usage,
+            diagnosticUsage: scenario.cli ? scenario.usage : undefined,
+          },
           {
             providerStarted: scenario.started,
             ...(scenario.cli ? { executionTrace: { runner: "cli", fallbackUsed: false } } : {}),
@@ -237,6 +243,60 @@ describe("updateSessionStoreAfterAgentRun", () => {
           id: goal.id,
           status: scenario.status,
           tokensUsed: scenario.tokens,
+        });
+      }
+    });
+  }
+
+  for (const sample of [
+    { name: "zero", stats: { total_tokens: 0 }, tokens: 0 },
+    { name: "partial", stats: { output_tokens: 5 }, tokens: undefined },
+    { name: "complete", stats: { input_tokens: 9, output_tokens: 3 }, tokens: 12 },
+    { name: "missing", stats: {}, tokens: undefined },
+    { name: "context only", stats: undefined, tokens: undefined },
+  ]) {
+    it(`settles a command Goal from Gemini ${sample.name}`, async ({ s }) => {
+      const initial = await s.seed({ activeWriterRunId: "gemini-command-writer" });
+      const goal = buildCreatedSessionGoal(
+        initial,
+        { objective: "Check parsed usage", tokenBudget: 10 },
+        1,
+      );
+      await s.seed({ activeWriterRunId: "gemini-command-writer", goal });
+      const output = sample.stats
+        ? parseCliOutput({
+            raw: JSON.stringify({
+              type: "result",
+              status: "success",
+              result: "done",
+              stats: sample.stats,
+            }),
+            backend: createGeminiBackend(),
+            providerId: "google-gemini-cli",
+            outputMode: "jsonl",
+          })
+        : { usage: { input: 9, output: 3 }, diagnosticUsage: undefined };
+      await s.update({
+        result: runResult(
+          {
+            provider: "google-gemini-cli",
+            usage: output.usage,
+            diagnosticUsage: output.diagnosticUsage,
+          },
+          { providerStarted: true, executionTrace: { runner: "cli", fallbackUsed: false } },
+        ),
+        goalUsage: { admitted: captureSessionGoalBudget(goal)!, succeeded: true },
+      });
+      for (const stored of [s.read(), s.sessionStore[sessionKey]]) {
+        expect(stored?.goal).toMatchObject({
+          id: goal.id,
+          tokensUsed: sample.tokens ?? 0,
+          status:
+            sample.tokens === undefined
+              ? "usage_limited"
+              : sample.tokens >= 10
+                ? "budget_limited"
+                : "active",
         });
       }
     });

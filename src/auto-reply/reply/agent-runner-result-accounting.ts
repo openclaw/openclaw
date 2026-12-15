@@ -455,7 +455,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       !followupRun.run.scheduledAutomation
     ) {
       const tokens = resolveSettledSessionGoalTokens(
-        cliRun ? (runResult.meta.agentMeta?.diagnosticUsage ?? usage) : usage,
+        cliRun ? runResult.meta.agentMeta?.diagnosticUsage : usage,
       );
       if (
         tokens !== undefined ||

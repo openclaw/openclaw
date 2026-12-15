@@ -2,6 +2,8 @@ import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
+import { parseCliOutput } from "../../agents/cli-output.js";
+import { createGeminiBackend } from "../../agents/cli-output.test-helpers.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -277,6 +279,46 @@ it("meters a budgeted Goal from usage a CLI backend reports", async () => {
     clearRuntimeConfigSnapshot();
   }
   expect(fixture.read()?.goal?.status).toBe("budget_limited");
+});
+
+it.each([
+  { name: "zero", stats: { total_tokens: 0 }, tokens: 0 },
+  { name: "partial", stats: { output_tokens: 5 }, tokens: undefined },
+  { name: "complete", stats: { input_tokens: 9, output_tokens: 3 }, tokens: 12 },
+  { name: "missing", stats: {}, tokens: undefined },
+  { name: "context only", stats: undefined, tokens: undefined },
+])("settles a reply Goal from Gemini $name", async ({ stats, tokens }) => {
+  const fixture = await createFixture();
+  const { context } = fixture;
+  const goal = await createSessionGoal({
+    storePath: context.storePath,
+    sessionKey: context.sessionKey!,
+    objective: "Check parsed usage",
+    tokenBudget: 10,
+  });
+  context.admittedGoalBudget = captureSessionGoalBudget(goal);
+  const output = stats
+    ? parseCliOutput({
+        raw: JSON.stringify({ type: "result", status: "success", result: "done", stats }),
+        backend: createGeminiBackend(),
+        providerId: "google-gemini-cli",
+        outputMode: "jsonl",
+      })
+    : { usage: { input: 9, output: 3 }, diagnosticUsage: undefined };
+  fixture.setMeta({ usage: output.usage, diagnosticUsage: output.diagnosticUsage });
+  context.execution.result.meta.executionTrace = { runner: "cli", fallbackUsed: false };
+  context.execution.result.meta.providerStarted = true;
+  setRuntimeConfigSnapshot(context.cfg);
+  try {
+    await withAccountingProvider(() => finalizeReplyAgentRun(context));
+  } finally {
+    clearRuntimeConfigSnapshot();
+  }
+  expect(fixture.read()?.goal).toMatchObject({
+    id: goal.id,
+    tokensUsed: tokens ?? 0,
+    status: tokens === undefined ? "usage_limited" : tokens >= 10 ? "budget_limited" : "active",
+  });
 });
 
 async function finalizeWithMedia(fixture: Fixture, prepare: () => Promise<unknown>) {

@@ -4,7 +4,11 @@ import {
   isClaudeStreamJsonDialect,
   isClaudeSubagentRecord,
   readCliUsage,
-  supportsCliJsonlToolEvents,
+  isCliTokenCount,
+  readCliOutputCount,
+  readCliTotalCount,
+  measureCliUsage,
+  readCliUsageMeasurement,
 } from "./cli-output-records.js";
 import {
   createUsageAccumulator,
@@ -26,78 +30,6 @@ type CallMeasurement = {
   refinedByDelta?: boolean;
 };
 
-function tokenCount(value: unknown): boolean {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function outputCount(raw: UsageLike) {
-  return (
-    raw.output ??
-    raw.outputTokens ??
-    raw.output_tokens ??
-    raw.completionTokens ??
-    raw.completion_tokens ??
-    raw.predicted_n ??
-    raw.timings?.predicted_n
-  );
-}
-
-function totalCount(raw: UsageLike) {
-  return raw.total ?? raw.totalTokens ?? raw.total_tokens;
-}
-
-function completeMeasurement(raw: UsageLike | undefined): boolean {
-  if (!raw) {
-    return false;
-  }
-  const total = totalCount(raw);
-  const input =
-    raw.input ??
-    raw.inputTokens ??
-    raw.input_tokens ??
-    raw.promptTokens ??
-    raw.prompt_tokens ??
-    raw.prompt_n ??
-    raw.timings?.prompt_n;
-  return total !== undefined
-    ? tokenCount(total)
-    : tokenCount(input) && tokenCount(outputCount(raw));
-}
-
-function measure(raw: UsageLike) {
-  const normalized = normalizeUsage(raw);
-  const positive = readCliUsage({ usage: raw });
-  const complete = completeMeasurement(raw);
-  const known =
-    positive ??
-    (complete ? { ...normalized, usageReport: { state: "available" as const } } : undefined);
-  return { normalized, positive, complete, known };
-}
-
-function terminalMeasurement(parsed: Record<string, unknown>) {
-  let supplied = false;
-  for (const raw of [
-    isRecord(parsed.message) ? parsed.message.usage : undefined,
-    parsed.usage,
-    parsed.stats,
-  ]) {
-    if (isRecord(raw)) {
-      supplied = true;
-      const measurement = measure(raw);
-      if (measurement.known) {
-        return { supplied, ...measurement };
-      }
-    }
-  }
-  return {
-    supplied,
-    complete: false,
-    known: undefined,
-    positive: undefined,
-    normalized: undefined,
-  };
-}
-
 function refineMeasurement(previous: UsageLike | undefined, patch: UsageLike): UsageLike {
   if (!previous) {
     return patch;
@@ -113,8 +45,8 @@ function refineMeasurement(previous: UsageLike | undefined, patch: UsageLike): U
   ) {
     delete raw.cache_creation;
   }
-  if (totalCount(previous) != null) {
-    const replacement = totalCount(patch);
+  if (readCliTotalCount(previous) != null) {
+    const replacement = readCliTotalCount(patch);
     const before = normalizeUsage(previous);
     const after = normalizeUsage(raw);
     if (
@@ -180,7 +112,7 @@ function retainMeasuredBuckets(
 
 export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   const claude = isClaudeStreamJsonDialect(params);
-  const closed = createUsageAccumulator();
+  let closed = createUsageAccumulator();
   const calls = new Map<string | undefined, CallMeasurement>();
   let streamId: string | undefined;
   let hasClosedQuery = false;
@@ -199,16 +131,14 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
     return known && { ...known, usageReport: { state: "unavailable" as const } };
   }
 
-  function observe(parsed: Record<string, unknown>, usage: CliUsage | undefined) {
+  function observe(parsed: Record<string, unknown>, usage: CliUsage | undefined, emitUsage = true) {
     const terminal = parsed.type === "result";
-    if (!claude || isClaudeSubagentRecord(parsed)) {
+    if (claude && isClaudeSubagentRecord(parsed)) {
       const next = readCliUsage(parsed);
       if (next) {
         params.onUsage?.(next, false);
       }
-      return !claude && (!supportsCliJsonlToolEvents(params) || !terminal || !usage)
-        ? (next ?? usage)
-        : usage;
+      return usage;
     }
 
     if (terminal) {
@@ -218,7 +148,15 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
         normalized,
         supplied,
         positive,
-      } = terminalMeasurement(parsed);
+      } = readCliUsageMeasurement(parsed);
+      if (!claude && hasClosedQuery && !supplied) {
+        return usage;
+      }
+      if (!claude) {
+        closed = createUsageAccumulator();
+        missingClosedUsage = false;
+        hasClosedQuery = false;
+      }
       const nativeComplete =
         parsed.openclaw_source_reply === true &&
         !supplied &&
@@ -232,25 +170,27 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
       mergeUsageIntoAccumulator(closed, measurement);
       missingClosedUsage ||= !complete && !nativeComplete;
       awaitingFinal = parsed.openclaw_interim_result === true;
-      const combined = hasClosedQuery || !complete ? toNormalizedUsage(closed) : measurement;
+      const combined =
+        hasClosedQuery || !complete ? (toNormalizedUsage(closed) ?? measurement) : measurement;
+      const hasPositiveTokens = [
+        combined?.total,
+        ...USAGE_COST_COMPONENTS.map((key) => combined?.[key]),
+      ].some((count) => (count ?? 0) > 0);
       settledDiagnostic =
-        missingClosedUsage && combined
+        combined &&
+        (missingClosedUsage
           ? { ...combined, usageReport: { state: "unavailable" } }
-          : hasClosedQuery ||
-              usage ||
-              !positive ||
-              awaitingFinal ||
-              nativeComplete ||
-              measurement !== report
-            ? combined
-            : undefined;
+          : !claude || !hasPositiveTokens
+            ? { ...combined, usageReport: { state: "available" } }
+            : combined);
       hasClosedQuery = true;
       calls.clear();
       streamId = undefined;
       queryContext = undefined;
       const observed = diagnosticUsage() ?? report;
-      if (observed) {
-        params.onUsage?.(observed, !awaitingFinal);
+      const observation = claude ? observed : readCliUsage(parsed);
+      if (observation && emitUsage) {
+        params.onUsage?.(observation, claude && !awaitingFinal);
       }
       return !usage && !awaitingFinal ? positive : usage;
     }
@@ -258,6 +198,19 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
     const next = readCliUsage(parsed);
     if (next) {
       params.onUsage?.(next, false);
+    }
+    if (!claude) {
+      if (
+        next ||
+        ["assistant", "message", "tool_use", "stream_event"].includes(String(parsed.type))
+      ) {
+        awaitingFinal = true;
+        hasClosedQuery = false;
+        if (next) {
+          calls.set(undefined, { known: next, final: false });
+        }
+      }
+      return next ?? usage;
     }
     const evt = parsed.type === "stream_event" && isRecord(parsed.event) ? parsed.event : undefined;
     const start = evt?.type === "message_start";
@@ -283,12 +236,14 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
       const provisional = start || (isRecord(message) && message.stop_reason === null);
       if (!provisional || !call.final) {
         call.raw = refineMeasurement(call.raw, rawPatch);
-        const measurement = measure(call.raw);
+        const measurement = measureCliUsage(call.raw);
         call.known = measurement.known;
         call.final =
           !provisional &&
           measurement.complete &&
-          (call.final || tokenCount(outputCount(rawPatch)) || tokenCount(totalCount(rawPatch)));
+          (call.final ||
+            isCliTokenCount(readCliOutputCount(rawPatch)) ||
+            isCliTokenCount(readCliTotalCount(rawPatch)));
         call.refinedByDelta = delta && call.final;
         const context = measurement.positive;
         const tokens = deriveSessionTotalTokens({ lastCallUsage: context });
@@ -303,7 +258,7 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   }
   function observeCustomResult(resultUsage: CliUsage | undefined, fallback: CliUsage | undefined) {
     const context = queryContext;
-    observe({ type: "result", usage: resultUsage }, fallback);
+    observe({ type: "result", usage: resultUsage }, fallback, claude);
     return context ?? resultUsage ?? fallback;
   }
 

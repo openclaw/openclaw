@@ -4,6 +4,7 @@ import { afterEach, expect, it } from "vitest";
 import { testing as cliBackends } from "../agents/cli-backends.test-support.js";
 import { claudeStreamEvent, claudeTextDelta } from "../agents/cli-output.test-helpers.js";
 import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/goals.js";
+import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { CliBackendExecute } from "../plugins/cli-backend.types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resetGatewayTestState } from "./gateway.test-support.js";
@@ -272,8 +273,11 @@ it(
               id: goal.id,
               status: "usage_limited",
               tokensUsed: 0,
-              budgetWindow: index + 1,
             });
+            expect(loadSessionEntry({ storePath, sessionKey: key })?.goal?.budgetWindow).toBe(
+              index + 1,
+            );
+            expect(observed?.goal).not.toHaveProperty("budgetWindow");
             if (mode === "partial") {
               expect(observed).toMatchObject({ totalTokens: 28_634, totalTokensFresh: true });
             }
@@ -295,8 +299,9 @@ it(
             id: goal.id,
             status: "active",
             tokensUsed: 0,
-            budgetWindow: 6,
           });
+          expect(loadSessionEntry({ storePath, sessionKey: key })?.goal?.budgetWindow).toBe(6);
+          expect((await row())?.goal).not.toHaveProperty("budgetWindow");
           for (const [mode, cumulative] of [
             ["zero then positive", 7],
             ["final native calls", 13],
@@ -317,12 +322,133 @@ it(
               id: goal.id,
               status: "active",
               tokensUsed: cumulative,
-              budgetWindow: 6,
             });
+            expect(loadSessionEntry({ storePath, sessionKey: key })?.goal?.budgetWindow).toBe(6);
+            expect((await row())?.goal).not.toHaveProperty("budgetWindow");
           }
         } finally {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close({ reason: "CLI context test complete" });
+        }
+      },
+    );
+  },
+);
+
+it(
+  "settles Gemini CLI reports through the real Gateway without leaking budget windows",
+  { timeout: 120_000 },
+  async () => {
+    await withOpenClawTestState(
+      { label: "gemini-goal", env: createAuthorityGatewayTestEnv() },
+      async (state) => {
+        const key = "agent:main:gemini-goal";
+        const model = "google/gemini-2.5-pro";
+        const token = "synthetic-gemini-goal-token";
+        const storePath = state.path("agent", "openclaw-agent.sqlite");
+        let stats: Record<string, number> = { total_tokens: 0 };
+        const execute: CliBackendExecute = async function* () {
+          yield { type: "message", role: "assistant", content: "Gemini done." };
+          yield { type: "result", status: "success", stats };
+        };
+        cliBackends.setDepsForTest({
+          resolvePluginSetupCliBackend: () => undefined,
+          resolveRuntimeCliBackends: () => [
+            {
+              id: "google-gemini-cli",
+              modelProvider: "google",
+              pluginId: "google",
+              config: {
+                command: process.execPath,
+                output: "jsonl",
+                jsonlDialect: "gemini-stream-json",
+              },
+              prepareExecution: () => ({ execute, toolAvailabilityEnforced: true }),
+              toolAvailabilityEnforcement: "prepare-execution",
+            },
+          ],
+        });
+        const gateway = await startGatewayWithClient({
+          token,
+          scopes: ["operator.admin"],
+          configPath: state.configPath,
+          cfg: {
+            gateway: { mode: "local", auth: { mode: "token", token } },
+            diagnostics: { enabled: false },
+            session: { store: storePath },
+            agents: {
+              entries: { main: {} },
+              defaults: {
+                workspace: state.workspaceDir,
+                skipBootstrap: true,
+                model,
+                models: { [model]: { agentRuntime: { id: "google-gemini-cli" } } },
+              },
+            },
+            plugins: { enabled: false },
+            cron: { enabled: false },
+            update: { checkOnStart: false },
+          },
+        });
+        try {
+          await gateway.server.startupSettled;
+          const goal = await createSessionGoal({
+            storePath,
+            sessionKey: key,
+            objective: "Verify Gemini settlement",
+            tokenBudget: 50,
+            fallbackEntry: { sessionId: randomUUID(), updatedAt: Date.now() },
+          });
+          const samples: Array<{
+            stats: Record<string, number>;
+            tokens: number;
+            status: string;
+            resume: boolean;
+          }> = [
+            { stats: { total_tokens: 0 }, tokens: 0, status: "active", resume: false },
+            {
+              stats: { input_tokens: 12, output_tokens: 3, total_tokens: 15 },
+              tokens: 15,
+              status: "active",
+              resume: false,
+            },
+            { stats: { output_tokens: 5 }, tokens: 15, status: "usage_limited", resume: false },
+            { stats: {}, tokens: 0, status: "usage_limited", resume: true },
+          ];
+          for (const sample of samples) {
+            if (sample.resume) {
+              await updateSessionGoalStatus({ storePath, sessionKey: key, status: "active" });
+            }
+            stats = sample.stats;
+            const result = await gateway.client.request<{ status: string }>(
+              "agent",
+              {
+                sessionKey: key,
+                message: "Report measured usage.",
+                deliver: false,
+                idempotencyKey: randomUUID(),
+              },
+              { expectFinal: true, timeoutMs: 60_000 },
+            );
+            expect(result.status).toBe("ok");
+            const row = (
+              await gateway.client.request<SessionsListResult>("sessions.list", {
+                includeUnknown: true,
+              })
+            ).sessions.find((entry) => entry.key === key);
+            expect(row?.goal).toMatchObject({
+              id: goal.id,
+              tokensUsed: sample.tokens,
+              status: sample.status,
+            });
+            expect(row?.goal).not.toHaveProperty("budgetWindow");
+            if (sample.resume) {
+              expect(loadSessionEntry({ storePath, sessionKey: key })?.goal?.budgetWindow).toBe(1);
+            }
+          }
+        } finally {
+          await disconnectGatewayClient(gateway.client);
+          await gateway.server.close({ reason: "Gemini Goal test complete" });
         }
       },
     );
