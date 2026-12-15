@@ -1075,19 +1075,21 @@ describe("openclaw path CLI", () => {
 
     type WriteStep = "write" | "partial";
 
-    function ioError(code: "ENOSPC" | "EIO", syscall: string) {
-      const text = code === "ENOSPC" ? "no space left on device" : "i/o error";
-      return Object.assign(new Error(`${code}: ${text}, ${syscall}`), {
-        code,
-        errno: code === "ENOSPC" ? -28 : -5,
-        syscall,
-      });
+    const ioErrors = {
+      ENOSPC: { errno: -28, text: "no space left on device" },
+      EIO: { errno: -5, text: "i/o error" },
+      EDQUOT: { errno: -122, text: "disk quota exceeded" },
+    } as const;
+
+    function ioError(code: keyof typeof ioErrors, syscall: string) {
+      const { errno, text } = ioErrors[code];
+      return Object.assign(new Error(`${code}: ${text}, ${syscall}`), { code, errno, syscall });
     }
 
-    function injectNoSpace(
+    function injectWriteFaults(
       filePath: string,
       plan: ReadonlyArray<WriteStep>,
-      options: { readBack?: "fail" } = {},
+      options: { readBack?: "fail"; close?: "fail" } = {},
     ) {
       const sizesAtFailure: number[] = [];
       let call = 0;
@@ -1127,6 +1129,13 @@ describe("openclaw path CLI", () => {
           if (options.readBack === "fail") {
             vi.spyOn(handle, "readFile").mockRejectedValue(ioError("EIO", "read"));
           }
+          if (options.close === "fail" && args[1] === "r+") {
+            const close = handle.close.bind(handle);
+            vi.spyOn(handle, "close").mockImplementation(async () => {
+              await close();
+              throw ioError("EDQUOT", "close");
+            });
+          }
         }
         return handle;
       });
@@ -1144,7 +1153,7 @@ describe("openclaw path CLI", () => {
       const before = "---\nname: old\n---\nbody stays\n";
       writeFileSync(filePath, before, "utf-8");
       const identity = statSync(filePath);
-      const noSpace = injectNoSpace(filePath, ["partial"]);
+      const noSpace = injectWriteFaults(filePath, ["partial"]);
       const rt = createTestRuntime();
       try {
         await pathSetCommand(
@@ -1184,7 +1193,7 @@ describe("openclaw path CLI", () => {
         for (const name of ["TMPDIR", "TMP", "TEMP"]) {
           vi.stubEnv(name, tmpRoot);
         }
-        const noSpace = injectNoSpace(filePath, plan, { readBack });
+        const noSpace = injectWriteFaults(filePath, plan, { readBack });
         const rt = createTestRuntime();
         try {
           await pathSetCommand(
@@ -1245,6 +1254,40 @@ describe("openclaw path CLI", () => {
       expect(JSON.parse(stdoutText(rt))).toMatchObject({ ok: true, dryRun: false });
       expect(readFileSync(filePath, "utf-8")).toBe("---\nname: new\n---\nbody\n");
     });
+
+    it.each<[string, ReadonlyArray<WriteStep>, "EDQUOT" | "ENOSPC"]>([
+      ["after a complete write", ["write", "write"], "EDQUOT"],
+      ["after a failed write was rolled back", ["partial"], "ENOSPC"],
+    ])(
+      "CLI-S16 says to restore from a backup when closing the file fails %s",
+      async (_case, plan, reported) => {
+        const { workspaceDir, filePath } = fileFixture("note.md");
+        writeFileSync(filePath, "---\nname: old\n---\nbody\n", "utf-8");
+        const faults = injectWriteFaults(filePath, plan, { close: "fail" });
+        const rt = createTestRuntime();
+        try {
+          await pathSetCommand(
+            "oc://note.md/[frontmatter]/name",
+            "a longer new name",
+            { cwd: workspaceDir, json: true },
+            rt,
+          );
+        } finally {
+          faults.restore();
+        }
+        expect(rt.exitCode).toBe(2);
+        const out = JSON.parse(stdoutText(rt));
+        expect(out).toMatchObject({
+          ok: false,
+          error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+        });
+        expect(out.error.message).toContain(`${reported}: `);
+        expect(out.error.message).toContain(
+          "may have left the file incomplete, so restore it from a backup before retrying",
+        );
+        expect(out.error.message).not.toContain("left unchanged");
+      },
+    );
   });
 
   describe("find", () => {

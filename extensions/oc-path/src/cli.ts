@@ -234,16 +234,20 @@ async function overwriteOcPathFile(
   } catch (error) {
     return { error, original: "untouched" };
   }
+  let failure: OcPathWriteFailure | null = null;
   try {
     await overwriteFileHandle(handle, Buffer.from(nextText, "utf8"));
-    return null;
   } catch (error) {
     const current = await handle.readFile().catch(() => null);
     const kept = current?.equals(Buffer.from(originalText, "utf8")) === true;
-    return { error, original: kept ? "kept" : "unconfirmed" };
-  } finally {
-    await handle.close().catch(() => undefined);
+    failure = { error, original: kept ? "kept" : "unconfirmed" };
   }
+  try {
+    await handle.close();
+  } catch (error) {
+    return { error: failure?.error ?? error, original: "unconfirmed" };
+  }
+  return failure;
 }
 
 function describeWriteFailure(fsPath: string, failure: OcPathWriteFailure): string {

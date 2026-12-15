@@ -291,7 +291,8 @@ owner, access control lists (ACLs), and hard links. When a write fails partway
 bytes. It exits `2` with `OC_PATH_WRITE_FAILED`. If the file holds the original
 bytes when `set` reads it back, the error says the file was left unchanged.
 Otherwise, it says the write may have left the file incomplete and tells you to
-restore it from a backup.
+restore it from a backup. If closing the file reports an error, `set` exits `2`
+with `OC_PATH_WRITE_FAILED` and gives that same message.
 
 ## Examples
 
