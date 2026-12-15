@@ -135,12 +135,16 @@ function resetPatch(
   boundary: SessionContinuationBoundary,
 ): ContinuationRecordPatch | undefined {
   if (boundary === "head" && survivesHeadSwap(record)) {
-    if (
+    const isUnadmittedClaim =
       record.kind === "delegate" &&
       record.status === "running" &&
       record.handoff === undefined &&
-      record.cancelRequestedAt === undefined
-    ) {
+      record.cancelRequestedAt === undefined;
+    const isFailedOwedNotice =
+      record.kind === "delegate" &&
+      record.status === "failed" &&
+      record.terminalNoticePending === "delegate-spawn-interrupted";
+    if (isUnadmittedClaim || isFailedOwedNotice) {
       if (record.phase === RESET_RELEASED_CLAIM_PHASE && record.attachmentId === undefined) {
         return undefined;
       }

@@ -379,7 +379,7 @@ describe("continuation coordination while a follow-up runs on the child", () => 
       }
       if (ownTasks.includes("FUC-A-LATER")) {
         // Not due at A's completion: the dispatch hedge owns it.
-        await queueDelegate(childSessionKey, runA, "FUC-A-LATER", 1);
+        await queueDelegate(childSessionKey, runA, "FUC-A-LATER", 3);
       }
       const atEnd = await queueDelegate(childSessionKey, undefined, "FUC-AT-A-END");
       const runAEndedAt = atEnd.createdAt;

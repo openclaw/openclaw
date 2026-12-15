@@ -220,16 +220,29 @@ async function execute<Key extends keyof Operations>(
  * release leaves an unreferenced file for the startup reconcile, never a
  * record pointing at a missing file.
  */
+const deferredAttachmentHolders = new Map<string, Set<string>>();
+
 async function releaseScrubbedPayloads(
   custody: Custody,
   facts: ContinuationCommitFacts,
 ): Promise<void> {
-  for (const { attachmentId, recordId, ownerSessionKey, lastHolder } of facts.releasedAttachments) {
+  for (const { attachmentId, recordId, deferred } of facts.releasedAttachments) {
+    if (deferred === true) {
+      let holders = deferredAttachmentHolders.get(attachmentId);
+      if (!holders) {
+        holders = new Set();
+        deferredAttachmentHolders.set(attachmentId, holders);
+      }
+      holders.add(recordId);
+      continue;
+    }
+    const deferredHolders = deferredAttachmentHolders.get(attachmentId);
+    const allowedRecordIds = deferredHolders ? [recordId, ...deferredHolders] : [recordId];
     try {
       await releaseContinuationCustodyPayload(attachmentId, recordId, custody.env, {
-        ...(ownerSessionKey !== undefined ? { ownerKey: ownerSessionKey } : {}),
-        ...(lastHolder === true ? { allowOwnerLastHolder: true } : {}),
+        allowedRecordIds,
       });
+      deferredAttachmentHolders.delete(attachmentId);
     } catch {
       // The startup reconcile removes files that no live record references.
     }

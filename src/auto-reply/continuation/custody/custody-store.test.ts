@@ -491,6 +491,29 @@ describe("payload custody and scrub", () => {
     expect(fs.existsSync(payloadFile(options, ATTACHMENT_A))).toBe(false);
   });
 
+  it("does not unlink a shared attachment when deleting the creator while another holder survives, then releases on final delete", async () => {
+    const options = storeOptions();
+    await createContinuationRecord(delegate("delegate-a", ATTACHMENT_A), {
+      ...options,
+      payload: { attachments },
+    });
+    await createContinuationRecord(delegate("delegate-b", ATTACHMENT_A), options);
+
+    const deletedCreator = await deleteContinuationRecord(
+      { recordId: "delegate-a", ownerSessionKey: OWNER, expectedRevision: 0 },
+      options,
+    );
+    expect(deletedCreator.outcome).toBe("deleted");
+    expect(fs.existsSync(payloadFile(options, ATTACHMENT_A))).toBe(true);
+
+    const deletedLast = await deleteContinuationRecord(
+      { recordId: "delegate-b", ownerSessionKey: OWNER, expectedRevision: 0 },
+      options,
+    );
+    expect(deletedLast.outcome).toBe("deleted");
+    expect(fs.existsSync(payloadFile(options, ATTACHMENT_A))).toBe(false);
+  });
+
   it.each([
     { name: "another record", recordId: "delegate-b", ownerSessionKey: OWNER },
     { name: "another owner", recordId: "delegate-a", ownerSessionKey: "agent:main:someone-else" },

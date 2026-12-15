@@ -612,6 +612,56 @@ it("a queued interrupted notice bound to r1 is refused on restart replay after r
   expect(listing).not.toContain(secretTask);
 });
 
+it("a failed still-owed delegate has its task scrubbed immediately at /reset while retaining non-content obligation (3b)", async () => {
+  const { updateContinuationRecords } =
+    await import("../../../auto-reply/continuation/custody/custody-store.js");
+  const { handleContinuationsCommand } =
+    await import("../../../auto-reply/reply/commands-continuations.js");
+  const { baseCommandTestConfig, buildCommandTestParams } =
+    await import("../../../auto-reply/reply/commands.test-harness.js");
+  await writeSession(parentKey, "parent", "r1-before-reset-3b");
+  const secretTask = "failed-owed-secret-task-3b-6617";
+  const delegate = await enqueuePendingDelegate(parentKey, { task: secretTask });
+  expect(await consumePendingDelegates(parentKey)).toHaveLength(1);
+  const current = (await readRecord(delegate.recordId))!;
+  const updated = await updateContinuationRecords(
+    [
+      {
+        recordId: current.recordId,
+        ownerSessionKey: parentKey,
+        expectedRevision: current.revision,
+        patch: {
+          status: "failed",
+          phase: "Delegate spawn interrupted before admission could be proven",
+          failureReason: "spawn-interrupted",
+          terminalNoticePending: "delegate-spawn-interrupted",
+        },
+      },
+    ],
+    { now: Date.now() },
+  );
+  expect(updated.outcome).toBe("applied");
+
+  await reset("chat");
+
+  const afterReset = await readRecord(delegate.recordId);
+  expect(afterReset).toMatchObject({
+    status: "failed",
+    phase: "Held after session reset: payload released",
+    terminalNoticePending: "delegate-spawn-interrupted",
+  });
+  expect(afterReset?.stateJson).not.toContain(secretTask);
+
+  const cmdParams = buildCommandTestParams("/continuations", baseCommandTestConfig);
+  cmdParams.sessionKey = parentKey;
+  cmdParams.agentId = "main";
+  cmdParams.command.senderIsOwner = true;
+  const listing = (await handleContinuationsCommand(cmdParams, true))?.reply?.text ?? "";
+  expect(listing).toContain(delegate.recordId);
+  expect(listing).toContain("held: interrupted notice suppressed");
+  expect(listing).not.toContain(secretTask);
+});
+
 it("requeueing a pre-dispatch initialize failure clears stale claim occurrence so the next claim captures the fresh occurrence", async () => {
   const { requeuePendingDelegate } =
     await import("../../../auto-reply/continuation/delegate-store.js");

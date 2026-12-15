@@ -99,34 +99,37 @@ export async function deliverOwedDelegateNotice(
     );
     return undefined;
   }
-  let currentEntry: { sessionId?: string; lifecycleRevision?: string } | undefined;
-  try {
-    const agentId = options.ownerAgentId ?? parseAgentSessionKey(record.ownerSessionKey)?.agentId;
-    const storePath = resolveSessionStorePathCore(
-      getRuntimeConfig().session?.store,
-      agentId ? { agentId } : {},
+  const loadOwnerOccurrenceMatches = (): boolean => {
+    let currentEntry: { sessionId?: string; lifecycleRevision?: string } | undefined;
+    try {
+      const agentId = options.ownerAgentId ?? parseAgentSessionKey(record.ownerSessionKey)?.agentId;
+      const storePath = resolveSessionStorePathCore(
+        getRuntimeConfig().session?.store,
+        agentId ? { agentId } : {},
+      );
+      currentEntry = loadSessionEntry({
+        hydrateSkillPromptRefs: false,
+        readConsistency: "latest",
+        sessionKey: record.ownerSessionKey,
+        storePath,
+      });
+    } catch {
+      currentEntry = undefined;
+    }
+    return Boolean(
+      currentEntry?.sessionId &&
+      isSameSessionOccurrence(
+        {
+          sessionId: currentEntry.sessionId,
+          ...(currentEntry.lifecycleRevision
+            ? { lifecycleRevision: currentEntry.lifecycleRevision }
+            : {}),
+        },
+        capturedOccurrence,
+      ),
     );
-    currentEntry = loadSessionEntry({
-      hydrateSkillPromptRefs: false,
-      readConsistency: "latest",
-      sessionKey: record.ownerSessionKey,
-      storePath,
-    });
-  } catch {
-    currentEntry = undefined;
-  }
-  if (
-    !currentEntry?.sessionId ||
-    !isSameSessionOccurrence(
-      {
-        sessionId: currentEntry.sessionId,
-        ...(currentEntry.lifecycleRevision
-          ? { lifecycleRevision: currentEntry.lifecycleRevision }
-          : {}),
-      },
-      capturedOccurrence,
-    )
-  ) {
+  };
+  if (!loadOwnerOccurrenceMatches()) {
     log.warn(
       `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} holding owed notice because requester occurrence changed or is unreadable`,
     );
@@ -154,7 +157,7 @@ export async function deliverOwedDelegateNotice(
   log.info(
     `[continuation:delegate-spawn-interrupted-notice] flowId=${record.recordId} session=${record.ownerSessionKey} deliveryId=${settled.entryId}`,
   );
-  if (notice.kind === "systemEvent") {
+  if (notice.kind === "systemEvent" && loadOwnerOccurrenceMatches()) {
     await surfaceDurableContinuationNotice({
       entryId: settled.entryId,
       entryStatus: settled.entryStatus,

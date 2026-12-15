@@ -46,6 +46,7 @@ import {
   LIVE_STATUSES,
   newRecord,
   planPatch,
+  planReleasedAttachment,
   readRecord,
   selectRecords,
   validateNewRecord,
@@ -447,7 +448,11 @@ export function deleteContinuationRecordInDatabase(
       db,
       [current.ownerSessionKey],
       current.attachmentId
-        ? [{ recordId: current.recordId, attachmentId: current.attachmentId }]
+        ? planReleasedAttachment(db, {
+            recordId: current.recordId,
+            ownerSessionKey: current.ownerSessionKey,
+            attachmentId: current.attachmentId,
+          })
         : [],
     ),
   };

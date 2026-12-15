@@ -126,8 +126,7 @@ export type ContinuationCommitFacts = {
   releasedAttachments: readonly {
     recordId: string;
     attachmentId: string;
-    ownerSessionKey?: string;
-    lastHolder?: true;
+    deferred?: true;
   }[];
   /** Records this commit terminalized; queue metrics count drains and failures from these. */
   ended: readonly ContinuationEndedRecordFact[];

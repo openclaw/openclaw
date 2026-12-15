@@ -294,6 +294,21 @@ export function planPatch(
   };
 }
 
+export function planReleasedAttachment(
+  db: EngineConnection,
+  record: { recordId: string; ownerSessionKey: string; attachmentId: string },
+): ContinuationCommitFacts["releasedAttachments"] {
+  const otherHolder = db
+    .prepare(
+      "SELECT 1 FROM continuation_records WHERE attachment_id = ? AND record_id != ? LIMIT 1",
+    )
+    .get(record.attachmentId, record.recordId);
+  if (otherHolder !== undefined) {
+    return [{ recordId: record.recordId, attachmentId: record.attachmentId, deferred: true }];
+  }
+  return [{ recordId: record.recordId, attachmentId: record.attachmentId }];
+}
+
 export function writePlanned(
   db: EngineConnection,
   planned: readonly Planned[],
@@ -301,25 +316,16 @@ export function writePlanned(
   for (const { next, expectedRevision } of planned) {
     writeRecord(db, next, expectedRevision);
   }
-  const hasOtherAttachmentHolder = (attachmentId: string, recordId: string): boolean =>
-    db
-      .prepare(
-        "SELECT 1 FROM continuation_records WHERE attachment_id = ? AND record_id != ? LIMIT 1",
-      )
-      .get(attachmentId, recordId) !== undefined;
   return commitFacts(
     db,
     planned.map(({ next }) => next.ownerSessionKey),
     planned.flatMap(({ next, released }) =>
-      released && !hasOtherAttachmentHolder(released, next.recordId)
-        ? [
-            {
-              recordId: next.recordId,
-              attachmentId: released,
-              ownerSessionKey: next.ownerSessionKey,
-              lastHolder: true as const,
-            },
-          ]
+      released
+        ? planReleasedAttachment(db, {
+            recordId: next.recordId,
+            ownerSessionKey: next.ownerSessionKey,
+            attachmentId: released,
+          })
         : [],
     ),
     planned.flatMap(({ ended }) => (ended ? [ended] : [])),
