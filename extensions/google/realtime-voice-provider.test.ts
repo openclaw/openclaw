@@ -601,7 +601,16 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
           try {
             await bridge.connect();
             expect(connection().model).toBe(model);
-            expect(bridge.audioFormat).toEqual(PCM);
+            activate();
+            const samples = Buffer.from(Array.from({ length: 480 }, (_, i) => i % 251));
+            session.sendRealtimeInput.mockClear();
+            bridge.sendAudio(samples);
+            expect(session.sendRealtimeInput).toHaveBeenCalledTimes(1);
+            const sent = session.sendRealtimeInput.mock.calls[0]?.[0]?.audio;
+            expect(sent.mimeType).toBe("audio/pcm;rate=16000");
+            const frame = Buffer.from(sent.data, "base64");
+            expect(frame.length).toBeGreaterThan(0);
+            expect(frame).toEqual(resamplePcm(samples, 24_000, 16_000).subarray(0, frame.length));
             if (fixture.voice === undefined) {
               expect(connection().config).not.toHaveProperty("speechConfig");
             } else {
