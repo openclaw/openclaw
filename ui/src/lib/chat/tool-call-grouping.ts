@@ -5,10 +5,6 @@ import {
   resolveExecTitle,
   unwrapToolCallForDisplay,
 } from "../../../../src/agents/tool-display-call.js";
-import {
-  parseShellOptions,
-  parseShellWords,
-} from "../../../../src/agents/tool-display-exec-shell.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "./chat-types.ts";
@@ -82,25 +78,19 @@ export function projectCheck(call: { name?: string; args?: unknown }): ProjectCh
   if (!command) {
     return undefined;
   }
-  const [program = "", action, script] = command.split(/\s+/u, 3);
-  if (!/^(?:npm|pnpm|yarn|bun)$/u.test(program)) {
-    return /^(?:vitest|jest|pytest|(?:go|cargo)\s+test|python3?\s+-m\s+pytest)(?:\s|$)/u.test(
-      command,
-    )
-      ? "tests"
-      : undefined;
+  if (/^(?:vitest|jest|pytest|(?:go|cargo)\s+test|python3?\s+-m\s+pytest)(?:\s|$)/u.test(command)) {
+    return "tests";
   }
-  let sub = action;
-  let target = script;
-  if (action?.startsWith("-")) {
-    const { words, unsupported } = parseShellWords(command);
-    if (unsupported) {
-      return undefined;
-    }
-    const options = ["--filter", "-F", "-C", "--dir", "--prefix", "--cwd"];
-    [sub, target] = parseShellOptions(words, 1, options).positional;
+  if (!/^(?:npm|pnpm|yarn|bun)\s/u.test(command)) {
+    return undefined;
   }
-  const task = sub === "run" || sub === "exec" ? target : sub;
+  const words = command.split(/\s+/u);
+  let index = 1;
+  while (/^(?:--filter|--dir|--prefix|--cwd|-F|-C)$/u.test(words[index] ?? "")) {
+    index += 2;
+  }
+  const sub = words[index];
+  const task = sub === "run" || sub === "exec" ? words[index + 1] : sub;
   if (!task) {
     return undefined;
   }

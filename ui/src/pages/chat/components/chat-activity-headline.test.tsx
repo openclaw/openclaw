@@ -457,6 +457,12 @@ it.each([
     "Delivery unconfirmed",
   ],
   ["message", { status: "error", middlewareError: true }, true, "Delivery unconfirmed"],
+  [
+    "sessions_send",
+    { status: "error", targetDisposition: "not_accepted" },
+    true,
+    "Couldn’t send message",
+  ],
   ["conversations_turn", { status: "queued" }, true, "Message queued"],
   ["conversations_send", {}, true, "Delivery unconfirmed"],
   ["conversations_turn", { status: "sent" }, true, "Sent · reply unavailable"],
@@ -489,6 +495,7 @@ it.each([
     });
     await renderActivityFixture(
       [
+        ...(isError ? [group("reading", [prepared("read")])] : []),
         entryGroup(
           "current",
           createAssistantMessage(

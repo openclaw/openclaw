@@ -29,9 +29,8 @@ export function selectActivityHeadline(
 ): ActivityHeadline | undefined {
   const latest = activity.at(-1);
   const urgent = latest?.status === "failed" || latest?.status === "blocked";
-  const operation = urgent
-    ? latest
-    : (activity.findLast((item) => item.status === "running") ?? latest);
+  const running = activity.findLast((item) => item.status === "running");
+  const operation = urgent ? latest : (running ?? latest);
   if (!operation) {
     return undefined;
   }
@@ -52,7 +51,7 @@ export function selectActivityHeadline(
         ? "succeeded"
         : (status ?? (operation.unpairedCall ? "unrecorded" : "unknown"));
     const description = raw.operation(card, outcome, addressed, operation.meta);
-    if (settled && activity.length > 1 && description.delivery) {
+    if (settled && !running && activity.length > 1 && description.delivery) {
       return undefined;
     }
     delivery = (outcome === "failed" || outcome === "unknown") && Boolean(description.delivery);
