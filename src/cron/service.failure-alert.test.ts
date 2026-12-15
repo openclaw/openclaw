@@ -75,6 +75,40 @@ function withAlerts(run: (context: AlertCase) => Promise<void>, options: AlertPa
 }
 
 describe("CronService failure alerts", () => {
+  it.each([
+    ["trigger", "cron trigger evaluator is unavailable"],
+    ["payload", "cron script payload executor is unavailable"],
+  ] as const)("points to history when the %s script runtime is unavailable", (source, diagnostic) =>
+    withAlerts(
+      async ({ cron, addJob, runJob, runIsolatedAgentJob, runScriptJob, sendCronFailureAlert }) => {
+        const job = await addJob("Script report", {
+          delivery: { mode: "none" },
+          failureAlert: { ...telegramRoute, after: 2 },
+          ...(source === "trigger"
+            ? { trigger: { script: "return { fire: true };" } }
+            : { payload: { kind: "script", script: "return {};" } }),
+        });
+        await runJob(job, 0);
+        await runJob(job, 1);
+        expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+        expect(runScriptJob).not.toHaveBeenCalled();
+        expect(cron.getJob(job.id)?.state).toMatchObject({
+          lastError: diagnostic,
+          lastErrorReason: "server_error",
+          consecutiveErrors: 2,
+        });
+        expect(alertCallArg(sendCronFailureAlert).payload).toEqual({
+          text: [
+            'Automation "Script report" failed 2 times in a row',
+            "A service error interrupted the automation.",
+            "Check automation history to see where it stopped.",
+          ].join("\n"),
+        });
+      },
+      { scriptRunnerUnavailable: true },
+    ),
+  );
+
   it.each(["announce", "webhook"] as const)(
     "keeps model recovery and diagnostics separate on %s alerts",
     (mode) =>

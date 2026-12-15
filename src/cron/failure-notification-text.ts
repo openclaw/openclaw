@@ -19,7 +19,10 @@ const CLASSIFIED_FAILURE_DETAIL: Record<
     "The model provider reported a billing problem.",
     "Ask the provider account owner to check billing.",
   ],
-  server_error: ["A service error interrupted the automation."],
+  server_error: [
+    "A service error interrupted the automation.",
+    "Check automation history to see where it stopped.",
+  ],
   route_unavailable: [
     "The configured connection couldn’t serve this model.",
     "Choose another model in Automations.",
@@ -102,9 +105,7 @@ export function cronFailureDetailLines(
     const [cause, ...guidance] = detail;
     const conversationGuidance =
       options.modelTarget === "conversation" ? CONVERSATION_MODEL_GUIDANCE[errorReason] : undefined;
-    if (options.modelTarget && errorReason === "server_error") {
-      guidance.push("Check automation history to see where it stopped.");
-    } else if (options.modelTarget && errorReason === "format") {
+    if (options.modelTarget && errorReason === "format") {
       guidance.push(GENERIC_FAILURE_DETAIL);
     }
     return [

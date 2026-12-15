@@ -6,18 +6,25 @@ const GENERIC_DETAIL = "Check automation history for details.";
 
 describe("cronFailureDetailLines", () => {
   it.each([
-    ["timeout", { kind: "command-timeout", mode: "wall-clock" }, "The automation ran out of time."],
+    [
+      "timeout",
+      { kind: "command-timeout", mode: "wall-clock" },
+      ["The automation ran out of time."],
+    ],
     [
       "server_error",
       { kind: "script-failure", source: "trigger", code: "runtime_unavailable" },
-      "A service error interrupted the automation.",
+      [
+        "A service error interrupted the automation.",
+        "Check automation history to see where it stopped.",
+      ],
     ],
   ] as const)(
     "preserves unlabelled classified %s copy with producer detail in a streak",
     (reason, detail, expected) => {
       expect(
         cronFailureDetailLines(reason, detail, { latestRun: true, modelTarget: "automation" }),
-      ).toEqual([expected]);
+      ).toEqual(expected);
     },
   );
 
