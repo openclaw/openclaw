@@ -11,12 +11,14 @@ import { workshopPluginConfig } from "./src/test-support.js";
 
 const runtime = { log() {}, error() {}, exit() {} };
 
-function registeredCheck(): HealthCheck {
+function registeredCheck(cliAgentIds: readonly string[] = []): HealthCheck {
   const registered: HealthCheck[] = [];
   registerSkillWorkshopDoctorChecks({
     getHealthCheck: () => undefined,
     registerHealthCheck: (check) => registered.push(check),
     explainToolAvailability,
+    resolveAgentCliRuntime: async ({ agentId }) =>
+      cliAgentIds.includes(agentId) ? "claude-cli" : undefined,
   });
   return registered[0]!;
 }
@@ -118,5 +120,56 @@ describe("skill-workshop/tool-policy", () => {
         tools: { profile: "messaging" },
       }),
     ).resolves.toEqual([]);
+  });
+
+  describe("CLI runtimes", () => {
+    const cliCheck = registeredCheck(["cli", "sandboxed"]);
+    const lint = (cfg: OpenClawConfig) =>
+      runDoctorLintChecks(context(cfg, "lint"), { checks: [cliCheck] });
+    const runtimeWarning = (target: string, path = `agents.entries.${target}.model`) =>
+      expect.objectContaining({
+        severity: "warning",
+        target,
+        path,
+        category: "fix-now",
+        message: `${path}: background review is unavailable on CLI runtime "claude-cli" because it does not report the resolved model and skill_workshop availability.`,
+        requirement:
+          "Background review requires a runtime that reports its resolved model and skill_workshop availability.",
+        fixHint:
+          "Background review needs a runtime that reports them, such as the embedded OpenClaw runtime or the Codex app-server harness.",
+      });
+
+    it("warns for each agent that runs on a CLI runtime", async () => {
+      const { findings } = await lint({
+        agents: {
+          ownership: "explicit",
+          defaults: { model: { primary: "claude-cli/claude-sonnet-5" } },
+          entries: {
+            cli: {},
+            sandboxed: {
+              model: { primary: "claude-cli/claude-sonnet-5" },
+              sandbox: { mode: "all" },
+            },
+            api: { model: { primary: "anthropic/claude-sonnet-5" } },
+          },
+        },
+      });
+      expect(findings).toEqual([
+        runtimeWarning("cli", "agents.defaults.model"),
+        runtimeWarning("sandboxed"),
+        expect.objectContaining({ severity: "info", target: "sandboxed" }),
+      ]);
+      expect(exitCodeFromFindings(findings)).toBe(1);
+    });
+
+    it("stays quiet when autonomous capture is off", async () => {
+      const { findings } = await lint(
+        workshopPluginConfig(
+          { autonomous: { mode: "off" } },
+          { agents: { entries: { cli: { model: { primary: "claude-cli/claude-sonnet-5" } } } } },
+        ),
+      );
+      expect(findings).toEqual([]);
+    });
   });
 });

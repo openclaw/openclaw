@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerBundledHealthChecks } from "./bundled-health-checks.js";
 import {
@@ -31,5 +32,47 @@ it("keeps one real OpenAI retirement check across repeated bundled registration"
         runtime,
       }),
     ).toEqual([expect.objectContaining({ checkId: id, severity: "warning" })]);
+  });
+});
+
+it.each([
+  { order: ["anthropic:api", "anthropic:claude-cli"] },
+  { order: ["anthropic:claude-cli", "anthropic:api"] },
+])("follows each agent's auth-profile pin to its runtime ($order.0 first)", async ({ order }) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    clearHealthChecksForTest();
+    const cfg: OpenClawConfig = {
+      auth: {
+        profiles: {
+          "anthropic:claude-cli": { provider: "claude-cli", mode: "oauth" },
+          "anthropic:api": { provider: "anthropic", mode: "api_key" },
+        },
+        order: { anthropic: order },
+      },
+      agents: {
+        ownership: "explicit",
+        entries: {
+          "cli-pinned": { model: { primary: "anthropic/claude-sonnet-5@anthropic:claude-cli" } },
+          "api-pinned": { model: { primary: "anthropic/claude-sonnet-5@anthropic:api" } },
+          cli: { model: { primary: "claude-cli/claude-sonnet-5" } },
+        },
+      },
+    };
+    registerBundledHealthChecks({ cfg });
+    const check = getHealthCheck("skill-workshop/tool-policy");
+    if (!check) {
+      throw new Error("Skill Workshop check was not registered");
+    }
+    const findings = await check.detect({ cfg, mode: "lint", runtime: createTestRuntime() });
+    expect(findings).toEqual(
+      ["cli-pinned", "cli"].map((target) =>
+        expect.objectContaining({
+          severity: "warning",
+          target,
+          path: `agents.entries.${target}.model`,
+          message: `agents.entries.${target}.model: background review is unavailable on CLI runtime "claude-cli" because it does not report the resolved model and skill_workshop availability.`,
+        }),
+      ),
+    );
   });
 });

@@ -1,3 +1,4 @@
+import { resolveAgentConfig, resolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { resolveSkillWorkshopToolConstructionBlock } from "./tool-availability.js";
@@ -10,12 +11,18 @@ export type ExplainToolAvailability = (
   },
 ) => ReturnType<PluginRuntime["agent"]["explainToolAvailability"]>;
 
+export type ResolveAgentCliRuntime = (params: {
+  config: OpenClawConfig;
+  agentId: string;
+}) => Promise<string | undefined>;
+
 type SkillWorkshopToolPolicyDiagnostic = {
   agentId: string;
   source: string;
   detail: string;
   fix: string;
   severity: "info" | "warning";
+  requirement?: string;
 };
 
 function explainSkillWorkshopAvailability(
@@ -80,4 +87,33 @@ export async function detectSkillWorkshopToolPolicyDiagnostic(params: {
   }
   const { source = block.stage, detail, fix } = block;
   return { agentId, source, detail, fix, severity: "warning" };
+}
+
+export async function detectSkillWorkshopReviewRuntimeDiagnostic(params: {
+  explainToolAvailability: ExplainToolAvailability;
+  resolveAgentCliRuntime: ResolveAgentCliRuntime;
+  config: OpenClawConfig;
+  workshopEnabled: boolean;
+  agentId?: string;
+}): Promise<SkillWorkshopToolPolicyDiagnostic | null> {
+  if (!params.workshopEnabled) {
+    return null;
+  }
+  const agentId = params.agentId ?? resolveDefaultAgentId(params.config);
+  const runtime = await params.resolveAgentCliRuntime({ config: params.config, agentId });
+  if (!runtime) {
+    return null;
+  }
+  const source = resolveAgentConfig(params.config, agentId)?.model
+    ? `agents.entries.${agentId}.model`
+    : "agents.defaults.model";
+  return {
+    agentId,
+    source,
+    detail: `${source}: background review is unavailable on CLI runtime ${JSON.stringify(runtime)} because it does not report the resolved model and skill_workshop availability.`,
+    fix: "Background review needs a runtime that reports them, such as the embedded OpenClaw runtime or the Codex app-server harness.",
+    severity: "warning",
+    requirement:
+      "Background review requires a runtime that reports its resolved model and skill_workshop availability.",
+  };
 }
