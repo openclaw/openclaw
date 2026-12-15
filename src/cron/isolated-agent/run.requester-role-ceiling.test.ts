@@ -33,6 +33,7 @@ import {
   stateDir,
 } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "../../gateway/server-methods/types.js";
+import { dispatchGatewayMethodInProcess } from "../../gateway/server-plugin-in-process-dispatch.js";
 import { createOperatorClient } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { recordSessionOperatorSource } from "../../gateway/session-operator-sources.js";
 import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
@@ -372,6 +373,10 @@ async function observeRun(
     const get = await call(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: JOB_ID });
     const getOther = await call(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: OTHER_JOB_ID });
     const automations = await call(AUTOMATIONS_TOOL_NAME, { action: "list" });
+    const adminRpc = await dispatchGatewayMethodInProcess("exec.approvals.get", {}).then(
+      () => "ok",
+      (error: unknown) => `refused: ${error instanceof Error ? error.message : String(error)}`,
+    );
     const client = rpcCalls.findLast((entry) => entry.method === "sessions.list")?.client as
       | GatewayClient
       | undefined;
@@ -391,6 +396,7 @@ async function observeRun(
         ? "own job listed"
         : outcome(automations.details, automations.error),
       "history: current": await history("current"),
+      "rpc: admin-only method": adminRpc,
       "history: a run session the requester did not create": await history(PREVIOUS_RUN_KEY),
       "current session creator": String(
         loadSessionEntry({
@@ -549,16 +555,22 @@ it.each([
   expect(row.observed).toMatchObject(UNCAPPED_ROW);
 });
 
+const SOURCE_REQUIRED =
+  "The automation’s original Gateway access wasn’t saved, so it can’t be checked. While signed in, pause it on the Automations page, then resume it.";
 it.each(["main", "isolated"] as const)(
-  "preserves a source-less member's %s job for authenticated reauthorization",
+  "without named roles, a source-less member's %s job with no recorded sign-in runs at the floor",
   async (target) => {
     const row = await (await prepareJob(target, "member", false))();
-    console.log(`ROLE_CEILING_ROW source-less ${target} ${JSON.stringify(row)}`);
-    expect(row).toMatchObject({ status: "error", enabled: true, observed: undefined });
-    const refusal =
-      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. While signed in, pause it on the Automations page, then resume it.";
-    expect(row.lastError).toBe(target === "main" ? admissionFailure(refusal) : refusal);
-    expect(row.history).toContain(refusal);
+    console.log(`ROLE_CEILING_ROW source-less floor ${target} ${JSON.stringify(row)}`);
+    expect(row).toMatchObject({ status: "ok", enabled: true });
+    expect(row.observed).toMatchObject({
+      "history: another person's session": expect.stringMatching(/^refused/),
+      "automations: get own job": "ok",
+      "automations: get another person's job": expect.stringMatching(/^refused/),
+      "run client": NO_PERSON,
+      "rpc: admin-only method": expect.stringContaining(SOURCE_REQUIRED),
+    });
+    expect(row.lastError ?? "").not.toContain("I did not run this automation");
   },
 );
 

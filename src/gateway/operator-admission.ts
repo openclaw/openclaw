@@ -775,6 +775,8 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
   }
 }
 
+const SOURCE_LESS_REQUESTER_FLOOR = ["operator.write"] as const;
+
 async function isGatewayOwnerProfile(config: OpenClawConfig, profileId: string) {
   if ((await resolveOpenClawIdOwnerProfile().catch(() => null))?.profileId === profileId) {
     return true;
@@ -849,6 +851,17 @@ export async function admitScheduledRequesterGrant(
         (await isGatewayOwnerProfile(config, current.profileId))
       ) {
         return { grant: decideTurnGrant(["operator.admin"]) };
+      } else if (!enforced && current.profileId !== GATEWAY_OWNER_PROFILE_ID) {
+        const scopes = [...SOURCE_LESS_REQUESTER_FLOOR];
+        return {
+          grant: decideTurnGrant(scopes),
+          ceiling: {
+            profileId: current.profileId,
+            scopes,
+            role: { sessions: { others: "none" }, agents: "*", scopes },
+            refusal: "automation-requester-source-required",
+          },
+        };
       } else {
         facts = { kind: "person", snapshot: { profileId }, agentId };
       }
@@ -871,12 +884,6 @@ export async function admitScheduledRequesterGrant(
     return { grant, ceiling: { profileId, scopes, role } };
   } catch (error) {
     if (requester.kind === "profile") {
-      if (!enforced && error instanceof OperatorRefusalError && error.refusal === "role-denies") {
-        throw new OperatorRefusalError("automation-requester-source-required", {
-          action: "run this automation",
-          cause: error,
-        });
-      }
       throw error;
     }
     if (enforced) {

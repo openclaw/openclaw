@@ -12,8 +12,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { readDatabase } from "./observations.mjs";
 
-const refusal =
-  "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. While signed in, pause it on the Automations page, then resume it.";
 const scopes = [
   "operator.read",
   "operator.sessions.read",
@@ -38,7 +36,6 @@ const published = {
     sha256: "b16421fb6e72dc5f26d7ac09abfc711dc06b06caef06bb2fba76d28535a47bc2",
   },
 };
-const recordingBaselines = new Set(["2026.12.7", "2026.12.8"]);
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const writeJson = (file, value) =>
   fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
@@ -573,24 +570,16 @@ async function prove(p, packageRoot) {
     assert.equal(loaded.id, fixture.jobId);
     const { requests: beforeRequests, effects: beforeEffects } = readJson(p.service);
     assert.equal(beforeEffects, fixture.effects);
-    const sourceRecorded = recordingBaselines.has(fixture.baselineVersion);
     const firstAuthorityBefore = readJson(p.service).authorityResults.length;
     const first = await force(client, fixture.jobId);
-    if (sourceRecorded) {
-      assert.equal(first.state.lastRunStatus, "ok", first.state.lastError);
-      assert(readJson(p.service).effects > beforeEffects, "Upgraded occurrence did not run");
-      const capped = readJson(p.service).authorityResults.slice(firstAuthorityBefore);
-      assert(
-        capped.length > 0 && capped.every((item) => item.requesterAdmitted && item.ownerDenied),
-        "Upgraded occurrence did not keep its member's access",
-      );
-      assertUnrecorded(stored(p, fixture.jobId), fixture.profileId);
-    } else {
-      assert.equal(first.state.lastRunStatus, "error");
-      assert.equal(first.state.lastError, refusal);
-      assert.equal(readJson(p.service).effects, beforeEffects);
-      assert.equal(readJson(p.service).requests, beforeRequests);
-    }
+    assert.equal(first.state.lastRunStatus, "ok", first.state.lastError);
+    assert(readJson(p.service).effects > beforeEffects, "Upgraded occurrence did not run");
+    const capped = readJson(p.service).authorityResults.slice(firstAuthorityBefore);
+    assert(
+      capped.length > 0 && capped.every((item) => item.requesterAdmitted && item.ownerDenied),
+      "Upgraded occurrence did not keep its member's access",
+    );
+    assertUnrecorded(stored(p, fixture.jobId), fixture.profileId);
     const { chromium } = createRequire("/app/package.json")("playwright-core");
     browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
@@ -633,11 +622,6 @@ async function prove(p, packageRoot) {
     await page.goto(`http://127.0.0.1:18792/automations?job=${encodeURIComponent(fixture.jobId)}`);
     const toggle = page.locator('[data-test-id="cron-toggle-enabled"] input');
     await toggle.waitFor();
-    const details = page.locator('[data-test-id="cron-failure-details-toggle"]');
-    if (!sourceRecorded) {
-      await details.click();
-      assert.equal(await page.locator(".cron-error-details__text").textContent(), refusal);
-    }
     await page.screenshot({
       path: path.join(p.artifacts, "cron-requester-denied.png"),
       fullPage: true,

@@ -24,6 +24,7 @@ import {
 } from "../method-scopes.js";
 import type { GatewayMethodRegistryView } from "../methods/descriptor.js";
 import { isHostPluginApprovalCall } from "../operator-approval-authorization.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import {
   authorizeCurrentOperatorRoleScopes,
   resolveGatewayOperatorRoleActor,
@@ -192,6 +193,15 @@ export function authorizeGatewayMethod(
     const cronScope = runtimeIdentity && resolveAgentRuntimeCronScope(method);
     if (cronScope && operatorScopeSatisfied(cronScope, scopes)) {
       return { error: null };
+    }
+    const ceilingRefusal = client.internal?.scheduledRequesterCeiling?.refusal;
+    if (ceilingRefusal) {
+      return {
+        error: errorShape(
+          ErrorCodes.FORBIDDEN,
+          operatorRefusalText(ceilingRefusal, "take this step for the automation"),
+        ),
+      };
     }
     const resolvedRequiredScopes = isOperatorScope(registeredScope)
       ? [registeredScope]
