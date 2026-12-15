@@ -382,22 +382,35 @@ describe("system prompt series", () => {
 
   it("checkpoints permission-only changes across restored turns without repeating them", async () => {
     const entries: SessionEntry[] = [];
-    const first = project(base);
+    const systemPrompt = `${base}\n<!-- openclaw:attempt:PERMISSION -->\nexample\n<!-- /openclaw:attempt:PERMISSION -->`;
+    const projectNotice = (permissionNotice?: string) => {
+      const result = prepareSessionSystemPrompt({
+        state: fixture.state,
+        routeKey,
+        entries,
+        systemPrompt,
+        permissionNotice,
+      });
+      result.commit();
+      return result;
+    };
+    const first = projectNotice();
+    expect(first.systemPrompt).toBe(systemPrompt);
+    expect(first.update).toBeUndefined();
     await persist(entries);
     const notice = "## Permission change\nThe workspace is now read-only.";
-    const withNotice = `${base.trimEnd()}\n\n<!-- openclaw:attempt:PERMISSION -->\n${notice}\n<!-- /openclaw:attempt:PERMISSION -->`;
-    for (const prompt of [withNotice, base, withNotice]) {
+    for (const permissionNotice of [notice, undefined, notice]) {
       fixture.reload();
-      const prepared = project(prompt, entries);
+      const prepared = projectNotice(permissionNotice);
       expect(prepared.systemPrompt).toBe(first.systemPrompt);
       expect(prepared.update?.content).toBe(
-        prompt === base ? undefined : `${updateHeading}${notice}`,
+        permissionNotice ? `${updateHeading}${notice}` : undefined,
       );
       const checkpoints = entries.length;
       await persist(entries);
       expect(entries).toHaveLength(checkpoints + 1);
       fixture.reload();
-      expect(project(prompt, entries).update).toBeUndefined();
+      expect(projectNotice(permissionNotice).update).toBeUndefined();
       await persist(entries);
       expect(entries).toHaveLength(checkpoints + 1);
     }
@@ -503,7 +516,8 @@ describe("system prompt series", () => {
       const input = {
         state: fixture.state,
         routeKey: reason === "route" ? "other route" : routeKey,
-        systemPrompt: `${changed}${SYSTEM_PROMPT_CACHE_BOUNDARY}dynamic\n\n<!-- openclaw:attempt:PERMISSION -->\n${notice}\n<!-- /openclaw:attempt:PERMISSION -->`,
+        systemPrompt: `${changed}${SYSTEM_PROMPT_CACHE_BOUNDARY}dynamic`,
+        permissionNotice: notice,
         entries: reason === "compaction" || reason === "reset" ? [historyEntry(reason)] : [],
       };
       const prepared = prepareSessionSystemPrompt(input);
