@@ -52,6 +52,62 @@ import {
 } from "./chat-history-recovery.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
+export function projectSessionOutcome(
+  read: SessionRowReadView,
+  client: GatewayRequestHandlerOptions["client"],
+  target: {
+    agentId: string;
+    storePath: string;
+    entry?: { forkSource?: { sessionId: string; sessionKey: string } };
+  },
+  value: unknown,
+) {
+  const { agentId: sessionAgentId, storePath, entry } = target;
+
+  const direct = workflowResultMessage(value);
+  const result = direct ?? workflowReplyReference(value);
+  if (!result || isGatewayAdmin(client)) {
+    return value;
+  }
+  const origin = asOptionalRecord(result.provenance);
+  const key = origin?.sourceSessionKey ?? asOptionalRecord(result.openclawAutomation)?.sessionKey;
+  const sessionId =
+    origin?.originSessionId ??
+    (key === entry?.forkSource?.sessionKey ? entry?.forkSource?.sessionId : undefined);
+  if (typeof key === "string" && typeof sessionId === "string") {
+    const source = read
+      .selectEntries({ key })
+      .find(
+        (row) =>
+          row.agentId === sessionAgentId &&
+          row.storeTarget.storePath === storePath &&
+          isSameSessionOccurrence({ sessionId }, { sessionId: row.entry.sessionId }),
+      );
+    if (
+      source &&
+      prepareSessionRowSharing(read.state.policyConfig, client ?? null).canReadTarget(
+        toProjectedSessionSharingTarget(
+          source,
+          read.readMembership({ key, agentId: sessionAgentId, storePath }),
+        ),
+      )
+    ) {
+      return value;
+    }
+  }
+  if (direct) {
+    return undefined;
+  }
+  const message = asOptionalRecord(value);
+  return {
+    ...message,
+    __openclaw: {
+      ...asOptionalRecord(message?.["__openclaw"]),
+      replyToMessage: { ok: false, unavailableReason: "not_visible" },
+    },
+  };
+}
+
 export function buildUnsavedHistoryRow({
   client,
   ...params
@@ -423,54 +479,10 @@ export async function prepareChatHistorySessionRead({
       return undefined;
     }
     signal?.throwIfAborted();
-    const projectMessage = (read: SessionRowReadView, value: unknown) => {
-      const direct = workflowResultMessage(value);
-      const result = direct ?? workflowReplyReference(value);
-      if (!result || isGatewayAdmin(client)) {
-        return value;
-      }
-      const origin = asOptionalRecord(result.provenance);
-      const key =
-        origin?.sourceSessionKey ?? asOptionalRecord(result.openclawAutomation)?.sessionKey;
-      const sessionId =
-        origin?.originSessionId ??
-        (key === entry?.forkSource?.sessionKey ? entry?.forkSource?.sessionId : undefined);
-      if (typeof key === "string" && typeof sessionId === "string") {
-        const source = read
-          .selectEntries({ key })
-          .find(
-            (row) =>
-              row.agentId === sessionAgentId &&
-              row.storeTarget.storePath === storePath &&
-              isSameSessionOccurrence({ sessionId }, { sessionId: row.entry.sessionId }),
-          );
-        if (
-          source &&
-          prepareSessionRowSharing(read.state.policyConfig, client ?? null).canReadTarget(
-            toProjectedSessionSharingTarget(
-              source,
-              read.readMembership({ key, agentId: sessionAgentId, storePath }),
-            ),
-          )
-        ) {
-          return value;
-        }
-      }
-      if (direct) {
-        return undefined;
-      }
-      const message = asOptionalRecord(value);
-      return {
-        ...message,
-        __openclaw: {
-          ...asOptionalRecord(message?.["__openclaw"]),
-          replyToMessage: { ok: false, unavailableReason: "not_visible" },
-        },
-      };
-    };
     return {
       selectedSession,
-      projectMessage,
+      projectMessage: (read: SessionRowReadView, value: unknown) =>
+        projectSessionOutcome(read, client, selectedSession, value),
       get currentRecord() {
         return currentRecord;
       },

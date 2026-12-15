@@ -157,7 +157,13 @@ export async function bindWorkflowResult(params: {
         ) {
           replacements.push({
             sessionKey: previousCopy,
-            entry: { ...previous, $workflowResultUnavailable: true },
+            entry: {
+              ...previous,
+              $workflowResultUnavailable:
+                former.delivery === "waiting"
+                  ? { runId: former.runId, executionRunId: former.executionRunId }
+                  : true,
+            },
           });
         }
       }
