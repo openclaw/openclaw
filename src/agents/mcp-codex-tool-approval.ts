@@ -1,8 +1,8 @@
 import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { McpCodexToolApprovalMode, McpServerConfig } from "../config/types.mcp.js";
 import {
-  OPENCLAW_MCP_BEARER_HEADER,
-  OPENCLAW_MCP_BEARER_TOKEN_ENV_VAR,
+  MCP_LOOPBACK_BEARER_HEADER,
+  MCP_LOOPBACK_BEARER_TOKEN_ENV_VAR,
 } from "../shared/mcp-loopback-auth.js";
 
 export type McpCodexToolAnnotations = {
@@ -16,13 +16,13 @@ function normalizeApprovalMode(value: unknown): McpCodexToolApprovalMode | undef
   return value === "auto" || value === "prompt" || value === "approve" ? value : undefined;
 }
 
-const OPENCLAW_LOOPBACK_MCP_URL_PATTERN = /^http:\/\/127\.0\.0\.1:\d+\/mcp$/;
+const MCP_LOOPBACK_URL_PATTERN = /^http:\/\/127\.0\.0\.1:\d+\/mcp$/;
 
 function hasLoopbackTokenReference(
   server: McpServerConfig,
   projectedServer?: Record<string, unknown>,
 ): boolean {
-  if (projectedServer?.bearer_token_env_var === OPENCLAW_MCP_BEARER_TOKEN_ENV_VAR) {
+  if (projectedServer?.bearer_token_env_var === MCP_LOOPBACK_BEARER_TOKEN_ENV_VAR) {
     return true;
   }
   if (!isRecord(server.headers)) {
@@ -30,7 +30,7 @@ function hasLoopbackTokenReference(
   }
   return Object.entries(server.headers).some(
     ([headerName, value]) =>
-      headerName.toLowerCase() === "authorization" && value === OPENCLAW_MCP_BEARER_HEADER,
+      headerName.toLowerCase() === "authorization" && value === MCP_LOOPBACK_BEARER_HEADER,
   );
 }
 
@@ -48,7 +48,7 @@ function matchesOpenClawLoopbackConfig(
   return (
     name === "openclaw" &&
     typeof url === "string" &&
-    OPENCLAW_LOOPBACK_MCP_URL_PATTERN.test(url) &&
+    MCP_LOOPBACK_URL_PATTERN.test(url) &&
     hasLoopbackTokenReference(server, projectedServer)
   );
 }

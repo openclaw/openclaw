@@ -356,7 +356,7 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
     const runtime = makeStaticRuntime("custom-loopback");
     setCatalog(runtime, fixtureCatalog("openclaw", [{ toolName: "status" }]));
     const callTool = vi.spyOn(runtime, "callTool");
-    const approval = createDeferred<void>();
+    const approval = createDeferred();
     const requestInteractiveCodexApproval = vi.fn(() => approval.promise);
     const result = await staticTools("custom-loopback", {
       toolsAllow: ["openclaw__status"],
