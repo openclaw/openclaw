@@ -224,7 +224,11 @@ it("reports a rejected token exchange without creating a key", async () => {
     ),
   );
   const { ctx } = context((url) => returnToLoopback(url));
-  await expect(login(ctx)).rejects.toThrow("Requesty OAuth token exchange failed (400)");
+  await expect(login(ctx)).rejects.toMatchObject({
+    message: expect.stringContaining("Requesty OAuth token exchange failed (400)"),
+    reason: "grant_rejected",
+    recovery: "restart",
+  });
   expect(fetchImpl).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledOnce();
 });
@@ -232,6 +236,19 @@ it("reports a rejected token exchange without creating a key", async () => {
 it("rejects a token that is not a Bearer token", async () => {
   respondWith([GROUPS[0]], { access_token: "access-1", token_type: "mac" });
   const { ctx } = context((url) => returnToLoopback(url));
-  await expect(login(ctx)).rejects.toThrow("returned no usable access token");
+  await expect(login(ctx)).rejects.toMatchObject({
+    message: expect.stringContaining("returned no usable access token"),
+    reason: "provider_unavailable",
+    recovery: "wait",
+  });
   expect(fetchImpl).toHaveBeenCalledOnce();
+});
+
+it("offers wait guidance when Requesty rate limits group lookup", async () => {
+  fetchImpl
+    .mockResolvedValueOnce(Response.json({ access_token: "access-1", token_type: "Bearer" }))
+    .mockResolvedValueOnce(new Response(null, { status: 429 }));
+  const { ctx } = context((url) => returnToLoopback(url));
+  await expect(login(ctx)).rejects.toMatchObject({ reason: "rate_limited", recovery: "wait" });
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
 });

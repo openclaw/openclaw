@@ -5,6 +5,7 @@ import type { ProviderAuthContext, ProviderAuthMethod } from "openclaw/plugin-sd
 import {
   buildApiKeyCredential,
   generatePkceVerifierChallenge,
+  ProviderAuthFailure,
   providerAuthFailureFromOAuthError,
   type ProviderAuthResult,
 } from "openclaw/plugin-sdk/provider-auth";
@@ -14,6 +15,7 @@ import {
 } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   assertOkOrThrowProviderError,
+  ProviderHttpError,
   readProviderJsonResponse,
 } from "openclaw/plugin-sdk/provider-http";
 import {
@@ -71,6 +73,22 @@ async function requestRequestyJson(
   try {
     await assertOkOrThrowProviderError(response, `${params.label} failed`);
     return await readProviderJsonResponse(response, params.label);
+  } catch (error) {
+    if (!(error instanceof ProviderHttpError)) {
+      throw error;
+    }
+    const reason =
+      error.status === 429
+        ? "rate_limited"
+        : error.status === 403
+          ? "scope_missing"
+          : error.status === 401 || (error.status === 400 && params.path === "/v1/oauth/token")
+            ? "grant_rejected"
+            : "provider_unavailable";
+    throw new ProviderAuthFailure(reason, {
+      providerDetail: `${params.label} failed (${error.status})`,
+      retryAfterMs: error.retryAfterMs,
+    });
   } finally {
     await release();
   }
@@ -104,7 +122,9 @@ async function exchangeRequestyCode(
     !accessToken ||
     normalizeOptionalString(body.token_type)?.toLowerCase() !== "bearer"
   ) {
-    throw new Error("Requesty OAuth token exchange returned no usable access token.");
+    throw new ProviderAuthFailure("provider_unavailable", {
+      providerDetail: "Requesty OAuth token exchange returned no usable access token.",
+    });
   }
   return accessToken;
 }
@@ -121,7 +141,9 @@ async function listRequestyGroups(
     },
   });
   if (!isRecord(body) || !Array.isArray(body.groups)) {
-    throw new Error("Requesty group lookup returned an unexpected response.");
+    throw new ProviderAuthFailure("provider_unavailable", {
+      providerDetail: "Requesty group lookup returned an unexpected response.",
+    });
   }
   return body.groups.flatMap((group: unknown) => {
     const id = isRecord(group) ? normalizeOptionalString(group.id) : undefined;
@@ -177,7 +199,9 @@ async function createRequestyApiKey(
   });
   const key = isRecord(body) ? normalizeOptionalString(body.api_key) : undefined;
   if (!key) {
-    throw new Error("Requesty API key creation returned no API key.");
+    throw new ProviderAuthFailure("provider_unavailable", {
+      providerDetail: "Requesty API key creation returned no API key.",
+    });
   }
   return key;
 }

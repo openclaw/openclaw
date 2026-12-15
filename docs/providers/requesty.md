@@ -57,7 +57,10 @@ installation is required; it updates together with OpenClaw.
     openclaw models auth login --provider requesty --method oauth
     ```
 
-    Each sign-in creates a new key. Earlier keys stay active until you delete them at
+    If you omit `--method`, `openclaw models auth login --provider requesty` uses browser sign-in.
+    To supply an existing key instead, use `--method api-key`.
+
+    Each browser sign-in creates a new key. Earlier keys stay active until you delete them at
     [app.requesty.ai/api-keys](https://app.requesty.ai/api-keys).
 
   </Tab>
