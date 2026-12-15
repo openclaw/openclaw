@@ -22,6 +22,12 @@ export const TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES = new Set([
   TOOL_CALL_RAW_TOOL_NAME,
 ]);
 
+export type NativePromptRoutes = {
+  capabilities: string[];
+  catalogReachable: boolean;
+  exactDispatchIds: ReadonlyMap<string, string>;
+};
+
 export type ToolSearchMode = "tools" | "directory";
 export type ToolSearchRequest =
   | { kind: "single"; search: { query: string; limit: number } }

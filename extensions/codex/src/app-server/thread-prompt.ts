@@ -152,6 +152,7 @@ function buildCodexBaseInstructions(
     buildAgentHarnessBasePrompt({
       config: params.config,
       toolNames,
+      nativeShellAvailable: nativeToolsEnabled && options.config?.["features.shell_tool"] !== false,
       promptMode,
       promptContribution: promptPlan?.prompt?.resolveSystemPromptContribution(
         {

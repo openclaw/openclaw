@@ -6,7 +6,7 @@ import type {
   WorkerToolSurface,
 } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import type { WorkerInferenceContext } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
-import type { selectNativePromptRoutes } from "../../agents/harness/prompt-tool-policy.js";
+import type { NativePromptRoutes } from "../../agents/tool-search-protocol.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 
 export type WorkerGatewayToolSink = { send(frame: WorkerGatewayToolUpdateFrame): void };
@@ -20,7 +20,7 @@ export type WorkerGatewayToolRuntime = {
   getSurface(identity: WorkerConnectionIdentity): Promise<WorkerToolSurface>;
   getPromptProjection(identity: WorkerConnectionIdentity): Promise<{
     tools: NonNullable<WorkerInferenceContext["tools"]>;
-    promptRoutes?: ReturnType<typeof selectNativePromptRoutes>;
+    promptRoutes?: NativePromptRoutes;
     toolSchemaDirectoryPrompt?: string;
     runGrantedToolDirectory?: string;
   }>;

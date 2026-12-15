@@ -31,6 +31,7 @@ import { resolveToolSearchConfig } from "../tool-search-config.js";
 import {
   TOOL_CALL_RAW_TOOL_NAME,
   TOOL_SEARCH_CONTROL_TOOL_NAMES,
+  type NativePromptRoutes,
   type ToolSearchConfig,
 } from "../tool-search-protocol.js";
 import {
@@ -196,7 +197,7 @@ export function selectNativePromptRoutes(
     toolSearchDirectoryEnabled: boolean;
     deferredToolsDirectlyCallable?: boolean;
   },
-) {
+): NativePromptRoutes {
   const directNative = new Set(
     tools
       .filter((tool) => classifyAgentToolSource(tool).source === "openclaw")

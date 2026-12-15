@@ -23,6 +23,7 @@ const HARNESS_IDENTITY = "You are a personal assistant running inside OpenClaw."
 export function buildAgentHarnessBasePrompt(params: {
   config?: OpenClawConfig;
   toolNames: Iterable<string>;
+  nativeShellAvailable?: boolean;
   promptMode?: PromptMode;
   promptContribution?: ProviderSystemPromptContribution;
   nativeCommandGuidanceLines?: readonly string[];
@@ -63,7 +64,7 @@ export function buildAgentHarnessBasePrompt(params: {
       : !isMinimal || availableTools.size > 0
         ? buildToolCallStyleSection(availableTools.size > 0)
         : [],
-    buildCareSection(availableTools),
+    buildCareSection(availableTools, params.nativeShellAvailable),
     buildOpenClawControlSection({
       setupIssue: params.config ? describeSystemAgentConfigConflict(params.config) : undefined,
       hasOpenClaw: availableTools.has("openclaw"),

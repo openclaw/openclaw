@@ -137,6 +137,8 @@ it.each([
     expect(start?.cwd).toBe(nativeCwd);
     expect(isJsonObject(feature) ? feature.enabled : feature).toBe(!direct);
     expect(start?.config?.["features.shell_tool"]).toBe(true);
+    expect(start?.baseInstructions).toContain("git worktree add");
+    expect(start?.baseInstructions).toContain("Read existing config");
     expect(
       start?.baseInstructions?.includes("Batch independent reads in one `functions.exec`"),
     ).toBe(!direct);
