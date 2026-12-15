@@ -333,7 +333,7 @@ const LAUNCHER_SOURCE = UNSIGNED_LAUNCHER.replace(
   `\n// OpenClaw launcher digest: ${sha256(UNSIGNED_LAUNCHER)}\n`,
 );
 // Closed set: unsigned launchers published through 2026.12.15-beta.1.
-const unsignedLauncherDigests = [
+const unsignedLauncherDigests = new Set([
   "f7ebf0b1c3e2c10fa39ab3330b087be685e1a89aafa77b66ce231fe2e0c9a5c1", // 2026.12.1-beta.1
   "bf65e99a0576f2ebbe41e2ba386fc0ae7dc47ace265c7312b425f5183642128a", // 2026.12.1-beta.3
   "d83342e437d373eb3aca49c6f36db8b8d9351983c31397d0db6632f70d65c2cd", // 2026.12.1
@@ -341,7 +341,7 @@ const unsignedLauncherDigests = [
   "20a167a5e1308dccbc32fc53f832f784059a7a4ff9f37572d2f351f529a82530", // 2026.12.9 to 12.12-beta.2
   "af8dfa4a49f9999ff7276097c248969db10110e5f6bd1763a657a623e1df409f", // 2026.12.12
   "125bd8313876215a5ca0d6a328cfd80b28e1d918aec912c87d59c9cbf73feb42", // 2026.12.15-beta.1
-];
+]);
 
 function resolveLauncherPath(prefix: string): string {
   return path.resolve(prefix, "openclaw-launcher.mjs");
@@ -364,7 +364,7 @@ export async function isManagedReleaseLauncher(
   return (
     file !== null &&
     (text.match(DIGEST_LINE)?.[1] === sha256(text.replace(DIGEST_LINE, "")) ||
-      unsignedLauncherDigests.includes(sha256(file.buffer)))
+      unsignedLauncherDigests.has(sha256(file.buffer)))
   );
 }
 
