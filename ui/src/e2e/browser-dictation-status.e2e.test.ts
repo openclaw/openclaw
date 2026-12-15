@@ -247,27 +247,28 @@ async function exercisePhoneRecording(
   const draft = initial ? `${initial} Check the dates.` : "Check the dates.";
   await expectDraft(textarea, draft);
   expect(idle.resting === "single-line").toBe(entry === "empty");
+  const ipad = safari === "iPad" || variant === "ipad";
   if (safari) {
-    expect(recording).toMatchObject({ ipad: true, focused: false, keyboard: false });
+    expect(recording).toMatchObject({ ipad, focused: false, keyboard: false });
     await textarea.focus();
     const focused = await sample("refocused");
     expect(focused).toMatchObject({
       focused: true,
       keyboard: false,
-      send: { right: 43 },
+      send: { right: ipad ? 43 : 9 },
     });
     await textarea.blur();
-    expect((await sample("reblurred")).send?.right).toBe(43);
+    expect((await sample("reblurred")).send?.right).toBe(ipad ? 43 : 9);
   }
   for (const stage of [recording, await sample("transcript")]) {
-    expect.soft(stage.ipad).toBe(Boolean(safari) || variant === "ipad");
+    expect.soft(stage.ipad).toBe(ipad);
     expect.soft(stage.mic?.hit).toBe(true);
     expect.soft(stage.send?.hit).toBe(true);
     expect.soft(stage.mic!.left).toBeLessThan(idle.mic!.x);
     expect.soft(stage.mic!.edge).toBeGreaterThan(idle.mic!.x);
     expect.soft(stage.mic!.top).toBeLessThan(idle.mic!.y);
     expect.soft(stage.mic!.end).toBeGreaterThan(idle.mic!.y);
-    if (safari || variant === "ipad") {
+    if (ipad) {
       expect.soft(stage.send!.right).toBeGreaterThanOrEqual(36);
       expect.soft(stage.send!.right).toBeCloseTo(idle.send!.right, 0);
     } else {
