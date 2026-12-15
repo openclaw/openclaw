@@ -29,7 +29,6 @@ it.each([
     sourceInfo: { source, scope: "temporary", origin: "top-level", path: baseDir } as const,
     disableModelInvocation: false,
   });
-  // A remote-exec placement copies pinned skills into the worker workspace first.
   const library = skill(
     "release-guide",
     "openclaw-library",
@@ -45,7 +44,6 @@ it.each([
   setCodexTestModelSupportsTools(params, true);
   setCodexTestToolFactory(params, () => (read ? [createRuntimeDynamicTool("skills_read")] : []));
   params.skillsSnapshot = {
-    // Snapshots render home-compacted paths but keep canonical paths on the skill objects.
     prompt: formatSkillsForPrompt([{ ...library, filePath: shownLibraryPath }, workspace]),
     skills: [{ name: library.name }, { name: workspace.name }],
     resolvedSkills: [library, workspace],
@@ -64,7 +62,6 @@ it.each([
   );
 
   if (read) {
-    // skills_read resolves by name: no paths, no note; descriptions stay without skills_search.
     expect(developer).not.toContain(workspace.filePath);
     expect(developer).not.toContain(shownLibraryPath);
     expect(developer).toContain(`${library.name} instructions`);

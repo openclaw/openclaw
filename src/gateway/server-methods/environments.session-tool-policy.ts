@@ -9,7 +9,6 @@ import { requireSessionRowProjection } from "../session-row-projection-access.js
 import type { WorkerEnvironmentSessionIdentity } from "../worker-environments/session-attachment.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Delegating a tool through an environment retains both its admitted cap and current policy. */
 export function captureSessionEnvironmentToolPolicy(
   options: Pick<GatewayRequestHandlerOptions, "client" | "context">,
   caller: {

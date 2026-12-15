@@ -1,6 +1,4 @@
-/** Immutable decision facts for action boundaries without an owner-native record. */
-
-import { sql, type Selectable } from "kysely";
+import type { Selectable } from "kysely";
 import { validateDecisionReceiptV1 } from "../../packages/gateway-protocol/src/audit-run-validators.js";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/schema/audit-run.js";
 import {
@@ -187,7 +185,6 @@ function pruneDecisionFactsAfterInsert(
   if (remaining === 0) {
     return;
   }
-  // Count the compact index instead of stepping over every retained tuple.
   const rowCount =
     normalizeSqliteNumber(
       executeSqliteQueryTakeFirstSync(
@@ -209,7 +206,6 @@ function pruneDecisionFactsAfterInsert(
   );
 }
 
-/** Record one immutable fact only when its action owner has no native durable record. */
 export function recordExecutionDecisionFactInDatabase(
   receipt: unknown,
   options: ExecutionDecisionFactOptions & { database: OpenClawStateDatabase },
@@ -298,16 +294,6 @@ function retainedDecisionFactsForContextQuery(
     .where("occurred_at", ">=", now - EXECUTION_DECISION_FACT_RETENTION_MS);
 }
 
-function executionDecisionPayloadBytes() {
-  return /* kysely-allow-raw: SQLite byte length excludes oversized retained receipt JSON before materialization. */ sql<number>`length(CAST(execution_decision_facts.receipt_json AS BLOB))`;
-}
-
-function executionDecisionBoundedPayload() {
-  return /* kysely-allow-raw: one page snapshot returns bounded payload bytes beside the owning cursor. */ sql<
-    string | null
-  >`CASE WHEN length(CAST(execution_decision_facts.receipt_json AS BLOB)) <= ${EXECUTION_DECISION_FACT_MAX_BYTES} THEN execution_decision_facts.receipt_json ELSE NULL END`;
-}
-
 function executionDecisionSelectorId(row: ExecutionDecisionMetadataRow): string {
   const rowId = normalizeSqliteNumber(row.cursor_id);
   if (rowId === undefined || rowId < 1) {
@@ -368,10 +354,19 @@ function retainedDecisionFactMetadata(params: {
         "occurred_at",
         "receipt_bytes",
       ])
-      .select([
-        executionDecisionPayloadBytes().as("payload_bytes"),
-        executionDecisionBoundedPayload().as("bounded_receipt_json"),
-      ])
+      .select((eb) => {
+        const payloadBytes = eb.fn<number>("octet_length", ["receipt_json"]);
+        return [
+          payloadBytes.as("payload_bytes"),
+          eb
+            .case()
+            .when(payloadBytes, "<=", EXECUTION_DECISION_FACT_MAX_BYTES)
+            .then(eb.ref("receipt_json"))
+            .else(null)
+            .end()
+            .as("bounded_receipt_json"),
+        ];
+      })
       .orderBy("occurred_at", "asc")
       .orderBy("receipt_id", "asc")
       .$if(params.offset !== undefined, (query) => query.offset(params.offset!))
@@ -415,7 +410,6 @@ function projectDecisionMetadata(
     : unknownDecisionReceipt(metadata, "decision_fact_record_corrupt", "decision.fact.valid");
 }
 
-/** Summarize at most 128 owner rows; the 129th makes coverage explicitly unknown. */
 export function summarizeExecutionDecisionFactsForContextInDatabase(
   db: EngineConnection,
   params: {
@@ -440,8 +434,6 @@ export function summarizeExecutionDecisionFactsForContextInDatabase(
   if (count === 0) {
     return { count: 0, missingEvidence: [] };
   }
-  // Whole-set coverage stays conservative without parsing an unbounded
-  // collection of retained JSON receipts on the Gateway event loop.
   if (count > EXECUTION_DECISION_FACT_SUMMARY_MAX_ROWS) {
     return {
       count,
@@ -536,7 +528,6 @@ export function pageExecutionDecisionFactsForContextInDatabase(
   };
 }
 
-/** Delete one bounded batch without creating the optional table. */
 export function pruneExpiredExecutionDecisionFactsInDatabase(params: {
   now?: number;
   database: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase };

@@ -1,6 +1,5 @@
 import type { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
 
-// Slack updates the channel header shortly after a Join click; until then the new call cannot be proven.
 export const SLACK_HUDDLE_JOIN_SETTLE_MS = 30_000;
 
 export const slackHuddleStatusPrelude: Parameters<

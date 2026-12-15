@@ -1,4 +1,3 @@
-// Shared dashboard targets, one-time browser pairing, and served-document readiness.
 import type { PeerCertificate } from "node:tls";
 import { normalizeTlsFingerprint } from "../../packages/gateway-client/src/client-address-utils.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -27,7 +26,6 @@ const CONTROL_UI_DOCUMENT_REQUEST_TIMEOUT_MS = 2_000;
 const CONTROL_UI_DOCUMENT_ERROR_MAX_BYTES = 2_048;
 const CONTROL_UI_DOCUMENT_TRANSIENT_RETRY_DELAY_MS = 500;
 
-/** One canonical target keeps advertised identity, local browser delivery, and document probes distinct. */
 export async function resolveControlUiHandoffTarget(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -53,8 +51,6 @@ export async function resolveControlUiHandoffTarget(params: {
       ? resolvedAuth.password
       : undefined;
 
-  // Plaintext non-loopback origins lose browser WebCrypto; specific Gateway
-  // binds also own a loopback alias, verified before delivering credentials.
   const customBindIsWildcard = bind === "custom" && customBindHost?.trim() === "0.0.0.0";
   const browserBind =
     bind === "lan" ||
@@ -95,8 +91,6 @@ export async function resolveControlUiHandoffTarget(params: {
   documentUrl.hash = "";
 
   const token = credentialPlan.localToken.value ?? credentialPlan.envToken ?? "";
-  // Legacy JSON consumers still need the shared-token URL for their Gateway RPC;
-  // browser delivery separately uses a single-use bootstrap and never this URL.
   const includeTokenInUrl = Boolean(token) && !credentialPlan.localToken.hasSecretRef;
   const dashboardUrl = includeTokenInUrl
     ? `${links.httpUrl}#token=${encodeURIComponent(token)}`
@@ -120,7 +114,6 @@ export async function resolveControlUiHandoffTarget(params: {
 
 export type ControlUiHandoffTarget = Awaited<ReturnType<typeof resolveControlUiHandoffTarget>>;
 
-/** Keep shared browser credentials on the same process proven by the configured Gateway endpoint. */
 export async function hasVerifiedControlUiLoopbackAlias(target: {
   loopbackAliasHost?: string;
   port: number;
@@ -139,7 +132,6 @@ export async function hasVerifiedControlUiLoopbackAlias(target: {
   );
 }
 
-/** Mint the Control-UI-scoped one-time device grant immediately before actual delivery. */
 export async function issueControlUiBrowserHandoff({
   httpUrl,
   wsUrl,
@@ -164,14 +156,12 @@ type ControlUiDocumentReadiness =
 
 const CONTROL_UI_READINESS_INTERRUPTED = "Control UI readiness check was interrupted.";
 
-/** Wait for a preparing or temporarily slow dashboard; fail immediately for terminal errors. */
 export async function waitForControlUiDocument(params: {
   url: string;
   tlsConfig?: GatewayTlsConfig;
   timeoutMs?: number;
   waitForPending?: boolean;
   onPending?: () => void;
-  /** Command-owned cancellation; an aborted signal stops pending probe work. */
   signal?: AbortSignal;
 }): Promise<ControlUiDocumentReadiness> {
   const deadline = monotonicNow() + (params.timeoutMs ?? CONTROL_UI_ASSETS_BUILD_TIMEOUT_MS);
@@ -186,8 +176,6 @@ export async function waitForControlUiDocument(params: {
       }
       tlsFingerprint = certificate.value.fingerprintSha256;
       const expectedFingerprint = tlsFingerprint;
-      // Trust the configured public certificate even when it is CA-signed;
-      // peer pinning still binds the connection to that exact leaf certificate.
       tlsConnect = {
         ca: certificate.value.cert,
         allowPartialTrustChain: true,
@@ -249,8 +237,6 @@ export async function waitForControlUiDocument(params: {
         if (request.response.status !== 503 || !retryAfter || params.waitForPending === false) {
           let detail: string | undefined;
           if (request.response.status === 503 && !retryAfter) {
-            // One bounded, credential-free GET may add the Gateway owner's repair
-            // diagnostic; a failed request or body must preserve the HEAD result.
             const diagnostic = await requestDocument(
               "GET",
               Math.max(1, deadline - monotonicNow()),

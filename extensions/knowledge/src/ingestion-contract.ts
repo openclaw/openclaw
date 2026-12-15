@@ -31,7 +31,6 @@ export const SourceCheckOutput = Type.Object(
   },
   { additionalProperties: false },
 );
-// IDs accept @key. Prose/evidence untouched. Static type stays string.
 const ref = Type.String({ pattern: "^(?:[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}|@[a-z][a-z0-9_-]{0,39})$" });
 function localRefs<T extends TSchema>(schema: T) {
   const visit = (value: TSchema): TSchema => {
@@ -106,7 +105,6 @@ export const BatchInput = Type.Object(
   },
   { additionalProperties: false },
 );
-/** The tool schema names each item's input shape instead of repeating all three write inputs; batch() validates BatchInput. */
 export const BatchToolInput = Type.Object(
   {
     ...batchFields,
@@ -135,7 +133,6 @@ export const BatchToolInput = Type.Object(
   },
   { additionalProperties: false },
 );
-/** Validation failures for a batch, checking each item's input against its own kind. */
 export function batchInputErrors(input: unknown): string[] {
   const items = isObject(input) && Array.isArray(input.items) ? input.items : [];
   return [

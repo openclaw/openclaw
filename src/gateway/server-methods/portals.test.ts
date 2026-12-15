@@ -28,6 +28,7 @@ const portal = {
 
 function createService(overrides: Partial<GatewayPortalService>): GatewayPortalService {
   return {
+    isPermanentPort: () => false,
     list: () => [],
     listClosedPermanent: () => [],
     listWorkerPortals: () => [],
@@ -111,6 +112,41 @@ describe("portal gateway methods", () => {
       message: expect.stringContaining("portal.session.open"),
     });
     expect(service.list()).toEqual([]);
+  });
+
+  it("lets writers reopen only configured permanent host ports under restrictive tool policy", async () => {
+    const { service } = makeService({ permanent: { app: { port: target.port, title: "App" } } });
+    const initial = await service.open({ targetPort: target.port });
+    const writer = harness(service, ["operator.write"], {
+      tools: { profile: "messaging", deny: ["portal"], gatewayPolicy: { allow: [] } },
+    });
+    await writer.expectSuccess("portal.close", { id: initial.id }, { closed: true });
+    await writer.expectSuccess(
+      "portal.list",
+      {},
+      {
+        portals: [],
+        closedPermanent: [{ name: "app", title: "App", port: target.port }],
+      },
+    );
+    await writer.expectSuccess(
+      "portal.open",
+      { port: target.port },
+      expect.objectContaining({ port: target.port, permanent: { name: "app" } }),
+    );
+    const reopened = service.list()[0]!;
+    expect(reopened.tokenQuery).not.toBe(initial.tokenQuery);
+    expect(await requestText(reopened.publicUrl)).toMatchObject({ status: 401 });
+    expect(await requestText(reopened.url!)).toMatchObject({ status: 200, body: "target" });
+    const otherPort = target.port === 65535 ? 65534 : target.port + 1;
+    for (const params of [
+      { port: otherPort },
+      { port: target.port, environmentId: "someone-elses-worker" },
+    ]) {
+      const response = await writer.invoke("portal.open", params);
+      expect(response.mock.calls[0]?.[0]).toBe(false);
+    }
+    expect(service.list()).toEqual([reopened]);
   });
 
   it.each(["%s", " %s ", "%s\n"])("closes a live portal with id %j", async (pattern) => {

@@ -27,7 +27,6 @@ export const McpAppView = defineSolidBridge<McpAppViewProps, ViewMethods>(
     owners.set(host, owner);
     const unregister = registerMcpAppUnmountTarget(host);
     onSettled(() => owner.start());
-    // Retire bridge methods and host registration even if disposal precedes the first settle.
     onCleanup(() => {
       unregister();
       owners.delete(host);

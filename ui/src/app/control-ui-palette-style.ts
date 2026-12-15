@@ -1,4 +1,3 @@
-/** Geometry and the derived chrome color do not invalidate palette samples. */
 export function controlUiPaletteStyle(root: HTMLElement): string {
   return JSON.stringify(
     [...root.style]

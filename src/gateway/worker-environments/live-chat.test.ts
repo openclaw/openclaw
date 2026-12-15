@@ -119,7 +119,6 @@ it.each([
       using clock = vi.spyOn(Date, "now");
       const startedAt = Date.now();
       for (const [index, chunk] of chunks.entries()) {
-        // Exercise each protocol snapshot independently of worker preview pacing.
         clock.mockReturnValue(startedAt + index * 100);
         text += chunk;
         live.preview(message(text), 0, chunk);
@@ -196,7 +195,6 @@ it("does not resurrect a capped completed prefix when the active worker snapshot
     expectedText = `${expectedText}${index > 0 ? "\n\n" : ""}${block}`.slice(-500_000);
     await expectChatText(expectedText);
   }
-  // The 31 paragraph separators leave 3,938 characters of the first item after capping.
   const retainedPrefix = "x".repeat(3_938) + ("\n\n" + "x".repeat(16_000)).repeat(30);
   await expectChatText(retainedPrefix + "\n\n" + "x".repeat(16_000));
   live.end(message("Short"));
@@ -255,7 +253,6 @@ it("recovers a missed worker preview by snapshot through reordered delivery and 
   live.start();
   live.preview(message("Seen"));
   await gate.entered.promise;
-  // The next source snapshot includes text whose incremental event was missed.
   live.preview(message("Seen plus recovered suffix"), 0, " suffix");
   live.end(message("Corrected"));
   gate.release.resolve();

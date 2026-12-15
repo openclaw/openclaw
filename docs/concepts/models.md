@@ -95,20 +95,19 @@ Related model-config surfaces:
 - `agents.defaults.modelPolicy.allow` is the optional override allowlist. Use exact refs or trailing prefix wildcards such as `provider/*`, `provider/namespace/*`, and `provider/family-*`. Omit it or set `[]` to allow any model. Per-agent `agents.entries.*.modelPolicy.allow` replaces the default policy for that agent.
 - `agents.defaults.utilityModel` is an optional lower-cost model for short internal tasks. It accepts a `provider/model` string, alias, or `{ primary, fallbacks }` object. Those tasks include generated dashboard session titles, supported channel thread or topic titles, progress narration, rolling [Activity recaps](/web/control-ui/settings#activity-tab), [Detailed notification](/web/notifications#choose-what-reaches-each-device) summaries, Side chat, and saved transcript summaries. Utility fallbacks use the same retry policy, alias resolution, and model-selection policy as configured model fallbacks, independently of `model.fallbacks`. Per-agent `agents.entries.*.utilityModel` inherits the default chain when unset. A fallback-only object inherits the primary; an explicit primary without `fallbacks`, or `fallbacks: []`, clears the inherited list. When unset, OpenClaw uses the primary provider's declared small-model default when one exists and the published catalog does not report it missing. If that default is absent, Auto tries the configured utility fallbacks in order, skipping models known to be absent, then the listed primary model. If the catalog offers none of them, no utility model is selected until it lists one: progress narration and Activity recaps pause, and other utility tasks use the agent's primary model. Missing, degraded, or differently account-scoped catalog data does not remap explicit selections or establish that a model is unavailable; execution still validates the selected model. When a session owner's operator role allows none of the utility candidates, that owner's Activity recaps pause instead of using the primary model, and `openclaw config validate`, `openclaw status` and Doctor name the role. A multi-vendor router such as ClawRouter declares one per vendor of the primary model, used only when the router's current model catalog lists it. Otherwise OpenClaw uses the agent's primary model. Set it to an empty string to disable utility routing. Generated titles retry once with the primary model when a distinct utility chain is exhausted. For dashboard titles and Activity recaps, Auto derives the utility model from the effective session provider and auth profile. A dashboard title’s regular fallback also follows that session route. Activity recaps pause if the session route offers no utility model and no configured utility fallback is available. An explicit utility model keeps its configured provider and auth. An empty utility model skips only the alternate small-model route, not dashboard title generation. Utility tasks are separate model calls and may send bounded task content to the selected model provider. Activity recaps use bounded transcript excerpts and the previous recap, preserve cached text when the utility chain is exhausted, and do not fall back to the primary model.
 - `agents.defaults.decisionModel` selects a plugin's typed decision model as `provider/model` for choices, scores, and boolean probabilities. It is disabled when unset or empty. Per-agent `agents.entries.*.decisionModel` inherits when unset and disables decisions when empty. The Control UI has a separate **Decision** picker beside Utility; decision models never appear in chat, primary, fallback, or utility choices. Supporting plugins call the [decision runtime](/plugins/sdk-overview/capabilities#decision-models-contract-version-1); selection alone does not start background work or replace the chat model.
-- `agents.defaults.imageModel` is used only when the primary model cannot accept images. When `view_image` asks another model to describe an image, its result names the provider and model that answered, including when a fallback succeeds.
+- `agents.defaults.imageModel` is used only when the primary model cannot accept images. When it is unset, `view_image` prefers the configured default model if the run's model catalog lists it with image input (MiniMax excluded; an OpenAI default may still be routed to the provider's media model), and otherwise uses the provider's default image model. When `view_image` asks another model to describe an image, its result names the provider and model that answered, including when a fallback succeeds.
 - `agents.defaults.pdfModel` is used by the `pdf` tool. If unset, the tool falls back to `imageModel`, then the resolved session/default model.
 - `agents.defaults.mediaModels.{image,music,video}` backs the shared media-generation tools. If unset, each tool infers an auth-backed provider default: current default provider first, then the remaining registered providers for that capability in provider-id order. Cross-provider fallback is the fixed default behavior.
 - Per-agent `agents.entries.*.model` (plus bindings) overrides `agents.defaults.model` — see [Multi-agent routing](/concepts/multi-agent).
 
 Full key reference, defaults, and JSON5 examples: [Configuration reference](/gateway/config-agents#agent-defaults).
 
-If repeated utility-model failures stop session-observer assessments, the watching
-Control UI chat shows one warning for that run when a utility model or fallback
-is explicitly configured, naming the model and suggesting a
-capable utility model or `utilityModel.fallbacks`. Missing model IDs and exhausted fallback attempts are named in the notice without including raw provider errors or auth-profile IDs. The explicit route stays selected;
-the next run tries it again. Automatically selected utility models stop assessments
-without a chat warning; Gateway logs retain the failure details. Model-free activity
-headlines remain available. `models status` uses the Gateway’s agent-scoped utility decision when available, rather than reconstructing private account availability from public model rows.
+If repeated utility-model failures stop session-observer assessments, the
+conversation continues without a chat warning. Gateway logs retain the failure
+details, model-free activity headlines remain available, and the next run tries
+the selected utility route again. `models status` uses the Gateway’s agent-scoped
+utility decision when available, rather than reconstructing private account
+availability from public model rows.
 
 Title generation requests thinking off where supported. Custom OpenAI-compatible
 endpoints with an inferred Z.AI (`zai`) thinking format keep the provider's default
@@ -124,8 +123,10 @@ Utility tasks request thinking off so their bounded output budgets go to the
 title, observer digest, or summary rather than hidden reasoning. This also
 overrides configured native Ollama `think`/`thinking` and OpenAI-compatible
 `enable_thinking` switches for these requests, without changing ordinary chat
-reasoning, other model parameters, or task timeouts. Providers that require
-reasoning still apply their supported minimum; see
+reasoning, other model parameters, or task timeouts. Reasoning models still get
+a minimal 1,024-token allowance on top of the task budget, within the model's
+output limit, because many local servers ignore the off request or cannot receive
+it. Providers that require reasoning still apply their supported minimum; see
 [Ollama thinking control](/providers/ollama/advanced).
 
 For the typed decision model class, available models, rubrics, and plugin API,
@@ -531,7 +532,7 @@ openclaw models image-fallbacks list|add|remove|clear
 openclaw models auth list|add|login|paste-api-key|paste-token|setup-token|order
 ```
 
-`openclaw models` with no subcommand is a shortcut for `models status`, which also surfaces OAuth expiry for auth-store profiles (warns within 24h by default). Full flags, JSON shapes, and auth-profile subcommands: [Models CLI reference](/cli/models).
+`openclaw models` with no subcommand is a shortcut for `models status`. Automatically renewable OAuth accounts stay healthy despite access-token expiry. A finite refresh grant warns within 24 hours of its end and requires you to sign in again by the displayed date. OAuth accounts without automatic refresh and static tokens still use their access-token expiry. Permanent refresh failures report `refresh_failed` and require you to sign in again. Full flags, JSON shapes, and auth-profile subcommands: [Models CLI reference](/cli/models).
 
 <AccordionGroup>
   <Accordion title="Scanning (OpenRouter free models)">

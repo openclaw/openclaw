@@ -1,4 +1,3 @@
-// Owns source-aware config snapshots and recovery for plugin installation.
 import fs from "node:fs";
 import path from "node:path";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -17,7 +16,7 @@ import {
   type ConfigSnapshotForInstallPersist,
 } from "./install-config-mutation.js";
 import {
-  hasExplicitInstallSourcePrefix,
+  shouldCheckLocalPluginInstallPath,
   isBareNpmPackageName,
   parseNpmPrefixSpec,
   resolveBundledInstallPlanBeforeNpm,
@@ -95,8 +94,6 @@ function isAllowedPluginRecoveryIssue(
   return (
     (issue.path === `channels.${pluginId}` &&
       issue.message === `unknown channel id: ${pluginId}`) ||
-    // The outgoing schema must not block its replacement. The validator names
-    // the schema owner; a plugin may own a channel whose id differs from its own.
     (issue.path.startsWith("channels.") &&
       issue.message.startsWith(`invalid config for plugin ${pluginId}:`)) ||
     isOwnedMissingPluginLoadPathIssue(issue, ownedLoadPaths) ||
@@ -172,7 +169,6 @@ async function resolveRequestedPluginInstallPaths(
       !isOwnedMissingPluginLoadPathIssue(issue, ownedLoadPaths, env),
   );
   if (stillNeedsLocationBridge) {
-    // Registry ownership, not a matching requested id, authorizes repairing a removed path.
     const locations = await listPersistedBundledPluginRecoveryLocations({ env });
     const loadPaths = locations
       .filter((location) => location.pluginId === pluginId)
@@ -231,7 +227,6 @@ async function recoverPluginInstallConfig(
   );
 }
 
-/** Read and authorize install configuration only after mutation-free request preflight. */
 export async function loadConfigForInstall(
   request: PluginInstallRequestContext,
 ): Promise<ConfigSnapshotForInstallExecution> {
@@ -266,7 +261,6 @@ export async function loadConfigForInstall(
 
 type PluginInstallInvalidConfigPolicy = "deny" | "allow-plugin-recovery";
 
-/** Parsed install request plus recovery metadata needed by CLI pre-action config policy. */
 export type PluginInstallRequestContext = {
   rawSpec: string;
   installKind?: "plugin";
@@ -310,7 +304,6 @@ function resolvePluginInstallRecoveryMetadata(
   pluginId?: string;
   allowInvalidConfigRecovery?: boolean;
 } {
-  // A local or file: request must never inherit recovery authority from a catalog name.
   if (localPath !== undefined) {
     const direct = readPluginInstallRecoveryMetadata(localPath);
     return direct.pluginId || direct.allowInvalidConfigRecovery ? direct : {};
@@ -326,7 +319,6 @@ function resolvePluginInstallRecoveryMetadata(
     (source === undefined || source === "official") && isBareNpmPackageName(rawSpec)
       ? rawSpec.trim()
       : undefined;
-  // ClawHub package names cannot borrow recovery authority from npm catalog identities.
   if (!requestedNpmSpec && !canonicalPluginId) {
     return {};
   }
@@ -343,7 +335,6 @@ function resolvePluginInstallRecoveryMetadata(
     if (!install || !matches) {
       continue;
     }
-    // An official descriptor owns this decision even when recovery is explicitly disabled.
     return {
       ...(pluginId ? { pluginId } : {}),
       allowInvalidConfigRecovery: install?.allowInvalidConfigRecovery === true,
@@ -352,7 +343,6 @@ function resolvePluginInstallRecoveryMetadata(
   return {};
 }
 
-/** Resolve install metadata from the raw spec before Commander action handlers mutate config. */
 export function resolvePluginInstallRequestContext(params: {
   rawSpec: string;
   source?: PluginsInstallParams["source"];
@@ -380,7 +370,7 @@ export function resolvePluginInstallRequestContext(params: {
     ? params.source === "local" || params.source === "bundled"
       ? resolvedPath
       : undefined
-    : fileSpec || (!hasExplicitInstallSourcePrefix(params.rawSpec) && fs.existsSync(resolvedPath))
+    : fileSpec || (shouldCheckLocalPluginInstallPath(params.rawSpec) && fs.existsSync(resolvedPath))
       ? resolvedPath
       : resolveBundledInstallPlanBeforeNpm({
           rawSpec: params.rawSpec,
@@ -400,7 +390,6 @@ export function resolvePluginInstallRequestContext(params: {
   };
 }
 
-/** Decide whether invalid config should block a command before plugin recovery can run. */
 export function resolvePluginInstallInvalidConfigPolicy(
   request: PluginInstallRequestContext | null,
 ): PluginInstallInvalidConfigPolicy {

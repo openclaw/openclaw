@@ -12,7 +12,6 @@ import type { EngineScenario } from "./control-ui-engine-boot-scenarios.ts";
 import { frames } from "./control-ui-interaction-navigation.ts";
 import type { InteractionEvidence } from "./control-ui-interaction-scenarios.ts";
 
-/** A working day's churn in one document, sampled at the same parked route. */
 export function workingDayScenario(
   rounds: number,
   mode:
@@ -141,7 +140,6 @@ export function workingDayScenario(
         throw new Error("Working-day soak requires memory collection");
       }
       const visit = async (id: RouteId) => {
-        // A route-only loop otherwise exceeds WebKit's 100 history writes / 10 seconds.
         if (mode === "routes") {
           await page.waitForTimeout(500);
         }
@@ -161,7 +159,6 @@ export function workingDayScenario(
                   requestAnimationFrame(() => resolve());
                 });
               for (const { key, path } of targets) {
-                // Match native churn's history-write rate without a driver call per switch.
                 await new Promise<void>((resolve) => {
                   setTimeout(resolve, 120);
                 });
@@ -319,7 +316,6 @@ export function workingDayScenario(
   };
 }
 
-/** Chromium scalar checkpoints avoid snapshot allocations between natural collections. */
 function messageCacheChurn(): EngineScenario {
   const seed = workingDayScenario(1, "sessions");
   const keys = Array.from({ length: 321 }, (_, index) => `agent:main:heap-census-${index}`);
@@ -355,7 +351,6 @@ function messageCacheChurn(): EngineScenario {
       };
       try {
         for (const [session, key] of keys.entries()) {
-          // Keep only the latest fixture response; older messages belong to the app's cache.
           await gateway.setHistoryMessages(
             Array.from({ length: 2_000 }, (_, index) => ({
               role: index % 2 ? "assistant" : "user",
@@ -375,7 +370,6 @@ function messageCacheChurn(): EngineScenario {
             evidence[`heapBefore${session}Bytes`] = (
               await cdp.send("Runtime.getHeapUsage")
             ).usedSize;
-            // Allow the existing delayed pane cleanup to finish before sampling retained data.
             await page.waitForTimeout(4_100);
             evidence[`heapAfter${session}Bytes`] = (await collect()).usedSize;
           }
@@ -389,7 +383,6 @@ function messageCacheChurn(): EngineScenario {
   };
 }
 
-/** Separate resident code/data from churn in the same production document. */
 function memoryOwnerCensus(messageCount?: number): EngineScenario {
   const seed = workingDayScenario(1, "sessions");
   const sizes =
@@ -458,8 +451,6 @@ function memoryOwnerCensus(messageCount?: number): EngineScenario {
       await navigate(page, "new-session");
       await checkpoint("chat-parked");
       for (const id of APP_ROUTE_IDS) {
-        // Plugin/Workboard require their separate plugin-bundle fixture. Chat
-        // and New Session have explicit checkpoints above; settings redirects.
         if (["plugin", "workboard", "chat", "new-session", "settings"].includes(id)) {
           continue;
         }
@@ -501,8 +492,6 @@ async function navigate(page: Page, routeId: RouteId) {
   await frames(page);
 }
 
-// One scene per destination keeps a leaking route attributable. Settings subpages
-// share the config owner; appearance exercises its top-level entry/retirement.
 const routes: Array<{ id: RouteId; ready?: string }> = [
   { id: "new-session" },
   { id: "terminal", ready: "openclaw-terminal-page .tp-header" },
@@ -659,8 +648,6 @@ export function createEngineMemoryScenarios(soakRounds: number): EngineScenario[
               exact: false,
             });
             const latest = pane.locator('.chat-scroll-to-bottom[data-visible="true"]');
-            // Revisited panes may restore a scrolled position; this workload measures
-            // retained transcripts, not automatic scroll-to-latest behavior.
             await lastMessage.or(latest).first().waitFor();
             if (!(await lastMessage.isVisible())) {
               await latest.click();

@@ -101,7 +101,6 @@ it("prioritizes Gateway bootstrap over an already waiting CLI schema writer", as
     expect(() => reserveGatewayStateRestoration(databasePath, owner.assertCurrent)).toThrow(
       "no longer current",
     );
-    // A positively exited holder cannot leave the startup priority reserved.
     fs.writeFileSync(reservationPath, JSON.stringify({ ...record, pid: childPid }));
     const abandoned = acquireStateDatabaseSchemaLease(databasePath);
     abandoned.release();

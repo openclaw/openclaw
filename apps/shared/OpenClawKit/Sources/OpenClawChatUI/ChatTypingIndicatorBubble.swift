@@ -6,8 +6,8 @@ struct ChatTypingIndicatorBubble: View {
     private(set) var column = ChatTranscriptIconColumn()
     let showsAssistantAvatar: Bool
     #if os(iOS)
-    /// The run's phase, or “Thinking” after output that is not answer text; nil shows the claw alone.
     let status: String?
+    var isAnswering = false
     // Move the existing space below the live list cell inside its control, keeping the ink in place.
     static let inspectionPadding: CGFloat = 10
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -61,7 +61,7 @@ struct ChatTypingIndicatorBubble: View {
 
     private var accessibleStatus: String {
         #if os(iOS)
-        self.hold.shown ?? String(localized: "Working")
+        self.visibleStatus ?? String(localized: "Working")
         #else
         self.status ?? String(localized: "Writing")
         #endif
@@ -77,16 +77,17 @@ struct ChatTypingIndicatorBubble: View {
                 ZStack(alignment: .leading) {
                     // Keep the line's height while it shows the claw alone.
                     Text(verbatim: " ").hidden()
-                    Text(verbatim: self.visibleStatus)
+                    Text(verbatim: self.visibleStatus ?? "")
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
                 // One style in every state, the transcript's reading size, as the tool rows beside it.
                 .font(OpenClawChatTypography.transcriptBody)
                 .modifier(ChatTextShimmer(
-                    active: !self.reduceMotion,
+                    active: !self.reduceMotion && self.hold.shown != nil,
                     base: Color(uiColor: .secondaryLabel),
-                    highlight: self.reduceMotion ? Color(uiColor: .secondaryLabel) : OpenClawChatTheme.assistantText))
+                    highlight: self.hold.shown == nil ? OpenClawChatTheme.muted
+                        : self.reduceMotion ? Color(uiColor: .secondaryLabel) : OpenClawChatTheme.assistantText))
                 .opacity(self.opacity)
                 #else
                 ChatWorkingClawView().frame(width: self.column.width)
@@ -103,8 +104,8 @@ struct ChatTypingIndicatorBubble: View {
         self.toolLabel ?? self.status
     }
 
-    var visibleStatus: String {
-        self.hold.shown ?? ""
+    private var visibleStatus: String? {
+        self.hold.shown ?? (self.isAnswering ? String(localized: "Working") : nil)
     }
     #else
     private var ordinaryStatus: some View {

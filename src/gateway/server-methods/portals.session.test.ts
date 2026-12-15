@@ -141,7 +141,6 @@ describe("session-scoped attached worker portals", () => {
       }
       expect((await f.invoke("open", { port: 3000 }))?.[1]).toEqual(scoped);
       expect(f.service.list()).toHaveLength(2);
-      // Reuse releases only the unused new carrier, leaving both original resources owned.
       expect(f.close).toHaveBeenCalledOnce();
       expect(closeGlobal).not.toHaveBeenCalled();
       f[retire]();
@@ -164,7 +163,6 @@ describe("session-scoped attached worker portals", () => {
     const next = f.service.list().find((portal) => portal.id !== first.id)!;
     expect(next.url).not.toBe(first.url);
     expect((await f.invoke("list"))?.[1]).toEqual({ portals: [next] });
-    // Environment teardown still finds every scoped prefix and the legacy worker suffix.
     await f.service.closeWorkerPortals("attached", 1);
     expect(f.service.list()).toEqual([]);
     expect(f.close).toHaveBeenCalledTimes(2);

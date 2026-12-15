@@ -103,7 +103,6 @@ async function startAgentRun(
         : {
             originatingChannel: delivery.replyChannel,
             originatingTo: delivery.replyTo,
-            // chat.send routes threads separately; omitting this replies at the conversation root.
             originatingThreadId: delivery.threadId ?? params.threadId,
           }),
     },
@@ -167,8 +166,6 @@ function readLatestAssistantTextFromHistory(history: QaChatHistoryResponse | und
 
 function resolveRetryableHistoryDelayMs(error: unknown) {
   let current: unknown = error;
-  // QA adds redacted logs in two wrapper layers. Walk their causes so retry
-  // policy consumes the protocol contract instead of parsing decorated text.
   for (let depth = 0; depth < 4 && isRecord(current); depth += 1) {
     const code = current.gatewayCode ?? current.code;
     if (code === "UNAVAILABLE" && current.retryable === true) {

@@ -48,7 +48,6 @@ describe("renderDreamingToggleConfirmation", () => {
     const disabling = renderToggle({ enabling: false });
     expect(disabling.textContent).toContain("Turn off dreaming for all agents?");
     expect(disabling.textContent).toContain("not only this agent");
-    // Disabling is the destructive direction: it stops the sweep for every agent.
     expect(disabling.querySelector("button.btn.danger")).not.toBeNull();
     expect(renderToggle({ enabling: true }).querySelector("button.btn.danger")).toBeNull();
   });

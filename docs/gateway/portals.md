@@ -143,8 +143,9 @@ Set up the operator-owned reverse proxy as follows:
    inaccessible to untrusted hosts. Authentication for the Gateway hostname does
    not automatically protect the preview wildcard. Remove edge-injected identity
    and credential headers before forwarding to the backend. The portal strips
-   Tailscale and Cloudflare Access headers, but cannot identify every custom
-   authentication edge's headers. Application `Authorization` headers are preserved.
+   Tailscale, Cloudflare Access, and configured Gateway identity headers, but cannot
+   identify every other custom authentication edge's headers. Application
+   `Authorization` headers are preserved unless configured as Gateway identity headers.
 4. Open a portal and verify the exact returned HTTPS URL from the remote browser,
    including assets, navigation, and WebSocket live reload. A host-local fetch or
    successful Gateway connection is not this verification.
@@ -344,13 +345,17 @@ Out of the box:
 - Non-owners can receive a restricted tool for a dedicated secondary worker attached to their conversation. The provider must explicitly attest that the current lease is not a shared host. Unknown classification, a shared machine, or a missing attachment hides this mode. After a Gateway restart, fresh provider inspection must qualify the lease again.
 - Primary cloud-worker placements receive it only when their enrolled node advertises portal-stream support. Older node bundles without that capability do not receive the tool in that placement mode.
 
-To turn portals off everywhere, deny the tool in the global policy:
+To deny agent tools and arbitrary-port RPC opens, deny the tool in the global policy:
 
 ```json5
 {
   tools: { deny: ["portal"] },
 }
 ```
+
+Explicitly configured permanent portals still open at startup, and operators with
+`operator.write` can reopen those configured host ports. Remove their
+`gateway.portals.permanent` entries to disable them.
 
 To turn them off for a single agent, leaving the others unchanged:
 
@@ -415,7 +420,7 @@ deleted, its attachment is retired, its environment stops, or the Gateway
 restarts. Losing the provider's explicit dedicated-machine qualification also
 withdraws a scoped preview. Close the portal to withdraw a shared link immediately.
 
-Portals proxy only the selected development server on the Gateway host or a node-backed cloud worker. Worker connections use single-use tickets and the enrolled node's TLS-pinned Gateway connection; they never expose a public worker port or require SSH forwarding. Portals never serve Gateway data, and every portal ends when the Gateway restarts. Permanent portals are opened again afterwards with new links.
+Portals proxy only the selected development server on the Gateway host or a node-backed cloud worker. Gateway-owned local listeners cannot be portal targets. Worker connections use single-use tickets and the enrolled node's TLS-pinned Gateway connection; they never expose a public worker port or require SSH forwarding. Portals never serve Gateway data, and every portal ends when the Gateway restarts. Permanent portals are opened again afterwards with new links.
 
 ## Limitations
 

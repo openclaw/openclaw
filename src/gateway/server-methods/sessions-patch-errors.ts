@@ -61,7 +61,6 @@ export function createCommitGuard(key: string, assertCurrent: (() => void) | und
   };
 }
 
-/** Every detached preparation must revalidate its exact owners at the synchronous commit. */
 export function assertSessionPatchCommitAllowed(params: {
   personalModelSelection?: { assertCurrent: () => void };
   guards: Iterable<() => ErrorShape | undefined>;

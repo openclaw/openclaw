@@ -174,6 +174,28 @@ and its `sqliteSnapshots` inventory, then run `openclaw backup verify <archive>`
 A path reported as `covered by` another asset is included through that parent;
 it has not been excluded from the archive.
 
+## Secrets in full archives
+
+Full archives preserve saved model sign-ins, including shared credentials in
+`state/openclaw.sqlite` (`config_machine_state` keys `authProfiles.store` and
+`authProfiles.state`) and agent-local profiles in
+`agents/<agentId>/agent/openclaw-agent.sqlite` (`auth_profile_store` and
+`auth_profile_state`). Removing only the agent-local tables or legacy
+`auth-profiles.json` files leaves shared sign-ins in the copy. See the
+[credential storage map](/gateway/security/secrets-and-storage#credential-storage-map).
+
+Full archive creation and restore have **no credential-redaction option**.
+`--exclude-secrets` applies only to [Git backups](#versioned-git-backups), whose
+policy covers classified database content rather than arbitrary secrets in
+files. `--only-config` is not a secret-free export: config files can also contain
+credentials.
+
+Protect full archives and restored copies like the original state directory.
+Creating a local archive does not upload it, but copying it to another machine
+or choosing an [offsite destination](#offsite-archives) also transfers the saved
+sign-ins. For a separate installation that must not inherit them, start with a
+fresh state directory and sign in separately instead of restoring the full state.
+
 ## Offsite archives
 
 Configure a named [storage location](/concepts/storage-locations), initialize it,
@@ -912,11 +934,23 @@ database coverage.
 SQLite headers identify regular database files even when they use `.db`,
 `.sqlite3`, or no extension. Existing `.sqlite` filename handling is unchanged.
 
+During discovery, backup progress shows the current stage and counts of
+directories visited, files seen, and SQLite header candidates checked. With
+`--json`, progress goes to standard error and the receipt goes to standard output.
+
 Database files under activated plugins' declared `backupResources` with
 `disposition: "include"` also receive managed snapshots. Workboard declares its
 existing store this way, so its PostgreSQL anchor selects a matched PostgreSQL
 capture instead of an anchor-only copy. Other filenames under the state directory
 or an agent directory alone do not establish database ownership.
+
+When activated, Codex declares its durable databases in each configured agent's
+`codex-home`: state, goals, both memory stores, the user-message queue, thread
+history, the agent message board, and the Guardian message board. These receive
+consistent snapshots even when Codex checkpoints its WAL during capture. This
+does not extend to a custom Codex `sqlite_home` or databases retained under a
+disabled plugin. Diagnostic log exclusions for local-companion checkpoints are
+unchanged.
 
 Managed SQLite databases are captured with SQLite's online backup API and compacted
 offline with `VACUUM`. Committed write-ahead log (WAL) changes are included,
@@ -998,7 +1032,24 @@ Before editing, copy the file that failed to parse to a private location outside
 
 ## Size and performance
 
-OpenClaw does not enforce a built-in maximum backup size or per-file size limit. An archive write that produces no data for five minutes fails and removes its partial temporary file instead of hanging indefinitely. Practical limits otherwise come from:
+Run `openclaw backup create --verify` before relying on a large archive. Archive
+creation has no fixed total size limit, but verification and restore allow up to
+**64 GiB** for the combined uncompressed SQLite images of the global and agent
+databases. For example, a 34 GiB global image and a 34 GiB agent image exceed
+the limit even if the archive compresses to 10 GiB. `--no-include-workspace`
+keeps these databases in the archive.
+
+Portable PostgreSQL exports of those databases count toward both this limit
+and the 64 GiB total for PostgreSQL artifacts. For `--local-companion`
+checkpoints, the verifier checks the anchors separately against a 64 GiB limit.
+
+If verification reports insufficient temporary space, choose a temporary
+directory with room for the extracted snapshots plus a **256 MiB** reserve.
+On Linux and macOS, set `TMPDIR` to a private directory outside the backup
+sources. More free space cannot resolve a verification limit error.
+
+An archive write that produces no data for five minutes fails and removes its
+partial temporary file. Plan for these additional constraints.
 
 - Available space for the temporary archive write plus the final archive
 - Time to walk large workspace trees and compress them into a `.tar.gz`

@@ -18,7 +18,6 @@ import {
 import type { createSessionsPageMutations } from "./sessions-page-mutations.ts";
 import type { SessionsPageState } from "./sessions-page-state.types.ts";
 
-/** One menu lifetime owns its anchor, optional destinations, and management dispatch. */
 export function createSessionsPageMenu(host: {
   context: ApplicationContext;
   state: Pick<

@@ -1,4 +1,3 @@
-/** Persists CLI and ACP command fallbacks through the shared transcript owner. */
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import {
@@ -122,7 +121,6 @@ async function persistTextTurnTranscript(
   if (userMessage) {
     messages.push({
       message: userMessage,
-      // Early persistence already owns this row, even when the input has no message key.
       eventId: params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
       idempotencyLookup: "scan" as const,
       workerPreparation: {
@@ -239,12 +237,9 @@ function hasSourceReplyTranscriptMirrors(result: EmbeddedAgentRunResult): boolea
 }
 
 export function resolveCliTranscriptReplyText(result: EmbeddedAgentRunResult): string {
-  // Neither command fallback nor repair should recreate an explicitly vetoed assistant write.
   if (result.meta.agentMeta?.cliUsageWrite === "blocked") {
     return "";
   }
-  // Delivery owns the individual source-reply mirrors. Their joined visible text
-  // is not another CLI answer, and private terminal output must stay private.
   if (hasSourceReplyTranscriptMirrors(result)) {
     return "";
   }
@@ -305,7 +300,6 @@ export async function persistCliTurnTranscript(
     transcriptBody: skipUserTurn ? undefined : transcript.transcriptBody,
     userMessage: skipUserTurn ? undefined : transcript.userMessage,
     finalText: replyText,
-    // Mirrors carry no usage. Keep the whole-turn counters without another visible reply.
     assistantUsageOnly,
     assistantIdempotencyKey:
       assistantUsageOnly && params.runId ? cliUsageItemId(params.runId) : undefined,
@@ -314,8 +308,6 @@ export async function persistCliTurnTranscript(
       provider: result.meta.agentMeta?.provider?.trim() ?? "cli",
       model: result.meta.agentMeta?.model?.trim() ?? "default",
       stopReason: "stop",
-      // The marker is terminal for fallback scans: without it, readers could
-      // skip this turn and revive an older cumulative usage record as fresh.
       usage:
         agentMeta?.cliUsageWrite === "recorded"
           ? { contextUsage: usage.contextUsage }

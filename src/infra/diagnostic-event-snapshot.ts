@@ -103,7 +103,6 @@ export function captureQueuedDiagnosticEvent(
   }
 }
 
-/** Returns whether listener metadata marks dispatcher-internal provenance. */
 export function isInternalDiagnosticEventMetadata(metadata: DiagnosticEventMetadata): boolean {
   return metadata.internal === true;
 }

@@ -18,7 +18,6 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
   nodeId: string;
   bridgeId: string;
   logger: RuntimeLogger;
-  /** Platform registration owns this stable command name; paired nodes call it verbatim. */
   commandName: string;
   logScope: string;
   logPrefix: string;
@@ -36,7 +35,6 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
   const outputLoopbackVerifier = createMeetingOutputLoopbackVerifier({
     audioFormat: params.audioFormat ?? "pcm16-24khz",
   });
-  // Bridge commands outlive the request that joined the meeting.
   const runInBackground = captureCurrentPluginBackgroundRunner();
   const invoke = (action: string, payload: Record<string, unknown> = {}, timeoutMs = 5_000) =>
     runInBackground(() =>
@@ -83,7 +81,6 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
             break;
           }
           try {
-            // Long-poll cadence bounds both normal input latency and transient-error retries.
             const raw = await invoke("pullAudio", { timeoutMs: 250 }, 2_000);
             if (stopped) {
               break;

@@ -16,6 +16,10 @@ type SourceReplyDeliveryProjection = {
 type SourceReplyDeliveryRuntime = {
   readonly origin: SourceReplyDeliveryModeOrigin;
   readonly currentMode: SourceReplyDeliveryMode;
+  withFixedMode: (
+    owner: SourceReplyDeliveryProjection,
+    mode: SourceReplyDeliveryMode,
+  ) => SourceReplyDeliveryRuntime;
   track: (owner: SourceReplyDeliveryProjection) => void;
   applyMode: (owner: SourceReplyDeliveryProjection, mode: SourceReplyDeliveryMode) => void;
   applyPreparedMode: (owner: SourceReplyDeliveryProjection, mode: SourceReplyDeliveryMode) => void;
@@ -67,8 +71,6 @@ export function createSourceReplyDeliveryRuntime(params: {
     const currentComponent = Object.values(promptComponentByMode).find(
       (component) => component && prompt.slice(offset, offset + component.length) === component,
     );
-    // Replace only the delivery-owned prompt component. Later context additions
-    // must survive prepared harness selection instead of restoring a stale prompt.
     if (currentComponent && currentComponent !== nextComponent && offset >= 0) {
       const context = projection.extraSystemPromptTurnContext;
       const end = context ? context.start + context.text.length : -1;
@@ -95,7 +97,6 @@ export function createSourceReplyDeliveryRuntime(params: {
           start: context.start + nextComponent.length - currentComponent.length,
         };
       } else if (!valid || end > offset) {
-        // Never turn a stale annotation into a valid one by replacing its expected bytes.
         projection.extraSystemPromptTurnContext = undefined;
       }
       projection.extraSystemPrompt =
@@ -129,6 +130,17 @@ export function createSourceReplyDeliveryRuntime(params: {
     origin: params.origin,
     get currentMode() {
       return currentMode;
+    },
+    withFixedMode: (owner, mode) => {
+      const fixed = createSourceReplyDeliveryRuntime({
+        ...params,
+        origin: "stable_policy",
+        initialMode: mode,
+        projections: [owner],
+        onModeResolved: undefined,
+      });
+      fixed.selectPromptComponents(owner, promptComponentByMode);
+      return fixed;
     },
     track: (owner) => projections.add(owner),
     applyMode: (owner, mode) => applyMode(owner, mode, false),

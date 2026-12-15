@@ -80,7 +80,6 @@ function modelCompletionStatus(data: Record<string, unknown> | undefined): strin
     phase: "end",
     data: {
       ...data,
-      // Attempt timeouts can also record an abort; retain the owner's timeout attribution.
       stopReason: data?.timedOut === true ? "timeout" : data?.stopReason,
     },
   });
@@ -273,14 +272,12 @@ function resolveTailTargetAgent(
   opts: SessionsTailOptions,
   sessionKey: string | undefined,
 ): string | undefined {
-  // Keep explicit blanks for the selector to reject instead of inferring a different owner.
   if (opts.agent !== undefined || opts.store !== undefined || opts.allAgents === true) {
     return opts.agent;
   }
   return sessionKey ? resolveAgentIdFromSessionKey(sessionKey) : undefined;
 }
 
-/** Tails recent trajectory events for the selected session(s). */
 export async function sessionsTailCommand(
   opts: SessionsTailOptions,
   runtime: RuntimeEnv,

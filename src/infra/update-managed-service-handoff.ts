@@ -1,7 +1,3 @@
-// Readiness/transfer timeouts finish before online staging, validation and ten-minute repair.
-// Native activation requires exact parent exit; foreground activation joins server/lock closure.
-// Both use the same prepared helper before activation, migration and successor verification.
-// No-op updates and failed validation leave the serving parent untouched.
 import { spawn, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -32,7 +28,7 @@ import {
   type ControlPlaneUpdateSentinelMetaFile,
 } from "./update-control-plane-sentinel.js";
 import { applyDevUpdateTargetEnv } from "./update-dev-target.js";
-import { verifyPackageUpdateRecovery } from "./update-global.js";
+import { resolvePnpmGlobalInstallOwner, verifyPackageUpdateRecovery } from "./update-global.js";
 import { resolveUpdateInstallRoot } from "./update-install-root.js";
 import { MANAGED_SERVICE_UPDATE_HANDOFF_TEMP_PREFIX } from "./update-managed-service-handoff-cleanup.js";
 import { MANAGED_HANDOFF_COMMAND_SOURCE } from "./update-managed-service-handoff-command-source.js";
@@ -105,7 +101,6 @@ import { createUpdateRunProcessIdentityWarning } from "./update-run-write.async.
 import { readCurrentGitUpdateRecovery } from "./update-runner-git-recovery.js";
 import { looksLikeGitCheckout } from "./update-runner-install-surface.js";
 
-// The activation deadline covers Gateway drain plus this shutdown reserve.
 const PARENT_EXIT_SHUTDOWN_RESERVE_MS = 30_000;
 const HANDOFF_READY_MARKER = "OPENCLAW_UPDATE_HANDOFF_READY\n";
 const HANDOFF_BUSY_MARKER = "HANDOFF_BUSY ";
@@ -896,7 +891,6 @@ async function spawnManagedServiceUpdateHandoff(
     params.execPath ?? (await resolveManagedHandoffNodeExecutable(serviceEnv, params.supervisor));
   const runtimeArgs = resolveRuntimeArgs(handoffNodeExecutable);
   owner.requesterAuthority?.signal?.throwIfAborted();
-  // The helper and its parent retain one database identity through settlement.
   const identityStore = await prepareManagedHandoffParentStore({
     databasePath: owner.leaseDatabaseIdentity?.databasePath,
     installRoot: rootIdentity,
@@ -1039,7 +1033,6 @@ async function spawnManagedServiceUpdateHandoff(
       installationTarget,
       { env: serviceEnv },
     ),
-    // This hint becomes a model/channel notice; host paths remain in the helper log.
     triageHint:
       "Update triage runs after service recovery; see the managed update helper log for the outcome and the installation-specific openclaw triage command.",
     commandLabel,
@@ -1072,13 +1065,17 @@ async function spawnManagedServiceUpdateHandoff(
       ? readCurrentGitUpdateRecovery(rootIdentity, owner.recoveryTimeoutMs)
       : verifyPackageUpdateRecovery(rootIdentity)),
     recoveryModulePath: path.join(rootIdentity, "dist", "cli", "daemon-cli.js"),
+    installLink: await resolvePnpmGlobalInstallOwner(rootIdentity).then(
+      (installation) =>
+        installation?.packageRoot === rootIdentity ? undefined : installation?.packageRoot,
+      () => undefined,
+    ),
   };
 
   let child!: HandoffChild;
   let helperLog: fs.FileHandle | undefined;
   let readiness!: string;
   const onExit = () => {
-    // Keep exact ownership until cancellation proves the durable lease was released.
     owner.exited = true;
     owner.releaseRequesterObserver?.();
   };
@@ -1092,7 +1089,6 @@ async function spawnManagedServiceUpdateHandoff(
     await fs.writeFile(metaPath, `${JSON.stringify(metaFile, null, 2)}\n`, { mode: 0o600 });
 
     helperLog = await fs.open(logPath, "a", 0o600).catch(() => undefined);
-    // An earlier macOS Gateway's store keeps fencing its unsettled custody.
     await identityStore.assertCurrent();
     owner.requesterAuthority?.signal?.throwIfAborted();
     if (params.foregroundOrigin && isGatewayRestartDraining()) {
@@ -1166,7 +1162,6 @@ async function spawnManagedServiceUpdateHandoff(
     });
     child.stdin.on("error", () => child.stdin.destroy()).once("close", () => child.stdin.destroy());
     child.once("exit", onExit);
-    // Stdout is already flowing; observe readiness and exit before worker admission yields.
     [readiness] = await Promise.all([
       waitForHandoffResponse(child, owner.recoveryTimeoutMs),
       resolveHandoffLauncherStartIdentity(child, identityStore).then((identity) => {
@@ -1228,7 +1223,6 @@ async function spawnManagedServiceUpdateHandoff(
           !owner.exited
         );
       } catch {
-        // A replaced or unreadable native owner cannot accept a park receipt.
         return false;
       }
     };
@@ -1357,7 +1351,6 @@ export async function startManagedServiceUpdateHandoff(
     ) {
       unsettledOwner = lease.lease.owner;
     }
-    // Another request may have replaced the exited owner while its worker settled.
     if (activeManagedServiceUpdateHandoffs.get(root) !== active) {
       active = activeManagedServiceUpdateHandoffs.get(root);
       unsettledOwner = undefined;
@@ -1365,8 +1358,6 @@ export async function startManagedServiceUpdateHandoff(
     }
     break;
   }
-  // After a transferred helper exits, durable admission fences any surviving
-  // updater. An exited local owner must not pin no-ops or replacement helpers.
   if (
     active?.flight &&
     (!active.exited ||
@@ -1418,8 +1409,6 @@ export async function startManagedServiceUpdateHandoff(
   const requesterSignal = owner.requesterAuthority?.signal;
   if (requesterSignal) {
     const cancelRevokedRequester = () => {
-      // Readiness owns its response stream. Cancellation joins that admission
-      // before using the same pipe and remains attached until helper acceptance.
       void owner.flight?.then(
         async () => {
           if (!owner.parkAdmitted && activeManagedServiceUpdateHandoffs.get(root) === owner) {
@@ -1611,8 +1600,6 @@ export async function completeForegroundUpdateHandoffAfterClose(
     return "pending";
   }
   const response = await sendManagedServiceUpdateHandoffCommand(identity, "closed");
-  // The helper's settled reply is sent only after joining the updater and releasing its lease.
-  // Join its process too; a timeout or unknown outcome never reopens the old module graph.
   await owner.closed;
   if ((await readManagedServiceUpdateHandoffLease(root, owner)) !== null) {
     return "pending";
@@ -1643,8 +1630,6 @@ export async function requestManagedServiceUpdateHandoffPark(
     return true;
   }
   await owner?.beforePark?.();
-  // A notice can await transport recovery. Only the same live helper may
-  // receive park after that await; a replacement never inherits this effect.
   if (
     !(await claimManagedServiceUpdateHandoff(identity)) ||
     activeManagedServiceUpdateHandoffs.get(root) !== owner
@@ -1696,9 +1681,6 @@ export async function transferManagedServiceUpdateHandoff(
     active.transferred = false;
     return false;
   }
-  // The acknowledged helper may already have bound its lease to the validating
-  // child. Only acknowledged transfer releases the child and its control pipes;
-  // readiness still owns cancellation through native exit.
   child.unref();
   unrefHandoffPipe(child.stdin);
   unrefHandoffPipe(child.stdout);

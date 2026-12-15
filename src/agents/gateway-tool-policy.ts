@@ -31,7 +31,6 @@ function policyActions(policy: GatewayToolPolicyConfig, name: string): string[] 
   const lists = Object.entries(policy.actions ?? {})
     .filter(([key]) => normalizeToolPolicyName(key) === name)
     .map(([, actions]) => actions);
-  // Alias spellings cannot grant more than the canonical entry.
   return lists.length
     ? lists.reduce((result, next) => result.filter((action) => next.includes(action)))
     : undefined;
@@ -78,7 +77,6 @@ function toolAllowed(policy: GatewayToolPolicyConfig, name: string): boolean {
   return policy.allow.some((entry) => normalizeToolPolicyName(entry) === name);
 }
 
-/** Query the execution contract for tools such as exec that have no action argument. */
 export function isGatewayToolAllowedWithoutAction(
   toolName: string,
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
@@ -120,7 +118,6 @@ export function assertGatewayToolActionAllowed(
   assertGatewayPolicyAction(name, policyActions(policy, name), action.trim());
 }
 
-/** Capture the deployment policy when constructing the tool executor. */
 export function createGatewayToolPolicyAssertion(
   tool: GatewayToolPolicyTarget,
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
@@ -152,7 +149,6 @@ export function createGatewayToolPolicyAssertion(
   };
 }
 
-/** Apply the deployment policy after ordinary tool and plugin grants. */
 export function applyGatewayToolPolicy<T extends GatewayToolPolicyTarget>(
   tools: T[],
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,

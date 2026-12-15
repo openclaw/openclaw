@@ -167,7 +167,6 @@ describe("required Gateway tool policy", () => {
       setActivePluginRegistry(registry);
       initializeGlobalHookRunner(registry);
       const source = actionTool();
-      // No global snapshot: the assembly config must reach the execution wrapper.
       const prewrapped = wrapToolWithBeforeToolCallHook(source);
       let execute: () => Promise<unknown>;
       if (assembly === "compacted") {

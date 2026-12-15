@@ -84,7 +84,10 @@ async function proveQueuedLocalWorkspaceCheckpoint(
           ...store,
           manifest: async (...args) => {
             const result = await store.manifest(...args);
-            if (result.kind === "scan" && !(args[1].kind === "scan" && args[1].prehash)) {
+            if (
+              result.kind === "scan" &&
+              (!result.preparedEntries || result.previousRoot === result.resultingRoot)
+            ) {
               void capture(...args);
               const afterScan = afterCapture;
               afterCapture = undefined;
@@ -109,7 +112,7 @@ async function proveQueuedLocalWorkspaceCheckpoint(
     await finishCapture.promise;
   };
   const third = projection.checkpoint();
-  await captured.promise;
+  await awaitGateBeforeSettlement(captured.promise, third, "Checkpoint finished without a capture");
   const later = projection.checkpoint();
   finishCapture.resolve();
   await Promise.all([third, later]);
@@ -269,7 +272,6 @@ export async function proveStoppedSandboxAuthority(
         captured.authority,
       );
       const backend = createBackend("authority-command");
-      // Substitute container execution only; the authority and checkpoint owners stay real.
       const provision = vi
         .spyOn(backends, "createSandboxBackend")
         .mockImplementation(async (params) => {
@@ -344,7 +346,6 @@ export async function proveStoppedSandboxAuthority(
   });
 }
 
-/** Observe workspace admission without replacing the lease or preparation owner. */
 async function proveAttemptPreparationWhileLeaseHeld(
   owner: LocalWorkspaceOwner,
   ending: "release" | "cancel",
@@ -424,7 +425,6 @@ async function proveAttemptPreparationWhileLeaseHeld(
       beforeRelease = await withinTest(preparation, testSignal);
     }
   } finally {
-    // Release first, then join both owners even when observation/test cancellation fails.
     release.resolve();
     try {
       [afterHolder, afterRelease] = await Promise.all([holderOutcome, preparation]);

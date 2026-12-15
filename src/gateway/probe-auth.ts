@@ -40,8 +40,6 @@ export function resolveGatewayProbeCredentialConfig(params: {
     return params.cfg;
   }
 
-  // A probe may only use credentials owned by its target surface. Otherwise a
-  // healthy result can both target the wrong Gateway and disclose its peer's secret.
   const credentialsWithoutAuth = { ...credentials };
   delete credentialsWithoutAuth.token;
   delete credentialsWithoutAuth.password;
@@ -98,8 +96,6 @@ async function resolveGatewayProbeAuthResolutionWithSecretInputs(
     !hasExplicitProbeAuth(explicitAuth) &&
     !normalizeOptionalString(params.urlOverride)
   ) {
-    // Remote and SecretRef-owned local probes must share their target's
-    // credential owner so ambient auth cannot mask the configured secret.
     const resolved = await resolveGatewayProbeSurfaceAuth({
       config,
       env: params.env,
@@ -107,7 +103,6 @@ async function resolveGatewayProbeAuthResolutionWithSecretInputs(
     });
     const warning = resolved.diagnostics?.join("\n");
     if (warning) {
-      // Keep a resolved sibling config credential, never ambient fallback.
       return {
         auth:
           resolved.source === "config"
@@ -128,7 +123,6 @@ async function resolveGatewayProbeAuthResolutionWithSecretInputs(
     urlOverride: params.urlOverride,
     urlOverrideSource: params.urlOverrideSource,
     modeOverride: params.mode,
-    // Active SecretRefs must not be bypassed by ambient plaintext credentials.
     localPrecedence: activeLocalRef ? "config-first" : params.localPrecedence,
     remoteTokenFallback: "remote-only",
   });

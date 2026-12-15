@@ -42,8 +42,13 @@ async function portalOperations(
   options: GatewayRequestHandlerOptions,
   service: GatewayPortalService,
   environmentId?: string,
-  opening = false,
+  openingPort?: number,
 ) {
+  const opening = openingPort !== undefined;
+  const configuredPermanent = opening && !environmentId && service.isPermanentPort(openingPort);
+  if (opening && !configuredPermanent) {
+    assertGatewayToolActionAllowed("portal", "open", options.context.getRuntimeConfig());
+  }
   const runtime = options.client?.internal?.agentRuntimeIdentity;
   const ambient = options.client?.internal?.syntheticClient
     ? getGatewayToolCallerIdentity()
@@ -55,31 +60,36 @@ async function portalOperations(
   if (!environmentId) {
     if (opening) {
       const admission = readGatewayRequestAdmission(options.client);
-      admitGatewayPortalOpen(admission, {
-        kind: "gateway-host",
-        isToolAllowed: () => {
-          if (toolCaller) {
-            captureSessionEnvironmentToolPolicy(
-              options,
-              {
-                identity: toolCaller,
-                assertCurrent: readGatewayRequestMutationAuthority(options).assertCurrent,
+      admitGatewayPortalOpen(
+        admission,
+        configuredPermanent
+          ? { kind: "configured-permanent" }
+          : {
+              kind: "gateway-host",
+              isToolAllowed: () => {
+                if (toolCaller) {
+                  captureSessionEnvironmentToolPolicy(
+                    options,
+                    {
+                      identity: toolCaller,
+                      assertCurrent: readGatewayRequestMutationAuthority(options).assertCurrent,
+                    },
+                    "portal",
+                  ).assertAllowed();
+                  return true;
+                }
+                return isConversationToolAllowed(
+                  resolveConversationCapabilityProfile({
+                    config: options.context.getRuntimeConfig(),
+                    senderIsOwner: admission.grant.owner,
+                    operatorAuthority: null,
+                    pluginMetadataSnapshot: getGatewayPluginMetadataSnapshot(),
+                  }),
+                  "portal",
+                );
               },
-              "portal",
-            ).assertAllowed();
-            return true;
-          }
-          return isConversationToolAllowed(
-            resolveConversationCapabilityProfile({
-              config: options.context.getRuntimeConfig(),
-              senderIsOwner: admission.grant.owner,
-              operatorAuthority: null,
-              pluginMetadataSnapshot: getGatewayPluginMetadataSnapshot(),
-            }),
-            "portal",
-          );
-        },
-      });
+            },
+      );
     }
     return { operations: createPortalOperations(service), release() {} };
   }
@@ -148,7 +158,7 @@ async function mutatePortal(
   options: GatewayRequestHandlerOptions,
   environmentId: string | undefined,
   mutate: (portals: ReturnType<typeof createPortalOperations>) => Promise<unknown>,
-  opening = false,
+  openingPort?: number,
 ) {
   const service = requirePortalService(options.context, options.respond);
   if (!service) {
@@ -156,10 +166,7 @@ async function mutatePortal(
   }
   let scope: Awaited<ReturnType<typeof portalOperations>> | undefined;
   try {
-    if (opening) {
-      assertGatewayToolActionAllowed("portal", "open", options.context.getRuntimeConfig());
-    }
-    scope = await portalOperations(options, service, environmentId, opening);
+    scope = await portalOperations(options, service, environmentId, openingPort);
     const result = await mutate(scope.operations);
     broadcastPortalChange(options.context, service);
     options.respond(true, result, undefined);
@@ -190,7 +197,6 @@ export const portalHandlers: GatewayRequestHandlers = {
       }
       const scopes = client?.connect.scopes ?? [];
       let portals: PortalSummary[];
-      // Config-declared portals belong to the Gateway, never to a conversation environment.
       const closedPermanent = params.environmentId ? [] : service.listClosedPermanent();
       try {
         const scope = await portalOperations(options, service, params.environmentId);
@@ -221,7 +227,7 @@ export const portalHandlers: GatewayRequestHandlers = {
       options,
       options.params.environmentId,
       (portals) => portals.open(options.params),
-      true,
+      options.params.port,
     ),
   ),
   "portal.close": defineValidatedGatewayMethod(

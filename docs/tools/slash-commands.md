@@ -219,9 +219,13 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
   server-local channels and leaves the choice of account to the operator.
   Explicit owner allowlist for owner-only command surfaces. Separate from
   `commands.allowFrom` and DM pairing access. CLI pairing approval records the
-  first owner. Control UI pairing has an explicit owner checkbox. Authorized
-  non-owners receive a refusal with the exact configuration command for their
-  sender ID when using an owner-only command such as `/restart` or `/update`.
+  first owner only with `--owner` and only when no owner is configured. Without
+  that flag, approval grants DM access only. Control UI pairing has an explicit
+  owner checkbox. If `--owner` skips adding a command owner, the CLI prints the
+  exact configuration command. For an already-approved sender without owner access,
+  the refusal from an owner-only command such as `/restart` or `/update` shows
+  the exact configuration command for their sender ID. Do not reuse the consumed
+  pairing code.
   Use the channel's direct-user target, for example `discord:user:123456789012345678`
   or `telegram:123456789`. Doctor preserves `user:` when the channel requires it
   to distinguish users from shared conversations. This keeps the same owner usable
@@ -499,7 +503,11 @@ User-invocable skills are exposed as slash commands:
 - Skills may register as direct commands using their declared skill name.
 - Native skill-command registration is controlled by `commands.nativeSkills` and
   `channels.<provider>.commands.nativeSkills`.
-- Names are sanitized to `a-z0-9_` (max 32 chars). Collisions get numeric suffixes.
+- Names are sanitized to `a-z0-9_` (max 32 chars). Collisions within an agent’s menu get numeric suffixes.
+- A shared menu keeps a shortcut when every agent that recognizes it selects the same named skill.
+  Each agent uses its own copy of that skill. An agent that lacks the shortcut does not block it.
+  If a shortcut selects different skills or different bundle commands, the shared menu omits it.
+  Slack and Discord also reserve that name when registering plugin commands.
 
 <AccordionGroup>
   <Accordion title="Skill command dispatch">
@@ -752,7 +760,7 @@ See [BTW side questions](/tools/btw) for the full behavior.
     - A later slash token at the caret keeps its completion menu even when the draft starts with another command. Enter or clicking a command runs only that invocation; Tab completes without sending. Active freeform argument collection still owns slash-like argument text.
     - A slash token at the start of the draft is the draft's own command even when text follows it, such as `/loop` typed in front of a pasted prompt. Its menu offers every command, selecting completes the token in place and keeps the text as arguments, and selecting `/goal` opens Goal mode with that text as the objective.
     - In Control UI (WebChat), selecting a skill from slash completion inserts the existing `$skill-name` reference into the message (for example, `Please use $weather to check Sydney`).
-    - Inline command dispatch follows the same connection, permission, and confirmation checks as sending that command by itself. Typing slash-like prose without selecting or submitting the completion does not execute it.
+    - Inline commands require explicit menu selection and the usual connection, permission, and confirmation checks. Otherwise, Enter sends slash-like prose as one message.
     - On external channels, unauthorized text command-only messages are silently ignored. Inline `/...` tokens are treated as plain text. Native `/compact` returns an authorization refusal when a channel-admitted sender cannot use the command. Reset denials show a permission reply only when the request and reply stay in WebChat.
 
   </Accordion>

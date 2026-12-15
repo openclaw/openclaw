@@ -71,7 +71,6 @@ export async function runTemplatesReleaseCommand(
                 : "It uses a legacy Template consent that cannot be compared.",
           );
         } catch (error) {
-          // Adopted consent cannot be recomputed under some host defaults; that agent still needs release.
           runtime.log(
             `Its settings cannot be compared with the Template consent: ${sanitizeTerminalText(formatErrorMessage(error))}`,
           );
@@ -107,7 +106,6 @@ export async function runTemplatesReleaseCommand(
             },
           }),
         {
-          // Offline custody can end during review (signal, lock loss); recheck it at the delete.
           createAdmission: createSqliteWorkerWriteAdmission(() => {
             context.admission.assertCurrent();
             assertCurrent();

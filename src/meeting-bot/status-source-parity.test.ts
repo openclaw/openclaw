@@ -41,7 +41,6 @@ describe("meeting status source compatibility", () => {
   it("preserves audio helper declarations supplied by released plugin lifecycle fragments", async () => {
     const source = createMeetingStatusPreludeSource(preludeParams, {
       ...preludeOptions,
-      // Published plugin fragments declare these names in the generated function's body.
       lifecycleSource: `
         const isVirtualAudioDevice = (value) => value === "plugin device";
         const isVirtualAudioDeviceNode = (node) => isVirtualAudioDevice(node.label);

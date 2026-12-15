@@ -195,7 +195,6 @@ export class DefaultResourceLoader implements ResourceLoader {
       }
     }
 
-    // Keep all extensions loaded. Conflicts are reported as diagnostics, and precedence is handled by load order.
     const conflicts = this.detectExtensionConflicts(extensionsResult.extensions);
     for (const conflict of conflicts) {
       extensionsResult.errors.push({ path: conflict.path, error: conflict.message });

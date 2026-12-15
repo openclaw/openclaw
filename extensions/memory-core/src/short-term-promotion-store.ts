@@ -28,7 +28,6 @@ const SHORT_TERM_STORE_NAMESPACES = {
   phase: SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
 };
 
-// The workspace mutation lock covers source inspection and this atomic cleanup.
 export async function pruneShortTermStore(workspaceDir: string, keys: string[]): Promise<void> {
   if (keys.length === 0) {
     return;
@@ -70,8 +69,6 @@ async function writeShortTermStore(
   kind: keyof typeof SHORT_TERM_STORE_NAMESPACES,
   store: ShortTermRecallStore | ShortTermPhaseSignalStore,
 ): Promise<void> {
-  // Settle row mutations before metadata can fail and release the caller's
-  // workspace lock; an unfinished replacement could delete a later writer's rows.
   await writeMemoryCoreWorkspaceEntries({
     namespace: SHORT_TERM_STORE_NAMESPACES[kind],
     workspaceDir,

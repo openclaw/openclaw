@@ -31,7 +31,6 @@ function providerConfig(
     ...defaults,
     models: [{ id: "gpt-5.4", name: "GPT-5.4", ...model }],
   };
-  // Authored rows omit metadata that applyModelDefaults materializes.
   return { models: { providers: { [provider]: config } } } as never;
 }
 
