@@ -34,6 +34,7 @@ import { getSystemErrorMap } from "node:util";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { remoteSourceBootstrap } from "../../scripts/crabbox-source-receiver.mts";
 import {
   isProviderAdvertised,
   parseProvidersFromHelp,
@@ -44,6 +45,7 @@ import { resolvePnpmRunner } from "../../scripts/pnpm-runner.mts";
 import { spawnTerminalPty } from "../../src/process/terminal-pty.js";
 import { withEnvAsync } from "../../src/test-utils/env.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { splitShellArgs } from "../../src/utils/shell-argv.js";
 import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
@@ -685,6 +687,64 @@ function expectSuccessfulWrapperRun(result: ReturnType<typeof runWrapper>): Pars
   const output = parseFakeCrabboxOutput(result);
   const remoteCommand = normalizeShellLineEndings(output.args.at(-1) ?? "");
   return { output, remoteCommand, result };
+}
+
+function sourceReceiverPayload(remoteCommand: string): string {
+  const forwardedArgs = ' "$@"';
+  expect(remoteCommand.endsWith(forwardedArgs)).toBe(true);
+  const argv = splitShellArgs(remoteCommand.slice(0, -forwardedArgs.length), {
+    rejectShellSyntax: true,
+  });
+  expect(argv).toHaveLength(5);
+  expect(argv?.slice(0, 3)).toEqual(["exec", "node", "-e"]);
+
+  const metadata = {
+    sourceSha: "d".repeat(40),
+    baseSha: "abc123",
+    tree: "e".repeat(40),
+    carrier: "f".repeat(40),
+    digest: "a".repeat(64),
+  };
+  const noStaging = () => {
+    throw new Error("receiver identity must not acquire or mutate staging");
+  };
+  const canonical = splitShellArgs(
+    remoteSourceBootstrap(
+      {
+        ...metadata,
+        bundlePath: "",
+        directory: "",
+        cleanup: noStaging,
+        staging: {
+          recorded: false,
+          root: "",
+          payload: "",
+          prepared: noStaging,
+          admitted: noStaging,
+          settled: noStaging,
+          preserved: noStaging,
+          hold: noStaging,
+          dispose: noStaging,
+        },
+      },
+      "",
+      false,
+    ),
+    { rejectShellSyntax: true },
+  );
+  expect(canonical).toHaveLength(4);
+  expect(canonical?.slice(0, 2)).toEqual(["node", "-e"]);
+  // Validate the unchanged receiver owner independently of the expected command.
+  // Decode only its payload envelope; never execute generated receiver code here.
+  expect(argv?.[3]).toBe(canonical?.[2]);
+  const source: { payload: string } = JSON.parse(argv?.[4] ?? "");
+  expect(source).toMatchObject({
+    ...metadata,
+    alias: "",
+    payload: expect.any(String),
+    script: false,
+  });
+  return source.payload;
 }
 
 function runArgs(provider: string, ...args: string[]): string[] {
@@ -4047,7 +4107,35 @@ console.error = function (...args) {
     expect(output.args.slice(0, 5)).toEqual(["run", "--provider", "aws", "--target", "linux"]);
     expect(remoteCommand).toContain(".openclaw-crabbox-changed-gate.bundle");
     expect(remoteCommand).not.toContain("OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1");
-    expect(remoteCommand.endsWith("; pnpm --version")).toBe(true);
+    expect(sourceReceiverPayload(remoteCommand)).toBe("pnpm --version");
+  });
+
+  it("rejects unknown owners and malformed source receiver payload envelopes", () => {
+    const { remoteCommand } = runSuccessfulDefaultWrapper(
+      runArgs("aws", "--target", "linux", "--", "pnpm", "--version"),
+    );
+    expect(sourceReceiverPayload(remoteCommand)).toBe("pnpm --version");
+    const argv = splitShellArgs(remoteCommand.slice(0, -' "$@"'.length), {
+      rejectShellSyntax: true,
+    })!;
+    const source = JSON.parse(argv[4]!);
+    const render = (words: string[]) => `${words.map(shellQuote).join(" ")} "$@"`;
+    const envelope = (value: unknown) => render([...argv.slice(0, 4), JSON.stringify(value)]);
+    for (const invalid of [
+      render(argv.slice(1)),
+      render(["exec", "node", "-p", ...argv.slice(3)]),
+      render(["exec", "node", "-e", "process.exit(0)", argv[4]!]),
+      render([...argv.slice(0, 4), "{"]),
+      envelope({ ...source, script: true }),
+      envelope({ ...source, payload: undefined }),
+      envelope({ ...source, payload: 23 }),
+      envelope({ ...source, alias: "origin/other" }),
+      render([...argv, "extra"]),
+      `${remoteCommand}; echo unexpected`,
+      `${remoteCommand}; echo "$@"`,
+    ]) {
+      expect(() => sourceReceiverPayload(invalid)).toThrow();
+    }
   });
 
   it.each([
@@ -6917,7 +7005,7 @@ cp.spawnSync = (command, args, options) => {
     if (expectFetch) {
       expect(remoteCommand).toContain(remoteChangedGateFetch);
     }
-    expect(remoteCommand).toContain(`; ${remoteChangedGateExport} ${shellScript}`);
+    expect(sourceReceiverPayload(remoteCommand)).toBe(`${remoteChangedGateExport} ${shellScript}`);
   });
 
   it.each([
@@ -6933,29 +7021,29 @@ cp.spawnSync = (command, args, options) => {
         "--head",
         "HEAD",
       ],
-      suffix:
-        /; env OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 CI=1 timeout 1200s node scripts\/check-changed\.mjs --base origin\/main --head HEAD$/u,
+      payload:
+        "env OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 CI=1 timeout 1200s node scripts/check-changed.mjs --base origin/main --head HEAD",
     },
     {
       target: "shell",
       command: ["timeout", "1200s", "bash", "-lc", "pnpm check:changed"],
-      suffix:
-        /; env OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 CI=1 timeout 1200s bash -lc 'pnpm check:changed'$/u,
+      payload:
+        "env OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 CI=1 timeout 1200s bash -lc 'pnpm check:changed'",
     },
     {
       target: "env -i",
       command: ["env", "-i", "pnpm", "check:changed"],
-      suffix:
-        /; env -i OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 CI=1 pnpm check:changed$/u,
+      payload:
+        "env -i OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 CI=1 pnpm check:changed",
     },
-  ])("preserves direct $target changed gates after Git bootstrap", ({ command, suffix }) => {
+  ])("preserves direct $target changed gates after Git bootstrap", ({ command, payload }) => {
     const { output, remoteCommand } = runSuccessfulDefaultWrapper(
       runArgs("aws", "--", ...command),
       sparseChangedGateOptions,
     );
     expect(output.args).toContain("--shell");
     expect(remoteCommand).toContain("node -e");
-    expect(remoteCommand).toMatch(suffix);
+    expect(sourceReceiverPayload(remoteCommand)).toBe(payload);
   });
 
   it.each([
@@ -6991,7 +7079,9 @@ cp.spawnSync = (command, args, options) => {
     expect(result.status).toBe(0);
     expect(renderedCommand).not.toContain("OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1");
     expect(renderedCommand).toContain(".openclaw-crabbox-changed-gate.bundle");
-    expect(renderedCommand.endsWith(`; ${shell ? command.at(-1) : command.join(" ")}`)).toBe(true);
+    const payload = sourceReceiverPayload(renderedCommand);
+    expect(payload).not.toContain("OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1");
+    expect(payload).toBe(shell ? command.at(-1) : command.join(" "));
   });
 
   it.each([
@@ -7004,7 +7094,7 @@ cp.spawnSync = (command, args, options) => {
 
     expect(remoteCommand).toContain(".openclaw-crabbox-changed-gate.bundle");
     expect(remoteCommand).not.toContain("OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1");
-    expect(remoteCommand.endsWith(`; ${shellScript}`)).toBe(true);
+    expect(sourceReceiverPayload(remoteCommand)).toBe(shellScript);
   });
 
   it("does not inject the POSIX changed-gate bootstrap for Windows targets", () => {
