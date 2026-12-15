@@ -4,7 +4,8 @@ import type { CronStoredJob } from "../types.js";
 import { isTimeScheduledJob } from "./jobs-scheduling.js";
 
 export function noticeExposureThroughMs(job: CronStoredJob): number | undefined {
-  return job.state.lastError === STARTUP_INTERRUPTED_ERROR
+  return job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
+    job.state.unreadNoticeThroughMs === undefined
     ? job.state.lastRunAtMs
     : job.state.exposedNoticeThroughMs;
 }

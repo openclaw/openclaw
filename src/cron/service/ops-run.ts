@@ -39,7 +39,7 @@ async function requestManualCronRun(
       return preflight;
     }
     if (!preflight.job.enabled && canReceiveDeferredSessionEvents(preflight.job)) {
-      await state.deps.discardDeferredSessionEvents?.(id, preflight.job);
+      await state.deps.discardDeferredSessionEvents?.(id, preflight.job, "retry");
     }
     const [requested] = await commitCronRunRequests(state, [preflight.job], {
       ...tracking,

@@ -730,10 +730,7 @@ export function createGatewayCronTargetResolver(
             }
             continue;
           }
-          if (
-            paused &&
-            (value.overflowForJobCreatedAtMs !== undefined || value.custody.kind !== "scheduled")
-          ) {
+          if (paused && value.overflowForJobCreatedAtMs !== undefined) {
             continue;
           }
           if (dispatched.has(id) || (!incoming && !isDue(value.notBeforeRunAtMs))) {
@@ -1091,11 +1088,14 @@ export function createGatewayCronTargetResolver(
     discardDeferredSessionEvents(
       jobId: string,
       keepOverflowFor?: CronStoredJob | "already-cleared",
+      before?: "retry",
     ) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         withdrawAutomationSystemEvents("receiverKey", key);
-        cancelDispatches(key);
+        if (!before) {
+          cancelDispatches(key);
+        }
         const overflow = new Set<string>();
         const discardOnEdit: string[] = [];
         if (!keepOverflowFor) {
@@ -1108,6 +1108,9 @@ export function createGatewayCronTargetResolver(
             ? await currentConversation(keepOverflowFor)
             : undefined;
           for (const { key: id, value } of entries) {
+            if (before === "retry" && value.custody?.kind !== "scheduled") {
+              continue;
+            }
             if (
               value.conversation !== conversation ||
               !waitingForRun(keepOverflowFor, key, id, value)
@@ -1123,8 +1126,10 @@ export function createGatewayCronTargetResolver(
             await store.deleteKeys(stale);
           }
         }
-        releaseRequesters(key);
-        adopted.delete(key);
+        if (!before) {
+          releaseRequesters(key);
+          adopted.delete(key);
+        }
         return { overflow, discardOnEdit };
       });
     },

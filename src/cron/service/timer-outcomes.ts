@@ -756,9 +756,7 @@ export function applyOutcomeToAuthoritativeJob(
     job.state.exposedNoticeThroughMs =
       result.status === "error" ? result.exposedNoticeThroughMs : undefined;
     job.state.unreadNoticeThroughMs =
-      result.status === "error" && !result.interruptedByRestart
-        ? result.unreadNoticeThroughMs
-        : undefined;
+      result.status === "error" ? result.unreadNoticeThroughMs : undefined;
   }
   applyTriggerRunResult(job, result, { ownsOnceDisarm, triggerOwnership });
   applyScriptRunResult(job, result, { triggerOwnership });

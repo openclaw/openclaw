@@ -895,6 +895,7 @@ it.for([
   ["trusted-proxy", "pending-removed"],
   ["trusted-proxy", "pending-rescheduled"],
   ["trusted-proxy", "pending-one-shot"],
+  ["trusted-proxy", "failed-one-shot"],
   ["trusted-proxy", "demoted"],
   ["paired-token", "revoked"],
   ["local-none", "restart"],
@@ -1226,7 +1227,7 @@ it.for([
         );
         expect(ownerControl).toMatchObject({ ok: true, ran: true });
         expect(ensureProfileForEmail("owner-control@example.test").role).toBe("reader");
-        if (lifecycle === "pending-one-shot") {
+        if (lifecycle === "pending-one-shot" || lifecycle === "failed-one-shot") {
           const patch = {
             schedule: { kind: "at" as const, at: new Date(now + 60_000).toISOString() },
             payload: {
@@ -1313,6 +1314,22 @@ it.for([
           await withinTest(holdStarted.promise, signal);
         }
         now = (cron.getJob(job.id)?.state.nextRunAtMs ?? now + 60_000) + 1;
+        if (lifecycle === "failed-one-shot") {
+          const worker = await import("../plugin-state/plugin-state-worker-client.js");
+          using _ = vi
+            .spyOn(worker, "listPluginStateInWorker")
+            .mockRejectedValueOnce(new Error("Invalid input"));
+          await withPluginRuntimeGatewayContextResolver(
+            resolveGatewayContext,
+            () => cron.run(job.id, "due"),
+            { inheritRequestScope: false },
+          );
+          expect(cron.getJob(job.id)).toMatchObject({
+            enabled: false,
+            state: { lastRunStatus: "error" },
+          });
+          expect(observed.some((entry) => entry.marker === "WAKE-DEFERRED")).toBe(false);
+        }
         const running = withPluginRuntimeGatewayContextResolver(
           resolveGatewayContext,
           () => cron.run(job.id, "force"),
@@ -1369,6 +1386,11 @@ it.for([
           await withinTest(Promise.all([held.settled, beforeRetirement]), signal);
         }
         const runResult = await withinTest(running, signal);
+        if (lifecycle === "failed-one-shot") {
+          expect(handoff.mock.calls.filter(([text]) => text === "WAKE-DEFERRED")).toHaveLength(1);
+          const receipt = await withinTest(deferredReceipt.promise, signal);
+          await withinTest(receipt.settled, signal);
+        }
         if (lifecycle === "pending-rescheduled") {
           expect(observed.find((entry) => entry.marker === "WAKE-DEFERRED")).toBeUndefined();
           now = (cron.getJob(job.id)?.state.nextRunAtMs ?? now + 120_000) + 1;

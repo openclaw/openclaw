@@ -677,73 +677,82 @@ it("keeps FIFO order until a run-once condition fires", async () => {
   expect(await occurrenceNotices(job, 300, true, adapter)).toEqual([a]);
 });
 
-it("recovers only later input after the restart retry fails to read the inbox", async () => {
-  let now = Date.parse("2030-01-02T09:00:00Z");
-  const turns: string[][] = [];
-  const create = (adapter: ReturnType<typeof gateway>) =>
-    createCronServiceWithStateForTest(
-      cronTestDeps({
-        storePath: resolveDefaultCronStorePath(process.env),
-        ...adapter,
-        nowMs: () => now,
-        resolveSessionEventTarget: adapter.resolveCronTarget,
-        runSessionEvent: async ({ sessionPreparation }) => {
-          const { notices } = sessionPreparation!;
-          turns.push(notices.events.map(({ text }) => text));
-          notices.start();
-          return turns.length === 1
-            ? { status: "error", error: STARTUP_INTERRUPTED_ERROR, interruptedByRestart: true }
-            : { status: "ok" };
+it.each(["read error", "second restart"])(
+  "recovers only later input after the restart retry fails to read the inbox (%s)",
+  async (failure) => {
+    let now = Date.parse("2030-01-02T09:00:00Z");
+    const turns: string[][] = [];
+    const create = (adapter: ReturnType<typeof gateway>) =>
+      createCronServiceWithStateForTest(
+        cronTestDeps({
+          storePath: resolveDefaultCronStorePath(process.env),
+          ...adapter,
+          nowMs: () => now,
+          resolveSessionEventTarget: adapter.resolveCronTarget,
+          runSessionEvent: async ({ sessionPreparation }) => {
+            const { notices } = sessionPreparation!;
+            turns.push(notices.events.map(({ text }) => text));
+            notices.start();
+            return turns.length === 1
+              ? { status: "error", error: STARTUP_INTERRUPTED_ERROR, interruptedByRestart: true }
+              : { status: "ok" };
+          },
+        }),
+      );
+    const adapter = gateway();
+    let owner = create(adapter);
+    try {
+      const job = await owner.cron.add(
+        cronTestInput({
+          ...receiver,
+          schedule: { kind: "at", at: new Date(now + 1000).toISOString() },
+          deleteAfterRun: false,
+          delivery: { mode: "none" },
+        }),
+      );
+      now += 1000;
+      await adapter.deferSessionEvent("A", job, undefined, () => {}, now);
+      await adapter.deferSessionEvent("B", job, undefined, () => {}, now + 1);
+      {
+        const ops = await import("../plugin-state/plugin-state-operation.js");
+        using _ = vi.spyOn(ops, "deletePluginStateKeys").mockRejectedValue(new Error("busy"));
+        await onTimer(owner.state);
+      }
+      expect(await noticeStore(job.id).count()).toBe(2);
+      const retry = owner.cron.getJob(job.id)!.state.nextRunAtMs;
+      expect(retry).toBeGreaterThan(now);
+      owner.cron.stop();
+      await owner.cron.waitForIdle();
+      resetSystemEventsForTest();
+      owner = create(gateway());
+      await owner.cron.readJob(job.id);
+      now = retry!;
+      const restart = failure === "second restart";
+      {
+        const worker = await import("../plugin-state/plugin-state-worker-client.js");
+        const { createAgentRunRestartAbortError } = await import("../agents/run-termination.js");
+        using _ = vi
+          .spyOn(worker, "listPluginStateInWorker")
+          .mockRejectedValueOnce(
+            restart ? createAgentRunRestartAbortError() : new Error("Invalid input"),
+          );
+        await onTimer(owner.state);
+      }
+      expect(owner.cron.getJob(job.id)).toMatchObject({
+        enabled: false,
+        state: {
+          lastError: restart ? STARTUP_INTERRUPTED_ERROR : expect.stringContaining("Invalid input"),
         },
-      }),
-    );
-  const adapter = gateway();
-  let owner = create(adapter);
-  try {
-    const job = await owner.cron.add(
-      cronTestInput({
-        ...receiver,
-        schedule: { kind: "at", at: new Date(now + 1000).toISOString() },
-        deleteAfterRun: false,
-        delivery: { mode: "none" },
-      }),
-    );
-    now += 1000;
-    await adapter.deferSessionEvent("A", job, undefined, () => {}, now);
-    await adapter.deferSessionEvent("B", job, undefined, () => {}, now + 1);
-    {
-      const ops = await import("../plugin-state/plugin-state-operation.js");
-      using _ = vi.spyOn(ops, "deletePluginStateKeys").mockRejectedValue(new Error("busy"));
-      await onTimer(owner.state);
+      });
+      expect(await noticeStore(job.id).count()).toBe(2);
+      await owner.cron.run(job.id, "force");
+      expect(turns).toEqual([["A"], ["B"]]);
+      expect(await noticeStore(job.id).count()).toBe(0);
+    } finally {
+      owner.cron.stop();
     }
-    expect(await noticeStore(job.id).count()).toBe(2);
-    const retry = owner.cron.getJob(job.id)!.state.nextRunAtMs;
-    expect(retry).toBeGreaterThan(now);
-    owner.cron.stop();
-    await owner.cron.waitForIdle();
-    resetSystemEventsForTest();
-    owner = create(gateway());
-    await owner.cron.readJob(job.id);
-    now = retry!;
-    {
-      const worker = await import("../plugin-state/plugin-state-worker-client.js");
-      using _ = vi
-        .spyOn(worker, "listPluginStateInWorker")
-        .mockRejectedValueOnce(new Error("Invalid input"));
-      await onTimer(owner.state);
-    }
-    expect(owner.cron.getJob(job.id)).toMatchObject({
-      enabled: false,
-      state: { lastError: expect.stringContaining("Invalid input") },
-    });
-    expect(await noticeStore(job.id).count()).toBe(2);
-    await owner.cron.run(job.id, "force");
-    expect(turns).toEqual([["A"], ["B"]]);
-    expect(await noticeStore(job.id).count()).toBe(0);
-  } finally {
-    owner.cron.stop();
-  }
-});
+  },
+);
 
 it("recovers only the overflow when adoption cleanup was interrupted", async () => {
   const adapter = gateway();
