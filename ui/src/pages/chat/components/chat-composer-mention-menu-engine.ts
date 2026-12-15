@@ -265,6 +265,23 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
     return true;
   }
 
+  function insertAtCaret(
+    draft: MentionMenuState,
+    person: MentionPerson,
+    host: HumanMentionMenuHost,
+    textarea: HTMLTextAreaElement,
+    access?: NonNullable<MentionPerson["inviteAccessOptions"]>[number],
+  ) {
+    const value = textarea.value;
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    const prefix = start && !/[\s([{]/u.test(value[start - 1]!) ? " " : "";
+    const candidate = value.slice(0, start) + prefix + "@" + value.slice(end);
+    return findMentionTarget(candidate, start + prefix.length + 1)
+      ? insert(draft, person, host, { start, end, value, query: "" }, prefix, access)
+      : false;
+  }
+
   function inviteNew(draft: MentionMenuState, host: HumanMentionMenuHost) {
     const target = draft.target;
     const source = owner.directory;
@@ -295,13 +312,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
             insert(next, person, host, target, "", access);
             return;
           }
-          const start = textarea.selectionStart;
-          const end = textarea.selectionEnd;
-          const prefix = start && !/[\s([{]/u.test(value[start - 1]!) ? " " : "";
-          const candidate = value.slice(0, start) + prefix + "@" + value.slice(end);
-          if (findMentionTarget(candidate, start + prefix.length + 1)) {
-            insert(next, person, host, { start, end, value, query: "" }, prefix, access);
-          }
+          insertAtCaret(next, person, host, textarea, access);
         });
       })
       .catch((error: unknown) => {
@@ -360,15 +371,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
               inserted = insert(draft, person, host, draft.target);
               return;
             }
-            const value = textarea.value;
-            const start = textarea.selectionStart;
-            const end = textarea.selectionEnd;
-            const prefix = start && !/[\s([{]/u.test(value[start - 1]!) ? " " : "";
-            const candidate = value.slice(0, start) + prefix + "@" + value.slice(end);
-            if (!findMentionTarget(candidate, start + prefix.length + 1)) {
-              return;
-            }
-            inserted = insert(draft, person, host, { start, end, value, query: "" }, prefix);
+            inserted = insertAtCaret(draft, person, host, textarea);
           });
           return inserted;
         },
