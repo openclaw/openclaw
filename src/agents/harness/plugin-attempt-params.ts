@@ -26,7 +26,10 @@ export async function preparePluginHarnessParams<
   setInputAttachmentReadAllowed: (allowed: boolean) => void,
   hasRuntimePluginToolGrant: boolean,
   webSearchModel?: ModelRef | null,
-  setToolPolicyScope?: (scope: "conversation" | "turn" | undefined) => void,
+  setToolPolicyScope?: (
+    scope: "conversation" | "turn" | undefined,
+    sessionEventSteerEligible?: boolean,
+  ) => void,
   setToolPolicies?: (policies: ResolvedPluginHarnessToolPolicies) => void,
 ): Promise<T> {
   const boundary = "plugin harness handoff";
@@ -69,7 +72,12 @@ export async function preparePluginHarnessParams<
   const effectiveParams = nativePermissionsConsented
     ? { ...policyParams, permissionMode: "full" as const }
     : applyPluginHarnessDenyAllToolPolicy(policyParams, policies);
-  setToolPolicyScope?.(effectiveParams.pluginHarnessToolPolicyScope);
+  setToolPolicyScope?.(
+    effectiveParams.pluginHarnessToolPolicyScope,
+    effectiveParams.pluginHarnessToolPolicyScope === "conversation" &&
+      effectiveParams.toolsAllow === policyParams.toolsAllow &&
+      policies.sessionEventSteerEligible,
+  );
   setInputAttachmentReadAllowed(
     isRuntimeToolAllowed("read", effectiveParams.toolsAllow) &&
       isRuntimeToolAllowed("read", effectiveParams.toolExecutionAllow) &&

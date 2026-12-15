@@ -71,7 +71,9 @@ export function hasKnownServingBuild(
   );
 }
 
-async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undefined> {
+export async function readReleaseSchemas(
+  root: string,
+): Promise<OpenClawSchemaVersions | undefined> {
   return parsePackageOpenClawSchemaVersions(
     JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8")),
   );
@@ -143,7 +145,7 @@ export async function captureServingRelease(params: {
     root: capture.release.path,
     version: capture.release.version,
     sha: await readBuiltRuntimeCommit(capture.release.path),
-    schemas: await readSchemas(capture.release.path),
+    schemas: await readReleaseSchemas(capture.release.path),
     selection: { slot, capture, sourceRollback: !selected },
   };
 }
@@ -156,7 +158,7 @@ export async function verifyServingRelease(release: ServingRelease): Promise<voi
   if (
     !isDeepStrictEqual(actual, release.selection.capture) ||
     (await readBuiltRuntimeCommit(release.root)) !== release.sha ||
-    !isDeepStrictEqual(await readSchemas(release.root), release.schemas)
+    !isDeepStrictEqual(await readReleaseSchemas(release.root), release.schemas)
   ) {
     throw new Error(
       "The selected release changed during preparation. Its selection was left unchanged.",
