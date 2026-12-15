@@ -4,6 +4,7 @@ import { isCronSessionDisplayKey } from "../../../src/shared/session-list-visibi
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
 import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
+import { groupSidebarSessionRows } from "../lib/sessions/grouping.ts";
 import { appendSessionResults } from "../lib/sessions/reconcile.ts";
 import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
 import {
@@ -52,6 +53,7 @@ async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<void> {
   const previousGroups = new Map(
     host.zonedVisibleSections(rows).sections.map((group) => [group.id, group]),
   );
+  const awaiting = new Map<string, number>();
   for (;;) {
     const more = await host.sessionData.loadMoreSidebarSessions();
     if (
@@ -67,23 +69,33 @@ async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<void> {
     }
     const navigation = host.getSessionNavigationState();
     rows = host.selectedAgentSessionRows(navigation);
-    if (!more || rows.some((row) => !previousKeys.has(row.key))) {
-      break;
-    }
     const pending = host.sessionData.sidebarContinuation?.pendingLineage;
     if (pending?.size) {
       const held = new Set(initial.visibleSessionRows.map((row) => row.key));
-      if (navigation.visibleSessionRows.some(({ key }) => pending.has(key) && !held.has(key))) {
+      const added = navigation.visibleSessionRows.filter(
+        ({ key }) => pending.has(key) && !held.has(key),
+      );
+      if (added.length) {
+        for (const section of groupSidebarSessionRows(
+          added.map((row) => navigation.toSidebarSession(row)),
+          { grouping },
+        )) {
+          awaiting.set(section.id, section.rows.length);
+        }
         break;
       }
+    }
+    if (!more || rows.some((row) => !previousKeys.has(row.key))) {
+      break;
     }
   }
   for (const group of host.zonedVisibleSections(rows).sections) {
     const previousGroup = previousGroups.get(group.id);
+    const total = group.totalRowCount + (awaiting.get(group.id) ?? 0);
     if (
       group.visibleRowCount > 0 &&
-      group.visibleRowCount < group.totalRowCount &&
-      group.totalRowCount > (previousGroup?.totalRowCount ?? 0) &&
+      total >
+        Math.max(group.visibleRowCount, group.visibleLimit, previousGroup?.totalRowCount ?? 0) &&
       (!previousGroup || group.visibleLimit === previousGroup.visibleLimit)
     ) {
       host.setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);

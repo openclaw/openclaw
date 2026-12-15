@@ -1006,6 +1006,50 @@ describe("sidebar session feedback", () => {
     expect(list).toHaveBeenCalledOnce();
   });
 
+  it.each(["category", "none"] as const)(
+    "reveals a delayed older chat in a full %s section",
+    async (grouping) => {
+      const { sidebar, harness, list, child, parent, describeWorker } = await mountWorkerPage();
+      setSessionsGrouping(sidebar.sessionOrganizer, grouping);
+      const count = grouping === "category" ? 15 : 30;
+      const rows = Array.from({ length: count }, (_, index) => ({
+        key: index ? "agent:main:inbox-" + index : parent,
+        kind: "direct" as const,
+        updatedAt: 100 - index,
+      }));
+      harness.publishList({
+        result: { ...sessionsResult(rows), hasMore: true, nextOffset: count },
+      });
+      list.mockResolvedValue({
+        ...sessionsResult([...rows, { ...child, updatedAt: 1 }]),
+        hasMore: false,
+        nextOffset: null,
+      });
+      const busy = new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Busy",
+        retryable: true,
+        retryAfterMs: 7000,
+      });
+      describeWorker.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
+      const visible = () => sidebar.visibleSessionRowsInOrder().map((row) => row.key);
+      expect(visible()).toHaveLength(count);
+      vi.useFakeTimers();
+      await sidebar.loadMoreSidebarSessions();
+      await vi.advanceTimersByTimeAsync(6999);
+      expect(visible()).not.toContain(child.key);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(describeWorker).toHaveBeenCalledTimes(2);
+      expect.soft(visible()).toContain(child.key);
+      await vi.advanceTimersByTimeAsync(7000);
+      expect(sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key)).toContain(
+        child.key,
+      );
+      expect(visible()).not.toContain(child.key);
+      expect(list).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([false, true])(
     "keeps independent roots visible and nests a new chat after a retry across pages (repeated=%s)",
     async (repeated) => {
