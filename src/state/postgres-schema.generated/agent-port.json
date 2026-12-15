@@ -459,8 +459,8 @@
       "name": "session_conversations_route_context_invalidate_after_update",
       "table": "session_conversations",
       "range": [
-        9770,
-        10153
+        9936,
+        10319
       ]
     },
     {
@@ -491,32 +491,32 @@
       "name": "session_transcript_fts_rows_after_delete",
       "table": "session_transcript_fts_rows",
       "range": [
-        33749,
-        33932
+        34560,
+        34743
       ]
     },
     {
       "name": "standing_intents_fts_after_delete",
       "table": "standing_intents",
       "range": [
-        30879,
-        31126
+        31690,
+        31937
       ]
     },
     {
       "name": "standing_intents_fts_after_insert",
       "table": "standing_intents",
       "range": [
-        30662,
-        30877
+        31473,
+        31688
       ]
     },
     {
       "name": "standing_intents_fts_after_update",
       "table": "standing_intents",
       "range": [
-        31128,
-        31504
+        31939,
+        32315
       ]
     }
   ],

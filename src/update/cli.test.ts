@@ -890,6 +890,34 @@ it.each([{ restart: false }, { restart: true, tag: "beta" }])(
   },
 );
 
+it.each([false, true])("shows the next-start state check estimate (JSON: %s)", async (json) => {
+  install.kind = "package";
+  localRun.status = "running";
+  localRun.phase = "activating";
+  const warning = {
+    code: "startup-state-database-check",
+    message: "The next Gateway start will run a full check of the state database (8.6 GB).",
+  };
+  localRun.origin.releaseAdmission = {
+    owner: "candidate",
+    candidateVersion: VERSION,
+    verdict: "admit",
+    warnings: [warning],
+  };
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  prepareReply.mockResolvedValueOnce({ status: "pending" });
+  await runReleaseUpdateCli({ json, restart: false, runningRoot: root, yes: true, tag: VERSION });
+  expect(sent).toEqual([]);
+  if (json) {
+    expect(writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({ origin: { releaseAdmission: localRun.origin.releaseAdmission } }),
+    );
+  } else {
+    expect(log).toHaveBeenCalledWith(warning.message);
+  }
+});
+
 it("restarts the local Gateway after preparing an explicit package tag and follows its outcome", async () => {
   install.kind = "package";
   localRun.status = "running";

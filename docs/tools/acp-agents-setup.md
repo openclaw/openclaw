@@ -216,6 +216,17 @@ Antigravity client. Ordinary tool permissions follow the chat's access: see
 The native permission and sandbox boundaries below apply, including
 Antigravity's browser, scheduling, subagent and image tools.
 
+Antigravity reports Google backend failures as reply text, such as
+`⚠ NOT_FOUND (code 404): Requested entity was not found.`, and then ends the
+turn normally. When the agent identifies itself as Antigravity over ACP,
+OpenClaw keeps these notices out of the chat. After a temporary failure (HTTP
+429, a 5xx status, or a 404 partway through a turn) OpenClaw waits briefly and
+sends `continue` once in the same Antigravity conversation, which still holds
+the earlier tool results. If the retry also fails,
+or the failure is not temporary, the turn fails with the provider error, and a
+configured fallback model can answer instead. A `⚠ Verification Required`
+notice fails the turn with steps to verify the Google account.
+
 To use an installed agent for new chats, choose one of its `acp-…` models under
 **Models → Defaults**. You do not need to select the runtime again in each chat.
 
@@ -432,6 +443,16 @@ This is an offline, crash-recoverable migration with atomic destination-file
 publication. Files and SQLite are not one atomic transaction. Interrupted repairs
 can be rerun: Doctor checks the existing destination and stored owner claim before
 finishing the metadata update and archiving the old persistent record.
+
+## Closed session records
+
+ACPX keeps one record file per native session in its state directory. When
+`session.maintenance.mode` is `enforce` (the default), the ACPX runtime deletes,
+when it first starts after a Gateway start (on the first ACP use), the records of
+closed sessions that were closed or last used more than
+`session.maintenance.pruneAfter` ago (default `30d`) and logs
+`pruned N closed ACPX session records`. Open sessions are never pruned, and
+ACPX event-stream files stay in place. Set `mode: "warn"` to keep every record.
 
 ## Plugin setup for acpx backend
 

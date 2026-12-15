@@ -6,7 +6,7 @@ import { t } from "../../i18n/index.ts";
 import { configSettingId } from "../../lib/config-setting-id.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { createTalkMutationHarness } from "./talk.test-support.tsx";
+import { createTalkMutationHarness, type TalkPageElement } from "./talk.test-support.tsx";
 
 afterEach(() => {
   cleanupSolid();
@@ -15,8 +15,40 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function useSplitMode(page: { configObject: Record<string, unknown> }) {
+function useSplitMode(page: TalkPageElement) {
   page.configObject = { ...page.configObject, talk: { realtime: { mode: "stt-tts" } } };
+}
+
+function transcriptionStatusRow(page: HTMLElement) {
+  return () =>
+    [...page.querySelectorAll<HTMLElement>("section.settings-section")]
+      .find(
+        (section) => section.querySelector("h2")?.textContent === t("talkPage.transcription.title"),
+      )
+      ?.querySelector<HTMLElement>(".settings-row");
+}
+
+function talkProviderRow(page: HTMLElement) {
+  return () =>
+    [...page.querySelectorAll<HTMLElement>(".settings-row")].find(
+      (row) =>
+        row.querySelector(".settings-row__title")?.textContent === t("talkPage.provider.title"),
+    );
+}
+
+function voiceNotesMedia(provider: string, model: string) {
+  return {
+    models: [{ provider, model, capabilities: ["audio"] }],
+    audio: { preferredModel: `${provider}/${model}` },
+  };
+}
+
+function useVoiceNotesModel(page: TalkPageElement, provider: string, model: string) {
+  page.configObject = {
+    ...page.configObject,
+    talk: { ...(page.configObject.talk as object), realtime: { mode: "stt-tts" } },
+    tools: { media: voiceNotesMedia(provider, model) },
+  };
 }
 
 function mountTalkWithTranscriptionFallback() {
@@ -72,12 +104,7 @@ it("reports the chosen speech-to-text provider as not ready and links to Models"
 
 it("names the provider Talk falls back to when the preferred model is not ready", async () => {
   const { page } = mountTalkWithTranscriptionFallback();
-  const statusRow = () =>
-    [...page.querySelectorAll<HTMLElement>("section.settings-section")]
-      .find(
-        (section) => section.querySelector("h2")?.textContent === t("talkPage.transcription.title"),
-      )
-      ?.querySelector<HTMLElement>(".settings-row");
+  const statusRow = transcriptionStatusRow(page);
   await waitForSolid(() =>
     expect(statusRow()?.textContent).toContain(
       t("talkPage.transcription.talkUsesFallback", { provider: "OpenAI" }),
@@ -103,16 +130,7 @@ it("says Talk uses the voice notes model when that model is the one in use", asy
       },
     }),
   });
-  page.configObject = {
-    ...page.configObject,
-    talk: { ...(page.configObject.talk as object), realtime: { mode: "stt-tts" } },
-    tools: {
-      media: {
-        models: [{ provider: "openai", model: "gpt-4o-transcribe", capabilities: ["audio"] }],
-        audio: { preferredModel: "openai/gpt-4o-transcribe" },
-      },
-    },
-  };
+  useVoiceNotesModel(page, "openai", "gpt-4o-transcribe");
   await waitForSolid(() =>
     expect(page.textContent).toContain(t("talkPage.transcription.talkUsesVoiceNotes")),
   );
@@ -166,12 +184,7 @@ it.each([
     page.configObject = {
       ...page.configObject,
       talk: { realtime: { mode: "stt-tts" } },
-      tools: {
-        media: {
-          models: [{ provider: "deepgram", model: "nova-3", capabilities: ["audio"] }],
-          audio: { preferredModel: "deepgram/nova-3" },
-        },
-      },
+      tools: { media: voiceNotesMedia("deepgram", "nova-3") },
     };
     await waitForSolid(() =>
       expect(page.textContent).toContain(
@@ -210,16 +223,7 @@ it("does not check the picked model against providers of an unreported path", as
       },
     }),
   });
-  page.configObject = {
-    ...page.configObject,
-    talk: { ...(page.configObject.talk as object), realtime: { mode: "stt-tts" } },
-    tools: {
-      media: {
-        models: [{ provider: "deepgram", model: "nova-3", capabilities: ["audio"] }],
-        audio: { preferredModel: "deepgram/nova-3" },
-      },
-    },
-  };
+  useVoiceNotesModel(page, "deepgram", "nova-3");
   await waitForSolid(() =>
     expect(page.textContent).toContain(t("talkPage.transcription.voiceNotesTitle")),
   );
@@ -238,16 +242,7 @@ it("does not call an unavailable speech-to-text provider a missing key", async (
       },
     }),
   });
-  page.configObject = {
-    ...page.configObject,
-    talk: { ...(page.configObject.talk as object), realtime: { mode: "stt-tts" } },
-    tools: {
-      media: {
-        models: [{ provider: "anthropic", model: "claude-opus-5-5", capabilities: ["audio"] }],
-        audio: { preferredModel: "anthropic/claude-opus-5-5" },
-      },
-    },
-  };
+  useVoiceNotesModel(page, "anthropic", "claude-opus-5-5");
   await waitForSolid(() =>
     expect(page.textContent).toContain(
       t("talkPage.transcription.providerNotReadyDescription", { provider: "Anthropic" }),
@@ -308,12 +303,7 @@ it("does not report a ready provider-less transcription route as unconfigured", 
       },
     },
   };
-  const statusRow = () =>
-    [...page.querySelectorAll<HTMLElement>("section.settings-section")]
-      .find(
-        (section) => section.querySelector("h2")?.textContent === t("talkPage.transcription.title"),
-      )
-      ?.querySelector<HTMLElement>(".settings-row");
+  const statusRow = transcriptionStatusRow(page);
   await waitForSolid(() => expect(statusRow()?.textContent).toContain(t("talkPage.status.ready")));
   expect(statusRow()?.textContent).toContain(t("talkPage.transcription.talkUsesVoiceNotes"));
 });
@@ -340,11 +330,7 @@ it.each([
       }),
     });
     useSplitMode(page);
-    const talkRow = () =>
-      [...page.querySelectorAll<HTMLElement>(".settings-row")].find(
-        (row) =>
-          row.querySelector(".settings-row__title")?.textContent === t("talkPage.provider.title"),
-      );
+    const talkRow = talkProviderRow(page);
     const buttons = await waitForSolid(() => {
       const found = [...(talkRow()?.querySelectorAll("button") ?? [])];
       expect(found.map((candidate) => candidate.textContent)).toEqual([t(button)]);
@@ -373,11 +359,7 @@ it("does not send a Talk-named provider to Voice Call settings", async () => {
     }),
   });
   useSplitMode(page);
-  const talkRow = () =>
-    [...page.querySelectorAll<HTMLElement>(".settings-row")].find(
-      (row) =>
-        row.querySelector(".settings-row__title")?.textContent === t("talkPage.provider.title"),
-    );
+  const talkRow = talkProviderRow(page);
   await waitForSolid(() =>
     expect(talkRow()?.textContent).toContain(
       t("talkPage.transcription.talkUses", { provider: "Deepgram" }),
@@ -447,12 +429,7 @@ it.each([
     page.configObject = {
       ...page.configObject,
       talk: { realtime: { mode: "stt-tts" } },
-      tools: {
-        media: {
-          models: [{ provider, model, capabilities: ["audio"] }],
-          audio: { preferredModel: `${provider}/${model}` },
-        },
-      },
+      tools: { media: voiceNotesMedia(provider, model) },
     };
     const voiceNotesRow = () =>
       [...page.querySelectorAll<HTMLElement>(".settings-row")].find((row) =>

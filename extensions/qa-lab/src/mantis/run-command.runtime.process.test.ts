@@ -1,9 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate } from "node:timers/promises";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { removeMantisWorktree } from "./run-cleanup.runtime.js";
 import {
   defaultMantisCommandRunner,
@@ -154,18 +154,24 @@ it.each([false, true])(
   "charges interrupt settlement against cleanup budget (exhausted: %s)",
   async (exhausted) => {
     const controller = new AbortController();
-    const run = runFixture(
-      async () => {
-        controller.abort(new Error("interrupted fixture"));
-        await sleep(exhausted ? 240 : 80);
-        throw controller.signal.reason;
-      },
-      {
-        signal: controller.signal,
-        commandTimeouts: { "worktree-cleanup": 200 },
-      },
-    );
-    await expect(run).rejects.toBeInstanceOf(Error);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const run = runFixture(
+        async () => {
+          controller.abort(new Error("interrupted fixture"));
+          await setImmediate();
+          vi.setSystemTime(Date.now() + (exhausted ? 240 : 80));
+          throw controller.signal.reason;
+        },
+        {
+          signal: controller.signal,
+          commandTimeouts: { "worktree-cleanup": 200 },
+        },
+      );
+      await expect(run).rejects.toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
     if (exhausted) {
       expect(removals).toEqual([]);
       expect(await worktrees()).toEqual([expect.stringMatching(/^baseline-/u)]);

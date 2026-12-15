@@ -1,16 +1,10 @@
 import Foundation
 
-/// Why an owner or member device cannot re-verify its claw before a dial.
 public enum OpenClawIDDeviceRouteError: Error, Sendable, Equatable {
-    /// No node key is listed and the Discovery session has ended: sign in again.
     case signInRequired
-    /// Local trust data is unavailable; this is not evidence of remote removal.
     case trustUnavailable
 }
 
-/// Re-verifies an owner or member device's claw before each dial, pinned to the root it enrolled
-/// with. The descriptor and snapshot come from the device's node key (accountless node auth)
-/// while a node is listed, else from the person's Discovery session.
 public enum OpenClawIDDeviceRoute {
     public static func refresh(
         hostname: String,
@@ -47,8 +41,6 @@ public enum OpenClawIDDeviceRoute {
                 response = try await OpenClawIDDiscoveryAccount(origin: discoveryOrigin, http: http, now: now)
                     .descriptorAndSnapshot(session, clawID: previous.clawID)
             } catch OpenClawIDNodeEnrollmentError.discoveryRejected(404) where admission == .member {
-                // Discovery hides a claw from an account that no longer belongs to it: removing a
-                // member's last device removes the member.
                 throw OpenClawIDNodeEnrollmentError.notAdmitted
             }
         }
