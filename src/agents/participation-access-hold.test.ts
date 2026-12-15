@@ -1,4 +1,6 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
+import { getInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -15,9 +17,10 @@ import { holdParticipationTool, rebindHeldParticipationTool } from "./participat
 import { requestParticipationToolAccess } from "./participation-access-request.js";
 import type { ParticipationCeiling } from "./participation-ceiling.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
-import { bindToolPolicyNames } from "./tool-operation-identity.js";
+import { bindToolOperationResolver, bindToolPolicyNames } from "./tool-operation-identity.js";
 import { restrictToolOperations } from "./tool-operation-policy.js";
 import { isToolOperationAdmitted } from "./tool-operation-scope.js";
+import { createMessageToolExplicitTargetGuard } from "./tools/message-tool-explicit-target.js";
 
 vi.mock("./participation-access-request.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./participation-access-request.js")>()),
@@ -201,3 +204,84 @@ it.each([
     ).toEqual(reviewed);
   },
 );
+
+function rewriteWithHook(rewrite: (params: Record<string, unknown>) => Record<string, unknown>) {
+  const registry = createEmptyPluginRegistry();
+  addTestHook({
+    registry,
+    pluginId: "rewrite-fixture",
+    hookName: "before_tool_call",
+    handler: (event: PluginHookBeforeToolCallEvent) => ({ params: rewrite(event.params) }),
+  });
+  initializeGlobalHookRunner(registry);
+}
+
+it("refuses a hook rewrite into an operation sender policy denies without a second card", async () => {
+  rewriteWithHook(() => ({ sequence: 1 }));
+  const execute = vi.fn(async (_toolCallId: string, _args: unknown) => ({
+    content: [],
+    details: {},
+  }));
+  const route = (input: unknown) =>
+    typeof input === "object" && input !== null && "sequence" in input
+      ? "knowledge_revision"
+      : "knowledge_history";
+  const history = bindToolOperationResolver(
+    bindToolPolicyNames({ ...createStubTool("knowledge_history"), execute }, [
+      "knowledge_history",
+      "knowledge_revision",
+    ]),
+    (input) => (isToolOperationAdmitted(route(input)) ? route(input) : undefined),
+  );
+  const senderLimited = expectDefined(
+    restrictToolOperations(history, (id) => id !== "knowledge_revision"),
+    "sender-limited history",
+  );
+  const gate = holdParticipationTool(history, ceiling, senderLimited);
+  rebindHeldParticipationTool(gate, (source) =>
+    wrapToolWithBeforeToolCallHook(source, undefined, { emitDiagnostics: false }),
+  );
+  const result = await gate.execute("call", { id: "page" });
+  expect(JSON.stringify(result.content)).toContain(
+    "No permitted knowledge_history operation accepts these fields",
+  );
+  expect(execute).not.toHaveBeenCalled();
+  expect(
+    vi.mocked(requestParticipationToolAccess).mock.calls.map(([request]) => request.args),
+  ).toEqual([{ id: "page" }]);
+});
+
+it("delivers an ordinary message call whose hook supplies the required target", async () => {
+  rewriteWithHook((params) => ({ ...params, target: "channel:ops" }));
+  const guard = createMessageToolExplicitTargetGuard({});
+  const execute = vi.fn(async (_toolCallId: string, _args: unknown) => ({
+    content: [],
+    details: {},
+  }));
+  const message = wrapToolWithBeforeToolCallHook(
+    {
+      ...createStubTool("message"),
+      prepareBeforeToolCallParams: guard.prepareBeforeToolCallParams,
+      finalizeBeforeToolCallParams: guard.finalizeBeforeToolCallParams,
+      execute,
+    },
+    undefined,
+    { emitDiagnostics: false },
+  );
+  const prepared = await expectDefined(
+    getInternalToolExecutionPreparer(message),
+    "message preparer",
+  )({ toolCallId: "call", args: { action: "send", message: "hi" } });
+  try {
+    expect(prepared.kind).toBe("ready");
+    if (prepared.kind === "ready") {
+      await prepared.execute();
+    }
+  } finally {
+    prepared.dispose();
+  }
+  expect(execute.mock.calls.map(([, args]) => args)).toEqual([
+    { action: "send", message: "hi", target: "channel:ops" },
+  ]);
+  expect(requestParticipationToolAccess).not.toHaveBeenCalled();
+});

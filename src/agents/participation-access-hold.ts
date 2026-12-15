@@ -51,16 +51,23 @@ async function runHeldParticipationCall(
   const args = run.prepareArguments ? run.prepareArguments(call.params) : call.params;
   const operations = boundToolOperations(held.source);
   const resolveOperation = readToolOperationResolver(held.source);
-  if (
-    operations &&
-    resolveOperation &&
-    withToolOperationCap(new Set(operations), () => resolveOperation(args)) === undefined
-  ) {
+  const refuseUnadmittedOperation = (input: unknown) => {
+    if (
+      !operations ||
+      !resolveOperation ||
+      withToolOperationCap(new Set(operations), () => resolveOperation(input)) !== undefined
+    ) {
+      return undefined;
+    }
     const message = `No permitted ${refusal.tool} operation accepts these fields, so the call did not run. Do not retry ${refusal.tool} with them.`;
     return markToolExecutionRefused(textResult(message, { gated: true }), {
       kind: "gated",
       reason: message,
     });
+  };
+  const unadmitted = refuseUnadmittedOperation(args);
+  if (unadmitted) {
+    return unadmitted;
   }
   const refused = await refuseUnlessAllowed(refusal, call, args);
   if (refused) {
@@ -83,12 +90,16 @@ async function runHeldParticipationCall(
       }
       return prepared.outcome.result;
     }
+    const adjustment = prepared.hookAdjustment;
     if (
-      !isDeepStrictEqual(
-        prepared.args,
-        "unadjustedArgs" in prepared ? prepared.unadjustedArgs : args,
-      )
+      adjustment
+        ? adjustment.output !== undefined && !isDeepStrictEqual(adjustment.output, adjustment.input)
+        : !isDeepStrictEqual(prepared.args, args)
     ) {
+      const rewritten = refuseUnadmittedOperation(prepared.args);
+      if (rewritten) {
+        return rewritten;
+      }
       const changed = await refuseUnlessAllowed(refusal, call, prepared.args);
       if (changed) {
         return changed;

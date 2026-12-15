@@ -133,7 +133,7 @@ export type InternalToolExecutionPreparation =
   | {
       kind: "ready";
       args: unknown;
-      unadjustedArgs?: unknown;
+      hookAdjustment?: { input: unknown; output: unknown };
       execute: (onImplementationStart?: () => void) => Promise<AgentToolResult<unknown>>;
       dispose: () => void;
     };

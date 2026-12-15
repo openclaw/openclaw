@@ -4,12 +4,14 @@ import type { AgentToolResult } from "./runtime/index.js";
 
 const INTERNAL_EXECUTION_CONTROL = Symbol("openclawInternalExecutionControl");
 
+type Paused = { args: unknown; hookAdjustment?: { input: unknown; output: unknown } };
+
 type InternalExecutionControl = {
   [INTERNAL_EXECUTION_CONTROL]: true;
-  ready: Promise<{ args: unknown; unadjustedArgs?: unknown }>;
+  ready: Promise<Paused>;
   pause: (
     args: unknown,
-    unadjustedArgs?: unknown,
+    hookAdjustment?: Paused["hookAdjustment"],
   ) => Promise<{ launch: boolean; start?: () => void }>;
   launch: (start?: () => void) => void;
   dispose: () => void;
@@ -30,15 +32,13 @@ export function createInternalExecutionPreparer(
   ) => Promise<AgentToolResult<unknown>>,
 ): InternalToolExecutionPreparer {
   return async (params) => {
-    const ready = createDeferredCore<{ args: unknown; unadjustedArgs?: unknown }>();
+    const ready = createDeferredCore<Paused>();
     const decision = createDeferredCore<{ launch: boolean; start?: () => void }>();
     const control: InternalExecutionControl = {
       [INTERNAL_EXECUTION_CONTROL]: true,
       ready: ready.promise,
-      pause: (...paused) => {
-        ready.resolve(
-          paused.length > 1 ? { args: paused[0], unadjustedArgs: paused[1] } : { args: paused[0] },
-        );
+      pause: (args, hookAdjustment) => {
+        ready.resolve(hookAdjustment ? { args, hookAdjustment } : { args });
         return decision.promise;
       },
       launch: (start) => decision.resolve({ launch: true, start }),
@@ -66,7 +66,7 @@ export function createInternalExecutionPreparer(
     return {
       kind: "ready",
       args: settled.args,
-      ...("unadjustedArgs" in settled ? { unadjustedArgs: settled.unadjustedArgs } : {}),
+      ...(settled.hookAdjustment ? { hookAdjustment: settled.hookAdjustment } : {}),
       execute(start) {
         if (!disposed) {
           control.launch(start);
