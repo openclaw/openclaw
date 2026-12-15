@@ -524,6 +524,36 @@ describe("launchd install", () => {
     expect(state.serviceRunning).toBe(true);
   });
 
+  it.each(["starts", "times out"])(
+    "waits for a repaired RunAtLoad Gateway that %s",
+    async (outcome) => {
+      setLegacyGatewayLaunchAgentPlist(PLIST, ["<key>RunAtLoad</key><true/>"], PREVIOUS_ARGS);
+      const previous = state.files.get(PLIST);
+      state.bootstrapStartsService = false;
+      const execute = launchdExec.execLaunchctl;
+      using launchctl = vi.spyOn(launchdExec, "execLaunchctl");
+      launchctl.mockImplementation(async (...args) => {
+        const result = await execute(...args);
+        if (args[0][0] === "print" && result.stdout.includes("runs = 0")) {
+          state.serviceRunning = outcome === "starts";
+          state.bootstrapStartsService = true;
+        }
+        return result;
+      });
+
+      if (outcome === "starts") {
+        await repairDirectGateway();
+        expect(state.files.get(PLIST)).toContain("openclaw-launcher.mjs");
+      } else {
+        const refused = () => expect(repairDirectGateway()).rejects.toThrow("did not start");
+        await runWithFakeTimers(refused);
+        expect(state.files.get(PLIST)).toBe(previous);
+      }
+      expect(state.serviceRunning).toBe(true);
+      expect(launchctlCommandNames()).not.toContain("kickstart");
+    },
+  );
+
   it("resumes a manually started Gateway when its saved LaunchAgent omits RunAtLoad", async () => {
     setLegacyGatewayLaunchAgentPlist(PLIST, ["<key>KeepAlive</key><false/>"], PREVIOUS_ARGS);
     state.bootstrapStartsService = false;

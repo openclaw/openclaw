@@ -17,6 +17,7 @@ import {
   isLaunchAgentEnabled,
   probeLaunchAgentState,
   resolveLaunchAgentGuiDomain,
+  waitForLaunchAgentStart,
 } from "./launchd-runtime.js";
 import {
   captureLaunchAgentInstallFiles,
@@ -260,7 +261,10 @@ export async function installLaunchAgent(
     await bootstrap("install");
     assertGatewayServiceUpdateCurrent();
     if (launcherRepair) {
-      const installed = await probeLaunchAgentState(serviceTarget);
+      const installed = await waitForLaunchAgentStart(
+        serviceTarget,
+        assertGatewayServiceUpdateCurrent,
+      );
       const keptIdle =
         previousJob?.state === "stopped" &&
         previousJob.idle &&

@@ -745,6 +745,21 @@ type LaunchAgentProbeResult =
   | { state: "not-loaded" }
   | { state: "unknown"; detail?: string; inspectionReason?: ServiceInspectionReason };
 
+export async function waitForLaunchAgentStart(serviceTarget: string, assertCurrent: () => void) {
+  const deadline = performance.now() + LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS;
+  let probe = await probeLaunchAgentState(serviceTarget, LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS);
+  while (probe.state === "stopped" && probe.runtime.state === "waiting" && probe.runs === 0) {
+    await sleep(100);
+    assertCurrent();
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) {
+      break;
+    }
+    probe = await probeLaunchAgentState(serviceTarget, remaining);
+  }
+  return probe;
+}
+
 export async function probeLaunchAgentState(
   serviceTarget: string,
   timeoutMs?: number,
