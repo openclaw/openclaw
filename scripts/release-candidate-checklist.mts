@@ -499,7 +499,7 @@ function pluginSdkApiAcknowledgementFlag(
 ): RequiredCandidateFlag {
   return {
     flag: "--plugin-sdk-api-acknowledgement",
-    value: error.digest,
+    value: error.correction,
     reason: [
       error.message,
       report || "Review the Plugin SDK API diff artifact before rerunning.",
