@@ -339,6 +339,109 @@ it("keeps following the run while the restarting Gateway refuses connections", a
   expect(process.exitCode).toBe(0);
 });
 
+it.each([false, true])(
+  "stops waiting when the preparing Gateway exits before restart (priorPoll=%s)",
+  async (priorPoll) => {
+    const { GatewayClientRequestError } = await import("../gateway/client.js");
+    const timers = await import("node:timers/promises");
+    const processIdentity = await import("../shared/pid-alive.js");
+    const lockPath = path.join(resolvePrefix(), "releases", ".update.lock");
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
+    const lockBytes = JSON.stringify({
+      runId: gatewayRunId,
+      pid: process.pid,
+      startedAt: Date.now() - 1_000,
+      deadlineMs: 60_000,
+      starttime: 1,
+    });
+    await fs.writeFile(lockPath, lockBytes);
+    vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockReturnValue(2);
+    const stagingRun = createUpdateRunRecordFixture(gatewayRunId, {
+      status: "running",
+      phase: "staging",
+      steps: [{ step: "prepare:install", status: "in_progress" }],
+      origin: {},
+    });
+    vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(stagingRun);
+    const sleepMock = vi.mocked(timers.setTimeout);
+    sleepMock.mockClear();
+    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    if (priorPoll) {
+      runsGet.push(() => ({ run: stagingRun }));
+      sleepMock.mockResolvedValueOnce(undefined);
+    }
+    runsGet.push(() => {
+      throw new GatewayClientRequestError({
+        code: "UNAVAILABLE",
+        retryable: true,
+        message: "gateway websocket closed",
+      });
+    });
+
+    await runReleaseUpdateCli({ json: true, restart: true, runningRoot: root });
+
+    expect(process.exitCode).toBe(1);
+    expect(writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: gatewayRunId,
+        status: "failed",
+        reason: "interrupted",
+        origin: expect.objectContaining({
+          nextAction: expect.stringContaining("exited before restart"),
+        }),
+      }),
+    );
+    expect(sleepMock).toHaveBeenCalledTimes(priorPoll ? 1 : 0);
+    expect(await fs.readFile(lockPath, "utf8")).toBe(lockBytes);
+  },
+);
+
+it.each(["expired-without-starttime", "pending-trial"] as const)(
+  "keeps waiting across Gateway disconnect when %s",
+  async (scenario) => {
+    const { GatewayClientRequestError } = await import("../gateway/client.js");
+    const timers = await import("node:timers/promises");
+    const processIdentity = await import("../shared/pid-alive.js");
+    const lockPath = path.join(resolvePrefix(), "releases", ".update.lock");
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        runId: gatewayRunId,
+        pid: process.pid,
+        startedAt: Date.now() - 60_000,
+        deadlineMs: 1,
+        ...(scenario === "pending-trial" ? { starttime: 1 } : {}),
+      }),
+    );
+    vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockReturnValue(2);
+    if (scenario === "pending-trial") {
+      await createTrialPending({
+        runId: gatewayRunId,
+        target: "releases/next/openclaw",
+        previous: "releases/prev/openclaw",
+        version: "2026.12.2",
+      });
+    }
+    vi.mocked(timers.setTimeout).mockResolvedValueOnce(undefined);
+    runsGet.push(
+      () => {
+        throw new GatewayClientRequestError({
+          code: "UNAVAILABLE",
+          retryable: true,
+          message: "gateway restarting",
+        });
+      },
+      () => ({
+        run: { status: "succeeded", phase: "finished", steps: [], after: { version: "2026.12.2" } },
+      }),
+    );
+
+    await runReleaseUpdateCli({ json: true, restart: true, runningRoot: root });
+    expect(process.exitCode).toBe(0);
+  },
+);
+
 registerReleaseUpdateGatewayTests(() => ({
   home,
   root,

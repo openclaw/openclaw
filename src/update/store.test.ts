@@ -10,6 +10,7 @@ import {
   acquireUpdateLock,
   allocateStaging,
   createTrialPending,
+  isUpdatePreparationOwnerConfirmedDead,
   publishStaging,
   readUpdateLock,
   retireDeadUpdateLock,
@@ -373,3 +374,82 @@ it.each(["relative", "external", "dangling"] as const)(
     }
   },
 );
+
+it("confirms dead preparation owner only from matching stale lock identity without an active trial", async () => {
+  const dir = await prefix();
+  const lockPath = path.join(dir, "releases", ".update.lock");
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+  expect(await isUpdatePreparationOwnerConfirmedDead("run-1", dir)).toBe(false);
+
+  vi.spyOn(processIdentity, "isPidDefinitelyDead").mockReturnValue(true);
+  const deadBytes = JSON.stringify({
+    runId: "run-1",
+    pid: 999_999,
+    startedAt: Date.now() - 1_000,
+    deadlineMs: 60_000,
+    starttime: 1,
+  });
+  await fs.writeFile(lockPath, deadBytes);
+  expect(await isUpdatePreparationOwnerConfirmedDead("run-1", dir)).toBe(true);
+  expect(await isUpdatePreparationOwnerConfirmedDead("run-other", dir)).toBe(false);
+  expect(await fs.readFile(lockPath, "utf8")).toBe(deadBytes);
+
+  for (const phase of ["pending", "trial", "restoring"] as const) {
+    await writeTrial(
+      {
+        v: 2,
+        runId: "run-1",
+        phase,
+        target: "releases/next/openclaw",
+        previous: "releases/prev/openclaw",
+        version: "2026.12.2",
+        createdAt: 0,
+        attempts: 0,
+      },
+      dir,
+    );
+    expect(await isUpdatePreparationOwnerConfirmedDead("run-1", dir)).toBe(false);
+  }
+  await writeTrial(
+    {
+      v: 2,
+      runId: "run-other",
+      phase: "pending",
+      target: "releases/next/openclaw",
+      previous: "releases/prev/openclaw",
+      version: "2026.12.2",
+      createdAt: 0,
+      attempts: 0,
+    },
+    dir,
+  );
+  expect(await isUpdatePreparationOwnerConfirmedDead("run-1", dir)).toBe(true);
+
+  vi.spyOn(processIdentity, "isPidDefinitelyDead").mockReturnValue(false);
+  vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockReturnValue(2);
+  await fs.writeFile(
+    lockPath,
+    JSON.stringify({
+      runId: "run-1",
+      pid: process.pid,
+      startedAt: Date.now() - 60_000,
+      deadlineMs: 1,
+      starttime: 1,
+    }),
+  );
+  expect(await isUpdatePreparationOwnerConfirmedDead("run-1", dir)).toBe(true);
+
+  vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockReturnValue(1);
+  expect(await isUpdatePreparationOwnerConfirmedDead("run-1", dir)).toBe(false);
+
+  await fs.writeFile(
+    lockPath,
+    JSON.stringify({
+      runId: "run-1",
+      pid: process.pid,
+      startedAt: Date.now() - 60_000,
+      deadlineMs: 1,
+    }),
+  );
+  expect(await isUpdatePreparationOwnerConfirmedDead("run-1", dir)).toBe(false);
+});

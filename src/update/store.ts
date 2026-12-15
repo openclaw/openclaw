@@ -193,6 +193,24 @@ export async function readUpdateLock(
   return lock ? { ...lock, dead: ownerDead(lock) } : null;
 }
 
+export async function isUpdatePreparationOwnerConfirmedDead(
+  runId: string,
+  prefix = resolvePrefix(),
+): Promise<boolean> {
+  const [trial, rawLock] = await Promise.all([
+    readTrial(prefix),
+    readJson<unknown>(path.join(prefix, "releases", ".update.lock")),
+  ]);
+  if (
+    trial?.runId === runId &&
+    (trial.phase === "pending" || trial.phase === "trial" || trial.phase === "restoring")
+  ) {
+    return false;
+  }
+  const lock = asNullableRecord(rawLock);
+  return Boolean(lock && lock.runId === runId && isLockOwnerDefinitelyStale({ payload: lock }));
+}
+
 export async function acquireUpdateLock(
   input: Pick<UpdateLock, "runId" | "deadlineMs">,
   prefix = resolvePrefix(),

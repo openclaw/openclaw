@@ -29,6 +29,7 @@ import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/upda
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
+import { needsPostCoreRepair } from "../infra/update-run-activity.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
@@ -49,7 +50,7 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
-import { readTrial, resolvePrefix } from "./store.js";
+import { isUpdatePreparationOwnerConfirmedDead, readTrial, resolvePrefix } from "./store.js";
 import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
@@ -692,6 +693,23 @@ async function followRun(
           error.gatewayCode === "UNAVAILABLE");
       if (!restarting) {
         throw error;
+      }
+      if (
+        (!record || (record.status === "running" && !needsPostCoreRepair(record))) &&
+        (await isUpdatePreparationOwnerConfirmedDead(runId).catch(() => false))
+      ) {
+        const current = (await getUpdateRunAsync(runId).catch(() => undefined)) ?? record;
+        if (current && current.status === "running" && !needsPostCoreRepair(current)) {
+          return {
+            ...current,
+            status: "failed",
+            reason: "interrupted",
+            origin: {
+              ...current.origin,
+              nextAction: `The Gateway process preparing the update exited before restart. Restart the Gateway or run \`${formatCliCommand("openclaw update repair")}\` before retrying the update.`,
+            },
+          };
+        }
       }
     }
     if (record) {

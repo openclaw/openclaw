@@ -932,3 +932,49 @@ it.each([undefined, "work"])("abandoned history stays read-only (profile=%s)", a
   expect(outputText()).not.toContain("update in progress:");
   expect(outputText()).not.toContain("update failed:");
 });
+
+it.each([false, true])(
+  "reports an interrupted update without mutating state when the preparation owner is confirmed dead (json=%s)",
+  async (json) => {
+    const processIdentity = await import("../../shared/pid-alive.js");
+    const { resolvePrefix } = await import("../../update/store.js");
+    const created = createUpdateRun({
+      trigger: "cli",
+      before: { version: "2026.12.10" },
+    });
+    const recorded = recordUpdateRunPhase(created.runId, "staging");
+    const lockPath = path.join(resolvePrefix(), "releases", ".update.lock");
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
+    const lockBytes = JSON.stringify({
+      runId: created.runId,
+      pid: process.pid,
+      startedAt: Date.now() - 1_000,
+      deadlineMs: 60_000,
+      starttime: 1,
+    });
+    await fs.writeFile(lockPath, lockBytes);
+    vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockReturnValue(2);
+
+    await updateStatus({ json });
+
+    expect(getUpdateRun(created.runId)).toEqual(recorded);
+    expect(await fs.readFile(lockPath, "utf8")).toBe(lockBytes);
+    if (json) {
+      expect(jsonResult()).toMatchObject({
+        abandonedRun: {
+          runId: created.runId,
+          rule: "prepare-owner-dead",
+          nextAction: expect.stringContaining("Restart the Gateway"),
+        },
+      });
+    } else {
+      expectOutput(
+        "needs attention · see run details below",
+        `Update ${created.runId} was interrupted because the Gateway process preparing it exited before restart.`,
+        "Restart the Gateway or run openclaw update repair before retrying the update.",
+      );
+      expect(outputText()).not.toContain("Stop the Gateway first");
+      expect(outputText()).not.toContain("in progress · staging");
+    }
+  },
+);

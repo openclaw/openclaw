@@ -1,6 +1,10 @@
 import { formatErrorMessage } from "./errors.js";
 import { StateDatabaseOfflineMaintenanceError } from "./gateway-state-owner-errors.js";
-import { inspectUpdateRunAbandonment, staleUpdateRunGuidance } from "./update-run-activity.js";
+import {
+  inspectUpdateRunAbandonment,
+  needsPostCoreRepair,
+  staleUpdateRunGuidance,
+} from "./update-run-activity.js";
 import { reconcileAbandonedUpdateRunsAsync } from "./update-run-ledger.js";
 import {
   LEGACY_UPDATE_RUN_ADVISORY,
@@ -60,7 +64,13 @@ export async function readUpdateRunStatus(onHealed?: () => void) {
       lastRun,
       expiredRun: expired,
     } = await getUpdateRunHistoryStatusAsync({}, { current: healed });
-    const abandonment = activeRun ? inspectUpdateRunAbandonment(activeRun) : undefined;
+    let abandonment = activeRun ? inspectUpdateRunAbandonment(activeRun) : undefined;
+    if (activeRun && !abandonment && !needsPostCoreRepair(activeRun)) {
+      const { isUpdatePreparationOwnerConfirmedDead } = await import("../update/store.js");
+      if (await isUpdatePreparationOwnerConfirmedDead(activeRun.runId).catch(() => false)) {
+        abandonment = "prepare-owner-dead";
+      }
+    }
     const staleGuidance = activeRun ? staleUpdateRunGuidance(activeRun) : undefined;
     return {
       ...(runReconciliationError ? { runReconciliationError } : {}),
@@ -74,7 +84,10 @@ export async function readUpdateRunStatus(onHealed?: () => void) {
             abandonedRun: {
               runId: activeRun.runId,
               rule: abandonment,
-              nextAction: "Run `openclaw update repair` before retrying the update.",
+              nextAction:
+                abandonment === "prepare-owner-dead"
+                  ? "Restart the Gateway or run `openclaw update repair` before retrying the update."
+                  : "Run `openclaw update repair` before retrying the update.",
             },
           }
         : {}),
