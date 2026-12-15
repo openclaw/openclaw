@@ -458,7 +458,6 @@ export async function writeConfigFileFromContext(
   };
   let restoreFile: ((assertCurrent: () => void) => Promise<boolean>) | undefined;
   let rollbackStatus: ConfigWriteRollbackStatus = "not-restored";
-  let memoryReceipt: ReturnType<typeof firstAgentMemoryPublication>;
   const stateDirectory = resolveConfigWriteDirectory(configPath, publicationPath, deps);
   try {
     options.assertConfigPathForWrite?.();
@@ -493,7 +492,7 @@ export async function writeConfigFileFromContext(
         },
       },
     );
-    const rollbackFile = (assertCurrent: () => void) =>
+    restoreFile = (assertCurrent) =>
       rollbackConfigFileWriteIfUnchanged({
         configPath: publicationPath,
         previousSnapshot: publicationSnapshot,
@@ -510,7 +509,6 @@ export async function writeConfigFileFromContext(
               )
             : publish(),
       });
-    restoreFile = rollbackFile;
     await using preparedFile = await prepareConfigFileWrite({
       configPath: publicationPath,
       dirMode: stateRootDirectoryMode(path.dirname(publicationPath), stateDirectory.path),
@@ -528,7 +526,7 @@ export async function writeConfigFileFromContext(
     const healthBaselineCapture = databaseAccessAllowed
       ? await captureConfigHealthBaselineForWrite(deps, configPath)
       : null;
-    memoryReceipt = databaseAccessAllowed
+    const memoryReceipt = databaseAccessAllowed
       ? firstAgentMemoryPublication(snapshot, sourceConfigForPreflight, deps.env)
       : undefined;
     const publish = () => {
@@ -638,17 +636,9 @@ export async function writeConfigFileFromContext(
         sourceConfig: sourceConfigForPreflight,
       },
       [configWritePostCommitRollback]: {
-        restoreFile: async (assertCurrent) => {
-          if (memoryReceipt) {
-            assertCurrent();
-            writeGuard.assertPublishedIdentity();
-            await memoryReceipt.restore();
-          }
-          return await rollbackFile(assertCurrent);
-        },
+        restoreFile,
         restoreEffects: async (assertCurrent) => {
           assertCurrent();
-          await memoryReceipt?.restore();
           await withConfigWriteState(acceptedStateSelection, () =>
             restoreConfigSnapshotAuditRecordAsync(
               {
@@ -664,6 +654,10 @@ export async function writeConfigFileFromContext(
           await withConfigWriteState(acceptedStateSelection, () =>
             restoreConfigHealthBaselineForRolledBackWrite(deps, healthBaselineCompensation),
           );
+          if (memoryReceipt) {
+            assertCurrent();
+            await memoryReceipt.restore();
+          }
         },
       },
     };
@@ -700,9 +694,6 @@ export async function writeConfigFileFromContext(
         throw error;
       }
       try {
-        if (publication.phase === "unpublished" || rollbackStatus === "restored") {
-          await memoryReceipt?.restore();
-        }
         await appendWriteAudit("failed", error);
       } catch (auditError) {
         throw new AggregateError(
