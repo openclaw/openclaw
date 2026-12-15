@@ -99,13 +99,18 @@ const tabFences = new WeakMap<Page, ReturnType<typeof createTabFence>>();
 
 // Per-target interception cannot see every iframe document: a sandboxed srcdoc frame can
 // navigate before its own target is attached. One browser-level session catches such requests
-// and applies the owning tab's policy. Requests the tab fence already handled pass straight
-// through; main frames and frames outside fenced tabs are never decided here.
+// and hands them to the owning tab fence, which decides and settles them exactly like requests
+// from its own targets. Requests the tab fence already continued pass straight through; main
+// frames and frames outside fenced tabs are never decided here.
 type BackstopTab = {
-  hasFrame: (frameId: string) => boolean;
-  denial: (event: PausedRequest) => Promise<"Aborted" | "BlockedByClient" | undefined>;
+  owns: (frameId: string) => boolean;
+  intercept: (event: PausedRequest) => void;
 };
-type Backstop = { tabs: Set<BackstopTab>; handled: Set<string> };
+type Backstop = {
+  tabs: Set<BackstopTab>;
+  handled: Set<string>;
+  send: NavigationTargetSession["send"];
+};
 const backstops = new WeakMap<Browser, Promise<Backstop | undefined>>();
 const MAX_HANDLED_KEYS = 256;
 const log = createSubsystemLogger("browser").child("navigation");
@@ -129,7 +134,6 @@ function reportBackstopIssue(error: unknown) {
 }
 
 async function startBackstop(browser: Browser): Promise<Backstop | undefined> {
-  const backstop: Backstop = { tabs: new Set(), handled: new Set() };
   let session: CDPSession;
   try {
     session = await browser.newBrowserCDPSession();
@@ -137,29 +141,33 @@ async function startBackstop(browser: Browser): Promise<Backstop | undefined> {
     reportBackstopIssue(error);
     return undefined;
   }
-  const decide = async (event: PausedRequest) => {
-    let errorReason: "Aborted" | "BlockedByClient" | undefined;
+  const backstop: Backstop = {
+    tabs: new Set(),
+    handled: new Set(),
+    send: session.send.bind(session),
+  };
+  const route = (event: PausedRequest) => {
     try {
       const frameId = event.frameId;
-      if (!backstop.handled.delete(handledKey(event)) && frameId) {
-        const tab = [...backstop.tabs].find((candidate) => candidate.hasFrame(frameId));
-        errorReason = await tab?.denial(event);
+      const tab =
+        !backstop.handled.delete(handledKey(event)) && frameId
+          ? [...backstop.tabs].find((candidate) => candidate.owns(frameId))
+          : undefined;
+      if (tab) {
+        tab.intercept(event);
+        return;
       }
     } catch (error) {
       reportBackstopIssue(error);
     }
-    await (
-      errorReason
-        ? session.send("Fetch.failRequest", { requestId: event.requestId, errorReason })
-        : session.send("Fetch.continueRequest", { requestId: event.requestId })
-    ).catch((error: unknown) => {
+    void session.send("Fetch.continueRequest", { requestId: event.requestId }).catch((error) => {
       if (!isRetiredFetchInterceptionError(error)) {
         reportBackstopIssue(error);
       }
     });
   };
   try {
-    session.on("Fetch.requestPaused", (event: PausedRequest) => void decide(event));
+    session.on("Fetch.requestPaused", route);
     await session.send("Fetch.enable", {
       patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }],
     });
@@ -187,6 +195,20 @@ function createTabFence(page: Page, session: CDPSession, backstop: Backstop | un
       invocation.fail(error);
     }
   };
+  // The browser-level session pauses a request again after this fence continues it; the marker
+  // lets that second pause pass without a second decision.
+  const continueRequest = (target: NavigationTargetSession, event: PausedRequest) => {
+    if (backstop && target !== backstopTarget) {
+      backstop.handled.add(handledKey(event));
+      for (const key of backstop.handled) {
+        if (backstop.handled.size <= MAX_HANDLED_KEYS) {
+          break;
+        }
+        backstop.handled.delete(key);
+      }
+    }
+    return settleInterception(target, "Fetch.continueRequest", { requestId: event.requestId });
+  };
   const enforceStanding = async (target: NavigationTargetSession, event: PausedRequest) => {
     const errorReason = await standing.denial({
       url: event.request.url,
@@ -196,7 +218,7 @@ function createTabFence(page: Page, session: CDPSession, backstop: Backstop | un
     });
     const settled = errorReason
       ? settleInterception(target, "Fetch.failRequest", { requestId: event.requestId, errorReason })
-      : settleInterception(target, "Fetch.continueRequest", { requestId: event.requestId });
+      : continueRequest(target, event);
     await settled.catch(() => {});
   };
   const interceptDocuments = (target: NavigationTargetSession) =>
@@ -248,7 +270,7 @@ function createTabFence(page: Page, session: CDPSession, backstop: Backstop | un
     const handle = async (event: PausedRequest, claims: Invocation[]): Promise<void> => {
       const [invocation, ...later] = claims;
       if (!invocation) {
-        await settleInterception(target, "Fetch.continueRequest", { requestId: event.requestId });
+        await continueRequest(target, event);
         return;
       }
       const { policy, handleDocument } = invocation;
@@ -339,15 +361,6 @@ function createTabFence(page: Page, session: CDPSession, backstop: Backstop | un
       });
     };
     const listener = (event: PausedRequest) => {
-      if (backstop) {
-        backstop.handled.add(handledKey(event));
-        for (const key of backstop.handled) {
-          if (backstop.handled.size <= MAX_HANDLED_KEYS) {
-            break;
-          }
-          backstop.handled.delete(key);
-        }
-      }
       if (event.networkId) {
         started({ requestId: event.networkId, type: event.resourceType, frameId: event.frameId });
       }
@@ -396,6 +409,9 @@ function createTabFence(page: Page, session: CDPSession, backstop: Backstop | un
       }
     }
     notify();
+    if (target === backstopTarget) {
+      return;
+    }
     await target.send("Page.enable");
     if (invocations.size > 0) {
       await start(target);
@@ -419,6 +435,13 @@ function createTabFence(page: Page, session: CDPSession, backstop: Backstop | un
   const rootTarget: NavigationTargetSession = {
     events: rootEvents,
     send: session.send.bind(session),
+  };
+  // Settles browser-level requests through the same handling as this tab's own targets. It has
+  // no CDP domains of its own, so it never joins Network claims.
+  const backstopTarget: NavigationTargetSession | undefined = backstop && {
+    events: new EventEmitter(),
+    parent: rootTarget,
+    send: backstop.send,
   };
   for (const method of [
     "Network.requestWillBeSent",
@@ -606,30 +629,22 @@ function createTabFence(page: Page, session: CDPSession, backstop: Backstop | un
   };
   page.on("close", closed);
   const backstopTab: BackstopTab = {
-    hasFrame: standing.hasFrame,
-    denial: async (event) => {
-      if (event.frameId === mainFrameId) {
-        return undefined;
-      }
-      const open = [...invocations].filter((invocation) => invocation.isOpen());
-      if (open.length === 0) {
-        return await standing.denial({
-          url: event.request.url,
-          headers: event.request.headers,
-          frameId: event.frameId,
-          mainFrameId,
-        });
-      }
-      for (const { policy } of open) {
-        try {
-          await assertBrowserNavigationAllowed({ url: event.request.url, ...policy });
-          return undefined;
-        } catch {}
-      }
-      return "Aborted";
+    owns: (frameId) => frameId !== mainFrameId && standing.hasFrame(frameId),
+    // Without Network events on this target, a network id would leave a document that never
+    // finishes and stall cleanup; settlement is tracked through the invocation instead.
+    intercept: ({ requestId, frameId, resourceType, request }) => {
+      backstopTarget?.events.emit("Fetch.requestPaused", {
+        requestId,
+        frameId,
+        resourceType,
+        request,
+      } satisfies PausedRequest);
     },
   };
-  backstop?.tabs.add(backstopTab);
+  if (backstopTarget) {
+    void initialize(backstopTarget);
+    backstop?.tabs.add(backstopTab);
+  }
   const retire = () => {
     backstop?.tabs.delete(backstopTab);
     tabFences.delete(page);
@@ -659,11 +674,14 @@ function createTabFence(page: Page, session: CDPSession, backstop: Backstop | un
         throw new Error("Browser navigation interception was not released in time");
       });
     },
-    claim: () => Promise.all([...states.keys()].map(start)),
+    claim: () =>
+      Promise.all([...states.keys()].filter((target) => target !== backstopTarget).map(start)),
     release: () => {
       claimStarts = new Map();
       released = Promise.allSettled(
-        [...states.keys()].map((target) => target.send("Network.disable")),
+        [...states.keys()]
+          .filter((target) => target !== backstopTarget)
+          .map((target) => target.send("Network.disable")),
       ).then(() => {
         for (const state of states.values()) {
           state.documents.clear();

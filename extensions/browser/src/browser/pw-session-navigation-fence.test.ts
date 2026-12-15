@@ -19,6 +19,9 @@ async function fence(
     assertCurrent?: () => void;
     standingSsrfPolicy?: SsrFPolicy;
     handleDocument?: Parameters<typeof installNavigationAuthorityFence>[3];
+    browserSession?: EventEmitter & {
+      send: (method: string, params?: unknown) => Promise<unknown>;
+    };
   } = {},
 ) {
   const send = vi.fn(async (method: string, _params?: unknown) => {
@@ -36,7 +39,13 @@ async function fence(
     detach,
   });
   const page = Object.assign(new EventEmitter(), {
-    context: () => ({ browser: () => null, newCDPSession: async () => session }),
+    context: () => ({
+      browser: () =>
+        options.browserSession
+          ? { newBrowserCDPSession: async () => options.browserSession }
+          : null,
+      newCDPSession: async () => session,
+    }),
     isClosed: options.isClosed ?? (() => false),
   });
   const errors: unknown[] = [];
@@ -226,6 +235,66 @@ describe("navigation authority fence lifecycle", () => {
         errorReason: "BlockedByClient",
       });
       expect(send).toHaveBeenCalledWith("Fetch.continueRequest", { requestId: "public" });
+    });
+  });
+
+  describe("browser-level iframe documents", () => {
+    const browserSession = () => {
+      const send = vi.fn(async (_method: string, _params?: unknown) => ({}));
+      return { send, session: Object.assign(new EventEmitter(), { send, detach: async () => {} }) };
+    };
+    const document = (requestId: string, url: string) => ({
+      requestId,
+      frameId: "child",
+      resourceType: "Document",
+      request: { url, headers: {} },
+    });
+
+    it("decides a browser-level document again after the tab refused the same frame and URL", async () => {
+      const browser = browserSession();
+      const { send, session, dispose } = await fence({
+        standingSsrfPolicy: { dangerouslyAllowPrivateNetwork: false },
+        browserSession: browser.session,
+      });
+      expect(await dispose()).toBeUndefined();
+      session.emit("Page.frameAttached", { frameId: "child", parentFrameId: "main" });
+      session.emit("Fetch.requestPaused", document("tab", "http://127.0.0.1/denied"));
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith("Fetch.failRequest", {
+          requestId: "tab",
+          errorReason: "Aborted",
+        }),
+      );
+      browser.session.emit("Fetch.requestPaused", document("browser", "http://127.0.0.1/denied"));
+      await vi.waitFor(() =>
+        expect(browser.send).toHaveBeenCalledWith("Fetch.failRequest", {
+          requestId: "browser",
+          errorReason: "Aborted",
+        }),
+      );
+      expect(browser.send).not.toHaveBeenCalledWith("Fetch.continueRequest", expect.anything());
+    });
+
+    it("hands an action's browser-level iframe document to the action's handler", async () => {
+      const browser = browserSession();
+      const seen: boolean[] = [];
+      const { session, dispose } = await fence({
+        browserSession: browser.session,
+        handleDocument: async (route, request) => {
+          seen.push(request.isTopLevel());
+          await route.abort();
+        },
+      });
+      session.emit("Page.frameAttached", { frameId: "child", parentFrameId: "main" });
+      browser.session.emit("Fetch.requestPaused", document("browser", "http://127.0.0.1/frame"));
+      await vi.waitFor(() =>
+        expect(browser.send).toHaveBeenCalledWith("Fetch.failRequest", {
+          requestId: "browser",
+          errorReason: "Failed",
+        }),
+      );
+      expect(seen).toEqual([false]);
+      expect(await dispose()).toBeUndefined();
     });
   });
 
