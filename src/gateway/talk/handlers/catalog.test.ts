@@ -141,28 +141,51 @@ describe("talk.catalog handler", () => {
 
   it("refreshes dictation on the first read after adding or removing a provider key", async () => {
     const revision = vi.spyOn(authSnapshots, "getRuntimeAuthProfileStoreCredentialsRevision");
-    const config = voiceCallConfig({ streaming: { provider: "deepgram" } });
+    let config = voiceCallConfig({ streaming: { provider: "deepgram" } });
     const context = { getRuntimeConfig: () => config };
-    let configured = false;
+    let savedKey = false;
     mocks.listRealtimeTranscriptionProviders.mockReturnValue([
       {
         id: "deepgram",
         label: "Deepgram",
-        isConfigured: () => configured,
+        isConfigured: ({ cfg }) =>
+          Boolean(cfg?.models?.providers?.deepgram?.apiKey) ||
+          (savedKey && cfg?.auth?.order?.deepgram?.[0] !== "deepgram:other"),
         createSession: () => {
           throw new Error("unexpected session");
         },
       },
     ]);
     try {
-      for (const [version, ready] of [false, true, false].entries()) {
-        configured = ready;
-        revision.mockReturnValue(version);
+      const check = async (ready: boolean) => {
         const respond = await invokeTalkHandler("talk.catalog", { config, context });
         expect(mockCallArg(respond, 0, 1)).toMatchObject({
           transcription: { ready, providers: [{ id: "deepgram", configured: ready }] },
         });
-      }
+      };
+      revision.mockReturnValue(0);
+      await check(false);
+      config = {
+        ...config,
+        models: {
+          providers: {
+            deepgram: { baseUrl: "https://example.test", models: [], apiKey: "fixture" },
+          },
+        },
+      };
+      await check(true);
+      config = { ...config, models: undefined };
+      await check(false);
+      savedKey = true;
+      revision.mockReturnValue(1);
+      await check(true);
+      config = { ...config, auth: { order: { deepgram: ["deepgram:other"] } } };
+      await check(false);
+      config = { ...config, auth: undefined };
+      await check(true);
+      savedKey = false;
+      revision.mockReturnValue(2);
+      await check(false);
     } finally {
       revision.mockRestore();
     }

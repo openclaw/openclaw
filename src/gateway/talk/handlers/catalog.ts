@@ -112,6 +112,13 @@ function readTalkCatalog(
   const route = [
     tryResolveAmbientOwnerAgentId(config),
     getRuntimeAuthProfileStoreCredentialsRevision(),
+    config.auth?.order,
+    config.auth?.profiles,
+    Object.entries(config.models?.providers ?? {}).map(([id, provider]) => [
+      id,
+      provider.apiKey,
+      provider.auth,
+    ]),
     config.talk?.transcription?.provider,
     config.plugins?.entries?.["voice-call"]?.config?.streaming,
     config.agents?.defaults?.voiceModel,
