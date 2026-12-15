@@ -17,6 +17,43 @@ import Testing
         }
     }
 
+    @Test @MainActor func `a paired node reconnects through saved headers without starting an operator`() async throws {
+        let gatewayID = "proxy-node-\(UUID().uuidString)"
+        let header = ["x-node-proxy": UUID().uuidString]
+        let token = "node-\(UUID().uuidString)"
+        defer { _ = GatewaySettingsStore.clearGatewayCustomHeaders(gatewayStableID: gatewayID) }
+        try await Self.withFixtureGateway(makeTLSConfig: { server, _ in
+            let pin = try #require(server.fingerprint)
+            let identity = try #require(DeviceIdentityStore.loadOrCreatePersisted(profile: .primary))
+            try #require(DeviceAuthStore.storeTokenPersisted(
+                deviceId: identity.deviceId, role: "node", token: token, gatewayID: gatewayID))
+            try #require(GatewaySettingsStore.saveGatewayCustomHeaders(header, gatewayStableID: gatewayID))
+            server.connectFailuresByRole = ["operator": .init(
+                message: "Operator token missing", detailCode: "AUTH_TOKEN_MISSING", requestId: "unused")]
+            return GatewayConnectConfig(
+                url: server.url(), stableID: gatewayID,
+                tls: .init(required: true, expectedFingerprint: pin, allowTOFU: false, storeKey: nil),
+                token: nil, nodeOptions: Self.nodeOptions(stableID: gatewayID))
+        }) { server, model in
+            try await TestWait.observed("first proxied node connected") { model.gatewayConnected }
+            try #require(server.roles == ["node"])
+            let rotated = "renewed-\(UUID().uuidString)"
+            server.issuedDeviceTokensByRole = ["node": rotated]
+            server.closeConnection(at: 0)
+            try await TestWait.state("reconnected node accepted its new token") {
+                model.gatewayConnected && GatewayAccessDeviceAuthBindingStore.shared.storedDeviceAuth(
+                    role: "node", gatewayID: gatewayID, profile: .primary)?.entry.token == rotated
+            }
+            #expect(server.roles == ["node", "node"])
+            for index in 0..<2 {
+                #expect(server.capturedAuth(at: index) == .init(token: token, bootstrapToken: nil, deviceToken: nil))
+            }
+            let upgrades = server.requests.filter(\.isWebSocket)
+            #expect(upgrades.count == 2)
+            #expect(upgrades.allSatisfy { $0.headers["x-node-proxy"] == header["x-node-proxy"] })
+        }
+    }
+
     @Test @MainActor func `stale route events are dropped`() throws {
         let appModel = NodeAppModel()
         defer { appModel.disconnectGateway() }
@@ -205,7 +242,7 @@ import Testing
     }
 
     enum ApprovalReply: CaseIterable, Sendable {
-        case missing, socketLost, ackAfterRetirement, refusedAfterRetirement, refused, replacedRequest, disconnected
+        case missing, socketLost, stoppedBeforeReceive, ackAfterRetirement, refusedAfterRetirement, refused, replacedRequest, disconnected
     }
 
     @Test(arguments: ApprovalReply.allCases)
@@ -228,7 +265,7 @@ import Testing
                 received.open()
                 await release.wait()
                 switch reply {
-                case .missing: break
+                case .missing, .stoppedBeforeReceive: break
                 case .socketLost: socket.emitReceiveFailure()
                 case .ackAfterRetirement, .replacedRequest, .disconnected:
                     socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
@@ -241,11 +278,18 @@ import Testing
                 return .data(GatewayWebSocketTestSupport.connectOkData(
                     id: socket.snapshotConnectRequestID() ?? "connect", methods: [method]))
             })
-            try await model.operatorSession.connect(
-                url: server.url(), credentials: .init(),
-                connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
-                sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
-                onConnected: {}, onDisconnected: { _ in }, onInvoke: { .init(id: $0.id, ok: true) })
+            let transport = GatewayTestWebSocketSession(taskFactory: {
+                socket.state == .suspended ? socket : GatewayTestWebSocketTask()
+            })
+            let box = WebSocketSessionBox(session: transport)
+            func connectOperator() async throws {
+                try await model.operatorSession.connect(
+                    url: server.url(), credentials: .init(),
+                    connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
+                    sessionBox: box,
+                    onConnected: {}, onDisconnected: { _ in }, onInvoke: { .init(id: $0.id, ok: true) })
+            }
+            try await connectOperator()
             headers.release.open()
             try await received.wait("exact personal approval request")
             try #require(server.roles == ["node"])
@@ -265,9 +309,20 @@ import Testing
             }
             if reply == .disconnected { model.disconnectGateway() }
             let receiveCount = socket.snapshotCallbackReceiveCount()
-            release.open()
+            if reply == .stoppedBeforeReceive {
+                socket.state = .completed
+                release.open()
+                do {
+                    try await connectOperator()
+                } catch is CancellationError {
+                    try Task.checkCancellation()
+                }
+                try #require(transport.snapshotMakeCount() == 2)
+            } else {
+                release.open()
+            }
             switch reply {
-            case .missing, .socketLost, .ackAfterRetirement:
+            case .missing, .socketLost, .stoppedBeforeReceive, .ackAfterRetirement:
                 try await TestWait.state("new signed node connect after unknown approval result") {
                     server.roles.count == 2
                 }

@@ -333,7 +333,10 @@ struct GatewayAccessDeviceAuthBindingTests {
                 clientId: "openclaw-ios", clientMode: "node", clientDisplayName: "Shared iPhone",
                 deviceAuthGatewayID: gatewayID),
             ingressAuthorization: authorization)
-        try await withUserDefaults(["gateway.autoconnect": false]) {
+        try await withUserDefaults([
+            "gateway.autoconnect": false, "gateway.backgroundAlive.lastSuccessAtMs": nil,
+            "gateway.backgroundAlive.lastTrigger": nil,
+        ]) {
             model.setScenePhase(.active)
             model.applyGatewayConnectConfig(config)
             func disconnect() async {
@@ -350,6 +353,23 @@ struct GatewayAccessDeviceAuthBindingTests {
                 #expect(model.connection.operator.pausedProblem?.kind == rejection)
                 #expect(model.gatewayConnected == allowsNode)
                 if !allowsNode { #expect(providerCalls == 1) }
+                if terminal {
+                    let beacon = AsyncTestGate()
+                    server.requestHandler = { role, method, params in
+                        guard role == "node", method == "node.event",
+                              params["event"] as? String == "node.presence.alive",
+                              let json = params["payloadJSON"] as? String,
+                              let payload = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                              payload["trigger"] as? String == "bg_app_refresh"
+                        else { return nil }
+                        beacon.open()
+                        return ["handled": true]
+                    }
+                    model.setScenePhase(.background)
+                    try #require(await model.handleBackgroundRefreshWake())
+                    try await beacon.wait("node received the background refresh beacon")
+                    #expect(model.connection.operator.pausedProblem?.kind == .operatorAccessDenied)
+                }
             } catch {
                 await disconnect()
                 throw error

@@ -103,8 +103,13 @@ private final class GatewayChannelTaskAttemptCounter: @unchecked Sendable {
 }
 
 struct GatewayChannelDisconnectTests {
-    @Test func `manual reconnect retires a terminal socket before replacement`() async throws {
-        let session = GatewayTestWebSocketSession()
+    @Test(.testWaitLimit) func `manual reconnect retires a terminal socket before replacement`() async throws {
+        let requestsSent = AsyncTestGate()
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { _, _, sendIndex in
+                if sendIndex == 2 { requestsSent.open() }
+            })
+        })
         let disconnects = GatewayChannelDisconnectProbe()
         let channel = try GatewayChannelActor(
             url: #require(URL(string: "ws://example.invalid")),
@@ -115,21 +120,29 @@ struct GatewayChannelDisconnectTests {
 
         try await channel.connect()
         let firstTask = try #require(session.latestTask())
-        let pending = Task { () -> Bool in
-            do {
-                _ = try await channel.request(method: "never.responds", params: nil, timeoutMs: 0)
-                return false
-            } catch {
-                return true
-            }
+        let generation = try #require(await channel.currentConnectionGeneration())
+        let approval = Task {
+            try await channel.request(
+                method: "device.pair.approvePersonal", params: ["requestId": .init("pending")],
+                timeoutMs: 0, ifCurrentConnectionGeneration: generation, reportSocketLoss: true)
         }
-        while firstTask.snapshotSendCount() < 2 {
-            await Task.yield()
+        let ordinary = Task {
+            try await channel.request(method: "never.responds", params: nil, timeoutMs: 0)
         }
+        try await requestsSent.wait("both pending requests on the original socket")
         firstTask.state = .completed
 
         try await channel.connect()
-        #expect(await pending.value)
+        await #expect(throws: GatewayRequestSocketLost.self) {
+            try await TestWait.value(of: approval, "approval lost its reply")
+        }
+        do {
+            _ = try await TestWait.value(of: ordinary, "ordinary request received the socket error")
+            Issue.record("Expected stopped-socket error for the ordinary request")
+        } catch {
+            let failure = error as NSError
+            #expect(failure.domain == "Gateway" && failure.code == 7)
+        }
         await channel.shutdown()
 
         let reasons = await disconnects.values()

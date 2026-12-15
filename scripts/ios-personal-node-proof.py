@@ -92,10 +92,18 @@ def hosted_product_identity(app):
     return identity
 
 
+def verify_source(source):
+    current = apple.run(["git", "rev-parse", "HEAD"], capture=True).strip()
+    changes = apple.run(["git", "status", "--porcelain", "--untracked-files=all"], capture=True)
+    apple.require(current == source and not changes.strip(),
+                  "Native proof requires clean source inputs at the recorded revision")
+
+
 def main(simulator):
     apple.require(sys.platform == "darwin", "iOS proof requires a permitted Mac simulator runner")
     source = apple.run(["git", "rev-parse", "HEAD"], capture=True).strip()
     apple.require(len(source) == 40, "Missing source identity")
+    verify_source(source)
     nonce = str(uuid.uuid4())
     destination = f"platform=iOS Simulator,id={simulator}"
     build = ["xcodebuild", "-project", "apps/ios/OpenClaw.xcodeproj", "-scheme", "OpenClaw",
@@ -103,6 +111,7 @@ def main(simulator):
              "-clonedSourcePackagesDirPath", str(Path("apps/ios/build/SourcePackages").resolve())]
     apple.run(["pnpm", "ios:gen"])
     apple.run(build + ["-parallel-testing-enabled", "NO", "build-for-testing"])
+    verify_source(source)
     settings = json.loads(apple.run(build + ["-showBuildSettings", "-json"], capture=True))
     hosts = [row["buildSettings"] for row in settings if row.get("target") == "OpenClaw"]
     apple.require(len(hosts) == 1, "Expected one app target")
@@ -205,6 +214,7 @@ def main(simulator):
             apple.require(order.get("signedIngress") is True and order.get("operatorBeforeNode") is True
                           and order.get("upgrades", 0) >= 2, "Missing Gateway signed upgrade ordering")
             verify_confirmation_images(directory, captures, manifest)
+            verify_source(source)
             (directory / "source.json").write_text(json.dumps({
                 "source": source, "simulator": simulator, **built_identity,
                 "captures": captures,

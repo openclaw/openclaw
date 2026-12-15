@@ -4351,8 +4351,11 @@ extension NodeAppModel {
             hasVerifiedIngressPrincipal: config.ingressAuthorization?.principal != nil ||
                 config.personalTailscaleAuthentication,
             hasBasicProxyLogin: config.ingressAuthorization?.basicLogin != nil,
-            hasSecureCustomHeaders: config.url.scheme?.lowercased() == "wss" &&
-                !GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: config.effectiveStableID).isEmpty)
+            needsHeaderEnrollment: config.url.scheme?.lowercased() == "wss" &&
+                !GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: config.effectiveStableID).isEmpty &&
+                !(options.includeDeviceIdentity && options.allowStoredDeviceAuth &&
+                    bindingStore.storedDeviceAuth(
+                        role: "node", gatewayID: gatewayID, profile: options.deviceIdentityProfile) != nil))
     }
 
     nonisolated static func shouldStartOperatorGatewayLoop(
@@ -4362,14 +4365,14 @@ extension NodeAppModel {
         hasStoredOperatorToken: Bool,
         hasVerifiedIngressPrincipal: Bool = false,
         hasBasicProxyLogin: Bool = false,
-        hasSecureCustomHeaders: Bool = false) -> Bool
+        needsHeaderEnrollment: Bool = false) -> Bool
     {
         if self.hasSharedGatewayCredential(token: token, password: password) { return true }
         let trimmedBootstrapToken = bootstrapToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmedBootstrapToken.isEmpty {
             return false
         }
-        return hasStoredOperatorToken || hasVerifiedIngressPrincipal || hasBasicProxyLogin || hasSecureCustomHeaders
+        return hasStoredOperatorToken || hasVerifiedIngressPrincipal || hasBasicProxyLogin || needsHeaderEnrollment
     }
 
     private nonisolated static func hasSharedGatewayCredential(token: String?, password: String?) -> Bool {
@@ -10069,12 +10072,12 @@ extension NodeAppModel {
             self.pushWakeLogger.info("Wake no-op wakeId=\(wakeId, privacy: .public): app not backgrounded")
             return makeResult(false, .unhandled, "not_backgrounded")
         }
-        guard self.canAutoReconnect else {
+        let gatewayConnected = self.gatewayConnected
+        guard self.allowsAutomaticReconnect(owner: gatewayConnected ? .node : nil) else {
             self.pushWakeLogger.info("Wake no-op wakeId=\(wakeId, privacy: .public): auto reconnect disabled")
             return makeResult(false, .unhandled, "auto_reconnect_disabled")
         }
         let now = Date()
-        let gatewayConnected = self.gatewayConnected
         guard !Task.isCancelled else {
             return makeResult(false, .unhandled, "cancelled")
         }

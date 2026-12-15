@@ -1137,6 +1137,7 @@ extension GatewayChannelActor {
               self.disconnectedConnectionGeneration != connectionGeneration
         else { return }
 
+        let wasConnected = self.connected
         self.disconnectedConnectionGeneration = connectionGeneration
         self.connected = false
         self.liveTextProjection.reset()
@@ -1146,7 +1147,7 @@ extension GatewayChannelActor {
         self.task = nil
         disconnectedTask?.cancel(with: .goingAway, reason: nil)
         self.disconnectError = error
-        self.failPending(error, socketLost: shouldReconnect)
+        self.failPending(error, socketLost: wasConnected)
         await self.disconnectHandler?(reason, connectionGeneration)
         self.disconnectError = nil
 

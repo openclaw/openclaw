@@ -159,7 +159,8 @@ os.environ["IOS_TEST_BUILD_PREPARED"] = "true"
 generated = False
 def run(args, **kwargs):
     global generated
-    if args[0] == "git": return "b" * 40
+    if args[:2] == ["git", "rev-parse"]: return "b" * 40
+    if args[:2] == ["git", "status"]: return ""
     if args == ["pnpm", "ios:gen"]:
         generated = True
         return
@@ -177,6 +178,66 @@ except RuntimeError as error: print(error)
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim()).toBe("current build failed");
   });
+
+  it.each(["clean", "modified", "staged", "untracked"])(
+    "binds a %s working tree to the recorded revision before building",
+    (mode) => {
+      const result = spawnSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          String.raw`
+import importlib.util, json, os, pathlib, subprocess, sys, tempfile
+spec = importlib.util.spec_from_file_location("proof", sys.argv[1])
+proof = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(proof)
+proof.sys.platform = "darwin"
+with tempfile.TemporaryDirectory() as scratch:
+    os.chdir(scratch)
+    def git(*args):
+        return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL, text=True)
+    git("init", "-q")
+    source = pathlib.Path("apps/ios/Sources/Proof.swift")
+    source.parent.mkdir(parents=True)
+    source.write_text("let proofValue = 1\n")
+    git("add", str(source))
+    git("-c", "user.name=Proof Fixture", "-c", "user.email=proof@example.invalid", "commit", "-qm", "fixture\n\nCo-authored-by: etzelm <16581152+etzelm@users.noreply.github.com>")
+    mode = sys.argv[2]
+    if mode in ("modified", "staged"):
+        source.write_text("let proofValue = 2\n")
+        if mode == "staged": git("add", str(source))
+    if mode == "untracked":
+        source.with_name("Additional.swift").write_text("let additionalProof = 3\n")
+    calls = []
+    def run(args, **kwargs):
+        if args[0] == "git": return git(*args[1:])
+        calls.append(args)
+        raise RuntimeError("reached build")
+    proof.apple.run = run
+    error = None
+    try: proof.main("simulator")
+    except RuntimeError as failure: error = str(failure)
+    print(json.dumps({"error": error, "calls": calls}))
+`,
+          path.resolve("scripts/ios-personal-node-proof.py"),
+          mode,
+        ],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const output = JSON.parse(result.stdout) as { error: string; calls: string[][] };
+      if (mode === "clean") {
+        expect(output.error).toBe("reached build");
+        expect(output.calls).toEqual([["pnpm", "ios:gen"]]);
+      } else {
+        expect(output.error).toBe(
+          "Native proof requires clean source inputs at the recorded revision",
+        );
+        expect(output.calls).toEqual([]);
+      }
+    },
+  );
 
   it.each(["wrapped", "missing", "empty", "clipped", "wrong"])(
     "checks the %s Session field independently of the explicit URL",
