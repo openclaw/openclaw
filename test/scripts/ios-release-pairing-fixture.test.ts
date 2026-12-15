@@ -51,15 +51,29 @@ it("redirects only the generated test reference, retaining source bytes and unre
   const driver = readFileSync(path.join(ios, overlay), "utf8");
   const review = driver.indexOf('let stagedReview = app.buttons["Use Manual Setup"]');
   const dismiss = driver.indexOf("guard apply.waitForNonExistence(timeout: 5)");
-  const connect = driver.indexOf('let connect = app.buttons["Connect"]');
+  const connect = driver.indexOf(
+    'app.buttons.matching(NSPredicate(format: "label == %@", "Connect"))',
+  );
+  const unique = driver.indexOf("guard controls.count == 1");
+  const enabled = driver.indexOf(String.raw`guard connect.wait(for: \.isEnabled`);
+  const reveal = driver.indexOf("for _ in 0..<3 where !connect.isHittable");
+  const recheck = driver.indexOf(
+    "guard stagedReview.exists, controls.count == 1, connect.isEnabled",
+  );
   const ready = driver.indexOf(
-    String.raw`guard connect.wait(for: \.isHittable, toEqual: true, timeout: 5), connect.isEnabled`,
+    String.raw`connect.wait(for: \.isHittable, toEqual: true, timeout: 5)`,
   );
   expect(review).toBeGreaterThanOrEqual(0);
   expect(dismiss).toBeGreaterThan(review);
   expect(connect).toBeGreaterThan(dismiss);
-  expect(ready).toBeGreaterThan(connect);
+  expect(unique).toBeGreaterThan(connect);
+  expect(enabled).toBeGreaterThan(unique);
+  expect(reveal).toBeGreaterThan(enabled);
+  expect(recheck).toBeGreaterThan(reveal);
+  expect(ready).toBeGreaterThan(recheck);
   expect(driver.indexOf("connect.tap()")).toBeGreaterThan(ready);
+  expect(driver).toContain("app.swipeDown()");
+  expect(driver).toContain("app.swipeUp()");
   expect(driver).toContain(
     "connect.tap()\n        XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination)",
   );

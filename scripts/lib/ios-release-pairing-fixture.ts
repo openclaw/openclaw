@@ -32,9 +32,31 @@ export async function installStablePairingFixture(clientRoot: string) {
             XCTFail("Manual setup did not dismiss")
             return app
         }
-        let connect = app.buttons["Connect"]
-        guard connect.wait(for: \.isHittable, toEqual: true, timeout: 5), connect.isEnabled else {
-            XCTFail("Staged Connect did not become actionable")
+        let controls = app.buttons.matching(NSPredicate(format: "label == %@", "Connect"))
+        let connect = controls.firstMatch
+        guard connect.waitForExistence(timeout: 5) else {
+            XCTFail("Staged Connect label missing")
+            return app
+        }
+        guard controls.count == 1 else {
+            XCTFail("Staged Connect label ambiguous")
+            return app
+        }
+        guard connect.wait(for: \.isEnabled, toEqual: true, timeout: 5) else {
+            XCTFail("Staged Connect remained disabled")
+            return app
+        }
+        // The form can retain the manual entry scroll position across the transition.
+        for _ in 0..<3 where !connect.isHittable {
+            if connect.frame.midY < app.frame.midY {
+                app.swipeDown()
+            } else {
+                app.swipeUp()
+            }
+        }
+        guard stagedReview.exists, controls.count == 1, connect.isEnabled,
+              connect.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+            XCTFail("Staged Connect not hittable after revealing the review row")
             return app
         }
         connect.tap()
