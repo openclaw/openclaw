@@ -15,6 +15,7 @@ import {
   bytesToHex,
   submitRedemption,
   submitStatement,
+  type AuthorityState,
   type Channel,
   type Ed25519PublicKey,
   type InactivityWindows,
@@ -496,7 +497,45 @@ export function createOpenClawIdAuthority(
       }).catch(refuseMemberRole);
     },
 
-    registerInvite(input: InviteRegistration, channel: Channel): Promise<InviteRegistrationResult> {
+    async registerInvite(
+      input: InviteRegistration,
+      channel: Channel,
+    ): Promise<InviteRegistrationResult> {
+      const check = async (authority: AuthorityState, now: number) => {
+        const result = await registerInvite(authority, input.cap, input.proofKey, { channel, now });
+        if (!result.ok) {
+          return result;
+        }
+        const id = Object.keys(result.state.invites).find(
+          (key) => !Object.hasOwn(authority.invites, key),
+        )!;
+        return { ...result, invite: result.state.invites[id]! };
+      };
+
+      let token: string | null = null;
+      if (input.issueToken) {
+        const stored = await load();
+        if (!stored?.authority) {
+          return { ok: false, code: "not_linked", detail: "this claw is not linked" };
+        }
+        const preview = await check(stored.authority, nowSeconds());
+        if (!preview.ok) {
+          return { ok: false, code: preview.code, detail: preview.detail };
+        }
+        const { audience, expires_at } = preview.invite.cap;
+        if (audience.kind !== "email") {
+          return { ok: false, code: "malformed", detail: "An email invitation is required." };
+        }
+        token = await input.issueToken(audience.value, expires_at);
+        if (!token) {
+          return {
+            ok: false,
+            code: "invite_signin_unavailable",
+            detail: "OpenClaw ID is unavailable.",
+          };
+        }
+      }
+
       return serialize<InviteRegistrationResult>(async () => {
         const stored = await load();
         if (!stored?.authority) {
@@ -507,10 +546,7 @@ export function createOpenClawIdAuthority(
           { ...stored, authority: stored.authority },
           now,
         );
-        const result = await registerInvite(current.authority, input.cap, input.proofKey, {
-          channel,
-          now,
-        });
+        const result = await check(current.authority, now);
         if (!result.ok) {
           if (events.length > 0) {
             await commit(current);
@@ -518,25 +554,8 @@ export function createOpenClawIdAuthority(
           return { ok: false, code: result.code, detail: result.detail };
         }
         await assertSandboxGrantReady(input.cap);
-        const inviteId = Object.keys(result.state.invites).find(
-          (id) => !Object.hasOwn(current.authority.invites, id),
-        )!;
-        const invite = result.state.invites[inviteId]!;
-        let token: string | null = null;
-        if (input.issueToken) {
-          const { audience, expires_at } = invite.cap;
-          if (audience.kind !== "email") {
-            return { ok: false, code: "malformed", detail: "An email invitation is required." };
-          }
-          token = await input.issueToken(audience.value, expires_at);
-          if (!token) {
-            return {
-              ok: false,
-              code: "invite_signin_unavailable",
-              detail: "OpenClaw ID is unavailable.",
-            };
-          }
-        }
+        const { invite } = result;
+        const inviteId = invite.cap.invite_id;
         const existingProfile = await selectInviteProfile(input, current, invite, profiles);
         if (existingProfile && "ok" in existingProfile) {
           return existingProfile;
