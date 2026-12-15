@@ -49,7 +49,7 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
-import { readTrial, resolvePrefix } from "./store.js";
+import { readTrial, readUpdateLock, resolvePrefix } from "./store.js";
 import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
@@ -693,6 +693,15 @@ async function followRun(
       if (!restarting) {
         throw error;
       }
+      const lock = await readUpdateLock().catch(() => null);
+      // A dead owner of this run with no trial for it exited before any restart; failed reads keep polling.
+      const trial =
+        lock?.runId === runId && lock.dead ? await readTrial().catch(() => undefined) : undefined;
+      if (trial !== undefined && trial?.runId !== runId) {
+        throw new Error(
+          `The Gateway exited while preparing update ${runId}. Start the Gateway, then run ${formatCliCommand("openclaw update status")}.`,
+        );
+      }
     }
     if (record) {
       const step = record.steps.at(-1)?.step ?? record.phase;
@@ -705,10 +714,7 @@ async function followRun(
         return record;
       }
     }
-    const remaining = remainingUpdateBudget(deadline);
-    if (remaining > 0) {
-      await sleep(Math.min(POLL_MS, remaining));
-    }
+    await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)));
   }
   return record;
 }
