@@ -11,6 +11,7 @@ import type { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-hi
 import {
   captureChatHistoryRun,
   chatHistoryRequestParams,
+  readStartupCommands,
   requestSharedHistory,
 } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError, isRetryableChatReadError } from "./chat-history-retry.ts";
@@ -125,6 +126,7 @@ export async function hydrateChatHistory(
             inputRunIds,
             undefined,
             compactOpening,
+            receipt.commandRevision,
           ),
         )
     );
@@ -162,6 +164,11 @@ export async function hydrateChatHistory(
       historyState,
       initialHistory,
       compactOpening,
+      initialHistory
+        ? initialHistory.commandRevision
+        : method === "chat.startup"
+          ? readStartupCommands(state)?.revision
+          : undefined,
     );
   };
   try {
@@ -370,6 +377,7 @@ export async function hydrateChatHistory(
       return {
         messages: state.chatMessages,
         deltaCursor: response.deltaCursor,
+        stateRevision: response.stateRevision,
         pendingInputs: response.pendingInputs,
         inputReceipts: response.inputReceipts,
         sessionInfo: response.sessionInfo,
