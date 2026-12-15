@@ -606,7 +606,11 @@ export function createUserTurnTranscriptRecorder(
           adopt(pendingInput);
           return pendingInput.state !== "consumed";
         })().catch((error: unknown) => {
-          if (!pendingInput && !hasSqliteWorkerOutcomeUnknown(error)) {
+          if (
+            recorder.prepareQueuedMessage &&
+            !pendingInput &&
+            !hasSqliteWorkerOutcomeUnknown(error)
+          ) {
             staging = undefined;
           }
           throw error;

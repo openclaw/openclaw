@@ -17,7 +17,7 @@ import type { SlackMediaResult } from "../media-types.js";
 import type { SlackThreadStarter } from "../thread.js";
 
 const SLACK_MENTION_RESOLUTION_CONCURRENCY = 4;
-export const SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE = 20;
+const SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE = 20;
 const SLACK_USER_MENTION_RE = /<@([A-Z0-9]+)(?:\|[^>]+)?>/gi;
 const MAX_SLACK_UNAVAILABLE_FILE_TEXT_CHARS = 2000;
 
@@ -129,8 +129,7 @@ export async function resolveSlackMessageContent(params: {
   );
   const commandSourceText = commandSource.text;
 
-  const renderedParts = textParts.map(render);
-  const body = [...renderedParts, mediaPlaceholder].filter(Boolean).join("\n");
+  const body = [...textParts.map(render), mediaPlaceholder].filter(Boolean).join("\n");
   const rawBody = formatSlackUnavailableMedia({
     body,
     files: attachmentContent?.files,
@@ -140,24 +139,15 @@ export async function resolveSlackMessageContent(params: {
     rendered ? [rendered] : [],
   );
   return rawBody
-    ? {
-        rawBody,
-        renderedPrimaryText: renderedParts[0],
-        ...(renderedMentions.size ? { renderedMentions } : {}),
-        effectiveDirectMedia,
-        commandSourceText,
-        commandSource,
-        mentionStripPatterns,
-      }
+    ? { rawBody, effectiveDirectMedia, commandSourceText, commandSource, mentionStripPatterns }
     : null;
 }
 
 export async function resolveSlackUserMentions(
   textParts: Array<string | undefined>,
   resolveUserName?: ResolveUserName,
-  preparedMentions?: ReadonlyMap<string, string | null>,
 ) {
-  const renderedMentions = new Map(preparedMentions);
+  const renderedMentions = new Map<string, string | null>();
   if (resolveUserName) {
     const mentionIds = collectUniqueSlackMentionIds(textParts);
     const lookupIds = mentionIds.slice(0, SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE);
@@ -167,11 +157,8 @@ export async function resolveSlackUserMentions(
         `slack: skipping ${skippedLookups} mention lookup(s) beyond per-message cap (${SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE})`,
       );
     }
-    const unresolved = preparedMentions
-      ? lookupIds.filter((id) => !preparedMentions.get(id))
-      : lookupIds;
     const { results } = await runTasksWithConcurrency({
-      tasks: unresolved.map((userId) => async () => {
+      tasks: lookupIds.map((userId) => async () => {
         const user = await resolveUserName(userId);
         const renderedName = normalizeOptionalString(user?.name);
         return { userId, rendered: renderedName ? `<@${userId}> (${renderedName})` : null };

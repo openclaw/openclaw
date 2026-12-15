@@ -149,6 +149,13 @@ export type UserTurnTranscriptRecorder = {
   ) => Promise<void>;
   resolveMessage: () => Promise<PersistedUserTurnMessage | undefined>;
   assertOriginalInputCommit?: SessionSourceAssertion;
+  prepareQueuedMessage?: (signal: AbortSignal) => Promise<
+    | {
+        edited?: { prompt: string; transcriptPrompt?: string; summaryLine: string };
+        finish: (accepted: boolean) => void;
+      }
+    | undefined
+  >;
   stageApproved?: (options: {
     runId: string;
     recoverySource?: import("../gateway/operator-run-recovery-source.codec.js").QueuedOperatorRecoverySource;

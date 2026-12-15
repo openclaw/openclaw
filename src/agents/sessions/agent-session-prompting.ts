@@ -12,7 +12,6 @@ import { attachRuntimePromptMediaFacts, type MediaFact } from "../../media/media
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
-import type { ReplyBackendQueueMessageOptions } from "../../sessions/session-controller.contracts.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { attachRuntimeUserTurnTranscriptContext } from "../../sessions/user-turn-transcript-runtime-context.js";
 import {
@@ -444,7 +443,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     currentInboundContext?: CurrentInboundPromptContext,
     prepareInjection?: () => Promise<void>,
     onAccepted?: () => void,
-    prepareQueuedMessage?: ReplyBackendQueueMessageOptions["prepareQueuedMessage"],
   ): Promise<void> {
     if (text.startsWith("/")) {
       this.throwIfExtensionCommand(text);
@@ -471,6 +469,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
           if (canInject && !canInject()) {
             throw new MessageInjectionClosedError();
           }
+          const prepareQueuedMessage = userTurnTranscriptRecorder?.prepareQueuedMessage;
           if (prepareQueuedMessage) {
             setInternalSteeringPreparation(message, async (signal) => {
               const refresh = await prepareQueuedMessage(signal);

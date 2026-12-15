@@ -1,106 +1,101 @@
 import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
+import type { MsgContext } from "../templating.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
-import { isFollowupRunAborted, type InternalFollowupRun } from "./queue/types.js";
+import {
+  isFollowupRunAborted,
+  resolveFollowupAbortSignal,
+  type FollowupRun,
+} from "./queue/types.js";
 
-type QueuedEdit = Pick<InternalFollowupRun, "summaryLine" | "prompt" | "transcriptPrompt">;
-
-export async function refreshQueuedFollowupMessage(
-  queuedSource: InternalFollowupRun,
-  signal: AbortSignal,
-  assertCurrent: () => void,
-  onAborted?: () => Promise<void>,
+export function bindQueuedMessageRefresh(
+  source: FollowupRun,
+  {
+    MediaUnderstanding: media,
+    LinkUnderstanding: links,
+  }: Pick<MsgContext, "MediaUnderstanding" | "LinkUnderstanding">,
 ) {
-  const lifecycle = queuedSource.turnAdoptionLifecycle;
+  const lifecycle = source.turnAdoptionLifecycle;
   const message = lifecycle?.queuedMessage;
-  const recorder = queuedSource.userTurnTranscriptRecorder;
-  if (
-    lifecycle?.admission !== "exclusive" ||
-    !message ||
-    recorder?.hasPersisted() ||
-    recorder?.getPendingInputMessage?.()
-  ) {
-    return undefined;
+  const recorder = source.userTurnTranscriptRecorder;
+  if (lifecycle?.admission !== "exclusive" || !message || !recorder) {
+    return;
   }
-  const outputs = queuedSource.queuedMessageMedia;
-  const render = (body: string) =>
-    normalizeInboundTextNewlines(
-      outputs?.length ? formatMediaUnderstandingBody({ body, outputs }) : body,
-    );
-  const transcript = queuedSource.transcriptPrompt;
-  const preparedTranscript = transcript && normalizeInboundTextNewlines(transcript);
-  const renderedOriginal = render(message.original);
-  const mediaOnly =
-    renderedOriginal === "" &&
-    !queuedSource.summaryLine &&
-    queuedSource.prompt.endsWith(MEDIA_ONLY_USER_TEXT);
-  const original = mediaOnly ? MEDIA_ONLY_USER_TEXT : renderedOriginal;
-  const sourceBody = mediaOnly ? original : (queuedSource.summaryLine ?? original);
-  const promptOffset = queuedSource.prompt.length - sourceBody.length;
-  const prefix = queuedSource.prompt.slice(0, promptOffset);
-  const emptyTranscript = (original === "" || mediaOnly) && preparedTranscript === prefix.trimEnd();
-  if (
-    !sourceBody.startsWith(original) ||
-    !queuedSource.prompt.endsWith(sourceBody) ||
-    (preparedTranscript !== undefined &&
-      !emptyTranscript &&
-      !preparedTranscript.startsWith(prefix + original))
-  ) {
-    return undefined;
-  }
-  const latest = await racePromiseWithAbortSignal(() => message.read(signal), signal).catch(
-    () => undefined,
-  );
-  if (signal.aborted) {
-    await onAborted?.();
-  }
-  assertCurrent();
-  const originalContent = recorder?.message?.content;
-  let edited: QueuedEdit | undefined;
-  if (latest !== undefined && latest !== message.original && !isFollowupRunAborted(queuedSource)) {
-    const replacement = render(latest);
-    const links = queuedSource.queuedLinks;
-    const retained = links?.render(latest) ?? "";
-    const update = (body: string, offset: number) => {
-      const tail = body.slice(offset + original.length);
-      const suffix =
-        links && tail.endsWith(links.suffix)
-          ? tail.slice(0, -links.suffix.length) + retained
-          : tail;
-      const head = body.slice(0, offset);
-      const before = sourceBody === "" && head && !head.endsWith("\n") ? "\n" : "";
-      const after =
-        original === "" && replacement && suffix && !suffix.startsWith("\n") ? "\n\n" : "";
-      return head + before + replacement + after + suffix;
-    };
-    edited = {
-      summaryLine: update(sourceBody, 0),
-      prompt: update(queuedSource.prompt, promptOffset),
-      transcriptPrompt:
-        preparedTranscript === undefined
-          ? undefined
-          : update(emptyTranscript ? prefix : preparedTranscript, promptOffset),
-    };
-    recorder?.replaceTextBeforePersistence?.(
-      (edited.transcriptPrompt ?? edited.prompt).slice(promptOffset).trim(),
-    );
-  }
-  return {
-    edited,
-    finish: (approved: boolean) => {
-      if (approved || recorder?.hasPersisted() || recorder?.getPendingInputMessage?.()) {
-        if (edited) {
-          Object.assign(queuedSource, edited);
+  recorder.prepareQueuedMessage = async (signal) => {
+    if (recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
+      return undefined;
+    }
+    const render = (body: string) =>
+      normalizeInboundTextNewlines(
+        media?.length ? formatMediaUnderstandingBody({ body, outputs: media }) : body,
+      );
+    const rendered = render(message.original);
+    const mediaOnly =
+      !rendered && !source.summaryLine && source.prompt.endsWith(MEDIA_ONLY_USER_TEXT);
+    const original = mediaOnly ? MEDIA_ONLY_USER_TEXT : rendered;
+    const body = mediaOnly ? original : (source.summaryLine ?? original);
+    const offset = source.prompt.length - body.length;
+    const prefix = source.prompt.slice(0, offset);
+    const transcript =
+      source.transcriptPrompt && normalizeInboundTextNewlines(source.transcriptPrompt);
+    const emptyTranscript = !rendered && transcript === prefix.trimEnd();
+    if (
+      !body.startsWith(original) ||
+      !source.prompt.endsWith(body) ||
+      (transcript !== undefined && !emptyTranscript && !transcript.startsWith(prefix + original))
+    ) {
+      return undefined;
+    }
+    const abort = resolveFollowupAbortSignal(source);
+    const readSignal = abort ? AbortSignal.any([abort, signal]) : signal;
+    const latest = await racePromiseWithAbortSignal(
+      () => message.read(readSignal),
+      readSignal,
+    ).catch(() => undefined);
+    if (readSignal.aborted || isFollowupRunAborted(source)) {
+      return undefined;
+    }
+    const previous = recorder.message?.content;
+    let edited: { prompt: string; summaryLine: string; transcriptPrompt?: string } | undefined;
+    if (latest !== undefined && latest !== message.original) {
+      const replacement = render(latest);
+      const page = links?.length ? "\n\n" + normalizeInboundTextNewlines(links.join("\n")) : "";
+      const update = (text: string, start: number) => {
+        const tail = text.slice(start + original.length);
+        const suffix = page && tail.endsWith(page) ? tail.slice(0, -page.length) : tail;
+        const head = text.slice(0, start);
+        const before = !body && head && !head.endsWith("\n") ? "\n" : "";
+        const after = !original && replacement && suffix && !suffix.startsWith("\n") ? "\n\n" : "";
+        return head + before + replacement + after + suffix;
+      };
+      edited = {
+        summaryLine: update(body, 0),
+        prompt: update(source.prompt, offset),
+        transcriptPrompt:
+          transcript === undefined
+            ? undefined
+            : update(emptyTranscript ? prefix : transcript, offset),
+      };
+      recorder.replaceTextBeforePersistence?.(
+        (edited.transcriptPrompt ?? edited.prompt).slice(offset).trim(),
+      );
+    }
+    return {
+      edited,
+      finish: (accepted: boolean) => {
+        if (accepted || recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
+          Object.assign(source, edited);
+          recorder.prepareQueuedMessage = undefined;
+          lifecycle.queuedMessage = undefined;
+        } else if (edited) {
+          recorder.replaceTextBeforePersistence?.(
+            typeof previous === "string"
+              ? previous
+              : (transcript ?? source.prompt).slice(offset).trim(),
+          );
         }
-        lifecycle.queuedMessage = undefined;
-      } else if (edited) {
-        recorder?.replaceTextBeforePersistence?.(
-          typeof originalContent === "string"
-            ? originalContent
-            : (transcript ?? queuedSource.prompt).slice(promptOffset).trim(),
-        );
-      }
-    },
+      },
+    };
   };
 }

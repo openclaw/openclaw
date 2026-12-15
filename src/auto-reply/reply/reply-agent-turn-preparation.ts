@@ -47,7 +47,6 @@ import {
   resolveFollowupAbortSignal,
   type InternalFollowupRun,
 } from "./queue/types.js";
-import { refreshQueuedFollowupMessage } from "./queued-message-refresh.js";
 import {
   prepareReplySourceAdmission,
   prepareReplySystemPrincipalAuthority,
@@ -339,21 +338,18 @@ export async function prepareReplyAgentTurn<TConfigured>(
         delete run.preparedModelProfile;
       }
       const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
-      const queuedSource: InternalFollowupRun | undefined =
-        sources.length === 1 ? sources[0] : undefined;
-      if (kind === "queued_followup" && queuedSource?.turnAdoptionLifecycle?.queuedMessage) {
-        const refresh = await refreshQueuedFollowupMessage(
-          queuedSource,
-          operation.abortSignal,
-          assertAdmissionCurrent,
-          async () => {
-            const cause = readAgentRunAbortCause(operation.abortSignal.reason);
-            if (cause === "user-stop" || cause === "rpc" || cause === "stop") {
-              await admitFollowupRunLifecycle(queuedSource);
-            }
-          },
-        );
+      const source = kind === "queued_followup" && sources.length === 1 ? sources[0] : undefined;
+      const prepare = source?.userTurnTranscriptRecorder?.prepareQueuedMessage;
+      if (source && prepare) {
+        const refresh = await prepare(operation.abortSignal);
         finishQueuedRead = refresh?.finish;
+        if (operation.abortSignal.aborted) {
+          const cause = readAgentRunAbortCause(operation.abortSignal.reason);
+          if (cause === "user-stop" || cause === "rpc" || cause === "stop") {
+            await admitFollowupRunLifecycle(source);
+          }
+        }
+        assertAdmissionCurrent();
         Object.assign(queued, refresh?.edited);
       }
       const sessionEntryHandle = createReplySessionEntryHandle({

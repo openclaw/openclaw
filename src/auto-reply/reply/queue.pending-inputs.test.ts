@@ -1,6 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
-import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import {
@@ -40,6 +39,7 @@ import {
 } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
+import { bindQueuedMessageRefresh } from "./queued-message-refresh.js";
 import { createTypingController } from "./typing.js";
 
 vi.mock("./agent-runner-execution.js", () => ({ executeAgentTurn: vi.fn() }));
@@ -310,105 +310,71 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  const captions = [
-    ["Audio", "GREEN", true],
-    ["Audio", "", true],
-    ["Audio", "Audio", true],
-    ["", "GREEN", true],
-    ["", "GREEN", false],
-    ["", "", false],
-  ] as const;
-  it.for(captions)("retries the caption change %j", async (change, { signal }) => {
-    const [original, latest, transcribed] = change;
-    const { createFollowupRunner } = await import("./followup-runner.js");
-    const outputs = [
-      {
-        kind: "audio.transcription" as const,
-        attachmentIndex: 0,
-        provider: "fixture",
-        text: "Audio\r\nline 2",
-      },
-    ];
-    const file = transcribed ? "\n\n<file>Audio</file>" : "";
-    const body = transcribed
-      ? formatMediaUnderstandingBody({ body: original, outputs }) + file
-      : "";
-    const prefix = "[media attached: Audio]\n";
-    const mediaOnly = !transcribed && latest === "";
-    const transcriptPrompt = mediaOnly ? prefix + MEDIA_ONLY_USER_TEXT : (prefix + body).trimEnd();
-    const caption = latest ? `User text:\n${latest}\n` : "";
-    const expected = transcribed ? `[Audio]\n${caption}Transcript:\nAudio\nline 2${file}` : latest;
-    const marker = mediaOnly ? "" : "\n\n[Image not processed]";
-    const summaryLine = (body + marker).trim().replaceAll("\r\n", "\n");
-    const beforeMessageWrite = vi.fn(
-      ({ message }: { message: PersistedUserTurnMessage }) => message,
-    );
-    beforeMessageWrite.mockImplementationOnce(() => {
-      throw new Error("busy");
-    });
-    const recorder = createUserTurnTranscriptRecorder({
-      input: {
-        text: body,
-        idempotencyKey: "edit:user",
-        media: [{ path: "/tmp/Audio", contentType: transcribed ? "audio/ogg" : "image/png" }],
-      },
-      target: { ...scope(), sessionEntry: undefined, config },
-      beforeMessageWrite,
-      updateMode: "none",
-    });
-    recorders.push(recorder);
-    const read = vi.fn(async (): Promise<string | undefined> =>
-      latest === original ? undefined : latest,
-    );
-    const run = createQueueTestRun(
-      {
-        prompt: mediaOnly ? transcriptPrompt : prefix + summaryLine,
-        transcriptPrompt,
-        summaryLine,
-        queuedMessageMedia: transcribed ? outputs : undefined,
-        messageId: "edit",
-        userTurnTranscriptRecorder: recorder,
-        turnAdoptionLifecycle: {
-          admission: "exclusive",
-          onAdopted: () => {},
-          queuedMessage: { original, read },
+  it.for(["/updated", ""])(
+    "rereads a waiting caption after failed staging: %j",
+    async (latest, { signal }) => {
+      const { createFollowupRunner } = await import("./followup-runner.js");
+      const beforeMessageWrite = vi.fn(
+        ({ message }: { message: PersistedUserTurnMessage }) => message,
+      );
+      beforeMessageWrite.mockImplementationOnce(() => {
+        throw new Error("busy");
+      });
+      const recorder = createUserTurnTranscriptRecorder({
+        input: {
+          text: "",
+          idempotencyKey: "edit:user",
+          media: [{ path: "/tmp/photo.png", contentType: "image/png" }],
         },
-      },
-      { agentId: "main", sessionKey, sessionId, config },
-    );
-    read.mockImplementationOnce(async () => {
-      run.controllerInput!.claim!.operation!.fail("run_failed", new Error("lost admission"));
-      return "DISCARDED";
-    });
-    read.mockResolvedValueOnce(latest === "GREEN" ? undefined : "OLD");
-    vi.mocked(executeAgentTurn).mockImplementation(async ({ followupRun }) => {
-      const message = await followupRun.userTurnTranscriptRecorder?.resolveMessage();
-      assert(message);
-      await appendTranscriptMessage(scope(), { message });
-      return { runId: "edited", outcome: { kind: "rejected", payload: { text: "done" } } };
-    });
-    enqueue(run);
-    scheduleFollowupDrain(
-      sessionKey,
-      createFollowupRunner({
-        storePath: fixture.storePath(),
+        target: { ...scope(), sessionEntry: undefined, config },
+        beforeMessageWrite,
+        updateMode: "none",
+      });
+      recorders.push(recorder);
+      const read = vi.fn(async () => latest).mockResolvedValueOnce("temporary caption");
+      const prefix = "[media attached: photo.png]\n";
+      const prompt = prefix + MEDIA_ONLY_USER_TEXT;
+      const run = createQueueTestRun(
+        {
+          prompt,
+          transcriptPrompt: prompt,
+          summaryLine: "",
+          messageId: "edit",
+          userTurnTranscriptRecorder: recorder,
+          turnAdoptionLifecycle: {
+            admission: "exclusive",
+            onAdopted() {},
+            queuedMessage: { original: "", read },
+          },
+        },
+        { agentId: "main", sessionKey, sessionId, config },
+      );
+      bindQueuedMessageRefresh(run, {});
+      vi.mocked(executeAgentTurn).mockImplementation(async ({ followupRun }) => {
+        const message = await followupRun.userTurnTranscriptRecorder?.resolveMessage();
+        assert(message);
+        await appendTranscriptMessage(scope(), { message });
+        return { runId: "edited", outcome: { kind: "rejected", payload: { text: "done" } } };
+      });
+      enqueue(run);
+      scheduleFollowupDrain(
         sessionKey,
-        typingMode: "never",
-        defaultModel: "gpt-test",
-      }),
-    );
-    await withinTest(run.controllerInput!.settlement.promise, signal);
-    expect(beforeMessageWrite).toHaveBeenCalledTimes(2);
-    const saved = latest === original ? body : expected;
-    expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        commandBody: mediaOnly ? transcriptPrompt : prefix + expected + marker,
-        transcriptCommandBody: mediaOnly ? transcriptPrompt : prefix + saved,
-      }),
-    );
-    expect(await loadMessages()).toMatchObject([{ message: { content: saved } }]);
-    expect(read).toHaveBeenCalledTimes(3);
-  });
+        createFollowupRunner({
+          storePath: fixture.storePath(),
+          sessionKey,
+          typingMode: "never",
+          defaultModel: "gpt-test",
+        }),
+      );
+      await withinTest(run.controllerInput!.settlement.promise, signal);
+      const expected = latest ? prefix + latest : prompt;
+      expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ commandBody: expected, transcriptCommandBody: expected }),
+      );
+      expect(await loadMessages()).toMatchObject([{ message: { content: latest } }]);
+      expect(read).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("keeps unstaged input out of an already-approved collect group", async () => {
     const staged = await createStagedRun("staged");

@@ -4,7 +4,6 @@ import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { PreparedLinkOutputs } from "../../link-understanding/apply.js";
 import type { ExplicitSkillSelection } from "../../skills/types.js";
 import type { MsgContext, TemplateContext } from "../templating.js";
 import type { ElevatedLevel, ReasoningLevel, ThinkLevel, VerboseLevel } from "../thinking.js";
@@ -21,7 +20,6 @@ import type { TypingController } from "./typing.js";
 type AgentDefaults = NonNullable<OpenClawConfig["agents"]>["defaults"];
 
 export type RunPreparedReplyParams = {
-  queuedLinks?: PreparedLinkOutputs;
   ctx: MsgContext & { ReplyDeliveryTo?: string };
   sessionCtx: TemplateContext;
   conversation: PreparedReplyConversation;
