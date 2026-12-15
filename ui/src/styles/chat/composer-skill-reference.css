@@ -1,4 +1,7 @@
 .chat-composer-skill {
+  border: 0;
+  font: inherit;
+  cursor: pointer;
   display: inline-block;
   box-sizing: border-box;
   max-width: 100%;
@@ -9,7 +12,6 @@
   font-weight: 550;
   line-height: normal;
   overflow-wrap: anywhere;
-  cursor: default;
   user-select: text;
   -webkit-user-select: text;
 

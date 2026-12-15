@@ -9,6 +9,7 @@ const allowedTags = [
   "blockquote",
   "br",
   "button",
+  "openclaw-tooltip",
   "code",
   "del",
   "details",
@@ -82,6 +83,8 @@ const allowedAttrs = [
 const sanitizeOptions = {
   ALLOWED_TAGS: allowedTags,
   ALLOWED_ATTR: allowedAttrs,
+  ADD_ATTR: (attribute: string, tag: string) =>
+    tag === "openclaw-tooltip" && (attribute === "content" || attribute === "open-on-click"),
   ADD_DATA_URI_TAGS: ["img"],
   CUSTOM_ELEMENT_HANDLING: {
     tagNameCheck: /^openclaw-markdown-math$/u,
