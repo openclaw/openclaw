@@ -11,16 +11,25 @@ Replace kits, approve devices and nodes again, and invite members again. Retire 
 and close existing v1 sessions at cutover. Never translate a v1 pin, signature, grant or
 session into v2 authority. An unsupported peer must update and enroll, not negotiate down.
 
+The claw belongs to the machine running its Gateway. A replacement Gateway host starts
+a new claw with a new identity and address. A phone or browser used to access the claw
+is a client, not its host. Neither an account nor a recovery kit can move the claw.
+
 Choose the operation by what the owner still trusts:
 
 - **Approve another device** when a trusted approver is available. Confirm the new device
   against the request on both ends. Grant only the approved scope; keep existing access.
-- **Recover with a trusted kit** when an approver is unavailable. Add a device for the kit's
-  existing principal without replacing the root or removing anyone. A member kit cannot
-  exceed current membership. Recovery does not neutralize a lost or copied kit.
+- **Recover client access** with a trusted kit when an approver is unavailable. Enroll a
+  client for the same owner or member on the existing Gateway. Neither kit derives the
+  owner root, signs a machine binding or authorizes a reset. A member kit cannot exceed
+  current membership. Recovery does not neutralize a lost or copied kit.
 - **Reset all remote access** when trust is lost. Require a direct local owner connection
   to the running Gateway and a one-time link code from the account that owns this claw.
   Neither alone suffices. No old kit or working remote device required.
+- **Unlink a lost Gateway** from the account without contacting the old machine. This is
+  the only account-side action for a lost host. Retire the old address; do not transfer it,
+  issue a replacement root or let the old Gateway silently restore the link. Unlinking
+  cannot wipe the machine or promise that an offline Gateway has stopped running.
 
 Before reset, name the claw and require explicit confirmation: **All remote devices,
 including yours, lose access. All members, owner and member kits, invites, pending approvals,
@@ -118,7 +127,7 @@ Never select a weaker profile from unverified input.
 
 ## Proposed reset and interruption behavior
 
-1. Serialize with moves and other authority changes. Refuse tunnel or proxy requests.
+1. Serialize with unlink and other authority changes. Refuse tunnel or proxy requests.
    Check local owner authority, code validity and the published predecessor before changing
    trust. If unavailable or superseded, stop. Prepare the replacement kit on the owner's
    client; send only public evidence. Confirm impact and kit saved against this exact plan.
@@ -161,6 +170,9 @@ in both directions. Include these cases, not just successful signature checks:
   proof, stale route or same-revision fork. No credentials released on failure.
 - Accept scoped approval and same-member recovery; reject replay, expired request, removed
   member kit, node-as-owner and stale revocation against a newly issued grant.
+- Recover a client on the original Gateway. Refuse a replacement host claiming the old
+  identity even with the account and kit. Unlink with the host offline, repeat safely,
+  and confirm that its return does not restore the link. New setup gets a new address.
 - Reject remote reset, missing confirmation, wrong account, unchanged keys and stale
   predecessor. Valid reset preserves address and data, not pins or grants. Exercise every
   revoked class, dependent work and an independent local schedule.
@@ -173,9 +185,10 @@ in both directions. Include these cases, not just successful signature checks:
 - Choose provider implementations, signature profiles for other key classes, key exchange,
   channel binding and size limits. Identity signatures alone
   do not provide post-quantum transport confidentiality. Specify canonical bytes and key IDs.
-- Choose recovery-only keys versus root-bearing owner kits, kit replacement policy and
-  proof of local human presence. A root-bearing kit cannot be constrained like a scoped key.
-- Decide whether to rotate iroh endpoints on reset, how to prove freshness after backup
-  restore, and how to recover when the old Gateway key or predecessor is unavailable.
+- Choose kit replacement policy and proof of local human presence. Define how to keep
+  host identity out of portable backups and distinguish same-host restoration from a
+  new installation. A data restore is not authority to transfer the claw.
+- Decide whether to rotate iroh endpoints on reset and how to prove freshness after a
+  same-host restore. Missing predecessor evidence must not turn reset into a host move.
 - Decide between local-first commit above and a Discovery reservation before commit;
   specify durable outcome lookup, code expiry and conflict resolution across both stores.
