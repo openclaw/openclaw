@@ -332,6 +332,31 @@ describe("createChatRunState", () => {
     },
   );
 
+  it.each(["full", "summary"] as const)(
+    "does not replay a completed switch as a running backup (%s)",
+    (mode) => {
+      const { event, events, wire } = progressHarness(mode);
+      const backup = {
+        phase: "fallback",
+        selectedProvider: "example",
+        selectedModel: "primary",
+        activeProvider: "example",
+        activeModel: "backup",
+      };
+      event(1, "lifecycle", backup);
+      event(2, "run_status", { phase: "waiting_for_model", reason: "response" });
+      event(3, "lifecycle", { ...backup, attempts: [], attemptSummaries: [] });
+      expect(events()).toEqual([]);
+      event(4, "lifecycle", { phase: "finishing" });
+      event(5, "lifecycle", {
+        ...backup,
+        attempts: [{ reason: "capacity" }],
+        attemptSummaries: ["example/primary capacity"],
+      });
+      expect(events()).toEqual([wire(4, "lifecycle", { phase: "finishing" })]);
+    },
+  );
+
   it("retires the running backup on restoration without replaying a composer notice", () => {
     const { event, events } = progressHarness();
     event(1, "lifecycle", {

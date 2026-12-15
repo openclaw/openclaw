@@ -4,7 +4,10 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionOperationEvent } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
-import { readRequestedFastMode } from "../../../../src/shared/model-fallback-notice.js";
+import {
+  isCompletedModelFallback,
+  readRequestedFastMode,
+} from "../../../../src/shared/model-fallback-notice.js";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
 import { reconcileChatRunStartup } from "./chat-run-startup.ts";
@@ -241,11 +244,12 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
     return;
   }
 
-  if (host.fallbackClearTimer != null) {
+  const completed = isCompletedModelFallback(data);
+  if (!completed && host.fallbackClearTimer != null) {
     window.clearTimeout(host.fallbackClearTimer);
     host.fallbackClearTimer = null;
   }
-  if (phase === "fallback") {
+  if (phase === "fallback" && !completed) {
     if (host.fallbackStatus) {
       host.fallbackStatus = null;
     }
@@ -263,6 +267,10 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
     (host.chatRunStartup.phase === "fallback" || host.chatRunStartup.fallbackModel)
   ) {
     reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
+  }
+
+  if (completed) {
+    return;
   }
 
   const previous = resolveModelLabel(data.previousActiveProvider, data.previousActiveModel);

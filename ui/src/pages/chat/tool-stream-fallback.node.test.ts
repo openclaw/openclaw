@@ -161,6 +161,23 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     expect(host.chatRunStartup).toMatchObject({ state: "activity" });
   });
 
+  it("does not restart the backup when the result handler reports the switch", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    const result = { ...fallback, attemptSummaries: [], attempts: [] };
+    emitEvent(host, "run-1", 1, "lifecycle", fallback);
+    emitEvent(host, "run-1", 2, "run_status", { phase: "waiting_for_model", reason: "response" });
+    emitEvent(host, "run-1", 3, "lifecycle", result);
+    expect(host.chatRunStartup).toMatchObject({ state: "activity" });
+    emitEvent(host, "run-1", 4, "lifecycle", { phase: "finishing" });
+    emitEvent(host, "run-1", 5, "lifecycle", {
+      ...result,
+      attemptSummaries: ["example/primary capacity"],
+    });
+    expect(host.chatRunStartup).toMatchObject({ phase: "finishing", seq: 4 });
+    expect(host.fallbackStatus).toBeNull();
+    expect(host.fallbackClearTimer).toBeNull();
+  });
+
   it("does not publish or schedule a composer notice for active fallback", () => {
     const host = createTimedHost();
     const publication = vi.fn();
