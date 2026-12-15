@@ -28,6 +28,7 @@ private actor ChatSendHydrationGateway {
     private var healthReleased = false
     private var heldHealth: (GatewayTestWebSocketTask, String)?
     private var healthEntered: CheckedContinuation<Void, Never>?
+    private var nextHealth: XCTestExpectation?
     private var messages: [SentMessage] = []
     private let acknowledgesStartedRun: Bool
     private var runCompleted = false
@@ -110,11 +111,12 @@ private actor ChatSendHydrationGateway {
         await withCheckedContinuation { self.healthEntered = $0 }
     }
 
-    func releaseHealth() throws {
+    func releaseHealth(ok: Bool = true, nextHealth: XCTestExpectation? = nil) throws {
         self.healthReleased = true
         guard let (socket, id) = self.heldHealth else { return }
         self.heldHealth = nil
-        try self.respond(socket: socket, id: id, payload: ["ok": true])
+        self.nextHealth = nextHealth
+        try self.respond(socket: socket, id: id, payload: ["ok": ok])
     }
 
     func sentTexts() -> [String] {
@@ -149,6 +151,8 @@ private actor ChatSendHydrationGateway {
         var payload: [String: Any]
         switch method {
         case "health":
+            self.nextHealth?.fulfill()
+            self.nextHealth = nil
             if self.holdNextHealth {
                 self.holdNextHealth = false
                 self.heldHealth = (socket, id)
@@ -722,7 +726,13 @@ final class ChatSendHydrationTests: XCTestCase {
         XCTAssertNil(app.chatSessionRoutingContract)
         XCTAssertTrue(app.isOperatorGatewayConnected)
 
+        await fixture.armHealth()
         app.setScenePhase(.active)
+        await fixture.waitForHeldHealth()
+        let monitor = expectation(description: "An unhealthy foreground reply starts the monitor without a retry wait")
+        try await fixture.releaseHealth(ok: false, nextHealth: monitor)
+        await self.fulfillment(of: [monitor], timeout: 3)
+
         let pending = expectation(description: "The first activation is waiting for its agent list")
         await fixture.holdNextAgents(pending)
         let earlier = Task { await app.refreshGatewayOverviewIfConnected() }
