@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { assert, beforeAll, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { NON_ENV_SECRETREF_MARKER } from "../secrets/provider-credential-values.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
@@ -73,6 +73,35 @@ describe("models-config merge", () => {
     if (overrides.models) {
       expect(merged.models).toEqual(catalog.models);
     }
+  });
+
+  it.each([
+    { name: "inherited API", route: { baseUrl: agentUrl }, matches: false },
+    { name: "explicit API", route: { baseUrl: agentUrl, api: "openai-responses" }, matches: false },
+    { name: "API swap", route: { baseUrl: configUrl, api: "openai-completions" }, matches: false },
+    { name: "same route", route: { baseUrl: configUrl }, matches: true },
+  ] as const)("scopes inherited thinking maps by route for $name", ({ route, matches }) => {
+    const thinkingLevelMap = { xhigh: "xhigh", max: "max" };
+    const catalog = provider({
+      models: [model({ thinkingLevelMap, compat: { defaultThinkingLevel: "high" } })],
+    });
+    const resolve = (row: ReturnType<typeof model>) => {
+      const merged = merge.mergeProviders({
+        implicit: { custom: catalog },
+        explicit: { custom: { ...route, models: [row] } },
+      }).custom?.models[0];
+      assert(merged, "Missing configured model");
+      return merged;
+    };
+    const inherited = resolve(model());
+    expect(inherited.thinkingLevelMap).toEqual(matches ? thinkingLevelMap : undefined);
+    expect(Object.hasOwn(inherited, "thinkingLevelMap")).toBe(matches);
+    const authored = { xhigh: null, high: "low" };
+    expect(resolve(model({ thinkingLevelMap: authored })).thinkingLevelMap).toEqual(
+      matches ? { xhigh: null, max: "max" } : authored,
+    );
+    const added = resolve(model({ metadataSource: "models-add", thinkingLevelMap: authored }));
+    expect(added.thinkingLevelMap).toEqual(authored);
   });
 
   it("drops catalog effort provenance when config authors effort metadata", () => {

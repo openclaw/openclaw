@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
 import { describe, expect, it } from "vitest";
@@ -8,8 +10,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ModelCompatConfig } from "../../config/zod-schema.model-compat.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { model as makeCatalogModel } from "../model-catalog-fixtures.test-support.js";
+import { createDiscoveredAgentModelNormalizer } from "../model-discovery-normalize.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.types.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { resolveAgentToolSurfacePlan } from "../tool-surface-model-plan.js";
@@ -17,9 +21,11 @@ import { createEmptyPreparedModelRuntimeFixture } from "./model.fixture.test-sup
 import { buildInlineProviderModels } from "./model.inline-provider.js";
 import { createEmptyAgentDiscoveryStores, resolveModelAsync } from "./model.js";
 import { resolveRuntimeHooks } from "./model.provider-hooks.js";
+import { normalizeConfiguredProviderModel } from "./model.registry-resolution.js";
 import { createPreparedConfiguredRuntimeModelLookup } from "./model.static-id.js";
 
 const provider = "route-compat-fixture";
+const agentDir = join(tmpdir(), provider);
 const catalogRoute = { api: "openai-responses", baseUrl: "https://catalog.example/v1" } as const;
 const anthropicRoute = { api: "anthropic-messages", baseUrl: "https://catalog.example" } as const;
 const customRoute = { ...catalogRoute, baseUrl: "https://custom.example/v1" };
@@ -85,7 +91,7 @@ function createResolutionOptions(
   ];
   const preparedModelRuntime: PreparedModelRuntimeSnapshot = {
     ...createEmptyPreparedModelRuntimeFixture({
-      agentDir: "/tmp/route-compat-fixture",
+      agentDir,
       config,
       metadataSnapshot,
       createStores: () => stores,
@@ -101,6 +107,140 @@ function createResolutionOptions(
 }
 
 describe("model route compatibility", () => {
+  it("marks provider normalization only after merging the selected model's overrides", () => {
+    const { catalogModel, metadataSnapshot } = createCatalogFixture();
+    const config = providerConfig({ baseUrl: catalogRoute.baseUrl }, [
+      { ...configuredModel, reasoning: true, thinkingLevelMap: { xhigh: null } },
+    ]);
+    config.agents = {
+      defaults: {
+        models: { [`${provider}/${catalogModel.id}`]: { params: { canonicalModelId: "target" } } },
+      },
+    };
+    const observed: unknown[] = [];
+    const pluginRegistry = createEmptyPluginRegistry();
+    pluginRegistry.providers.push({
+      pluginId: provider,
+      source: "fixture",
+      provider: {
+        id: provider,
+        label: provider,
+        auth: [],
+        normalizeResolvedModel: ({ phase, model }) => {
+          observed.push([phase, model.params?.canonicalModelId, model.thinkingLevelMap]);
+          return model;
+        },
+      },
+    });
+    withPluginRuntimeGenerationScope({ metadataSnapshot, pluginRegistry }, () => {
+      const discoveredModel = createDiscoveredAgentModelNormalizer(agentDir, {
+        config,
+      })(catalogModel);
+      const resolved = normalizeConfiguredProviderModel({
+        provider,
+        modelId: catalogModel.id,
+        cfg: config,
+        providerConfig: config.models?.providers?.[provider],
+        manifestAlias: { provider },
+        discoveredModel,
+      });
+      expect(resolved?.thinkingLevelMap).toEqual({ xhigh: null });
+      expect(discoveredModel.thinkingLevelMap).toBeUndefined();
+      expect(observed).toEqual([
+        [undefined, undefined, undefined],
+        ["configured", "target", { xhigh: null }],
+      ]);
+    });
+  });
+
+  function createThinkingFixture() {
+    const fixture = createCatalogFixture();
+    const catalogModel = {
+      ...fixture.catalogModel,
+      reasoning: true,
+      compat: { ...catalogCompat, defaultThinkingLevel: "high" },
+      thinkingLevelMap: { xhigh: "xhigh", max: "max" },
+    };
+    return { ...fixture, catalogModel };
+  }
+
+  it.each([
+    { name: "inherited API", route: { baseUrl: customRoute.baseUrl } },
+    { name: "inline API", route: customRoute },
+    { name: "changed API", route: { ...catalogRoute, api: "openai-completions" as const } },
+  ])("drops the previous route's thinking map with $name", async ({ route }) => {
+    const fixture = createThinkingFixture();
+    for (const thinkingLevelMap of [undefined, { high: "low", xhigh: null }]) {
+      const config = providerConfig(route, [
+        { ...configuredModel, reasoning: true, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) },
+      ]);
+      const resolved = await resolveModelAsync(provider, configuredModel.id, undefined, config, {
+        ...createResolutionOptions(config, fixture),
+        skipProviderRuntimeHooks: true,
+      });
+      expect(resolved.error).toBeUndefined();
+      expect(resolved.model?.baseUrl).toBe(route.baseUrl);
+      expect(resolved.model?.api).toBe("api" in route ? route.api : catalogRoute.api);
+      expect(Object.hasOwn(resolved.model!, "thinkingLevelMap")).toBe(Boolean(thinkingLevelMap));
+      expect(resolved.model?.thinkingLevelMap).toEqual(thinkingLevelMap);
+      expect(clampThinkingLevel(resolved.model!, "max")).toBe("high");
+    }
+  });
+
+  it.each([
+    { name: "inherited API", inline: false, refresh: "none", source: "authored" },
+    { name: "inline API", inline: true, refresh: "none", source: "authored" },
+    { name: "runtime refresh", inline: true, refresh: "full", source: "authored" },
+    { name: "models-add refresh", inline: true, refresh: "full", source: "models-add" },
+    { name: "absent map", inline: true, refresh: "none", source: "absent" },
+    { name: "partial refresh", inline: true, refresh: "partial", source: "absent" },
+    { name: "capped partial refresh", inline: true, refresh: "partial", source: "authored" },
+    { name: "refreshed exclusion", inline: true, refresh: "excluded", source: "authored" },
+    { name: "shorter ladder", inline: true, refresh: "limited", source: "authored" },
+  ])("keeps catalog efforts and explicit caps on $name", async ({ inline, refresh, source }) => {
+    const fixture = createThinkingFixture();
+    const { catalogModel } = fixture;
+    const { compat: _compat, thinkingLevelMap, ...runtimeModel } = catalogModel;
+    const config = providerConfig(inline ? catalogRoute : { baseUrl: catalogRoute.baseUrl }, [
+      {
+        ...configuredModel,
+        reasoning: true,
+        metadataSource: source === "models-add" ? "models-add" : undefined,
+        ...(source === "absent" ? {} : { thinkingLevelMap: { high: "low", xhigh: null } }),
+      },
+    ]);
+    const resolved = await resolveModelAsync(provider, catalogModel.id, undefined, config, {
+      ...createResolutionOptions(config, fixture),
+      authProfileMode: "api_key",
+      runtimeHooks: {
+        ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+        shouldPreferProviderRuntimeResolvedModel: () => refresh !== "none",
+        runProviderDynamicModel: () => ({
+          ...runtimeModel,
+          name: "Refreshed",
+          ...(refresh === "full" ? { thinkingLevelMap } : {}),
+          ...(refresh === "excluded"
+            ? { thinkingLevelMap: { max: null }, maxTokensSource: "configured" }
+            : {}),
+          ...(refresh === "limited" ? { compat: { supportedReasoningEfforts: ["high"] } } : {}),
+        }),
+      },
+    });
+    expect(resolved.error).toBeUndefined();
+    if (refresh !== "none") {
+      expect(resolved.model?.name).toBe("Refreshed");
+    }
+    const capped = source === "authored";
+    const excluded = refresh === "excluded";
+    const limited = refresh === "limited";
+    expect(resolved.model?.thinkingLevelMap).toEqual({
+      xhigh: capped ? null : "xhigh",
+      ...(limited ? {} : { max: excluded ? null : "max" }),
+    });
+    expect(clampThinkingLevel(resolved.model!, "xhigh")).toBe(capped ? "high" : "xhigh");
+    expect(clampThinkingLevel(resolved.model!, "max")).toBe(excluded || limited ? "high" : "max");
+  });
+
   it.each([
     {
       name: "prepared catalog capabilities",

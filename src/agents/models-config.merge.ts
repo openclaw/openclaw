@@ -8,6 +8,7 @@ import type {
   ModelProviderConfig as ProviderConfig,
 } from "../config/types.models.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
+import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import {
   hasDeclaredModelReasoningEfforts,
@@ -175,7 +176,7 @@ export function mergeProviderModels(
     const family = explicitModel.family ?? (catalogRouteMatches ? implicitModel.family : undefined);
     const contextSelection = explicitModel.contextWindows
       ? explicitModel
-      : modelTransportRoutesMatch(catalogRoute, configuredRoute)
+      : catalogRouteMatches
         ? implicitModel
         : undefined;
 
@@ -187,10 +188,17 @@ export function mergeProviderModels(
       parameterCount: _parameterCount,
       family: _family,
       inference: _inference,
+      thinkingLevelMap: inheritedMap,
       catalogReasoningEfforts: implicitCatalogReasoningEfforts,
       ...implicitMetadata
     } = implicitModel;
     const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(explicitModel);
+    const thinkingLevelMap =
+      catalogRouteMatches &&
+      explicitModel.thinkingLevelMap &&
+      explicitModel.metadataSource !== "models-add"
+        ? mergeConfiguredThinkingLevelMap(implicitModel, explicitModel)
+        : (explicitModel.thinkingLevelMap ?? (catalogRouteMatches ? inheritedMap : undefined));
     return Object.assign(
       {},
       implicitMetadata,
@@ -198,6 +206,7 @@ export function mergeProviderModels(
         ? [{ catalogReasoningEfforts: true }]
         : []),
       explicitModel,
+      thinkingLevelMap === undefined ? {} : { thinkingLevelMap },
       {
         input,
         cost,

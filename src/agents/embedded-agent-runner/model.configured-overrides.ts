@@ -1,4 +1,5 @@
 import { normalizeResolvedPricing } from "@openclaw/llm-core";
+import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
 import {
   findNormalizedProviderValue,
   normalizeProviderId,
@@ -24,6 +25,7 @@ import {
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
+import { mergeConfiguredThinkingLevelMap } from "../model-catalog-metadata.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { modelKey } from "../model-ref-shared.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
@@ -31,7 +33,10 @@ import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
 } from "../model-suppression.js";
-import { resolveCatalogOwnedModelCompat } from "../model-thinking-compat.js";
+import {
+  hasDeclaredModelReasoningEfforts,
+  resolveCatalogOwnedModelCompat,
+} from "../model-thinking-compat.js";
 import { resolveProviderEndpoint } from "../provider-attribution.js";
 import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
@@ -222,15 +227,14 @@ export function mergeCatalogInlineModel(
     readModelParams(catalogModel.params),
     readModelParams(inlineModel.params),
   );
+  const sameRoute = modelTransportRoutesMatch(catalogModel, inlineModel);
+  const { thinkingLevelMap, ...catalogFields } = catalogModel;
   return {
-    ...catalogModel,
+    ...catalogFields,
+    ...(sameRoute && thinkingLevelMap ? { thinkingLevelMap } : {}),
     ...inlineModel,
     ...(normalizeProviderId(inlineModel.provider) === "omlx" && inlineModel.input === undefined
-      ? {
-          input: modelTransportRoutesMatch(catalogModel, inlineModel)
-            ? catalogModel.input
-            : ["text"],
-        }
+      ? { input: sameRoute ? catalogModel.input : ["text"] }
       : {}),
     api: inlineModel.api ?? catalogModel.api,
     baseUrl:
@@ -239,10 +243,7 @@ export function mergeCatalogInlineModel(
     contextWindow: inlineModel.contextWindow ?? catalogModel.contextWindow,
     contextTokens: inlineModel.contextTokens ?? catalogModel.contextTokens,
     parameterCount:
-      inlineModel.parameterCount ??
-      (modelTransportRoutesMatch(catalogModel, inlineModel)
-        ? catalogModel.parameterCount
-        : undefined),
+      inlineModel.parameterCount ?? (sameRoute ? catalogModel.parameterCount : undefined),
     compat,
     ...(mediaInput ? { mediaInput } : {}),
     ...(params ? { params } : {}),
@@ -513,12 +514,15 @@ export function applyConfiguredProviderOverrides(params: {
     (!discoveredModel
       ? (configuredStaticCatalogModel?.contextWindow ?? DEFAULT_CONTEXT_TOKENS)
       : undefined);
-  const { contextWindowSource: _syntheticContextWindowSource, ...discoveredWithoutSizeSource } =
-    discoveredModel ?? {};
-  const discoveredSizing =
-    metadataOverrideModel?.contextWindow !== undefined
-      ? discoveredWithoutSizeSource
-      : discoveredModel;
+  const {
+    contextWindowSource,
+    thinkingLevelMap: discoveredMap,
+    ...discoveredSizing
+  } = discoveredModel ?? {};
+  const matchingDiscovery =
+    discoveredModel && modelTransportRoutesMatch(discoveredModel, resolvedTransport)
+      ? discoveredModel
+      : undefined;
   const configuredMaxTokens = metadataOverrideModel?.maxTokens ?? providerConfig.maxTokens;
   const resolvedMaxTokens =
     configuredMaxTokens ??
@@ -537,11 +541,7 @@ export function applyConfiguredProviderOverrides(params: {
   let hasCatalogOwnedModel = discoveredModel
     ? configuredStaticCatalogModel !== undefined || discoveredModel.maxTokensSource !== "configured"
     : configuredStaticCatalogModel !== undefined;
-  if (
-    discoveredModel &&
-    !params.staticCatalogModel &&
-    !modelTransportRoutesMatch(discoveredModel, resolvedTransport)
-  ) {
+  if (discoveredModel && !params.staticCatalogModel && !matchingDiscovery) {
     const staticCatalogModel = configuredStaticCatalogModel ?? params.getStaticCatalogModel?.();
     if (staticCatalogModel && modelTransportRoutesMatch(staticCatalogModel, resolvedTransport)) {
       catalogModel = staticCatalogModel;
@@ -552,11 +552,12 @@ export function applyConfiguredProviderOverrides(params: {
     api: catalogModel?.api ?? configuredStaticCatalogModel?.api,
     baseUrl: catalogModel?.baseUrl ?? configuredStaticCatalogModel?.baseUrl,
   };
-  const configuredCatalogCompat =
+  const matchingStaticCatalog =
     configuredStaticCatalogModel &&
     modelTransportRoutesMatch(configuredStaticCatalogModel, catalogRoute)
-      ? configuredStaticCatalogModel.compat
+      ? configuredStaticCatalogModel
       : undefined;
+  const configuredCatalogCompat = matchingStaticCatalog?.compat;
   const catalogCompat =
     configuredCatalogCompat && catalogModel?.compat
       ? { ...configuredCatalogCompat, ...catalogModel.compat }
@@ -571,6 +572,31 @@ export function applyConfiguredProviderOverrides(params: {
     configuredRoute: resolvedTransport,
     configuredCompat: metadataOverrideModel?.compat,
   });
+  const matchingCatalog =
+    catalogModel && modelTransportRoutesMatch(catalogModel, resolvedTransport)
+      ? catalogModel
+      : undefined;
+  let thinkingLevelMap = matchingDiscovery ? discoveredMap : undefined;
+  if (!discoveredModel) {
+    thinkingLevelMap = configuredModel?.thinkingLevelMap;
+  } else if (configuredModel?.metadataSource !== "models-add") {
+    const base =
+      !params.staticCatalogModel && matchingDiscovery ? matchingDiscovery : matchingCatalog;
+    const baseMap =
+      base &&
+      matchingCatalog &&
+      !hasDeclaredModelReasoningEfforts(base) &&
+      !ownsThinkingProfile(base.compat) &&
+      base.compat?.thinkingFormat === undefined
+        ? matchingStaticCatalog?.thinkingLevelMap
+        : base?.thinkingLevelMap;
+    thinkingLevelMap = metadataOverrideModel?.thinkingLevelMap
+      ? mergeConfiguredThinkingLevelMap(
+          { thinkingLevelMap: baseMap, compat: matchingCatalog ? catalogCompat : base?.compat },
+          metadataOverrideModel,
+        )
+      : baseMap;
+  }
   const resolvedReasoning = resolveMergedConfiguredModelReasoning({
     provider: params.provider,
     compat: resolvedCompat,
@@ -637,18 +663,17 @@ export function applyConfiguredProviderOverrides(params: {
             return normalizeResolvedPricing(mergeModelCost(catalogCost, authoredCost) ?? {});
           })(),
           contextWindow,
+          ...(contextWindowSource && metadataOverrideModel?.contextWindow === undefined
+            ? { contextWindowSource }
+            : {}),
           contextTokens:
             metadataOverrideModel?.contextTokens ??
             discoveredModel?.contextTokens ??
             (!discoveredModel ? configuredStaticCatalogModel?.contextTokens : undefined),
           parameterCount:
             metadataOverrideModel?.parameterCount ??
-            (discoveredModel && modelTransportRoutesMatch(discoveredModel, resolvedTransport)
-              ? discoveredModel.parameterCount
-              : undefined) ??
-            (catalogModel && modelTransportRoutesMatch(catalogModel, resolvedTransport)
-              ? catalogModel.parameterCount
-              : undefined),
+            matchingDiscovery?.parameterCount ??
+            matchingCatalog?.parameterCount,
           ...(normalizedResolvedMaxTokens !== undefined
             ? {
                 maxTokens: normalizedResolvedMaxTokens,
@@ -664,9 +689,7 @@ export function applyConfiguredProviderOverrides(params: {
           ...(providerConfig.authHeader !== undefined
             ? { authHeader: providerConfig.authHeader }
             : {}),
-          ...(!discoveredModel && configuredModel?.thinkingLevelMap !== undefined
-            ? { thinkingLevelMap: configuredModel.thinkingLevelMap }
-            : {}),
+          ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
           compat: resolvedCompat,
           mediaInput: mergeModelMediaInput(
             mergeModelMediaInput(
