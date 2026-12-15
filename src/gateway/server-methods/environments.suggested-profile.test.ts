@@ -592,3 +592,27 @@ it("accepts the displayed OS of a machine when the backend lists no OS choices",
   expect(resolveSelection).toHaveBeenCalledWith({ os: "linux", machine: "small" });
   expect(respond).toHaveBeenCalledWith(true, expect.anything(), undefined);
 });
+
+it("passes checking backends through as unavailable and blocks rows without an enabled OS", async () => {
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
+    { ...suggested, unavailableReason: "Checking backend…", checking: true },
+    {
+      ...suggested,
+      id: "mac",
+      providerDisplayId: "mac",
+      resolveSelection: () => ({ profile: suggested.profile }),
+      operatingSystems: [
+        { id: "linux", label: "Linux", disabledReason: "No linux sizes" },
+        { id: "macos", label: "macOS", disabledReason: "No macOS sizes" },
+      ],
+    },
+  ]);
+  const { options, respond } = listAsOperator(["operator.admin"]);
+  await environmentsHandlers["environments.list"]!(options);
+  expect(respond.mock.calls[0]?.[1]).toMatchObject({
+    suggestedProfiles: [
+      { id: "aws", unavailableReason: "Checking backend…", checking: true },
+      { id: "mac", unavailableReason: "No supported operating system is available" },
+    ],
+  });
+});

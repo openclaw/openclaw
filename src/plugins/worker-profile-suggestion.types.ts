@@ -8,6 +8,7 @@ export type SuggestedWorkerProfile = {
   machines?: readonly WorkerMachineOption[];
   operatingSystems?: readonly WorkerOperatingSystem[];
   unavailableReason?: string;
+  checking?: boolean;
   resolveSelection?: (selection: { os?: string; machine?: string }) => {
     profile: CloudWorkerProfileConfig;
     nodeRuntimeTarget?: { platform: string; arch?: string };

@@ -83,7 +83,13 @@ function summarizeSuggestedWorkerProfile(
   const operatingSystems = selectable
     ? normalizeWorkerOperatingSystems(suggestion.operatingSystems)
     : undefined;
-  const unavailableReason = suggestion.unavailableReason?.trim().slice(0, 512);
+  const unavailableReason =
+    suggestion.unavailableReason?.trim().slice(0, 512) ||
+    (operatingSystems &&
+    operatingSystems.length > 0 &&
+    operatingSystems.every((os) => os.disabledReason)
+      ? "No supported operating system is available"
+      : undefined);
   return {
     id: suggestion.id,
     providerId: suggestion.profile.provider,
@@ -93,6 +99,7 @@ function summarizeSuggestedWorkerProfile(
       ? { operatingSystems: [...operatingSystems] }
       : {}),
     ...(unavailableReason ? { unavailableReason } : {}),
+    ...(unavailableReason && suggestion.checking ? { checking: true } : {}),
   };
 }
 

@@ -290,6 +290,7 @@ export const SuggestedWorkerProfileSummarySchema = closedObject({
     Type.Array(WorkerOperatingSystemSchema, { minItems: 1, maxItems: 8 }),
   ),
   unavailableReason: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+  checking: Type.Optional(Type.Boolean()),
 });
 
 export const EnvironmentsAdoptSuggestedProfileParamsSchema = closedObject({

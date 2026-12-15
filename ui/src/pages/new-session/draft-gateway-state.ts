@@ -32,6 +32,8 @@ import {
 registerNewSessionSetupEnglish();
 
 const CATALOG_RETRY_DELAYS_MS = [0, 1_000, 3_000] as const;
+const SUGGESTION_CHECK_DELAY_MS = 2_000;
+const SUGGESTION_CHECK_MAX_ATTEMPTS = 20;
 
 export class DraftGatewayState {
   static requiredPlacement(gateway: DraftGatewayState, data: NewSessionRouteData | undefined) {
@@ -71,6 +73,8 @@ export class DraftGatewayState {
   #cloudProfileRetryAttempt = 0;
   #cloudProfileRefresh: Promise<void> | null = null;
   #cloudProfileRetryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  #suggestionCheckTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  #suggestionCheckAttempt = 0;
   readonly #preferences: DraftPreferenceState;
   #identityPreferences: PaletteIdentityPreferences | undefined;
   #stopPreferences: (() => void) | undefined;
@@ -167,12 +171,20 @@ export class DraftGatewayState {
     }
   }
 
-  #readCloudProfiles(args = this.#cloudProfileInput()): Promise<void> {
+  #readCloudProfiles(
+    args = this.#cloudProfileInput(),
+    options: { background?: boolean } = {},
+  ): Promise<void> {
     this.#cloudProfileArgs = args;
     const [client, _connectionEpoch, canWrite, isAdmin, _recoveryScope, _runtimeId, policy] = args;
     const request = {};
     this.#cloudProfileRequest = request;
-    this.#cloudProfileStatus = client && policy ? "pending" : "initial";
+    globalThis.clearTimeout(this.#suggestionCheckTimer);
+    this.#suggestionCheckTimer = undefined;
+    if (!options.background) {
+      this.#suggestionCheckAttempt = 0;
+      this.#cloudProfileStatus = client && policy ? "pending" : "initial";
+    }
     if (!client || !policy) {
       this.callbacks.changed();
       return Promise.resolve();
@@ -203,9 +215,14 @@ export class DraftGatewayState {
         this.#applyCloudProfiles(placeCatalog.profiles);
         this.#suggestedProfilesValue = placeCatalog.suggestedProfiles;
         this.#cloudProfilesReadyValue = true;
+        if (placeCatalog.suggestedProfiles.some((suggestion) => suggestion.checking)) {
+          this.#scheduleSuggestionCheck();
+        }
       })
       .catch(() => {
-        if (this.#cloudProfileRequest === request) {
+        if (this.#cloudProfileRequest === request && options.background) {
+          this.#scheduleSuggestionCheck();
+        } else if (this.#cloudProfileRequest === request) {
           this.#cloudProfileStatus = "error";
           this.#scheduleCloudProfileRetry();
         }
@@ -220,6 +237,8 @@ export class DraftGatewayState {
   }
 
   #retireCloudProfiles() {
+    globalThis.clearTimeout(this.#suggestionCheckTimer);
+    this.#suggestionCheckTimer = undefined;
     this.#cloudProfileRequest = undefined;
     this.#cloudProfileArgs = [];
     this.#cloudProfileStatus = "initial";
@@ -686,6 +705,23 @@ export class DraftGatewayState {
     } else {
       this.callbacks.onCloudState(null);
     }
+  }
+
+  #scheduleSuggestionCheck() {
+    if (
+      this.#suggestionCheckTimer ||
+      this.#suggestionCheckAttempt >= SUGGESTION_CHECK_MAX_ATTEMPTS ||
+      !this.#gatewayConnectedValue
+    ) {
+      return;
+    }
+    this.#suggestionCheckAttempt += 1;
+    this.#suggestionCheckTimer = globalThis.setTimeout(() => {
+      this.#suggestionCheckTimer = undefined;
+      if (this.#gatewayConnectedValue && this.#cloudProfileStatus === "complete") {
+        void this.#readCloudProfiles(this.#cloudProfileInput(), { background: true });
+      }
+    }, SUGGESTION_CHECK_DELAY_MS);
   }
 
   #resetCloudProfileRetry() {

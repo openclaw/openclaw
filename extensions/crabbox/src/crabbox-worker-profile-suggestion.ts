@@ -105,7 +105,12 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
   warn: (message: string) => void;
 }): WorkerProfileSuggestionsDiscovery {
   let cached: Promise<BackendCatalog | undefined> | undefined;
-  const readiness = new Map<string, { result: Promise<string | undefined>; expiresAt?: number }>();
+  type Readiness = {
+    result: Promise<string | undefined>;
+    settled?: { reason: string | undefined };
+    expiresAt?: number;
+  };
+  const readiness = new Map<string, Readiness>();
 
   const discover = async (): Promise<BackendCatalog | undefined> => {
     const binary = findCrabboxBinary({ pathEnv: process.env.PATH });
@@ -231,10 +236,11 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
   const checkReadiness = (binary: string, provider: string) => {
     const existing = readiness.get(provider);
     if (existing && (existing.expiresAt === undefined || Date.now() < existing.expiresAt)) {
-      return existing.result;
+      return existing;
     }
-    const entry: { result: Promise<string | undefined>; expiresAt?: number } = {
+    const entry: Readiness = {
       result: checkBackend(binary, provider).then((reason) => {
+        entry.settled = { reason };
         if (reason) {
           entry.expiresAt = Date.now() + NOT_READY_RECHECK_MS;
         }
@@ -242,7 +248,7 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
       }),
     };
     readiness.set(provider, entry);
-    return entry.result;
+    return entry;
   };
 
   return async ({ refresh, profiles, id: requestedId }) => {
@@ -271,8 +277,14 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
     }
     return await Promise.all(
       visible.map(async ({ id, provider, suggestion }) => {
-        const unavailableReason = await checkReadiness(catalog.binary, provider);
+        const check = checkReadiness(catalog.binary, provider);
         const result: SuggestedWorkerProfile = Object.assign({ id }, suggestion);
+        if (requestedId === undefined && !check.settled) {
+          result.unavailableReason = "Checking backend…";
+          result.checking = true;
+          return result;
+        }
+        const unavailableReason = await check.result;
         if (unavailableReason) {
           result.unavailableReason = unavailableReason;
         }

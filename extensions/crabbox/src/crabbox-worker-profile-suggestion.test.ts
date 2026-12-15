@@ -115,8 +115,18 @@ function fixture(config: unknown = coordinatorConfig) {
   vi.spyOn(binaryDiscovery, "findCrabboxBinary").mockReturnValue(
     config === null ? undefined : "/fixture/crabbox",
   );
-  const discover = createCrabboxProfileSuggestionsDiscovery({ warn });
-  return { discover, runCommand, warn };
+  const listing = createCrabboxProfileSuggestionsDiscovery({ warn });
+  const discover: typeof listing = async (params) => {
+    let suggestions = await listing(params);
+    for (let attempt = 0; attempt < 20 && suggestions.some(({ checking }) => checking); attempt++) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      suggestions = await listing({ ...params, refresh: false });
+    }
+    return suggestions;
+  };
+  return { discover, listing, runCommand, warn };
 }
 
 function isOk(report: unknown) {
@@ -372,4 +382,41 @@ it("advertises only operating systems that keep a size within the option limit",
   const [hetzner] = await discover({ profiles: {} });
   expect(hetzner?.machines).toHaveLength(64);
   expect(hetzner?.operatingSystems?.map(({ id }) => id)).toEqual(["linux"]);
+});
+
+it("lists unfinished backend checks as checking without waiting for them", async () => {
+  const { listing, runCommand } = fixture();
+  let finishAws: (() => void) | undefined;
+  const fallback = runCommand.getMockImplementation()!;
+  runCommand.mockImplementation(async (argv, options) =>
+    argv[1] === "doctor" && argv[3] === "aws"
+      ? await new Promise<Awaited<ReturnType<typeof fallback>>>((resolve) => {
+          finishAws = () => resolve(fallback(argv, options));
+        })
+      : await fallback(argv, options),
+  );
+  const first = await listing({ profiles: {} });
+  expect(first.find(({ id }) => id === "aws")).toMatchObject({
+    unavailableReason: "Checking backend…",
+    checking: true,
+  });
+  await vi.waitFor(async () => {
+    const second = await listing({ profiles: {} });
+    expect(second.find(({ id }) => id === "hetzner")?.checking).toBeUndefined();
+    expect(second.find(({ id }) => id === "aws")?.checking).toBe(true);
+  });
+  finishAws!();
+  await vi.waitFor(async () => {
+    const third = await listing({ profiles: {} });
+    expect(third.find(({ id }) => id === "aws")).not.toHaveProperty("unavailableReason");
+  });
+});
+
+it("waits for the chosen backend's check when adopting it", async () => {
+  const { listing } = fixture();
+  const [daytona] = await listing({ profiles: {}, refresh: true, id: "daytona" });
+  expect(daytona).toMatchObject({
+    unavailableReason: "Daytona configured snapshot snap-1 is not active (state=inactive)",
+  });
+  expect(daytona).not.toHaveProperty("checking");
 });

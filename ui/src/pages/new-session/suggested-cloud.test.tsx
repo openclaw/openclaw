@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
 import { createMemo, createSignal } from "solid-js";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
@@ -208,3 +208,47 @@ it.each([
     expect(result.flow.error).toBeNull();
   },
 );
+
+it("rereads backends still being checked without holding configured profiles", async () => {
+  const later = Promise.withResolvers<unknown>();
+  let hold = false;
+  let heldReads = 0;
+  const { gateway } = createDraftFixture({
+    methods: ["environments.list"],
+    scopes: ["operator.admin", "operator.read", "operator.write"],
+    request: async (method) => {
+      if (method !== "environments.list") {
+        return {};
+      }
+      if (!hold) {
+        return {
+          environments: [],
+          profiles: [profile],
+          suggestedProfiles: [
+            {
+              id: "hetzner",
+              providerId: "crabbox",
+              unavailableReason: "Checking backend…",
+              checking: true,
+            },
+          ],
+        };
+      }
+      heldReads += 1;
+      return await later.promise;
+    },
+  });
+  await gateway.refreshCloudProfiles();
+  hold = true;
+  expect(gateway.cloudProfilesPending).toBe(false);
+  await vi.waitFor(() => expect(heldReads).toBe(1), { timeout: 5_000 });
+  expect(gateway.cloudProfilesPending).toBe(false);
+  later.resolve({
+    environments: [],
+    profiles: [profile],
+    suggestedProfiles: [{ id: "hetzner", providerId: "crabbox" }],
+  });
+  await vi.waitFor(() =>
+    expect(gateway.suggestedProfiles).toEqual([{ id: "hetzner", providerId: "crabbox" }]),
+  );
+});
