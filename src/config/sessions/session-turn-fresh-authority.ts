@@ -7,7 +7,6 @@ import {
 } from "./session-source-authority.js";
 import type { SessionTurnPlan } from "./session-turn.types.js";
 
-/** Accept fresh-message transaction facts before retaining their final commit guards. */
 export function acceptSessionTurnFreshAuthority(
   facts: Record<string, unknown>,
   sources: readonly (PreparedSessionSourceAuthority | undefined)[],
@@ -34,7 +33,6 @@ export function acceptSessionTurnFreshAuthority(
   }
 }
 
-/** Prepare fresh invitation facts alongside the authority retained for their commit. */
 export function prepareSessionTurnMention(
   append: SessionTurnPlan["options"]["messages"][number],
   hooks: SessionTranscriptTurnMessageAppend["workerPreparation"],

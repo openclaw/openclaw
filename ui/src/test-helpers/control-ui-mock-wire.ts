@@ -5,7 +5,6 @@ export type ControlUiMockRequestFrame = {
   type?: unknown;
 };
 
-// Serialized into the mock browser transport without module dependencies.
 export function parseControlUiMockRequestFrame(
   raw: string | ArrayBufferLike | Blob | ArrayBufferView,
 ): ControlUiMockRequestFrame | null {

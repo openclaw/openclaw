@@ -87,7 +87,6 @@ function createV17PublicationState(options: { populated?: boolean; deferred?: bo
         legacy.exec(`ALTER TABLE ${table} DROP COLUMN requester_authority_json;`);
       }
     }
-    // Authority migration adds columns without inspecting receipt status.
     legacy.exec(`INSERT INTO github_publication_requests (
           request_id, idempotency_key, request_digest, session_id, session_key, agent_id,
           worktree_id, repository_fingerprint, identity_source, identity_profile_id,
@@ -139,8 +138,6 @@ describe("GitHub publication requester authority schema migration", () => {
       configPath: path.join(options.env.OPENCLAW_STATE_DIR, "openclaw.json"),
       role: "gateway",
     });
-    // v2026.9.4 holds this file alongside its retired SQLite coordinator; it
-    // does not know the replacement external sidecar.
     fs.mkdirSync(path.dirname(projectionPath), { recursive: true });
     fs.writeFileSync(projectionPath, previousOwner, { flag: "wx" });
     try {

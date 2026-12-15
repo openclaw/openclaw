@@ -27,7 +27,6 @@ suite.define(() => {
   it("rejects descendant requests before network I/O in strict, scripts, and mode transitions", async (test) => {
     const received: string[] = [];
     const forbidden = createDeferred<never>();
-    // Observe the rejection even if fixture startup fails before the first race.
     void forbidden.promise.catch(() => {});
     const receiver = createServer((request, response) => {
       received.push(request.url ?? "");

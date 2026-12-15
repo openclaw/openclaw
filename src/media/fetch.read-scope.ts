@@ -17,7 +17,6 @@ export async function withMediaReadScope<T extends MediaReadOptions, R>(
   if (!captureChannelReadScope() && !options.assertCurrent) {
     return await run(options);
   }
-  // Keep request cancellation active through MIME detection, publication, and retries.
   return await withChannelReadAuthority(
     options.assertCurrent ?? (() => {}),
     async () => {

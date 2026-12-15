@@ -1,5 +1,3 @@
-// Temporary #174343 OAuth upgrade dead-end repair; remove after 2026-11-29 with
-// Doctor compat record doctor-pre-july-retired-state.
 import * as childProcess from "node:child_process";
 import { createDecipheriv, hash } from "node:crypto";
 import fs from "node:fs";
@@ -38,11 +36,8 @@ const LEGACY_OAUTH_SECRET_KEYCHAIN_ACCOUNT = "oauth-profile-master-key";
 const LEGACY_OAUTH_SECRET_KEY_FILE_NAME = "auth-profile-secret-key";
 
 type LegacyOAuthSecretMaterial = {
-  /** OAuth access token from the legacy sidecar. */
   access?: string;
-  /** OAuth refresh token from the legacy sidecar. */
   refresh?: string;
-  /** Optional OpenID Connect id token from the legacy sidecar. */
   idToken?: string;
 };
 
@@ -124,7 +119,6 @@ function readLegacyMacOAuthSecretKeychainKey(params: {
   allowKeychainPrompt?: boolean;
   env: NodeJS.ProcessEnv;
 }): string | undefined {
-  // The security CLI has no no-UI lookup; unattended Doctor must not trigger a Keychain prompt.
   if (
     process.platform !== "darwin" ||
     params.allowKeychainPrompt === false ||
@@ -134,9 +128,6 @@ function readLegacyMacOAuthSecretKeychainKey(params: {
     return undefined;
   }
   try {
-    // Read-only compatibility for #79006 sidecar OAuth profiles. Do not add
-    // writes, creation, prompts, or new OS-level Keychain integrations here.
-    // Doctor alone reads this retired source while importing into SQLite.
     return childProcess
       .execFileSync(
         "security",
@@ -183,8 +174,6 @@ function loadLegacyOAuthSidecarMaterial(params: {
     ): LegacyOAuthSecretMaterial | null => {
       let plaintext: Buffer;
       try {
-        // Legacy #79006 compatibility: existing sidecars were encrypted with this
-        // SHA-256 key derivation, so changing it would strand affected users.
         const decipher = createDecipheriv(
           LEGACY_OAUTH_SECRET_ALGORITHM,
           hash("sha256", `openclaw:auth-profile-oauth:${seed}`, "buffer"),

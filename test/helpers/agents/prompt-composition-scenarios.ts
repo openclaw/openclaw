@@ -1,4 +1,3 @@
-// Prompt composition scenarios build reusable agent prompt fixtures.
 import fs from "node:fs/promises";
 import {
   buildBootstrapBudgetState,
@@ -177,7 +176,6 @@ async function createBootstrapWarningScenario(workspaceDir: string): Promise<str
   });
 }
 
-/** Create a temp workspace with prompt composition context files. */
 async function createWorkspaceWithPromptCompositionFiles(): Promise<string> {
   const workspaceDir = await makeTempWorkspace("openclaw-prompt-cache-");
   await writeWorkspaceFile({
@@ -204,7 +202,6 @@ async function createWorkspaceWithPromptCompositionFiles(): Promise<string> {
   return workspaceDir;
 }
 
-/** Create all prompt composition scenarios plus cleanup handles. */
 export async function createPromptCompositionScenarios() {
   const workspaceDir = await createWorkspaceWithPromptCompositionFiles();
   const warningWorkspaceDir = await makeTempWorkspace("openclaw-prompt-cache-warning-");

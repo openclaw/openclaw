@@ -36,7 +36,6 @@ vi.mock("./owner-approval.ts", () => ({
 }));
 
 let status: { channel: string; owner: boolean; clawId: string };
-// Admission re-reads status and people; `resume` is only reached through that check.
 const fakeClient = (gatewayUrl = "ws://127.0.0.1:18789") =>
   ({
     gatewayUrl,
@@ -77,7 +76,7 @@ async function bound(client = fakeClient()) {
   const g = fakeGateway(client);
   dispose = bindOwnerApproval(g.gateway, vi.fn(), vi.fn(), vi.fn());
   await vi.waitFor(() => expect(held.owners).toHaveLength(1));
-  return { ...g, client, first: held.owners[0]! };
+  return { set: g.set, client, first: held.owners[0]! };
 }
 
 describe("owner approval reader lifetime", () => {

@@ -52,8 +52,6 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
   const runtimeModel = runtimeHandle
     ? attachModelProviderRuntimePluginHandle(params.model, runtimeHandle)
     : params.model;
-  // Plugin stream factories may capture model headers, so construction is the
-  // last safe boundary for providers that do not expose the host fetch seam.
   const pluginModel = unwrapModelHeaderSentinelsForProviderEgress(
     runtimeModel,
     "plugin provider stream construction",
@@ -123,8 +121,6 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
           );
         }
       : providerWrappedStreamFn;
-  // Register custom APIs only after a concrete stream exists, so later callers
-  // can route by model.api without reloading provider runtime hooks.
   if (apiRegistry) {
     ensureCustomApiRegistered(apiRegistry, runtimeModel.api, preparedStreamFn);
   }

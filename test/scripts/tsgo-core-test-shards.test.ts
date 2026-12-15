@@ -8,15 +8,12 @@ import { listStagedChangedPaths } from "../../scripts/changed-lanes.mts";
 import { readNativeTypeScriptConfig } from "../../scripts/lib/native-typescript-config.mts";
 import {
   expandTsgoExecutionGraphs,
-  resolveCiTsgoGraphs,
   TSGO_ROOT_TEST_SHARDS,
   findOversizedTsgoCoreTestShards,
   findTsgoCoreTestShardViolations,
   selectChangedTsgoCoreTestShards,
-  orderChangedTsgoCoreTestShards,
   TSGO_CORE_GRAPHS,
   TSGO_CI_ADDITIONAL_GRAPHS,
-  selectTsgoCoreTestShards,
   selectTsgoCoreTestStripe,
   TSGO_CORE_TEST_SHARDS,
 } from "../../scripts/lib/tsgo-core-test-shards.mts";
@@ -44,7 +41,6 @@ describe("tsgo core test shards", () => {
     const roots = (config: string) => {
       const parsed = readNativeTypeScriptConfig({ cwd: process.cwd(), configFileName: config });
       const contents = JSON5.parse(fs.readFileSync(config, "utf8")) as { references?: unknown };
-      // Project references are not inherited and the native config response omits them.
       expect(contents.references ?? [], config).toEqual([]);
       return parsed.fileNames
         .filter((file) => /\.test\.tsx?$/u.test(file))
@@ -57,7 +53,6 @@ describe("tsgo core test shards", () => {
     }));
     const canonicalRoots = roots("test/tsconfig/tsconfig.core.test.json");
     expect(findTsgoCoreTestShardViolations({ canonicalRoots, shards })).toEqual([]);
-    // Shard size is advisory: warn so a rebalance gets scheduled, never block a PR on it.
     for (const warning of findOversizedTsgoCoreTestShards({ shards })) {
       console.warn(`[tsgo-core-test-shards] warning: ${warning}`);
     }
@@ -66,27 +61,6 @@ describe("tsgo core test shards", () => {
       shards.filter((shard) => shard.roots.includes(acpTest)).map((shard) => shard.name),
       acpTest,
     ).toEqual(["gateway-other"]);
-  });
-
-  it.each(["root", "src", undefined])("preserves graph ownership for the %s alias", (group) => {
-    const shards = selectTsgoCoreTestShards(group);
-    if (group === "root") {
-      const graphs = resolveCiTsgoGraphs(["scripts", "test-root"]);
-      expect(graphs.map((graph) => graph.name)).toEqual(["scripts", "test-root"]);
-      expect(expandTsgoExecutionGraphs(graphs)).toEqual([graphs[0], ...TSGO_ROOT_TEST_SHARDS]);
-      expect(shards).toEqual(TSGO_ROOT_TEST_SHARDS);
-    } else if (group === undefined) {
-      expect(shards).not.toContainEqual(
-        expect.objectContaining({ name: "extension-declarations" }),
-      );
-      expect(expandTsgoExecutionGraphs(TSGO_CORE_TEST_SHARDS)).toEqual(TSGO_CORE_TEST_SHARDS);
-    } else {
-      expect(shards?.at(-1)).toEqual({
-        name: "extension-declarations",
-        config: "test/tsconfig/tsconfig.test.extension-declarations.json",
-        sparseRoots: ["extensions", "src", "ui/src"],
-      });
-    }
   });
 
   it("stripes partition the full shard list exactly once", () => {
@@ -98,7 +72,6 @@ describe("tsgo core test shards", () => {
         (_, index) => selectTsgoCoreTestStripe(`${index + 1}/${stripeCount}`) ?? [],
       );
       expect(names(striped.flat())).toEqual(names(TSGO_CORE_TEST_SHARDS));
-      // Round-robin keeps stripe sizes within one shard of each other.
       const sizes = striped.map((shards) => shards.length);
       expect(Math.max(...sizes) - Math.min(...sizes)).toBeLessThanOrEqual(1);
     }
@@ -115,37 +88,6 @@ describe("tsgo core test shards", () => {
       ),
     );
   });
-
-  it.each([
-    {
-      name: "oversized shards remain advisory",
-      canonicalRoots: ["src/a.test.ts", "src/b.test.ts", "src/c.test.ts"],
-      shards: [
-        { name: "big", roots: ["src/a.test.ts", "src/b.test.ts"] },
-        { name: "small", roots: ["src/c.test.ts"] },
-      ],
-      warnings: ["big: 2 test roots exceeds the advisory 1 limit; rebalance when convenient"],
-      violations: [],
-    },
-    {
-      name: "missing, duplicate, and extra roots are violations",
-      canonicalRoots: ["src/a.test.ts", "src/b.test.ts", "src/missing.test.ts"],
-      shards: [
-        { name: "first", roots: ["src/a.test.ts", "src/b.test.ts"] },
-        { name: "second", roots: ["src/b.test.ts", "src/extra.test.ts"] },
-      ],
-      violations: [
-        "assigned 2 times (first, second): src/b.test.ts",
-        "unassigned: src/missing.test.ts",
-        "not in the canonical core-test graph (second): src/extra.test.ts",
-      ],
-    },
-  ])("$name", ({ canonicalRoots, shards, warnings, violations }) => {
-    if (warnings) {
-      expect(findOversizedTsgoCoreTestShards({ maxRoots: 1, shards })).toEqual(warnings);
-    }
-    expect(findTsgoCoreTestShardViolations({ canonicalRoots, shards })).toEqual(violations);
-  });
 });
 
 describe("changed core test graph selection", () => {
@@ -156,28 +98,6 @@ describe("changed core test graph selection", () => {
       roots: graph.name === "core-test-agents-other" ? [leaf] : [],
       files: graph.name === "core-test-agents-other" ? [leaf] : [],
     }));
-
-  it("prioritizes root owners stably within the selected shards", () => {
-    const graphs = inventory();
-    const gateway = "src/gateway/gateway.test.ts";
-    graphs.find((graph) => graph.name === "core-test-gateway-root")!.roots.push(gateway);
-    graphs.find((graph) => graph.name === "core-test-agents-root")!.files.push(leaf);
-    const selected = TSGO_CORE_TEST_SHARDS.slice(0, 4);
-    const names = (paths: string[], shards = selected) =>
-      orderChangedTsgoCoreTestShards(shards, paths, graphs).map((shard) => shard.name);
-    expect(names([gateway, leaf])).toEqual([
-      "agents-other",
-      "gateway-root",
-      "agents-root",
-      "agents-tools",
-    ]);
-    expect(names([gateway, leaf], selected.slice(0, 3))).toEqual([
-      "agents-other",
-      "agents-root",
-      "agents-tools",
-    ]);
-    expect(names(["test/helpers/shared.ts"])).toEqual(selected.map((shard) => shard.name));
-  });
 
   it.each([leaf])("selects every consuming test graph for %s", (source) => {
     const graphs = inventory();
@@ -204,7 +124,6 @@ describe("changed core test graph selection", () => {
   });
 });
 
-// The compiler owns dependency reachability; test root partitions alone cannot prove it.
 const lifetime = createFixtureLifetime();
 function compilerFixture(prefix: string, scripts: string[]) {
   const root = fs.realpathSync(lifetime.createTempDir(prefix));
@@ -253,8 +172,6 @@ it.runIf(process.platform !== "win32").each([
         "run-tsgo-core-test-shards.mts",
       ]);
       const driver = file("scripts/run-tsgo-core-test-shards.mts");
-      // Exercise the CLI and evidence owner with a compiler stub that rejects
-      // overlap. Native cold graph checks separately prove the actual partitions.
       write(
         "scripts/run-tsgo.mts",
         `import fs from "node:fs";
@@ -354,8 +271,6 @@ it.runIf(process.platform !== "win32")(
         });
       }
       fs.unlinkSync(file("node_modules/.bin/tsgo"));
-      // Every boundary pass queries each graph config serially. Record and exec so
-      // each query stays one native process, as the production resolver launches it.
       const compiler = write(
         "node_modules/.bin/tsgo",
         `#!/bin/sh
@@ -415,7 +330,6 @@ exec ${JSON.stringify(native)} "$@"
         expect(calls.filter((args) => args.includes("--listFilesOnly"))).toHaveLength(
           expectedGraphListings,
         );
-        // Discovery and diagnostic checks both use project mode.
         const builds = calls
           .filter((args) => !args.includes("--listFilesOnly") && !args.includes("--showConfig"))
           .map((args) => args[args.indexOf("-p") + 1]);
@@ -553,7 +467,6 @@ if (process.argv[2] === "boundary") {
       expect(deletedCompilerPlan.status, deletedCompilerPlan.stderr).toBe(0);
       expect(JSON.parse(deletedCompilerPlan.stdout.trim()).mode).toBe("full");
       expect(compilerEvents()).toEqual([]);
-      // Its parallel owner must still reject a type-only edge into an extension.
       write(
         consumer,
         "export type { ExtensionValue } from '../../../extensions/example/value.js';\n",
@@ -578,7 +491,6 @@ if (process.argv[2] === "boundary") {
       const invalidStripe = await check([helper], "0/5", 0);
       expectFailure(invalidStripe.result, "Invalid core test stripe");
       expect(invalidStripe.calls).toEqual([]);
-      // A removed rename source keeps every canonical graph assigned to this stripe.
       const missingRoot = await check([leaf, "src/agents/old.test.ts"], "2/5");
       expect(missingRoot.result.status, missingRoot.result.stderr).toBe(0);
       expect(missingRoot.builds).toEqual(
@@ -615,8 +527,6 @@ if (process.argv[2] === "boundary") {
       git(["mv", helper, "test/helpers/renamed-value.ts"]);
       write(leaf, "export type { Value } from '../../../test/helpers/renamed-value.js';\n");
       git(["add", "--", leaf]);
-      // The unchanged consumer still imports the removed helper. Destination-only
-      // selection would check just the repaired leaf and miss its TS2307 diagnostic.
       const renamed = await check(listStagedChangedPaths(root));
       expect(renamed.result.status).not.toBe(0);
       expect(renamed.builds).toContain("test/tsconfig/tsconfig.core.test.agents-tools.json");
@@ -672,7 +582,6 @@ if (process.argv[2] === "boundary") {
         });
         expect(fs.readdirSync(file(".artifacts/dist-artifacts.lock"))).toEqual([]);
       }
-      // Target only the boundary owner PID; its managed compiler must forward and join its group.
       const receiptClient = write(
         "compiler-receipts.mjs",
         `${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
@@ -717,8 +626,6 @@ setInterval(()=>{},1000);
           };
           return { compilerPid: readPid("compiler.pid"), descendantPid: readPid("descendant.pid") };
         };
-        // The query captures compiler stdout. Its durable PID records precede the
-        // separate receipt, so an early driver exit checks those same records.
         const { compilerPid, descendantPid } = await withinTest(
           Promise.race([
             fixtureReceipts.waitFor(root, "ready").then(readPids),

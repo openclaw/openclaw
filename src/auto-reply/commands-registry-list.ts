@@ -27,7 +27,6 @@ export function listChatCommands(params?: {
   return commands;
 }
 
-/** Applies config feature flags to command keys that can be operator-disabled. */
 export function isCommandEnabled(cfg: OpenClawConfig, commandKey: string): boolean {
   return commandKey === "config" ||
     commandKey === "mcp" ||

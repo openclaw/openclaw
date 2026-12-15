@@ -21,6 +21,7 @@ import {
   readStagedSessionTranscriptAuthority,
 } from "./session-transcript-authority.js";
 import type { SessionTranscriptAuthorityReceipt } from "./session-transcript-authority.types.js";
+import type { TranscriptIndexProgress } from "./session-transcript-index-maintenance.js";
 import {
   isSessionTranscriptIndexReady,
   publishSessionTranscriptIndexReady,
@@ -57,9 +58,15 @@ export type TranscriptProjectionRebuildOperations = {
   };
 };
 
+type ProjectionStatus = ReturnType<typeof maintainSessionTranscriptIndexStatus>;
+
 export type TranscriptProjectionPublicationOperations = TranscriptProjectionRebuildOperations & {
-  preflight: { input: undefined; output: ReturnType<typeof maintainSessionTranscriptIndexStatus> };
-  sweep: { input: undefined; output: ReturnType<typeof maintainSessionTranscriptIndexStatus> };
+  preflight: {
+    input: undefined;
+    output: TranscriptIndexProgress & { hasPending: boolean };
+  };
+  listPendingSessions: { input: undefined; output: ProjectionStatus };
+  sweep: { input: undefined; output: ProjectionStatus };
 };
 
 export type ProjectionPublisher = Pick<
@@ -67,10 +74,8 @@ export type ProjectionPublisher = Pick<
   "execute"
 >;
 
-/** The canonical agent executor lends its connection for each bounded publication. */
 export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorkerDatabaseContext) {
   const db = context.database;
-  // Incognito rebuild callers expose no global maintenance commands or results.
   function execute(
     command: SqliteWorkerCommand<TranscriptProjectionRebuildOperations>,
   ): TranscriptProjectionRebuildOperations[keyof TranscriptProjectionRebuildOperations]["output"];
@@ -81,12 +86,21 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
     command: SqliteWorkerCommand<TranscriptProjectionPublicationOperations>,
   ): TranscriptProjectionPublicationOperations[keyof TranscriptProjectionPublicationOperations]["output"] {
     backend.assertOpen();
-    if (command.type === "preflight" || command.type === "sweep") {
+    if (
+      command.type === "preflight" ||
+      command.type === "listPendingSessions" ||
+      command.type === "sweep"
+    ) {
+      const statusReply = (status: ProjectionStatus) => {
+        if (command.type !== "preflight") {
+          return status;
+        }
+        const { sessionIds, ...progress } = status;
+        return { ...progress, hasPending: sessionIds.length > 0 };
+      };
       if (isSessionTranscriptIndexReady(context.databasePath)) {
-        return { sessionIds: [], hasMore: false, traversalComplete: true };
+        return statusReply({ sessionIds: [], hasMore: false, traversalComplete: true });
       }
-      // Derived maintenance has no prepared row or publication facts. Admit the whole
-      // bounded effect, then reread rows without waiting for the host under a write lock.
       context.admit("transaction");
       context.admit("commit");
       let entered = false;
@@ -96,10 +110,13 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
             db,
             () => {
               entered = true;
-              return maintainSessionTranscriptIndexStatus(db);
+              return maintainSessionTranscriptIndexStatus(db, command.type === "preflight");
             },
             {
-              operationLabel: `sessions.transcript-index.${command.type}`,
+              operationLabel:
+                command.type === "sweep"
+                  ? "sessions.transcript-index.sweep"
+                  : "sessions.transcript-index.preflight",
               beginLockFailureReporting: "suppress",
             },
           );
@@ -107,13 +124,12 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
         if (!status.hasMore && status.sessionIds.length === 0) {
           publishSessionTranscriptIndexReady(db, context.databasePath);
         }
-        return status;
+        return statusReply(status);
       } catch (error) {
         if (entered || !isSqliteLockError(error)) {
           throw error;
         }
-        // The existing drain yields and obtains fresh grants on its next attempt.
-        return { sessionIds: [], hasMore: true, traversalComplete: false };
+        return statusReply({ sessionIds: [], hasMore: true, traversalComplete: false });
       }
     }
     return withSqlitePostCommitPublications(db, () =>

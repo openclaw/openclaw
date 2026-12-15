@@ -1,4 +1,3 @@
-// markdown-it 15 keeps its quote-aware HTML grammar private; both parser consumers share its exact grammar here.
 const MARKDOWN_HTML_TAG_RE =
   // oxlint-disable-next-line eslint/no-control-regex -- Preserve markdown-it's exact ASCII control-byte exclusion.
   /^(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:\s*=\s*(?:[^"'=<>`\x00-\x20]+|'[^']*'|"[^"]*"))?)*\s*\/?>|<\/[A-Za-z][A-Za-z0-9-]*\s*>|<!---?>|<!--(?:[^-]|-[^-]|--[^>])*-->|<\?[\s\S]*?\?>|<![A-Za-z][^>]*>|<!\[CDATA\[[\s\S]*?\]\]>)/;
@@ -16,7 +15,6 @@ export type HtmlTagToken = {
   selfClosing: boolean;
 };
 
-/** Tokenizes valid open/close HTML tags with Markdown-It's quote-aware grammar. */
 export function* tokenizeHtmlTags(html: string): Generator<HtmlTagToken> {
   let cursor = 0;
   while (cursor < html.length) {
@@ -42,8 +40,6 @@ export function* tokenizeHtmlTags(html: string): Generator<HtmlTagToken> {
       nameEnd += 1;
     }
     const name = raw.slice(closing ? 2 : 1, nameEnd).toLowerCase();
-    // Consume comments, declarations, CDATA, and processing instructions as
-    // whole Markdown-It HTML constructs without exposing tag-shaped contents.
     if (!name) {
       cursor = end;
       continue;

@@ -51,7 +51,6 @@ it("rechecks invited question, process and companion access at their final respo
       await membership("add", bob.id);
       expect(await getQuestion()).toMatchObject({ question: { id: questionId } });
       expect((await listQuestions()).questions.map(({ id }) => id)).toContain(questionId);
-      // Session-only guests keep requester-only question access even when invited.
       await expect(
         gateway.client.request("question.get", { id: questionId }, { signal }),
       ).rejects.toThrow();

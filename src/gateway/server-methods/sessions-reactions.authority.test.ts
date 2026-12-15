@@ -51,35 +51,33 @@ it("lists and commits member reactions without caller-thread SQL", () =>
     expect(exec).not.toHaveBeenCalled();
   }));
 
-it("awaits membership preparation and rejects failed or revoked preparations", () =>
+it("reads membership at request start and rejects failed or revoked reads", () =>
   withReactionState(async () => {
     await seedSession({ visibility: "read-only" });
     addSessionMember(transcriptScope, { identityId: "alice", addedBy: "owner" });
     const messageId = await appendMessage();
     const requestContext = context();
     await listReactions(client("alice"), requestContext);
-    const projection = getSessionRowProjection(requestContext)!;
-    const prepare = projection.prepareMembership.bind(projection);
+    const prepare = sharingPreparation.prepareSessionMutationFacts;
     for (const outcome of ["ready", "rejected", "profile-changed"] as const) {
       const reactor = client("alice");
       const gate = reactionGate();
       const preparation = vi
-        .spyOn(projection, "prepareMembership")
-        .mockImplementationOnce(async () => {
+        .spyOn(sharingPreparation, "prepareSessionMutationFacts")
+        .mockImplementationOnce(async (params) => {
           await gate.wait();
           if (outcome === "rejected") {
-            throw new Error("membership reader unavailable");
+            throw new sharingPreparation.SessionMutationFactsUnavailableError();
           }
-          await prepare();
+          return await prepare(params);
         });
       const read = vi.spyOn(transcriptReaders, "readSessionMessageByIdAsync");
-      sessionChanges.emit({ agentId: "main", sessionKey, factsInvalidated: true });
       const pending = setReaction(messageId, {}, reactor, requestContext);
       try {
         await awaitGateBeforeSettlement(
           gate.entered,
           pending,
-          "reaction skipped membership preparation",
+          "reaction skipped its membership read",
         );
         expect(read).not.toHaveBeenCalled();
         if (outcome === "profile-changed") {
@@ -187,3 +185,22 @@ it.each(["private", "previously-absent"] as const)(
       }
     }),
 );
+
+it("requires suggest or send membership for ceiling-role reactions", () =>
+  withReactionState(async () => {
+    const cfg = roleConfig("view");
+    cfg.gateway!.roles!.definitions["test-role"]!.sessions = {
+      others: "invited",
+      maxInvitedAccess: "send",
+    };
+    const requestContext = context(cfg);
+    for (const access of ["read", "suggest", "send"] as const) {
+      const key = `agent:main:reaction-level-${access}`;
+      const scope = await seedSession({ visibility: "read-only", sessionId: access }, key);
+      addSessionMember(scope, { identityId: "alice", addedBy: "owner", access });
+      const messageId = await appendMessage(undefined, scope);
+      expect(
+        (await setReaction(messageId, { sessionKey: key }, client("alice"), requestContext))[0],
+      ).toBe(access !== "read");
+    }
+  }));

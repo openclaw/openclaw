@@ -6,7 +6,6 @@ import { resolveSandboxConfigForAgent } from "./config.js";
 import { hashTextSha256 } from "./hash.js";
 import type { resolveSandboxRuntimeStatus } from "./runtime-status.js";
 
-/** Resolve existing namespace policy without creating a workspace or a runtime. */
 export async function resolveSandboxSession(params: {
   skillsSnapshot?: Pick<SkillSnapshot, "librarySelections">;
   config?: OpenClawConfig;
@@ -29,27 +28,18 @@ export async function resolveSandboxSession(params: {
     agentId: runtime.agentId,
     childSessionKey: rawSessionKey,
   });
-  // An attachment grant is session-owned. Give the child a dedicated runtime
-  // even when ordinary agent-scoped turns share one, so no sibling guest can
-  // inherit this session's protected projection.
   try {
     if ((await fs.stat(sessionAttachmentRoot)).isDirectory()) {
       runtime.isolationSubject = { kind: "session", sessionKey: rawSessionKey };
     }
-  } catch {
-    // No attachment grant for this session.
-  }
+  } catch {}
   const librarySelections = params.skillsSnapshot?.librarySelections;
-  // Shared/agent sandboxes cannot expose one person's private bundles to another session,
-  // or replace bytes under an active revision. Selection changes get a separate runtime.
   if (librarySelections?.length) {
     runtime.isolationSubject = {
       kind: "session",
       sessionKey: `${rawSessionKey}:skills:${hashTextSha256(JSON.stringify(librarySelections))}`,
     };
   }
-  // Docker and browser backends replace shared scope keys with a literal name;
-  // agent scope lets the prepared isolation subject own every sandbox resource.
   const cfg = runtime.sandboxRequired
     ? { ...configured, scope: "agent" as const, workspaceAccess: runtime.workspaceAccess }
     : librarySelections?.length

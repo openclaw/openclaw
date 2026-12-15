@@ -8,7 +8,6 @@ import {
   SignatureAlgorithm,
 } from "werift";
 
-// Deliver datagrams asynchronously, without opening sockets or gathering ICE.
 function createTransport() {
   return {
     type: "udp",

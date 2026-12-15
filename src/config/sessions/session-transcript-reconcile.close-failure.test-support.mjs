@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { workerData } from "node:worker_threads";
-const close = DatabaseSync.prototype.close;
+const close = Reflect.get(DatabaseSync.prototype, "close");
 let failed = false;
 DatabaseSync.prototype.close = function () {
   if (!failed && this.location() === workerData.databasePath) {

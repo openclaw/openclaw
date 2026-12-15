@@ -15,7 +15,6 @@ import { ChatModelControls } from "./chat-model-controls.tsx";
 
 type Props = Parameters<typeof ChatModelControls>[0];
 
-// Cold loading is covered by browser proof; these cases exercise the loaded controls.
 beforeAll(async () => {
   await Promise.all([
     import("./chat-model-picker-panel.tsx"),
@@ -24,7 +23,6 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  // jsdom has no Web Animations API; the browser suite owns motion proof.
   vi.stubGlobal("matchMedia", (query: string) =>
     createMediaQueryList(query, query === "(prefers-reduced-motion: reduce)"),
   );
@@ -358,6 +356,24 @@ it("refreshes saved and effective speed on a retained target when the frame chan
   expect(view.speed.getAttribute("aria-checked")).toBe("false");
 });
 
+it.each(["idle", "loading"] as const)(
+  "shows the current session effort without allowing edits while the catalog is %s",
+  async (status) => {
+    const view = await controls({ sessionRowCurrent: true });
+    const picker = view.effort.closest("details")!;
+    const pending = { hasSnapshot: false, status };
+    view.update({ modelCatalog: [], modelCatalogState: pending });
+    expect(picker.getAttribute("aria-hidden")).toBe("false");
+    expect(view.effort.textContent).toContain("High");
+    expect(view.effort.getAttribute("aria-disabled")).toBe("true");
+    expect(view.slider.disabled).toBe(true);
+    view.update({ modelCatalogState: { ...pending, retired: true } });
+    expect(picker.getAttribute("aria-hidden")).toBe("true");
+    view.update({ modelCatalogState: pending, sessionRowCurrent: false });
+    expect(picker.getAttribute("aria-hidden")).toBe("true");
+  },
+);
+
 it("keeps known effort visible but disabled until the same connection returns", async () => {
   const view = await controls({});
   const picker = view.container.querySelector<HTMLDetailsElement>(".chat-controls__effort-picker")!;
@@ -444,10 +460,9 @@ it("retains the Access selection without borrowing entitlement from another runt
   const caption = () => view.container.querySelector(".chat-controls__access-caption")?.textContent;
   const readToggle = () =>
     view.container.querySelector<HTMLInputElement>(".chat-controls__access-head input");
-  const toggle = readToggle()!;
-  expect(toggle.checked).toBe(true);
-  expect(caption()).toBeUndefined();
+  expect(readToggle()).toBeNull();
   view.update({ selectedAgentRuntime: "openclaw" });
+  const toggle = expectDefined(readToggle(), "Daybreak toggle");
   expect(toggle.checked).toBe(false);
   expect(caption()).toBeUndefined();
   view.update({ requestedAccessProgram: undefined });
@@ -467,8 +482,7 @@ it("retains the Access selection without borrowing entitlement from another runt
   view.update({ modelCatalogState: { hasSnapshot: true, status: "loading", retired: true } });
   expect(readToggle()).toBeNull();
   view.update({ requestedAccessProgram: "daybreak_red" });
-  expect(caption()).toBeUndefined();
-  expect(readToggle()?.checked).toBe(true);
+  expect(readToggle()).toBeNull();
   view.update({
     modelCatalogState: { hasSnapshot: true, status: "ready" },
     modelCatalog: [{ ...model, available: false }],

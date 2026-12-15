@@ -1,6 +1,3 @@
-// OpenClaw bundle MCP tools Docker harness.
-// Imports packaged dist modules so tool materialization is verified against the
-// npm tarball installed in the functional image.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -172,9 +169,6 @@ async function main() {
     });
     assert(denied.tools.length === 0, "expected tools.deny bundle-mcp to filter MCP tools");
 
-    // The disputed boundary on #76063 is what reaches the SDK as `customTools`,
-    // since that is the exact value serialized to the outbound provider request.
-    // Prove the live stdio probe survives materialization, policy, and session adaptation.
     const codingCustom = toToolDefinitions(coding.tools, undefined, undefined);
     const messagingCustom = toToolDefinitions(messaging.tools, undefined, undefined);
     const minimalCustom = toToolDefinitions(minimal.tools, undefined, undefined);

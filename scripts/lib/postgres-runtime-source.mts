@@ -1,4 +1,3 @@
-/** SQLite readers import the engine without needing its PostgreSQL constants. */
 export function generatePostgresRuntimeSource(
   exportName: string,
   values: Record<string, unknown>,

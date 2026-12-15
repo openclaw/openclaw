@@ -1,4 +1,3 @@
-// Native work observation only; loaded explicitly by the opt-in maintenance workload.
 import { appendFileSync } from "node:fs";
 import { StatementSync } from "node:sqlite";
 import { threadId, isMainThread } from "node:worker_threads";

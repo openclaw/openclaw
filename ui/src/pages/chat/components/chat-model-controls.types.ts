@@ -32,7 +32,6 @@ export type ChatModelControlsProps = {
   loading: boolean;
   modelCatalog: ModelCatalogEntry[];
   modelCatalogState: ChatModelCatalogState;
-  /** Lets a lazy route wrap catalog status without adding its read to Chat boot. */
   renderModelCatalogStatus?: (render: () => Element) => Element;
   modelOverrides?: Readonly<Record<string, string | null | undefined>>;
   modelSelectionLocked?: boolean;
@@ -51,6 +50,7 @@ export type ChatModelControlsProps = {
   sending: boolean;
   sessionKey: string;
   selectedSession: SessionsListResult["sessions"][number] | undefined;
+  sessionRowCurrent?: boolean;
   selectedAgentRuntime?: string;
   sessionsResult: SessionsListResult | null;
   stream: string | null;
@@ -59,7 +59,7 @@ export type ChatModelControlsProps = {
   thinkingSession?: ChatThinkingTarget;
   onFastModeSelect?: (value: ChatFastModeSelectValue, sessionKey: string) => unknown;
   onContextWindowSelect?: (value: string, sessionKey: string) => unknown;
-  onModelSetup?: () => void;
+  onModelSetup?: (provider?: string) => void;
   onProviderSettings?: (provider: string) => void;
   onModelPickerOpen?: () => unknown;
   onModelPickerOpenChange?: (open: boolean) => void;

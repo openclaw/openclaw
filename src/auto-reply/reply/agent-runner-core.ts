@@ -24,6 +24,7 @@ import {
   runAfterReplyOperationClear,
 } from "../../sessions/session-controller.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
+import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import {
   type DeliveryContext,
@@ -43,6 +44,7 @@ import type {
   ReplyAgentTurnContext,
   RuntimeFallbackAttempt,
 } from "./agent-runner-execution.types.js";
+import type { ReplyFailureAudience } from "./agent-runner-failure-audience.js";
 import {
   buildKnownAgentRunFailureReplyPayload,
   buildTerminalAgentRunFailureReplyPayload,
@@ -72,7 +74,6 @@ export function scheduleFollowupDrainAfterReplyOperationClear(params: {
 }): void {
   runAfterReplyOperationClear(params.operation, (admissionSessionId) => {
     const completedSessionId = params.operation.sessionId;
-    // Same-key sessions in other physical stores may retain their own dedupe mailbox.
     scheduleFollowupDrain(
       params.queueKey,
       params.runFollowup,
@@ -113,7 +114,6 @@ export function buildSilentFallbackFailurePayload(params: {
     }),
   );
   let primary = `⚠️ The configured model backend ${selected} produced no usable reply. `;
-  // Local skips retain old failure reasons, not evidence of a new backend attempt.
   if (
     selectedAttempts.length > 0 &&
     selectedAttempts.every((attempt) => attempt.code !== MODEL_FALLBACK_SKIPPED_CODE) &&
@@ -228,8 +228,6 @@ export async function resolveTerminalReplyDelivery(params: {
   if (sourceDelivery === "delivered") {
     return sourceDelivery;
   }
-  // Runtime facts can miss host-owned block/direct sends. Their terminal
-  // receipts still confirm delivery or retain custody before recovery.
   let pending =
     sourceDelivery === "pending" ||
     blockReplyPipeline?.hasRetryBlockedTerminalDelivery?.(minimumAssistantMessageIndex) === true;
@@ -258,7 +256,6 @@ export function resolveFallbackOriginModel(params: {
   fallbackStateEntry?: SessionEntry;
   runtimeModelSelection?: ModelRef;
 }): { provider: string; model: string; persistedAutoFallback: boolean } {
-  // Runtime-owned selection is not a fallback from the caller's nominal model.
   if (params.runtimeModelSelection) {
     return { ...params.runtimeModelSelection, persistedAutoFallback: false };
   }
@@ -312,7 +309,6 @@ export async function refreshSessionEntryFromStore(params: {
       undefined,
       params.reader,
     );
-    // Completion may refresh facts, but only admission can adopt a replacement generation.
     if (
       !latestEntry ||
       (params.expectedGeneration &&
@@ -344,6 +340,7 @@ export async function handleReplyAgentRunError(
     returnWithQueuedFollowupDrain: <T>(value: T) => T;
     sessionCtx: TemplateContext;
     config?: OpenClawConfig;
+    audience?: ReplyFailureAudience;
   },
 ): Promise<ReplyPayload | undefined> {
   const {
@@ -380,6 +377,7 @@ export async function handleReplyAgentRunError(
     config: context.config,
     sessionCtx,
     resolvedVerboseLevel,
+    audience: context.audience,
   });
   if (knownFailurePayload) {
     replyOperation.fail("run_failed", error);
@@ -393,8 +391,6 @@ export async function handleReplyAgentRunError(
     );
   }
   replyOperation.fail("run_failed", error);
-  // Keep the followup queue moving even when an unexpected exception escapes
-  // the run path; the caller still receives the original error.
   returnWithQueuedFollowupDrain(undefined);
   throw error;
 }
@@ -422,6 +418,7 @@ export async function cleanupReplyAgentRun(context: {
     typing,
   } = context;
 
+  markReplyRunStep(replyOperation, "source-admission-release");
   try {
     await releaseSourceAdmission?.();
   } catch (error) {
@@ -429,6 +426,7 @@ export async function cleanupReplyAgentRun(context: {
       `failed to release reply admission for ${sessionKey ?? "unknown"}: ${String(error)}`,
     );
   }
+  markReplyRunStep(replyOperation, "reply-operation-completion");
   if (shouldDrainQueuedFollowupsAfterClear) {
     scheduleFollowupDrainAfterReplyOperationClear({
       operation: replyOperation,
@@ -441,13 +439,10 @@ export async function cleanupReplyAgentRun(context: {
   }
   blockReplyPipeline?.stop();
   typing.markRunComplete();
-  // Early exits may never reach dispatcher onIdle, leaving typing's other half open.
-  // The typing controller seals cleanup, so repeated completion is safe.
   typing.markDispatchIdle();
 }
 
 export type RunReplyAgentParams = ReplyAgentTurnContext & {
-  /** Absent only for legacy callers, which retain fresh incoming-policy checks. */
   steeringIntent?: ReplySteeringIntent;
   queueKey: string;
   resolvedQueue: QueueSettings;

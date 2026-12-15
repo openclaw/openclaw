@@ -5,7 +5,6 @@ struct OpenClawIDNodeClock: Sendable {
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 }
 
-/// The FFI boundary must cancel pending operations when the losing deadline task is canceled.
 func openClawIDNodeDeadline<T: Sendable>(
     _ duration: Duration,
     clock: OpenClawIDNodeClock,
@@ -23,8 +22,6 @@ func openClawIDNodeDeadline<T: Sendable>(
     }
 }
 
-/// One verified target and W per owner. GatewayChannelActor still owns WS reconnection;
-/// this owner reuses the QUIC connection and refuses all future dials after removal.
 public actor OpenClawIDNodeTunnel {
     private let endpoint: any OpenClawIDNodeEndpoint
     private let serverKey: @Sendable () async throws -> String
@@ -32,8 +29,6 @@ public actor OpenClawIDNodeTunnel {
     private let clock: OpenClawIDNodeClock
     private var pending: Task<Void, Error>?
     private var active: (id: UUID, connection: any OpenClawIDNodeConnection, key: String)?
-    // Reconnects and probes re-verify K_srv independently; refreshes run one at a time (in commit
-    // order) and `latestKey` is the newest one's, so a connection to a superseded key is refused.
     private var keyLane: Task<String, Error>?
     private var latestKey: String?
     private var closeWatcher: Task<Void, Never>?
@@ -47,9 +42,6 @@ public actor OpenClawIDNodeTunnel {
     private var nextDial = -Double.infinity
     private var denialBackoff: TimeInterval = 10
 
-    /// `verifiedServerKey` runs before every dial and must return K_srv from a binding it has just
-    /// re-verified and committed (`OpenClawIDNodeEnrollmentClient.refresh`), so a redial follows a
-    /// K_srv rotation or re-bind and never reuses a retired key.
     public init(
         endpoint: any OpenClawIDNodeEndpoint,
         verifiedServerKey: @escaping @Sendable () async throws -> String,
@@ -92,14 +84,10 @@ public actor OpenClawIDNodeTunnel {
             do {
                 key = try await refresh()
             } catch {
-                // A refused refresh may already have committed a newer binding pin, so no earlier
-                // key keeps dial or installation authority until a later refresh verifies one.
                 await self.publish(nil)
                 throw error
             }
             try self.checkActive()
-            // Publication belongs to the serialized refresh, not its awaiting caller. The next
-            // refresh cannot commit before this key is visible and its predecessor is retired.
             await self.publish(key)
             return key
         }
@@ -138,7 +126,6 @@ public actor OpenClawIDNodeTunnel {
                 return connection
             }
             do {
-                // QUIC establishment precedes the server's membership check.
                 let close = try await withThrowingTaskGroup(of: OpenClawIDNodeClose?.self) { group in
                     group.addTask { try await connection.closed() }
                     group.addTask { try await clock.sleep(.milliseconds(500))
@@ -148,8 +135,6 @@ public actor OpenClawIDNodeTunnel {
                     return try await group.next().flatMap(\.self)
                 }
                 if let close {
-                    // Only the current server key may report removal; a superseded one cannot
-                    // disable the replacement binding.
                     if close.requiresReenrollment, key == self.latestKey, await self.verifyRemoval() {
                         throw OpenClawIDNodeTransportError.removed
                     }
@@ -190,8 +175,6 @@ public actor OpenClawIDNodeTunnel {
         return active
     }
 
-    /// Every caller joins installation, never a raw dial result. Only this owner may publish a
-    /// connection after checking the current lifetime and most recently committed server key.
     private func installConnection() async throws {
         defer { self.pending = nil }
         let generation = self.generation
@@ -233,18 +216,14 @@ public actor OpenClawIDNodeTunnel {
         if close.requiresReenrollment { _ = await self.verifyRemoval() }
     }
 
-    /// A server refusal triggers one signed membership refresh, not retirement by itself. A stale
-    /// server or an unavailable Discovery service must leave the enrollment retryable.
     private func verifyRemoval() async -> Bool {
         do {
             _ = try await self.verifiedKey()
-        } catch OpenClawIDNodeEnrollmentError.notAdmitted {
+        } catch let error as OpenClawIDNodeEnrollmentError where error == .notAdmitted || error == .ownerReset {
             self.removed = true
             await self.shutdown()
             return true
-        } catch {
-            // Verification failed without evidence of removal; the next dial can try again.
-        }
+        } catch {}
         return false
     }
 
@@ -266,7 +245,6 @@ public actor OpenClawIDNodeTunnel {
         try? await self.checkLiveness()
     }
 
-    /// tunnel/1 has no WS ping opcode. A fresh admitted connection supplies the real check.
     public func checkLiveness() async throws {
         try self.checkActive()
         if let probe = self.probe { return try await probe.value }

@@ -1,9 +1,9 @@
-/** Discovery and cookie import for macOS Chrome-family system profiles. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { startSqliteReadOnlyLocationAsync } from "openclaw/plugin-sdk/sqlite-runtime";
+import { resolveCdpControlPolicy } from "./cdp-reachability-policy.js";
 import { resolveOpenClawUserDataDir } from "./chrome.js";
 import { usesOpenClawMockKeychain } from "./chrome.profile-decoration.js";
 import { BrowserProfileUnavailableError } from "./errors.js";
@@ -64,11 +64,6 @@ function resolveSystemBrowserRoot(browser: SystemBrowser): string {
   return path.join(os.homedir(), "Library", "Application Support", ...SYSTEM_BROWSER_DIRS[browser]);
 }
 
-/**
- * macOS App Data protection can park open() on another browser's files until someone answers a
- * consent prompt, possibly never on a headless host. Opening on the libuv pool keeps the Gateway
- * event loop running and settles consent before the SQLite worker reads the file.
- */
 async function canOpenBrowserData(target: string): Promise<boolean> {
   try {
     await (await fs.promises.open(target, "r")).close();
@@ -78,7 +73,6 @@ async function canOpenBrowserData(target: string): Promise<boolean> {
   }
 }
 
-/** Prefer Chrome's current Network/Cookies location, then its legacy location. */
 async function resolveSystemCookiesFile(
   root: string,
   profileId: string,
@@ -94,7 +88,6 @@ async function resolveSystemCookiesFile(
   return undefined;
 }
 
-/** Enforce the host-local platform contract before touching browser cookie state. */
 export function assertSystemCookiePlatform(operation = "cookie access"): void {
   if (process.platform !== "darwin") {
     throw new Error(`system profile ${operation} is only supported on macOS in this release`);
@@ -155,8 +148,6 @@ async function readBrowserProfiles(
   return profiles.toSorted((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
 }
 
-// A probe parked on consent holds one pool thread until macOS answers. Join it per browser
-// root so app status polls and agent retries cannot park every libuv thread meanwhile.
 const pendingBrowserProfiles = new Map<string, Promise<SystemProfileInfo[]>>();
 
 function listOneBrowserProfiles(browser: SystemBrowser): Promise<SystemProfileInfo[]> {
@@ -169,11 +160,6 @@ function listOneBrowserProfiles(browser: SystemBrowser): Promise<SystemProfileIn
   return pending;
 }
 
-/**
- * Enumerate importable Chrome-family profiles without reading the Keychain. With
- * no browser specified, list every supported browser so discovery matches the
- * Chrome-family import support instead of assuming Chrome.
- */
 export async function listSystemProfiles(browserInput?: string): Promise<SystemProfileInfo[]> {
   const browsers = browserInput?.trim()
     ? [resolveSystemBrowser(browserInput)]
@@ -185,7 +171,6 @@ export async function listSystemProfiles(browserInput?: string): Promise<SystemP
   return profiles;
 }
 
-/** Snapshot and decrypt cookies from one local macOS Chrome-family profile. */
 export async function readSystemProfileCookies(
   params: {
     browser?: string;
@@ -215,7 +200,6 @@ export async function readSystemProfileCookies(
   }
 }
 
-/** Import decrypted system-profile cookies into one managed OpenClaw profile. */
 export async function importSystemProfileCookies(
   params: ImportSystemProfileParams,
   runtime: {
@@ -297,6 +281,10 @@ export async function importSystemProfileCookies(
             try {
               const result = await pw.cookiesSetManyViaPlaywright({
                 cdpUrl: profileCtx.profile.cdpUrl,
+                cdpPolicy: resolveCdpControlPolicy(
+                  profileCtx.profile,
+                  runtime.ctx.state().resolved.ssrfPolicy,
+                ),
                 targetId: tab.targetId,
                 cookies: decrypted.cookies,
                 signal,
@@ -304,12 +292,9 @@ export async function importSystemProfileCookies(
               signal.throwIfAborted();
               injected = result.added;
             } catch {
-              // Session/CDP errors may include rejected cookie payloads. Keep decrypted values private.
               throw new Error(`failed to inject imported cookies into managed profile "${into}"`);
             }
           }
-          // Cookies rejected by Playwright are counted, not fatal: the import stays
-          // best-effort and imported reflects what actually landed in the profile.
           const rejected = decrypted.cookies.length - injected;
           return {
             ok: true,

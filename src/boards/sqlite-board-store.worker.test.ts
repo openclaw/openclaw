@@ -327,10 +327,9 @@ it.each(["mutation", "document"] as const)(
     const laterRoot = path.join(home, "later-state");
     const mixedEnv = { HOME: home, USERPROFILE: home, OpenClaw_State_Dir: env.OPENCLAW_STATE_DIR };
     const cloneEnv = configEnv.cloneEnvWithPlatformSemantics;
-    using _ = vi.spyOn(configEnv, "cloneEnvWithPlatformSemantics").mockImplementation((input) =>
-      // Exercise the Windows clone while paths and native SQLite retain the host platform.
-      withMockedPlatform("win32", () => cloneEnv(input)),
-    );
+    using _ = vi
+      .spyOn(configEnv, "cloneEnvWithPlatformSemantics")
+      .mockImplementation((input) => withMockedPlatform("win32", () => cloneEnv(input)));
     const captured = new SqliteBoardStore({
       resolveSession: () => ({ agentId: options.agentId, sessionKey: target.sessionKey }),
       env: mixedEnv,
@@ -380,7 +379,6 @@ it.each([
       }),
       env: options.env,
     });
-    // With no host connection, only the reader's retained close registration can revoke it.
     await closeOpenClawAgentDatabasesAsync();
     expect(database.db.isOpen).toBe(false);
     using publication = vi

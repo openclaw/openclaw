@@ -18,9 +18,7 @@ export type SessionStoreWorkerReadScope = {
   storePath: string;
   env?: NodeJS.ProcessEnv;
   readCustody?: readonly SessionStoreReadCustody[];
-  /** Access checks use the worker pool's reserved class-0 lane. */
   pointRead?: true;
-  /** Borrow physical selection from its live owner; rows still come from a fresh read. */
   preparedSource?: CapturedSessionEntryReadSource & {
     databaseIdentity: string;
     assertCurrent: () => void;
@@ -45,7 +43,18 @@ export type SessionStoreWorkerReadInput = Omit<SessionStoreWorkerReadScope, "age
 };
 
 export type SessionEntrySummaryWorkerRead = Omit<SessionStoreWorkerReadScope, "agentId"> &
-  Pick<SessionEntryListWorkerInput["scope"], "agentId" | "cleanupSession" | "readConsistency">;
+  Pick<
+    SessionEntryListWorkerInput["scope"],
+    | "agentId"
+    | "cleanup"
+    | "fields"
+    | "includeParticipants"
+    | "keySelection"
+    | "sessionKeys"
+    | "sessionId"
+    | "spawnedBy"
+    | "readConsistency"
+  >;
 
 export type PreparedSessionEntryWorkerRead = {
   result: SessionExactEntriesWorkerResult;
@@ -67,7 +76,6 @@ export type SessionEntryCohortReadOptions = {
   ordered?: boolean;
   signal?: AbortSignal;
   onReadAdmitted?: () => void;
-  /** Prepare caller facts while every selected source remains retained. */
   prepareConsume?: () => Promise<void>;
   prepareSource?: (
     input: SessionEntryWorkerRead,
@@ -75,7 +83,6 @@ export type SessionEntryCohortReadOptions = {
   ) => void;
 };
 
-/** One admitted physical owner; each call prepares a fresh synchronous consumption phase. */
 export type SessionEntryCohortReader = {
   readonly database: PreparedSessionEntryWorkerRead["database"];
   readonly identity: DatabasePathIdentity;
@@ -83,7 +90,6 @@ export type SessionEntryCohortReader = {
   readonly logicalAgentId: string;
   readonly storePaths: readonly string[];
   assertCurrent(): void;
-  /** Return committed data without retaining writer admission for a consumer effect. */
   readEntry(
     assertCallerCurrent: () => void,
     projection?: SessionEntryReadScope["projection"],

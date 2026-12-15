@@ -14,6 +14,10 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
+import {
+  onApprovalDecision,
+  type ApprovalDecisionEvent,
+} from "../infra/approval-decision-events.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
 import {
@@ -104,10 +108,79 @@ describe("applyPluginNodeInvokePolicy", () => {
   });
 
   afterEach(async () => {
-    // Vitest aborts its wrapper before the fixture finishes; join before resetting policy state.
     await Promise.allSettled(authorityScenario ? [authorityScenario] : []);
     authorityScenario = undefined;
     resetPluginRuntimeStateForTest();
+  });
+
+  it("uses only the admitted runtime to link a node approval to the call", async (testContext) => {
+    const fixture = createPolicyApprovalFixture(
+      testContext,
+      {
+        validateAgentRuntimeDelegatedAuthority: () => true,
+      },
+      { validateAgentRuntimeApprovalAuthority: () => true },
+    );
+    await fixture.run(async () => {
+      const auditEvents: ApprovalDecisionEvent[] = [];
+      testContext.onTestFinished(onApprovalDecision((event) => auditEvents.push(event)));
+      const handle = vi.fn<Parameters<typeof createDemoPolicy>[0]>(async (ctx) => {
+        const approval = await ctx.approvals?.request({
+          title: "Inspect document",
+          description: "Request access",
+          toolCallId: "plugin-correlation",
+        });
+        return { ok: true, payload: { approval, toolCallId: ctx.toolCallId, runId: ctx.runId } };
+      });
+      setDangerousDemoCommandRegistry([createDemoPolicy(handle)]);
+      const client = createRuntimeClient("run-bound");
+      client.internal!.agentRuntimeIdentity!.nodeInvokeToolCallId = "call-bound";
+      const { record, pending } = await fixture.request(client, {
+        idempotencyKey: "forged:call-id",
+        params: { toolCallId: "forged", runId: "run-forged" },
+      });
+      expect(record.request.toolCallId).toBe("plugin-correlation");
+      expect(
+        await fixture.manager.resolve(record.id, "deny", "fake display name", {
+          operatorReview: { reviewerId: "reviewer-7" },
+        }),
+      ).toBe(true);
+      await expect(pending).resolves.toMatchObject({
+        ok: true,
+        payload: {
+          toolCallId: "call-bound",
+          runId: "run-bound",
+          approval: { id: record.id, decision: "deny", reviewerId: "reviewer-7" },
+        },
+      });
+      const anonymous = await fixture.request(createOperatorClient(), {
+        idempotencyKey: "run-forged:call-forged",
+        params: { toolCallId: "forged" },
+      });
+      expect(await fixture.manager.resolve(anonymous.record.id, "deny", "fake display name")).toBe(
+        true,
+      );
+      const second = await anonymous.pending;
+      expect(second).toMatchObject({
+        ok: true,
+        payload: { toolCallId: undefined, runId: undefined },
+      });
+      expect(second).not.toHaveProperty("payload.approval.reviewerId");
+      expect(auditEvents).toEqual([
+        expect.objectContaining({
+          stream: "approval_audit",
+          runId: "run-bound",
+          data: expect.objectContaining({
+            kind: "plugin",
+            approvalId: record.id,
+            pluginId: DEMO_PLUGIN_ID,
+            toolCallId: "call-bound",
+            decision: "deny",
+            reviewerId: "reviewer-7",
+          }),
+        }),
+      ]);
+    });
   });
 
   it("preserves one approval and session identity through streaming readiness recovery", async (testContext) => {
@@ -386,8 +459,6 @@ describe("applyPluginNodeInvokePolicy", () => {
   );
 
   it("routes approvals for a synthetic requester", async (testContext) => {
-    // The carried connection is turn provenance, never this approval's
-    // presenter, so it stays eligible as a reviewer for both provenance shapes.
     const visibleConnIds = new Set(["conn-owner-approval", "conn-requester"]);
     const getApprovalClientConnIds = createApprovalClientLookup([
       createOperatorClient(),

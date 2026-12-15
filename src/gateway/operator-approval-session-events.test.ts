@@ -357,13 +357,11 @@ describe("operator approval session events", () => {
     await insertPendingApproval({ databaseOptions, id: "committed-before-writer" });
     const reviewer = createClient({ connId: "reviewer", scopes: ["operator.admin"] });
     const { runtime } = createRuntime({ clients: [reviewer], now: () => 5_000 });
-    // Warm read admission before holding a real transaction on the same physical database.
     (await runtime.replay(SOURCE_SESSION_KEY, reviewer)).release();
     const held = createDeferredCore();
     let releaseWriter: (() => void) | undefined;
     // oxlint-disable-next-line typescript/unbound-method -- call below preserves the intercepted port receiver.
     const onMessage = MessagePort.prototype.on;
-    // Hold delivery, not the grant callback: admission deliberately refuses an ungranted request.
     const probe = vi.spyOn(MessagePort.prototype, "on").mockImplementation(function (
       this: MessagePort,
       event,
@@ -387,7 +385,6 @@ describe("operator approval session events", () => {
       });
     });
     const writerContext = captureOpenClawStateWorkerContext(databaseOptions);
-    // Use the physical writer independently of the approval API's logical FIFO.
     const writing = stateWorkerStore.runOpenClawStateWorkerOperation(
       writerContext,
       (scope) =>
@@ -505,7 +502,6 @@ describe("operator approval session events", () => {
       retainedReplay.release();
       retainedReplay.release();
       expect(retainedReplay.isCurrent()).toBe(false);
-      // Store currency fences completed work even without a runtime lifecycle publication.
       const decision = resolveOperatorApproval({
         id: "shared-replay",
         decision: "deny",
@@ -696,8 +692,6 @@ describe("operator approval session events", () => {
     installTestApprovalClock();
     vi.setSystemTime(1_000);
     const databaseOptions = createDatabaseOptions();
-    // Replay reconciliation runs only after the manager exists; route it
-    // through a holder so both sides can stay const.
     const managerHolder: { current?: ExecApprovalManager } = {};
     const executionEvents: AgentEventPayload[] = [];
     subscriptions.push(
@@ -795,7 +789,11 @@ describe("operator approval session events", () => {
       expiresAtMs: record.expiresAtMs,
     };
     let managerAvailable = true;
-    const manager = { runtimeEpoch: record.runtimeEpoch, getLiveSnapshot: () => live };
+    const manager = {
+      runtimeEpoch: record.runtimeEpoch,
+      getLiveSnapshot: () => live,
+      listLocalPendingRecords: () => [live],
+    };
     const runtime = createRuntime({
       clients: [],
       getLiveManager: () => (managerAvailable ? manager : undefined),

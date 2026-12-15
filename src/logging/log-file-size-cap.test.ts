@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createSuiteLogPathTracker } from "./log-test-helpers.js";
-import { getLogger, resetLogger, setLoggerOverride } from "./logger.js";
-import { testApi } from "./logger.test-support.js";
+import { flushLogger, getLogger, resetLogger, setLoggerOverride } from "./logger.js";
 
 const logPathTracker = createSuiteLogPathTracker("openclaw-log-cap-");
 
@@ -38,7 +38,7 @@ it("rotates file writes after cap is reached and keeps logging", async () => {
 
   logger.error(`network-failure-${"x".repeat(400)}`);
   logger.error("post-rotation-diagnostic");
-  await testApi.flushFileLogQueueForTests();
+  await flushLogger();
 
   const currentContent = fs.readFileSync(logPath, "utf8");
   const archiveContent = fs.readFileSync(logPath.replace(/\.log$/, ".1.log"), "utf8");
@@ -57,7 +57,7 @@ it("structures rotation failure diagnostics for JSON console output", async () =
   configure({ maxFileBytes: 1, consoleLevel: "info", consoleStyle: "json" });
 
   getLogger().error("rotation diagnostic");
-  await testApi.flushFileLogQueueForTests();
+  await flushLogger();
 
   const [warning] = rotationWarnings(stderrSpy);
   expect(JSON.parse(warning ?? "")).toMatchObject({
@@ -81,7 +81,7 @@ it.each([
   logger.info({ message: "first day" });
   vi.setSystemTime(new Date("2026-01-02T08:00:00Z"));
   logger.info({ message: "second day" });
-  await testApi.flushFileLogQueueForTests();
+  await flushLogger();
 
   const firstContent = fs.readFileSync(firstDay, "utf8");
   expect(firstContent).toContain("first day");
@@ -92,4 +92,21 @@ it.each([
     expect(firstContent).toContain("second day");
     expect(fs.existsSync(secondDay)).toBe(false);
   }
+});
+
+it("uses local time format in file logs (not UTC)", async () => {
+  configure();
+  const logger = getLogger();
+
+  logger.info("test-timestamp-format");
+  await flushLogger();
+
+  const content = fs.readFileSync(logPath, "utf8");
+  const lines = content.trim().split("\n");
+  const lastLine = JSON.parse(
+    expectDefined(lines[lines.length - 1], "lines[lines.length - 1] test invariant"),
+  );
+
+  expect(lastLine.time).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}$/);
+  expect(lastLine.time).not.toMatch(/Z$/);
 });

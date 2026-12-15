@@ -161,12 +161,10 @@ it("archives unindexed history pointer sidecars with their receipt-bound transcr
       }),
     );
     fs.writeFileSync(pointer, pointerBytes);
-    // The unavailable plugin defers archival; this import discovers the history into the receipt.
     const target = expectDefined((await f.run()).targets[0], "imported target");
     expect(f.readReceipt(target)?.sources.map((source) => source.path)).toEqual(
       expect.arrayContaining([history, trajectory, pointer]),
     );
-    // Files outside the receipt stay put, including a pointer beside its own live transcript.
     const untouched = new Map([
       [path.join(sessionsDir, "later.jsonl"), Buffer.from('{"type":"event"}\n')],
       [path.join(sessionsDir, "later.trajectory-path.json"), Buffer.from('{"later":true}')],
@@ -185,7 +183,6 @@ it("archives unindexed history pointer sidecars with their receipt-bound transcr
       operation: "orphan pointer settlement",
       protectedPaths: [storePath],
       run: async (authority) => {
-        // A later run settles from the receipt without rediscovering the unindexed history.
         const report = await f.run();
         await settleRetainedDoctorSessionSources(report, ["fixture-plugin"], authority, () =>
           authority.assertCurrent(),
@@ -206,7 +203,6 @@ it("archives unindexed history pointer sidecars with their receipt-bound transcr
     const inspect = () => f.run("inspect");
     expect(issues(await inspect())).toEqual([]);
 
-    // Earlier releases archived the transcript but left its verified pointer live.
     writeState(state.env, [
       "UPDATE migration_sources SET removed_source = 0 WHERE migration_kind = 'deferred-plugin-session-import'",
     ]);

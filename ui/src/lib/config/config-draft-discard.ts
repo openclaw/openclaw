@@ -31,11 +31,7 @@ export function createConfigDraftDiscard(context: {
     const revision = context.currentDraftRevision();
     const isCurrent = () => context.currentDraftRevision() === revision;
     context.invalidateFieldDiscards();
-    // Settle pending writes first (with trailing saves suppressed — the
-    // draft is being thrown away, not re-written) so a late ack cannot
-    // re-dirty or trail-write over the discard.
     await drainWrites(isCurrent);
-    // Discard owns the intent present at the click, not edits accepted while it waits.
     if (!isCurrent()) {
       return;
     }
@@ -58,13 +54,8 @@ export function createConfigDraftDiscard(context: {
     if (options?.reloadOnly || state.configRecoveryError !== null) {
       return;
     }
-    // Offline: a network refresh would silently no-op and strand the
-    // draft; fall back to a pure local reset onto the snapshot originals.
     context.mutate(() => {
       resetConfigPendingChanges(state);
-      // Conflict marks the snapshot itself stale; an offline reset onto
-      // those stale originals must NOT pretend to have reconciled — only a
-      // connected reload clears conflict (same invariant as elsewhere).
       if (state.configAutoSaveStatus !== "conflict") {
         state.configAutoSaveStatus = "idle";
         state.lastError = null;

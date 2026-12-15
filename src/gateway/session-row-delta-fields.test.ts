@@ -1,6 +1,7 @@
 import { hash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { expect, it, vi } from "vitest";
+import { ConnectionSessionRows, prepareSessionAncestor } from "./session-ancestor-references.js";
 import {
   createSessionRowDeltaDiffer,
   prepareSessionRowDeltaFields,
@@ -155,6 +156,32 @@ it("matches JSON patches through consecutive revisions and audience changes", ()
     previous = row;
     fields = current;
   }
+});
+
+it("updates recap certificates without rehashing unchanged ancestor fields", () => {
+  const child = { key: "agent:main:child", kind: "direct" as const, updatedAt: 1 };
+  const label = "A stable ancestor label";
+  const parent = Object.freeze({
+    ...child,
+    key: "agent:main:parent",
+    ancestorRevision: undefined,
+    label,
+    snapshotAt: 10,
+  });
+  const ancestors = [prepareSessionAncestor(parent)];
+  const references = new ConnectionSessionRows();
+  const recap = () =>
+    references.prepareDelivery(child, ancestors, undefined, createSessionRowDeltaDiffer(), false);
+
+  const first = recap();
+  references.deliver(first);
+  vi.mocked(hash).mockClear();
+  const next = recap();
+  const revision = next.ancestor?.ancestorSessions[0]?.ancestorRevision;
+  expect(revision).toEqual(expect.any(String));
+  expect(revision).not.toBe(first.ancestor?.ancestorSessions[0]?.ancestorRevision);
+  expect(next.rows?.wire[1]).toMatchObject({ set: { ancestorRevision: revision }, remove: [] });
+  expect(hash).not.toHaveBeenCalledWith("sha256", JSON.stringify(label), "buffer");
 });
 
 it("reuses materialized field digests across clock samples without hiding viewer or source changes", () => {

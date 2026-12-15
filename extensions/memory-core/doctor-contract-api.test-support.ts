@@ -26,7 +26,6 @@ type AuthoredMemorySearch = NonNullable<AuthoredMemory["search"]>;
 type RawLegacyMemorySearch = Omit<AuthoredMemorySearch, "store"> & {
   store?: NonNullable<AuthoredMemorySearch["store"]> & { path?: string };
 };
-/** Pre-Doctor memory-core config: retired roster rows, default markers, and legacy memory-search keys. */
 export type RawLegacyDoctorConfig = Omit<OpenClawConfig, "agents" | "memory"> & {
   agents?: Omit<AuthoredAgents, "entries"> & {
     entries?: Record<string, AuthoredEntry & { default?: boolean }>;

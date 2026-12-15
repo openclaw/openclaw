@@ -1,15 +1,3 @@
-// Bounded active-path repoint for the transcript index owner.
-//
-// A rewind or branch switch appends one `leaf` control and moves the active
-// branch. Rebuilding the projection from every event would make the next
-// `chat.history` wait for `needs_rebuild`, so this plans the exact row
-// difference instead: the removed suffix after the common ancestor, plus the
-// selected branch back to it. Cost follows the divergence, not transcript size.
-//
-// Ancestry is never derived from raw `parentId` links here. The selected
-// branch's path comes from the canonical navigation owner
-// (`scanSessionTranscriptNavigationTree`), the same scan branch listing uses, so
-// a published projection always matches what a full rebuild would produce.
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -45,23 +33,12 @@ type RepointDatabase = Pick<
   | "transcript_events"
 >;
 
-/**
- * Divergence cap. Beyond it the ordinary reconcile owner is cheaper than
- * planning every differing row, and the caller falls back to it.
- *
- * Rows alone do not bound memory: the selected branch's payloads are hydrated
- * inside this transaction to derive their projection facts, so the plan also
- * refuses a branch whose retained bytes exceed the projection owner's existing
- * synchronous budget. The reconcile owner streams anything larger.
- */
 const MAX_REPOINT_BRANCH_EVENTS = 4_000;
 
 export type SessionTranscriptActivePathRepoint = {
-  /** Active rows kept from the current projection, counted from position zero. */
   retainedActiveCount: number;
   retainedActiveMessageCount: number;
   removedMessageIds: string[];
-  /** Physical sequences of the selected branch below the common ancestor. */
   branchSeqs: number[];
   leafEventId: string | null;
 };
@@ -70,16 +47,6 @@ function kysely(db: EngineConnection) {
   return getNodeSqliteKysely<RepointDatabase>(db);
 }
 
-/**
- * Plans the repoint against the current, clean projection.
- *
- * `readCanonicalPath` is consulted only when the selected leaf is not already on
- * the active path; a rewind therefore costs no navigation scan. Returns
- * undefined when the projection cannot serve as the baseline (missing, lagging
- * or unclassified), when the canonical path is unavailable, or when the
- * divergence exceeds its bounds; the caller then leaves reconciliation to the
- * existing owner.
- */
 export function prepareSessionTranscriptActivePathRepoint(
   db: EngineConnection,
   sessionId: string,
@@ -121,12 +88,9 @@ export function prepareSessionTranscriptActivePathRepoint(
     }
     const leafPosition = readActivePosition(leafSeq);
     if (leafPosition !== null) {
-      // A rewind selects a predecessor that is already active: no divergence.
       commonPosition = leafPosition;
     } else {
       const path = readCanonicalPath(leafEventId);
-      // An empty canonical path for a named leaf means the scanner rejected it
-      // (missing ancestor or cycle); only its own owner may publish that.
       if (!path || path.length === 0) {
         return undefined;
       }
@@ -190,7 +154,6 @@ export function prepareSessionTranscriptActivePathRepoint(
   };
 }
 
-/** Applies a prepared repoint; `indexedSeq` is the transcript's newest sequence. */
 export function applySessionTranscriptActivePathRepoint(
   db: EngineConnection,
   sessionId: string,
@@ -201,9 +164,6 @@ export function applySessionTranscriptActivePathRepoint(
   let activePosition = plan.retainedActiveCount;
   let messagePosition = plan.retainedActiveMessageCount;
   if (plan.branchSeqs.length > 0) {
-    // Stream the selected payloads: each row's facts are derived and the decoded
-    // payload is released before the next row is read. The plan's byte bound caps
-    // what the derived rows retain.
     const rows = iterateSqliteQuerySync(
       db,
       kysely(db)

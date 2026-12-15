@@ -59,6 +59,7 @@ describe("session control source capability", () => {
       canonicalIdentity: null,
       profileId: authority.profileId,
       scopes: authority.scopes,
+      grant: authority.grant,
     };
     for (const unissued of [forged, { ...authority }]) {
       expect(() => captureSessionControlAuthority(unissued)).toThrow(/issued by the host/i);
@@ -106,7 +107,6 @@ describe("prepared session control target", () => {
   let otherId: string;
 
   beforeAll(async () => {
-    // Share only physical stores; cases use separate rows and release every prepared capture.
     state = await createOpenClawTestState({ scenario: "minimal", label: "session-control" });
     callerId = ensureProfileForEmail("session-controller@example.test").id;
     aliasId = ensureProfileForEmail("former-controller@example.test").id;
@@ -186,6 +186,17 @@ describe("prepared session control target", () => {
     },
   );
 
+  it("uses shared-session write access for snooze without granting archive", async () => {
+    const { request } = seedTarget("snooze");
+    const { authority } = issueAuthority(callerId);
+    await withCapture({ ...request, operation: "snooze", authority }, (current) =>
+      expect(current.assertCurrent).not.toThrow(),
+    );
+    await expect(
+      prepareSessionControlTarget({ ...request, operation: "archive", authority }),
+    ).rejects.toThrow(/session creator/i);
+  });
+
   it("rejects insufficient and unissued sources even for the real creator", async () => {
     const { request } = seedTarget("invalid-source", {
       createdActor: { type: "human", source: "profile", id: callerId },
@@ -229,7 +240,7 @@ describe("prepared session control target", () => {
     }
   });
 
-  it("fences a prepared action after reassignment or profile revocation", async () => {
+  it("fences a prepared action after reassignment", async () => {
     const { scope, request } = seedTarget("revocation");
     assign(scope, "human", callerId);
     const { authority } = issueAuthority(callerId);
@@ -244,7 +255,6 @@ describe("prepared session control target", () => {
         /creator or assigned human owner/i,
       );
       assign(scope, "human", callerId);
-      // Reassignment can authorize a fresh capture, never revive the already-retired one.
       expect(assigned.assertCurrent).toThrow(/facts are unavailable/i);
     });
     await withCapture(authorized, (unobserved) => {
@@ -252,12 +262,16 @@ describe("prepared session control target", () => {
       assign(scope, "human", callerId);
       expect(unobserved.assertCurrent).toThrow(/facts are unavailable/i);
     });
+  });
+
+  it("keeps the admitted role for a prepared action after a role change", async () => {
+    const { scope, request } = seedTarget("role-change");
+    assign(scope, "human", callerId);
+    const { authority } = issueAuthority(callerId);
     try {
-      await withCapture(authorized, (profileCapture) => {
+      await withCapture({ ...request, authority }, (capture) => {
         setUserProfileRole(callerId, "reader");
-        expect(profileCapture.assertCurrent).toThrow(
-          /facts are unavailable|current authenticated profile/i,
-        );
+        expect(capture.assertCurrent).not.toThrow();
       });
     } finally {
       setUserProfileRole(callerId, null);
@@ -266,7 +280,6 @@ describe("prepared session control target", () => {
 
   it("binds identity-only captures to the exact session and lifecycle generation", async () => {
     const { scope, entry, request } = seedTarget("identity-only", { lifecycleRevision: undefined });
-    // Trusted callers compose their own source guard; omitting it grants no operator capability.
     expect(hasSessionControlAuthority()).toBe(false);
     for (const [before, after] of [
       [entry, { ...entry, lifecycleRevision: "reset-generation" }],

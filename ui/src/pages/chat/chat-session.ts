@@ -8,6 +8,7 @@ import type {
   SessionsListResult,
 } from "../../api/types.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
@@ -197,7 +198,6 @@ function captureChatSettingsTarget(host: ChatModelSettingsHost, sessionKey: stri
       ) {
         return undefined;
       }
-      // A matching ACK can identify an initially unbound row; dispatch keeps its original target.
       return host.sessionsResult?.sessions.find(
         (row) => matchesOwner(row) && row.sessionId === (sessionId ?? receipt?.entry.sessionId),
       );
@@ -304,6 +304,37 @@ export function switchChatSetting(
   );
 }
 
+export function reconcileChatAccessProgram(
+  host: ChatModelSettingsHost,
+  row: GatewaySessionRow,
+  sessionKey: string,
+): Promise<boolean> | undefined {
+  if (!row.model) {
+    return undefined;
+  }
+  const entry = resolveModelRuntimeEntry(
+    host.chatModelCatalog.find(
+      (candidate) =>
+        candidate.provider === row.modelProvider &&
+        (candidate.id === row.model ||
+          buildQualifiedChatModelValue(candidate.id, candidate.provider) === row.model),
+    ),
+    row.agentRuntime?.id,
+  );
+  if (!entry?.availableAccessPrograms || entry.available === false) {
+    return undefined;
+  }
+  const current = row.cyberAccessProgram ?? entry.cyberAccessProgramDefault;
+  const program = resolveDaybreakModelSwitch(
+    entry.availableAccessPrograms.cyber,
+    current,
+    row.cyberAccessProgram,
+  );
+  return program === undefined || program === current
+    ? undefined
+    : switchChatSetting(host, { kind: "cyberAccessProgram", value: program }, sessionKey);
+}
+
 export type ChatModelSelection = ReturnType<typeof claimChatModelSelection>;
 
 export function claimChatModelSelection(host: ChatModelSettingsHost, targetSessionKey: string) {
@@ -359,7 +390,6 @@ export async function switchChatModel(
   if (activeRow?.modelSelectionLocked === true) {
     return false;
   }
-  // A newer intent retires even a confirmation for a previous selection.
   const selection = claimChatModelSelection(host, targetSessionKey);
   const { ownsSelection, agentScope } = selection;
   const { currentOverride, defaultModel } = resolveChatModelSelectValues({
@@ -398,20 +428,21 @@ export async function switchChatModel(
       ? activeRow?.agentRuntime?.id
       : runtimeSelection,
   );
-  const nextPrograms = nextRuntime?.availableAccessPrograms?.cyber;
-  let remap: CyberAccessProgram | undefined;
-  if (nextPrograms !== undefined && (nextValue !== currentValue || !runtimeUnchanged)) {
+  let remap: CyberAccessProgram | null | undefined;
+  if (nextRuntime && (nextValue !== currentValue || !runtimeUnchanged)) {
     const currentEntry = resolveModelRuntimeEntry(
       host.chatModelCatalog.find(
         (entry) => buildQualifiedChatModelValue(entry.id, entry.provider) === currentValue,
       ),
       activeRow?.agentRuntime?.id,
     );
+    const preview = host.sessions.settingsPreview(targetSessionKey, agentScope.agentId);
     const storedProgram =
-      host.sessions.settingsPreview(targetSessionKey, agentScope.agentId)?.cyberAccessProgram ??
-      activeRow?.cyberAccessProgram;
+      preview && "cyberAccessProgram" in preview
+        ? preview.cyberAccessProgram
+        : activeRow?.cyberAccessProgram;
     remap = resolveDaybreakModelSwitch(
-      nextPrograms,
+      nextRuntime.availableAccessPrograms?.cyber,
       storedProgram ?? currentEntry?.cyberAccessProgramDefault,
       storedProgram,
     );
@@ -441,7 +472,9 @@ export async function switchChatModel(
         return role === "user" || role === "assistant";
       });
       if (nextValue && nextValue !== currentValue && nextRuntime?.local !== true && hasHistory) {
-        const { showConfirmDialog } = await import("../../components/confirm-dialog.ts");
+        const { showConfirmDialog } = await retryControlUiImport(
+          () => import("../../components/confirm-dialog.ts"),
+        );
         const nextLabel =
           nextEntry?.name.trim() ||
           formatCatalogChatModelDisplayFromLookup(
@@ -479,7 +512,9 @@ export async function switchChatModel(
         return false;
       }
       try {
-        const { recoverChatModelSwitch } = await import("./chat-model-recovery.runtime.ts");
+        const { recoverChatModelSwitch } = await retryControlUiImport(
+          () => import("./chat-model-recovery.runtime.ts"),
+        );
         return await recoverChatModelSwitch(host, err, targetSessionKey, patch, selection);
       } catch (error) {
         if (ownsSelection()) {

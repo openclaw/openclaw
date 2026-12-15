@@ -147,7 +147,6 @@ describe("doctor canonical session delivery state", () => {
           INSERT INTO cache_entries (scope, key, value_json, updated_at)
           VALUES ('retained', 'history', '"untouched"', 1);
         `);
-        // An untouched index defect distinguishes QUICK from whole-database FULL.
         database.enableDefensive?.(false);
         database.exec("PRAGMA writable_schema = ON");
         database

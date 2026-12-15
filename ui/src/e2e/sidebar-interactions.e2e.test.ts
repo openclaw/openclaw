@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import {
   controlUiSessionPath,
   controlUiSessionUrl,
@@ -52,6 +53,46 @@ function agentResponses(agents: Array<{ id: string; name?: string }>) {
 }
 
 suite.define(() => {
+  it.each([desktop.viewport, { width: 390, height: 844 }])(
+    "loads the agent switcher on a direct unknown URL at $width px without leaving the 404 page",
+    async (viewport) => {
+      const phone = viewport.width === 390;
+      await suite.withPage({ ...desktop, viewport, hasTouch: phone }, async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          awaitInitialRoster: false,
+          methodResponses: agentResponses([
+            { id: "main", name: "Main" },
+            { id: "research", name: "Research" },
+          ]),
+        });
+        const requested = new URL("c?missing=1#anchor", suite.server.baseUrl).href;
+        await page.goto(requested);
+        await waitForControlUiGatewayReady(page);
+        const notice = page.getByText("Page not found", { exact: true });
+        await notice.waitFor({ state: "visible" });
+        if (phone) {
+          await page.getByRole("button", { name: "Expand sidebar", exact: true }).tap();
+        }
+        const sidebar = page.locator("openclaw-app-sidebar");
+        await sidebar.getByRole("button", { name: /Agent menu|Switch agent/ }).click();
+        const menu = sidebar.locator(".sidebar-agent-menu");
+        await expect
+          .poll(() =>
+            menu
+              .locator(".sidebar-agent-menu__agent-list .agent-select__option-label")
+              .allTextContents(),
+          )
+          .toEqual(expect.arrayContaining(["Main", "Research"]));
+        expect(await gateway.getRequests("agents.list")).toHaveLength(1);
+        expect(page.url()).toBe(requested);
+        expect(await notice.isVisible()).toBe(true);
+
+        await menu.getByRole("menuitem", { name: "Research", exact: true }).click();
+        await waitForControlUiRoute(page, { routeId: "chat", pathnamePrefix: "/chat/research" });
+      });
+    },
+  );
+
   it("keeps every new-session plus native and opens group and catalog targets without creating sessions", async () => {
     await suite.withPage(desktop, async ({ context, page }) => {
       const agentId = "research";
@@ -82,7 +123,6 @@ suite.define(() => {
           }),
         },
       };
-      // The opener and real browser-created tabs must receive the same Gateway fixture.
       await context.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, (route) =>
         route.fulfill({ json: createControlUiMockBootstrapConfig(scenario) }),
       );
@@ -123,7 +163,6 @@ suite.define(() => {
           newTab: "modified",
         },
       ];
-      // The header action closes with its panel, so every action runs with Sessions open.
       for (const [index, action] of actions.entries()) {
         if (action.section) {
           await page
@@ -133,7 +172,6 @@ suite.define(() => {
         const link = page.locator(action.selector);
         await link.hover();
         if (index === 0) {
-          // Exercise the neighboring header with the shortcut hint already open.
           await expect
             .poll(() =>
               link.evaluate(
@@ -159,7 +197,6 @@ suite.define(() => {
           continue;
         }
 
-        // Native tab gestures do not retain an opener, so observe the browser context.
         const [popup] = await Promise.all([
           context.waitForEvent("page"),
           action.newTab === "modified"
@@ -282,7 +319,7 @@ suite.define(() => {
         await Promise.all(dropdown.getAnimations().map((animation) => animation.finished));
       });
       const createAgent = menu.getByRole("menuitem", {
-        name: "Create new agent",
+        name: "New agent",
         exact: true,
       });
       for (const scale of [1, 1.4]) {
@@ -345,7 +382,7 @@ suite.define(() => {
         .toBe(1);
       await sidebar.locator(".sidebar-agent-card__main").click();
       await menu.getByRole("menuitem", { name: "Show all", exact: true }).click();
-      await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
+      await expectPath(page, controlUiSessionPath("agent:research:main"));
       await sidebar.locator(".sidebar-workspace-header__main").click();
       await expectAttribute(
         menu.getByRole("menuitem", { name: "Show all", exact: true }),
@@ -368,7 +405,6 @@ suite.define(() => {
             valid: true,
             issues: [],
           },
-          // The default chat fixture keeps the sent message in the opened transcript.
           "agents.list": {
             agents: [
               { id: "main", name: "Main" },
@@ -392,7 +428,6 @@ suite.define(() => {
       const resting = await share.evaluate((button) => getComputedStyle(button).color);
       for (const action of [share, settings]) {
         await action.hover();
-        // Hover brightens the icon without drawing a box behind it.
         await expect
           .poll(() =>
             action.evaluate((button, restingColor) => {

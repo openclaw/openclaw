@@ -66,6 +66,7 @@ const { sessionCatalogHandlers } = await import("./session-catalog.js");
 let sessionEntries: Array<{ sessionKey: string; entry: Partial<SessionEntry> }> = [];
 let config: Record<string, unknown>;
 const projections = new Set<ReturnType<typeof createSessionRowProjectionFixture>>();
+const storePath = "/synthetic/catalog-visibility.sqlite";
 
 afterEach(() => {
   projections.forEach((projection) => projection.dispose());
@@ -183,6 +184,7 @@ async function call(
   setRuntimeConfigSnapshot(config);
   const projection = createSessionRowProjectionFixture({
     cfg: config,
+    storePath,
     store: Object.fromEntries(
       sessionEntries.map(({ sessionKey, entry }) => [
         sessionKey,
@@ -423,7 +425,7 @@ describe("session catalog caller visibility", () => {
       canonicalKey: "agent:main:other",
       storeKey: "agent:main:other",
       storeKeys: ["agent:main:other"],
-      storePath: "",
+      storePath,
       entry: {
         sessionId: "agent:main:other",
         updatedAt: 1,
@@ -461,7 +463,7 @@ describe("session catalog caller visibility", () => {
     const respond = await call("continue", locator("owned-thread"));
 
     expect(continueSession).not.toHaveBeenCalled();
-    expectForbidden(respond, expect.stringContaining('cannot create sessions for agent "main"'));
+    expectForbidden(respond, expect.stringContaining('did not start a session with agent "main"'));
   });
 
   it("keeps operator.admin unrestricted despite a configured none role", async () => {
