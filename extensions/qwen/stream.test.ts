@@ -237,6 +237,33 @@ describe("Qwen streams", () => {
       chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
     });
   });
+  it.each([QWEN_TOKEN_PLAN_GLOBAL_BASE_URL, QWEN_TOKEN_PLAN_CN_BASE_URL])(
+    "keeps Token Plan Flash budgets and pinned tool choices authoritative on %s",
+    (baseUrl) => {
+      const model = tokenPlanModel("proxy/selected-flash", { baseUrl });
+      const modelId = "qwen3.8-flash";
+      const capture = (options: NonNullable<Parameters<StreamFn>[2]> = {}) =>
+        captureProviderPayload(model, "xhigh", {}, options, modelId);
+      const ordinary = { enable_thinking: true, reasoning_effort: "xhigh" };
+      expect(capture()).toStrictEqual(ordinary);
+      expect(captureProviderPayload(model, undefined, {}, {}, modelId)).toStrictEqual(ordinary);
+      expect(capture({ reasoning: "low" })).toStrictEqual({
+        enable_thinking: true,
+        reasoning_effort: "low",
+      });
+      expect(capture({ reasoning: "off" })).toStrictEqual({ enable_thinking: false });
+      expect(capture(overridePayload({ thinking_budget: 512 }))).toStrictEqual({
+        enable_thinking: true,
+        thinking_budget: 512,
+      });
+      const tool = { type: "function", function: { name: "read" } };
+      expect(capture(overridePayload({ tool_choice: tool }))).toStrictEqual({
+        enable_thinking: false,
+        tool_choice: tool,
+      });
+    },
+  );
+
   it("maps qwen-token-plan/qwen3.8-flash medium without changing reasoning replay", () => {
     const messages = [
       { role: "assistant", content: "done", reasoning_content: "original reasoning" },

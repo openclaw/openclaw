@@ -26,11 +26,18 @@ for (const name of [
   }
 }
 const org = env.GITHUB_REPOSITORY.split("/")[0];
+const attempt =
+  command === "cleanup" && env.BOAT_RUNNER_ATTEMPT
+    ? env.BOAT_RUNNER_ATTEMPT
+    : env.GITHUB_RUN_ATTEMPT;
+if (!/^[1-9]\d*$/.test(attempt)) {
+  throw new Error("Invalid Boat runner workflow attempt.");
+}
 const identity = [
   env.GITHUB_REPOSITORY,
   env.GITHUB_WORKFLOW_REF,
   env.GITHUB_RUN_ID,
-  env.GITHUB_RUN_ATTEMPT,
+  attempt,
   role,
 ].join("\n");
 const hash = createHash("sha256").update(identity).digest("hex");
