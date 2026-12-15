@@ -466,7 +466,6 @@ async function fixture(
       toolResultMaxChars: 80_000,
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       trajectoryRecorder: null,
-      transcriptLeafId: sessionManager.getLeafId(),
       promptActiveSession: (text, promptOptions) => {
         const promptSession = () => session.prompt(text, promptOptions);
         return options.recorder?.withPendingInput
