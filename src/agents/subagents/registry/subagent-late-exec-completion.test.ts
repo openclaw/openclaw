@@ -552,6 +552,9 @@ describe("late command completion", () => {
       client: { connId: "requester", connect: { scopes: ["operator.write"] } },
     });
     expect(respond.mock.calls.at(-1)).toMatchObject([true, { aborted: true }]);
+    expect(f.persisted().suppressCompletionDelivery).toBe(true);
+    await f.deliver();
+    expect(admission).toHaveBeenCalledOnce();
     expect(f.persisted().lateExecCompletion?.settled).toBe(true);
     admission.mockRestore();
     await activateSubagentRegistry(() => f.context);

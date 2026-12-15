@@ -465,6 +465,12 @@ type OperatorAdmissionDecision = {
   release: () => void;
 };
 
+export class SavedDeviceSignInEndedError extends OperatorRefusalError {
+  constructor() {
+    super("sign-in-ended");
+  }
+}
+
 export function decideOperatorAdmission(
   facts: Extract<Facts, { kind: "gateway" }>,
   prepared: PreparedOperatorAdmission,
@@ -627,7 +633,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         paired.deviceId === device.deviceId &&
         listApprovedPairedDeviceRoles(paired).includes("operator");
       if (!tokenCurrent && !tokenlessIdentityCurrent && !listedBrowserApproved) {
-        refuse();
+        throw new SavedDeviceSignInEndedError();
       }
       scopes = intersectOperatorScopes(scopes, [
         ...(tokenCurrent

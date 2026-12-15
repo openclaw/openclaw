@@ -6,6 +6,7 @@ import {
   acquireTranscriptLease,
   type TranscriptLease,
 } from "../../../config/sessions/transcript-lease.js";
+import { SavedDeviceSignInEndedError } from "../../../gateway/operator-admission.js";
 import {
   isDefiniteRecoveryRefusal,
   restoreGatewayQueuedOperatorRecovery,
@@ -614,7 +615,11 @@ export async function deliverLateExecCompletion(
       await settle();
     }
   } catch (error) {
-    if (isDefiniteRecoveryRefusal(error) || isSessionDeliveryGenerationRevokedError(error)) {
+    if (
+      error instanceof SavedDeviceSignInEndedError ||
+      isDefiniteRecoveryRefusal(error) ||
+      isSessionDeliveryGenerationRevokedError(error)
+    ) {
       await settle();
     } else if (!isGatewayRestartDraining()) {
       subagentRegistryLog.warn("late subagent completion remains pending", {

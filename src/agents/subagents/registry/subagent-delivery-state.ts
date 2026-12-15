@@ -242,6 +242,19 @@ export function recordRequesterDelivery(
   }
 }
 
+export function cancelLateExecCompletion(entry: SubagentRunRecord): boolean {
+  const correction = entry.lateExecCompletion;
+  if (!correction || correction.settled) {
+    return false;
+  }
+  if (correction.pendingMessage && hasConsumedRequesterInput(entry)) {
+    entry.suppressCompletionDelivery = true;
+  } else {
+    entry.lateExecCompletion = { runId: correction.runId, settled: true };
+  }
+  return true;
+}
+
 export function hasConsumedRequesterInput(entry: SubagentRunRecord): boolean {
   return entry.delivery?.requesterDelivery?.state === "consumed";
 }

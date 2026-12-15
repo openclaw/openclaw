@@ -24,7 +24,7 @@ import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.j
 import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
-import { hasConsumedRequesterInput } from "./subagent-delivery-state.js";
+import { cancelLateExecCompletion, hasConsumedRequesterInput } from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
 import type {
   RequesterSettleWakeEvaluation,
@@ -131,16 +131,11 @@ export async function retireSubagentObligationsInContext(
         return { value: undefined };
       }
       const next = { ...current };
-      const correction = current.lateExecCompletion;
-      if (correction && !correction.settled) {
-        next.lateExecCompletion = { runId: correction.runId, settled: true };
-      }
+      const cancelled = cancelLateExecCompletion(next);
       if (!wake && !detach) {
         return {
           value: undefined,
-          ...(next.lateExecCompletion !== correction
-            ? { postimages: new Map([[next.runId, next]]) }
-            : {}),
+          ...(cancelled ? { postimages: new Map([[next.runId, next]]) } : {}),
         };
       }
       if (current.delivery && hasConsumedRequesterInput(current)) {

@@ -4,10 +4,13 @@ import { deliverLateExecCompletion } from "../agents/subagents/registry/subagent
 import { createLifecycleControllerFixture } from "../agents/subagents/registry/subagent-registry-lifecycle-controller.test-support.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subagent-registry-persistence.js";
+import { createSubagentManagerTestOptions } from "../agents/subagents/registry/subagent-registry-queued-recovery.test-support.js";
+import { createSubagentRunManager } from "../agents/subagents/registry/subagent-registry-run-manager.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
 import { settleRestartInterruptedSubagentRun } from "../agents/subagents/registry/subagent-registry-sweep-settle.js";
 import { observeRootWork } from "../agents/subagents/registry/subagent-registry.browser-cleanup.test-support.js";
+import { retireSubagentObligations } from "../agents/subagents/registry/subagent-registry.js";
 import { writeSubagentRunValuesInDatabase } from "../agents/subagents/registry/subagent-registry.store.kernel.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -44,6 +47,14 @@ import { createContext } from "./server-plugin-in-process-dispatch.test-support.
 import { prepareRestartCompletionCustody } from "./session-restart-resume-custody.js";
 import { prepareRestartStores } from "./session-restart-resume-discovery.js";
 
+function revokePairedDevice(stateDir: string, device: ReturnType<typeof pairedOperator>) {
+  persistDevices(
+    stateDir,
+    [{ ...device, tokens: { operator: { ...device.tokens!.operator!, revokedAtMs: 2 } } }],
+    "both",
+  );
+}
+
 type WokenAs = { profileId?: string; scopes?: readonly string[] };
 
 const MISSING_SOURCE_NOTICE =
@@ -53,7 +64,10 @@ it.each([
   { requester: "historical", ended: false, correction: false },
   { requester: "current", ended: false, correction: false },
   { requester: "current", ended: true, correction: false },
-  { requester: "current", ended: false, correction: true },
+  { requester: "current", ended: false, correction: "role" },
+  { requester: "current", ended: false, correction: "revoked" },
+  { requester: "current", ended: false, correction: "superseded" },
+  { requester: "current", ended: false, correction: "stopped" },
 ] as const)(
   "retains private queued-input bytes with $requester custody when ended=$ended, correction=$correction",
   ({ requester, ended, correction }) =>
@@ -245,7 +259,7 @@ it.each([
             end_cause: null,
           });
           expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(
-            correction || requester !== "current",
+            Boolean(correction) || requester !== "current",
           );
           if (current) {
             expect(
@@ -287,21 +301,43 @@ it.each([
           expect(transcriptAfter).toEqual(expect.arrayContaining(transcriptBefore));
           expect(JSON.stringify(transcriptAfter)).not.toContain(raw);
           if (correction && current) {
-            current.setConfig({
-              gateway: {
-                roles: {
-                  default: "reader",
-                  definitions: {
-                    reader: {
-                      scopes: ["operator.read"],
-                      agents: "*",
-                      sessions: { others: "none" },
+            if (correction === "stopped") {
+              await retireSubagentObligations(child, () => {}, { requesterNotified: true });
+            } else if (correction === "superseded") {
+              const manager = createSubagentRunManager(
+                createSubagentManagerTestOptions(subagentRuns, vi.fn()),
+              );
+              await manager.registerSubagentRun({
+                runId: "successor",
+                childSessionKey: child.childSessionKey,
+                childAgentId: target.agentId,
+                sessionEntry: child.childSessionIdentity,
+                requesterSessionKey: target.sessionKey,
+                requesterDisplayKey: "requester",
+                task: "A different assignment",
+                cleanup: "keep",
+                queued: true,
+              });
+            } else if (correction === "revoked") {
+              revokePairedDevice(stateDir, pairedOperator());
+              await expect(current.restore()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+            } else {
+              current.setConfig({
+                gateway: {
+                  roles: {
+                    default: "reader",
+                    definitions: {
+                      reader: {
+                        scopes: ["operator.read"],
+                        agents: "*",
+                        sessions: { others: "none" },
+                      },
                     },
                   },
                 },
-              },
-            });
-            await expect(current.restore()).rejects.toMatchObject({ refusal: "role-denies" });
+              });
+              await expect(current.restore()).rejects.toMatchObject({ refusal: "role-denies" });
+            }
             const discard = vi
               .spyOn(withdrawal, "discardSessionPendingInput")
               .mockRejectedValueOnce(new Error("Session store temporarily unavailable"));
@@ -334,6 +370,9 @@ it.each([
           const child = subagentRuns.get(storedChild.runId);
           if (child) {
             subagentRuns.retireCompletionAuthority(child);
+          }
+          if (correction === "superseded") {
+            subagentRuns.delete("successor");
           }
           subagentRuns.delete(storedChild.runId);
           clearSubagentRunsReadCacheForTest();
@@ -576,11 +615,7 @@ it("still refuses a requester whose device was revoked at every restart", () =>
       sessionId: "revoked-requester",
     });
     const requesterOperatorSource = captureQueuedOperatorRecoverySource(spawned.sourceAuthority);
-    persistDevices(
-      stateDir,
-      [{ ...device, tokens: { operator: { ...device.tokens!.operator!, revokedAtMs: 2 } } }],
-      "both",
-    );
+    revokePairedDevice(stateDir, device);
     const target = {
       agentId: "main",
       physicalAgentId: "main",

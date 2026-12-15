@@ -26,6 +26,7 @@ import {
 import { assertRequiredCompletionCustody } from "./subagent-completion-batch-authority.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
 import {
+  cancelLateExecCompletion,
   clearDeliveryState,
   hasConsumedRequesterInput,
   normalizeSubagentRunState,
@@ -180,28 +181,18 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       ) {
         continue;
       }
-      postimages.set(current.runId, {
-        ...current,
-        ...(current.killReconciliation
-          ? {
-              killReconciliation: {
-                ...current.killReconciliation,
-                supersededAt: Math.min(
-                  current.killReconciliation.supersededAt ?? next.createdAt,
-                  next.createdAt,
-                ),
-              },
-            }
-          : {}),
-        ...(current.lateExecCompletion && !current.lateExecCompletion.settled
-          ? {
-              lateExecCompletion: {
-                runId: current.lateExecCompletion.runId,
-                settled: true as const,
-              },
-            }
-          : {}),
-      });
+      const previous = { ...current };
+      if (current.killReconciliation) {
+        previous.killReconciliation = {
+          ...current.killReconciliation,
+          supersededAt: Math.min(
+            current.killReconciliation.supersededAt ?? next.createdAt,
+            next.createdAt,
+          ),
+        };
+      }
+      cancelLateExecCompletion(previous);
+      postimages.set(current.runId, previous);
     }
     return postimages;
   }
@@ -649,7 +640,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           postimages.set(nextRunId, next);
           if (preserveCompletedRun) {
             postimages.set(previousRunId, {
-              ...source,
+              ...(postimages.get(previousRunId) ?? source),
               execution: { ...source.execution, suppressSessionEffects: true },
             });
           } else if (previousRunId !== nextRunId) {
