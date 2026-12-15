@@ -144,9 +144,9 @@ export async function previewUpdateCommand(params: {
     }
     const env = opts.run?.env ?? process.env;
     const serving = preflight.gitPin ? await readGitPinInstallation(target.root, env) : null;
+    let currentRelease = Boolean(target.previewFrontend && target.packageAlreadyCurrent);
     if (!target.packageAlreadyCurrent && (await hasReleaseUpdateOwner(env))) {
       const prefix = resolvePrefix(env);
-      let currentPin = false;
       if (
         preflight.gitRelease?.sha &&
         serving?.version &&
@@ -154,7 +154,7 @@ export async function previewUpdateCommand(params: {
       ) {
         const { gitTargetIsCurrent } = await import("../../update/target.js");
         const slot = opts.sha ? servingGitReleaseSlot(prefix) : gitReleaseSlot(prefix);
-        currentPin =
+        currentRelease =
           readPackageReleaseSlotSync(slot)?.releaseRoot === serving.root &&
           (await gitTargetIsCurrent(
             { checkout: target.root, sha: preflight.gitRelease.sha },
@@ -163,7 +163,7 @@ export async function previewUpdateCommand(params: {
           ));
       }
       try {
-        if (!currentPin) {
+        if (!currentRelease) {
           if (preflight.gitPin) {
             await assertServiceUsesLauncher(prefix, env);
           }
@@ -180,7 +180,6 @@ export async function previewUpdateCommand(params: {
     }
     const mode = target.mode;
 
-    const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
       actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
@@ -191,15 +190,15 @@ export async function previewUpdateCommand(params: {
       actions.push(
         `Switch from Git to a separate package release (${target.packageInstallSpec ?? target.tag})`,
       );
+    } else if (currentRelease) {
+      actions.push(
+        `Core ${serving?.version ?? target.currentVersion} is already current; check for plugin updates on the serving release`,
+      );
     } else if (target.updateInstallKind === "git") {
       actions.push(
         preflight.gitPin
           ? `Select Git ${opts.sha ? "commit" : "release"} ${preflight.gitPin}`
           : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
-      );
-    } else if (currentRelease) {
-      actions.push(
-        `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
       );
     } else if (target.previewFrontend) {
       actions.push(
