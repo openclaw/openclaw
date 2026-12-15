@@ -1427,7 +1427,7 @@ struct IOSGatewayChatTransportTests {
     }
 
     enum WatchDestination: CaseIterable {
-        case ordinary, pending, settingsOnly, unavailable, bound
+        case ordinary, pending, settingsOnly, unavailable, bound, offline, changedKey
     }
 
     @Test(.testWaitLimit, arguments: WatchDestination.allCases) @MainActor
@@ -1458,13 +1458,37 @@ struct IOSGatewayChatTransportTests {
             descriptorUnavailable: destination == .unavailable,
             settingsOnly: destination == .settingsOnly)
         { _, recorder in
-            watch.emitAppSnapshotRequest(WatchAppSnapshotRequestEvent(
-                requestId: "refresh", sentAtMs: 123, transport: "sendMessage"))
+            let disconnect = destination == .offline || destination == .changedKey
+            if disconnect {
+                app.apply(.connected(GatewaySessionInfo()), to: .node, route: nil)
+                app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+            } else {
+                watch.emitAppSnapshotRequest(WatchAppSnapshotRequestEvent(
+                    requestId: "refresh", sentAtMs: 123, transport: "sendMessage"))
+            }
             try await TestWait.observed("focused Watch chat") { watch.lastSentAppSnapshot?.sessionKey == key }
-            let snapshot = try #require(watch.lastSentAppSnapshot)
+            var snapshot = try #require(watch.lastSentAppSnapshot)
+            if disconnect {
+                let confirmed = try #require(snapshot.chatDeliveryContext)
+                try #require(snapshot.gatewayConnected)
+                await app.operatorSession.disconnect()
+                if destination == .changedKey {
+                    app.focusChatSession("agent:reviewer:ios-project-\(UUID().uuidString.lowercased())")
+                }
+                app.invalidateOperatorTalkRoute()
+                try await TestWait.observed("Watch offline snapshot") {
+                    watch.lastSentAppSnapshot?.gatewayConnected == false
+                }
+                snapshot = try #require(watch.lastSentAppSnapshot)
+                if destination == .offline {
+                    try #require(snapshot.chatDeliveryContext == confirmed)
+                } else {
+                    #expect(snapshot.sessionKey != key)
+                }
+            }
             let requests = await recorder.all()
             #expect(!requests.contains { $0.method == "sessions.create" || $0.method == "chat.send" })
-            guard destination == .ordinary || destination == .bound else {
+            guard destination == .ordinary || destination == .bound || destination == .offline else {
                 #expect(snapshot.chatDeliveryContext == nil)
                 return
             }
@@ -1478,10 +1502,21 @@ struct IOSGatewayChatTransportTests {
             let coordinator = try await WatchReplyCoordinator(
                 journal: app.watchMessageJournal(), gateway: app.operatorSession, messaging: watch,
                 reportStorageWarning: { message in #expect(message == nil) })
-            try await coordinator.admit(command)
-            await recorder.chatSent.wait()
+            let entry = try await coordinator.admit(command)
+            var delivery = recorder
+            if disconnect {
+                #expect(entry.phase == .queued)
+                #expect(await recorder.all().allSatisfy { $0.method != "chat.send" })
+                try await self.withSessionTransport(gateway: app.operatorSession, gatewayID: id) { _, restored in
+                    delivery = restored
+                    await coordinator.resume(gatewayStableID: id)
+                    await restored.chatSent.wait()
+                }
+            } else {
+                await recorder.chatSent.wait()
+            }
             await coordinator.stopAndWait()
-            let sends = await recorder.all().filter { $0.method == "chat.send" }
+            let sends = await delivery.all().filter { $0.method == "chat.send" }
             #expect(sends.count == 1)
             #expect(sends.first?.params["sessionKey"]?.value as? String == key)
             #expect(sends.first?.params["idempotencyKey"]?.value as? String == command.commandId)
