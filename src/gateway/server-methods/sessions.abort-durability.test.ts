@@ -376,8 +376,14 @@ it("reports one session-wide Stop outcome per run across the cleanup deadline", 
         terminal.resolve();
         release();
         registration.cleanup();
-        await Promise.allSettled([request, entry.input.settlement.promise]);
-        vi.useRealTimers();
+        try {
+          if (vi.isFakeTimers()) {
+            await vi.runOnlyPendingTimersAsync();
+          }
+        } finally {
+          vi.useRealTimers();
+        }
+        await withinTest(Promise.allSettled([request, entry.input.settlement.promise]), signal);
       }
       expect(frames).toStrictEqual(expectedFrames);
     }
