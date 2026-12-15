@@ -1,6 +1,6 @@
 # OpenClaw ID v2: remote trust and recovery
 
-**Proposal, not deployed.** The package implements the browser device proof API below.
+**Proposal, not deployed.** The package implements the browser device, recovery and ownership proof APIs below.
 The [v1 draft](README.md) still describes the active protocol. Other sections describe
 proposed semantics, not assigned fields, endpoints or error codes.
 
@@ -20,13 +20,14 @@ Choose the operation by what the owner still trusts:
 - **Approve another device** when a trusted approver is available. Confirm the new device
   against the request on both ends. Grant only the approved scope; keep existing access.
 - **Recover client access** with a trusted kit when an approver is unavailable. Enroll a
-  client for the same owner or member on the existing Gateway. Neither kit derives the
-  owner root, signs a machine binding or authorizes a reset. A member kit cannot exceed
-  current membership. Recovery does not neutralize a lost or copied kit.
+  client for the same owner or member on the existing Gateway. Use only the recovery
+  key, never the external ownership key. Recovery cannot authorize a reset. A member kit
+  cannot exceed current membership. Recovery does not neutralize a lost or copied kit.
 - **Reset all remote access** when trust is lost. Require a direct local owner connection
   to the running Gateway and a one-time link code from the account that owns this claw.
   Neither alone suffices. No old kit or working remote device required.
-- **Unlink a lost Gateway** from the account without contacting the old machine. This is
+- **Unlink a lost Gateway** from the account without contacting the old machine. Require the
+  owning account and explicit external owner proof for `unlink-lost-host`. This is
   the only account-side action for a lost host. Retire the old address; do not transfer it,
   issue a replacement root or let the old Gateway silently restore the link. Unlinking
   cannot wipe the machine or promise that an offline Gateway has stopped running.
@@ -39,11 +40,12 @@ replacement kit is a separate acknowledgment, not consent to these consequences.
 
 ## Proposed trust model
 
-The local owner establishes the root. A client obtains its initial claw ID and root pin
-through local setup, a verified invitation or a trusted kit, never from an account lookup
-alone. The root binds the claw and hostname to a Gateway signing key and a trust generation
-(the lifetime of one remote trust configuration). The Gateway owns the current grants and
-checks them at admission and use. A valid signature proves who signed, not that the signer
+The owner establishes an external root on the client, never on the Gateway. A client
+obtains its initial claw ID and root pin through local setup, a verified invitation or a
+trusted kit, never from an account lookup alone. The stable claw ID survives reset. A trust generation identifies one establishment
+of authority. Neither identifier is a signing key, fingerprint or algorithm. Pin the initial
+trust commitment for the generation, then verify the chain of jointly approved bindings.
+The Gateway owns the current grants and checks them at admission and use. A valid signature proves who signed, not that the signer
 still has permission. Node keys never confer operator rights.
 
 Discovery checks account ownership for publication and mirrors signed state. It cannot
@@ -108,13 +110,14 @@ Cover any validity bounds in the signature. Reject ambiguous encodings, duplicat
 fields, unsupported profiles, missing required signatures and wrong key classes before effects.
 Never select a weaker profile from unverified input.
 
-- **Binding:** root signs hostname, Gateway key and binding revision. **Route:** Gateway
+- **Binding:** the external owner and Gateway attest to the hostname, Gateway key
+  and binding revision. **Route:** Gateway
   signs the binding digest, endpoint and route revision. Pin revisions and digests per
   stream; reject rollback or different content at the same revision.
 - **Grant or revoke:** a currently authorized approver signs the subject, device or node
   key, scope and request digest or exact grant being revoked. Require proof of the new key
   and consume the matching unexpired request once. An invitation alone is not a grant.
-  A kit signs only recovery for its registered subject under this proposal. Notify owners
+  The recovery key signs only enrollment for its registered subject. Notify owners
   on use. Check current authority again at commit, including after removal and re-addition.
 - **Snapshot:** Gateway signs the binding digest, membership revision and resulting grant
   set digest. A mirror snapshot never overrides local revocations. A stale writer must
@@ -184,7 +187,7 @@ in both directions. Include these cases, not just successful signature checks:
 
 - Choose provider implementations, signature profiles for other key classes, key exchange,
   channel binding and size limits. Identity signatures alone
-  do not provide post-quantum transport confidentiality. Specify canonical bytes and key IDs.
+  do not provide post-quantum transport confidentiality. Specify remaining canonical bytes and key IDs.
 - Choose kit replacement policy and proof of local human presence. Define how to keep
   host identity out of portable backups and distinguish same-host restoration from a
   new installation. A data restore is not authority to transfer the claw.
@@ -193,9 +196,63 @@ in both directions. Include these cases, not just successful signature checks:
 - Decide between local-first commit above and a Discovery reservation before commit;
   specify durable outcome lookup, code expiry and conflict resolution across both stores.
 
+## External ownership and signing upgrades (local proposal)
+
+Call `issueOwnerKit({accountId, clawId, generation}, initialGatewayKeyId, provider)` on
+an independent owner client. Verify the initial Gateway key through local setup. Save one
+kit and register its two distinct public keys through confirmed setup. The owner secret
+controls both purposes; copying the kit compromises both. Never place it or either private
+key on the Gateway. Member kits have only a recovery registration. An account, Gateway,
+recovery signature or unregistered key is not external proof of ownership.
+
+Derive the initial ownership key **before** encoding the kit. Use HKDF-SHA-256 on the same
+32-byte secret as recovery, salt `openclaw/ownership/v2`, info UTF-8 JCS of `accountId`,
+`clawId`, `generation`, `profile` (`ML-DSA-87`) and `keyRevision` (initially 0). Use the
+32-byte result as the pure ML-DSA-87 seed. No pin or current binding enters this derivation.
+`kitKeyId(purpose, publicKey)` commits to `{profile, purpose, publicKey}` with purpose
+`ownership` or `client-recovery`. `initialTrustPin(identity, ownerKeyId, gatewayKeyId)`
+commits to `{accountId, clawId, generation, ownerKeyId, gatewayKeyId}` at setup. These
+commitments are SHA-256 of UTF-8 `openclaw/key-id/v2` or `openclaw/initial-trust/v2`,
+respectively, one zero byte and UTF-8 JCS of the indicated fields. Binary values use
+unpadded base64url. Supply the independently verified 32-byte Gateway key ID from its
+profile. Pin this initial `rootPin` independently, never compute it from keys supplied by
+a new proof. It stays unchanged through upgrades. Recovery includes this immutable pin,
+not a rolling key ID. `ownerPublicKey(kit, context, keyRevision, provider)` derives the
+public key for a trusted revision; a revision number never authorizes a change.
+
+`proveOwnership(kit, expected, provider)` signs only a scoped `OwnershipChallenge`.
+Use UTF-8 `openclaw/ownership-proof/v2`, one zero byte and UTF-8 JCS of `v: 2`,
+`profile: "ML-DSA-87"`, the five owner context fields, `ownerKeyId`, `keyRevision`,
+`bindingDigest`, `audience`, `challenge` and `intent`. Use a fresh random 32-byte
+challenge, 32-byte IDs and digests, and a nonblank verifier audience. `prove-ownership`
+has no mutation authority. `unlink-lost-host` is explicit, not a generic proof or a
+request to transfer the address. `upgrade-signing-keys` additionally requires the exact
+`successorDigest`. No other intent or payload is supported. Show the owner the intended
+action and verifier before signing. `verifyOwnership(expected, registeredOwnerKey,
+signature, verifier)` checks a 4627-byte signature against trusted state. The verifier
+must issue, expire and consume the exact challenge once and recheck the current binding,
+account and registration at commit. A signature is not a session or an operation receipt.
+
+For a planned upgrade require both this owner approval and independent current Gateway
+approval over the same predecessor and successor, with proof of the successor keys. Check
+same host, claw, generation, initial pin and owner. Advance signing key IDs and revisions
+without resetting grants, memberships, kit registrations or automations. Carry registrations
+forward to the new binding atomically; discard pending proofs bound to the old digest.
+Never accept a Gateway-only owner replacement or an owner-only host move. For future
+profiles specify new derivation labels and verification rules before use. Do not silently
+change profile or reissue a kit. Full reset is a separate confirmed operation establishing
+a fresh generation and pin, not an upgrade. Joint publication and transition validation
+are outside these proof helpers.
+
+`fixtures/v2/ownership.json` uses secret bytes 0 through 31, challenge bytes all 0x04,
+and SHA-256 of `synthetic gateway key` and `synthetic binding` as example inputs. Node
+HKDF, sorted JSON and WebCrypto generated the independent IDs and transcript digest.
+
 ## Client recovery kit codec (local proposal)
 
-`issueClientRecoveryKit(context)` returns a secret artifact for the client to save. Supply
+For initial owner setup use `issueOwnerKit`, not a caller-selected pin. The lower-level
+`issueClientRecoveryKit(context)` issues recovery material against an existing pin, not
+an ownership registration. Supply
 `role` (`owner` or `member`), `accountId`, `clawId`, `generation` and `rootPin` as nonblank
 strings of at most 256 UTF-16 code units each. The artifact is exact JCS text (at most 8192
 code units) of those fields plus `v: 2`, `kind: "client-recovery"`, a fresh 32-byte `secret`

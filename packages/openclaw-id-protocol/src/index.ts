@@ -35,3 +35,4 @@ export {
 } from "./v2/recovery-kit.js";
 export * from "./v2/recovery-enrollment.js";
 export * from "./v2/recovery-request.js";
+export * from "./v2/ownership.js";

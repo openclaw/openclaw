@@ -13,6 +13,21 @@ export type ClientRecoveryContext = {
 const DOMAIN = "openclaw/client-recovery/v2";
 const SECRET_BYTES = 32;
 
+export function kitIdentity({
+  accountId,
+  clawId,
+  generation,
+}: Pick<ClientRecoveryContext, "accountId" | "clawId" | "generation">) {
+  if (
+    [accountId, clawId, generation].some(
+      (field) => typeof field !== "string" || !field.trim() || field.length > 256,
+    )
+  ) {
+    throw new Error("Invalid kit identity");
+  }
+  return { accountId, clawId, generation };
+}
+
 export function recoveryContext({
   role,
   clawId,
@@ -22,16 +37,25 @@ export function recoveryContext({
 }: ClientRecoveryContext) {
   if (
     (role !== "owner" && role !== "member") ||
-    [clawId, generation, rootPin, accountId].some(
-      (field) => typeof field !== "string" || !field.trim() || field.length > 256,
-    )
+    typeof rootPin !== "string" ||
+    !rootPin.trim() ||
+    rootPin.length > 256
   ) {
     throw new Error("Invalid client recovery context");
   }
-  return { v: 2, kind: "client-recovery", role, clawId, generation, rootPin, accountId };
+  return {
+    v: 2,
+    kind: "client-recovery",
+    role,
+    rootPin,
+    ...kitIdentity({ clawId, generation, accountId }),
+  };
 }
 
-async function encode(context: ReturnType<typeof recoveryContext>, secret: Uint8Array) {
+export async function encodeKitArtifact(
+  context: ReturnType<typeof recoveryContext>,
+  secret: Uint8Array,
+) {
   const body = { ...context, secret: bytesToBase64url(secret) };
   const checksum = bytesToBase64url(await sha256(utf8(canonicalize(body))));
   return canonicalize({ ...body, checksum });
@@ -41,16 +65,16 @@ export async function issueClientRecoveryKit(context: ClientRecoveryContext): Pr
   const identity = recoveryContext(context);
   const secret = randomBytes(SECRET_BYTES);
   try {
-    return await encode(identity, secret);
+    return await encodeKitArtifact(identity, secret);
   } finally {
     secret.fill(0);
   }
 }
 
-export async function withClientRecoverySeed<T>(
+export async function withKitSecret<T>(
   text: string,
   expected: ClientRecoveryContext,
-  consume: (seed: Bytes) => Promise<T>,
+  consume: (secret: Bytes, identity: ReturnType<typeof recoveryContext>) => Promise<T>,
 ): Promise<T> {
   const identity = recoveryContext(expected);
   if (typeof text !== "string" || text.length > 8192) {
@@ -72,16 +96,26 @@ export async function withClientRecoverySeed<T>(
   }
   const secret = base64urlToBytes(value.secret);
   try {
-    if (secret.length !== SECRET_BYTES || text !== (await encode(identity, secret))) {
+    if (secret.length !== SECRET_BYTES || text !== (await encodeKitArtifact(identity, secret))) {
       throw new Error("Invalid client recovery kit");
     }
+    return await consume(secret, identity);
+  } finally {
+    secret.fill(0);
+  }
+}
+
+export async function withClientRecoverySeed<T>(
+  text: string,
+  expected: ClientRecoveryContext,
+  consume: (seed: Bytes) => Promise<T>,
+): Promise<T> {
+  return withKitSecret(text, expected, async (secret, identity) => {
     const seed = await hkdfSha256(secret, DOMAIN, canonicalize(identity), SECRET_BYTES);
     try {
       return await consume(seed);
     } finally {
       seed.fill(0);
     }
-  } finally {
-    secret.fill(0);
-  }
+  });
 }
