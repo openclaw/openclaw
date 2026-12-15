@@ -163,12 +163,14 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(fraction.getBoundingClientRect().right).toBeLessThanOrEqual(paneRight + 1);
   });
   it("reveals the matching label in a wide inline fraction", async () => {
-    const host = mount(String.raw`Result: \(\frac{${"x+".repeat(35)}\text{Closing balance}}{2}\).`);
+    const equation = String.raw`\(\frac{${"x+".repeat(35)}25\text{ ms}}{2}\)`;
+    const search = compileTranscriptSearch("25 ms");
+    expect(search.matches!({ role: "assistant", content: equation })).toBe(true);
+    const host = mount(`Result: ${equation}. The limit is 25 ms.`);
     host.style.width = "180px";
     await typeset(host);
-    const { range, clip } =
-      compileTranscriptSearch("Closing balance").highlightMatcher!.firstMatch(host)!;
-    expect(range.toString().replaceAll("\u00a0", " ")).toBe("Closing balance");
+    const { range, clip } = search.highlightMatcher!.firstMatch(host)!;
+    expect(range.toString().replaceAll("\u00a0", " ")).toBe("25 ms");
     expect(range.getBoundingClientRect().left).toBeGreaterThan(host.getBoundingClientRect().right);
     revealInlineInScrollRegion(clip!, range);
     expect(range.getBoundingClientRect().left).toBeGreaterThanOrEqual(
@@ -218,7 +220,7 @@ describe("Control UI lazy LaTeX rendering", () => {
   });
 
   it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {
-    const equation = String.raw`\[\text{Opening balance} = x   \leq \text{Closing balance} + 25\text{ ms}\]`;
+    const equation = String.raw`\[\text{Opening balance} = x   \leq \text{Closing balance}\]`;
     const host = mount(`| Ledger | Equation |\n| --- | --- |\n| Balance | ${equation} |`, {
       tableInteractions: "enabled",
     });
@@ -235,7 +237,7 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(find("Opening balance").range.getBoundingClientRect().left).toBeGreaterThan(
       host.getBoundingClientRect().right,
     );
-    for (const label of ["Opening balance", "Closing balance", "≤", "25 ms"]) {
+    for (const label of ["Opening balance", "Closing balance", "≤"]) {
       const { range, clip } = find(label);
       expect(range.toString().replaceAll("\u00a0", " ")).toBe(label);
       revealInlineInScrollRegion(clip!, range);

@@ -2,7 +2,13 @@ import { getRenderedMarkdownMathSource } from "../../../components/markdown-math
 import { mathSearchLabel } from "../../../components/markdown-visible-text.ts";
 
 type SearchTarget = Text | HTMLElement;
-type BlockText = { text: string; nodes: SearchTarget[]; starts: number[]; ends: number[] };
+type BlockText = {
+  text: string;
+  nodes: SearchTarget[];
+  starts: number[];
+  ends: number[];
+  hasMathLabel: boolean;
+};
 export type HighlightViewport = Pick<DOMRect, "top" | "right" | "bottom" | "left">;
 type Match = { from: number; to: number; range?: Range };
 type NodeMatches = { node: SearchTarget; matches: Match[]; clip: Element | null };
@@ -33,7 +39,7 @@ function readableNode(node: Node): number {
     : NodeFilter.FILTER_SKIP;
 }
 
-function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText {
+function readBlock(container: HTMLElement, pattern: RegExp, acceptNode = readableNode): BlockText {
   const walker = container.ownerDocument.createTreeWalker(
     container,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
@@ -43,15 +49,10 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
   const starts: number[] = [];
   const ends: number[] = [];
   const parts: string[] = [];
-  const labels: [HTMLElement, string][] = [];
   let length = 0;
+  let hasMathLabel = false;
   let block: Element | null | undefined;
-  const append = (text: string, target?: SearchTarget) => {
-    if (target) {
-      nodes.push(target);
-      starts.push(length);
-      ends.push(length + text.length);
-    }
+  const append = (text: string) => {
     parts.push(text);
     length += text.length;
   };
@@ -65,11 +66,9 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
       text = node.data;
     } else if (math && node instanceof HTMLElement) {
       target = node;
-      text = math.source;
-      const label = mathSearchLabel(text);
-      if (label) {
-        labels.push([node, label]);
-      }
+      const label = mathSearchLabel(math.source);
+      hasMathLabel ||= label !== undefined;
+      text = label && label.search(pattern) >= 0 ? label : math.source;
     } else {
       append(node instanceof Element && node.localName === "br" ? "\n" : IMAGE_BARRIER);
       continue;
@@ -79,13 +78,12 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
       append("\n");
     }
     block = nodeBlock;
-    append(text, target);
+    nodes.push(target);
+    starts.push(length);
+    append(text);
+    ends.push(length);
   }
-  for (const [node, label] of labels) {
-    append(IMAGE_BARRIER);
-    append(label, node);
-  }
-  return { text: parts.join(""), nodes, starts, ends };
+  return { text: parts.join(""), nodes, starts, ends, hasMathLabel };
 }
 
 function textViewportBounds(
@@ -234,7 +232,7 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
     if (!(node instanceof HTMLElement)) {
       return entry;
     }
-    const glyphs = readBlock(node, (child) => {
+    const glyphs = readBlock(node, pattern, (child) => {
       if (child instanceof Text) {
         return NodeFilter.FILTER_ACCEPT;
       }
@@ -260,11 +258,12 @@ export function createSearchHighlightMatcher(pattern: RegExp) {
     },
     firstMatch(element: HTMLElement) {
       const range = element.ownerDocument.createRange();
-      const [first] = matchesFor(readBlock(element), pattern, range);
+      const [first] = matchesFor(readBlock(element, pattern), pattern, range);
       return range.collapsed ? null : { range, clip: first?.clip ?? null };
     },
     matchBlock(element: HTMLElement, previous?: HighlightBlockMatches): HighlightBlockMatches {
-      const content = previous?.content ?? readBlock(element);
+      const cached = previous?.content;
+      const content = cached && !cached.hasMathLabel ? cached : readBlock(element, pattern);
       const nodes = matchesFor(content, pattern);
       if (nodes.length && pendingMatch) {
         const notify = pendingMatch;
