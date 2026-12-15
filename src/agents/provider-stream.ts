@@ -96,9 +96,9 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
   if (!streamFn) {
     return undefined;
   }
-  const providerWrappedStreamFn =
+  const wrapped =
     params.wrapProviderStream && runtimeHandle
-      ? (runtimeHandle.plugin?.wrapStreamFn?.({
+      ? runtimeHandle.plugin?.wrapStreamFn?.({
           config: params.cfg,
           agentDir: params.agentDir,
           workspaceDir: params.workspaceDir,
@@ -107,8 +107,9 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
           model: runtimeModel,
           auth: params.auth,
           streamFn,
-        }) ?? streamFn)
-      : streamFn;
+        })
+      : undefined;
+  const providerWrappedStreamFn = wrapped ?? streamFn;
   const authAuthority = getProviderAuthAuthority(runtimeModel);
   const preparedStreamFn: StreamFn =
     runtimeHandle || authAuthority
@@ -132,7 +133,10 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
   const resolveOutputTokens =
     providerWrappedStreamFn === streamFn
       ? base
-      : resolveWrappedOutputReservation(base, runtimeHandle?.plugin?.resolveRequestOutputTokens);
+      : resolveWrappedOutputReservation(
+          base,
+          wrapped?.resolveRequestOutputTokens ?? runtimeHandle?.plugin?.resolveRequestOutputTokens,
+        );
   return resolveOutputTokens
     ? Object.assign(preparedStreamFn, { resolveOutputTokens })
     : preparedStreamFn;

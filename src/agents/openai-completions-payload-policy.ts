@@ -100,18 +100,21 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       }
     });
   };
+  const format = resolveAliasedParamValue(sources, ["response_format", "responseFormat"]);
   const replacesInput =
-    extraBody &&
-    ["model", "messages", "tools", "functions", "response_format"].some((key) =>
-      Object.hasOwn(extraBody, key),
-    );
+    (format !== null && typeof format === "object") ||
+    (extraBody &&
+      ["model", "messages", "tools", "functions", "response_format"].some((key) =>
+        Object.hasOwn(extraBody, key),
+      ));
   if (
-    extraBody &&
-    (replacesInput || "max_tokens" in extraBody || "max_completion_tokens" in extraBody)
+    replacesInput ||
+    (extraBody && ("max_tokens" in extraBody || "max_completion_tokens" in extraBody))
   ) {
-    const override = extraBody.max_tokens ?? extraBody.max_completion_tokens;
+    const override = extraBody?.max_tokens ?? extraBody?.max_completion_tokens;
     const bounded =
       !replacesInput &&
+      extraBody &&
       !("max_tokens" in extraBody && "max_completion_tokens" in extraBody) &&
       typeof override === "number" &&
       Number.isFinite(override) &&

@@ -500,6 +500,19 @@ describe("applyExtraParamsToAgent", () => {
         [{ extraBody }],
         limit,
       ).resolveOutputTokens?.(model, {});
+    const structured = createOpenAICompletionsPayloadPolicyWrapper(
+      () => createAssistantMessageEventStream(),
+      [
+        {
+          response_format: {
+            type: "json_schema",
+            json_schema: { name: "reply", schema: { type: "object" } },
+          },
+        },
+      ],
+      () => 1_200,
+    );
+    expect(await structured.resolveOutputTokens?.(model, {})).toBeNull();
     expect(await wrap({ messages: [] }, () => 1_200)).toBeNull();
     expect(await wrap({ max_tokens: 3_000 })).toBeNull();
     expect(await wrap({ max_completion_tokens: 128 }, () => 3_000)).toBe(3_000);

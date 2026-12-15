@@ -1,3 +1,4 @@
+import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-body";
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
@@ -423,6 +424,8 @@ export function createRequestBoundaryCompaction(params: {
     if (
       !afterToolResult &&
       !requestAnchor &&
+      !options?.responseFormat &&
+      !hasMutableModelPayloadHook(options?.onPayload) &&
       bounded &&
       outgoing.estimatedPromptTokens + reservation <= contextTokens &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({

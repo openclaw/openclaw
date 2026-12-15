@@ -7,6 +7,7 @@ import { findNormalizedProviderValue } from "openclaw/plugin-sdk/model-ref-parse
 import type {
   OpenClawConfig,
   ProviderRuntimeModel,
+  ProviderPlugin,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -240,6 +241,7 @@ export function createConfiguredOllamaCompatStreamWrapper(
   ctx: ProviderWrapStreamFnContext,
 ): StreamFn | undefined {
   let streamFn = ctx.streamFn;
+  let numCtx: number | undefined;
   const model = ctx.model;
 
   if (model) {
@@ -251,7 +253,8 @@ export function createConfiguredOllamaCompatStreamWrapper(
         providerId,
       })
     ) {
-      streamFn = wrapOllamaCompatNumCtx(streamFn, resolveOllamaNumCtx(model));
+      numCtx = resolveOllamaNumCtx(model);
+      streamFn = wrapOllamaCompatNumCtx(streamFn, numCtx);
     }
   }
 
@@ -291,12 +294,27 @@ export function createConfiguredOllamaCompatStreamWrapper(
     const loadStream = createLazyRuntimeSurface(loadToolNameAliases, (runtime) =>
       runtime.wrapOllamaToolNames(underlying),
     );
-    return async (selectedModel, context, options) => {
+    const wrapped: StreamFn & Pick<ProviderPlugin, "resolveRequestOutputTokens"> = async (
+      selectedModel,
+      context,
+      options,
+    ) => {
       options?.signal?.throwIfAborted();
       const stream = await loadStream();
       options?.signal?.throwIfAborted();
       return stream(selectedModel, context, options);
     };
+    wrapped.resolveRequestOutputTokens = (_model, _options, transportLimit) => {
+      if (numCtx === undefined) {
+        return transportLimit;
+      }
+      const maxTokens =
+        transportLimit && typeof transportLimit === "object"
+          ? transportLimit.maxTokens
+          : transportLimit;
+      return { maxTokens, contextWindow: numCtx };
+    };
+    return wrapped;
   }
   return streamFn;
 }

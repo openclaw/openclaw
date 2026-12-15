@@ -188,6 +188,7 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
   wrapStreamFn?: (ctx: ProviderWrapStreamFnContext) =>
     | (StreamFn & {
         preservesGenericCompatibility?: boolean;
+        resolveRequestOutputTokens?: TransportStream["resolveOutputTokens"];
       })
     | null
     | undefined;

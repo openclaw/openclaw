@@ -1231,7 +1231,16 @@ describe("ollama plugin", () => {
     if (!wrapped) {
       throw new Error("expected Ollama OpenAI-compatible stream wrapper");
     }
-    await wrapped({} as never, { messages: [] }, { onPayload });
+    const selected = {
+      ...createModel("qwen3:32b", "Qwen"),
+      api: "openai-completions",
+      provider: "ollama",
+      baseUrl: "http://127.0.0.1:11434/v1",
+    };
+    await wrapped(selected, { messages: [] }, { onPayload });
+    expect(await wrapped.resolveRequestOutputTokens?.(selected, { maxTokens: 1200 }, 1200)).toEqual(
+      { maxTokens: 1200, contextWindow: 32_768 },
+    );
     expect(baseStreamFn).toHaveBeenCalledTimes(1);
     expect(onPayload).toHaveBeenCalledOnce();
   });

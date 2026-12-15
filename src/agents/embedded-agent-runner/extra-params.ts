@@ -668,7 +668,8 @@ export function applyExtraParamsToAgent(
     pluginWrappedStreamFn && pluginWrappedStreamFn !== providerStreamBase
       ? resolveWrappedOutputReservation(
           options?.resolveOutputTokens,
-          providerRuntimeHandle.plugin?.resolveRequestOutputTokens,
+          pluginWrappedStreamFn.resolveRequestOutputTokens ??
+            providerRuntimeHandle.plugin?.resolveRequestOutputTokens,
         )
       : options?.resolveOutputTokens;
   const payloadPolicy = createOpenAICompletionsPayloadPolicyWrapper(
