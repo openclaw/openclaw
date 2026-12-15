@@ -533,7 +533,11 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   {
     commandPath: ["plugins", "update"],
     exact: true,
-    policy: { hideBanner: true },
+    policy: {
+      hideBanner: true,
+      configGuard: ({ argv, options }) =>
+        options?.dryRun === true || hasFlag(argv, "--dry-run") ? "defer" : "run",
+    },
   },
   {
     commandPath: ["plugins", "list"],

@@ -3,7 +3,7 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import {
   assertConfigWriteAllowedInCurrentMode,
-  captureRuntimeConfigAsyncReader,
+  readConfigFileSnapshot,
   readConfigFileSnapshotForWrite,
   replaceConfigFile,
 } from "../config/config.js";
@@ -65,6 +65,7 @@ import {
 } from "../plugins/update.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { VERSION } from "../version.js";
 import { formatCliCommand } from "./command-format.js";
 import { resolveInstallPolicyWarningAcknowledgementCliOptions } from "./install-policy-warning-acknowledgement.js";
@@ -191,7 +192,9 @@ export async function runPluginUpdateCommand(params: RunPluginUpdateCommandParam
     return;
   }
   if (params.opts.dryRun) {
-    const exitCode = await runPluginUpdateCommandUnlocked(params);
+    const exitCode = await withArtifactPreservingStateReads(() =>
+      runPluginUpdateCommandUnlocked(params),
+    );
     if (exitCode !== 0) {
       defaultRuntime.exit(exitCode);
     }
@@ -237,33 +240,36 @@ async function runPluginUpdateCommandUnlocked(
 
   const deferredPluginMigrations = await readDeferredPluginMigrationsAsync();
   assertOwned();
-  const sourceSnapshotPromise = readConfigFileSnapshotForWrite({ deferredPluginMigrations })
-    .then((prepared) => {
-      const writeOptions = selectInstallMutationWriteOptions(prepared.writeOptions);
-      return {
-        ...prepared,
-        writeOptions: {
-          ...writeOptions,
-          assertConfigPathForWrite: () => {
-            assertOwned?.();
-            writeOptions.assertConfigPathForWrite?.();
-          },
-        },
-      };
-    })
-    .catch(() => null);
-  const mutationSnapshot = params.opts.dryRun ? null : await sourceSnapshotPromise;
+  const mutationSnapshot = params.opts.dryRun
+    ? null
+    : await readConfigFileSnapshotForWrite({ deferredPluginMigrations })
+        .then((prepared) => {
+          const writeOptions = selectInstallMutationWriteOptions(prepared.writeOptions);
+          return {
+            ...prepared,
+            writeOptions: {
+              ...writeOptions,
+              assertConfigPathForWrite: () => {
+                assertOwned?.();
+                writeOptions.assertConfigPathForWrite?.();
+              },
+            },
+          };
+        })
+        .catch(() => null);
   if (!params.opts.dryRun && !mutationSnapshot) {
     defaultRuntime.error("Could not inspect config ownership before updating plugins or hooks.");
     return 1;
   }
-  if (mutationSnapshot && !mutationSnapshot.snapshot.valid) {
+  const snapshot =
+    mutationSnapshot?.snapshot ??
+    (await readConfigFileSnapshot({ observe: false, deferredPluginMigrations }));
+  if (!snapshot.valid) {
     defaultRuntime.error("Cannot update plugins or hooks while the config is invalid.");
     return 1;
   }
-  const cfg =
-    mutationSnapshot?.snapshot.runtimeConfig ?? (await captureRuntimeConfigAsyncReader()());
-  const sourceCfg = mutationSnapshot?.snapshot.sourceConfig ?? cfg;
+  const cfg = snapshot.runtimeConfig ?? snapshot.config;
+  const sourceCfg = snapshot.sourceConfig;
   const pluginInstallRecords = await loadInstalledPluginIndexInstallRecords();
   const cfgWithPluginInstallRecords = withPluginInstallRecords(cfg, pluginInstallRecords);
   const sourceCfgWithPluginInstallRecords = withPluginInstallRecords(
@@ -560,7 +566,7 @@ async function runPluginUpdateCommandUnlocked(
         : { config: pluginResult.config, changed: false, outcomes: [] };
 
     if (!params.opts.dryRun) {
-      const sourceSnapshot = mutationSnapshot ?? (await sourceSnapshotPromise);
+      const sourceSnapshot = mutationSnapshot;
       if (pluginResult.changed) {
         const currentInstallRecords = await loadInstalledPluginIndexInstallRecords();
         const currentSnapshot = capturePluginPackageUpdateSnapshot({
