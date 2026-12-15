@@ -354,7 +354,10 @@ describe("plugin config schema lookup", () => {
       key: "locked",
       hasChildren: false,
     });
-    expect(lookupConfigSchema(response, "locked")?.schema).toEqual({ type: "object", not: {} });
+    expect(lookupConfigSchema(response, "locked")?.schema).toEqual({
+      type: "object",
+      allOf: [{ not: {} }],
+    });
     expect(classifyConfigSchemaPathSegment(response, ["locked"], "name")).toBeNull();
   });
 
@@ -598,9 +601,25 @@ describe("plugin config schema lookup", () => {
         open: {
           anyOf: [{ properties: { name: false } }, { properties: { id: { type: "string" } } }],
         },
+        closed: {
+          anyOf: [
+            { properties: { name: false } },
+            { type: "object", additionalProperties: false, properties: { id: {} } },
+            false,
+          ],
+        },
+        undeclared: {
+          anyOf: [
+            { type: "object", additionalProperties: false, properties: { id: {} } },
+            { type: "object", additionalProperties: false },
+          ],
+        },
       },
       properties: Object.fromEntries(
-        ["entry", "choice", "blocked", "open"].map((key) => [key, { $ref: `#/$defs/${key}` }]),
+        ["entry", "choice", "blocked", "open", "closed", "undeclared"].map((key) => [
+          key,
+          { $ref: `#/$defs/${key}` },
+        ]),
       ),
     });
 
@@ -608,6 +627,9 @@ describe("plugin config schema lookup", () => {
     expect(lookupConfigSchema(response, "choice.name")?.schema).toEqual({ type: "string" });
     expect(lookupConfigSchema(response, "blocked.name")?.schema).toEqual({ not: {} });
     expect(lookupConfigSchema(response, "open.name")).toBeNull();
+    expect(lookupConfigSchema(response, "closed.name")?.schema).toEqual({ not: {} });
+    expect(lookupConfigSchema(response, "closed.id")?.schema).toEqual({});
+    expect(lookupConfigSchema(response, "undeclared.name")).toBeNull();
   });
 
   it("applies matching pattern constraints to a declared referenced field", () => {
@@ -655,5 +677,80 @@ describe("plugin config schema lookup", () => {
     expect(lookupConfigSchema(response, "locked.name")).toBeNull();
     expect(lookupConfigSchema(response, ".")?.children.map(({ key }) => key)).toEqual(["field"]);
     expect(lookupConfigSchema(response, "field.name")).toBeNull();
+  });
+
+  it("projects allOf members one level down with their declared fields", () => {
+    const closed = () => ({
+      type: "object",
+      additionalProperties: false,
+      properties: { name: { type: "string" } },
+    });
+    const minName = () => ({ properties: { name: { minLength: 1 } } });
+    const response = schemaResponse({
+      $defs: { closed: closed() },
+      properties: {
+        plain: { type: "object", allOf: [closed(), minName()] },
+        member: { allOf: [{ $ref: "#/$defs/closed" }, minName()] },
+        sibling: { $ref: "#/$defs/closed", allOf: [minName()] },
+      },
+    });
+
+    expect(lookupConfigSchema(response, "plain")?.schema).toEqual({
+      type: "object",
+      allOf: [closed(), minName()],
+    });
+    expect(lookupConfigSchema(response, "member")?.schema).toEqual({
+      allOf: [closed(), minName()],
+    });
+    expect(lookupConfigSchema(response, "sibling")?.schema).toEqual({
+      type: "object",
+      additionalProperties: false,
+      allOf: [minName()],
+    });
+    for (const path of ["plain", "member", "sibling"]) {
+      expect(lookupConfigSchema(response, path)?.children).toEqual([
+        expect.objectContaining({ key: "name", type: "string" }),
+      ]);
+      expect(lookupConfigSchema(response, `${path}.name`)?.schema).toEqual({
+        type: "string",
+        minLength: 1,
+      });
+    }
+  });
+
+  it("charges references inside allOf members to the projection budget", () => {
+    const width = 40;
+    const depth = 4;
+    const $defs: Record<string, ConfigJsonSchemaObject> = { [`level${depth}`]: { type: "string" } };
+    for (let level = depth - 1; level >= 0; level -= 1) {
+      $defs[`level${level}`] = {
+        type: "array",
+        items: Array.from({ length: width }, () => ({
+          allOf: [{ $ref: `#/$defs/level${level + 1}` }],
+        })),
+      };
+    }
+    const response = schemaResponse({ $defs, properties: { tree: { $ref: "#/$defs/level0" } } });
+
+    const started = performance.now();
+    const result = lookupConfigSchema(response, "tree");
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(result?.schema.type).toBe("array");
+    expect(JSON.stringify(result).length).toBeLessThan(100_000);
+    expect(lookupConfigSchema(response, "tree.39.0.39.0")?.schema).toEqual({
+      allOf: [{ type: "string" }],
+    });
+
+    const strings = {
+      type: "array",
+      items: Array.from({ length: 40 }, () => ({ type: "string" })),
+    };
+    const wide = schemaResponse({
+      $defs: { table: { type: "array", items: Array.from({ length: 40 }, () => strings) } },
+      properties: {
+        wide: { allOf: Array.from({ length: 200 }, () => ({ $ref: "#/$defs/table" })) },
+      },
+    });
+    expect(JSON.stringify(lookupConfigSchema(wide, "wide")).length).toBeLessThan(100_000);
   });
 });

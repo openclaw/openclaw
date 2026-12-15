@@ -53,6 +53,7 @@ export function createLookupExpansionBudget(
 type LookupSchemaPart = {
   schema: JsonSchemaObject;
   referenceRoot: JsonSchemaObject | null;
+  member?: "inline" | "referenced";
 };
 
 export type LookupSchemaNode = {
@@ -151,7 +152,13 @@ export function resolveLookupSchemaNode(
             if (!memberNode) {
               return null;
             }
-            parts.push(...memberNode.parts);
+            const referenced = memberNode.identity !== member;
+            for (const memberPart of memberNode.parts) {
+              parts.push({
+                ...memberPart,
+                member: referenced ? "referenced" : (memberPart.member ?? "inline"),
+              });
+            }
           }
         }
       }
