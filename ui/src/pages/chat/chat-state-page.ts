@@ -34,7 +34,7 @@ import { chatHistoryRequests, setChatError } from "./chat-history-state.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { ChatPaneComposerHandoff } from "./chat-pane-attachment-handoff.ts";
 import { chatSessionPresentationKey, watchPresentation } from "./chat-pane-session-presentation.ts";
-import { readChatMessage } from "./chat-pane-sidebar-layout.ts";
+import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
 import { initializeChatPaneSettings } from "./chat-pane-startup-subscriptions.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
@@ -295,7 +295,10 @@ export function createPageState(
     handleChatInputHistoryKey(state, input, {
       load: async (messageId, sessionId) => {
         setChatError(state, null);
-        const result = await readChatMessage(state, context.gateway, {
+        const result = await createSidebarFullMessageLoader(
+          state,
+          context.gateway,
+        )?.({
           sessionKey: state.sessionKey,
           agentId: resolveChatAgentId(state),
           sessionId: sessionId ?? undefined,

@@ -1,6 +1,9 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
+import { uiConversationMatches } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type { ChatMobileHost } from "./chat-mobile-host.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
@@ -18,6 +21,8 @@ import {
   isSidebarNewTabActive,
   type SidebarLayout,
 } from "./sidebar-layout.ts";
+
+const DETAIL_FULL_MESSAGE_MAX_CHARS = 500_000;
 
 export function renderSidebarRegion(params: SidebarRegionParams) {
   const panelIdPrefix = `chat-panel-${encodeURIComponent(params.presentationId)}`;
@@ -104,23 +109,6 @@ function currentFullMessageCache(
   return next;
 }
 
-export async function readChatMessage(
-  state: ChatPageHost,
-  gateway: ApplicationGateway,
-  request: Parameters<SidebarFullMessageLoader>[0],
-) {
-  if (!state.client || !state.connected || parseCatalogSessionKey(state.sessionKey)) {
-    return null;
-  }
-  const current = captureChatConnectionOwner(state);
-  const scope = currentFullMessageCache(state, gateway);
-  const result = await state.client.request<Awaited<ReturnType<SidebarFullMessageLoader>>>(
-    "chat.message.get",
-    request,
-  );
-  return current() && currentFullMessageCache(state, gateway) === scope ? result : null;
-}
-
 export function createSidebarFullMessageLoader(
   state: ChatPageHost,
   gateway: ApplicationGateway,
@@ -130,15 +118,70 @@ export function createSidebarFullMessageLoader(
   }
   const cache = currentFullMessageCache(state, gateway);
   cache.load ??= async (request) => {
+    const client = state.client;
+    if (!client || !state.connected) {
+      return null;
+    }
     const connected = captureChatConnectionOwner(state);
     const scope = currentFullMessageCache(state, gateway);
-    const { loadFullMessage } = await import("./chat-full-message.runtime.ts");
+    const { messages } = scope;
+    const session = selectedChatSessionRow(state);
+    const displayedSessionId = state.currentSessionId ?? undefined;
+    const maxChars = request.maxChars ?? DETAIL_FULL_MESSAGE_MAX_CHARS;
+    const pendingInput = request.messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX);
+    const sameConversation = uiConversationMatches(
+      state,
+      state.sessionKey,
+      request.sessionKey,
+      request.agentId,
+      resolveChatAgentId(state),
+    );
+    const sessionId =
+      request.sessionId ??
+      (sameConversation && !pendingInput && displayedSessionId !== session?.sessionId
+        ? displayedSessionId
+        : undefined);
+    const cacheable =
+      !pendingInput &&
+      sameConversation &&
+      session?.sessionId !== undefined &&
+      session.sessionId === displayedSessionId &&
+      (sessionId === undefined || sessionId === session.sessionId) &&
+      session.lifecycleRevision !== undefined;
+    const key = JSON.stringify([request.messageId, maxChars]);
+    const cached = cacheable ? messages.get(key) : undefined;
+    if (cached) {
+      return cached;
+    }
+    const result = await client.request<Awaited<ReturnType<SidebarFullMessageLoader>>>(
+      "chat.message.get",
+      {
+        sessionKey: request.sessionKey,
+        ...(request.agentId ? { agentId: request.agentId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        messageId: request.messageId,
+        maxChars,
+      },
+    );
     if (!connected() || currentFullMessageCache(state, gateway) !== scope) {
       return null;
     }
-    return loadFullMessage(state, request, scope.messages, (params) =>
-      readChatMessage(state, gateway, params),
-    );
+    const message = asOptionalRecord(result?.message);
+    const metadata = asOptionalRecord(message?.["__openclaw"]);
+    if (
+      cacheable &&
+      result?.ok &&
+      message &&
+      !metadata?.importedFrom &&
+      !(message.role === "user" && metadata?.truncated === true) &&
+      !(message.role === "assistant" && message.stopReason === "error")
+    ) {
+      if (messages.size >= 16) {
+        messages.delete(messages.keys().next().value!);
+      }
+      messages.set(key, result);
+    }
+    return result;
   };
   return cache.load;
 }

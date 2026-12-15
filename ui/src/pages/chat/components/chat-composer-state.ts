@@ -101,7 +101,7 @@ export function composerDraftKey(
 }
 
 export function isComposerRecallPending(state: ChatComposerState, props: ChatComposerProps) {
-  return state.pendingRecallRevision === state.editRevision || props.isRecallInterrupted?.();
+  return state.pendingRecallRevision === state.editRevision || props.isRecallPending?.();
 }
 
 export function trackComposerRecall(

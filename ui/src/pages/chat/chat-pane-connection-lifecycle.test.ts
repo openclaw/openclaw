@@ -407,7 +407,8 @@ describe("chat pane connection lifecycle", () => {
       const press = (key: "ArrowUp" | "ArrowDown") =>
         state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
       const lookup = press("ArrowUp");
-      await waitForSolid(() => expect(load).toHaveBeenCalledTimes(1));
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(pane.render().layout!.primary.chat.isRecallPending?.()).toBe(true);
       const interrupted = action === "interrupted" || action === "other error";
       if (!interrupted) {
         first.resolve({ ok: false });
@@ -417,7 +418,7 @@ describe("chat pane connection lifecycle", () => {
       if (interrupted) {
         first.resolve({ ok: false });
         await lookup;
-        expect(pane.render().layout!.primary.chat.isRecallInterrupted?.()).toBe(true);
+        expect(pane.render().layout!.primary.chat.isRecallPending?.()).toBe(true);
       }
       if (action === "edited") {
         state.handleChatDraftChange("New text");
@@ -456,11 +457,11 @@ describe("chat pane connection lifecycle", () => {
         expect(state.chatMessage).toBe(action === "edited" ? "New text" : "Unsent");
         expect(state.lastError).toBe(action === "other error" ? "Another request failed" : null);
         expect(load).toHaveBeenCalledTimes(1);
-        expect(pane.render().layout!.primary.chat.isRecallInterrupted?.()).toBe(false);
+        expect(pane.render().layout!.primary.chat.isRecallPending?.()).toBe(false);
         return;
       }
       await waitForSolid(() => expect(state.chatMessage).toBe("Notes in full"));
-      expect(pane.render().layout!.primary.chat.isRecallInterrupted?.()).toBe(false);
+      expect(pane.render().layout!.primary.chat.isRecallPending?.()).toBe(false);
       expect(load).toHaveBeenCalledTimes(2);
       expect(state.chatError).toBeNull();
       await press("ArrowDown");
