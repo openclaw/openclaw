@@ -548,18 +548,26 @@ export async function applyDirectoryContext(
       // A pinned child process cannot change its parent shell's directory.
       if (
         head === "command" &&
-        !context.remoteExecution &&
-        !context.nodeDirectory &&
         !builtin &&
         candidate.sourceSegment.resolution?.wrapperChain?.length
       ) {
         const target = resolvePlannedSegmentArgv(candidate.sourceSegment)?.[0];
-        if (target && path.posix.isAbsolute(target)) {
+        // Node transports may retain the original spelling. A bare operand
+        // there is not proof of an external command, even if locally resolved.
+        const pinned = !context.remoteExecution && !context.nodeDirectory;
+        const operand = step.argv[1];
+        const explicit =
+          operand &&
+          path.posix.isAbsolute(operand) &&
+          operand === candidate.sourceSegment.resolution.effectiveArgv?.[0];
+        if ((pinned || explicit) && target && path.posix.isAbsolute(target)) {
           continue;
         }
       }
       const literalNoOp =
-        step.argv.length === 2 && step.argv[1] === "." && !/[$`]/u.test(step.text);
+        step.argv.at(-1) === "." &&
+        (step.argv.length === 2 || (step.argv.length === 3 && step.argv[1] === "-P")) &&
+        !/[$`]/u.test(step.text);
       if (head === "cd" && !literalNoOp) {
         candidate.allowAlways = false;
       }
