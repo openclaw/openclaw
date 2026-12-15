@@ -42,7 +42,11 @@ const expectFixed = (before: number, after: number) =>
   expect(Math.abs(after - before)).toBeLessThanOrEqual(layoutTolerancePx);
 
 describe.skipIf(!hasBrowserLayout)("Memory page browser layout", () => {
-  it("keeps the header and every tab panel on one column", () => {
+  it("keeps the header and every tab panel on one column", async ({ onTestFinished }) => {
+    const { page } = await import("vitest/browser");
+    const viewport = { width: innerWidth, height: innerHeight };
+    onTestFinished(() => page.viewport(viewport.width, viewport.height));
+    await page.viewport(1280, 900);
     const find = mountMemory(true);
     const edges = (element: HTMLElement) => {
       const box = element.getBoundingClientRect();

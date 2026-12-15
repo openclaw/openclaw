@@ -20,14 +20,24 @@ export type CodeModeFailureContext = {
   codeModeRunId?: string;
   workerId?: string;
   failurePhase: string;
+  stoppedByOwner?: boolean;
   failureCode?: string;
   bridgeDispatchStarted?: boolean;
   bridgeRequestId?: string;
   bridgeMethod?: string;
+  callableName?: string;
+  validationReason?: string;
+  schemaField?: string;
 };
 
-/** Record failure categories and correlation without message or tool content. */
-export function logCodeModeFailure(error: unknown, context: CodeModeFailureContext): void {
+export function logCodeModeFailure(
+  error: unknown,
+  { stoppedByOwner, ...context }: CodeModeFailureContext,
+): void {
+  if (stoppedByOwner) {
+    failureLog.debug("Code Mode interrupted by Stop", context);
+    return;
+  }
   const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
   const level =
     context.failurePhase === "guest" ||
@@ -38,7 +48,6 @@ export function logCodeModeFailure(error: unknown, context: CodeModeFailureConte
     context.failureCode === "store_type"
       ? "warn"
       : "error";
-  // The guest can catch a bridge rejection and still finish the cell successfully.
   const message =
     context.failurePhase === "bridge"
       ? "Code Mode bridge request failed"
@@ -79,7 +88,6 @@ export function logCodeModeDiagnostic(
   log.info(`code-mode diagnostic ${JSON.stringify({ boundary, ...bounded })}`);
 }
 
-/** Prepare only correlation metadata; never send the session key into a guest worker. */
 export function codeModeGcAttribution(runId: string, sessionKey?: string) {
   return {
     runId,

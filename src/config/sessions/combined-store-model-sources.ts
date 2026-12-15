@@ -7,10 +7,8 @@ import { storeTargetKey } from "./combined-store-paths.js";
 import type { SessionStoreTarget } from "./targets.js";
 import type { SessionEntry } from "./types.js";
 
-// Model sources retain stored lineage; combined rows may project aliases for display.
 export type GatewayStoredSessionTarget = GatewaySessionModelSource & {
   agentId: string;
-  /** Exact stored key when a list uses an internal key to retain sentinel owners. */
   storeKey?: string;
   storeTarget: SessionStoreTarget;
   resolveSourceKey: (key: string) => string;
@@ -54,14 +52,12 @@ export function createSessionModelSources(
       return (logicalAgentId: string, storedKey: string, entry: SessionEntry) => {
         store[storedKey] = entry;
         const identity = logicalKey(logicalAgentId, storedKey);
-        // Preserve target-order selection within an owner, including hidden sentinels.
         if (!logicalEntries.has(identity)) {
           logicalEntries.set(identity, entry);
         }
         const readerKey = logicalAgentId;
         let read = readers.get(readerKey);
         if (!read) {
-          // Capture the chosen fallback separately: it is not proof that the literal row exists.
           const selectedParents = new Map<
             string,
             { key: string; value: SessionEntry | undefined }
@@ -70,7 +66,6 @@ export function createSessionModelSources(
             if (parentKey === "global" || parentKey === "unknown") {
               return { key: parentKey, value: store[parentKey] };
             }
-            // Stored qualified lineage retains its owner before a main alias collapses.
             const parsed = parseAgentSessionKey(parentKey);
             const agentId = normalizeAgentId(parsed?.agentId ?? logicalAgentId);
             if (isExcludedOwner(agentId, target.storePath)) {
@@ -94,7 +89,6 @@ export function createSessionModelSources(
               sessionKey: parentKey,
               read(owner, key) {
                 const parentIdentity = logicalKey(owner, key);
-                // Prepared inventories prove absence; only missing owners need exact reads.
                 if (
                   parsed &&
                   preparedAgentIds &&
@@ -106,7 +100,6 @@ export function createSessionModelSources(
                 return logicalEntries.get(parentIdentity);
               },
               readAlias(owner, key) {
-                // Missing retired-default parents retain the shipped replacement-owner lookup.
                 return parsed && preparedAgentIds && !preparedAgentIds.has(owner)
                   ? readQualifiedParent.readAlias(parentKey, logicalAgentId)
                   : logicalEntries.get(logicalKey(owner, key));

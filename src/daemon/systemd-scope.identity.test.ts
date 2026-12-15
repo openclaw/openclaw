@@ -1,12 +1,34 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  ServiceOwnershipRefusalError,
+  SystemdServiceAccountRefusalError,
+  type SystemdServiceAccountMismatch,
+} from "./service-inspection-error.js";
+import * as manager from "./systemd-command-query.js";
+import { findSystemdGatewayScope } from "./systemd-scope.js";
+import { readSystemdServiceExecStart } from "./systemd-service-files.js";
 import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
 
 const findServices = vi.hoisted(() =>
   vi.fn<typeof import("./inspect.js").findSystemGatewayServices>(async () => []),
 );
 vi.mock("./inspect.js", () => ({ findSystemGatewayServices: () => findServices() }));
+const readCommand = vi.hoisted(() => ({ refusal: undefined as Error | undefined }));
+vi.mock("./systemd-service-files.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./systemd-service-files.js")>();
+  return {
+    ...original,
+    readSystemdServiceExecStart: (
+      ...args: Parameters<typeof original.readSystemdServiceExecStart>
+    ) =>
+      readCommand.refusal
+        ? Promise.reject(readCommand.refusal)
+        : original.readSystemdServiceExecStart(...args),
+  };
+});
 const HOME = "/tmp/openclaw-test-home";
 const systemPath = (name: string) => `/etc/systemd/system/${name}.service`;
 const userPath = (name: string) => `${HOME}/.config/systemd/user/${name}.service`;
@@ -32,6 +54,7 @@ function marker(name: string) {
 }
 
 beforeEach(() => {
+  readCommand.refusal = undefined;
   files = [];
   findServices.mockReset().mockResolvedValue([]);
   vi.spyOn(fs, "access").mockImplementation(async (file) => {
@@ -41,6 +64,49 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.restoreAllMocks());
+
+it.runIf(process.platform === "linux")(
+  "skips the manager when neither systemd nor the unit exists",
+  async () => {
+    vi.spyOn(fs, "lstat").mockRejectedValue(Object.assign(new Error("absent"), { code: "ENOENT" }));
+    const query = vi
+      .spyOn(manager, "createSystemdCommandQuery")
+      .mockRejectedValue(new Error("unavailable"));
+    const env = { HOME, OPENCLAW_SYSTEMD_UNIT: "fixture" };
+    await expect(
+      readSystemdServiceExecStart(env, { checkDeadline: () => 5000 }),
+    ).resolves.toBeNull();
+    expect(query).not.toHaveBeenCalled();
+    expect(findServices).toHaveBeenCalledOnce();
+  },
+);
+
+it("stops comparing installation paths after the account lookup expires", async () => {
+  const account = vi.spyOn(os, "userInfo");
+  const resolve = vi.spyOn(fsSync.realpathSync, "native");
+  const checkDeadline = () => {
+    if (resolve.mock.calls.length) {
+      throw new Error("expired");
+    }
+    return 100;
+  };
+  await expect(findSystemdGatewayScope({}, "system", { checkDeadline })).rejects.toThrow("expired");
+  expect(resolve).toHaveBeenCalledTimes(1);
+  expect(account).toHaveBeenCalledTimes(1);
+});
+
+it("stops unit discovery after an expired user probe", async () => {
+  const checkDeadline = () => {
+    if (vi.mocked(fs.access).mock.calls.length) {
+      throw new Error("expired");
+    }
+    return 100;
+  };
+  await expect(
+    findInstalledSystemdGatewayScope({ HOME, OPENCLAW_SYSTEMD_UNIT: "fixture" }, { checkDeadline }),
+  ).rejects.toThrow("expired");
+  expect(fs.access).toHaveBeenCalledExactlyOnceWith(userPath("fixture"));
+});
 
 it.each([
   ["user", "EACCES"],
@@ -109,6 +175,31 @@ it.each(selectionCases)(
       unitPath,
     };
     await expect(findScope(profile, override)).resolves.toEqual(found !== false ? selected : null);
+  },
+);
+
+const skippedUnit: SystemdServiceAccountMismatch = {
+  unitName: "company-gateway.service",
+  unitPath: systemPath("company-gateway"),
+  serviceUser: "openclaw",
+  programArguments: ["/usr/bin/node", "/usr/lib/node_modules/openclaw/dist/index.js", "gateway"],
+  workingDirectory: "",
+};
+it.each([
+  [new SystemdServiceAccountRefusalError(skippedUnit), [skippedUnit]],
+  [new ServiceOwnershipRefusalError("systemd-account-refused"), []],
+])(
+  "still skips a custom unit run by another account and reports what it saw",
+  async (refusal, expected) => {
+    readCommand.refusal = refusal;
+    marker("company-gateway");
+    const reported: SystemdServiceAccountMismatch[] = [];
+    const env = { HOME: os.userInfo().homedir };
+
+    await expect(
+      findInstalledSystemdGatewayScope(env, { onAccountMismatch: (seen) => reported.push(seen) }),
+    ).resolves.toBeNull();
+    expect(reported).toEqual(expected);
   },
 );
 

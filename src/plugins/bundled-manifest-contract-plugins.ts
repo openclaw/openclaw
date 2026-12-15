@@ -1,4 +1,3 @@
-/** Resolves enabled bundled plugins that advertise a specific manifest contract list. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveBundledCompatActivationInputs } from "./activation-context.js";
 import { resolveEffectivePluginActivationState } from "./config-state.js";
@@ -7,7 +6,6 @@ import { loadManifestContractSnapshot } from "./manifest-contract-eligibility.js
 import type { PluginManifestContractListKey, PluginManifestRecord } from "./manifest-registry.js";
 import { createPluginIdScopeSet } from "./plugin-scope.js";
 
-/** Applies config activation and compatibility rules before returning bundled contract owners. */
 export function resolveEnabledBundledManifestContractPlugins(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;

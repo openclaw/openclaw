@@ -81,7 +81,7 @@ function expectDeliveryCallFields(expected: Record<string, unknown> = {}) {
 }
 
 describe("sendMessage", () => {
-  const send = (params: Partial<Parameters<typeof sendMessage>[0]> = {}) =>
+  const send = (params: Partial<Parameters<typeof sendMessage>[0]>) =>
     sendMessage({ cfg: {}, channel: "forum", to: "123456", content: "hi", ...params });
   const expectDirectResult = (
     result: Awaited<ReturnType<typeof sendMessage>>,
@@ -283,6 +283,31 @@ describe("sendMessage", () => {
     const targetParams = mocks.resolveOutboundTarget.mock.calls[0]![0];
     expect(targetParams.plugin).toBe(forumPlugin);
     expectDeliveryCallFields({ to: "prepared:123456" });
+  });
+
+  it("prepares a typed failure for the resolved adapter before raw delivery", async () => {
+    const preparedPlugin = {
+      ...createChannelTestPluginBase({
+        id: "telegram",
+        config: { listAccountIds: () => [] },
+      }),
+      outbound: { deliveryMode: "direct" as const, sendText: vi.fn() },
+    };
+    await send({
+      preparedPlugin,
+      payloads: [
+        {
+          text: "Provider diagnostic fixture",
+          isError: true,
+          failure: { provider: "openai", failoverReason: "billing" },
+        },
+      ],
+    });
+
+    expectDeliveryCallFields({ channel: "telegram" });
+    expect(expectDeliveryCallFields().payloads[0]?.text).toBe(
+      "> OpenAI reported a billing problem with the account OpenClaw uses.",
+    );
   });
 
   it("preserves aggregate suppression reason", async () => {

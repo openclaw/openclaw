@@ -1,10 +1,3 @@
-/**
- * Below-threshold overhead of deletion's scoped native-statement timing.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-delete-diagnostics-measure.ts
- * A/A and five counterbalanced pairs use identical 16-statement native transactions;
- * only the operation label selects timing. No Gateway/large-DB latency claim.
- * Timing and sampled allocations run separately. All SQL and data are synthetic.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -13,6 +6,7 @@ import { loadavg } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { observeConnection } from "../../src/infra/database-engine/observation.js";
 import { runSqliteImmediateTransactionSync } from "../../src/infra/sqlite-transaction.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 assert(globalThis.gc, "Run with --expose-gc");
 const db = observeConnection(new DatabaseSync(":memory:"));
@@ -63,12 +57,7 @@ function sampledBytes(node: HeapProfiler.SamplingHeapProfileNode): number {
 async function allocation(label: string, enabled: boolean) {
   globalThis.gc!();
   const inspector = new Session();
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
   for (let index = 0; index < iterations; index++) {
     run(enabled);
   }

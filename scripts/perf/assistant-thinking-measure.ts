@@ -1,18 +1,3 @@
-/**
- * Native multi-block reasoning: two messages, each with 2,048 64-byte appends,
- * three completed summaries (4 KiB each), commentary, and a tool-call block.
- * Run five interleaved base/candidate processes per mode (timing / allocation):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/assistant-thinking-measure.ts \
- *   --owner-dir .local/base --mode timing
- * owner-dir contains stream-rendering.ts and messages.update.ts under their full
- * embedded-agent-subscribe.* filenames, plus embedded-agent-utils.ts.
- * Omit it for the checkout's owners.
- * --single-block also checks the previously optimized one-block stream.
- * --serialize consumes every cumulative event as JSON, including rope flattening.
- * Imports and warmup are excluded; subscription/fixture setup is included.
- * A win reduces owner
- * allocation/CPU with identical emitted summaries/deltas and untouched content.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -25,6 +10,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { parseArgs } from "node:util";
 import type { SubscribeEmbeddedAgentSessionParams } from "../../src/agents/embedded-agent-subscribe.types.js";
 import type { AgentSessionEvent } from "../../src/agents/sessions/index.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -178,12 +164,7 @@ const observer = new PerformanceObserver((list) => {
 observer.observe({ entryTypes: ["gc"] });
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 const hostLoadBefore = loadavg();
 const cpuStart = process.threadCpuUsage();
@@ -201,7 +182,6 @@ if (values.mode === "allocation") {
 }
 
 await new Promise<void>((resolve) => {
-  // GC entries arrive asynchronously; drain after stopping the measured window.
   setTimeout(resolve, 50);
 });
 observer.disconnect();

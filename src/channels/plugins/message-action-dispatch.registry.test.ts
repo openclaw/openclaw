@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { projectPluginContributions } from "../../plugins/registry-contributions.js";
-import { revokePluginRecord } from "../../plugins/registry-lifecycle.js";
+import { markPluginRecordBorrowed, revokePluginRecord } from "../../plugins/registry-lifecycle.js";
 import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { withPluginRuntimeGenerationRegistryScope } from "../../plugins/runtime/generation-state.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
 import {
   captureChannelReadAuthority,
@@ -24,7 +26,7 @@ import {
 import type { ChannelMessageActionContext, ChannelPlugin } from "./types.public.js";
 
 const receipt = { content: [{ type: "text" as const, text: "delivered" }], details: { ok: true } };
-const inactiveRead = "read authority is no longer active";
+const inactiveRead = "Plugin configured-reader was reloaded during the read. Retry the action.";
 const exactConversation = "exact current conversation";
 const noCurrentContext = { requesterAccountId: undefined, toolContext: undefined };
 type Context = Parameters<typeof dispatchChannelMessageAction>[0];
@@ -301,7 +303,7 @@ describe("official plugin read-only authority", () => {
     });
     expect(await fixture.dispatch(noCurrentContext)).toBe(receipt);
     expect(retained).toBeTypeOf("function");
-    expect(retained).toThrow(inactiveRead);
+    expect(retained).toThrow("Channel read ended. Retry the action.");
   });
 
   it.each(["artifact", "scope"] as const)("fences bundled %s fallbacks", async (fallback) => {
@@ -329,7 +331,6 @@ describe("official plugin read-only authority", () => {
     ["remove", ({ owner }) => owner.registry.plugins.splice(0)],
     ["revoke", ({ owner, record }) => revokePluginRecord(owner.registry, record)],
     ["reregister", ({ register }) => register()],
-    ["trust-downgrade", ({ record }) => Object.assign(record, { trustedOfficialInstall: false })],
   ])("fences subsequent I/O and results after %s", async (_change, invalidate) => {
     const fixture = registerOfficial();
     const { resume, entered, nextRequest } = pauseRead(fixture);
@@ -417,7 +418,7 @@ describe("scheduled message write declaration", () => {
       expect(fixture.context.senderIsOwner).toBe(false);
       expect(fixture.source.signal.aborted).toBe(false);
       expect(retained).toBeTypeOf("function");
-      expect(retained).toThrow("invocation is no longer active");
+      expect(retained).toThrow("invocation ended. Retry the action.");
     },
   );
 
@@ -443,6 +444,26 @@ describe("scheduled message write declaration", () => {
     } else {
       await run();
     }
+    expect(fixture.handleAction).not.toHaveBeenCalled();
+  });
+
+  it("refuses a channel settings edit from an agent-created automation with a next step", async () => {
+    const fixture = registerWriter();
+    fixture.context.messageActionAuthorization = {
+      scheduled: {
+        policy: {
+          version: 1,
+          mode: "account",
+          ownerSessionKey: "agent:main:configured-reader:channel:ops",
+          ownerAccountId: "default",
+          ownerOrigin: { kind: "external", channel: fixture.plugin.id },
+        },
+        assertCurrent: () => fixture.source.signal.throwIfAborted(),
+      },
+    };
+    await expect(dispatchChannelMessageAction(fixture.context)).rejects.toThrow(
+      "I did not edit the configured-reader channel. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+    );
     expect(fixture.handleAction).not.toHaveBeenCalled();
   });
 
@@ -482,6 +503,39 @@ describe("scheduled message write declaration", () => {
     },
   );
 
+  it("uses the handoff registry when a scheduled write was prepared without a scope", async () => {
+    const fixture = registerWriter();
+    const { assertTargetAuthorityCurrent } = await prepareExternalMessageActionTargetForResolution(
+      fixture.context,
+    );
+    const scoped = registerOfficial({ activate: false });
+    expect(() =>
+      withPluginRuntimeRegistryScope(scoped.owner.registry, () => assertTargetAuthorityCurrent?.()),
+    ).toThrow("reloaded during alias resolution");
+    expect(fixture.handleAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps a scheduled write's Gateway registration inside a borrowed provider view", async () => {
+    const fixture = registerWriter({ origin: "bundled" });
+    const { registry } = fixture.owner;
+    getPluginInstance(fixture.record)!.run(fixture.register);
+    const prepared = createEmptyPluginRegistry();
+    prepared.plugins.push(fixture.record);
+    markPluginRecordBorrowed(prepared, fixture.record);
+    projectPluginContributions(registry, fixture.record, prepared);
+    fixture.handleAction.mockImplementation(async (ctx) => {
+      ctx.assertDirectAdapterHandoff?.();
+      return receipt;
+    });
+    await expectDelivery(
+      withPluginRuntimeGenerationRegistryScope(prepared, () =>
+        withPluginRuntimeRegistryScope(registry, () =>
+          dispatchChannelMessageAction(fixture.context),
+        ),
+      ),
+    );
+  });
+
   it("stops a pending request after its plugin authority ends", async () => {
     const fixture = registerWriter();
     const entered = createDeferred();
@@ -495,7 +549,7 @@ describe("scheduled message write declaration", () => {
       return receipt;
     });
     const request = dispatchChannelMessageAction(fixture.context);
-    const rejected = expect(request).rejects.toThrow(/authority|retired/);
+    const rejected = expect(request).rejects.toThrow(/reloaded|retired/);
     try {
       await entered.promise;
       revokePluginRecord(fixture.owner.registry, fixture.record);

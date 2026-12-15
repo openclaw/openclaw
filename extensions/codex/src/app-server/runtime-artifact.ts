@@ -1,4 +1,3 @@
-/** Local executable or configured-service identity for verified Codex turns. */
 import { createHash } from "node:crypto";
 import { constants as fsConstants, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
@@ -195,8 +194,6 @@ async function listPackageFiles(params: {
         continue;
       }
       if (entry.isSymbolicLink() && directory === params.rootPath && entry.name === "codex") {
-        // The standalone installer creates exactly codex -> bin/codex. Do not
-        // follow arbitrary package links or directories; bin/codex is hashed below.
         const before = await fs.lstat(entryPath, { bigint: true });
         const targetPath = path.join(params.rootPath, "bin", "codex");
         if (
@@ -281,8 +278,6 @@ function normalizedNodeOptionName(token: string): string | undefined {
 }
 
 function attestNodeOptions(value: string): NodeOptionsAttestationResult {
-  // Match Node's NODE_OPTIONS lexer: only literal spaces delimit arguments,
-  // while double quotes group and backslashes escape only inside quotes.
   const tokens = parseNodeOptions(value);
   if (!tokens || tokens.length === 0) {
     return { ok: false };
@@ -422,7 +417,6 @@ async function resolveCommandPath(
       throw new Error("Codex runtime PATH is unavailable for a bare launcher");
     }
     for (const entry of pathValue.split(path.delimiter)) {
-      // POSIX executable lookup treats an empty PATH component as cwd.
       const entryPath =
         entry === "" ? cwd : path.isAbsolute(entry) ? entry : path.resolve(cwd, entry);
       const possible = path.join(entryPath, command);
@@ -549,8 +543,6 @@ async function captureFilesystemDescriptor(params: {
   const env = resolveCodexAppServerSpawnEnv(params.startOptions);
   assertSafeNodeOptions(env);
   const invocation = resolveCodexAppServerSpawnInvocation(params.startOptions, env);
-  // child_process resolves relative launchers and PATH entries after applying cwd.
-  // Attestation must use the same base or it can bind bytes that spawn never executes.
   const spawnCwd = path.resolve(params.startOptions.cwd ?? process.cwd());
   const commandPath = await resolveCommandPath(params.startOptions.command, env, spawnCwd);
   const commandRealPath = await fs.realpath(commandPath);
@@ -757,7 +749,6 @@ function fingerprintBinding(
     .digest("hex");
 }
 
-/** Captures exact candidate bytes immediately before app-server startup. */
 export async function captureCodexAppServerRuntimeArtifactBeforeStart(params: {
   startOptions: CodexAppServerStartOptions;
   spawnIdentity: Readonly<CodexAppServerSpawnIdentity>;
@@ -772,7 +763,6 @@ export async function captureCodexAppServerRuntimeArtifactBeforeStart(params: {
   return { kind: "local-executable", descriptor, contentFingerprint };
 }
 
-/** Rechecks startup bytes and adds initialized handshake identity. */
 export async function finalizeCodexAppServerRuntimeArtifact(params: {
   before: CodexAppServerRuntimeArtifactCapture;
   startOptions: CodexAppServerStartOptions;
@@ -811,7 +801,6 @@ export async function finalizeCodexAppServerRuntimeArtifact(params: {
   });
 }
 
-/** Checks current pre-spawn bytes and selection against a previously minted binding. */
 export function validateCodexAppServerRuntimeArtifactCapture(
   binding: AgentHarnessRuntimeArtifactBinding,
   capture: CodexAppServerRuntimeArtifactCapture,
@@ -835,7 +824,6 @@ export function validateCodexAppServerRuntimeArtifactCapture(
   }
 }
 
-/** Commits a verified binding only after the client has completed auth setup. */
 export function bindCodexAppServerRuntimeArtifact(
   client: CodexAppServerClient,
   binding: AgentHarnessRuntimeArtifactBinding,
@@ -848,14 +836,12 @@ export function bindCodexAppServerRuntimeArtifact(
   bindings.set(client, Object.freeze({ ...binding }));
 }
 
-/** Reads the immutable artifact attached to one successfully initialized client. */
 export function readCodexAppServerClientRuntimeArtifact(
   client: CodexAppServerClient,
 ): AgentHarnessRuntimeArtifactBinding | undefined {
   return getRuntimeArtifactBindings().get(client);
 }
 
-/** Re-hashes only the exact Codex files named by a server-minted artifact binding. */
 export async function validateCodexAppServerRuntimeArtifact(
   binding: AgentHarnessRuntimeArtifactBinding,
   signal?: AbortSignal,
@@ -879,4 +865,3 @@ export async function validateCodexAppServerRuntimeArtifact(
     return false;
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

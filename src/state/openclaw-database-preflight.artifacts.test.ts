@@ -12,6 +12,7 @@ import { startSqliteConcurrentWriter } from "../infra/sqlite-concurrent-writer.t
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import { tryInspectSqliteReadOnlyInProcess } from "../infra/sqlite-readonly-inspection.js";
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
+import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
 import {
   compatible,
@@ -22,6 +23,7 @@ import {
   supportedVersions,
   failureRow,
 } from "./database-preflight-fixtures.test-support.js";
+import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import {
   registerOpenClawAgentDatabase,
   unregisterOpenClawAgentDatabase,
@@ -58,8 +60,6 @@ function createFixture() {
 }
 
 function sourceArtifacts(paths: string[], allowReadMarks: string[] = []): unknown {
-  // Observe in a child too: opening/closing these in the writer's process can
-  // itself release POSIX locks and would invalidate the writer-isolation probe.
   const result = spawnSync(
     process.execPath,
     [
@@ -99,8 +99,8 @@ it("retains the source-reader lock tolerance beyond the runtime busy timeout", a
   const pathname = path.join(root, "agent.sqlite");
   using writer = openRawDatabase(pathname);
   writer.exec(`
-      CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, app_version TEXT);
-      INSERT INTO schema_meta VALUES ('primary', 'before-lock');
+      CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, app_version TEXT, role TEXT, schema_version INTEGER, agent_id TEXT);
+      INSERT INTO schema_meta VALUES ('primary', 'before-lock', 'agent', ${supportedVersions.agent}, 'main');
       PRAGMA user_version = ${supportedVersions.agent};
       BEGIN EXCLUSIVE;
       UPDATE schema_meta SET app_version = 'after-lock';
@@ -168,7 +168,6 @@ it("unions native locators and aliases without dropping distinct stores", async 
 it("inspects incompatible agent schemas while an independent WAL writer keeps committing", async () => {
   const fixture = createFixture();
   const foundVersion = supportedVersions.agent + 1;
-  // A 64 MiB source makes each byte-copy attempt overlap real commits.
   fixture.main.db.exec(`
         CREATE TABLE payloads (value BLOB NOT NULL) STRICT;
         WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM rows WHERE n < 1024)
@@ -176,6 +175,7 @@ it("inspects incompatible agent schemas while an independent WAL writer keeps co
         CREATE TABLE writes (sequence INTEGER PRIMARY KEY);
         PRAGMA user_version = ${foundVersion};
       `);
+  persistAgentSchemaMetadata(requireNativeSqliteDatabase(fixture.main.db), "main", foundVersion);
   fixture.close();
   const mainHash = () =>
     createHash("sha256").update(fs.readFileSync(fixture.main.path)).digest("hex");
@@ -205,8 +205,6 @@ it("inspects incompatible agent schemas while an independent WAL writer keeps co
         expect.objectContaining({ kind: "agent", path: fixture.main.path, foundVersion }),
       ]);
     }
-    // The writer appends WAL frames. Inspection must not checkpoint the main
-    // database or rewrite any preexisting WAL bytes while those commits run.
     expect(mainHash()).toBe(mainBefore);
     const wal = fs.openSync(`${fixture.main.path}-wal`, "r");
     try {
@@ -222,9 +220,6 @@ it("inspects incompatible agent schemas while an independent WAL writer keeps co
   }
 }, 30_000);
 
-// A Gateway-like owner in its own process. "churn" commits 128 KiB batches with SQLite's
-// default WAL auto-checkpoint, so the WAL restarts while a byte copy runs. "idle" commits a
-// newer schema only to the WAL, then holds the connection open without writing.
 const agentOwner = `
   const { DatabaseSync } = require("node:sqlite");
   const [file, mode, version] = process.argv.slice(1);
@@ -289,8 +284,6 @@ async function withAgentOwner(
   }
 }
 
-// Candidate admission preserves source artifacts for every store it reads. A live agent
-// store must be read in place: its private copy costs its full size and never stabilizes.
 async function admitPreservingArtifacts(env: NodeJS.ProcessEnv, livePath: string) {
   const copies = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
   const result = await withArtifactPreservingStateReads(() =>
@@ -327,7 +320,6 @@ it("admits a live agent store's schema without a stable copy while it keeps chec
       ],
       indeterminate: [],
     });
-    // The owner kept committing (and checkpointing) across the check.
     expect(await commits()).toBeGreaterThan(before);
   });
   expect(sourceArtifacts([fixture.state.path])).toEqual(stateBefore);
@@ -344,29 +336,33 @@ it("refuses a newer schema committed only to an open WAL without changing a sour
       ],
       indeterminate: [],
     });
-    // No reader mark is masked: the read-only index leaves -shm untouched as well.
     expect(sourceArtifacts(fixture.paths)).toEqual(before);
   });
 }, 60_000);
 
-// An owner that opens, commits and closes as the last connection, so each close removes the
-// WAL family while the reader may be opening it.
 const closingOwner = `
   const { DatabaseSync } = require("node:sqlite");
   const file = process.argv[1];
   let running = true;
-  process.on("message", () => { running = false; });
+  const held = new DatabaseSync(file);
+  held.exec("PRAGMA busy_timeout = 2000; INSERT OR REPLACE INTO owner_cycles VALUES (1)");
+  process.once("message", (command) => {
+    held.close();
+    if (command !== "start") { process.disconnect(); return; }
+    process.once("message", () => { running = false; });
+    cycle();
+  });
   process.send("ready");
-  (function cycle() {
+  function cycle() {
     if (!running) { process.disconnect(); return; }
     const database = new DatabaseSync(file);
     database.exec("PRAGMA busy_timeout = 2000; INSERT OR REPLACE INTO owner_cycles VALUES (1)");
     database.close();
     setImmediate(cycle);
-  })();
+  }
 `;
 
-it("falls back to the private snapshot when the last owner closes during a preserving read", async () => {
+it("reads a held WAL family and requests a private snapshot after its last owner closes", async () => {
   const root = tempDirs.make("openclaw-preflight-close-race-");
   const file = path.join(root, "agent.sqlite");
   {
@@ -380,27 +376,28 @@ it("falls back to the private snapshot when the last owner closes during a prese
   const owner = spawn(process.execPath, ["--input-type=commonjs", "-e", closingOwner, file], {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
   });
-  const closed = new Promise((resolve) => {
+  const closed = new Promise<number | null>((resolve, reject) => {
+    owner.once("error", reject);
     owner.once("close", resolve);
   });
-  const outcomes = { read: 0, snapshot: 0 };
+  const inspect = () =>
+    tryInspectSqliteReadOnlyInProcess(
+      file,
+      (database) => database.prepare("PRAGMA user_version").get(),
+      { preserveSourceArtifacts: true },
+    );
   try {
     await new Promise((resolve, reject) => {
       owner.once("message", resolve);
-      owner.once("close", reject);
+      owner.once("error", reject);
+      owner.once("close", () => reject(new Error("SQLite owner closed before readiness")));
     });
-    // Each read races one close on about one read in six; 300 reads make a miss negligible.
+    expect(inspect()?.value).toEqual({ user_version: supportedVersions.agent });
+    owner.send("start");
     for (let read = 0; read < 300; read += 1) {
-      const inspection = tryInspectSqliteReadOnlyInProcess(
-        file,
-        (database) => database.prepare("PRAGMA user_version").get(),
-        { preserveSourceArtifacts: true },
-      );
+      const inspection = inspect();
       if (inspection) {
         expect(inspection.value).toEqual({ user_version: supportedVersions.agent });
-        outcomes.read += 1;
-      } else {
-        outcomes.snapshot += 1;
       }
       await new Promise((resolve) => {
         setImmediate(resolve);
@@ -410,11 +407,9 @@ it("falls back to the private snapshot when the last owner closes during a prese
     if (owner.connected) {
       owner.send("stop");
     }
-    await closed;
+    expect(await closed).toBe(0);
   }
-  // Both paths ran: live families were read in place, closed ones went to the snapshot.
-  expect(outcomes.read).toBeGreaterThan(0);
-  expect(outcomes.snapshot).toBeGreaterThan(0);
+  expect(inspect()).toBeUndefined();
 }, 60_000);
 
 it("ignores uncommitted writer versions without ending the owning transactions", async () => {

@@ -335,8 +335,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.metadataIdentityId !== snapshot?.selfUser?.id ||
       (this.metadataHello && this.metadataHello !== snapshot?.hello)
     ) {
-      // Model preferences belong to the agent; an explicit account belongs to this connection.
-      // Neither its availability nor an in-flight preview can cross an identity change.
       this.draftAccount = undefined;
       this.clearMetadataSubscription();
       if (this.agentId !== normalizedAgentId) {
@@ -395,7 +393,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.notify();
       return;
     }
-    // Render passes do not retry a failed read; publication events and picker opens do.
     if (!rebound && this.metadataState.status !== "idle") {
       if (
         this.metadataState.status === "ready" &&
@@ -449,23 +446,20 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   accessProgramForSubmission(): CyberAccessProgram | undefined {
-    return (
-      this.cyberAccessProgram ??
-      (this.ownsMetadata() && this.metadataState.status === "ready"
-        ? resolveDraftAccessProgram({
-            model: this.effectiveModel,
-            agentRuntime: this.agentRuntime,
-            agent: this.pendingAgent,
-            defaults: this.pendingContext?.sessions.state.result?.defaults,
-            ...this.metadataState,
-          })
-        : undefined)
-    );
+    if (!this.ownsMetadata() || this.metadataState.status !== "ready") {
+      return this.cyberAccessProgram;
+    }
+    return resolveDraftAccessProgram({
+      model: this.effectiveModel,
+      agentRuntime: this.agentRuntime,
+      agent: this.pendingAgent,
+      defaults: this.pendingContext?.sessions.state.result?.defaults,
+      requested: this.cyberAccessProgram,
+      ...this.metadataState,
+    });
   }
 
   modelForSubmission(): string {
-    // Scope inspection also reads this intent while the submit gate waits for its preview.
-    // The account suffix never enters the plain model preferences.
     return this.draftAccount
       ? `${this.draftAccount.model}@${this.draftAccount.authProfileId}`
       : this.selected;
@@ -522,7 +516,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
     this.pendingSelectionGeneration = ++this.selectionGeneration;
     this.pendingPreference = { fastMode: this.fastMode };
-    // Account previews are draft-local, not the user’s persistent account preference.
     if (!restoredOnly && this.clearDraftAccount()) {
       this.load(this.pendingContext, this.agentId, true, { agent: this.pendingAgent });
     }
@@ -544,7 +537,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     if (!selection) {
       return;
     }
-    // The durable scope includes URL intent. A later choice in that same draft wins on reload.
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.pendingPreference = selection;
@@ -586,6 +578,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
       },
       this.effectiveModel,
+      this.ownsMetadata() && this.metadataState.status === "ready",
     );
     if (change === false) {
       return;
@@ -682,7 +675,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
                 }
               }
             : undefined,
-          onManage: () => options.context?.navigate("profile"),
+          navigate: options.context?.navigate,
         }),
       activeRunId: null,
       connected: snapshot?.phase === "connected",
@@ -695,12 +688,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       sending: options.sending,
       sessionKey,
       selectedSession: undefined,
-      requestedAccessProgram:
-        this.cyberAccessProgram ??
-        (this.ownsMetadata() && this.metadataState.status === "ready"
-          ? modelControls.accessProgramDefault
-          : undefined),
-      daybreakAccessProgram: this.daybreakAccessProgram,
+      requestedAccessProgram: this.accessProgramForSubmission(),
       selectedAgentRuntime: this.agentRuntime,
       sessionsResult: agentDefaultsAvailable ? sourceResult : null,
       stream: null,
@@ -726,7 +714,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         this.contextWindow = value;
         this.notify();
       },
-      onModelSetup: () => options.context?.navigate("model-setup"),
+      onModelSetup: (provider) =>
+        navigateToModelProvider(options.context, options.agentId, provider, { connect: true }),
       onProviderSettings: (provider) =>
         navigateToModelProvider(options.context, options.agentId, provider),
       onModelPickerOpen: () => {

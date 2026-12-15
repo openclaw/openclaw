@@ -2,6 +2,7 @@ import type { Message } from "grammy/types";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
   buildMentionRegexes,
+  type ChannelCommandSource,
   implicitMentionKindWhen,
   matchesMentionWithExplicit,
   resolveInboundMentionDecision,
@@ -104,7 +105,6 @@ const ALBUM_MEDIA_NOUNS: Record<TelegramMediaKind, string> = {
 
 function resolveAlbumMediaNoun(kinds: ReadonlySet<TelegramMediaKind>): string {
   if (kinds.size !== 1) {
-    // Mixed albums use the generic noun, matching the agent-side download notice.
     return "attachments";
   }
   const [kind] = kinds;
@@ -122,7 +122,6 @@ export function createTelegramInboundMedia({
     | "bot"
     | "opts"
     | "runtime"
-    | "mediaMaxBytes"
     | "logger"
     | "resolveGroupActivation"
     | "resolveGroupRequireMention"
@@ -135,7 +134,6 @@ export function createTelegramInboundMedia({
     bot,
     opts,
     runtime,
-    mediaMaxBytes,
     logger,
     resolveGroupActivation,
     resolveGroupRequireMention,
@@ -175,10 +173,6 @@ export function createTelegramInboundMedia({
     const mayNeedDownload =
       !textParts.text.trim() &&
       Boolean(msg.audio ?? msg.voice ?? documentMime?.startsWith("audio/"));
-    // Media-less messages have nothing to skip-download. They must reach the
-    // canonical mention gate (bot-message-context.body), which records group
-    // history, fires ingest hooks, and settles an explicit skipped result;
-    // consuming them here tombstones the ingress row without any trace.
     if (!isGroup || !hasInboundMedia(msg) || mayNeedDownload) {
       return "process";
     }
@@ -257,8 +251,6 @@ export function createTelegramInboundMedia({
       modeWhenAccessGroupsOff: "allow",
       includeDmAllowForGroupCommands: false,
     });
-    // Command authorization protects both singleton and album downloads;
-    // requiring a mention must never determine whether unauthorized media is fetched.
     if (commandGate.shouldBlockControlCommand) {
       logger.info(
         { chatId, reason: "unauthorized-control-command" },
@@ -353,6 +345,7 @@ export function createTelegramInboundMedia({
       const captionParts = entry.messages
         .map(({ msg }) => msg)
         .filter((msg) => getTelegramTextParts(msg).text.trim());
+      let preparedCommandSource: ChannelCommandSource | undefined;
       if (captionParts.length > 1) {
         const botUsername = primary.ctx.me?.username;
         const commandCaptionIndex = captionParts.findIndex((msg) =>
@@ -361,16 +354,17 @@ export function createTelegramInboundMedia({
           }),
         );
         if (commandCaptionIndex > 0) {
-          // Command detection is prefix-based in both ingress and canonical message processing.
           const [commandCaption] = captionParts.splice(commandCaptionIndex, 1);
           if (commandCaption) {
             captionParts.unshift(commandCaption);
           }
         }
-        const { text: caption, entities: captionEntities } = joinTelegramTextParts(
-          captionParts,
-          "\n",
-        );
+        const {
+          text: caption,
+          entities: captionEntities,
+          commandSource,
+        } = joinTelegramTextParts(captionParts, "\n");
+        preparedCommandSource = commandSource;
         const combinedMessage = {
           ...primary.msg,
           text: undefined,
@@ -378,7 +372,6 @@ export function createTelegramInboundMedia({
           caption,
           caption_entities: captionEntities.length ? captionEntities : undefined,
         } as Message;
-        // Keep grammY context methods/getters while exposing the complete album to every owner.
         const combinedContext = Object.create(primary.ctx) as TelegramContext;
         Object.defineProperty(combinedContext, "message", {
           value: combinedMessage,
@@ -408,10 +401,12 @@ export function createTelegramInboundMedia({
         albumMediaKinds.add(nativeKind);
         let media;
         try {
-          media = await resolveMedia({ ctx, maxBytes: mediaMaxBytes, ...mediaRuntime });
+          media = await resolveMedia({
+            ctx,
+            maxBytes: mediaRuntime.resolveLimit().maxBytes,
+            ...mediaRuntime,
+          });
         } catch (error) {
-          // Only the album's owner leaving replays it. A failed attachment must not
-          // hide the rest of the album or hold the chat behind it.
           if (mediaRuntime.abortSignal?.aborted) {
             throw error;
           }
@@ -456,6 +451,7 @@ export function createTelegramInboundMedia({
         storeAllowFrom: entry.storeAllowFrom,
         options: {
           threadSpec: entry.threadSpec,
+          preparedCommandSource,
           ...(finalIngressMessageId != null
             ? { messageIdOverride: String(finalIngressMessageId) }
             : {}),
@@ -485,7 +481,6 @@ export function createTelegramInboundMedia({
     }
     const participants = entry.spooledReplayParticipants;
     const heartbeat = () => {
-      // Only a live predecessor can renew followers; the head must prove its own progress.
       if (
         heads.get(key)?.spooledReplayParticipants.some((participant) => !participant.isSettled())
       ) {
@@ -496,7 +491,6 @@ export function createTelegramInboundMedia({
     };
     heartbeat();
     const intervalMs = resolveTelegramSpooledReplayHeartbeatIntervalMs(participants);
-    // Members share the drain cadence; each tick includes members appended after reservation.
     if (
       entry.heartbeatTimer === undefined &&
       intervalMs !== undefined &&
@@ -523,7 +517,6 @@ export function createTelegramInboundMedia({
         try {
           await entry.collectionClosed.promise;
           const processing = processMediaGroup(entry).catch(() => undefined);
-          // Released claims advance the queue even if a download ignores cancellation.
           await (participants.length > 0 ? Promise.race([processing, claimsSettled]) : processing);
         } finally {
           heads.delete(key);
@@ -546,7 +539,6 @@ export function createTelegramInboundMedia({
       return;
     }
     const messageCount = entry.messages.length;
-    // A stalled backlog read must not extend the album's fixed hold deadline.
     entry.timer = setTimeout(
       () => {
         if (buffer.get(key) === entry && entry.messages.length === messageCount) {
@@ -556,7 +548,6 @@ export function createTelegramInboundMedia({
       Math.max(0, entry.holdDeadlineMs - performance.now()),
     );
     const settle = (hold: boolean) => {
-      // A member that joined during the read already owns a fresh quiet timer.
       if (buffer.get(key) !== entry || entry.messages.length !== messageCount) {
         return;
       }
@@ -622,7 +613,6 @@ export function createTelegramInboundMedia({
         existing.dispatchDedupeClaims,
         input.dispatchDedupeClaims,
       );
-      // An album can span separately authorized updates; preserve each exact resolver once.
       existing.channelIngressResolvers = [
         ...existing.channelIngressResolvers,
         ...input.channelIngressResolvers,

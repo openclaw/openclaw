@@ -32,7 +32,6 @@ import type {
 import { readSessionTranscriptAnchorFactsInDatabase } from "./session-transcript-anchor-read.kernel.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "./session-transcript-worker.types.js";
 
-/** The entry cohort bounds this selection and owns its fresh snapshot. */
 function readSessionColdTranscripts(
   db: EngineConnection,
   sessionIds: readonly string[],
@@ -49,7 +48,6 @@ function readSessionColdTranscripts(
   ).rows;
 }
 
-/** Captured cohorts retain their native handle and snapshot; standalone reads keep admission. */
 export function createSessionEntryReadScope(capturedDatabase?: OpenClawAgentReadOnlyDatabase) {
   return {
     assertCanonicalRead: (
@@ -59,7 +57,6 @@ export function createSessionEntryReadScope(capturedDatabase?: OpenClawAgentRead
       if (expectedIdentity) {
         assertOpenClawAgentDatabaseIdentity(database, expectedIdentity);
       }
-      // Admitted cohorts validate current selected bytes, including uncertified foreign edits.
       if (!capturedDatabase) {
         assertCanonicalSqliteSessionKeysCurrent(database);
       }
@@ -78,7 +75,6 @@ export function createSessionEntryReadScope(capturedDatabase?: OpenClawAgentRead
   };
 }
 
-/** One bounded snapshot on the supplied owner; no locator resolution or connection admission. */
 export function readSessionEntryCohort(
   database: OpenClawAgentReadOnlyDatabase,
   input: SessionEntryCohortRequest,
@@ -122,7 +118,6 @@ export function readSessionEntryCohort(
   if (expected && source.incarnation !== expected.incarnation) {
     throw new SessionEntryChangedDuringReadError();
   }
-  // This synchronous read stays on its admitted handle; replacement is checked at admission.
   const read = (): SessionEntryCohortResult => {
     const sharedHeader =
       transcript?.includeHeader && transcript.sessionKey === input.lifecycleSessionKey;
@@ -180,7 +175,6 @@ export function readSessionEntryCohort(
     const authProfileSource = includeAuthProfileSource
       ? hasAgentAuthProfileSourceInDatabase(database.db)
       : undefined;
-    // A historical target may observe a newer key; live run admission owns the effect.
     const preparedRuntimeTarget = runtimeTarget && {
       ...runtimeTarget,
       sessionKey:
@@ -223,13 +217,11 @@ export function readSessionEntryCohort(
       ...(includeAuthProfileSource ? { authProfileSource } : {}),
     };
   };
-  // A single statement owns simple facts; richer cohorts retain one shared snapshot.
   return database.db.isTransaction || !requiresSnapshot
     ? runSqliteReadOperationSync(database.db, read)
     : runSqliteReadSnapshotSync(database.db, read);
 }
 
-/** Standalone data reads retain their original canonical kernel without a cohort transaction. */
 export function readSessionEntryDataInDatabase(
   database: OpenClawAgentReadOnlyDatabase,
   sessionKey: string,

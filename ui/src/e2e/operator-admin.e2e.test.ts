@@ -1,4 +1,3 @@
-// Control UI E2E coverage for operator-facing Skills, Nodes, and exec approvals administration.
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import type { SkillsWorkshopReadResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.ts";
@@ -203,7 +202,6 @@ suite.define(() => {
       const fileEditor = page.locator(".agent-file-textarea");
       await expect.poll(() => fileEditor.inputValue()).toBe("# Main agent\n");
       await expect.poll(() => fileEditor.isDisabled()).toBe(true);
-      // Bypass only the DOM disabled state to exercise the owner's permission guard.
       await fileEditor.evaluate((element: HTMLTextAreaElement) => {
         element.disabled = false;
         element.value = "# Mutated\n";
@@ -244,7 +242,7 @@ suite.define(() => {
       expect(await page.locator(".skill-discovery").getByRole("switch").count()).toBe(0);
       await page.getByRole("button", { name: "Skill settings", exact: true }).click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/skills");
-      await page.getByRole("button", { name: "Open Deploy Helper details" }).click();
+      await page.getByRole("link", { name: "Open Deploy Helper details" }).click();
       const skillPage = page.locator(".skill-page", { hasText: "Deploy Helper" });
       const globalSkillToggle = skillPage.getByRole("switch");
       await expectDenied(globalSkillToggle, gateway, "skills.update");
@@ -256,12 +254,14 @@ suite.define(() => {
       await page.getByText("tightened the review step").waitFor();
       expect(await page.getByRole("button", { name: "Undo", exact: true }).count()).toBe(0);
       await page.getByRole("button", { name: "read-only-skill" }).first().click();
+      await page.locator(".sw-timeline").getByText("tightened the review step").waitFor();
+      expect(await page.getByRole("button", { name: "Undo", exact: true }).count()).toBe(0);
+      await page.getByRole("button", { name: "Instructions", exact: true }).click();
       await gateway.waitForRequest("skills.workshop.read");
       await expect
         .poll(() => page.locator(".sw-markdown").textContent())
         .toContain("Review without mutation access.");
       expect(await page.getByRole("button", { name: "Archive", exact: true }).count()).toBe(0);
-      // Learning mode and the learning session sit behind the start page's gear.
       await page
         .locator(".plugins-settings-breadcrumb")
         .getByRole("link", { name: "Skill workshop", exact: true })
@@ -308,7 +308,7 @@ suite.define(() => {
         .locator(".skill-discovery")
         .getByRole("button", { name: "Installed", exact: true })
         .click();
-      await page.getByRole("button", { name: "Open Deploy Helper details" }).click();
+      await page.getByRole("link", { name: "Open Deploy Helper details" }).click();
       const install = page
         .locator(".skill-page", { hasText: "Deploy Helper" })
         .getByRole("button", { name: "Install Deploy Helper" });

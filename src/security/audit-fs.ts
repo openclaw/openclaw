@@ -7,7 +7,6 @@ import {
 } from "@openclaw/fs-safe/permissions";
 import type { SecurityAuditFinding } from "./audit.types.js";
 
-/** Filesystem permission audit facade backed by fs-safe permission helpers. */
 export {
   inspectPathPermissions,
   safeStat,
@@ -15,7 +14,6 @@ export {
   type PermissionCheckOptions,
 } from "@openclaw/fs-safe/permissions";
 
-/** Classifiers keep policy; this owner appends observed permissions and remediation. */
 export function createPermissionAuditor(
   findings: SecurityAuditFinding[],
   params: {

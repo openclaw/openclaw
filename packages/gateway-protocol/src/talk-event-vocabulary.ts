@@ -15,7 +15,6 @@ const TURN_STREAM_EVENT_TYPES = [
   "tool.error",
 ] as const;
 
-/** Capture lifecycle events must include a capture id to avoid cross-turn ambiguity. */
 export const TALK_CAPTURE_SCOPED_EVENT_TYPES = [
   "capture.started",
   "capture.stopped",
@@ -23,7 +22,6 @@ export const TALK_CAPTURE_SCOPED_EVENT_TYPES = [
   "capture.once",
 ] as const;
 
-/** Canonical Talk vocabulary shared by protocol validation and runtime sequencing. */
 export const TALK_EVENT_TYPES = [
   "session.started",
   "session.ready",
@@ -38,7 +36,6 @@ export const TALK_EVENT_TYPES = [
   "health.changed",
 ] as const;
 
-/** Turn stream events must carry a turn id for client-side correlation. */
 export const TALK_TURN_SCOPED_EVENT_TYPES = [
   ...TURN_LIFECYCLE_EVENT_TYPES,
   ...TURN_STREAM_EVENT_TYPES,

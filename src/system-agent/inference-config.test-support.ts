@@ -3,7 +3,6 @@ import { createConfigIO } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
-/** Real source and runtime snapshots without replacing the host's state directory. */
 export async function createInferenceConfigFixture(config: OpenClawConfig) {
   const state = await createOpenClawTestState({ label: "inference-config", applyEnv: false });
   onTestFinished(() => state.cleanup());

@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-// Setup inference verification owns the shared verify/repair loop used by onboarding imports.
 import { resolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import {
   resolveAgentDir,
@@ -10,7 +9,10 @@ import { withSetupCredentialAccess } from "../agents/auth-profiles/setup-access.
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
+import {
+  requireDefaultModelForAgent,
+  resolveDefaultModelForAgent,
+} from "../agents/model-selection-config.js";
 import { resolveOnboardingSetupTarget } from "../commands/onboard-agent-target.js";
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import { applyImplicitAgentRosterDefaults } from "../config/implicit-agent-roster.js";
@@ -64,8 +66,6 @@ export async function completeSetupModelAuth(params: {
       break;
     }
   }
-  // The keep-model choice predates auth setup, distinguishing an imported route
-  // from one selected normally after the import.
   if (
     replacesCredential ||
     (opts.nonInteractive !== true &&
@@ -91,12 +91,10 @@ export async function completeSetupModelAuth(params: {
     });
     let config = verification.config;
     if (!verification.verified && verification.attempted && stagedCandidate) {
-      // Keep gateway/roster decisions while removing the unverified model/auth delta.
       const inversePatch = createMergePatch(stagedCandidate.config, baseConfig);
       // SAFETY: The inverse patch comes from typed configs and restores their model/auth fields.
       config = applyMergePatch(config, inversePatch) as OpenClawConfig;
     } else if (!verification.verified && stagedCandidate) {
-      // Declining an optional probe still saves the user's first sign-in.
       await stagedCandidate.persistAuthProfiles();
     }
     return { config, verified: verification.verified, persisted: verification.persisted };
@@ -134,9 +132,10 @@ export async function offerLiveModelVerification(params: {
           )
         ).assertCurrent);
   const requiresCandidateVerification = (config: OpenClawConfig) => {
-    const provider = resolveDefaultModelForAgent({ cfg: config }).provider;
+    const provider = resolveDefaultModelForAgent({ cfg: config })?.provider;
     return (
       params.opts.nonInteractive !== true &&
+      provider !== undefined &&
       config.models?.providers?.[provider]?.localService !== undefined
     );
   };
@@ -185,7 +184,7 @@ export async function offerLiveModelVerification(params: {
           await import("../system-agent/setup-inference-credentials.js");
         const { projectSetupInferenceConfig } =
           await import("../system-agent/setup-model-selection.js");
-        const model = resolveDefaultModelForAgent({ cfg: config, agentId });
+        const model = requireDefaultModelForAgent({ cfg: config, agentId });
         const modelRef = `${model.provider}/${model.model}`;
         const profile = selectSetupCredential(candidate.authProfiles, modelRef, config);
         if (!profile) {
@@ -347,7 +346,6 @@ export async function offerLiveModelVerification(params: {
         }
         await revalidateCredential(candidate.config);
       }
-      // Saved model rows stay sparse; compare runtime defaults while retaining authored plugin policy.
       const projectRoute = (config: OpenClawConfig) =>
         projectInferenceRoute(materializeRuntimeConfig(config), undefined, {}, config);
       const config = await commitSetupInferenceActivation({

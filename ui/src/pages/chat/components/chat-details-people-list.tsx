@@ -5,7 +5,6 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { PeopleAvatar, uniquePeople, type ChatDetailsPeopleProps } from "./chat-details-people.tsx";
 
-/** Desktop list body. No roster loading, permission inference or disclosure state. */
 export function ChatDetailsPeople(props: ChatDetailsPeopleProps) {
   const people = createMemo(() => uniquePeople(props.people));
   const ownerKey = () => props.ownerIdentity && sessionParticipantIdentityKey(props.ownerIdentity);
@@ -63,7 +62,6 @@ function PeopleName(props: { name: string }) {
     const overflowing = viewport.clientWidth > 0 && text.scrollWidth > viewport.clientWidth;
     return () => {
       viewport.toggleAttribute("data-overflow", overflowing);
-      // Only clipped names need a tooltip; the full name remains accessible in the row.
       if (overflowing) {
         viewport.title = text.textContent ?? "";
       } else {

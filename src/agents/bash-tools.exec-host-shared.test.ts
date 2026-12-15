@@ -197,10 +197,6 @@ describe("resolveExecApprovalWaitOutcome", () => {
 
   it.each([
     [
-      new Error("Approval requester authority changed", { cause: new Error(secret) }),
-      "authority-changed",
-    ],
-    [
       new GatewayProtocolRequestTimeoutError(
         { method: secret, timeoutMs: 100, requestSent: true },
         secret,
@@ -320,7 +316,7 @@ describe("buildHeadlessExecApprovalDeniedMessage", () => {
 
 describe("buildExecApprovalPendingToolResult", () => {
   const buildResult = (
-    overrides: Partial<Parameters<typeof buildExecApprovalPendingToolResult>[0]> = {},
+    overrides: Partial<Parameters<typeof buildExecApprovalPendingToolResult>[0]>,
   ) =>
     buildExecApprovalPendingToolResult({
       host: "gateway",

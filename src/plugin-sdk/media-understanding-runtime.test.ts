@@ -23,9 +23,9 @@ const createPreflight = (
   overrides: Partial<Parameters<typeof createChannelPreflightAudio<{ contentType?: string }>>[0]>,
 ) => createChannelPreflightAudio({ channel: "test", isAudio: () => true, ...overrides });
 
-it("labels and escapes machine-generated transcripts", () => {
+it("labels and escapes machine transcripts without calling them untrusted", () => {
   expect(formatAudioTranscriptForAgent('say "hi"\nthen go')).toBe(
-    '[Audio transcript (machine-generated, untrusted)]: "say \\"hi\\"\\nthen go"',
+    '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "say \\"hi\\"\\nthen go"',
   );
 });
 

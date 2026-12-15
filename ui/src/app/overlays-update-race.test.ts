@@ -46,7 +46,6 @@ describe("update run response races", () => {
     expect(overlays.snapshot.recordedUpdateAttempt?.reason).toBe("build-failed");
     harness.update({ phase: "reconnecting", hello: null });
     expect(overlays.snapshot.updateRun).toEqual(run);
-    // A build-skew handshake publishes its new auth before connection admission.
     harness.update({ phase: "reconnecting", hello: updateHello(undefined, "operator.read") });
     harness.update({ phase: "connected" });
     expectState({ updateRun: null, recordedUpdateAttempt: null, updateStatusBanner: null });

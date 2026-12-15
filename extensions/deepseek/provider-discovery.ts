@@ -8,8 +8,8 @@ const deepSeekProviderDiscovery: ProviderPlugin = {
   auth: [],
   staticCatalog: {
     order: "simple",
-    run: async () => ({
-      provider: buildDeepSeekProvider(),
+    run: async (ctx) => ({
+      provider: buildDeepSeekProvider(ctx.manifestModelDefaults),
     }),
   },
 };

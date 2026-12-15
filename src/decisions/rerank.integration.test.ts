@@ -1,8 +1,5 @@
-import { afterEach, expect, it } from "vitest";
-import {
-  resetDecisionTestRuntime,
-  decisionOptions,
-} from "../agents/decision-inference.test-support.js";
+import { expect, it } from "vitest";
+import { decisionOptions } from "../agents/decision-inference.test-support.js";
 import { listDecisionModels } from "../gateway/server-methods/models-list-capabilities.js";
 import { withRerank } from "./rerank.test-support.js";
 import { evaluateDecisionV2InRegistry } from "./runtime.js";
@@ -15,8 +12,6 @@ const batch: DecisionBatchV2 = {
     topic: { type: "choice", criteria: { network: "Networking help", billing: null } },
   },
 };
-
-afterEach(() => resetDecisionTestRuntime());
 
 it.each([
   ["a keyless Cohere-style", undefined, "documents"],
@@ -51,7 +46,6 @@ it.each([
           },
           provenance: { providerId: "rerank" },
         });
-        // Await publication; foreground reads may return while discovery is still pending.
         const catalog = await run.snapshot.loadFullModelCatalog!({ refresh: true, wait: true });
         expect(
           listDecisionModels({
@@ -75,7 +69,6 @@ it.each([
             [field]: ["Router reset steps", "Networking help", "billing"],
           },
         });
-        // TEI rejects the Cohere field once, then the endpoint is remembered.
         expect(requests).toHaveLength(field === "texts" ? 2 : 1);
         if (field === "texts") {
           const next = await evaluateDecisionV2InRegistry(
@@ -96,7 +89,6 @@ it.each([
     ),
 );
 
-// A caller grant revoked mid-request must stop egress, not only publication.
 it.each([
   ["during preparation", 2, 0],
   ["between the first request and its retry", Infinity, 1],

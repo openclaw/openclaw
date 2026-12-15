@@ -22,6 +22,5 @@ export function isMatrixDisconnectedSyncState(
 export function isMatrixTerminalSyncState(
   state: MatrixSyncState | null | undefined,
 ): state is "STOPPED" {
-  // matrix-js-sdk can recover from ERROR to PREPARED during initial sync.
   return state === "STOPPED";
 }

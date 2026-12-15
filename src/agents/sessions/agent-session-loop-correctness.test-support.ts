@@ -132,9 +132,10 @@ type TestSessionOptions = Partial<
     | "sessionManager"
     | "resourceLoader"
     | "customTools"
-    | "contextOverflowRecoveryOwner"
     | "resolveCompactionThinkingLevel"
+    | "preserveSignedThinkingBeforeCompaction"
     | "withSessionWriteSettlement"
+    | "callableToolNames"
   >
 > & { extension?: Parameters<typeof createResourceLoader>[0] };
 
@@ -166,10 +167,6 @@ export async function createTestSession(options: TestSessionOptions = {}) {
     sessionManager,
     settingsManager,
     modelRegistry,
-    contextOverflowRecoveryOwner: options.contextOverflowRecoveryOwner ?? "session",
-    cleanupProviderSessionResourcesOnDispose: !(
-      options.contextOverflowRecoveryOwner || options.resolveCompactionThinkingLevel
-    ),
   });
   sessions.push(result.session);
   return { ...result, modelRegistry, settingsManager, sessionManager };
@@ -216,7 +213,6 @@ export async function appendHistory(
   await sessionManager.appendMessageAsync({ ...assistant, timestamp: Date.now() - 1 });
 }
 
-/** Collect compaction_end events in order; both compaction suites assert on them. */
 export function collectCompactionEnds(session: {
   subscribe: (listener: (event: AgentSessionEvent) => void) => unknown;
 }) {

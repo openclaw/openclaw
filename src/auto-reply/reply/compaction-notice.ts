@@ -1,12 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
-import type { EmbeddedAgentCompactResult } from "../../agents/embedded-agent-runner/types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { BOUNDED_CONTEXT_NOTICE } from "../../context-engine/transcript-byte-limit.js";
 import { logVerbose } from "../../globals.js";
-import { formatTokenCount } from "../../utils/token-format.js";
 import type { ReplyPayload } from "../types.js";
 
 export type CompactionNoticePhase =
@@ -38,32 +35,6 @@ export function formatCompactionStatus(
     : count > 0
       ? String(count)
       : undefined;
-}
-
-export function resolveCompactionCompletionNotice(
-  result: EmbeddedAgentCompactResult,
-  contextBounded: boolean,
-): { phase: CompactionNoticePhase; text?: string } {
-  const details = parseCompactionDetails(result.result?.details);
-  if (details?.qualityDegraded) {
-    const text = compactionNoticeText("degraded", details.summaryRefused);
-    return {
-      phase: "degraded",
-      text: contextBounded ? `${text}\n\n${COMPACTION_NOTICE_TEXT.context_bounded}` : text,
-    };
-  }
-  if (contextBounded) {
-    return { phase: "context_bounded" };
-  }
-  const before = result.result?.tokensBefore;
-  const after = result.result?.tokensAfter;
-  return {
-    phase: "end",
-    text:
-      result.compactionKind === "server-endpoint" && before !== undefined && after !== undefined
-        ? `🧹 Server-side compaction complete (${formatTokenCount(before)} → ${formatTokenCount(after)})`
-        : undefined,
-  };
 }
 
 export function formatCompactionModelRef(provider?: string, model?: string): string {

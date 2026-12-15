@@ -24,11 +24,11 @@ import {
 } from "./chat-flow.test-support.ts";
 import { observe } from "./desktop-panel.test-support.ts";
 import { createRfbRawFrame, installScriptedRfbServer } from "./desktop-rfb-test-support.ts";
+import { installNativeWebChrome } from "./native-nav.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 const callGateway = vi.spyOn(gatewayTransport, "callInProcessGatewayTool");
 
-// The nested suite owns browser teardown before this transport is restored.
 afterAll(() => callGateway.mockRestore());
 
 suite.define(() => {
@@ -94,13 +94,16 @@ suite.define(() => {
     expect(await composer.inputValue()).toBe("Unfinished thought");
   });
 
-  it("opens the selected session and its app views only in the browser that asked the agent", async () => {
+  it("opens the selected session and app views only in the native desktop UI that asked the agent", async () => {
     const source = "agent:main:session-a";
     const destination = "agent:main:session-b";
     const browsers = await Promise.all(
       ["requester", "other-user"].map(async (connId) => {
         const context = await suite.newBrowserContext({ viewport: { width: 1100, height: 800 } });
         const page = await context.newPage();
+        if (connId === "requester") {
+          await installNativeWebChrome(page);
+        }
         const gateway = await installMockGateway(page, {
           sessionKey: source,
           featureMethods: [
@@ -155,7 +158,10 @@ suite.define(() => {
           connId,
           connect: {
             client: {
-              id: GATEWAY_CLIENT_IDS.CONTROL_UI,
+              id:
+                connId === "requester"
+                  ? GATEWAY_CLIENT_IDS.MACOS_APP
+                  : GATEWAY_CLIENT_IDS.CONTROL_UI,
               version: "test",
               platform: "web",
               mode: "ui",
@@ -265,7 +271,6 @@ suite.define(() => {
     await requester.gateway.waitForRequest("tools.github.status", {
       match: { agentId: "main", selectedScope: "agent" },
     });
-    // Every agent's account is reconnected in Profile, on that agent's row.
     const identity = requester.page.locator(
       '#settings-profile-github-connections [data-agent-id="main"]',
     );
@@ -360,7 +365,6 @@ suite.define(() => {
       "human-control-preserved.png",
     );
     await requester.gateway.setMethodResponse("desktop.observe", observe("synthetic"));
-    // The Gateway revokes the human controller when the agent explicitly takes over.
     await rfb.disconnect("control-taken:Agent", 4000);
     await desktop.getByText("Agent took control", { exact: true }).waitFor();
     await expect.poll(rfb.events).toContain("authenticated:3");

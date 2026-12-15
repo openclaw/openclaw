@@ -10,10 +10,6 @@ export function copyDockerSchedulerHarness(root: string) {
   const upgradeSurvivorDir = path.join(scriptsDir, "e2e/lib/upgrade-survivor");
   mkdirSync(libDir, { recursive: true });
   mkdirSync(upgradeSurvivorDir, { recursive: true });
-  copyFileSync(
-    "scripts/e2e/lib/upgrade-survivor/installed-recovery-cases.mjs",
-    path.join(upgradeSurvivorDir, "installed-recovery-cases.mjs"),
-  );
   copyFileSync("package.json", path.join(root, "package.json"));
   copyFileSync("scripts/test-docker-all.mjs", path.join(scriptsDir, "test-docker-all.mjs"));
   copyFileSync("scripts/test-docker-all.mts", path.join(scriptsDir, "test-docker-all.mts"));
@@ -57,7 +53,6 @@ export function copyDockerSchedulerHarness(root: string) {
     path.join(upgradeSurvivorDir, "config-recipe"),
     { recursive: true },
   );
-  // Real release jobs install their TypeScript toolchain in the harness before execution.
   const modulesDir = path.join(root, "node_modules");
   mkdirSync(modulesDir);
   symlinkSync(
@@ -69,11 +64,10 @@ export function copyDockerSchedulerHarness(root: string) {
 }
 
 export function packageArchiveBytes(packageDir: string): Buffer {
-  // Sync tar buffers the complete tree; gzipSync closes its compressor before returning.
-  const bytes = tar
-    .c({ sync: true, cwd: path.dirname(packageDir) }, [path.basename(packageDir)])
-    .read();
-  assert(bytes);
+  const bytes = Buffer.concat([
+    ...tar.createSync({ cwd: path.dirname(packageDir) }, [path.basename(packageDir)]),
+  ]);
+  assert(bytes.length > 0);
   return gzipSync(bytes);
 }
 
@@ -95,7 +89,6 @@ export function writePackageTarball(
     archive = packageArchiveBytes(packageDir);
     preparedArchives.set(key, archive);
   }
-  // Only internally created manifest packages share bytes; each output remains writable.
   const tarball = path.join(root, fileName);
   writeFileSync(tarball, archive);
   return tarball;

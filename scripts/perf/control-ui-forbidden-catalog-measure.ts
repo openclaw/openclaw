@@ -1,11 +1,3 @@
-// Owner-only permission-denied discovery benchmark; no Gateway or network is used.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/control-ui-forbidden-catalog-measure.ts
-// Add --allocations for a separate sampled-allocation pass; never gate its timing.
-// --module <catalog-target.ts> selects an exact baseline module with its imports intact.
-// Five session-only clients alternate agents over 5,000 picker activations, with 40
-// advertised plugin methods. Session row cardinality is irrelevant to this owner.
-// Acceptance: zero denied requests/CLI groups, lower CPU and allocation per activation.
-// The mock rejection includes client error handling, not server authorization cost.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -19,6 +11,7 @@ import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../../ui/src/test-helpers/application-context-fixtures.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -49,7 +42,6 @@ const clients = Array.from({ length: 5 }, () => {
     requests++;
     throw new GatewayRequestError({ code: "FORBIDDEN", message: "missing scope: operator.read" });
   };
-  // The discovery owner consumes only this connection snapshot; no app lifecycle runs.
   const context = {
     gateway: createApplicationGateway(
       createApplicationGatewaySnapshot({
@@ -95,12 +87,7 @@ try {
   requests = 0;
   groups = 0;
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const before = process.threadCpuUsage();
   const started = performance.now();

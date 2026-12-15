@@ -21,7 +21,6 @@ class CapturedStream {
     this.receivedBytes = Math.min(Number.MAX_SAFE_INTEGER, offset + chunk.length);
     this.lastOutputAt = performance.now();
     if (this.receivedBytes > MAX_CAPTURE_BYTES) {
-      // Never redact a raw tail whose credential prefix may have been discarded.
       this.buffer = undefined;
       return;
     }
@@ -41,8 +40,6 @@ class CapturedStream {
       return { ...facts, omitted: "capture-limit" as const };
     }
     const text = this.buffer?.subarray(0, this.receivedBytes).toString("utf8") ?? "";
-    // A timeout may interrupt a multiline private key before the existing full-block
-    // redactor can match it. Suppress that stream rather than publish its body.
     const withoutCompleteKeys = text.replace(
       /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/gu,
       "",
@@ -67,7 +64,6 @@ class CapturedStream {
   }
 }
 
-/** Diagnostic custody only. This scope never cancels work or authorizes rollback. */
 export class UpdateFinalizationOutput {
   private doctor?: {
     phase: "pre-plugin" | "post-plugin";

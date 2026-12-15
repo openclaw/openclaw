@@ -11,16 +11,11 @@ import {
 
 const CHAT_SCOPE = "https://www.googleapis.com/auth/chat.bot";
 const CHAT_ISSUER = "chat@system.gserviceaccount.com";
-// Google Workspace Add-ons use a different service account pattern
 const ADDON_ISSUER_PATTERN = /^service-\d+@gcp-sa-gsuiteaddons\.iam\.gserviceaccount\.com$/;
 const CHAT_CERTS_URL =
   "https://www.googleapis.com/service_accounts/v1/metadata/x509/chat@system.gserviceaccount.com";
-// Cert fetch shares the same deadline as outbound API calls. Without a timeout,
-// a stalled googleapis.com endpoint blocks webhook auth indefinitely, including
-// cold-start and every 10-minute cache refresh.
 const GOOGLECHAT_CERT_FETCH_TIMEOUT_MS = 30_000;
 
-// Size-capped to prevent unbounded growth in long-running deployments (#4948)
 const MAX_AUTH_CACHE_SIZE = 32;
 type GoogleAuthRuntime = Awaited<ReturnType<typeof loadGoogleAuthRuntime>>;
 type GoogleAuthInstance = InstanceType<GoogleAuthRuntime["GoogleAuth"]>;

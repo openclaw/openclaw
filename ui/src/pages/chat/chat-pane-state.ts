@@ -1,4 +1,3 @@
-import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -15,12 +14,11 @@ import type {
   SessionCapability,
   SessionRowObservation,
 } from "../../lib/sessions/session-capability.ts";
+import { chatGoalResumeBusy } from "./chat-goals.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
-import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { dismissChatRunError, hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 registerChatSessionEnglish();
 registerChatComposerEnglish();
@@ -75,77 +73,6 @@ export function createSessionObservationRefresh(
         refresh();
       }
     },
-  };
-}
-
-export function createChatPaneRunRecoveryActions(
-  state: Pick<
-    ChatPageHost,
-    | "sessionKey"
-    | "connected"
-    | "chatRunId"
-    | "chatSending"
-    | "handleSendChat"
-    | "chatMessages"
-    | "chatMessage"
-    | "chatAttachments"
-    | "chatMentions"
-    | "chatReplyTarget"
-    | "chatGoalDraftMode"
-    | "chatRunError"
-    | "chatDismissedRunErrorId"
-  >,
-  options: {
-    canSend: boolean;
-    isCurrent: () => boolean;
-    latestFailedRunId: () => string | undefined;
-    onRewindMessage?: ChatProps["onRewindMessage"];
-    onStartNewSession?: (summary: string) => Promise<boolean>;
-  },
-): Pick<
-  ChatProps,
-  "onRetryRun" | "onStartNewSession" | "failedMessageEditSource" | "onDismissRunError"
-> {
-  const sessionKey = state.sessionKey;
-  const ownsFailure = (runId: string) =>
-    options.isCurrent() &&
-    state.sessionKey === sessionKey &&
-    state.connected &&
-    !state.chatRunId &&
-    !state.chatSending &&
-    options.latestFailedRunId() === runId;
-  const failedRunId = options.latestFailedRunId();
-  const rewind = options.onRewindMessage;
-  return {
-    failedMessageEditSource:
-      rewind && failedRunId
-        ? {
-            state,
-            runId: failedRunId,
-            isCurrent: () => ownsFailure(failedRunId),
-            readIdentity: readSessionMessageIdentity,
-            rewind,
-          }
-        : undefined,
-    onRetryRun: options.canSend
-      ? (runId) => {
-          if (ownsFailure(runId)) {
-            // Continue with the existing history, rather than replaying a prompt
-            // whose tools may already have completed side effects.
-            void state.handleSendChat(t("chat.recovery.continuePrompt"));
-          }
-        }
-      : undefined,
-    onStartNewSession:
-      options.canSend && options.onStartNewSession
-        ? (runId, summary) => {
-            if (ownsFailure(runId)) {
-              void options.onStartNewSession?.(summary);
-            }
-          }
-        : undefined,
-    // Reply failures can be dismissed; placement failures keep their recovery action.
-    onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
   };
 }
 
@@ -218,18 +145,22 @@ export class SessionParticipationTracker {
     catalog: boolean;
     listLoading: boolean;
     sessionKey: string;
-    session: Pick<GatewaySessionRow, "sharingRole" | "visibility"> | undefined;
+    session: Pick<GatewaySessionRow, "sharingRole" | "visibility" | "invitedAccess"> | undefined;
   }): boolean {
     if (params.catalog) {
       return false;
     }
     if (params.session) {
       const blocked =
-        params.session.visibility === "draft"
-          ? params.session.sharingRole !== "admin" && params.session.sharingRole !== "owner"
-          : params.session.visibility !== undefined &&
-            params.session.visibility !== "shared" &&
-            params.session.sharingRole === "viewer";
+        params.session.invitedAccess !== undefined &&
+        params.session.sharingRole !== "owner" &&
+        params.session.sharingRole !== "admin"
+          ? params.session.invitedAccess !== "send"
+          : params.session.visibility === "draft"
+            ? params.session.sharingRole !== "admin" && params.session.sharingRole !== "owner"
+            : params.session.visibility !== undefined &&
+              params.session.visibility !== "shared" &&
+              params.session.sharingRole === "viewer";
       this.lastBlocked.delete(params.sessionKey);
       this.lastBlocked.set(params.sessionKey, blocked);
       if (this.lastBlocked.size > MAX_TRACKED_SESSION_ROWS) {
@@ -240,14 +171,6 @@ export class SessionParticipationTracker {
       }
       return blocked;
     }
-    // The selected session has no row. Absence is NOT a revocation signal:
-    // filtering, search, pagination, and deletion all remove a row the caller
-    // can still write to, so inferring a block would wrongly disable a valid
-    // session. Block only on a positively observed restricted state above.
-    // During an in-flight refresh, hold the last known block so a restricted
-    // session does not flicker enabled; a completed absence never blocks. The
-    // redaction case (a session hidden from a non-owner) is handled once the
-    // explicit revocation signal lands (openclaw/openclaw#112760).
     return params.listLoading && this.lastBlocked.get(params.sessionKey) === true;
   }
 }
@@ -258,7 +181,7 @@ export function dismissChatError(state: { chatError?: string | null; lastError: 
 }
 
 export function chatSubmitState(
-  state: ChatState & Pick<ChatPageHost, "handleChatDraftChange" | "sessionsResult">,
+  state: ChatPageHost,
   unavailable: boolean,
   nativeChat: boolean,
   session?: GatewaySessionRow,
@@ -279,7 +202,9 @@ export function chatSubmitState(
       Boolean(
         state.chatSubmissions?.readInitial(state.sessionKey, state.client, state.currentSessionId),
       ),
-    goalResumeBusy: isChatBusy(state) || hasDirectSessionRun(state),
+    goalResumeBusy:
+      (session?.goal?.status === "active" && (!nativeChat || unavailable)) ||
+      chatGoalResumeBusy(state, session),
     ...(workspaceRemoved || routePending || (connectionPendingReason && !controlCommand)
       ? { canSend: false }
       : {}),

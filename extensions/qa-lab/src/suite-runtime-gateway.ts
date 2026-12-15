@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { isGatewayClientRequestError } from "openclaw/plugin-sdk/gateway-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { writeGatewayRestartIntentSync } from "openclaw/plugin-sdk/qa-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -8,6 +9,7 @@ import { isRecord as isPlainObject } from "openclaw/plugin-sdk/string-coerce-run
 import { QaSuiteInfraError } from "./errors.js";
 import { discardIgnoredResponseBody } from "./ignored-response-body.js";
 import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
+import { waitForLiveQaGatewayConfigApplied } from "./live-transports/shared/live-gateway-config.runtime.js";
 import { waitForQaHttpReady } from "./suite-http-readiness.js";
 import { applyQaMergePatch } from "./suite-merge-patch.js";
 import type { QaConfigSnapshot, QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
@@ -81,8 +83,6 @@ async function waitForConfigRestartSettle(
   const readyAfterMs = restartDelayMs + settleBufferMs;
   let lastHealthError: unknown = null;
 
-  // A delay beyond this mutation's observation window intentionally keeps the
-  // current process alive so scenarios can prove config reads without restart.
   if (restartDelayMs >= timeoutMs) {
     await waitForGatewayHealthy(env, timeoutMs);
     await waitForTransportReady(env, timeoutMs);
@@ -115,7 +115,6 @@ function withoutQaConfigApplyVolatileFields(
   config: Record<string, unknown>,
 ): Record<string, unknown> {
   const comparable = { ...config };
-  // config.apply updates root metadata on write; metadata alone needs no restart.
   delete comparable.meta;
   return comparable;
 }
@@ -171,15 +170,11 @@ async function runConfigMutation(params: {
 }) {
   const restartDelayMs = params.restartDelayMs ?? 1_000;
   const timeoutMs = resolveQaLiveTurnTimeoutMs(params.env, 180_000);
-  // The suite owns config writes. Conflicts or interrupted replies fail this run.
   const snapshot = await readConfigSnapshot(params.env);
   if (
     isConfigMutationNoopForSnapshot(params.action, snapshot.config, params.raw) &&
     params.skipRestartDeferral !== true
   ) {
-    // QA scenarios do best-effort cleanup in finally blocks. Skipping
-    // client-known no-op patches keeps that cleanup from burning the
-    // control-plane write budget and making later capability checks flaky.
     return { ok: true, noop: true };
   }
   let restartTargetPid: number | undefined;
@@ -194,26 +189,51 @@ async function runConfigMutation(params: {
     }
     restartTargetPid = targetPid;
   }
-  const result = await params.env.gateway.call(
-    params.action,
-    {
-      raw: params.raw,
-      baseHash: snapshot.hash,
-      ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-      ...(params.deliveryContext ? { deliveryContext: params.deliveryContext } : {}),
-      ...(params.note ? { note: params.note } : {}),
-      restartDelayMs,
-      ...(params.replacePaths?.length ? { replacePaths: params.replacePaths } : {}),
-    },
-    { timeoutMs },
-  );
+  const result = await params.env.gateway
+    .call(
+      params.action,
+      {
+        raw: params.raw,
+        baseHash: snapshot.hash,
+        ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+        ...(params.deliveryContext ? { deliveryContext: params.deliveryContext } : {}),
+        ...(params.note ? { note: params.note } : {}),
+        restartDelayMs,
+        ...(params.replacePaths?.length ? { replacePaths: params.replacePaths } : {}),
+      },
+      { timeoutMs },
+    )
+    .catch(async (error: unknown) => {
+      const cause = error instanceof Error ? error.cause : undefined;
+      const details =
+        isGatewayClientRequestError(cause) && cause.gatewayCode === "UNAVAILABLE"
+          ? cause.details
+          : undefined;
+      if (
+        !isPlainObject(details) ||
+        !isPlainObject(details.application) ||
+        details.application.status !== "deferred" ||
+        !isPlainObject(details.persistedConfig) ||
+        typeof details.persistedConfig.hash !== "string" ||
+        !details.persistedConfig.hash ||
+        params.skipRestartDeferral
+      ) {
+        throw error;
+      }
+      const { hash } = details.persistedConfig;
+      await waitForLiveQaGatewayConfigApplied({
+        expectedHash: hash,
+        gateway: params.env.gateway,
+        timeoutMs,
+      });
+      return { ok: true, hash };
+    });
   if (params.skipRestartDeferral === true) {
     if (
       !writeGatewayRestartIntentSync({
         env: params.env.gateway.runtimeEnv,
         targetPid: restartTargetPid,
         reason: "config.patch",
-        // QA checkpoints must be interrupted, not allowed to finish a graceful drain.
         intent: { force: true, waitMs: 0 },
       })
     ) {

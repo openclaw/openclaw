@@ -18,7 +18,7 @@ import {
   resolveOperatorRolePolicy,
   resolveGatewayOperatorRoleActor,
 } from "./operator-role-policy.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import type { GatewayRequestHandlers } from "./server-methods/types.js";
 import { defineValidatedGatewayHandler } from "./server-methods/validation.js";
 import { SessionCompanionAskError } from "./session-companion-errors.js";
@@ -63,11 +63,6 @@ function resolveCompanionTarget(
   };
 }
 
-/**
- * Side chat history is private to the authenticated person asking. Connections
- * without a personal identity (for example, a shared Gateway token) are one
- * principal, so they keep sharing a single thread per session.
- */
 function resolveSessionCompanionOwnerId(
   client: Parameters<GatewayRequestHandlers[string]>[0]["client"],
 ): string {
@@ -179,7 +174,7 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
       );
       let releaseSharing: (() => void) | undefined;
       let capturedOperator:
-        | Awaited<ReturnType<typeof captureGatewayOperatorRunAuthority>>
+        | Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>
         | undefined;
       let retainedSource: PreparedSessionSourceAuthority | undefined;
       try {
@@ -283,7 +278,7 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           retainedSource = await assertSourceCurrent.prepareSessionSource?.();
           retainedSource?.assertCurrent();
         }
-        capturedOperator = await captureGatewayOperatorRunAuthority({
+        capturedOperator = await prepareGatewayOperatorRunAuthority({
           client,
           context,
           hasCurrentClientAuthority,
@@ -292,7 +287,6 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         assertSourceCurrent();
         assertInputCurrent?.();
         if (selection?.model && capturedOperator) {
-          // A chosen model is refused, never swapped for the role's permitted default.
           try {
             assertOperatorModelAllowed(capturedOperator.authority, selection.model);
           } catch (error) {
@@ -313,7 +307,9 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         const result = await companion.ask({
           sessionKey: target.sessionKey,
           agentId: target.agentId,
+          entry: initialSharingTarget?.entry,
           question,
+          askId: params.askId,
           ...(selectionContext ? { selectionContext } : {}),
           ...(originalAttachments ? { attachments: originalAttachments } : {}),
           ...(selection ? { selection } : {}),
@@ -327,7 +323,6 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         });
         retainedSource?.assertCurrent();
         assertSourceCurrent();
-        capturedOperator?.authority.assertCurrent();
         respond(true, result);
       } catch (error) {
         if (error instanceof SessionMutationAuthorizationChangedError) {
@@ -358,7 +353,8 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
                   retryable:
                     error.reason === "rate-limited" ||
                     error.reason === "context-unavailable" ||
-                    error.reason === "timeout",
+                    error.reason === "timeout" ||
+                    error.reason === "stopped",
                   ...(error.retryAfterMs ? { retryAfterMs: error.retryAfterMs } : {}),
                 },
           ),
@@ -391,9 +387,10 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         allowMissing: true,
       });
       try {
+        const current = facts.readCurrent(context.getRuntimeConfig());
         if (
           !companionTargetIsVisible(client, context, {
-            ...facts.readCurrent(context.getRuntimeConfig()),
+            ...current,
             profiles,
           })
         ) {
@@ -404,6 +401,7 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           true,
           target.companion.state({
             agentId: target.agentId,
+            entry: current.target?.entry,
             sessionKey: target.sessionKey,
             ownerId: resolveSessionCompanionOwnerId(client),
           }),
@@ -423,12 +421,20 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         respond(false, undefined, target.error);
         return;
       }
-      // Clearing affects only the caller's own thread.
-      target.companion.reset({
+      const reset = target.companion.reset({
         agentId: target.agentId,
         sessionKey: target.sessionKey,
         ownerId: resolveSessionCompanionOwnerId(client),
+        ...(params.cancelAskId ? { cancelAskId: params.cancelAskId } : {}),
       });
+      if (params.cancelAskId && !reset) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, "This side chat question is not running."),
+        );
+        return;
+      }
       respond(true, { ok: true });
     },
   ),

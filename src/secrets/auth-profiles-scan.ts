@@ -1,15 +1,11 @@
-/** Scans auth-profile stores for plaintext credentials, SecretRefs, and OAuth tokens. */
 import { isNonEmptyString, isRecord } from "./shared.js";
 import { AUTH_PROFILE_SECRET_FIELDS } from "./target-registry-data.js";
 
 type StaticCredentialVisit = {
   profileId: string;
   provider: string;
-  /** Original mutable profile record from auth-profiles.json. */
   profile: Record<string, unknown>;
-  /** Canonical plaintext credential field name. */
   valueField: string;
-  /** Canonical SecretRef sibling field name. */
   refField: string;
   value: unknown;
   refValue: unknown;
@@ -20,15 +16,12 @@ type OauthCredentialVisit = {
   profileId: string;
   provider: string;
   profile: Record<string, unknown>;
-  /** Whether the profile currently stores a materialized OAuth access token. */
   hasAccess: boolean;
-  /** Whether the profile currently stores a materialized OAuth refresh token. */
   hasRefresh: boolean;
 };
 
 type AuthProfileCredentialVisit = StaticCredentialVisit | OauthCredentialVisit;
 
-/** Iterates credential-bearing auth profiles with normalized field metadata for audit/apply. */
 export function* iterateAuthProfileCredentials(
   profiles: Record<string, unknown>,
 ): Iterable<AuthProfileCredentialVisit> {

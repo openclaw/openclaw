@@ -135,7 +135,6 @@ function seed(baselineRoot, candidateTarball) {
   const candidate = packageIdentity(packed("package.json"), packed("dist/build-info.json"));
   assert.notEqual(candidate.buildInfoSha256, baseline.buildInfoSha256);
   fs.mkdirSync(directory, { recursive: true });
-  // Legacy files are import inputs; the installed baseline produces the database and receipt.
   fs.writeFileSync(
     index,
     JSON.stringify({
@@ -289,7 +288,6 @@ function postUpdate(candidateRoot) {
 function candidateImport(candidateRoot) {
   const fixture = readJson(fixturePath());
   assert.deepEqual(installedIdentity(candidateRoot), fixture.candidate);
-  // The shipped updater already imported the originals. Repeat through its supported CLI boundary.
   doctor("import", fixture, "candidate-import");
   assertArchived(fixture);
   writeJson(artifact("candidate-import.json"), {

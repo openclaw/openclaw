@@ -160,7 +160,6 @@ it("finishes one add-on while its admitted sibling is still pending", async () =
   try {
     await waitForAddon(element);
     toggleAddon(element, "Active memory", false);
-    // Browser input events occupy separate turns, even while the first request is pending.
     await nextTurn();
     toggleAddon(element, "Memory wiki", true);
     await waitForSolid(() => expect(runExternalMutation).toHaveBeenCalledTimes(2));
@@ -197,7 +196,6 @@ it("leaves Memory through RouterOutlet while an add-on mutation is pending", asy
     catalog: [addon("active-memory", true)],
     setEnabled: () => pending.promise,
   });
-  // The routed Settings page gates controls on the config capability.
   Object.assign(context.runtimeConfig, { canSet: true });
   const memoryModule = {
     renderSolid: () =>

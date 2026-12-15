@@ -8,7 +8,8 @@ import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import * as sandbox from "../agents/sandbox/context.js";
 import * as checkout from "../agents/worktrees/checkout-materialize.js";
-import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
+import { git } from "../agents/worktrees/git-fixture.test-support.js";
+import { deleteRegistryWorktree, updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -63,7 +64,12 @@ it("explains a removed active session worktree without a snapshot before prepari
     const { client } = gateway;
     const created = await client.request<{ worktree: { id: string; path: string } }>(
       "sessions.create",
-      { key: sessionKey, worktree: true, worktreeSource: "empty" },
+      {
+        key: sessionKey,
+        label: "Repair the Telegram final delivery custody lane for issue 182487",
+        worktree: true,
+        worktreeSource: "empty",
+      },
     );
     expect(await client.request("worktrees.remove", { id: created.worktree.id })).toMatchObject({
       removed: true,
@@ -79,6 +85,8 @@ it("explains a removed active session worktree without a snapshot before prepari
     }
     const activity = { lastInteractionAt: 100, lastActivityAt: 200 };
     await upsertSessionEntryCore(scope, { ...entry, ...activity });
+    const refusal =
+      'Session "Repair the Telegram final delivery cust…": its worktree was removed. Agents can\'t restore it. Its creator or an admin can open that session and choose Restore workspace (admins: Settings > Worktrees), or start a new session.';
     for (const sourceTool of ["subagent_announce", "subagent_settle"]) {
       await expect(
         client.request(
@@ -92,9 +100,22 @@ it("explains a removed active session worktree without a snapshot before prepari
           },
           { expectFinal: true },
         ),
-      ).rejects.toThrow("worktree was removed");
+      ).rejects.toThrow(refusal);
       expect(loadSessionEntry(scope)).toMatchObject(activity);
     }
+    await expect(
+      client.request(
+        "agent",
+        {
+          sessionKey,
+          expectedExistingSessionId: entry.sessionId,
+          message: "Continue your original task.",
+          idempotencyKey: randomUUID(),
+          inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+        },
+        { expectFinal: true },
+      ),
+    ).rejects.toThrow(refusal);
     await client.request("chat.send", {
       sessionKey,
       message: "Continue the task.",
@@ -102,14 +123,10 @@ it("explains a removed active session worktree without a snapshot before prepari
       idempotencyKey: randomUUID(),
     });
     const errorMessage = await terminal.promise;
-    expect(errorMessage).toContain(
-      "This session's worktree was removed by cleanup or deletion. Use Restore in Settings > Worktrees (worktrees.restore), or start a new session.",
-    );
-    expect(errorMessage).toContain(created.worktree.id);
+    expect(errorMessage).toContain(refusal);
     await expect(fs.access(created.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(preparation).not.toHaveBeenCalled();
     expect(loadSessionEntry(scope)?.lastInteractionAt).toBeGreaterThan(activity.lastInteractionAt);
-    // Bypassing admission must still refuse a removed binding at the projection owner.
     await expect(resolveLocalWorkspaceOwner({ cfg, agentId: "main", sessionKey })).rejects.toThrow(
       "Local sandbox managed workspace owner changed",
     );
@@ -216,7 +233,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
         deliver: false,
         idempotencyKey: randomUUID(),
       });
-      expect(await failed.promise).toContain("This session's worktree was removed");
+      expect(await failed.promise).toContain("worktree was removed");
       expect(requests).toHaveLength(0);
       await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
@@ -295,3 +312,94 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
     }
   },
 );
+
+it("recovers missing registry records: re-adopts live checkouts, restores fresh checkouts when source exists, and marks unavailable when source is gone", async () => {
+  const state = await createProductState("chat-missing-worktree-record");
+  vi.stubEnv("OPENCLAW_TEST_FAST", "0");
+  const sessionKey = "agent:main:dashboard:missing-registry-record";
+  const renamed = createDeferredCore<unknown>();
+  const provider = buildMockOpenAiResponsesProvider("http://127.0.0.1:1", "missing-record");
+  const model = productModelConfig(state.workspaceDir, provider);
+  let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+  try {
+    gateway = await startGatewayWithClient({
+      cfg: {
+        agents: { defaults: { ...model.defaults, utilityModel: "", sandbox: { mode: "off" } } },
+        models: model.models,
+        plugins: { enabled: false, slots: { memory: "none" } },
+        tools: { profile: "minimal" },
+        gateway: { auth: { mode: "token", token: "synthetic-missing-record-worktree" } },
+      },
+      configPath: state.configPath,
+      token: "synthetic-missing-record-worktree",
+      scopes: ["operator.admin", "operator.read", "operator.write"],
+      onEvent(event) {
+        const payload = event.payload;
+        if (
+          event.event === "sessions.changed" &&
+          isRecord(payload) &&
+          payload.sessionKey === sessionKey &&
+          isRecord(payload.session) &&
+          payload.session.label === "Renamed recovery session"
+        ) {
+          renamed.resolve(payload.session);
+        }
+      },
+    });
+    await gateway.server.startupSettled;
+    const { client } = gateway;
+    const created = await client.request<{
+      worktree: { id: string; path: string; branch: string };
+    }>("sessions.create", {
+      key: sessionKey,
+      label: "Missing registry recovery",
+      worktree: true,
+      worktreeSource: "empty",
+    });
+    const localFile = path.join(created.worktree.path, "local-work.txt");
+    await fs.writeFile(localFile, "keep local work\n");
+
+    await deleteRegistryWorktree(process.env, created.worktree.id);
+    expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+      session: { worktreeState: "ready" },
+    });
+    expect(await fs.readFile(localFile, "utf8")).toBe("keep local work\n");
+
+    const boundRepoRoot = loadSessionEntry({ agentId: "main", sessionKey })!.worktree!.repoRoot;
+    await fs.unlink(localFile);
+    await git(boundRepoRoot, "worktree", "remove", "--", created.worktree.path);
+    await deleteRegistryWorktree(process.env, created.worktree.id);
+    expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+      session: { worktreeState: "removed-fresh" },
+    });
+    await client.request("sessions.subscribe", {});
+    await client.request("sessions.patch", { key: sessionKey, label: "Renamed recovery session" });
+    expect(await renamed.promise).toMatchObject({ worktreeState: "removed-fresh" });
+    expect(
+      await client.request("worktrees.restore", { id: created.worktree.id, sessionKey }),
+    ).toMatchObject({
+      id: created.worktree.id,
+      path: created.worktree.path,
+    });
+    expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+      session: { worktreeState: "ready" },
+    });
+    await fs.access(created.worktree.path);
+
+    expect(await client.request("worktrees.remove", { id: created.worktree.id })).toMatchObject({
+      removed: true,
+    });
+    await deleteRegistryWorktree(process.env, created.worktree.id);
+    await fs.rm(boundRepoRoot, { recursive: true, force: true });
+    expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+      session: { worktreeState: "unavailable" },
+    });
+  } finally {
+    if (gateway) {
+      await disconnectGatewayClient(gateway.client);
+      await gateway.server.close({ reason: "missing record recovery proof complete" });
+    }
+    vi.unstubAllEnvs();
+    await state.cleanup();
+  }
+});

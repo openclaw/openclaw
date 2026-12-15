@@ -1,12 +1,3 @@
-/**
- * Reuse usage-refresh-stats-measure.ts's synthetic fixture; never point at live data.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-hydration-read-measure.ts \
- *   --root /isolated/fixture --operation logs --cold --label A1
- * Run A1/A2 controls in separate processes; these are owner measurements, not Gateway latency.
- * Logs exercises the real async diagnostic loader and worker pool. Bounded/branches measure
- * the same SQL owners directly on a new admitted reader. Allocation includes the main isolate
- * only; process CPU and /proc/self/io include its workers. No native allocation claim.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -91,7 +82,6 @@ const processReadBytes = () => {
   assert(match);
   return Number(match[1]);
 };
-// Warm module loading, worker admission and pricing on a different, small session.
 if (values.operation === "logs") {
   await logs(fixture.sessions - 1);
 }

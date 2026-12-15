@@ -659,7 +659,6 @@ describe("mobile release CI tools", () => {
         stat: '#!/bin/bash\nprintf "%s:kvm:660\\n" "$(/usr/bin/id -u)"\n',
         emulator: emulatorSource,
       });
-      // The real action runs unchanged except for host-only paths and privileged tool boundaries.
       const body = kvmSetup
         .replaceAll("/usr/bin/timeout", executable("timeout"))
         .replaceAll("/usr/bin/sudo", executable("sudo"))
@@ -844,12 +843,10 @@ describe("mobile release CI tools", () => {
           "-c",
           [
             "set -euo pipefail",
-            // Observation waits use a clock; the timeout and cleanup probes below use real time.
             "unset SECONDS",
             "SECONDS=0",
             "sleep() {",
             '  if [[ -n "${probe_pid:-}" ]]; then',
-            // Join the short-lived adb fixture without racing its output or exit status.
             '    wait "$probe_pid" 2>/dev/null || :',
             "  else",
             "    SECONDS=$((SECONDS + $1))",
@@ -881,7 +878,6 @@ describe("mobile release CI tools", () => {
           cause: error,
         });
       });
-      // A rejected managed join leaves this root outside automatic cleanup.
       joinedObservationRoots.push(root);
       const snapshotsRoot = path.join(diagnosticDir, "cold-boot-snapshots");
       return {
@@ -1014,7 +1010,6 @@ describe("mobile release CI tools", () => {
         "SECONDS=0",
         'mkfifo "$PROBE_READY_FILE"',
         'exec 3<>"$PROBE_READY_FILE"',
-        // Expire only after the child has installed its TERM trap and recorded its PID.
         "sleep() {",
         "  read -r ready <&3",
         '  [[ "$ready" == ready ]]',
@@ -1721,7 +1716,6 @@ describe("mobile release CI tools", () => {
         timeoutMs: number;
       }) => {
         const pidFile = path.join(runnerTemp, `${name}.pid`);
-        // Publish both PIDs before the grandchild can trigger the output cap.
         const childSource = `process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(process.env.PID_FILE, \`\${process.ppid}\\n\${process.pid}\\n\`); ${grandchildSource}`;
         const parentSource = [
           'process.on("SIGTERM", () => {});',

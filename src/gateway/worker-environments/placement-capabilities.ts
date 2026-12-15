@@ -19,7 +19,6 @@ export function resolveWorkerPlacementRuntimeChangeError(
     : `${sessionLabel} cannot select a runtime without cloud placement support while cloud worker placement is ${placement.state}.`;
 }
 
-/** Returns the bounded placement contract declared by one active agent runtime. */
 export function resolveWorkerPlacementCapabilities(runtime: string): {
   executionMode?: WorkerPlacementExecutionMode;
   devicePlacement?: NonNullable<GatewayAgentRuntime["devicePlacement"]>;
@@ -40,7 +39,6 @@ export function resolveWorkerPlacementCapabilities(runtime: string): {
     return { executionMode: placement.mode };
   }
   const requiredNodeCommands = [...new Set(requirement.requiredNodeCommands)].toSorted();
-  // Invalid declarations disable placement. Dropping a command would silently weaken authority.
   if (
     requiredNodeCommands.length > 32 ||
     requiredNodeCommands.some(

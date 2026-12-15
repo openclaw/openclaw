@@ -33,7 +33,6 @@ export function selectedMemoryLineageIdentity(
   sessionIds: ReadonlySet<string>,
   entryKeys: ReadonlySet<string>,
 ): string {
-  // Selected sessions and every contributor to their entries determine the purge.
   return JSON.stringify(
     origins
       .filter((origin) => sessionIds.has(origin.sessionId) || entryKeys.has(origin.entryKey))

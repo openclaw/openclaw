@@ -1,3 +1,4 @@
+import { registerReplyTurnStore, runWithTurnObjectOwner } from "../infra/turn-object-census.js";
 import { runWithAsyncStore } from "../shared/async-store.js";
 import type {
   ReplyOperation,
@@ -18,17 +19,15 @@ import { targetFrom, type SessionTarget } from "./session-controller.target.js";
 export function withSessionControllerOwner<T>(operation: ReplyOperation, run: () => T): T {
   assertSessionControllerOperation(operation);
   const current = ownerContext.getStore();
-  return runWithAsyncStore(
-    ownerContext,
-    {
-      sourceInput: current?.sourceInput,
-      operation,
-      claim: current?.claim,
-      effects: current?.effects ?? new Set(),
-      mutations: current?.mutations ?? new Set(),
-    },
-    run,
-  );
+  const store = {
+    sourceInput: current?.sourceInput,
+    operation,
+    claim: current?.claim,
+    effects: current?.effects ?? new Set(),
+    mutations: current?.mutations ?? new Set(),
+  };
+  registerReplyTurnStore(operation, store);
+  return runWithTurnObjectOwner(operation, () => runWithAsyncStore(ownerContext, store, run));
 }
 export function getCurrentSessionControllerOwner(): ReplyOperation | undefined {
   return ownerContext.getStore()?.operation;
@@ -50,19 +49,21 @@ export function withSessionControllerClaim<T>(
     throw new Error("Mailbox claim is no longer current");
   }
   const current = ownerContext.getStore();
-  return runWithAsyncStore(
-    ownerContext,
-    {
-      sourceInput: current?.sourceInput,
-      operation: claim.operation,
-      claim,
-      effects: current?.effects ?? new Set(),
-      mutations: current?.mutations ?? new Set(),
-    },
-    run,
-  );
+  const store = {
+    sourceInput: current?.sourceInput,
+    operation: claim.operation,
+    claim,
+    effects: current?.effects ?? new Set(),
+    mutations: current?.mutations ?? new Set(),
+  };
+  if (claim.operation) {
+    registerReplyTurnStore(claim.operation, store);
+    return runWithTurnObjectOwner(claim.operation, () =>
+      runWithAsyncStore(ownerContext, store, run),
+    );
+  }
+  return runWithAsyncStore(ownerContext, store, run);
 }
-/** True when the input is claimed by the turn executing in this async context. */
 export function isCurrentSessionControllerTurnInput(input: SessionControllerInput): boolean {
   const current = ownerContext.getStore();
   if (current?.sourceInput === input) {
@@ -77,7 +78,6 @@ export function isCurrentSessionControllerTurnInput(input: SessionControllerInpu
   );
 }
 
-/** Identify raw cleanup without granting a turn, effect admission, or execution authority. */
 export function withSessionControllerSource<T>(input: SessionControllerInput, run: () => T): T {
   const current = ownerContext.getStore();
   return runWithAsyncStore(
@@ -112,11 +112,11 @@ export function sourceSettlements(
   );
 }
 
-/** Includes direct producers and accepted unbound sources, not only reply payloads. */
-export function hasSessionControllerQueuedWork(
+function hasQueuedInput(
   scope: string,
   identities: Iterable<string | undefined>,
-  agentId?: string,
+  agentId: string | undefined,
+  counts: (input: SessionControllerInput) => boolean,
 ): boolean {
   return matchingEntries(targetFrom({ scope, identities, agentId })).some((entry) => {
     const mailbox = entry.mailbox;
@@ -124,9 +124,34 @@ export function hasSessionControllerQueuedWork(
       mailbox &&
       (mailbox.droppedCount > 0 ||
         mailbox.entries.some(
-          (input) => input.phase !== "consumed" && !isCurrentSessionControllerTurnInput(input),
+          (input) =>
+            input.phase !== "consumed" &&
+            !isCurrentSessionControllerTurnInput(input) &&
+            counts(input),
         )),
     );
+  });
+}
+
+export function hasSessionControllerQueuedWork(
+  scope: string,
+  identities: Iterable<string | undefined>,
+  agentId?: string,
+): boolean {
+  return hasQueuedInput(scope, identities, agentId, () => true);
+}
+
+export function hasSessionControllerQueuedTurn(
+  scope: string,
+  identities: Iterable<string | undefined>,
+  agentId?: string,
+  isTurn?: (input: SessionControllerInput) => boolean,
+): boolean {
+  return hasQueuedInput(scope, identities, agentId, (input) => {
+    if (input.source || isTurn?.(input)) {
+      return true;
+    }
+    return input.phase !== "replying" && !input.resolvingControl && input.taskTurnKind !== "direct";
   });
 }
 export function isCompetingSessionControllerWorkActive(

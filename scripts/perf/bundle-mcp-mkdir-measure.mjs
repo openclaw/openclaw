@@ -1,10 +1,3 @@
-/**
- * Compare actual MCP directory-preparation owners on an existing synthetic directory:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/bundle-mcp-mkdir-measure.mjs \
- *   --baseline src/agents/bundle-mcp-config.base.ts --fixture /path/to/synthetic-fixture
- * Keep the baseline beside its original source for unchanged relative imports.
- * Runs five A1/B/A2 controls; allocation and 100 ms injection are separate passes.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsp from "node:fs/promises";

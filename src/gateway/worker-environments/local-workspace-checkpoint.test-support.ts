@@ -40,7 +40,6 @@ async function proveCheckpointProjectionCallerStop(owner: LocalWorkspaceOwner) {
   const stores = await import("./local-workspace-store.js");
   const preparePatch = worker.prepareWorkspacePatch;
   const patch = vi.spyOn(worker, "prepareWorkspacePatch");
-  // Leave a real staged host receipt for checkpoint's settle path to import.
   patch.mockRejectedValueOnce(new Error("private fixture path must not enter diagnostics"));
   await writeText(owner.worktree.path, "source.txt", "host update\n");
   await expect(
@@ -63,7 +62,7 @@ async function proveCheckpointProjectionCallerStop(owner: LocalWorkspaceOwner) {
   );
   patch.mockImplementationOnce(async (params) => {
     const prepared = await preparePatch(params);
-    caller.abort(createAgentRunDirectAbortError(true));
+    caller.abort(createAgentRunDirectAbortError("user-stop"));
     return prepared;
   });
   await projection.checkpoint();
@@ -328,7 +327,6 @@ async function proveLocalWorkspaceCaptures(
           removalStarted = true;
           removing.resolve();
           await releaseRemoval.promise;
-          // Artifact custody survives release of the command's session owner.
           options.commitGuard();
           if (refuseRemoval) {
             throw Object.assign(new Error("Retired capture removal refused"), { code: "EACCES" });
@@ -346,7 +344,6 @@ async function proveLocalWorkspaceCaptures(
   let firstAcceptance = true;
   if (resumeAfterCapture) {
     vi.spyOn(reconciler, "applyStagedWorkerWorkspace").mockImplementation(async (params) => {
-      // Canonical publication consumes captured bytes while the guest keeps running.
       expect(paused).toBe(recovering && !reconcile);
       recovering = false;
       if (firstAcceptance) {
@@ -403,14 +400,12 @@ async function proveLocalWorkspaceCaptures(
           if (action.kind === "scan") {
             expect(paused).toBe(!action.capture && !action.prehash);
             if (atomicCapture === "nested" && action.capture) {
-              // The manifest worker reports omitted nested subvolumes before preparing CAS writes.
               throw Object.assign(new Error("Btrfs snapshot omitted a nested subvolume"), {
                 code: "WORKSPACE_SNAPSHOT_INCOMPLETE",
               });
             }
           }
           const result = await store.manifest(row, action);
-          // Exercise a large inventory without making the regression fixture expensive.
           return atomicCapture === "direct" && action.kind === "probe" && result.kind === "rescan"
             ? { ...result, entryCount: 20_000 }
             : result;
@@ -491,7 +486,6 @@ async function proveLocalWorkspaceCaptures(
           captureWorktreeRunEndContext(owner.env ?? process.env),
           async () => {},
         );
-        // The next command's preparation and execution can overlap artifact cleanup.
         await projection.provision(() =>
           writeText(projection.workspaceDir, "source.txt", "next command edit\n"),
         );
@@ -519,8 +513,6 @@ async function proveLocalWorkspaceCaptures(
           expect(captures).toBe(1);
           expect(await retiredCaptures()).toHaveLength(1);
           await expectText(owner.worktree.path, "source.txt", "modified\n");
-          // A failed job has left the in-flight registry: the next admission must
-          // discover its artifact just as it does after process restart.
           refuseRemoval = false;
           const unrelated = path.join(
             path.dirname(projection.workspaceDir),
@@ -610,7 +602,7 @@ export function registerSandboxCheckpointTests(
   it("records closed reconcile abort reasons without replacing the original failure", async () => {
     const { withLocalWorkspaceReconciliation } = await import("./local-workspace-store.js");
     for (const [failure, reason] of [
-      [createAgentRunDirectAbortError(true), "stop"],
+      [createAgentRunDirectAbortError("user-stop"), "stop"],
       [
         new OpenClawStateLeaseError("private", { code: "OPENCLAW_STATE_LEASE_ABORTED" }),
         "OPENCLAW_STATE_LEASE_ABORTED",

@@ -36,7 +36,6 @@ import { normalizeStoreSessionKey } from "./store-entry.js";
 
 type AgentCacheDatabase = Pick<OpenClawAgentKyselyDatabase, "cache_entries">;
 
-/** Logical-node facts survive history cleanup and are fenced at final entry deletion. */
 export function readSessionNodeArtifactFingerprint(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionKey: string,
@@ -104,7 +103,6 @@ export function readSessionNodeArtifactFingerprint(
         .orderBy("name"),
     )) {
       fingerprint.update(JSON.stringify(metadata)).update("\n");
-      // JSON would expand each HTML byte into text; hash the stored bytes directly.
       fingerprint.update(html === null ? "null\n" : `bytes:${html.byteLength}\n`);
       if (html !== null) {
         fingerprint.update(html).update("\n");
@@ -149,7 +147,6 @@ export function clearSessionCollaborationForKey(
   });
 }
 
-/** Copy logical-session artifacts into their canonical node within one agent store or across two. */
 export function copySessionNodeArtifactsForRepair(
   source: Pick<OpenClawAgentDatabase, "db" | "path">,
   destination: OpenClawAgentDatabase,
@@ -194,7 +191,6 @@ export function copySessionNodeArtifactsForRepair(
             .selectAll()
             .where("session_key", "in", keys),
         ).rows;
-        // Keep destination storage dormant unless an owned row actually needs transfer.
         if (progressCards.length > 0 && !destinationTables.has("session_progress_cards")) {
           ensureOpenClawAgentProgressCardSchemaInTransaction(destination.db);
           destinationTables = readSessionNodeArtifactTables(destination);
@@ -290,10 +286,16 @@ export function copySessionNodeArtifactsForRepair(
         const memberIds = postimage
           ? new Set<string>(JSON.parse(postimage.sideTables.memberIdsJson))
           : undefined;
+        const memberAccess: Record<string, string> = JSON.parse(
+          postimage?.sideTables.memberAccessJson ?? "{}",
+        );
         for (const member of executeSqliteQuerySync(
           source.db,
           sourceDb.selectFrom("session_members").selectAll().where("session_key", "in", keys),
         ).rows) {
+          if (!memberIds?.has(member.identity_id) && member.access !== null) {
+            memberAccess[member.identity_id] = member.access;
+          }
           memberIds?.add(member.identity_id);
           if (postimage) {
             postimage.changed = true;
@@ -309,6 +311,7 @@ export function copySessionNodeArtifactsForRepair(
           );
         }
         if (postimage && memberIds) {
+          postimage.sideTables.memberAccessJson = JSON.stringify(memberAccess);
           postimage.sideTables.memberIdsJson = JSON.stringify(
             [...memberIds].toSorted((left, right) =>
               Buffer.compare(Buffer.from(left), Buffer.from(right)),
@@ -407,7 +410,6 @@ export function copySessionNodeArtifactsForRepair(
           if (source.db === destination.db && participant.session_key === canonicalKey) {
             continue;
           }
-          // Each alias merges against the row written by the previous alias in this transaction.
           const merged = executeSqliteQuerySync(
             destination.db,
             destinationDb
@@ -487,7 +489,6 @@ export function copySessionNodeArtifactsForRepair(
           copiedParticipant = true;
         }
         if (copiedParticipant) {
-          // Publish the SQL merge before projection can reuse the actor's staged facts.
           if (participants) {
             publishParticipants?.publish(participants);
           }
@@ -505,7 +506,6 @@ export function copySessionNodeArtifactsForRepair(
   );
 }
 
-/** Membership is authorization state; canonical repair replaces it from the selected winner. */
 export function deleteSessionMembersForRepair(
   database: OpenClawAgentDatabase,
   sessionKey: string,

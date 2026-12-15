@@ -1,27 +1,21 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanupIngressFixture, throwFixtureErrors } from "./ingress.test-support.js";
 import {
   createFileSharedActivityBody,
   createSignedCreateMessageRequest,
   createVoiceMessageActivityBody,
 } from "./monitor.test-fixtures.js";
-import {
-  migrateNextcloudTalkLegacyReplayState,
-  parseNextcloudTalkFileSharedActivity,
-} from "./webhook-spool-state.js";
 import { createNextcloudTalkWebhookSpool } from "./webhook-spool.js";
 
-type NextcloudTalkIngressQueue = NonNullable<
-  Parameters<typeof createNextcloudTalkWebhookSpool>[0]["queue"]
->;
+type SpoolOptions = Parameters<typeof createNextcloudTalkWebhookSpool>[0];
+type NextcloudTalkIngressQueue = NonNullable<SpoolOptions["queue"]>;
 type NextcloudTalkIngressPayload = Parameters<NextcloudTalkIngressQueue["enqueue"]>[1];
-type NextcloudTalkIngressDeliver = Parameters<typeof createNextcloudTalkWebhookSpool>[0]["deliver"];
+type NextcloudTalkIngressDeliver = SpoolOptions["deliver"];
 const deferredDelivery = () =>
   vi.fn<NextcloudTalkIngressDeliver>(async (_message, lifecycle) => {
     lifecycle.onDeferred();
@@ -78,7 +72,13 @@ function createRawEvent(params?: {
 function startSpool(
   queue: NextcloudTalkIngressQueue,
   deliver: NextcloudTalkIngressDeliver,
-  log = vi.fn(),
+  {
+    log = vi.fn(),
+    legacyReplayStore = null,
+  }: {
+    log?: SpoolOptions["runtime"]["log"];
+    legacyReplayStore?: SpoolOptions["legacyReplayStore"];
+  } = {},
 ) {
   const spool = createNextcloudTalkWebhookSpool({
     accountId: "default",
@@ -87,7 +87,7 @@ function startSpool(
     runtime: { error: vi.fn(), log },
     pollIntervalMs: 60_000,
     adoptionStallTimeoutMs: 5_000,
-    legacyReplayStore: null,
+    legacyReplayStore,
   });
   spools.push(spool);
   return spool;
@@ -132,10 +132,13 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => {
-  await Promise.all(spools.splice(0).map((spool) => spool.stop()));
-  closeOpenClawStateDatabaseForTest();
-  await fs.rm(stateDir, { recursive: true, force: true });
-  vi.restoreAllMocks();
+  const errors = await cleanupIngressFixture({ stateDir, spools });
+  try {
+    vi.restoreAllMocks();
+  } catch (error) {
+    errors.push(error);
+  }
+  throwFixtureErrors(errors);
 });
 
 describe("Nextcloud Talk durable ingress", () => {
@@ -174,16 +177,16 @@ describe("Nextcloud Talk durable ingress", () => {
     expect(deliver.mock.calls[0]?.[0]).not.toHaveProperty("quote");
   });
 
-  it("accepts file metadata without the optional hide-download flag", () => {
+  it("delivers file metadata without the optional hide-download flag", async () => {
+    const { deliver, spool } = startDelivery();
     const envelope = JSON.parse(createFileSharedActivityBody()) as { object: { content: string } };
     const content = JSON.parse(envelope.object.content) as {
       parameters: { file: Record<string, unknown> };
     };
     delete content.parameters.file["hide-download"];
     envelope.object.content = JSON.stringify(content);
-    expect(parseNextcloudTalkFileSharedActivity(envelope as Record<string, unknown>)).toEqual(
-      expect.objectContaining({ attachment: expect.objectContaining({ hideDownload: false }) }),
-    );
+    await receive(spool, JSON.stringify(envelope));
+    expectDelivered(deliver, { attachment: expect.objectContaining({ hideDownload: false }) });
   });
 
   it("finishes durable admission for a receive that began before migration-time stop", async () => {
@@ -191,12 +194,7 @@ describe("Nextcloud Talk durable ingress", () => {
     const entries = vi.fn(() => migration.promise);
     const deliver = vi.fn();
     const prune = vi.spyOn(queue, "prune");
-    const spool = createNextcloudTalkWebhookSpool({
-      accountId: "default",
-      queue,
-      deliver,
-      runtime: { error: vi.fn(), log: vi.fn() },
-      pollIntervalMs: 60_000,
+    const spool = startSpool(queue, deliver, {
       legacyReplayStore: { entries, clear: vi.fn(async () => {}) },
     });
 
@@ -218,7 +216,11 @@ describe("Nextcloud Talk durable ingress", () => {
       clear: vi.fn(async () => {}),
     };
 
-    await migrateNextcloudTalkLegacyReplayState({ queue, store });
+    const deliver = adoptedDelivery();
+    const spool = startSpool(queue, deliver, { legacyReplayStore: store });
+    await spool.ready();
+    await receive(spool, createRawEvent({ roomToken: "test-room", messageId: "msg-legacy" }));
+    expect(deliver).not.toHaveBeenCalled();
     expect((await queue.enqueue("msg-legacy", {} as NextcloudTalkIngressPayload)).kind).toBe(
       "completed",
     );
@@ -374,7 +376,125 @@ describe("Nextcloud Talk durable ingress", () => {
   ])("ignores %s without consuming its message id", async (_name, body) => {
     const deliver = vi.fn();
     const log = vi.fn();
-    await expectIgnored(startSpool(queue, deliver, log), body, deliver);
+    await expectIgnored(startSpool(queue, deliver, { log }), body, deliver);
     expect(log).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Nextcloud webhook fixture cleanup", () => {
+  type Observation = {
+    root: string;
+    databasePath: string;
+    bodyReached: boolean;
+    deliberateFailureReached: boolean;
+    databaseCreated: boolean;
+    spoolStopped: boolean;
+    closedDatabasePaths: string[];
+    removalsAfterClose: boolean[];
+  };
+  const observations: Observation[] = [];
+  const originalClose = sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync;
+  const originalRemove = fs.rm;
+
+  function observeFixture(root: string): Observation {
+    const entry: Observation = {
+      root,
+      databasePath: path.join(root, "state", "openclaw.sqlite"),
+      bodyReached: false,
+      deliberateFailureReached: false,
+      databaseCreated: false,
+      spoolStopped: false,
+      closedDatabasePaths: [],
+      removalsAfterClose: [],
+    };
+    observations.push(entry);
+    return entry;
+  }
+
+  beforeEach(() => {
+    vi.spyOn(sqliteRuntimeTesting, "closeOpenClawStateDatabaseByPathAsync").mockImplementation(
+      async (...args) => {
+        const closed = await originalClose(...args);
+        const entry = observations.find((observed) => observed.databasePath === args[0]);
+        entry?.closedDatabasePaths.push(args[0]);
+        return closed;
+      },
+    );
+    vi.spyOn(fs, "rm").mockImplementation(async (...args) => {
+      const entry = observations.find((observed) => observed.root === args[0]);
+      const databaseClosed = entry?.closedDatabasePaths.includes(entry.databasePath) ?? false;
+      const result = await originalRemove(...args);
+      entry?.removalsAfterClose.push(databaseClosed);
+      return result;
+    });
+  });
+
+  async function exerciseFixture(fail: boolean) {
+    const entry = observeFixture(stateDir);
+    const { spool } = startDelivery();
+    const stop = spool.stop;
+    spool.stop = async () => {
+      await stop();
+      entry.spoolStopped = true;
+    };
+    await receive(
+      spool,
+      createRawEvent({ messageId: fail ? "cleanup-failure" : "cleanup-success" }),
+    );
+    entry.databaseCreated = (await fs.stat(entry.databasePath)).isFile();
+    entry.bodyReached = true;
+    if (fail) {
+      entry.deliberateFailureReached = true;
+      throw new Error("expected fixture body failure");
+    }
+  }
+
+  it("closes its database before removing a successful fixture", async () => {
+    await exerciseFixture(false);
+  });
+
+  it.fails("closes its database before removing a failed fixture", async () => {
+    await exerciseFixture(true);
+  });
+
+  afterAll(async () => {
+    const errors: unknown[] = [];
+    try {
+      expect(observations).toHaveLength(2);
+      expect(new Set(observations.map((entry) => entry.root)).size).toBe(2);
+      expect(observations.filter((entry) => entry.deliberateFailureReached)).toHaveLength(1);
+      for (const entry of observations) {
+        expect(entry.bodyReached).toBe(true);
+        expect(entry.databaseCreated).toBe(true);
+        expect(entry.spoolStopped).toBe(true);
+      }
+      for (const entry of observations) {
+        expect(entry.removalsAfterClose).toEqual([true]);
+        expect(entry.closedDatabasePaths).toEqual([entry.databasePath]);
+        await expect(fs.stat(entry.root)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      vi.restoreAllMocks();
+    } catch (error) {
+      errors.push(error);
+    }
+    const cleanup = await Promise.allSettled(
+      observations.map(async (entry) => {
+        await originalClose(entry.databasePath);
+        await originalRemove(entry.root, { recursive: true, force: true });
+      }),
+    );
+    errors.push(
+      ...cleanup.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+    );
+    if (errors.length === 1) {
+      throw errors[0];
+    }
+    if (errors.length > 1) {
+      throw new AggregateError(errors, "Nextcloud webhook fixture verification failed");
+    }
   });
 });

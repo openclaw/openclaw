@@ -162,7 +162,6 @@ it("reopens pre-device-folder entries through the codec, full accessor, and list
     modelOverride: "previous-model",
   };
   const database = openOpenClawAgentDatabase(scope);
-  // Persist the previous writer's shape, not a current upsert that could add defaults.
   insertRaw(requireNativeSqliteDatabase(database.db), scope.sessionKey, previousEntry);
   await closeOpenClawAgentDatabasesAsync(scope.env.OPENCLAW_STATE_DIR);
   parseSessionEntryCalls.mockClear();
@@ -372,7 +371,6 @@ it("does not revalidate session nodes after a same-connection transcript write",
   const scope = await seed("transcript-write", sessionEntry("first", "before"));
   const sibling = { ...scope, sessionKey: `${scope.sessionKey}-sibling` };
   await upsertSessionEntryCore(sibling, sessionEntry("second", "sibling"));
-  // Seed maintenance must settle before measuring a same-connection cache write.
   await closeOpenClawAgentDatabasesAsync(scope.env.OPENCLAW_STATE_DIR);
   openOpenClawAgentDatabase(scope);
   const first = listingEntries(scope);
@@ -574,13 +572,13 @@ it("validates a folded sibling before selecting or preparing the exact opaque ta
     expect(() => listSessionEntriesReadOnly({ ...listing, projection })).toThrow(
       "non-canonical persisted row",
     );
-    await expect(
+    expect(() =>
       readSessionEntryList({
         kind: "session-entry-list",
         database: { agentId: database.agentId, path: database.path },
         scope: { ...listing, projection },
       }),
-    ).rejects.toThrow("non-canonical persisted row");
+    ).toThrow("non-canonical persisted row");
   }
   const shouldAppend = vi.fn(() => true);
   await expect(
@@ -670,7 +668,6 @@ it("preserves delivery JSON semantics, retained windows, and invalid-row failure
       projection,
     );
   expect(read("delivery").every((result) => result.ok)).toBe(true);
-  // Admitted readers preserve raw metadata parsing; cold admission still rejects uncertified rows.
   cases.forEach((stored, index) => setJson(keys[index]!, stored));
   expect(read("delivery")).toEqual([
     ...cases.map((stored, index) => {

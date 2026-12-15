@@ -38,7 +38,14 @@ vi.mock("../config/source-file.js", async (importOriginal) => {
     ...actual,
     createConfigFileAdapter: (opts: Parameters<typeof actual.createConfigFileAdapter>[0]) => {
       reloadFault.observeFile = opts.onChange;
-      return actual.createConfigFileAdapter(opts);
+      return actual.createConfigFileAdapter({
+        ...opts,
+        onChange: () => {
+          if (!reloadFault.onFailure) {
+            opts.onChange();
+          }
+        },
+      });
     },
   };
 });
@@ -62,8 +69,6 @@ vi.mock("../gateway/config-reload.js", async (importOriginal) => {
   };
 });
 
-// One real Gateway owns the state root; CLI children are the shapes the Windows companion
-// app runs against its own running Gateway (setup wizard, gateway setup, local AI tray).
 const roots = useAutoCleanupTempDirTracker(afterAll);
 const token = "synthetic-config-route-token";
 const prefixEnv = { SYNTH_ROUTE_PREFIX: "synthetic-prefix" };
@@ -101,7 +106,6 @@ describe("config mutations against a running Gateway", () => {
   };
 
   beforeAll(async () => {
-    // Canonical paths: the Gateway keys resident state by the identity path the CLI resolves.
     const root = await fs.realpath(roots.make("openclaw-config-owner-route-"));
     claim = await acquireTestPortBlock({ offsets: [0] });
     env = stateOwnerEnv(root, { OPENCLAW_GATEWAY_TOKEN: token, ...prefixEnv });
@@ -114,8 +118,8 @@ describe("config mutations against a running Gateway", () => {
         reload: { mode: "hybrid" },
       },
       agents: { entries: { main: {} } },
+      broadcast: { "slack:C0123": ["main"] },
     });
-    // Plain assignment: suite-wide stubs would be reset before each test while this Gateway runs.
     Object.assign(process.env, {
       HOME: env.HOME,
       USERPROFILE: env.USERPROFILE,
@@ -141,9 +145,7 @@ describe("config mutations against a running Gateway", () => {
       hotReloadRecovery,
     });
     await server.startupSettled;
-    // Mirrors Gateway boot admission, which the CLI run loop performs around this server.
     releaseProfiles = (await prepareUserProfileCatalogForTest()).release;
-    // Stands in for the companion app's wizard connection, which must survive every write.
     const connected = createDeferredCore();
     observer = new GatewayClient({
       url: `ws://127.0.0.1:${claim.port}`,
@@ -188,8 +190,6 @@ describe("config mutations against a running Gateway", () => {
     try {
       const command = run(env, ["config", "set", "logging.level", "debug"]);
       await Promise.race([failedApply.promise, command]);
-      // Supply the observation without making the CLI's bounded confirmation
-      // depend on native watch delivery under CI load. The Gateway still reads real saved bytes.
       reloadFault.observeFile!();
       const result = await command;
 
@@ -230,7 +230,6 @@ describe("config mutations against a running Gateway", () => {
     const unset = await run(env, ["mcp", "unset", "routed"]);
     expect(unset.code, unset.stderr).toBe(0);
     expect((await gatewayConfig()).mcp?.servers?.routed).toBeUndefined();
-    // Probes launch servers under offline custody, so they never run beside a live Gateway.
     const probed = await run(env, ["mcp", "add", "routed", "--command", process.execPath]);
     expect(probed.code).not.toBe(0);
     expect(probed.stderr).toContain("Probing a server needs the Gateway stopped");
@@ -286,7 +285,6 @@ describe("config mutations against a running Gateway", () => {
     });
 
     if (mutation === null) {
-      // The system agent writes in the Gateway process, without a config RPC.
       const { snapshot, writeOptions } = await readConfigFileSnapshotForWrite();
       const application = createRuntimeConfigWriteApplication();
       await replaceConfigFile({
@@ -356,6 +354,17 @@ describe("config mutations against a running Gateway", () => {
     expectGatewayKeptRunning();
   });
 
+  it("honors --replace-path when an object replaces an array", async () => {
+    const group = { agents: ["main"], maxRounds: 2, maxTurns: 4 };
+    const result = await run(
+      env,
+      ["config", "patch", "--stdin", "--replace-path", "broadcast.slack:C0123"],
+      JSON.stringify({ broadcast: { "slack:C0123": group } }),
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect((await gatewayConfig()).broadcast["slack:C0123"]).toEqual(group);
+  });
+
   it("replaces a strict JSON array value", async () => {
     const allow = ["canvas.present", "camera.snap"];
     const result = await run(env, [
@@ -393,8 +402,10 @@ describe("config mutations against a running Gateway", () => {
 
   it("previews then applies a batch file, and unsets the written paths", async () => {
     const batchFile = path.join(env.HOME!, "local-ai.batch.json");
+    const ollama = { baseUrl: "http://127.0.0.1:11434", api: "ollama", apiKey: "ollama-local" };
     await writeFixtureJson(batchFile, [
       { path: "models.providers.llamacpp", value: provider },
+      { path: "models.providers.ollama", value: ollama },
       { path: "agents.defaults.model.primary", value: "llamacpp/local" },
     ]);
     const preview = await run(env, ["config", "set", "--batch-file", batchFile, "--dry-run"]);
@@ -402,23 +413,25 @@ describe("config mutations against a running Gateway", () => {
     expect((await readConfig()).models).toBeUndefined();
     const apply = await run(env, ["config", "set", "--batch-file", batchFile]);
     expect(apply.code, apply.stderr).toBe(0);
-    expect(apply.stdout).toContain("Updated 2 config paths.");
+    expect(apply.stdout).toContain("Updated 3 config paths.");
     const applied = await gatewayConfig();
     expect(applied.models.providers.llamacpp).toMatchObject({ baseUrl: provider.baseUrl });
     expect(applied.agents.defaults.model.primary).toBe("llamacpp/local");
 
-    for (const unsetPath of ["agents.defaults.model.primary", "models.providers.llamacpp"]) {
+    for (const unsetPath of [
+      "agents.defaults.model.primary",
+      "models.providers.llamacpp",
+      "models.providers.ollama",
+    ]) {
       const unset = await run(env, ["config", "unset", unsetPath]);
       expect(unset.code, unset.stderr).toBe(0);
       expect(unset.stdout).toContain(`Removed ${unsetPath}.`);
     }
     const removed = await readConfig();
-    expect(removed.models?.providers?.llamacpp).toBeUndefined();
+    expect(removed.models?.providers).toEqual({});
     expect(removed.agents?.defaults?.model?.primary).toBeUndefined();
   });
 
-  // config.patch carries no explicit paths, so the Gateway's writer would keep an escaped
-  // literal and clear a supplied session-store owner; both refuse instead of diverging.
   it("refuses changes the Gateway's writer would save differently", async () => {
     const literal = await run(env, [
       "config",
@@ -501,7 +514,6 @@ describe("config mutations against a running Gateway", () => {
     },
   );
 
-  // The Windows companion app runs baseline setup after onboarding, with its Gateway running.
   it("runs baseline setup through the Gateway with the offline result, then as a no-op", async () => {
     const before = await fs.readFile(env.OPENCLAW_CONFIG_PATH!, "utf8");
     const offlineRoot = await fs.realpath(roots.make("openclaw-setup-offline-"));

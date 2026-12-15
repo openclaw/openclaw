@@ -89,7 +89,6 @@ type EventCounter = {
   buckets: Float64Array;
   pending: boolean;
 };
-// Event names and session reasons are bounded by their protocol/attribution owners.
 const eventCounters = new Map<
   string,
   Map<string | undefined, Map<string | undefined, EventCounter>>
@@ -117,12 +116,10 @@ function flushEventCounters() {
       if (traffic.count > 0) {
         const frameBytes: NonNullable<EventTraffic["frameBytes"]> = {};
         let cumulative = traffic.count;
-        // Start with the largest index so V8 never grows a mostly empty elements array.
         for (let i = FRAME_BYTE_LABELS.length - 1; i >= 0; i--) {
           frameBytes[FRAME_BYTE_LABELS[i]!] = cumulative;
           cumulative -= counter.buckets[i]!;
         }
-        // Explicit subscribers retain detached snapshots; exporters borrow the counters above.
         traffic.frameBytes = Object.freeze(frameBytes);
       }
       emitTrustedDiagnosticEvent(traffic);
@@ -187,7 +184,6 @@ export function recordGatewayWsEvent(
     counter.traffic.wireBytes = (counter.traffic.wireBytes ?? 0) + wireBytes;
   } else {
     counter.traffic.count++;
-    // Count one exclusive bucket; cumulative exporter buckets are built only at flush.
     for (let i = 0; i < FRAME_BYTE_BOUNDS.length; i++) {
       if (bytes <= FRAME_BYTE_BOUNDS[i]!) {
         counter.buckets[i] = counter.buckets[i]! + 1;

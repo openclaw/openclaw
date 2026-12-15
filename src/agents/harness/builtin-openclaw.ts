@@ -1,4 +1,3 @@
-import { readGoalContinuationContext } from "../../auto-reply/reply/goal-continuation-return.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { runHostPreparedIsolatedCompletion } from "../host-prepared-isolated-completion.js";
@@ -6,7 +5,6 @@ import { BUILTIN_AGENT_HARNESS_METADATA } from "./builtin-openclaw-metadata.js";
 import { projectSettledTurnFinalizationAttemptResult } from "./settled-turn-finalization-result.js";
 import { harnessSupportsTurnScopedToolRestrictions } from "./types.js";
 import type {
-  AgentHarness,
   AgentHarnessAttemptParamsV2,
   AgentHarnessSettledTurnFinalizationAttemptParams,
   AgentHarnessV2,
@@ -22,8 +20,6 @@ function buildRestrictedFinalizationAttempt(
       Pick<EmbeddedRunAttemptParams, "admittedRunContext" | "replyOperation">;
   return {
     admittedRunContext: internalAttempt.admittedRunContext,
-    // Finalization is another backend attempt of the same admitted turn, so its
-    // native registration borrows that turn instead of needing a second admission.
     replyOperation: internalAttempt.replyOperation,
     toolAuthorityFingerprint: attempt.toolAuthorityFingerprint,
     sessionId: attempt.sessionId,
@@ -46,7 +42,6 @@ function buildRestrictedFinalizationAttempt(
     onExecutionPhase: attempt.onExecutionPhase,
     onLaneWait: attempt.onLaneWait,
     onRunProgress: attempt.onRunProgress,
-    // The caller owns terminal publication across the failed and finalizing attempts.
     onAgentEvent: attempt.onAgentEvent,
     deferTerminalLifecycle: attempt.deferTerminalLifecycle,
     onAttemptTimeoutArmed: attempt.onAttemptTimeoutArmed,
@@ -55,7 +50,6 @@ function buildRestrictedFinalizationAttempt(
     onAttemptAbort: attempt.onAttemptAbort,
     preparedModelRuntime: attempt.preparedModelRuntime,
     sessionFile: attempt.sessionFile,
-    // Host-owned transcript custody: detached runs keep the receipt-bearing manager.
     sessionManager: attempt.sessionManager,
     sessionPersistence: attempt.sessionPersistence,
     prepareAssistantTranscriptMessage: attempt.prepareAssistantTranscriptMessage,
@@ -92,17 +86,10 @@ export function createOpenClawAgentHarness(): AgentHarnessV2 {
     ...BUILTIN_AGENT_HARNESS_METADATA,
     supportsTurnScopedToolRestrictions: true,
     runAttempt: async (params) => {
-      const currentInboundContext = readGoalContinuationContext({
-        runId: params.runId,
-        sessionKey: params.sessionKey,
-        currentInboundContext: params.currentInboundContext,
-      });
       const attempt = {
         ...(params as EmbeddedRunAttemptParams),
-        ...(currentInboundContext ? { currentInboundContext } : {}),
         supportsTurnScopedToolRestrictions: harnessSupportsTurnScopedToolRestrictions(harness),
       };
-      // Isolated completions never need the full runner. Capture invocation state before loading it.
       const { runEmbeddedAttempt } = await import("../embedded-agent-runner/run/attempt.js");
       return runEmbeddedAttempt(attempt);
     },
@@ -118,8 +105,6 @@ export function createOpenClawAgentHarness(): AgentHarnessV2 {
       if (!messages) {
         throw new Error("OpenClaw finalization requires the settled attempt transcript view");
       }
-      // Preserve only transcript/model transport state. The operation-specific
-      // runner path suppresses every ambient prompt and capability contributor.
       const restrictedAttempt = {
         ...buildRestrictedFinalizationAttempt(attempt),
         settledTurnFinalizationMessages: Object.freeze([...messages]),
@@ -133,7 +118,6 @@ export function createOpenClawAgentHarness(): AgentHarnessV2 {
   return harness;
 }
 
-/** Distinguishes the internal runtime from an untrusted harness that copies its public id. */
-export function isBuiltInOpenClawAgentHarness(harness: AgentHarness): boolean {
+export function isBuiltInOpenClawAgentHarness(harness: object): boolean {
   return builtInOpenClawHarnesses.has(harness);
 }

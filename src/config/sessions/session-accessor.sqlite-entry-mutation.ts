@@ -11,6 +11,7 @@ import {
   writeSessionEntry,
 } from "./session-accessor.sqlite-entry-store.js";
 import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
+import type { SessionEntryPatchWriteIntent } from "./session-entry-patch-operation.js";
 import type { SessionEntryPatchGuard } from "./session-entry-patch.types.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
@@ -28,7 +29,6 @@ type SessionEntryPatchMutation = {
   postimages?: SessionEntryWritePostimages;
 };
 
-/** The caller owns transaction admission and publication after the durable commit. */
 export function replaceSessionEntryInDatabase(
   database: OpenClawAgentDatabase,
   sessionKey: string,
@@ -36,16 +36,17 @@ export function replaceSessionEntryInDatabase(
 ): SessionEntryIdentityChange {
   const identityKeys = collectSessionEntryLookupKeys(sessionKey);
   const previous = readSessionIdentitySnapshot(database, identityKeys);
-  const written = writeSessionEntry(database, sessionKey, entry);
+  const written = writeSessionEntry(database, sessionKey, entry, {
+    archiveUndo: { kind: "invalidate" },
+  });
   const current = new Map(previous);
   current.set(sessionKey, written);
   return { previous, current };
 }
 
-/** Revalidate prepared rows and apply the patch on the already-admitted connection. */
 export function applySessionEntryPatchInDatabase(
   database: OpenClawAgentDatabase,
-  params: {
+  params: SessionEntryPatchWriteIntent & {
     operationLabel: "session-entry.patch" | "session-entry-target.patch";
     validateCanonicalKeys: boolean;
     readSnapshot: (database: OpenClawAgentDatabase) => SqliteLifecycleTargetSnapshot;
@@ -59,7 +60,6 @@ export function applySessionEntryPatchInDatabase(
     > & { workerGuard?: Pick<SessionEntryPatchGuard, "conversation"> };
   },
 ): SessionEntryPatchMutation {
-  // Canonical validation belongs to the current connection, not the captured rows.
   if (params.validateCanonicalKeys) {
     assertCanonicalSqliteSessionKeysCurrent(database);
   }
@@ -68,12 +68,11 @@ export function applySessionEntryPatchInDatabase(
   return writeSessionEntryPatchInDatabase(database, { ...params, fresh });
 }
 
-/** Apply a patch evaluated against rows read in this same synchronous transaction. */
 export function writeSessionEntryPatchInDatabase(
   database: OpenClawAgentDatabase,
   params: Pick<
     Parameters<typeof applySessionEntryPatchInDatabase>[1],
-    "sessionKey" | "writeBase" | "next" | "options"
+    "sessionKey" | "writeBase" | "next" | "options" | keyof SessionEntryPatchWriteIntent
   > & { fresh: SqliteLifecycleTargetSnapshot },
 ): SessionEntryPatchMutation {
   const { fresh } = params;
@@ -88,17 +87,18 @@ export function writeSessionEntryPatchInDatabase(
   if (!params.next) {
     return { applied: false, entry: structuredClone(params.writeBase) };
   }
-  // Commit reads own these entries; update callbacks only receive detached copies.
   const previous = new Map(fresh.map((row) => [row.sessionKey, row.entry]));
   const selectedPreviousEntry = fresh[0]?.entry ?? params.writeBase;
   const postimages: SessionEntryWritePostimages = new Map();
   const persisted = writeSessionEntry(database, params.sessionKey, params.next, {
+    shellCallMutation: params.shellCallMutation,
+    authoringPresentationMutation: params.authoringPresentationMutation,
+    archiveUndo: params.invalidateArchiveUndo ? { kind: "invalidate" } : undefined,
     ...(params.options.consumePendingReset ? { consumePendingReset: true } : {}),
     ...(params.options.providerReviewMutation ? { providerReviewMutation: true } : {}),
     previousEntry: selectedPreviousEntry,
     postimages,
     canonicalPreviousEntry: fresh[0]?.sessionKey === params.sessionKey ? fresh[0].entry : null,
-    // The validated snapshot already owns this canonical row's decode.
     ...(fresh[0]?.sessionKey === params.sessionKey
       ? {
           canonicalPreviousRow: fresh[0].row,

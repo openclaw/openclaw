@@ -21,11 +21,9 @@ const DEFAULT_MEDIA_HOST_ALLOWLIST = [
   "statics.teams.cdn.office.net",
   "office.com",
   "office.net",
-  // Azure Media Services / Skype CDN for clipboard-pasted images
   "asm.skype.com",
   "ams.skype.com",
   "media.ams.skype.com",
-  // Bot Framework attachment URLs
   "trafficmanager.net",
   "botframework.azure.cn",
   "blob.core.windows.net",
@@ -36,8 +34,6 @@ const DEFAULT_MEDIA_HOST_ALLOWLIST = [
 const DEFAULT_MEDIA_AUTH_HOST_ALLOWLIST = [
   "api.botframework.com",
   "botframework.com",
-  // Bot Framework Service URL (smba.trafficmanager.net) used for outbound
-  // replies and inbound attachment downloads (clipboard-pasted images).
   "smba.trafficmanager.net",
   "botframework.azure.cn",
   ...GRAPH_HOSTS,
@@ -45,14 +41,6 @@ const DEFAULT_MEDIA_AUTH_HOST_ALLOWLIST = [
 
 export const GRAPH_ROOT = "https://graph.microsoft.com/v1.0";
 
-/**
- * Host suffixes for SharePoint/OneDrive shared links that must be fetched via
- * the Graph `/shares/{shareId}/driveItem/content` endpoint instead of directly.
- *
- * Direct fetches of SharePoint/OneDrive shared URLs return empty/HTML landing
- * pages unless encoded as a Graph share id. See
- * https://learn.microsoft.com/en-us/graph/api/shares-get for the encoding.
- */
 const GRAPH_SHARED_LINK_HOST_SUFFIXES = [
   ...SHAREPOINT_HOSTS.map((host) => `.${host}`),
   "1drv.ms",
@@ -69,17 +57,11 @@ function isGraphSharedLinkUrl(url: string): boolean {
   if (parsed.protocol !== "https:" || !host) {
     return false;
   }
-  // Only HTTPS URLs on a DNS label boundary may select the authenticated Graph path.
   return GRAPH_SHARED_LINK_HOST_SUFFIXES.some(
     (suffix) => host === suffix || host.endsWith(suffix.startsWith(".") ? suffix : `.${suffix}`),
   );
 }
 
-/**
- * Encode a SharePoint/OneDrive URL as a Graph shareId using the documented
- * `u!` + base64url (no padding) scheme:
- * https://learn.microsoft.com/en-us/graph/api/shares-get#encoding-sharing-urls
- */
 export function encodeGraphShareId(url: string): string {
   return `u!${Buffer.from(url, "utf8").toString("base64url")}`;
 }
@@ -143,14 +125,6 @@ export function isRedirectStatus(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
-/**
- * Fetch a URL with redirect: "manual", validating each redirect target
- * against the hostname allowlist and DNS-resolved IP (anti-SSRF).
- *
- * This prevents:
- * - Auto-following redirects to non-allowlisted hosts
- * - DNS rebinding attacks through the pinned DNS lookup
- */
 export async function safeFetchWithPolicy(params: {
   url: string;
   policy: MSTeamsAttachmentFetchPolicy;
@@ -166,8 +140,6 @@ export async function safeFetchWithPolicy(params: {
     throw new Error(`Initial download URL blocked: ${currentUrl}`);
   }
 
-  // Authorization is only allowed on explicitly auth-allowlisted hosts, including
-  // the first hop. Redirect hops apply the same rule in fetchWithSsrFGuard.
   if (currentHeaders.has("authorization") && !isUrlAllowed(currentUrl, authAllowHosts)) {
     currentHeaders.delete("authorization");
   }

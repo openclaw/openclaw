@@ -48,7 +48,6 @@ describe("private repository preparation", () => {
       })) {
         vi.stubEnv(name, value);
       }
-      // A new base entry must not collide with the authenticated fetch's header.
       const originalEnvironment = worktreeGit.gitEnvironment;
       const environment = vi
         .spyOn(worktreeGit, "gitEnvironment")
@@ -249,7 +248,6 @@ describe("private repository preparation", () => {
       const pack = path.join(temporaryRoot, "oversized.pack");
       const file = await fs.open(pack, "wx", 0o600);
       try {
-        // A sparse file reaches the real pre-upload stat boundary without a 4 GiB allocation.
         await file.truncate(MAX_WORKSPACE_INVENTORY_TOTAL_BYTES + 1);
       } finally {
         await file.close();

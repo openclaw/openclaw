@@ -1,4 +1,3 @@
-// Imported after the shared Gateway harness installs its model-boundary mocks.
 import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -25,7 +24,6 @@ import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/g
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { getUserProfileListItem } from "../../state/user-profile-list-item.test-support.js";
-import { captureResidentUserProfileAccess } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
   ensureCanonicalUserProfileForEmail,
@@ -46,9 +44,8 @@ import {
   GatewayOperatorAccessDeniedError,
   GatewayOperatorAccessUnavailableError,
   resolveGatewayOperatorAccessAuthority,
-  resumeGatewayOperatorAccessGrant,
 } from "../operator-access-policy.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { ADMIN_SCOPE, SESSION_WRITE_SCOPE, WRITE_SCOPE } from "../operator-scopes.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import {
@@ -230,7 +227,6 @@ describe("visitor access admitted caller", () => {
                       const revokeSource = () => {
                         const ownerBefore = hasAgentRunContextExecutionOwner(runId);
                         invalidateGatewayDeviceRevocation(context, deviceId, "operator");
-                        // Native admission catches callback errors; assert after settlement.
                         revocationState = {
                           ownerBefore,
                           callerCurrent: caller.isCurrent(),
@@ -473,7 +469,6 @@ describe("visitor access admitted caller", () => {
       });
       try {
         const grants = createVisitorGrantStore(state.env);
-        // Invalid policy configuration is unavailable, not a decision to revoke this visitor.
         expect(() =>
           resolveGatewayOperatorAccessAuthority(unassigned.id, restrictedConfig),
         ).toThrow(GatewayOperatorAccessUnavailableError);
@@ -533,7 +528,6 @@ describe("visitor access admitted caller", () => {
             }
             return { text: block.text, details: isRecord(output) ? output.details : undefined };
           };
-          // Listing joins the service queue after the background startup sweep.
           const { text: listing, details: listedDetails } = await invoke("visitor_list");
           expect(provider.emails()).toEqual([active.email, retainedGuest.email, unmanaged]);
           expect(provider.writes).toEqual(["PUT"]);
@@ -644,7 +638,7 @@ describe("visitor access admitted caller", () => {
               "registered Visitor access missing",
             );
             const captured = expectDefined(
-              await captureGatewayOperatorRunAuthority({
+              await prepareGatewayOperatorRunAuthority({
                 client: {
                   ...operatorWriteCliClient([SESSION_WRITE_SCOPE]),
                   authenticatedUserProfile: authenticatedProfile(profile),
@@ -673,13 +667,6 @@ describe("visitor access admitted caller", () => {
                 grantId: expectedGrantId,
               });
               expect(captured.authority.gatewayAccessGrant).toEqual(access.gatewayAccessGrant);
-              expect(() =>
-                resumeGatewayOperatorAccessGrant(
-                  captureResidentUserProfileAccess(profile.id).readCurrentFacts(),
-                  repairedConfig,
-                  access.gatewayAccessGrant ?? null,
-                ),
-              ).not.toThrow();
               expect((await run("allowed")).result).toBe("allowed");
               await expect(run("forbidden")).rejects.toThrow("operator role cannot use this model");
               expect(execute.mock.calls.map((call) => call.slice(0, 2))).toEqual([

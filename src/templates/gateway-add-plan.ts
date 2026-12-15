@@ -92,11 +92,11 @@ export async function selectTemplateAgentWorkspace(
 
 export type GatewayTemplateAddPlanningContext = {
   config: OpenClawConfig;
+  deviceTimeZone?: string;
   sourceMcpServers:
     | Record<string, Record<string, unknown>>
     | (() => Promise<Record<string, Record<string, unknown>>>);
   agentId?: string;
-  /** Trusted in-flight creation receipt; never a wire field. */
   admittedWorkspace?: string;
   packagePreflight?: TemplatePackagePreflight;
   resolvePreferredModel?: TemplateAddPlanContext["resolvePreferredModel"];
@@ -124,6 +124,7 @@ export async function buildGatewayTemplateAddPlan(
     diagnostics: source.diagnostics,
     context: {
       config: context.config,
+      deviceTimeZone: context.deviceTimeZone,
       ...(context.agentId ? { agentId: context.agentId } : {}),
       ...(!context.agentId ? { agentId } : {}),
       workspace,
@@ -133,8 +134,6 @@ export async function buildGatewayTemplateAddPlan(
       ...(context.resolvePreferredModel
         ? { resolvePreferredModel: context.resolvePreferredModel }
         : {}),
-      // Most Templates have no MCP declarations. Do not read and validate the
-      // entire authored host configuration for an unrelated requirement type.
       existingMcpServers:
         Object.keys(source.manifest.mcpServers).length === 0
           ? {}
@@ -172,8 +171,6 @@ export async function planTemplateAddForGateway(
       onStage?: TemplateAddStageHook;
     },
 ): Promise<TemplateLifecyclePlanResult> {
-  // Apply resumes an agent that a failed Add kept when its pending initialization
-  // matches this source. Review that agent as apply will: without its admission.
   let context: GatewayTemplateAddPlanningContext = input;
   const agentId = input.agentId ? normalizeAgentId(input.agentId) : undefined;
   if (!("kind" in input.source) && agentId && input.config.agents?.entries?.[agentId]) {
@@ -184,10 +181,7 @@ export async function planTemplateAddForGateway(
       workspace,
       input.source,
       () => {},
-    ).then(
-      () => true,
-      () => false,
-    );
+    ).catch(() => undefined);
     if (retained) {
       const entries = { ...input.config.agents.entries };
       delete entries[agentId];
@@ -195,6 +189,7 @@ export async function planTemplateAddForGateway(
         ...input,
         config: { ...input.config, agents: { ...input.config.agents, entries } },
         admittedWorkspace: workspace,
+        deviceTimeZone: retained.continuation.deviceTimeZone,
       };
     }
   }

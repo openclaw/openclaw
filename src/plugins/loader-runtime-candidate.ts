@@ -94,8 +94,6 @@ export function* loadRuntimePluginCandidate(params: {
   state: PluginLoadLoopState;
   preparedConfig: PreparedPluginConfig;
 }): Generator<(() => Promise<void>) | undefined, void> {
-  // Undefined steps serialize publication and policy that depends on earlier registrations;
-  // preparation functions may run ahead without evaluating plugin code.
   const { candidate, manifestRecord, context, state } = params;
   const cliMetadata = params.options.mode === "cli-metadata";
   const { registry } = params.registryBuilder;
@@ -123,8 +121,6 @@ export function* loadRuntimePluginCandidate(params: {
   };
   const recovery = params.options.moduleRecoveries?.get(pluginId);
   if (enableState.enabled && params.pendingStateMigration && !recovery) {
-    // Doctor's separate contract loader owns repair; neither full nor fallback CLI
-    // metadata entrypoints may evaluate against data that has not migrated yet.
     yield;
     const message = recordPluginConfiguredUnavailable({
       registry,
@@ -145,8 +141,6 @@ export function* loadRuntimePluginCandidate(params: {
   const clearMismatchedQuarantineAfterLoad =
     enableState.enabled && Boolean(degradedPluginForId) && !degradedPlugin;
   if (enableState.enabled && degradedPlugin) {
-    // Startup verification owns this boot-stable quarantine. Return before
-    // artifact resolution so no top-level plugin code can execute this boot.
     yield;
     recordPluginConfiguredUnavailable({
       registry,
@@ -167,8 +161,6 @@ export function* loadRuntimePluginCandidate(params: {
       normalizedConfig: context.normalized,
     }) ||
       (candidate.origin === "workspace" && activationState.source === "auto"));
-  // Setup-only loads bypass normal activation, so reapply trust before importing
-  // non-bundled local plugins.
   const blockUntrustedLocalScopedChannelSetupImport =
     !cliMetadata &&
     context.includeSetupOnlyChannelPlugins &&
@@ -201,7 +193,6 @@ export function* loadRuntimePluginCandidate(params: {
         enableState.reason ??
         "local plugin requires explicit trust for setup",
     );
-    // Do not claim seenIds: a different-id trusted fallback may still load later.
     registry.plugins.push(record);
     return;
   }
@@ -252,7 +243,6 @@ export function* loadRuntimePluginCandidate(params: {
     packageVersion &&
     isRuntimeAdmissibleForFloor(packageVersion, hostVersion, minimumCompatibleVersion) === false
   ) {
-    // A broad pluginApi range cannot prove lazy SDK imports from an older runtime still work.
     yield;
     record.activated = false;
     pushPluginLoadError(
@@ -290,8 +280,6 @@ export function* loadRuntimePluginCandidate(params: {
     hasKind(manifestRecord.kind, "memory") &&
     !isDreamingSidecar
   ) {
-    // Skip bundled memory modules already disabled by slot policy. The authorized
-    // dreaming sidecar remains loadable alongside the selected memory plugin.
     yield;
     const earlyMemoryDecision = memoryDecisionFor(manifestRecord.kind);
     if (!earlyMemoryDecision.enabled && !asBackend) {
@@ -387,8 +375,6 @@ export function* loadRuntimePluginCandidate(params: {
       }
       const catalog = source.capabilityCatalog.value;
       if (Object.hasOwn(catalog, catalogRequest.family)) {
-        // Index the managed collections: native iterators would yield unbound provider objects.
-        // Catalog callables belong to their shared inventory, not a per-family runtime instance.
         const speechProviders = catalog.speechProviders ?? [];
         for (const index of speechProviders.keys()) {
           params.registryBuilder.registerSpeechProvider(record, speechProviders[index]!);
@@ -404,7 +390,6 @@ export function* loadRuntimePluginCandidate(params: {
         for (const index of voiceProviders.keys()) {
           params.registryBuilder.registerRealtimeVoiceProvider(record, voiceProviders[index]!);
         }
-        // Descriptor coverage must never satisfy full-runtime containment checks.
         record.imported = false;
         record.capabilityCatalog = capabilityCatalogFamilies.filter((key) =>
           Object.hasOwn(catalog, key),
@@ -419,7 +404,6 @@ export function* loadRuntimePluginCandidate(params: {
         { cause: error },
       );
     }
-    // Shipped register()-only plugins and families omitted by a catalog keep runtime discovery.
   }
 
   const runtimeCandidateEntry =
@@ -444,7 +428,6 @@ export function* loadRuntimePluginCandidate(params: {
     runtimeCandidateEntry;
   if (cliMetadata) {
     const source = resolveCliMetadataEntrySource(candidate.rootDir, candidate.source);
-    // Bundled metadata must never initialize a heavy runtime entry just to render CLI help.
     if (!source && candidate.origin === "bundled") {
       yield;
       finish();
@@ -453,7 +436,6 @@ export function* loadRuntimePluginCandidate(params: {
     selectedEntry = { source: source ?? candidate.source, rootDir: pluginRoot };
   }
   const loadEntry = recovery ? selectedEntry : resolvePluginRuntimeExecutionArtifact(selectedEntry);
-  // Preserve the artifact that actually ran; metadata does not complete runtime registration.
   const artifactSelection = bindPluginRuntimeArtifactSelection(record, {
     ...artifactParams,
     source: candidate.source,
@@ -519,8 +501,6 @@ export function* loadRuntimePluginCandidate(params: {
     };
     try {
       if (!recovery) {
-        // Host callers await acquisition after selection and policy checks. Synchronous
-        // CLI consumers skip this step and use the same loader's inline acquisition.
         yield async () => {
           const started = performance.now();
           try {
@@ -531,8 +511,6 @@ export function* loadRuntimePluginCandidate(params: {
         };
       }
     } finally {
-      // Failed acquisition is still a load attempt. Publish it in manifest order,
-      // before evaluation can run top-level code or throw.
       if (!cliMetadata) {
         recordImportedPluginId(record.id);
       }
@@ -605,7 +583,6 @@ export function* loadRuntimePluginCandidate(params: {
     if (registrationPlan.runRuntimeCapabilityPolicy && !isDreamingSidecar) {
       const memoryDecision = memoryDecisionFor(record.kind);
       if (!memoryDecision.enabled && asBackend) {
-        // register() still runs, but only the memory provider registrar is live.
         registrationPlan = memoryBackendPlan();
         record.memoryBackend = true;
       } else if (!memoryDecision.enabled) {
@@ -616,11 +593,14 @@ export function* loadRuntimePluginCandidate(params: {
         state.selectedMemoryPluginId = record.id;
         record.memorySlotSelected = true;
       } else if (asBackend && hasKind(record.kind, "memory")) {
-        // A dual-kind plugin that lost the slot keeps its other role and also serves as a backend.
         record.memoryBackend = true;
       }
     }
     if (params.validateOnly) {
+      const ownedDefinition = instance?.wrap(definition) ?? definition;
+      for (const collector of ownedDefinition?.securityAuditCollectors ?? []) {
+        params.registryBuilder.registerSecurityAuditCollector(record, collector);
+      }
       finish();
       return;
     }
@@ -640,7 +620,6 @@ export function* loadRuntimePluginCandidate(params: {
     beforeRegister = performance.now();
     const registerPlugin = () => {
       const ownedDefinition = instance?.wrap(definition) ?? definition;
-      // Headless nodes also use non-activating registries; their commands remain available.
       if (!cliMetadata && registrationPlan.mode !== "memory-backend") {
         for (const command of ownedDefinition?.nodeHostCommands ?? []) {
           params.registryBuilder.registerNodeHostCommand(record, command);
@@ -671,17 +650,12 @@ export function* loadRuntimePluginCandidate(params: {
     } else {
       traceRun(registerPlugin);
     }
-    // Dashboard entries stay inside the same registry snapshot as their RPC handlers.
-    // Non-activating snapshots are private until cached activation; rollback restores both.
     if (!cliMetadata && registrationPlan.runRuntimeCapabilityPolicy) {
       registerPluginDashboardCapabilities({ record, registry });
-      // Publish completion only after the capability-enabled register pass succeeds.
       artifactSelection.runtimeRegistrationComplete = true;
     }
     finish();
     if (clearMismatchedQuarantineAfterLoad) {
-      // Plugin ids can intentionally shadow an installed source via load.paths.
-      // Clear stale install state only after the selected override registers.
       clearActiveDegradedPlugin(pluginId);
     }
   } catch (error) {

@@ -1,5 +1,9 @@
+import noBundledChannelBareContextBuilder from "./lib/no-bundled-channel-bare-context-builder.mjs";
 import noForcedProcessExit from "./lib/no-forced-process-exit.mjs";
+import noOperatorPermissionRead from "./lib/no-operator-permission-read.mjs";
+import noOperatorRefusalConstruction from "./lib/no-operator-refusal-construction.mjs";
 import noRecursiveReaddir from "./lib/no-recursive-readdir.mjs";
+import noTurnAuthorityDerivation from "./lib/no-turn-authority-derivation.mjs";
 import {
   BOUNDARY_GUARD_FIXTURE_ROOT,
   CHAINED_ASSERTION_EXCLUDED_ROOTS,
@@ -60,7 +64,6 @@ function restrictedCallRule({ allowedFiles = [], message, objects, property, roo
   };
 }
 
-// Adapted from dmmulroy/anti-slop@446268e5d15baa968eaec669ff65358d36ae6259, MIT.
 function isTypeAssertionExpression(node) {
   return node.type === "TSAsExpression" || node.type === "TSTypeAssertion";
 }
@@ -138,7 +141,6 @@ function noChainedTypeAssertionsRule({ excludedRoots = [], roots }) {
   };
 }
 
-// Adapted from dmmulroy/anti-slop, MIT.
 const FUNCTION_BOUNDARY_TYPES = new Set([
   "ArrowFunctionExpression",
   "FunctionDeclaration",
@@ -565,7 +567,11 @@ export default {
   meta: { name: "openclaw-boundaries" },
   rules: {
     "no-forced-process-exit": noForcedProcessExit,
+    "no-operator-permission-read": noOperatorPermissionRead,
+    "no-bundled-channel-bare-context-builder": noBundledChannelBareContextBuilder,
+    "no-operator-refusal-construction": noOperatorRefusalConstruction,
     "no-recursive-readdir": noRecursiveReaddir,
+    "no-turn-authority-derivation": noTurnAuthorityDerivation,
     "no-raw-window-open-call": restrictedCallRule({
       allowedFiles: ["ui/src/lib/editor-links.ts", "ui/src/lib/open-external-url.ts"],
       roots: ["ui/src", "test/fixtures/oxlint-boundary-guards"],

@@ -22,7 +22,7 @@ from [Windows Hub](/platforms/windows).
 Guided onboarding verifies your selected connection before starting the Gateway
 and AI chat. Detected connections and supported providers share the same picker;
 failure or cancellation never automatically selects another provider. In local
-onboarding, **Skip for now** prepares the named agent's workspace and local Gateway
+onboarding, **Skip for now** prepares the agent's workspace and local Gateway
 configuration, then exits without starting either. Interrupted baseline setup
 resumes on the next run. The **Local setup** summary confirms workspace and Gateway
 configuration, not a working AI connection; **Inference ready** appears only after
@@ -105,11 +105,12 @@ conversationally. Docs: [Web tools](/tools/web).
 Fresh local interactive onboarding offers **Quick start** and **Custom setup**
 after a one-line pointer to the [security guide](/gateway/security). Quick start
 records the security acknowledgment; Custom setup shows the full security note
-and asks for confirmation. By default, Quick start uses the agent name `main` and
-full access, leaves telemetry consent unset, and skips memory import and app
-recommendations. Custom setup keeps the telemetry choice, agent name, access mode,
-and optional setup prompts. Both lanes require an explicit provider choice before
-a live completion or any provider installation, model selection, or credential write.
+and asks for confirmation. Quick start uses full access, leaves telemetry consent unset, and skips memory import and app
+recommendations. Custom setup keeps the telemetry choice, access mode,
+and optional setup prompts. Both lanes ask **Keep OpenClaw running in the
+background?** (step 5) before installing the background service, and both require
+an explicit provider choice before a live completion or any provider installation,
+model selection, or credential write.
 
 Quick start follows this path:
 
@@ -123,6 +124,11 @@ Quick start follows this path:
 3. Choose the detected connection you want, or select a supported provider.
    Only that connection is tested with a real completion. If it fails, review the
    error and choose whether to retry, select another provider, or skip.
+   If discovery was allowed, you can retry a saved sign-in without signing in
+   again. After a failed check, select the saved sign-in to keep the suggested
+   regular agent model ID or enter another ID from the same provider. This also
+   works for a sign-in detected when you started setup. The default model
+   changes only after a reply passes verification.
 4. Choose **More…** for additional provider groups, including installable official
    plugins. Each provider's regions, plans, and supported browser, device, API-key,
    or token methods appear in a second menu. Plugin installation requires its
@@ -133,7 +139,7 @@ Quick start follows this path:
    saving the provider or replacing the active model.
    Choose **Skip for now** to prepare the local baseline and exit without starting
    the Gateway or AI chat. Choosing a provider through its manual setup keeps the
-   Quick start defaults: agent name `main`, full access, and telemetry consent
+   Quick start defaults: full access and telemetry consent
    unset.
 5. Answer **Keep OpenClaw running in the background?** (default yes). Yes
    installs the background service, so the Gateway keeps running after the
@@ -146,7 +152,9 @@ Quick start follows this path:
    service fails to start, setup reports why and continues in setup chat.
 6. Save the verified route, prepare the agent workspace, and persist Gateway
    settings.
-7. Open the browser dashboard. Use `openclaw` for the TUI or
+7. Chat in the browser dashboard. With one new agent, **🦞 Welcome to OpenClaw**
+   opens with a greeting from Molty and the lobster avatar. Pass
+   `--agent-name <name>` to use your own name instead. Use `openclaw` for the TUI or
    `openclaw dashboard` to reopen the web UI.
 
 The Quick start choice is not offered for configured installs, remote Gateway

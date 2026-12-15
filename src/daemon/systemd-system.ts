@@ -1,4 +1,3 @@
-/** Detects system-scope systemd ownership before mutating a user gateway unit. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -111,7 +110,6 @@ async function findInstalledSystemUnitInPaths(
   return { status: "absent", unitName };
 }
 
-/** Do not activate a system manager or load a unit during update admission. */
 async function inspectLoadedSystemOwnership(
   unitName: string,
   timeoutMs?: number,
@@ -141,7 +139,6 @@ async function inspectLoadedSystemOwnership(
           throw unavailable();
         }
         if (result.code !== 0) {
-          // systemd 245 busctl colors this line even when stderr is not a terminal.
           if (
             allowMissing &&
             [

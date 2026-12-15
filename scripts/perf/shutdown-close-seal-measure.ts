@@ -1,10 +1,3 @@
-// Synthetic process-boundary reproduction of a late successful Gateway close step.
-// Copy shutdown-loaded-fixture.mjs's output to a fresh path for each run, then:
-// node --import ./scripts/tsx.mjs scripts/perf/shutdown-close-seal-measure.ts \
-//   --state-dir <copy> --output <new-directory> --hold-ms 6000 [--allocations]
-// The injected scheduler delay models slow settlement, not a production owner attribution.
-// No production state, external model, or external channel is used. SIGKILL at 15s bounds
-// a stranded baseline; snapshots distinguish pending work from skipped retirement.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -15,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { getFreePort } from "../lib/gateway-bench-probes.ts";
 import { BASE_GATEWAY_BENCH_CONFIG, createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -130,12 +124,7 @@ await runCliWithExitFinalization({
         );
         assert(!readSqliteCleanCloseSeal(seeded.path, statSync(seeded.path, { bigint: true })));
         if (values.allocations) {
-          inspector.connect();
-          await inspector.post("HeapProfiler.startSampling", {
-            samplingInterval: 32768,
-            includeObjectsCollectedByMajorGC: true,
-            includeObjectsCollectedByMinorGC: true,
-          });
+          await startCollectedHeapSampling(inspector, 32768);
         }
         setImmediate(() => {
           start = performance.now();

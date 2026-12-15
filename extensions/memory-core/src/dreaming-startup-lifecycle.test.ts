@@ -78,7 +78,6 @@ async function createStartedPlugin(
     scheduler,
   };
   await service.start(context);
-  // Match the real hot-replacement owner: errors propagate, and each start hook has 5 seconds.
   const hooks = createHookRunner(builder.registry, {
     logger,
     catchErrors: false,
@@ -258,7 +257,6 @@ describe("dreaming startup lifecycle", () => {
       } finally {
         await successor.dispose();
       }
-      // One admitted retired-instance scrub plus the successor's two agents.
       expect(scrub).toHaveBeenCalledTimes(3);
       await vi.advanceTimersByTimeAsync(300_000);
       expect(scrub).toHaveBeenCalledTimes(3);

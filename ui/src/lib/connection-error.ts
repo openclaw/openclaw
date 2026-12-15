@@ -1,11 +1,12 @@
-import { readMissingScopeError } from "@openclaw/gateway-client/browser";
+import {
+  GatewayProtocolRequestError,
+  readMissingScopeError,
+} from "@openclaw/gateway-client/browser";
 import { asNullableRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { redactToolDetail } from "./browser-redact.ts";
 
-/** The message is complete UI text; the cause remains available to diagnostics. */
 export class UserFacingError extends Error {}
 
-// SyntaxError stays visible: users can fix invalid JSON. Browser network TypeErrors do too.
 const PROGRAMMING_ERROR_NAME = /^(?:Eval|Internal|Range|Reference|Type|URI)Error$/;
 const BROWSER_NETWORK_FAILURE =
   /^(?:failed to fetch|load failed|networkerror when|network error|the network connection|the internet connection|importing a module script failed|error loading dynamically imported module)/i;
@@ -21,7 +22,6 @@ export function isProgrammingError(value: unknown): value is Error {
   );
 }
 
-/** Formatting runs on every render, so each thrown value reaches the console once. */
 export function reportProgrammingError(error: object): void {
   if (!reportedProgrammingErrors.has(error)) {
     reportedProgrammingErrors.add(error);
@@ -29,10 +29,16 @@ export function reportProgrammingError(error: object): void {
   }
 }
 
-/** Connection decisions need a safe summary even when optional chunks cannot load. */
 export function readErrorDisplayOverride(error: unknown, fallback = ""): string | undefined {
   if (error instanceof UserFacingError) {
     return redactToolDetail(error.message) || fallback;
+  }
+  if (
+    error instanceof GatewayProtocolRequestError &&
+    error.code === "INVALID_REQUEST" &&
+    asNullableRecord(error.details)?.reason === "session-changed"
+  ) {
+    return "The session changed. Try again.";
   }
   const missingScope = readMissingScopeError(error);
   if (missingScope) {
@@ -54,7 +60,6 @@ export function readErrorDisplayOverride(error: unknown, fallback = ""): string 
   return undefined;
 }
 
-/** Connection decisions use the outer failure; diagnostic causes stay on the error. */
 export function formatConnectionErrorSummary(error: unknown): string {
   const override = readErrorDisplayOverride(error);
   if (override !== undefined) {
@@ -65,7 +70,6 @@ export function formatConnectionErrorSummary(error: unknown): string {
   return message ? redactToolDetail(message) : GENERIC_FAILURE_MESSAGE;
 }
 
-/** Native bridge failures can retain their full cause text without loading it at boot. */
 export async function formatConnectionError(error: unknown): Promise<string> {
   try {
     const { formatUiError } = await import("./format-error.ts");

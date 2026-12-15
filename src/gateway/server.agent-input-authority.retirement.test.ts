@@ -18,7 +18,7 @@ import { listSessionPendingInputs } from "../config/sessions/session-accessor.pe
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { dispatchGatewayMethodInProcess } from "./server-plugins.js";
 import {
@@ -35,8 +35,7 @@ import {
 
 const { kernel } = installAuthorityProofKernel();
 
-it("rejects retained agent and independent-creation input after acceptance", async ({ signal }) => {
-  // Visible creation validates its inherited model against the Gateway catalog.
+it("keeps admitted creation alive after Gateway retirement", async ({ signal }) => {
   await configureProofModelProvider();
   await prepareGatewayReplyRuntimeForTest();
   const { gatewayRequestContext: context, gatewayInstanceRuntime: runtime } = kernel();
@@ -49,7 +48,6 @@ it("rejects retained agent and independent-creation input after acceptance", asy
     { agentId: "main", sessionKey: childKey },
     { sessionId, updatedAt: Date.now() },
   );
-  // Like production tool construction, creation inherits from the stored requester session.
   await sessionAccessor.upsertSessionEntryCore(
     { agentId: "main", sessionKey: parentKey },
     { sessionId: `parent-${runId}`, updatedAt: Date.now() },
@@ -64,7 +62,7 @@ it("rejects retained agent and independent-creation input after acceptance", asy
   const transcript = sessionAccessor.loadTranscriptEventsSync(scope);
   const client = createOperatorClient({ profileName: randomUUID(), scopes: ["operator.admin"] });
   const operator = expectDefined(
-    await captureGatewayOperatorRunAuthority({ client, context }),
+    await prepareGatewayOperatorRunAuthority({ client, context }),
     "creation operator",
   );
   const prepareParent = (creation = false) => {
@@ -201,8 +199,6 @@ it("rejects retained agent and independent-creation input after acceptance", asy
     });
     expect(createdAbortEntry.input.abortSignal.aborted).toBe(false);
 
-    // The synthetic agent source stays live as the control. Creation's real
-    // operator source retires with its Gateway; neither target is cancelled.
     expect(runtime.isAvailable()).toBe(true);
     runtime.close();
     expect(runtime.isAvailable()).toBe(false);
@@ -212,16 +208,11 @@ it("rejects retained agent and independent-creation input after acceptance", asy
     await expect(
       Promise.resolve().then(() => {
         createdSource.abortSignal.throwIfAborted();
-        expectDefined(
-          createdSource.sourceAdapter?.authority,
-          "accepted creation authority",
-        ).assertCurrent();
       }),
-    ).rejects.toThrow();
+    ).resolves.toBeUndefined();
     expect(createdRecorder.getAdmissionReceipt()).toEqual(createdAdmission);
     release();
     await Promise.all([held.resume(), createdWorkReleased]);
-    // The service owns source release after the intercepted execution returns.
     await expectDefined(abort.entry, "accepted source").input.settlement.promise;
 
     expect(accepted).toEqual(originalAck);

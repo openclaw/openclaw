@@ -56,6 +56,7 @@ function parsePsRssBytes(raw: string): number | null {
 
 function readLinuxProcessRssBytes(
   pid: number,
+  rootPid: number,
   onUnavailable?: (reason: string) => void,
 ): number | null {
   try {
@@ -63,6 +64,13 @@ function readLinuxProcessRssBytes(
     const match = status.match(/^VmRSS:[ \t]+(\d+)[ \t]+kB[ \t]*$/mu);
     const rssKiB = parseStrictNonNegativeInteger(match?.[1]);
     if (rssKiB === undefined) {
+      if (
+        pid !== rootPid &&
+        /^State:[ \t]+Z\b/mu.test(status) &&
+        /^Threads:[ \t]+1[ \t]*$/mu.test(status)
+      ) {
+        return 0;
+      }
       onUnavailable?.(`vmrss-unavailable pid=${pid}`);
       return null;
     }
@@ -220,11 +228,9 @@ function readProcessTreeMetric(params: {
     return null;
   }
 
-  // ps can report zero after a leader exits while its threads still hold memory.
-  // Keep that process in the tree and require an available VmRSS for every member.
   const readRequiredMetric =
     process.platform === "linux" && params.posixColumn === "rss="
-      ? (pid: number) => readLinuxProcessRssBytes(pid, onUnavailable)
+      ? (pid: number) => readLinuxProcessRssBytes(pid, rootPid, onUnavailable)
       : undefined;
   const childrenByParent = new Map<number, number[]>();
   const metricByPid = new Map<number, number | null>();
@@ -272,11 +278,27 @@ export function readProcessTreeRssBytes(
   rootPid: number | null | undefined,
   onUnavailable?: (reason: string) => void,
 ): number | null {
-  return readProcessTreeMetric({
+  let unavailable: string | undefined;
+  const params = {
     rootPid,
     posixColumn: "rss=",
     parsePosixMetric: parsePsRssBytes,
     windowsMetric: "rssByPid",
-    onUnavailable,
+  } as const;
+  const rss = readProcessTreeMetric({
+    ...params,
+    onUnavailable: (reason) => {
+      unavailable = reason;
+    },
   });
+  if (
+    unavailable?.startsWith("vmrss-unavailable ") ||
+    unavailable?.startsWith("proc-status-unreadable ")
+  ) {
+    return readProcessTreeMetric({ ...params, onUnavailable });
+  }
+  if (unavailable !== undefined) {
+    onUnavailable?.(unavailable);
+  }
+  return rss;
 }

@@ -1,4 +1,3 @@
-// Failure alerts must describe only cron outcomes that survived durable persistence.
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { setupCronRegressionFixtures } from "../../../test/helpers/cron/service-regression-fixtures.js";

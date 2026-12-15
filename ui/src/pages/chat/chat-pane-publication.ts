@@ -8,7 +8,6 @@ import { GitHubPublicationOwner } from "../../lib/sessions/github-publication-ow
 import type { createSessionGitHubPublication } from "../../lib/sessions/session-github-publication.ts";
 import type { GitHubPublicationBinding } from "../../lib/sessions/session-types.ts";
 
-/** Attach the pane to session-owned publication state without taking custody of the operation. */
 export function synchronizeChatPanePublication(params: {
   holder: { binding: GitHubPublicationBinding | null };
   publications: Pick<ReturnType<typeof createSessionGitHubPublication>, "attach">;
@@ -25,6 +24,7 @@ export function synchronizeChatPanePublication(params: {
   if (
     !isScopeCurrent ||
     !row ||
+    (row.worktreeState ?? "ready") !== "ready" ||
     isGatewayMethodAdvertised(gatewaySnapshot, "sessions.github.publish") !== true ||
     !canCallGatewayMethod(gatewaySnapshot, "sessions.github.options", "operator.read")
   ) {

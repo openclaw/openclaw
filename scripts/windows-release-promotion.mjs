@@ -157,8 +157,6 @@ function verifyWriter() {
     ]),
   );
   const writers = inventory.jobs?.filter((job) => job.name === "Promote signed Windows installers");
-  // GitHub starts this job only after its npm-release environment gate admits it.
-  // Historical approvals cannot authorize a waiting, rejected, or superseded writer.
   requireValue(
     Array.isArray(inventory.jobs) &&
       inventory.total_count === inventory.jobs.length &&
@@ -222,7 +220,6 @@ if (positionals.length === 1 && positionals[0] === "create" && values.receipt &&
       "Windows publication requires the verified asset directory.",
     );
     for (const name of [...INSTALLERS, MANIFEST]) {
-      // Recheck after the environment wait and after every preceding upload.
       verifyAuthority(approval);
       verifyWriter();
       runReleaseToolingGh([

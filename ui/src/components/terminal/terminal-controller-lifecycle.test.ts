@@ -118,7 +118,6 @@ it("cleans up pinned listeners before idempotent disposal", async () => {
 it.each([true, false])("gates opening focus, not explicit focus (allowed=%s)", async (allowed) => {
   vi.useFakeTimers();
   const focus = vi.fn();
-  // Match the pinned renderer's immediate focus and zero-delay repeat without real sleeps.
   class FakeTerminal {
     open(_parent: HTMLElement) {
       this.focus();

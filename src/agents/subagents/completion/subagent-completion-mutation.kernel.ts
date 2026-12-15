@@ -16,15 +16,9 @@ import {
   consumeSubagentPauseNotice,
   completeRequesterSettleWakeState,
   transitionRequesterSettleWakeState,
-  ensureCompletionState,
   ensureDeliveryState,
-  isCompletedRequesterDeliveryBlocked,
   clearSubagentPendingDelivery,
-  loadPendingFinalDeliveryPayload,
-  markRequesterSettleWakePending,
   recordRequesterDelivery,
-  hasConsumedPrivateRequesterInput,
-  resolveRequesterDeliveryOutcome,
 } from "../registry/subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
 import {
@@ -40,9 +34,9 @@ import {
 } from "../registry/subagent-registry.store.sqlite.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { sameRequesterSettleRunIdentity } from "../registry/subagent-requester-settle-identity.js";
+import { isSubagentPausedByYield } from "../registry/subagent-requester-turn-custody.js";
 import { compareSubagentRunGeneration } from "../registry/subagent-run-generation.js";
 import type {
-  BlockSubagentCompletionRequest,
   SubagentCompletionMutation,
   SubagentCompletionMutationResult,
   SubagentCompletionRecord,
@@ -59,7 +53,6 @@ const noMutation = (applied: boolean | null): SubagentCompletionMutationResult =
   retiredRunIds: [],
 });
 
-/** Decode the committed row on the worker. */
 export function decodeSubagentCompletionRecord(
   row: SubagentRunSqliteRow,
   cleanupHandled?: boolean,
@@ -134,100 +127,36 @@ function markDelivered(subagent: SubagentRunRecord, deliveredAt: number): void {
   clearSubagentPendingDelivery(subagent);
 }
 
-// One mutation kernel serves ordinary blocking and whole requester-batch settlement.
-// It only prepares records; its caller owns the transaction and final publication.
-function prepareBlockedSubagentCompletion(
-  database: OpenClawStateDatabase,
-  params: BlockSubagentCompletionRequest,
+export function settleRequesterBatchMemberDelivery(subagent: SubagentRunRecord, at: number): void {
+  if (
+    !isSubagentPausedByYield(subagent) &&
+    subagent.expectsCompletionMessage !== false &&
+    ["pending", "in_progress", "failed", "suspended"].includes(
+      subagent.delivery?.status ?? "pending",
+    )
+  ) {
+    markDelivered(subagent, at);
+  }
+}
+
+function prepareHistorySettledCompletion(
+  expected: SubagentRunRecord,
   now: number,
   subagent: SubagentRunRecord | null,
 ): CompletionMutation | undefined {
-  const generation = params.subagent.delivery?.generation ?? 1;
   if (
     !subagent ||
-    (!params.operatorAuthorityUnavailable &&
-      (subagent.execution.status !== "terminal" ||
-        !subagent.execution.outcome ||
-        subagent.pauseReason === "sessions_yield" ||
-        subagent.expectsCompletionMessage !== true)) ||
-    (subagent.delivery?.generation ?? 1) !== generation
+    subagent.execution.status !== "terminal" ||
+    isSubagentPausedByYield(subagent) ||
+    subagent.expectsCompletionMessage === false ||
+    subagent.delivery?.status === "delivered" ||
+    (subagent.delivery?.generation ?? 1) !== (expected.delivery?.generation ?? 1)
   ) {
     return undefined;
   }
-  // A block carries no turn outcome, so only the private rule can settle it as consumed.
-  const consumed = params.disposition !== "ambiguous" && hasConsumedPrivateRequesterInput(subagent);
-  if (params.operatorAuthorityUnavailable) {
-    subagent.suppressCompletionDelivery = true;
-    subagent.requesterSettleWake = undefined;
-    subagent.wakeOnDescendantSettle = undefined;
-    if (subagent.delivery?.status === "delivered") {
-      return { subagent };
-    }
-  }
-  if (consumed) {
-    markDelivered(subagent, now);
-    return { subagent };
-  }
-  const successful = subagent.execution.outcome?.status === "ok";
-  if (
-    !successful &&
-    !params.operatorAuthorityUnavailable &&
-    !(
-      subagent.delivery?.status === "suspended" && subagent.delivery.suspendedReason === "expiry"
-    ) &&
-    !["pending", "in_progress", "failed"].includes(subagent.delivery?.status ?? "pending")
-  ) {
-    return undefined;
-  }
-  // Historical cancelled wakes retain their exact native owner. Capture their
-  // intentional empty result only after kill reconciliation has committed.
-  const retiredEndedAt = retiredCancellationEndedAt(subagent, now);
-  if (retiredEndedAt !== undefined) {
-    if (
-      subagent.killReconciliation ||
-      !ownsRetiredCancellation(database, subagent, params.subagent)
-    ) {
-      return undefined;
-    }
-    const completion = ensureCompletionState(subagent);
-    completion.resultText ??= null;
-    completion.capturedAt ??= retiredEndedAt;
-  }
-  const delivery = ensureDeliveryState(subagent);
-  delivery.payload ??= loadPendingFinalDeliveryPayload(subagent);
-  if (typeof params.enqueuedAt === "number") {
-    delivery.enqueuedAt ??= params.enqueuedAt;
-  }
-  Object.assign(delivery, {
-    requesterDelivery:
-      delivery.requesterDelivery?.state === "consumed" ? delivery.requesterDelivery : undefined,
-    status: params.suspendedReason ? ("suspended" as const) : ("failed" as const),
-    disposition: params.suspendedReason
-      ? ("permanent_failure" as const)
-      : (params.disposition ?? delivery.disposition ?? "permanent_failure"),
-    lastError: params.reason,
-    deliveredAt: undefined,
-    announcedAt: undefined,
-    suspendedAt: params.suspendedReason ? (delivery.suspendedAt ?? now) : delivery.suspendedAt,
-    suspendedReason: params.suspendedReason ?? delivery.suspendedReason,
-    lastDropReason: params.lastDropReason ?? delivery.lastDropReason,
-    nextAttemptAt: undefined,
-    queueId: undefined,
-  });
-  Object.assign(subagent, { cleanupHandled: false, wakeOnDescendantSettle: undefined });
-  if (params.suspendedReason) {
-    if (isCompletedRequesterDeliveryBlocked(subagent)) {
-      // This requester already ran. An ordinary settle wake would replay it;
-      // a separately owned yield batch still has genuine unfinished work.
-      if (subagent.requesterSettleWake?.requesterYieldBatch !== true) {
-        subagent.requesterSettleWake = undefined;
-      }
-    } else {
-      markRequesterSettleWakePending(subagent);
-    }
-  } else {
-    subagent.suppressCompletionDelivery = true;
-  }
+  markDelivered(subagent, now);
+  Object.assign(ensureDeliveryState(subagent), { queueId: undefined });
+  subagent.wakeOnDescendantSettle = undefined;
   return { subagent };
 }
 
@@ -272,7 +201,6 @@ function prepareRequesterBatch(
   return entries.map(({ subagent: expected }) => {
     const changedOwner = () =>
       new Error("subagent completion owner changed before settlement: " + expected.runId);
-    // The registry FIFO supplies the current committed postimage; keep its input immutable.
     const subagent = structuredClone(expected);
     if (
       !subagent.requesterSettleWake ||
@@ -284,30 +212,19 @@ function prepareRequesterBatch(
     ) {
       throw changedOwner();
     }
-    // Admission owns the selected partition. Unselected siblings retain their outcomes.
     return { expected, subagent };
   });
 }
 
 function mutateRequesterBatch(
   database: OpenClawStateDatabase,
-  input: Extract<SubagentCompletionMutation, { kind: "requesterWake" | "requesterBatch" }>,
+  params: Extract<SubagentCompletionMutation, { kind: "requesterWake" | "requesterBatch" }>,
 ): SubagentCompletionMutationResult {
-  if (input.committed) {
-    return reconcileRequesterWake(database, input);
+  if (params.committed) {
+    return reconcileRequesterWake(database, params);
   }
-  const batch = prepareRequesterBatch(input);
-  const params =
-    input.kind === "requesterBatch"
-      ? {
-          ...input,
-          outcome: resolveRequesterDeliveryOutcome(
-            batch.map(({ subagent }) => subagent),
-            input.outcome,
-          )!,
-        }
-      : input;
-  const mutations = batch.map(({ expected, subagent }): CompletionMutation => {
+  const batch = prepareRequesterBatch(params);
+  const mutations = batch.map(({ subagent }): CompletionMutation => {
     if (params.kind === "requesterWake") {
       if (params.operation.kind === "requesterDelivery") {
         recordRequesterDelivery(subagent, params.operation.fact);
@@ -317,7 +234,7 @@ function mutateRequesterBatch(
         return { subagent, retire: completeRequesterSettleWakeState(subagent) };
       }
       if (
-        subagent.pauseReason === "sessions_yield" &&
+        isSubagentPausedByYield(subagent) &&
         Boolean(subagent.requesterSettleWake?.pauseNotice) !==
           Boolean(params.operation.state.pauseNotice)
       ) {
@@ -337,51 +254,13 @@ function mutateRequesterBatch(
     }
     const now = params.now;
     if (consumeSubagentPauseNotice(subagent)) {
-      // A notice is one paused member's input, not settlement of its frozen cohort.
-      if (
-        params.outcome.disposition === "intentional_non_delivery" ||
-        params.outcome.reason === "operator_authority_unavailable"
-      ) {
-        subagent.requesterSettleWake = undefined;
-      }
       return { subagent };
     }
-    const changedOwner = () =>
-      new Error("subagent completion owner changed before settlement: " + expected.runId);
-    // Expiry transfers settlement to the wake, including its terminal failure outcome.
-    const settleExpiredDelivery =
-      subagent.delivery?.status === "suspended" && subagent.delivery.suspendedReason === "expiry";
-    let mutation: CompletionMutation = { subagent };
-    if (
-      subagent.pauseReason !== "sessions_yield" &&
-      subagent.expectsCompletionMessage === true &&
-      (["pending", "in_progress"].includes(subagent.delivery?.status ?? "pending") ||
-        (!params.outcome.delivered &&
-          subagent.delivery?.status === "failed" &&
-          subagent.delivery.disposition === "retryable") ||
-        settleExpiredDelivery)
-    ) {
-      if (params.outcome.delivered) {
-        markDelivered(subagent, params.outcome.deliveredAt ?? now);
-      } else {
-        const blocked = prepareBlockedSubagentCompletion(
-          database,
-          {
-            subagent: expected,
-            reason: params.outcome.error ?? params.outcome.reason ?? "requester settle wake failed",
-            disposition: params.outcome.disposition,
-          },
-          now,
-          subagent,
-        );
-        if (!blocked) {
-          throw changedOwner();
-        }
-        mutation = blocked;
-      }
-    }
-    mutation.retire = completeRequesterSettleWakeState(mutation.subagent);
-    return mutation;
+    settleRequesterBatchMemberDelivery(
+      subagent,
+      (params.outcome.delivered ? params.outcome.deliveredAt : undefined) ?? now,
+    );
+    return { subagent, retire: completeRequesterSettleWakeState(subagent) };
   });
   return commitCompletionMutations(database, mutations);
 }
@@ -441,7 +320,7 @@ function reconcileRequesterWake(
       !isDeepStrictEqual(current.killIntent, intended.killIntent) ||
       !isDeepStrictEqual(current.killReconciliation, intended.killReconciliation) ||
       !isDeepStrictEqual(current.requesterSettleWake, intended.requesterSettleWake) ||
-      current.retireAfterRequesterTurn !== intended.retireAfterRequesterTurn ||
+      current.retireAfterSettle !== intended.retireAfterSettle ||
       (params.kind === "requesterBatch" &&
         (!isDeepStrictEqual(current.delivery, intended.delivery) ||
           current.suppressCompletionDelivery !== intended.suppressCompletionDelivery ||
@@ -449,14 +328,11 @@ function reconcileRequesterWake(
     ) {
       throw new Error("Requester wake committed state no longer owns reconciliation");
     }
-    // The completed write is not replayed. Publish current canonical fields so
-    // independent cleanup cannot be overwritten by the older acknowledgement.
     result.records.push(decodeSubagentCompletionRecord(row, expected.cleanupHandled));
   }
   return result;
 }
 
-/** Worker transaction owner supplies the handle and live admission before/after this mutation. */
 export function mutateSubagentCompletionInDatabase(
   database: OpenClawStateDatabase,
   mutation: SubagentCompletionMutation,
@@ -496,8 +372,6 @@ export function mutateSubagentCompletionInDatabase(
         );
       }
       if (delivery.status === "delivered" && delivery.queueId === undefined) {
-        // A marked queue retains producer cleanup after a committed write. Reconcile
-        // the current native row without replaying its write or terminal timestamps.
         return {
           applied: true,
           records: [decodeSubagentCompletionRecord(row, mutation.expected.cleanupHandled)],
@@ -509,12 +383,11 @@ export function mutateSubagentCompletionInDatabase(
       }
       return commitCompletionMutations(database, [{ subagent: mutation.subagent }]);
     }
-    case "block": {
-      const prepared = prepareBlockedSubagentCompletion(
-        database,
-        mutation.params,
+    case "settleInHistory": {
+      const prepared = prepareHistorySettledCompletion(
+        mutation.subagent,
         mutation.now,
-        readSubagentRun(database, mutation.params.subagent.runId),
+        readSubagentRun(database, mutation.subagent.runId),
       );
       return prepared ? commitCompletionMutations(database, [prepared]) : noMutation(false);
     }
@@ -528,8 +401,6 @@ export function mutateSubagentCompletionInDatabase(
       if (!Number.isFinite(marker.killedAt)) {
         return noMutation(false);
       }
-      // A cleanup kill may arrive after execution ended. The current generation,
-      // not timestamp ordering, owns reconciliation of that retired cancellation.
       const current = readSubagentRun(database, expected.runId);
       if (
         !current ||

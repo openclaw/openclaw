@@ -64,6 +64,7 @@ function fixture() {
       NODE_OPTIONS: "--no-warnings",
       OPENCLAW_STATE_DIR: state,
       OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
+      GATEWAY_AUTH_TOKEN_REF: "fixture-activation-token",
       OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: root,
       OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: artifacts,
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION: "2026.9.4",
@@ -101,6 +102,71 @@ function capture(f: ReturnType<typeof fixture>, outcome: "failed" | "passed" = "
   expect(text).not.toContain(privateBody);
   return JSON.parse(text);
 }
+
+it("keeps the terminal activation error after bounded startup output", () => {
+  const f = fixture();
+  write(path.join(f.artifacts, "update.json.settled"), {
+    runId: "failed-first-hop",
+    phase: "finished",
+    status: "failed",
+    reason: `candidate-readiness-refused token=${secret}`,
+  });
+  fs.writeFileSync(
+    path.join(f.artifacts, "pending-activation-launcher.log"),
+    "EARLY_ACTIVATION_TRACE\n" +
+      "startup trace: loading candidate modules\n".repeat(1000) +
+      `Candidate activation failed: token=${secret}\n`,
+  );
+  const report = capture(f);
+  expect(report.logs["update.json.settled"]).toContain("candidate-readiness-refused");
+  const log = report.logs["pending-activation-launcher.log"];
+  expect(log).toContain("Candidate activation failed:");
+  expect(log).not.toContain("EARLY_ACTIVATION_TRACE");
+  expect(Buffer.byteLength(JSON.stringify(log))).toBeLessThanOrEqual(16 * 1024);
+  expect(report.omissions["pending-activation-launcher.log"]).toBe(
+    "redacted output truncated at a complete line (16 KiB)",
+  );
+});
+
+it("publishes sanitized baseline updater output and exit status after conversion fails", () => {
+  const f = fixture();
+  write(path.join(f.artifacts, "baseline-update.json"), {
+    status: "error",
+    reason: "baseline-conversion-refused",
+    token: secret,
+    steps: [
+      {
+        name: "preflight-deps-install",
+        exitCode: 0,
+        stdoutTail: Array(64)
+          .fill(`Installed dependencies: ${"x".repeat(400)}`)
+          .join("\n"),
+      },
+      {
+        name: "preflight-build",
+        exitCode: 1,
+        stderrTail: `Preflight build failed: token=${secret}`,
+      },
+    ],
+  });
+  fs.writeFileSync(
+    path.join(f.artifacts, "baseline-update.err"),
+    `Baseline conversion refused: token=${secret}\n`,
+  );
+  fs.writeFileSync(path.join(f.artifacts, "baseline-update.exit"), "1\n");
+  const report = capture(f);
+  expect(report.logs["baseline-update.json"]).toContain("baseline-conversion-refused");
+  expect(report.logs["baseline-update.err"]).toContain("Baseline conversion refused");
+  expect(report.logs["baseline-update.exit"]).toBe("1\n");
+  const update = JSON.parse(report.logs["baseline-update.json"]);
+  expect(update.steps).toHaveLength(2);
+  expect(update.steps[0].stdoutTail).toContain("Installed dependencies");
+  expect(update.steps[1]).toMatchObject({
+    name: "preflight-build",
+    exitCode: 1,
+    stderrTail: expect.stringContaining("Preflight build failed"),
+  });
+});
 
 it.each([
   { name: "update.json", prefix: "", status: "ok", failure: { exitCode: 1 } },
@@ -1017,6 +1083,8 @@ it("does not reuse sibling or startup observations when an attempt fails before 
     "update-noop.err",
     ...turnLogs,
     ...cronCliLogs,
+    "doctor-lint.json",
+    "doctor-lint.err",
     ...nativeRecoveryLogs,
     "native-assignment-inventory-after-first-hop.json",
     "native-assignment-inventory-before-recovery.json",

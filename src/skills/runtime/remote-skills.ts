@@ -29,7 +29,6 @@ export function remoteConnectionKey(nodeId: string, connId: string): string {
   return `${nodeId}\0${connId}`;
 }
 
-/** Installs the gateway-owned persistent-generation reconciliation boundary. */
 export function setRemoteSkillConnectionReconciler(
   reconcile: (() => ReadonlySet<string> | undefined) | null,
   prepare?: () => Promise<unknown>,
@@ -38,7 +37,6 @@ export function setRemoteSkillConnectionReconciler(
   prepareRemoteSkillConnectionsOwner = prepare;
 }
 
-/** Acquire persistent pairing facts before synchronous remote skill projections. */
 export async function prepareRemoteSkillConnections(): Promise<void> {
   await prepareRemoteSkillConnectionsOwner?.();
 }
@@ -239,8 +237,6 @@ export function mergeRemoteNodeSkillEntries(
         disableModelInvocation: invocation.disableModelInvocation,
       },
       frontmatter: skill.frontmatter,
-      // Node-hosted v1 uses connected node execution as its eligibility boundary.
-      // Gateway-local OS, bin, env, and config probes do not apply to node-owned context.
       invocation,
       disableCommandDispatch: true,
       exposure: {

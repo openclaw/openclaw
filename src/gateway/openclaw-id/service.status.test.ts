@@ -51,7 +51,6 @@ describe("OpenClaw ID link status", () => {
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
-    // A normal persisted update still commits after the rejected remote metadata.
     await claw.authority.recordDiscovery({ mailbox_cursor: "unchanged-authority" });
     expect(claw.authority.current()?.discovery.mailbox_cursor).toBe("unchanged-authority");
     expect((await claw.authority.admittedPeerKeys()).admitted).toContain(claw.w1);
@@ -102,7 +101,7 @@ it("exposes configured and undefined member roles without replacing their opaque
       roles: {
         definitions: {
           guest: {
-            sessions: { others: "view" },
+            sessions: { others: "invited", maxInvitedAccess: "send" },
             agents: "*",
             scopes: ["operator.sessions.read"],
             sandbox: "required",
@@ -118,7 +117,7 @@ it("exposes configured and undefined member roles without replacing their opaque
     const status = await service.linkStatus();
     expect(status).toMatchObject({
       roles: [
-        { name: "guest", defined: true, requiresSandbox: true },
+        { name: "guest", defined: true, requiresSandbox: true, maxInvitedAccess: "send" },
         { name: "operator", defined: true, requiresSandbox: false },
         { name: "removed-role", defined: false, requiresSandbox: false },
         { name: "viewer", defined: true, requiresSandbox: false },
@@ -239,7 +238,10 @@ it("checks each agent's own sandbox image and leaves roles without a sandbox unp
         { name: "operator", requiresSandbox: false },
       ],
     });
-    expect(status.linked ? status.roles[1]?.sandbox : "unlinked").toBeUndefined();
+    const operator = status.linked
+      ? status.roles.find((role) => role.name === "operator")
+      : undefined;
+    expect(operator?.defined ? operator.sandbox : "undefined role").toBeUndefined();
   } finally {
     await service.stop();
   }
@@ -263,7 +265,6 @@ it("names Doctor only for the image Doctor builds", async () => {
   const claw = await linkedClaw();
   const { service } = serviceFor(claw.authority);
   try {
-    // Doctor checks the defaults' custom image, so it would not build this agent's image.
     expect(await service.linkStatus({ includeSandboxReadiness: true })).toMatchObject({
       roles: [
         {

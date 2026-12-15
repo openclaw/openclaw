@@ -8,7 +8,6 @@ import {
   resolveWorkerPlacementSessionRuntimeAsync,
 } from "./placement-session-runtime.js";
 
-/** Prepare inherited model facts; execution and credentials retain their own live authority. */
 export async function prepareWorkerPlacementSessionRuntime(params: {
   cfg: OpenClawConfig;
   entry: SessionEntry;
@@ -28,7 +27,6 @@ export async function prepareWorkerPlacementSessionRuntime(params: {
         parents.set(key, () => metadata.readCurrent());
         return metadata.readCurrent();
       }
-      // A parent model or store-routing change during placement applies on the next preparation.
       const entry = await readWorkerPlacementModelSource(params, key);
       parents.set(key, () => entry);
       return entry;

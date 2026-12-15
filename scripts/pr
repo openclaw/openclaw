@@ -93,7 +93,7 @@ pr_subcommand_classification() {
     ls | workspace | ci-dispatch)
       printf 'advisory\n'
       ;;
-    gc | lock-recover | dependency-cache-recover | dependency-hold-release | tooling-recover | review-transition-recover | review-init | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | review-tests | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-workflow-successor | prepare-publish-for-proof | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-push | prepare-sync-head | prepare-run | merge-verify | merge-run | merge-recover | merge-complete)
+    gc | lock-recover | dependency-cache-recover | dependency-hold-release | tooling-recover | review-transition-recover | worktree-recovery-plan | worktree-recover | review-init | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | review-tests | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-workflow-successor | prepare-publish-for-proof | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-push | prepare-sync-head | prepare-run | merge-verify | merge-run | merge-recover | merge-complete)
       printf 'landing\n'
       ;;
     *) return 1 ;;
@@ -125,6 +125,14 @@ if [ "${1-}" = "--dev-wrapper" ]; then
   shift
 fi
 requested_subcommand="${1-}"
+case "$requested_subcommand" in
+  worktree-recovery-plan | worktree-recover)
+    if ! pr_run_bounded "$GIT_EXEC" --no-lazy-fetch --version >/dev/null 2>&1; then
+      echo "Worktree recovery requires Git with --no-lazy-fetch support (Git 2.45+); check OPENCLAW_PR_GIT." >&2
+      exit 1
+    fi
+    ;;
+esac
 
 is_dependency_recovery_command() {
   case "$requested_subcommand" in dependency-cache-recover | dependency-hold-release) return 0 ;; esac
@@ -140,9 +148,9 @@ pr_read_workflow_successor_request() {
   shift 2
   local binding="" from="" to="" head="" tree="" review="" hosted="" value purpose=""
   while [ "$#" -gt 0 ]; do
-    if [ "$1" = --for-proof ]; then
+    if [ "$1" = --for-proof ] || [ "$1" = --ready-review ] || [ "$1" = --incoming-review ]; then
       [ -z "$purpose" ] || return 2
-      purpose=proof
+      case "$1" in --for-proof) purpose=proof ;; --ready-review) purpose=ready ;; --incoming-review) purpose=incoming ;; esac
       shift
       continue
     fi
@@ -165,10 +173,10 @@ pr_read_workflow_successor_request() {
     [ -n "$tree" ] && [ -n "$review" ] && [ -n "$hosted" ] || return 2
   printf -v PR_WORKFLOW_SUCCESSOR '{"binding":"%s","from":"%s","to":"%s","head":"%s","tree":"%s","review":"%s","hostedHead":"%s"}' \
     "$binding" "$from" "$to" "$head" "$tree" "$review" "$hosted"
-  [ -z "$purpose" ] || PR_WORKFLOW_SUCCESSOR="${PR_WORKFLOW_SUCCESSOR%\}},\"purpose\":\"proof\"}"
+  [ -z "$purpose" ] || PR_WORKFLOW_SUCCESSOR="${PR_WORKFLOW_SUCCESSOR%\}},\"purpose\":\"$purpose\"}"
 }
 pr_read_workflow_successor_request "$@" || {
-  echo "prepare-workflow-successor requires an exact binding, old/new workflow, head, tree, correction review and hosted head." >&2
+  echo "prepare-workflow-successor requires an exact binding, old/new workflow, head, tree, review and hosted head; --incoming-review, --ready-review and --for-proof are exclusive." >&2
   exit 2
 }
 
@@ -240,6 +248,16 @@ if [ "$requested_subcommand" = review-transition-recover ]; then
       exit 2
     }
   PR_WORKFLOW_ADMISSION=review-recovery
+fi
+if [ "$requested_subcommand" = worktree-recovery-plan ] || [ "$requested_subcommand" = worktree-recover ]; then
+  if [ "$requested_subcommand" = worktree-recovery-plan ]; then
+    [ "$#" -eq 3 ] && [[ "${2-}" =~ ^[1-9][0-9]*$ ]] && [ -n "${3-}" ] || exit 2
+  else
+    [ "$#" -eq 6 ] && [[ "${2-}" =~ ^[1-9][0-9]*$ ]] && [ -n "${3-}" ] &&
+      [ "${4-}" = --plan-sha256 ] && [[ "${5-}" =~ ^[0-9a-f]{64}$ ]] &&
+      [ "${6-}" = --confirmed-operator-recovery ] || exit 2
+  fi
+  PR_WORKFLOW_ADMISSION=worktree-recovery
 fi
 pr_read_current_workflow_request() {
   local argument found=0
@@ -328,31 +346,82 @@ try {
     const ref = `refs/openclaw/pr-workflow-bindings/${revision}`;
     const run = args => git(repository, args).toString("utf8").trim();
     const { owner, identity } = repositoryContext();
+    // One fixed inventory serves snapshot creation, final CAS and historical V3 reads.
+    const readyInventory = [
+      ["prep-context.env", "required"], ["pr-meta.json", "required"],
+      ["pr-meta.env", "required"], ["review-mode.env", "required"],
+      ["review.json", "required"], ["prep.env", "required"],
+      ["prepare-push-result.env", "optional"], ["prepare-sync-result.env", "optional"],
+      ["correction-review.json", "absent"], ["correction-incoming-review.json", "absent"],
+      ["pending-proof-acceptance.json", "absent"], ["prepare-baseline.json", "absent"],
+    ];
+    const incomingInventory = [
+      ["review-context.env", "required"],
+      ...readyInventory.map(([name, presence]) => [name,
+        ["prep-context.env", "prep.env", "prepare-push-result.env", "prepare-sync-result.env"].includes(name) ? "absent" : presence]),
+      ["gates.env", "absent"], ["review-transition.json", "absent"],
+    ];
+    const reviewInventory = kind => {
+      if (kind === "ready") return readyInventory;
+      if (kind === "incoming") return incomingInventory;
+      throw new Error("Invalid workflow review kind");
+    };
+    const validateWorkflowReviewSnapshot = (snapshot, facts) => {
+      const inventory = reviewInventory(facts.reviewKind);
+      const rows = snapshot.split("\n");
+      if (rows.length !== inventory.length || facts.head !== facts.hostedHead) {
+        throw new Error("Invalid READY workflow snapshot inventory or candidate");
+      }
+      const values = new Map();
+      for (const [index, [name, presence]] of inventory.entries()) {
+        const [path, value, extra] = rows[index].split(" ");
+        if (path !== `.local/${name}` || extra !== undefined ||
+            (presence === "absent" ? value !== "absent" :
+              !oid.test(value ?? "") && !(presence === "optional" && value === "absent"))) {
+          throw new Error("Invalid READY workflow snapshot inventory");
+        }
+        if (value !== "absent" && run(["cat-file", "-t", value]) !== "blob") {
+          throw new Error("Invalid READY workflow snapshot blob");
+        }
+        values.set(name, value);
+      }
+      const review = JSON.parse(run(["cat-file", "blob", values.get("review.json")]));
+      const meta = JSON.parse(run(["cat-file", "blob", values.get("pr-meta.json")]));
+      if (values.get("review.json") !== facts.review || review.pr?.number !== Number(revision) ||
+          review.pr?.headSha !== facts.head || review.recommendation !== "READY FOR /prepare-pr" || Object.hasOwn(review, "correction") ||
+          meta.number !== Number(revision) || meta.headRefOid !== facts.head || meta.state !== "OPEN") {
+        throw new Error("READY workflow review identity changed");
+      }
+      return values;
+    };
+    const reviewTreeEntries = values => [...values].filter(([, value]) => value !== "absent")
+      .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .map(([name, value]) => `100644 blob ${value}\t${name}`).join("\n");
     const readAt = listing => {
       if (!oid.test(listing)) throw new Error("Invalid workflow binding ref");
       const headers = run(["cat-file", "commit", listing]).split("\n\n", 1)[0].split("\n");
       const parents = headers.filter(line => line.startsWith("parent ")).map(line => line.slice(7));
       const entries = run(["ls-tree", listing]).split("\n");
-      const entryNames = ["binding.json", "review-snapshot"];
-      if (entries.length > entryNames.length || entries.some((entry, index) =>
-          !/^100644 blob [a-f0-9]+\t/.test(entry) || entry.split("\t")[1] !== entryNames[index])) {
-        throw new Error("Invalid workflow binding tree");
-      }
+      if (!/^100644 blob [a-f0-9]+\tbinding\.json$/.test(entries[0])) throw new Error("Invalid workflow binding tree");
       if (Number(run(["cat-file", "-s", `${listing}:binding.json`])) > 4096) throw new Error("Oversized workflow binding");
       const record = JSON.parse(run(["show", `${listing}:binding.json`]));
-      const keys = ["owner", "pr", "repository", "source", "version", ...(record.version === 2 ? ["continuation", "predecessor"] : [])].sort();
+      const entryNames = record.version === 3 ? ["binding.json", "ready-evidence", "review-snapshot"] : ["binding.json", "review-snapshot"];
+      if (entries.length > entryNames.length || entries.some((entry, index) =>
+          !(entryNames[index] === "ready-evidence" ? /^040000 tree [a-f0-9]+\t/ : /^100644 blob [a-f0-9]+\t/).test(entry) ||
+          entry.split("\t")[1] !== entryNames[index])) throw new Error("Invalid workflow binding tree");
+      const keys = ["owner", "pr", "repository", "source", "version", ...([2, 3].includes(record.version) ? ["continuation", "predecessor"] : [])].sort();
       if (JSON.stringify(Object.keys(record).sort()) !== JSON.stringify(keys) ||
-          ![1, 2].includes(record.version) || record.pr !== revision || record.owner !== owner || record.repository !== identity ||
+          ![1, 2, 3].includes(record.version) || record.pr !== revision || record.owner !== owner || record.repository !== identity ||
           !oid.test(record.source) || run(["cat-file", "-t", record.source]) !== "commit") {
         throw new Error("Workflow binding identity mismatch");
       }
       let expectedParents = [record.source];
       let expectedEntryCount = 1;
-      if (record.version === 2) {
+      if ([2, 3].includes(record.version)) {
         const facts = record.continuation;
         if (!oid.test(record.predecessor) || !facts ||
-            JSON.stringify(Object.keys(facts).sort()) !== JSON.stringify(["head", "hostedHead", "review", "snapshot", "tree"]) ||
-            !Object.values(facts).every(value => typeof value === "string" && oid.test(value)) ||
+            JSON.stringify(Object.keys(facts).sort()) !== JSON.stringify(["head", "hostedHead", "review", ...(record.version === 3 ? ["reviewKind"] : []), "snapshot", "tree"]) ||
+            !Object.entries(facts).every(([key, value]) => record.version === 3 && key === "reviewKind" ? ["ready", "incoming"].includes(value) : typeof value === "string" && oid.test(value)) ||
             run(["rev-parse", `${facts.head}^{tree}`]) !== facts.tree ||
             run(["rev-parse", `${listing}:review-snapshot`]) !== facts.snapshot ||
             Number(run(["cat-file", "-s", facts.snapshot])) > 4096) {
@@ -362,11 +431,17 @@ try {
         if (previous.source === record.source) throw new Error("Workflow successor must advance its source");
         run(["merge-base", "--is-ancestor", previous.source, record.source]);
         const snapshot = git(repository, ["cat-file", "blob", facts.snapshot]).toString("utf8");
-        if (!snapshot.split("\n").includes(`.local/correction-review.json ${facts.review}`)) {
+        if (record.version === 3) {
+          const values = validateWorkflowReviewSnapshot(snapshot, facts);
+          if (run(["ls-tree", `${listing}:ready-evidence`]) !== reviewTreeEntries(values)) {
+            throw new Error("READY workflow evidence tree does not match its inventory");
+          }
+        }
+        else if (!snapshot.split("\n").includes(`.local/correction-review.json ${facts.review}`)) {
           throw new Error("Workflow successor review is not retained in its snapshot");
         }
         expectedParents = [...new Set([record.predecessor, record.source, facts.head, facts.hostedHead])];
-        expectedEntryCount = 2;
+        expectedEntryCount = record.version === 3 ? 3 : 2;
       }
       if (JSON.stringify(parents) !== JSON.stringify(expectedParents) || entries.length !== expectedEntryCount) {
         throw new Error("Invalid workflow binding tree");
@@ -380,27 +455,53 @@ try {
       if (!listing) return null;
       return readAt(listing);
     };
-    const isCurrentAdmission = value => value === "1" || value === "review-recovery" || value === "proof-baseline";
+    const isCurrentAdmission = value => value === "1" || value === "review-recovery" || value === "proof-baseline" || value === "worktree-recovery";
     const requireSource = (source, anchor = "refs/remotes/origin/main") => {
       if (!oid.test(source)) throw new Error("Invalid workflow source");
       run(["merge-base", "--is-ancestor", source, anchor]);
     };
+    const workflowClosure = source => {
+      const inventory = run(["show", `${source}:scripts/pr-lib/wrapper-components.txt`]).split("\n");
+      return git(repository, ["ls-tree", "-r", "-z", "--full-tree", source, "--", "scripts/pr", "scripts/pr-lib", ...inventory]);
+    };
     const current = operation === "workflow-history" ? null : read();
-    const requireCurrent = (source, anchor) => {
+    const currentWorkflowAnchor = anchor => {
       const symbolicAnchor = spawnSync(binary, ["-C", repository, "symbolic-ref", "--quiet", anchor], { stdio: "ignore" });
       if (symbolicAnchor.error || symbolicAnchor.signal || symbolicAnchor.status !== 1) {
         throw new Error("Refusing symbolic or unreadable current workflow anchor");
       }
+      return run(["rev-parse", "--verify", `${anchor}^{commit}`]);
+    };
+    const requireCurrent = (source, anchor, admission = "0") => {
+      const checkpoint = currentWorkflowAnchor(anchor);
       if (!current ||
-          source !== run(["rev-parse", "--verify", `${anchor}^{commit}`]) ||
+          (admission !== "proof-baseline" && source !== checkpoint) ||
           !officialOrigin()) {
         throw new Error("Current workflow recovery requires official current main and a retained workflow");
       }
+      if (admission === "proof-baseline") {
+        // Preserve the reviewed operation identity across unrelated main commits;
+        // ancestry and the entire immutable closure still authenticate its code.
+        requireSource(source, anchor);
+        if (!workflowClosure(source).equals(workflowClosure(checkpoint))) {
+          throw new Error("Proof baseline workflow differs from authenticated current main");
+        }
+      }
       requireSource(current.source, anchor);
     };
-    const requireAdmission = (source, anchor = "refs/remotes/origin/main") => {
-      requireCurrent(source, anchor);
+    const requireAdmission = (source, anchor = "refs/remotes/origin/main", admission = "0") => {
+      requireCurrent(source, anchor, admission);
       const outcomeRef = `refs/openclaw/pr-merge-outcomes/${revision}`;
+      if (admission === "worktree-recovery") {
+        const selected = run(["for-each-ref", "--format=%(objectname) %(symref)", outcomeRef]);
+        if (!oid.test(selected)) throw new Error("Missing direct recovery outcome");
+        const outcome = JSON.parse(run(["show", `${selected.trim()}:outcome.json`]));
+        if (outcome.version !== 1 || !["merged", "commented", "complete"].includes(outcome.phase) ||
+            outcome.accepted !== true || !oid.test(outcome.head) || !oid.test(outcome.landed)) {
+          throw new Error("Worktree recovery requires an accepted completed merge");
+        }
+        return;
+      }
       const symbolic = spawnSync(binary, ["-C", repository, "symbolic-ref", "--quiet", outcomeRef], { stdio: "ignore" });
       if (symbolic.error || symbolic.signal || symbolic.status !== 1 ||
           (() => {
@@ -412,14 +513,20 @@ try {
     };
     const requireSuccessor = (source, value, anchor = "refs/remotes/origin/main") => {
       const request = JSON.parse(value);
-      const keys = ["binding", "from", "head", "hostedHead", ...(request.purpose === "proof" ? ["purpose"] : []), "review", "to", "tree"];
+      const keys = ["binding", "from", "head", "hostedHead", ...(["proof", "ready", "incoming"].includes(request.purpose) ? ["purpose"] : []), "review", "to", "tree"];
       if (JSON.stringify(Object.keys(request).sort()) !== JSON.stringify(keys) ||
           !Object.entries(request).every(([key, value]) => key === "purpose" || typeof value === "string" && oid.test(value)) ||
           !current || request.binding !== current.oid || request.from !== current.source ||
           request.to !== source || request.from === source) throw new Error("Workflow successor identity changed");
-      // The common predicate authenticates main and excludes any merge outcome;
-      // it grants none of the separate admin first-admission permissions.
-      requireAdmission(source, anchor);
+      // Fresh main authenticates the selected workflow without replacing the
+      // reviewed destination. This grants no admin first-admission permissions.
+      const checkpoint = currentWorkflowAnchor(anchor);
+      requireAdmission(checkpoint, anchor);
+      requireSource(source, checkpoint);
+      requireSource(current.source, source);
+      if (!workflowClosure(source).equals(workflowClosure(checkpoint))) {
+        throw new Error("Workflow successor differs from authenticated current main");
+      }
       return request;
     };
     const requireRecovery = (source, outcome, replacementHead, anchor = "refs/remotes/origin/main", action = "merge") => {
@@ -449,21 +556,35 @@ try {
         throw new Error("Current workflow recovery requires nonqueue auto retirement, confirmed cancelled auto replacement, or an unaccepted same-head REST admin intent");
       }
     };
-    if (operation === "workflow-history") {
+    if (operation === "workflow-ready-snapshot") {
+      const [worktree, head, tree, review, reviewKind = "ready"] = paths;
+      const snapshot = reviewInventory(reviewKind).map(([name, presence]) => {
+        const path = join(worktree, ".local", name);
+        const stat = lstatSync(path, { throwIfNoEntry: false });
+        if (stat && (!stat.isFile() || stat.isSymbolicLink() || presence === "absent") ||
+            !stat && presence === "required") throw new Error(`Invalid READY evidence: ${name}`);
+        return `.local/${name} ${stat ? git(worktree, ["hash-object", "-w", "--no-filters", "--", path]).toString().trim() : "absent"}`;
+      }).join("\n");
+      if (run(["rev-parse", `${head}^{tree}`]) !== tree) throw new Error("READY candidate tree changed");
+      validateWorkflowReviewSnapshot(snapshot, {head, hostedHead: head, review, reviewKind});
+      process.stdout.write(snapshot);
+    } else if (operation === "workflow-history") {
       const historical = readAt(paths[0]);
       if (historical.source !== paths[1]) throw new Error("Historical workflow source changed");
       process.stdout.write(historical.source);
     } else if (operation === "workflow-successor-select") {
-      const source = run(["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]);
+      const source = JSON.parse(paths[0]).to;
       requireSuccessor(source, paths[0]);
       process.stdout.write(`${current.oid}\t${source}\n`);
     } else if (operation === "workflow-successor-commit") {
       const [source, value, anchor, snapshot, lockRef, lockOid, worktree] = paths;
       const request = requireSuccessor(source, value, anchor);
+      const ordinaryReview = ["ready", "incoming"].includes(request.purpose);
       if (lockRef !== `refs/openclaw/pr-operation-locks/${revision}` || !oid.test(lockOid) ||
           run(["rev-parse", "--verify", lockRef]) !== lockOid || !snapshot || Buffer.byteLength(snapshot) > 4096 ||
-          !snapshot.split("\n").includes(`.local/correction-review.json ${request.review}`) ||
+          !(ordinaryReview || snapshot.split("\n").includes(`.local/correction-review.json ${request.review}`)) ||
           run(["rev-parse", `${request.head}^{tree}`]) !== request.tree) throw new Error("Workflow successor authority changed");
+      if (ordinaryReview) validateWorkflowReviewSnapshot(snapshot, {...request, reviewKind: request.purpose});
       const checkRetained = () => {
         if (realpathSync(git(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).toString().trim()) !== owner ||
             git(worktree, ["rev-parse", "HEAD"]).toString().trim() !== request.head ||
@@ -486,14 +607,18 @@ try {
       };
       checkRetained();
       const snapshotOid = git(repository, ["hash-object", "-w", "--stdin"], snapshot).toString().trim();
-      const record = JSON.stringify({ version: 2, repository: identity, owner, pr: revision, source,
+      const record = JSON.stringify({ version: ordinaryReview ? 3 : 2, repository: identity, owner, pr: revision, source,
         predecessor: current.oid, continuation: { head: request.head, tree: request.tree,
-          hostedHead: request.hostedHead, review: request.review, snapshot: snapshotOid } });
+          hostedHead: request.hostedHead, review: request.review, snapshot: snapshotOid,
+          ...(ordinaryReview ? {reviewKind: request.purpose} : {}) } });
       const blob = git(repository, ["hash-object", "-w", "--stdin"], record).toString().trim();
-      const tree = git(repository, ["mktree"], `100644 blob ${blob}\tbinding.json\n100644 blob ${snapshotOid}\treview-snapshot\n`).toString().trim();
+      // Textual OIDs do not retain objects: V3 links every authoritative blob.
+      const evidenceTree = ordinaryReview ? git(repository, ["mktree"],
+        reviewTreeEntries(validateWorkflowReviewSnapshot(snapshot, {...request, reviewKind: request.purpose})) + "\n").toString().trim() : "";
+      const tree = git(repository, ["mktree"], `100644 blob ${blob}\tbinding.json\n${evidenceTree ? `040000 tree ${evidenceTree}\tready-evidence\n` : ""}100644 blob ${snapshotOid}\treview-snapshot\n`).toString().trim();
       const parents = [...new Set([current.oid, source, request.head, request.hostedHead])];
       const commit = git(repository, ["-c", "commit.gpgsign=false", "commit-tree", tree,
-        ...parents.flatMap(parent => ["-p", parent])], "Native correction workflow successor\n").toString().trim();
+        ...parents.flatMap(parent => ["-p", parent])], `Native ${ordinaryReview ? "READY" : "correction"} workflow successor\n`).toString().trim();
       readAt(commit);
       requireSuccessor(source, value, anchor);
       checkRetained();
@@ -506,7 +631,7 @@ try {
       const [outcome, replacementHead, anchor = "refs/remotes/origin/main"] = paths;
       const selecting = operation.endsWith("-select");
       const source = selecting ? run(["rev-parse", "--verify", `${anchor}^{commit}`]) : paths[3];
-      if (operation.startsWith("workflow-admission-")) requireAdmission(source, anchor);
+      if (operation.startsWith("workflow-admission-")) requireAdmission(source, anchor, paths[5] ?? "0");
       else requireRecovery(source, outcome, replacementHead, anchor, paths[4] ?? "merge");
       process.stdout.write(selecting ? `${current.oid}\t${source}\n` :
         JSON.stringify({ binding: current.oid, from: current.source, to: source }));
@@ -519,7 +644,7 @@ try {
       if (successor) {
         if (bootstrap || outcome || admission !== "0") throw new Error("Conflicting workflow successor selection");
         requireSuccessor(source, successor);
-      } else if (isCurrentAdmission(admission)) requireAdmission(source);
+      } else if (isCurrentAdmission(admission)) requireAdmission(source, undefined, admission);
       else if (outcome) requireRecovery(source, outcome, replacementHead, undefined, action);
       if (!oid.test(source) || (current?.oid ?? "") !== binding || !successor && !isCurrentAdmission(admission) && !outcome && !bootstrap && current && current.source !== source ||
           !/^[1-9][0-9]*$/.test(creator)) throw new Error("Workflow selection changed before handoff");
@@ -539,21 +664,26 @@ try {
       if (readSync(8, bytes, 0, bytes.length, 0) !== bytes.length) throw new Error("Incomplete workflow selection");
       const selection = JSON.parse(bytes.toString("utf8"));
       const [creator, supervisor, outcome = "", replacementHead = "", admission = "0", successor = "", action = "merge"] = paths;
+      if (successor || isCurrentAdmission(admission) || outcome) {
+        // The held selection owns this handoff; another fetch may advance main.
+        // Keep its canonical ancestry below and fresh private-main qualification under lock.
+        currentWorkflowAnchor("refs/remotes/origin/main");
+      }
       if (successor) {
         if (JSON.stringify(selection.successor) !== successor || selection.bootstrap || outcome || admission !== "0") {
           throw new Error("Workflow successor selection changed across handoff");
         }
-        requireSuccessor(selection.source, successor);
+        requireSuccessor(selection.source, successor, selection.source);
       }
       if (isCurrentAdmission(admission)) {
         if (selection.admission !== (admission === "1" ? true : admission) || selection.bootstrap || outcome) throw new Error("Workflow admission selection changed across handoff");
-        requireAdmission(selection.source);
+        requireAdmission(selection.source, selection.source, admission);
       }
       if (outcome) {
         if (JSON.stringify(selection.recovery) !== JSON.stringify({ outcome, replacementHead, action }) || selection.bootstrap) {
           throw new Error("Workflow recovery selection changed across handoff");
         }
-        requireRecovery(selection.source, outcome, replacementHead, undefined, action);
+        requireRecovery(selection.source, outcome, replacementHead, selection.source, action);
       }
       const supervised = selection.creator === supervisor && process.env.OPENCLAW_PR_DEDICATED_PROCESS_GROUP === "1" &&
         process.env.OPENCLAW_PR_LOCK_NOTIFY_FD === "3" && process.env.OPENCLAW_PR_LOCK_SUPERVISOR_PID === supervisor;
@@ -582,13 +712,9 @@ try {
         if (ancestry.error || ancestry.signal || ![0, 1].includes(ancestry.status)) throw new Error("Cannot qualify canonical bootstrap");
         selected = ancestry.status === 0 ? bootstrap : main;
       }
-      const closure = source => {
-        const inventory = run(["show", `${source}:scripts/pr-lib/wrapper-components.txt`]).split("\n");
-        return git(repository, ["ls-tree", "-r", "-z", "--full-tree", source, "--", "scripts/pr", "scripts/pr-lib", ...inventory]);
-      };
       // Loaded helpers belong to the captured bootstrap, even if files move
       // during acquisition. Compare immutable closures before admitting it.
-      if (!closure(bootstrap).equals(closure(selected))) {
+      if (!workflowClosure(bootstrap).equals(workflowClosure(selected))) {
         throw new Error(`Cold workflow source differs from the running canonical wrapper ${bootstrap}; selected source ${selected}`);
       }
       process.stdout.write(selected);
@@ -597,7 +723,7 @@ try {
       if (successor) {
         if (outcome || admission !== "0") throw new Error("Conflicting workflow successor admission");
         requireSuccessor(source, successor, anchor);
-      } else if (isCurrentAdmission(admission)) requireAdmission(source, anchor);
+      } else if (isCurrentAdmission(admission)) requireAdmission(source, anchor, admission);
       else if (outcome) requireRecovery(source, outcome, replacementHead, anchor, action);
       if (!oid.test(source) || (current?.oid ?? "") !== expected || !successor && !isCurrentAdmission(admission) && !outcome && current && current.source !== source) {
         throw new Error("Workflow binding changed before admission");
@@ -780,7 +906,7 @@ pr_read_workflow_binding() {
       local selection_mode=workflow-recovery-select
       [ "${PR_WORKFLOW_ADMISSION:-0}" = 0 ] || selection_mode=workflow-admission-select
       binding=$(pr_batch_wrapper_git "$selection_mode" "$canonical_repo_root" "$PR_WORKFLOW_PR" \
-        "$PR_WORKFLOW_RECOVERY_OUTCOME" "$PR_WORKFLOW_RECOVERY_HEAD" "$PR_WORKFLOW_TRUST_ANCHOR" "" "${PR_WORKFLOW_RECOVERY_ACTION:-merge}") || return 1
+        "$PR_WORKFLOW_RECOVERY_OUTCOME" "$PR_WORKFLOW_RECOVERY_HEAD" "$PR_WORKFLOW_TRUST_ANCHOR" "" "${PR_WORKFLOW_RECOVERY_ACTION:-merge}" "${PR_WORKFLOW_ADMISSION:-0}") || return 1
       IFS=$'\t' read -r PR_WORKFLOW_BINDING_OID PR_WORKFLOW_SOURCE_REVISION <<< "$binding"
       return 0
     fi
@@ -833,7 +959,7 @@ hold_pr_workflow_selection() {
   # FD 8 carries selection; FD 9 remains the archive cleanup owner.
   # Positional reads keep exec/child reentry independent of shared FD offsets.
   exec 8< "$context"
-  rm "$context"
+  rm -f -- "$context"
   OPENCLAW_PR_WORKFLOW_CONTEXT=$(node -e 'const s=require("node:fs").fstatSync(8); process.stdout.write(`${s.dev}:${s.ino}`)') || return 1
   export OPENCLAW_PR_WORKFLOW_CONTEXT
 }
@@ -864,6 +990,11 @@ admit_pr_workflow_binding() {
         return 1
       }
       selected="$main"
+      if [ "${PR_WORKFLOW_ADMISSION:-0}" = proof-baseline ] || [ -n "${PR_WORKFLOW_SUCCESSOR:-}" ]; then
+        # The reviewed request names the selected workflow, not a later tip.
+        # Final admission verifies its ancestry and complete closure against main.
+        selected="$PR_WORKFLOW_SOURCE_REVISION"
+      fi
     elif ! selected=$(pr_batch_wrapper_git workflow-cold-select "$canonical_repo_root" "$1" \
       "$PR_WORKFLOW_SOURCE_REVISION" "$PR_WORKFLOW_BINDING_OID" "$main"); then
       echo "Cold workflow qualification failed; use the admitted source from a qualified checkout. Preserving $qualification_ref." >&2
@@ -1016,7 +1147,7 @@ pr_collect_dependencies() {
   [ "${OPENCLAW_PR_CACHE_COLLECTION_PID:-}" != "$$" ] || return 0
   # Recovery must retain its target and lock-recover needs no Node toolchain.
   case "$requested_subcommand" in
-    workspace | *-recover | dependency-hold-release) ;;
+    workspace | *-recover | worktree-recovery-plan | dependency-hold-release) ;;
     *) node "$1" collect ;;
   esac
   export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
@@ -1046,29 +1177,18 @@ function repository(url, root) {
 
 const { claimCreatedAnchor, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
 const { bindGitInvocation } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
+const { projectDependencyInputs } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
 
 function dependencyKey(rows, tree, audit) {
   let identity = tree;
   if (audit && audit.runtime.platform === process.platform && audit.runtime.arch === process.arch &&
       audit.runtime.modules === process.versions.modules) {
-    const names = rows.map((row) => row.slice(row.indexOf("\t") + 1));
-    const codeInputs = [...audit.files, ...audit.directories];
-    const inputs = rows.filter((row, index) => {
-      const name = names[index];
-      return audit.files.includes(name) ||
-        name === "pnpm-lock.yaml" || name.startsWith("patches/") ||
-        /(?:^|\/)(?:package\.json|\.npmrc|\.pnpmfile\.[cm]js|pnpm-workspace\.yaml)$/.test(name) ||
-        (name.endsWith("/tsconfig.json") && codeInputs.some((input) =>
-          input.startsWith(name.slice(0, -"tsconfig.json".length)))) ||
-        (audit.directories.some((directory) => name.startsWith(`${directory}/`)) &&
-          /\.(?:ts|mts|mjs|js|json)$/.test(name) && !/\.(?:test|spec)\./.test(name));
-    });
+    const { inputs, presence, hasDist } = projectDependencyInputs(rows, audit);
     // Changed executable inputs may read new source paths. Keep the original
     // full-tree contract until their read set (including dependency hooks) is audited.
     const digest = createHash("sha256").update(inputs.join("\0")).digest("hex");
-    if (digest === audit.auditSha256 && !names.some((name) => name.startsWith("dist/"))) {
-      identity = [inputs, audit.presence.map((path) =>
-        names.some((name) => name === path || name.startsWith(`${path}/`)))];
+    if (digest === audit.auditSha256 && !hasDist) {
+      identity = [inputs, presence];
     }
   }
   return createHash("sha256").update(JSON.stringify([
@@ -1532,7 +1652,8 @@ is_supervised_pr_process() {
 # The supervisor changes cwd to the canonical repo. Resolve explicit body and
 # evidence paths relative to the operator's caller before crossing that
 # boundary; do not read them.
-if [ "${1-}" = tooling-recover ] || [ "${1-}" = review-transition-recover ]; then
+if [ "${1-}" = tooling-recover ] || [ "${1-}" = review-transition-recover ] ||
+  [ "${1-}" = worktree-recovery-plan ] || [ "${1-}" = worktree-recover ]; then
   [ "$#" -ge 3 ] || { echo "tooling-recover requires a PR and plan" >&2; exit 2; }
   recovery_plan=$(node -e 'process.stdout.write(require("node:path").resolve(process.argv[1]))' -- "$3") || exit 1
   set -- "$1" "$2" "$recovery_plan" "${@:4}"
@@ -1592,6 +1713,8 @@ Usage:
   scripts/pr dependency-hold-release --dry-run [--anchor <path>]...
   scripts/pr dependency-hold-release <plan.json> --plan-sha256 <SHA256> --confirmed-no-running-tools
   scripts/pr review-transition-recover <PR> <plan> --plan-sha256 <SHA256> --confirmed-operator-recovery
+  scripts/pr worktree-recovery-plan <PR> <new-plan.json>
+  scripts/pr worktree-recover <PR> <plan.json> --plan-sha256 <SHA256> --confirmed-operator-recovery
     Preserve selected unknown file bytes and restore its journaled source; no transition completion or rebind.
     Requires current official-main tooling and the retained checkout. Exclude other writers until reconciliation.
   scripts/pr review-init <PR>
@@ -1606,11 +1729,13 @@ Usage:
   scripts/pr prepare-correction-init <PR>
   scripts/pr prepare-correction-continue <PR> --expected-head <SHA> --expected-tree <OID> --incoming-head <SHA> --incoming-review <OID> --publication-receipt <push|sync> --publication-oid <OID>
   scripts/pr prepare-correction-review-init <PR>
-  scripts/pr prepare-workflow-successor <PR> --expected-binding <OID> --from-workflow <SHA> --to-workflow <SHA> --expected-head <SHA> --expected-tree <OID> --expected-review <OID> --expected-hosted-head <SHA> [--for-proof]
-    Continue an unchanged approved correction with exact current official-main tooling.
+  scripts/pr prepare-workflow-successor <PR> --expected-binding <OID> --from-workflow <SHA> --to-workflow <SHA> --expected-head <SHA> --expected-tree <OID> --expected-review <OID> --expected-hosted-head <SHA> [--for-proof|--ready-review|--incoming-review]
+    Continue an unchanged approved review or preparation with exact current official-main tooling.
     Recover any retained operation lock separately after proving its tools quiescent.
     Preserves source, review and publication facts; archives and invalidates gates before the binding CAS.
-    Does not publish, merge or waive gates. Run ordinary prepare-gates after success.
+    Does not publish, merge or waive gates. Run prepare-run for incoming review, otherwise prepare-gates.
+    --incoming-review requires ordinary READY at the unchanged incoming head, before preparation.
+    --ready-review requires ordinary READY at the same reviewed, prepared and published head.
     --for-proof instead requires the exact typed pending-proof publication review; ordinary gates remain blocked.
   scripts/pr prepare-publish-for-proof <PR>
     Publish an exact signed correction for enumerated proof prerequisites. Keeps NEEDS WORK and unresolved findings.
@@ -1630,8 +1755,13 @@ Usage:
   scripts/pr prepare-run <PR>
   scripts/pr ci-dispatch <PR> [--backend crabbox]
   scripts/pr merge-verify <PR>
-  scripts/pr merge-run <PR> [--auto-merge] [--body-file <path>] [--admin-evidence <path> --confirmed-operator-admin [--current-workflow]]
+  scripts/pr merge-run <PR> [--retain-resources] [--auto-merge] [--body-file <path>] [--admin-evidence <path> --confirmed-operator-admin [--current-workflow]]
     OPENCLAW_PR_MERGE_METHOD=merge|rebase preserves the PR commit series.
+    For a fork PR, default routes verify the exact fork branch/SHA and require the fork to disable
+    auto-delete or enforce deletion protection. Only eligible local resources are cleaned up.
+    --retain-resources keeps the remote branch, native checkout, local PR refs, and workflow binding.
+    It requires ordinary immediate exact-head squash. Only this mode accepts a verified read-only
+    fork merge writer when the setting is omitted, and only with synchronous GraphQL dispatch.
     --auto-merge selects pinned immediate squash for CLEAN, auto for BEHIND/BLOCKED (MERGEABLE only).
     OPENCLAW_PR_GATES_REMOTE=github prepare-run defers required CI to this auto-merge handoff.
     OPENCLAW_PR_AUTO_MERGE=1 is equivalent.
@@ -1643,17 +1773,19 @@ Usage:
     Exact evidence is required; branch-caused failures, security checks, and enforced reviews remain blocking.
     This requires --confirmed-operator-admin and immediate squash without auto-merge.
     Repeated merge-run reconciles retained outcomes; it never retries an uncertain dispatch.
-  scripts/pr merge-recover <PR> <OUTCOME_OID> --confirmed-operator-recovery [--replacement-head <SHA> [--auto-merge]] [--current-workflow] [--merged-head <SHA>] [--cancel-auto [--observed-head <SHA>]] [--body-file <path>] [--legacy-refusal <evidence-directory>] [--pre-dispatch-refusal <evidence-directory>] [--admin-evidence <path> --confirmed-operator-admin]
+  scripts/pr merge-recover <PR> <OUTCOME_OID> --confirmed-operator-recovery [--retain-resources] [--replacement-head <SHA> [--auto-merge]] [--current-workflow] [--merged-head <SHA>] [--cancel-auto [--observed-head <SHA>]] [--body-file <path>] [--legacy-refusal <evidence-directory>] [--pre-dispatch-refusal <evidence-directory>] [--admin-evidence <path> --confirmed-operator-admin]
     Explicitly authorize one new attempt after inspecting the retained outcome and remote history.
+    Version-2 resource-retention outcomes reconcile only; recovery never dispatches a successor.
     Defaults to the retained head; replacement requires an explicitly selected full lowercase 40-character SHA,
     freshly authored exact-head review/preparation and completed CI proof. Standing landing authority covers
     a replacement repairing the same scope; new scope or another method needs authorization. Never rebases automatically.
     Ordinary recovery keeps prior evidence and requires the same method with immediate non-admin admission.
     Paired admin flags permit an explicitly selected head after confirmed auto cancellation, including the retained SHA.
-    They also permit same-head recovery without --replacement-head for the complete known prior-CI REST base-modified HTTP 405 rejection.
+    They also permit same-head recovery for a native fork refusal recorded before dispatch, or the known prior-CI REST base-modified HTTP 405 rejection.
     This reruns current admin admission and retains the original captures; other admin failures remain fenced.
     --current-workflow explicitly selects current official main for cancelled-auto replacement,
-    same-head qualified HTTP 405 admin recovery, or --cancel-auto retirement; the retained binding remains unchanged.
+    qualified same-head admin recovery, or --cancel-auto retirement; the retained binding remains unchanged.
+    Fork admin admission and recovery must be completable by that binding without deleting the contributor branch.
     --replacement-head <SHA> --auto-merge retires an unaccepted prior-CI REST admin intent fenced by a different
     exact current head, then requests ordinary current-head auto-merge. It requires exact-head github_pending
     preparation and all normal required-check gates; it never reuses prior admin evidence.
@@ -1665,7 +1797,10 @@ Usage:
     --merged-head <SHA> records the receipt of an accepted auto request that GitHub merged on a pushed descendant
     head after inspecting the PR timeline. It requires the exact authoritative merged head and never dispatches.
   scripts/pr merge-complete <PR> <OUTCOME_OID> --confirmed-operator-completion
-    Finish a verified merge receipt after cleanup; never dispatches a merge or deletes resources.
+    Finish a verified cleanup or retention receipt; never dispatches a merge or deletes resources.
+    Cleanup never requires a contributor fork branch to be absent.
+    Once a merge using the read-only writer proof is confirmed, another authorized operator can verify
+    the retained fork branch/SHA and local resources and reconcile the existing marker without reposting.
     Posts a first completion comment only from merged; uncertain comment attempts are lookup-only.
 
   --dev-wrapper permits a mismatched local wrapper only for subcommands
@@ -1797,11 +1932,14 @@ main() {
           { [ -n "$gc_worktree" ] || [ "${#gc_artifacts[@]}" -gt 0 ]; } || { usage; exit 2; }
       fi
       ;;
-    tooling-recover | review-transition-recover)
+    worktree-recovery-plan)
+      [ "$#" -eq 2 ] && is_canonical_pr_number "$1" && [ -n "$2" ] || { usage; exit 2; }
+      ;;
+    tooling-recover | review-transition-recover | worktree-recover)
       [ "$#" -eq 5 ] && is_canonical_pr_number "$1" && [ "$3" = --plan-sha256 ] &&
         [[ "$4" =~ ^[0-9a-f]{64}$ ]] &&
         { { [ "$cmd" = tooling-recover ] && [ "$5" = --confirmed-quiescent ]; } ||
-          { [ "$cmd" = review-transition-recover ] && [ "$5" = --confirmed-operator-recovery ]; }; } || { usage; exit 2; }
+          { { [ "$cmd" = review-transition-recover ] || [ "$cmd" = worktree-recover ]; } && [ "$5" = --confirmed-operator-recovery ]; }; } || { usage; exit 2; }
       ;;
     review-tests)
       [ "$#" -ge 2 ] || { usage; exit 2; }
@@ -1811,6 +1949,7 @@ main() {
         [[ "$2" =~ ^[0-9a-f]{40}$ ]] && [ "$3" = --confirmed-operator-completion ] || { usage; exit 2; }
       ;;
     merge-run | merge-recover)
+      local retain_resources=false
       local merge_pr="${1-}" auto_merge=false recovery_oid="" merged_head="" observed_head="" replacement_head="" body_path="" legacy_directory="" cancel_auto=false refusal_directory="" admin_evidence="" confirmed_admin=false
       [ -n "$merge_pr" ] || { usage; exit 2; }
       shift
@@ -1822,6 +1961,11 @@ main() {
       fi
       while [ "$#" -gt 0 ]; do
         case "$1" in
+          --retain-resources)
+            [ "$retain_resources" = false ] || { usage; exit 2; }
+            retain_resources=true
+            shift
+            ;;
           --current-workflow)
             { [ "$cmd" = merge-recover ] && [ -n "$PR_WORKFLOW_RECOVERY_OUTCOME" ]; } ||
               { [ "$cmd" = merge-run ] && [ "${PR_WORKFLOW_ADMISSION:-0}" = 1 ]; } || { usage; exit 2; }
@@ -1973,6 +2117,12 @@ main() {
   fi
 
   case "$cmd" in
+    worktree-recovery-plan)
+      recover_missing_worktree plan "$1" "$2" ""
+      ;;
+    worktree-recover)
+      recover_missing_worktree apply "$1" "$2" "$4"
+      ;;
     review-transition-recover)
       review_transition_recover "$1" "$2" "$4"
       ;;
@@ -2105,7 +2255,7 @@ main() {
       merge_verify "$pr" '{"replacementHead":"","autoMergeRequested":false,"qualifiedRefusal":false,"observation":null}'
       ;;
     merge-run | merge-recover)
-      merge_run "$merge_pr" "$auto_merge" "$recovery_oid" "$replacement_head" "$body_path" "$legacy_directory" "$cancel_auto" "$refusal_directory" "$admin_evidence" "$confirmed_admin" "$merged_head" "$observed_head"
+      merge_run "$merge_pr" "$auto_merge" "$recovery_oid" "$replacement_head" "$body_path" "$legacy_directory" "$cancel_auto" "$refusal_directory" "$admin_evidence" "$confirmed_admin" "$merged_head" "$observed_head" "$retain_resources"
       ;;
     merge-complete)
       merge_complete "$1" "$2"

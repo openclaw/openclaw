@@ -16,9 +16,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-// Exercise the actual CLI entrypoint through archive loading, recovery authentication,
-// Q-owned npm adoption, retained dispatch intent, and the last live authority check.
-// GitHub is fixture transport only; package sealing and publication are not run.
 describe("release readiness consumes receipt-backed recovery", () => {
   it.each([false, true])(
     "dispatches only with current recovery authority (revoked=%s)",
@@ -64,7 +61,6 @@ describe("release readiness consumes receipt-backed recovery", () => {
           publish_openclaw_npm: "true",
           publish_docker_only: "false",
           release_evidence_mode: "full-release-validation",
-          wait_for_clawhub: "true",
         },
         plugins: {
           npm: f.manifest.publicationArtifacts.pluginNpm,

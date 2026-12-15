@@ -1,4 +1,5 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { restoreGoalDraft, storeGoalDraft } from "../../lib/chat/goal-draft.ts";
 import { readHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { outboxPayloadMatchesOwner } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
@@ -58,9 +59,7 @@ export function loadCapturedChatComposerState(
     if (migrated) {
       try {
         writeStore(storage, target, store);
-      } catch {
-        // Migration persistence is best-effort; readable drafts and outboxes remain usable.
-      }
+      } catch {}
     }
     const scopeKey = storedChatOutboxScopeKey(captured);
     const session = store.sessions[scopeKey];
@@ -69,21 +68,21 @@ export function loadCapturedChatComposerState(
       isIncognitoComposerScope(state, captured) &&
       clearStoredComposerDraftInput(session)
     ) {
-      // Retire legacy unsent input, preserving submitted queue entries and the
-      // revision fence used by live pane handoffs.
       try {
         writeStore(storage, target, store);
         notifyStoredChatOutboxChanges();
-      } catch {
-        // Even unavailable storage must not restore private unsent input.
-      }
+      } catch {}
     }
     rememberDraftRevision(storage, target.key, scopeKey, session?.draftRevision);
     const revisions = readDraftRevisionState(storage, target.key, scopeKey, session?.draftRevision);
     const draft = normalizeChatComposerDraft(session?.draft ?? "");
     if (
       !session ||
-      (!draft && !session.goalMode && !session.replyTarget && !session.queue?.length)
+      (!draft &&
+        session.draftAttachmentVersion === undefined &&
+        !session.goalMode &&
+        !session.replyTarget &&
+        !session.queue?.length)
     ) {
       return { snapshot: null, revisions };
     }
@@ -91,9 +90,10 @@ export function loadCapturedChatComposerState(
       revisions,
       snapshot: {
         draft,
-        ...(session.draftMentions ? { mentions: session.draftMentions } : {}),
-        ...(session.goalMode ? { goalMode: session.goalMode } : {}),
-        ...(session.replyTarget ? { replyTarget: session.replyTarget } : {}),
+        attachmentVersion: session.draftAttachmentVersion,
+        mentions: session.draftMentions,
+        goalMode: restoreGoalDraft(session),
+        replyTarget: session.replyTarget,
         queue: (session.queue ?? [])
           .filter((item) => outboxPayloadMatchesOwner(state, item))
           .map((item) => serializeQueueItemForScope(item, captured))
@@ -128,8 +128,6 @@ export function captureChatComposerReplacement(
 ): () => boolean {
   const scope = resolveUiConversationIdentity(state, sessionKey, agentId);
   const { revisions } = loadCapturedChatComposerState(state, scope);
-  // Without browser storage, independent live composers have no shared draft
-  // to overwrite; the same owner ledger still fences that pane's replacements.
   return captureDraftReplacement(
     getSafeSessionStorage() ?? state,
     storageTargetForComposer(state).key,
@@ -147,6 +145,14 @@ export function loadChatComposerState(
     state,
     resolveUiConversationIdentity(state, sessionKey, agentIdOverride),
   );
+}
+
+export function draftMetadata(
+  mentions?: ChatComposerPersistOptions["mentions"],
+  goalMode?: ChatComposerPersistOptions["goalMode"],
+  replyTarget?: ChatComposerPersistOptions["replyTarget"],
+) {
+  return JSON.stringify([mentions ?? [], goalMode, replyTarget]);
 }
 
 export function persistCapturedChatComposerStateResult(
@@ -186,15 +192,17 @@ export function persistCapturedChatComposerStateResult(
       draft,
       Object.hasOwn(options, "mentions") ? options.mentions : state.chatMentions,
     );
+    const attachmentVersion = incognito ? undefined : options.attachmentVersion;
+    const metadata = draftMetadata(mentions, goalMode, replyTarget);
     const matchesDraftMetadata = (saved: typeof session) =>
-      JSON.stringify(saved?.draftMentions ?? []) === JSON.stringify(mentions ?? []) &&
-      JSON.stringify(saved?.goalMode ?? null) === JSON.stringify(goalMode ?? null) &&
-      JSON.stringify(saved?.replyTarget ?? null) === JSON.stringify(replyTarget ?? null);
+      saved?.draftAttachmentVersion === attachmentVersion &&
+      draftMetadata(
+        saved?.draftMentions,
+        restoreGoalDraft(saved ?? undefined),
+        saved?.replyTarget,
+      ) === metadata;
     const storedDraftRevision = session?.draftRevision;
     rememberDraftRevision(storage, target.key, storeSessionKey, storedDraftRevision);
-    // Draft-only rows are bounded and may evict a clear tombstone. Retain the
-    // seen revision while this tab is alive so an older failed write cannot
-    // treat an evicted scope as revision zero and resurrect stale input.
     const { committed: committedDraftRevision, latestAttempt: newestDraftAttempt } =
       readDraftRevisionState(storage, target.key, storeSessionKey, storedDraftRevision);
     const draftRevision = options.draftRevision ?? nextDraftRevision(newestDraftAttempt);
@@ -202,15 +210,12 @@ export function persistCapturedChatComposerStateResult(
       return "conflict";
     }
     const storedDraft = normalizeChatComposerDraft(session?.draft ?? "");
-    // Draft interpretation shares the text revision; a retry cannot turn an objective into a command.
     const sameDraft = storedDraft === draft && matchesDraftMetadata(session);
     const expectedDraftRevision = options.expectedDraftRevision;
     const committedMatchesExpected =
       expectedDraftRevision === undefined ||
       committedDraftRevision === expectedDraftRevision ||
       (storedDraftRevision === draftRevision && sameDraft);
-    // Reserve every accepted attempt before touching storage. A newer failed
-    // edit or clear must fence out older pane fallbacks when capacity recovers.
     if (
       !committedMatchesExpected ||
       draftRevision < newestDraftAttempt ||
@@ -221,11 +226,12 @@ export function persistCapturedChatComposerStateResult(
     rememberDraftAttempt(storage, target.key, storeSessionKey, draftRevision);
     store.sessions[storeSessionKey] = {
       ...(captured.awaitingDefaults ? { awaitingDefaults: true as const } : {}),
-      ...(draft ? { draft } : {}),
-      ...(mentions ? { draftMentions: mentions } : {}),
-      ...(goalMode ? { goalMode } : {}),
+      draft: draft || undefined,
+      draftMentions: mentions,
+      ...storeGoalDraft(goalMode),
       ...(replyTarget ? { replyTarget: { ...replyTarget } } : {}),
       draftRevision,
+      draftAttachmentVersion: attachmentVersion,
       ...(session?.queue?.length ? { queue: session.queue } : {}),
       updatedAt: Date.now(),
     };
@@ -236,12 +242,7 @@ export function persistCapturedChatComposerStateResult(
       (persisted.draft ?? "") === draft &&
       matchesDraftMetadata(persisted)
     ) {
-      // Notify only on presence transitions: sidebar draft indicators consume
-      // presence, and content-only notifies would let projection subscribers
-      // re-persist a stale pane over a newer draft (route-fallback invariant).
       notifyDraftPresence({ ...session, draft: storedDraft }, { draft, goalMode, replyTarget });
-      // Subscribers can reveal private-session metadata while the controller's
-      // reentrancy guard defers its next write. Retire that captured scope now.
       if (
         !incognito &&
         isChatComposerOwnerCurrent(state, owner) &&
@@ -251,12 +252,8 @@ export function persistCapturedChatComposerStateResult(
       }
       return "persisted";
     }
-    // Retention limits can make a successful storage write omit this draft.
-    // Only a same/newer revision is a concurrency conflict; a missing or older
-    // row remains retryable as a storage-capacity failure.
     return (persisted?.draftRevision ?? 0) >= draftRevision ? "conflict" : "storage-failed";
   } catch {
-    // Best-effort only: quota and privacy-mode storage errors should not break chat.
     return "storage-failed";
   }
 }

@@ -56,7 +56,7 @@ const nativeExit = {
   promiseCallbackRanWhileBlocked: false,
 };
 const cases = [
-  { ending: "reference-liveness", activeCompleted: true },
+  { ending: "reference-liveness", activeCompleted: true, activeCaptureCompleted: true },
   ...(["close-live-worker", "close-owner-retry"] as const).map((ending) =>
     Object.assign({ ending }, trueFields("refusedSourceUsable retryJoined freshSourceUsable")),
   ),
@@ -197,8 +197,6 @@ it("keeps the supervisor usable after resource attachment and worker entry failu
   const types = (id: number) =>
     supervisor.replies.filter((reply) => reply.id === id).map((reply) => reply.type);
   const task = new MessageChannel();
-  // Deliberately malformed: production endpoints are strings, but net.connect throws
-  // ERR_SOCKET_BAD_PORT synchronously for an out-of-range numeric port.
   const attachment = {
     endpoint: 70_000,
     secret: "synthetic",
@@ -259,7 +257,10 @@ it("retains an independent resource after completed execution source close", asy
     successor = await captureRetainedNativeWorkerSource({
       runtimeGeneration: undefined,
     }).captureIndependentResource(moduleUrl);
-    await resource.close();
+    const closing = resource.close();
+    resource.unref();
+    expect(resource.port.hasRef()).toBe(true);
+    await closing;
     const successorReply = once(successor.port, "message");
     successor.port.postMessage("successor-custody", []);
     expect(await successorReply).toEqual(["successor-custody"]);
@@ -294,9 +295,7 @@ it("replaces failed retained broker authority after completed source close", asy
   resource.port.postMessage("exit", []);
   await lost;
   failed = true;
-  // Transport loss is not a fabricated native-close receipt for the old claim.
   await expect(resource.close()).rejects.toThrow();
-  // Attachment loss can precede broker IPC disconnect; replacement requires sealed admission.
   await expect
     .poll(() => readGlobalSingleton(NATIVE_WORKER_LIFETIMES_KEY))
     .toMatchObject({
@@ -313,13 +312,15 @@ it("replaces failed retained broker authority after completed source close", asy
 });
 
 it("selects a fresh broker after native disconnect before its callback runs", async () => {
-  const createBroker = spawnBroker.createSpawnBrokerHost;
-  const brokers: spawnBroker.SpawnBrokerHost[] = [];
-  const factory = vi.spyOn(spawnBroker, "createSpawnBrokerHost").mockImplementation((options) => {
-    const broker = createBroker(options);
-    brokers.push(broker);
-    return broker;
-  });
+  const createBroker = spawnBroker.createAttachmentBrokerHost;
+  const brokers: ReturnType<typeof createBroker>[] = [];
+  const factory = vi
+    .spyOn(spawnBroker, "createAttachmentBrokerHost")
+    .mockImplementation((brokerUrl) => {
+      const broker = createBroker(brokerUrl);
+      brokers.push(broker);
+      return broker;
+    });
   await using cleanup = new AsyncDisposableStack();
   cleanup.defer(() => {
     factory.mockRestore();
@@ -341,7 +342,6 @@ it("selects a fresh broker after native disconnect before its callback runs", as
   await closeDefaultRetainedNativeWorkerSource();
   const broker = brokers[0];
   assert.ok(broker);
-  // Observe the real child; do not fabricate a disconnected flag or callback.
   const native: unknown = Reflect.get(broker, "process");
   assert.ok(native instanceof ChildProcess);
   let callbackDelivered = false;

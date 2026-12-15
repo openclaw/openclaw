@@ -13,7 +13,6 @@ const otherSessionKey = "agent:main:composer-seams-other";
 const DRAFT = "first draft";
 const PROPOSED = "A rewritten draft.";
 
-// An icon composer action runs a host task: working with steps, then a proposal or a failure.
 const fixture = `export default { id: "composer-fixture", activate(host) {
   const proof = globalThis.composerProof = { outcomes: [], runs: 0, mode: "propose" };
   host.ui.registerAction({
@@ -133,7 +132,6 @@ async function open(page: Page) {
   return { gateway, textarea };
 }
 
-// Globals the fixture plugin and the mock Gateway install in the page.
 type ComposerProofWindow = Window & {
   composerProof?: {
     finish?: () => boolean;
@@ -167,7 +165,6 @@ suite.define(() => {
       const action = lead.getByRole("button", { name: "Rewrite", exact: true });
       await action.waitFor();
       expect(await action.getAttribute("aria-pressed")).toBe("false");
-      // Idle: no card and no text action bar above the composer.
       expect(await page.locator(".chat-footer__context").isVisible()).toBe(false);
       await action.click();
       const card = page.locator('.agent-chat__composer-task[data-state="working"]');
@@ -299,20 +296,44 @@ suite.define(() => {
     });
   });
 
-  it("hides toolbar actions in the resting phone composer, like its other controls", async () => {
+  it("groups phone toolbar actions by plugin and keeps the invoked task alive after closing +", async () => {
     const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
     await suite.withPage(phone, async ({ page }) => {
       const { textarea } = await open(page);
-      const action = page.getByRole("button", { name: "Rewrite", exact: true });
+      const plus = page.getByRole("button", { name: "Add attachment" });
+      const group = page.getByRole("menuitem", { name: "Composer fixture", exact: true });
+      await page.route("**/__openclaw__/plugin-icon/composer-fixture", (route) =>
+        route.fulfill({ path: "extensions/knowledge/assets/icon.png", contentType: "image/png" }),
+      );
       await textarea.fill("");
-      // An outside pointer action ends editing and selects the one-line layout.
       await page.mouse.click(100, 80);
-      const shell = page.locator('.agent-chat__composer-shell[data-composer-resting="true"]');
-      await shell.waitFor();
-      // A shown action would fall to its own row under the one-line composer.
-      expect(await action.isVisible()).toBe(false);
+      await page.locator('.agent-chat__composer-shell[data-composer-resting="true"]').waitFor();
+      await plus.click();
+      const artwork = group.locator("img");
+      await expect
+        .poll(() =>
+          artwork.evaluate((image) => image instanceof HTMLImageElement && image.naturalWidth > 0),
+        )
+        .toBe(true);
+      await group.click();
+      expect(
+        await page.getByRole("menuitem", { name: "Insert rewrite", exact: true }).isDisabled(),
+      ).toBe(true);
+      await page.keyboard.press("Escape");
       await textarea.fill(DRAFT);
-      await expect.poll(() => action.isVisible()).toBe(true);
+      expect(await page.locator(".agent-chat__composer-action").count()).toBe(0);
+      await plus.click();
+      await group.click();
+      expect(
+        await page.getByRole("menuitem", { name: "Insert rewrite", exact: true }).isEnabled(),
+      ).toBe(true);
+      await page.getByRole("menuitem", { name: "Rewrite", exact: true }).click();
+      await page.locator('.agent-chat__composer-task[data-state="working"]').waitFor();
+      expect(await plus.getAttribute("aria-expanded")).toBe("false");
+      await finish(page);
+      await page.getByRole("button", { name: "Use", exact: true }).click();
+      await expect.poll(() => textarea.inputValue()).toBe(PROPOSED);
+      expect(await sendCount(page)).toBe(0);
     });
   });
 
@@ -392,12 +413,10 @@ suite.define(() => {
       await expect.poll(() => working.count()).toBe(0);
       await go(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       await working.getByText("Resuming").waitFor();
-      // The clock continues from the original start, not from the return.
       await working.getByText(/^1m 0\ds$/).waitFor();
       await page.waitForFunction(() =>
         (window as unknown as ComposerProofWindow).composerProof?.finishResume?.(),
       );
-      // The other chat's pane stays mounted, hidden; the result lands in this chat's composer.
       const shown = page.locator(".agent-chat__composer-combobox textarea:visible");
       await expect.poll(() => shown.inputValue()).toBe(PROPOSED);
     });
@@ -425,7 +444,6 @@ suite.define(() => {
           { key: otherSessionKey, kind: "direct", label: "Second", updatedAt: 1 },
         ],
       });
-      // In-app navigation keeps the pane and its composer state; only the chat changes.
       const other = controlUiSessionUrl(suite.server.baseUrl, otherSessionKey);
       await page.evaluate((url) => {
         history.pushState(null, "", url);

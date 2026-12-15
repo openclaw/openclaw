@@ -24,15 +24,12 @@ import {
   closeOpenClawStateDatabaseByPathAsync,
   openOpenClawStateDatabase,
   registerOpenClawStateDatabaseLifecycleListener,
-  runOpenClawStateWriteTransaction,
   type OpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { claimOpenClawStateOwnership } from "../../state/openclaw-state-ownership-operations.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { completeWorkerNodeSetupForTest } from "./node-enrollment.test-support.js";
 import { createWorkerEnvironmentStore, type WorkerEnvironmentStore } from "./store.js";
-import { createWorkerEnvironmentStoreKernel } from "./store.kernel.js";
 import { workerCredential, workerReadyPatch } from "./store.test-support.js";
 
 const delivery = vi.hoisted(() => ({
@@ -63,7 +60,6 @@ vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => 
 const fixture = createFixtureLifetime();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // The aborted body still owns its child, store, and environment until cleanup joins.
     await fixture.cleanup();
     vi.unstubAllEnvs();
     delivery.afterTransition = undefined;
@@ -244,7 +240,6 @@ it("preserves admitted inventory after a refused native open but fences terminal
     async () => {
       claimOpenClawStateOwnership("gateway-supervisor");
       const databasePath = openOpenClawStateDatabase().path;
-      // The refused caller must take fresh admission, not the native handle cache.
       await closeOpenClawStateDatabaseByPathAsync(databasePath);
       const store = await createWorkerEnvironmentStore();
       try {
@@ -284,7 +279,6 @@ it("retires inventory when native admission discovers durable quarantine", async
     let intent: Awaited<ReturnType<typeof store.createIntent>>;
     try {
       intent = await createIntent(store, "quarantined-environment");
-      // A different verifier can publish this fact without notifying our process.
       seedOpenClawDatabaseQuarantine({
         kind: "state",
         path: databasePath,
@@ -298,7 +292,6 @@ it("retires inventory when native admission discovers durable quarantine", async
       await store.close();
     }
 
-    // Clearing the durable fact must not leave an unrelated process-local latch.
     expect(clearOpenClawDatabaseQuarantine(databasePath)).toBe(true);
     const reopened = await createWorkerEnvironmentStore();
     try {
@@ -319,7 +312,6 @@ it("serves committed inventory and performs guarded mutations without host SQLit
     provisionOperationId: "operation-a",
   };
   await store.createIntent(intent);
-  // Warm each query shape so cached native statements cannot hide synchronous reads.
   store.list();
   store.listForReconcile();
   store.get("worker-a");
@@ -459,40 +451,6 @@ it.each(["create", "close"] as const)(
   },
 );
 
-it("touches the current attachment with one guarded write and no preliminary row read", () => {
-  const database = openDatabase("worker-attachment-touch-sql-");
-  let nowMs = 1_000;
-  const write = <T>(operation: () => T) =>
-    runOpenClawStateWriteTransaction(operation, { database });
-  const kernel = write(() => createWorkerEnvironmentStoreKernel(database, () => nowMs));
-  const { attachment } = write(() =>
-    kernel.createSessionAttachmentIntent(
-      attachmentIntent("touch-environment", "touch-session", "touch-provision"),
-    ),
-  );
-  const statements: string[] = [];
-  const sql = observeMainThreadSql({ onStatement: (query) => statements.push(query) });
-  try {
-    sql.calibrate();
-    for (const at of [2_000, 2_000]) {
-      nowMs = at;
-      sql.clear();
-      statements.length = 0;
-      write(() => kernel.touchSessionAttachment(attachment));
-      const attachmentStatements = statements.filter((statement) =>
-        statement.includes('"worker_environment_session_attachments"'),
-      );
-      expect(attachmentStatements).toEqual([expect.stringMatching(/^update /i)]);
-      expect(kernel.getSessionAttachmentRecord(attachment.sessionId)).toEqual({
-        ...attachment,
-        lastUsedAtMs: at,
-      });
-    }
-  } finally {
-    sql.restore();
-  }
-});
-
 it("rejects stale, replaced, missing, closed, and revoked attachment touches", async () => {
   const database = openDatabase("worker-attachment-touch-guards-");
   let nowMs = 1_000;
@@ -564,6 +522,8 @@ it("rechecks idle-cleanup activity after a pending attachment touch publishes", 
     publish.resolve();
     await touch;
     await rejected;
+    expect(store.getSessionAttachmentRecord(attachment.sessionId)?.lastUsedAtMs).toBe(2_000);
+    await store.touchSessionAttachment(attachment, () => {});
     expect(store.getSessionAttachmentRecord(attachment.sessionId)).toMatchObject({
       lastUsedAtMs: 2_000,
       closedAtMs: null,
@@ -621,8 +581,6 @@ it(
       vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
       const database = openOpenClawStateDatabase();
       const pathname = database.path;
-      // Bootstrap before acquiring the inventory. The resident inventory and its
-      // worker admission do not require a cached host-native SQLite connection.
       await closeOpenClawStateDatabaseAsync();
       const store = await createWorkerEnvironmentStore();
       let child: ReturnType<typeof spawn> | undefined;

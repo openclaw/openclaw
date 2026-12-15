@@ -65,7 +65,6 @@ it.each(["tunnel", "local_operator"] as const)(
           invite_id: null,
         }),
       );
-      // A forged grant is refused on its signature before any engine probe runs.
       spawnCommand.mockClear();
       expect(
         await service.submitStatement(
@@ -180,12 +179,12 @@ it.each(["initial load", "queued import"])(
     const owner = createOpenClawIdAuthority(
       {
         ...base,
-        async write(next, assertCurrent) {
+        async write(next, assertCurrent, roles) {
           if (pause && next.member_profile_roles?.member) {
             reached.resolve();
             await resume.promise;
           }
-          await base.write(next, assertCurrent);
+          await base.write(next, assertCurrent, roles);
         },
       },
       () => enabled,
@@ -248,12 +247,12 @@ it("commits a started profile role change after deletion and reports its undefin
   let pause = false;
   const claw = await linkedClaw({
     ...base,
-    write: async (next, assertCurrent) => {
+    write: async (next, assertCurrent, roles) => {
       if (pause) {
         reached.resolve();
         await resume.promise;
       }
-      await base.write(next, assertCurrent);
+      await base.write(next, assertCurrent, roles);
     },
   });
   const { service, effects } = serviceFor(claw.authority);

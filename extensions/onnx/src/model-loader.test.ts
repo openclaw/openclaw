@@ -115,7 +115,6 @@ describe("ONNX resident model cache", () => {
       expect(release).not.toHaveBeenCalled();
       expect(create).toHaveBeenCalledOnce();
 
-      // A valid replacement still releases the resident before creating another session.
       create.mockImplementationOnce(async () => {
         expect(release).toHaveBeenCalledOnce();
         return { release: vi.fn(), run };

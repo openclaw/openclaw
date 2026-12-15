@@ -70,10 +70,10 @@ export async function mount(
   return panel;
 }
 
-export function open(panel: Panel, url = itemUrl(1), trigger?: HTMLElement, newTab = false) {
+export function open(panel: Panel, url: string | null = itemUrl(1), trigger?: HTMLElement) {
   panel.handleToggleRequest(
     new CustomEvent(LINK_READER_PANEL_TOGGLE_EVENT, {
-      detail: { url, open: true, trigger, newTab },
+      detail: url === null ? { open: true, newTab: true } : { url, open: true, trigger },
       cancelable: true,
     }),
   );
@@ -95,7 +95,6 @@ export async function expectTitle(panel: Panel, title: string) {
 export function setupLinkReaderPanelTests() {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createStorageMock());
-    // Section selection owns these requests; no viewport preload is admitted here.
     vi.stubGlobal(
       "IntersectionObserver",
       class extends IntersectionObserver {

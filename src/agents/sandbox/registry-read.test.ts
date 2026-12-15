@@ -14,6 +14,7 @@ import * as sqliteQueries from "../../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
+import { defaultRuntime } from "../../runtime.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -181,7 +182,6 @@ describe("registry race safety", () => {
       expect(() => assertRetirementCurrent(kind, selected!)).toThrow("generation changed");
       const [replacement] = (await read()).entries;
       expect(assertRetirementCurrent(kind, replacement!)).toBeUndefined();
-      // A superseded worker receipt leaves the generation unknown until it is read again.
       const observe = admission.observeSqliteWorkerCommittedFacts;
       vi.spyOn(admission, "observeSqliteWorkerCommittedFacts").mockImplementation(
         (owner, listener) =>
@@ -291,6 +291,39 @@ describe("registry race safety", () => {
     ]);
     expect(new Set(publications.map((receipt) => receipt.source.identity)).size).toBe(1);
     calls.expectIdle();
+  });
+
+  it("fences expired Docker generations even when the CLI is missing", async () => {
+    const { runSandboxPrune } = await import("./prune.js");
+    using owner = acquireSandboxGatewayOwner(fixture.root);
+    setRuntimeConfigSnapshot({ agents: { defaults: { sandbox: { mode: "off" } } } });
+    const entries = (["ready", "pending", "removing"] as const).map((runtimeState) =>
+      containerEntry({
+        containerName: runtimeState,
+        sessionKey: `agent:main:${runtimeState}`,
+        backendId: "docker",
+        runtimeState,
+        workspaceDir: fixture.root,
+      }),
+    );
+    for (const entry of entries) {
+      await updateRegistry(entry);
+    }
+    vi.stubEnv("PATH", fixture.make("no-docker-"));
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    const cursor = {};
+    for (let pass = 0; pass < 2; pass++) {
+      await runSandboxPrune(owner.assertCurrent, cursor);
+      for (const entry of entries) {
+        await expectEntry(entry.containerName, {
+          runtimeState: entry.runtimeState === "pending" ? "removing-pending" : "removing",
+        });
+        await expect(reserveEntry(entry)).rejects.toThrow("is being removed");
+      }
+    }
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("Sandbox maintenance deferred:"),
+    );
   });
 
   it("preserves a runtime whose activity advanced after the prune scan", async () => {
@@ -538,7 +571,6 @@ describe("registry race safety", () => {
       const entry = browserEntry({ containerName: "browser-x" });
       await updateBrowserRegistry(entry);
       await updateRegistry(containerEntry({ containerName: "browser-x" }));
-      // Neither call is awaited: removal must follow the already accepted activity write.
       const updatePromise = updateBrowserRegistry({ ...entry, lastUsedAtMs: 2 });
       const removePromise =
         removal === "name"
@@ -599,6 +631,13 @@ it.each(["cached", "fresh"])(
 
 it("lists persisted sandbox runtime state through the actual CLI without parent SQLite", async () => {
   await seed();
+  const retained = containerEntry({
+    containerName: "retained",
+    backendId: "docker",
+    runtimeState: "removing",
+  });
+  await updateRegistry(retained);
+  vi.stubEnv("PATH", fixture.make("no-docker-"));
   setRuntimeConfigSnapshot({});
   const restore = registerSandboxBackend("fixture", {
     factory: async () => {
@@ -617,7 +656,10 @@ it("lists persisted sandbox runtime state through the actual CLI without parent 
   try {
     await sandboxListCommand({ browser: false, json: true }, runtime);
     expect(JSON.parse(runtime.log.mock.calls[0]?.[0])).toEqual({
-      containers: [{ ...listedContainer, running: true, imageMatch: true }],
+      containers: [
+        { ...listedContainer, running: true, imageMatch: true },
+        expect.objectContaining({ ...retained, running: null, imageMatch: null }),
+      ],
       browsers: [],
     });
     expect(calls.count()).toBe(0);
