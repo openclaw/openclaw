@@ -394,8 +394,20 @@ describe("ManagedWorktreeService garbage collection", () => {
       }
       await updateRegistryWorktree(env, record.id, { removedAt: now });
       await fs.writeFile(path.join(retired, "edits"), "not captured");
-      expect((await service.gc()).orphansDeleted).toBe(0);
+      const result = await service.gc({ retryDeferred: true });
+      expect(result.orphansDeleted).toBe(0);
       expect(await fs.readFile(path.join(retired, "edits"), "utf8")).toBe("not captured");
+      expect(result.retiredCheckoutPaths).toEqual([retired]);
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          stage: "orphans",
+          outcome: "deferred",
+          id: retired,
+          reason: expect.stringContaining(
+            state === "registered" ? "Git still lists" : "repository identity changed",
+          ),
+        }),
+      );
     },
   );
 

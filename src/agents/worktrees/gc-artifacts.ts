@@ -23,8 +23,8 @@ import {
 import {
   createOrphanPathProtection,
   defaultWorktreeRootKey,
-  isUnregisteredRetiredCheckout,
   retiredCheckoutName,
+  retiredCheckoutProtectionReason,
   retiredCheckoutRecordId,
   worktreePathKey,
 } from "./orphan-paths.js";
@@ -266,6 +266,7 @@ export async function collectRetiredWorktreeArtifacts({
             progress.error("orphans", error, repoRoot);
           }
         }
+        const reportedPaths = new Set(progress.result.retiredCheckoutPaths);
         const remaining = new Map<string, Map<string, string>>();
         for (const record of expired) {
           beforeRemoval();
@@ -296,6 +297,9 @@ export async function collectRetiredWorktreeArtifacts({
               }
               const leftover = siblings.get(record.id);
               if (leftover) {
+                if (reportedPaths.has(leftover)) {
+                  continue;
+                }
                 progress.result.retiredCheckoutPaths.push(leftover);
                 progress.record(
                   "snapshots",
@@ -510,15 +514,20 @@ async function reconcileOrphans(
           if (!stat.isDirectory() || stat.dev !== source.dev || stat.ino !== source.ino) {
             throw new Error("Orphan removal root changed during planning; directory preserved");
           }
-          if (
-            retirement
-              ? !(await isUnregisteredRetiredCheckout(original, retirement, custom, {
-                  signal: allocation.signal,
-                  beforeRun: allocation.commitGuard,
-                  lowerPriority: true,
-                }))
-              : await worktreePathExists(path.join(original, ".git"))
-          ) {
+          if (retirement) {
+            const reason = await retiredCheckoutProtectionReason(original, retirement, custom, {
+              signal: allocation.signal,
+              beforeRun: allocation.commitGuard,
+              lowerPriority: true,
+            });
+            if (reason) {
+              if (!custom) {
+                progress.result.retiredCheckoutPaths.push(original);
+                progress.record("orphans", "deferred", reason, original);
+              }
+              return null;
+            }
+          } else if (await worktreePathExists(path.join(original, ".git"))) {
             return null;
           }
           if (getConfig?.().worktreeRoot !== configuredRoot) {

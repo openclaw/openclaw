@@ -1090,7 +1090,9 @@ unrelated checkout doesn't stop the sweep.
 In the default root, a retired directory with a worktree ID needs a matching
 removed record in the same parent, even when the worker already removed `.git`.
 Cleanup verifies the repository and checks that Git lists neither the original
-nor the retired path. Cleanup preserves the directory while a restore is pending
+nor the retired path. If verification fails, the cleanup receipt identifies the
+preserved directory and what to inspect before retrying, such as the repository
+origin or Git worktree registrations. Cleanup preserves the directory while a restore is pending
 or the repository is unavailable. Automatic sweeps also respect a stored cleanup
 hold. After repairing the original checkout path, `--retry-deferred` rechecks
 the retirement and lets snapshot expiry verify the repair. If the record already

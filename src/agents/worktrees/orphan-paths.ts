@@ -134,20 +134,20 @@ export function createOrphanPathProtection(
   return { customRoots, refresh, protects };
 }
 
-export async function isUnregisteredRetiredCheckout(
+export async function retiredCheckoutProtectionReason(
   target: string,
   record: ManagedWorktreeRecord,
   requireMarker: boolean,
   options: Parameters<typeof listGitWorktrees>[1],
-): Promise<boolean> {
+): Promise<string | undefined> {
   const key = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value);
   const parent = path.dirname(target);
   if ((await canonicalPathKey(path.dirname(record.path))) !== parent) {
-    return false;
+    return "Retired checkout parent changed; inspect the recorded checkout path before retrying";
   }
   if (requireMarker || (await worktreePathExists(path.join(target, ".git")))) {
     if (!(await hasMissingManagedWorktreeGitdir(record, target))) {
-      return false;
+      return "Cannot verify the retired checkout Git marker; inspect its pointer and repository metadata before retrying";
     }
   } else {
     const repository = await resolveRegisteredRepository(record.repoRoot);
@@ -155,7 +155,7 @@ export async function isUnregisteredRetiredCheckout(
       repository.fingerprint !== record.repoFingerprint ||
       repository.repoRoot !== record.repoRoot
     ) {
-      return false;
+      return "Retired checkout repository identity changed; inspect the repository path and origin before retrying";
     }
   }
   const inventory = await listGitWorktrees(record.repoRoot, options);
@@ -167,8 +167,10 @@ export async function isUnregisteredRetiredCheckout(
     }
     const directory = await existingCanonicalPathKey(path.dirname(checkout));
     if (directory === parent) {
-      return false;
+      return "Git still lists the original or retired checkout; inspect git worktree list before retrying";
     }
   }
-  return inventory.length > 0;
+  return inventory.length > 0
+    ? undefined
+    : "Git returned no worktrees; inspect the repository and its worktree registrations before retrying";
 }
