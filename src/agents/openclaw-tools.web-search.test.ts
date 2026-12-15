@@ -68,6 +68,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   clearRuntimeAuthProfileStoreSnapshots();
 });
 
@@ -167,6 +168,44 @@ it.each([
     await expectSearch(expected, fact, {
       config: search ? { tools: { web: { search } } } : {},
     });
+  },
+);
+
+it.each([
+  { provider: undefined, supported: true },
+  { provider: "exa", supported: true },
+  { provider: "exa", supported: false },
+  { provider: "brave", supported: true },
+])(
+  "advertises only the prepared Exa provider's categories: %j",
+  async ({ provider, supported }) => {
+    vi.stubEnv("EXA_API_KEY", "test-search-key");
+    const createTool = vi.fn(() => null);
+    resolveProviders.mockReturnValue([
+      {
+        ...createWebSearchTestProvider({
+          pluginId: "exa",
+          id: "exa",
+          credentialPath: "plugins.entries.exa.config.webSearch.apiKey",
+          createTool,
+        }),
+        exaCategories: supported ? ["company", "people"] : undefined,
+      },
+    ]);
+    const tools = await createOpenClawToolsAsync({
+      config: provider ? { tools: { web: { search: { provider } } } } : {},
+      disableMessageTool: true,
+      disablePluginTools: true,
+      wrapBeforeToolCallHook: false,
+    });
+    const search = tools.find((tool) => tool.name === "web_search");
+    expect(search).toBeDefined();
+    if (supported && provider !== "brave") {
+      expect(search?.parameters).toHaveProperty("properties.category.enum", ["company", "people"]);
+    } else {
+      expect(search?.parameters).not.toHaveProperty("properties.category");
+    }
+    expect(createTool).not.toHaveBeenCalled();
   },
 );
 

@@ -35,6 +35,7 @@ import {
 } from "../../tool-search-catalog.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import { createToolSearchSelectionMatcher } from "../../tool-search-selection.js";
+import type { ToolSearchCatalogSession } from "../../tool-search-types.js";
 import {
   collectUniqueCatalogToolNames,
   TOOL_CALL_RAW_TOOL_NAME,
@@ -66,6 +67,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
 }) {
   const catalogRef = input.preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef;
   let pinToolListing: ((tools: AnyAgentTool[], refresh: boolean) => AnyAgentTool[]) | undefined;
+  let pinCatalog: ((catalog: ToolSearchCatalogSession) => void) | undefined;
   let readToolPin: (() => readonly SessionToolDefinition[] | undefined) | undefined;
   let readReservations: ((tools: AnyAgentTool[]) => Set<string> | undefined) | undefined;
   let readBindings:
@@ -443,6 +445,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     refreshListing = true,
   ) => {
     const next = buildCatalog(recordQuarantine, refreshListing);
+    if (catalogRef?.current) {
+      pinCatalog?.(catalogRef.current);
+    }
     current.effectiveTools.splice(0, current.effectiveTools.length, ...next.effectiveTools);
     for (const key of [...promptPlanKeys, "replayAllowedToolNames"] as const) {
       const target = current.toolSearchRunPlan[key];
@@ -468,8 +473,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       readPinnedTools?: () => readonly SessionToolDefinition[] | undefined,
       readLegacyNames?: typeof readReservations,
       readSavedBindings?: typeof readBindings,
+      bindCatalog?: typeof pinCatalog,
     ) => {
       pinToolListing = pin;
+      pinCatalog = bindCatalog;
       readToolPin = readPinnedTools;
       readReservations = readLegacyNames;
       readBindings = readSavedBindings;
@@ -521,6 +528,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         }
       }
       if (!catalogChanged && pin(tools, false) === tools) {
+        if (catalogRef?.current) {
+          pinCatalog?.(catalogRef.current);
+        }
         return false;
       }
       await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));

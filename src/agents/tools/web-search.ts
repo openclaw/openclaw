@@ -19,6 +19,7 @@ import {
   readWebSearchQueryAndCount,
   resolveSearchTimeoutSeconds,
 } from "./web-search-provider-common.js";
+import { getPinnedWebSearchCategory } from "./web-search-session.js";
 import { resolveWebToolRuntimeContext } from "./web-tool-runtime-context.js";
 
 const WebSearchSchema = {
@@ -39,11 +40,6 @@ const WebSearchSchema = {
     language: {
       type: "string",
       description: "ISO 639-1 language.",
-    },
-    category: {
-      type: "string",
-      enum: ["company", "people"],
-      description: "Exa only. Search people profiles or company pages.",
     },
     freshness: {
       type: "string",
@@ -84,6 +80,23 @@ const WebSearchSchema = {
   },
 } satisfies Record<string, unknown>;
 
+function webSearchSchema(exaCategories?: readonly string[]) {
+  if (!exaCategories?.length) {
+    return WebSearchSchema;
+  }
+  return {
+    ...WebSearchSchema,
+    properties: {
+      ...WebSearchSchema.properties,
+      category: {
+        type: "string",
+        enum: [...exaCategories],
+        description: "Exa only. Search people profiles or company pages.",
+      },
+    },
+  };
+}
+
 function isWebSearchDisabled(config?: OpenClawConfig): boolean {
   return config?.tools?.web?.search?.enabled === false;
 }
@@ -91,6 +104,7 @@ function isWebSearchDisabled(config?: OpenClawConfig): boolean {
 export function createWebSearchTool(options?: {
   config?: OpenClawConfig;
   enabled?: boolean;
+  exaCategories?: readonly string[];
   nativeWebSearch?: OpenClawSharedToolsOptions["nativeWebSearch"];
   agentDir?: string;
   runtimeWebSearch?: RuntimeWebSearchMetadata;
@@ -108,7 +122,7 @@ export function createWebSearchTool(options?: {
     resultContentSource: "network",
     description:
       "Search current web; normalized provider results. Supports freshness and date-range filters (freshness, date_after/date_before) and domain filtering (domain_filter).",
-    parameters: WebSearchSchema,
+    parameters: webSearchSchema(options?.exaCategories),
     outputSchema: WebSearchOutputSchema,
     execute: async (_toolCallId, args, signal) => {
       const {
@@ -169,6 +183,11 @@ export function createWebSearchTool(options?: {
         agentDir: options?.agentDir,
         runtimeWebSearch,
         args: toolArgs,
+        managedTool: {
+          advertisedExaCategory:
+            getPinnedWebSearchCategory(toolArgs.category) ??
+            Boolean(options?.exaCategories?.length),
+        },
         modelSelection: options?.modelSelection,
         assertCurrent: options?.assertInvocationCurrent,
         signal,

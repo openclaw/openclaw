@@ -15,7 +15,7 @@ import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-we
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { hasMultipleSessionSharingIdentitiesNative } from "../state/user-profile-list.native.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
-import { hasConfiguredWebSearchProvider } from "../web-search/runtime.js";
+import { resolveWebSearchConfiguration } from "../web-search/runtime.js";
 import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -362,27 +362,28 @@ function* createOpenClawToolsSteps(
       : null;
   options?.recordToolPrepStage?.("openclaw-tools:pdf-tool");
   const searchContext = resolveWebSearchToolContext(resolvedConfig ?? {}, sessionAgentId, options);
-  let webSearchTool = createWebSearchTool({
+  const webSearchConfiguration =
+    options.webSearchEnabled === false || resolvedConfig?.tools?.web?.search?.enabled === false
+      ? undefined
+      : (prepared.webSearchConfiguration ??
+        resolveWebSearchConfiguration({
+          config: availabilityConfig ?? resolvedConfig,
+          agentDir: searchContext.agentDir,
+          authStore: options.authProfileStore,
+          runtimeWebSearch: runtimeWebTools?.search,
+        }));
+  const configured = webSearchConfiguration?.configured || Boolean(options.nativeWebSearch);
+  if (webSearchConfiguration) {
+    options.onWebSearchConfiguration?.(configured);
+  }
+  const webSearchTool = createWebSearchTool({
     ...options,
     ...searchContext,
-    enabled: options?.webSearchEnabled,
+    enabled: Boolean(webSearchConfiguration) && configured,
+    exaCategories: webSearchConfiguration?.exaCategories,
     runtimeWebSearch: runtimeWebTools?.search,
     lateBindRuntimeConfig: true,
   });
-  if (webSearchTool) {
-    const configured =
-      prepared.webSearchConfigured ??
-      hasConfiguredWebSearchProvider({
-        config: availabilityConfig ?? resolvedConfig,
-        agentDir: searchContext.agentDir,
-        authStore: options?.authProfileStore,
-        runtimeWebSearch: runtimeWebTools?.search,
-      });
-    options?.onWebSearchConfiguration?.(configured);
-    if (!configured) {
-      webSearchTool = null;
-    }
-  }
   options?.recordToolPrepStage?.("openclaw-tools:web-search-tool");
   const webFetchTool = createWebFetchTool({
     ...options,

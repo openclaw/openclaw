@@ -81,8 +81,9 @@ Results to return (1-100, subject to Exa search-type limits).
 </ParamField>
 
 <ParamField path="category" type="'company' | 'people'">
-Search company pages or people profiles. Omit `freshness`, `date_after`, and
-`date_before` when you set a category.
+Search company pages or people profiles. Both the Gateway and the Exa plugin must support category selection. [Exa](https://exa.ai/docs/reference/search)
+marks this field as legacy and recommends describing the target in your query.
+If you set a category, omit `freshness`, `date_after`, and `date_before`.
 </ParamField>
 
 <ParamField path="type" type="'auto' | 'neural' | 'fast' | 'deep' | 'deep-reasoning' | 'instant'">
@@ -113,6 +114,12 @@ await web_search({
   category: "people",
 });
 ```
+
+After you switch providers, Code Mode and Tool Search remember the Exa categories
+listed earlier in the session. If the new provider allows extra fields but
+doesn't declare `category`, OpenClaw returns `unsupported_category` for those
+values. Omit `category` for a general search or start a new session to use the
+new provider's own arguments.
 
 ### Content extraction
 

@@ -168,19 +168,33 @@ export function resolveBundledWebProviderResolutionConfig(params: {
   };
 }
 
+const bundledOrOfficialProviders = new WeakSet<object>();
+
+export function isBundledOrOfficialWebProvider(provider: object): boolean {
+  return bundledOrOfficialProviders.has(provider);
+}
+
 export function mapRegistryProviders<TProvider extends { id: string }>(params: {
   registry: PluginRegistry;
-  entries: readonly { pluginId: string; provider: TProvider }[];
+  entries: readonly { pluginId: string; source: string; provider: TProvider }[];
   onlyPluginIds?: readonly string[];
 }): Array<TProvider & { pluginId: string }> {
   const onlyPluginIdSet = createPluginIdScopeSet(normalizePluginIdScope(params.onlyPluginIds));
   return sortPluginEntriesById(
     params.entries
       .filter((entry) => !onlyPluginIdSet || onlyPluginIdSet.has(entry.pluginId))
-      .map(({ pluginId, provider }) => {
+      .map(({ pluginId, source, provider }) => {
         const record = params.registry.plugins.find((entry) => entry.id === pluginId);
         const instance = record && getPluginInstance(record);
-        return Object.assign({}, instance?.wrap(provider) ?? provider, { pluginId });
+        const entry = Object.assign({}, instance?.wrap(provider) ?? provider, { pluginId });
+        if (
+          record &&
+          record.source === source &&
+          (record.origin === "bundled" || record.trustedOfficialInstall)
+        ) {
+          bundledOrOfficialProviders.add(entry);
+        }
+        return entry;
       }),
   );
 }

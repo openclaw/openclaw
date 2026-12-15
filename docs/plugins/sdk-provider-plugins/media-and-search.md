@@ -321,6 +321,16 @@ merge a nested value such as voice settings.
     It replaces the managed `web_search` function with the hosted one and raises
     `minimal` reasoning to `low`, which search requires.
 
+    Only the provider with ID `exa` uses `exaCategories` (`company` and `people`).
+    Expose and validate `category` only when the host passes `useExaCategory: true`
+    to `createTool`. Older hosts omit this flag and may pass arguments intended
+    for a fallback provider. To select an index through
+    `api.runtime.webSearch.search`, check that the provider lists it in `exaCategories`
+    and set `providerId: "exa"` or configure Exa as the search provider.
+    Older bundled or verified official Exa plugins return `unsupported_category`.
+    Local overrides without `exaCategories` receive their original arguments even
+    when both IDs are `exa`. Automatic SDK selection preserves `category` for other providers.
+
     Search tools limited to ten results can spread
     `WEB_SEARCH_QUERY_COUNT_PROPERTIES` from
     `openclaw/plugin-sdk/provider-web-search-contract` (or its config-only

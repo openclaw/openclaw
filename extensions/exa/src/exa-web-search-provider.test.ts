@@ -9,11 +9,16 @@ import { createExaWebSearchProvider } from "../web-search-contract-api.js";
 type JsonRecord = Record<string, unknown>;
 let fetchMock: MockInstance<typeof fetch>;
 
-function requireExaTool(webSearch: JsonRecord = {}, searchConfig: JsonRecord = {}) {
+function requireExaTool(
+  webSearch: JsonRecord = {},
+  searchConfig: JsonRecord = {},
+  options: { useExaCategory?: true } = {},
+) {
   const exa = { config: { webSearch: { apiKey: "exa-test-key", ...webSearch } } };
   const tool = createExaWebSearchProvider().createTool({
     config: { plugins: { entries: { exa } } },
     searchConfig,
+    ...options,
   });
   if (!tool) {
     throw new Error("Expected Exa tool definition");
@@ -57,6 +62,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("advertises the categories supported by the installed tool", () => {
+  const { exaCategories } = createExaWebSearchProvider();
+  expect(exaCategories).toEqual(["company", "people"]);
+  expect(requireExaTool({}, {}, { useExaCategory: true }).parameters).toHaveProperty(
+    "properties.category.enum",
+    exaCategories,
+  );
+});
+
+it.each(["news", "company", null])(
+  "leaves category=%s to other providers on hosts without category routing",
+  async (category) => {
+    respondWith([]);
+    const tool = requireExaTool({}, { cacheTtlMinutes: 0 });
+    const args = Object.freeze({ query: "UK trains", category, freshness: "day" });
+    await tool.execute(args, { signal: new AbortController().signal });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(requestBody()).not.toHaveProperty("category");
+    expect(requestBody()).toHaveProperty("startPublishedDate");
+    expect(tool.parameters).not.toHaveProperty("properties.category");
+  },
+);
+
 it("caps returned and cached results when Exa exceeds the requested count", async () => {
   respondWith([{ url: "https://a.test", title: "First" }, {}]);
   const tool = requireExaTool();
@@ -92,7 +120,7 @@ it("shares cached answers only with the same resolved credential", async () => {
 
 it("sends each category and caches it separately from general web search", async () => {
   respondWith([]);
-  const tool = requireExaTool();
+  const tool = requireExaTool({}, {}, { useExaCategory: true });
   const query = "Exa category cache";
   for (const args of [{ query }, { query, category: "people" }, { query, category: "company" }]) {
     const result = await tool.execute(args);
@@ -214,10 +242,9 @@ it.each([
   ["invalid_date", { date_after: "2026-02-31" }],
 ] as const)("returns %s", async (error, args) => {
   respondWith([]);
-  await expect(requireExaTool().execute({ query: "validation", ...args })).resolves.toHaveProperty(
-    "error",
-    error,
-  );
+  await expect(
+    requireExaTool({}, {}, { useExaCategory: true }).execute({ query: "validation", ...args }),
+  ).resolves.toHaveProperty("error", error);
   expect(fetchMock).not.toHaveBeenCalled();
 });
 

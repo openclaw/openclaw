@@ -26,6 +26,7 @@ export type ToolSurface = {
   tools?: ToolDefinition[];
   unresolvedToolNames?: string[];
   reservedNodeNames?: string[];
+  catalogWebSearchCategories?: string[];
   publicationListing?: PublicationListing;
   requesterMcpListingKey?: string;
 };
@@ -68,6 +69,7 @@ export function parseToolSurfaceCheckpoint(data: unknown) {
         tools: data.tools as ToolDefinition[],
         unresolvedToolNames: checkpointNames(data.unresolvedToolNames),
         reservedNodeNames: checkpointNames(data.reservedNodeNames),
+        catalogWebSearchCategories: checkpointNames(data.catalogWebSearchCategories),
         // SAFETY: the session prompt owner alone checkpoints PublicationListing values; older pins omit the field.
         publicationListing: data.publicationListing as PublicationListing | undefined,
       }

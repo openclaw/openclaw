@@ -24,11 +24,16 @@ import type { ClientToolDefinition } from "../command/shared-types.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { shareSystemPromptPrefix } from "../sessions/system-prompt-pool.js";
 import { createMcpServerToolDenyMatcher, createToolPolicyMatcher } from "../tool-policy-match.js";
+import type { ToolSearchCatalogSession } from "../tool-search-types.js";
 import {
   readToolUsageRankingSnapshot,
   type ToolUsageRankingSnapshot,
 } from "../tool-usage-ranking.js";
 import type { AnyAgentTool } from "../tools/common.js";
+import {
+  bindWebSearchSessionCategory,
+  webSearchCategoryValues,
+} from "../tools/web-search-session.js";
 import {
   prepareCacheTtlCheckpoint,
   serializeCacheTtlToolResultProjections,
@@ -300,6 +305,7 @@ function findSessionToolSurface(params: SavedToolScope) {
           tools: pin.tools,
           unresolvedToolNames: pin.unresolvedToolNames,
           reservedNodeNames: pin.reservedNodeNames,
+          catalogWebSearchCategories: pin.catalogWebSearchCategories,
           publicationListing: pin.publicationListing,
           requesterMcpListingKey: pin.requesterMcpListingKey,
         }
@@ -418,7 +424,10 @@ function savedToolBindings(
 
 type ToolBindingScope =
   | SavedToolScope
-  | Pick<ToolSurface, "tools" | "unresolvedToolNames" | "reservedNodeNames">;
+  | Pick<
+      ToolSurface,
+      "tools" | "unresolvedToolNames" | "reservedNodeNames" | "catalogWebSearchCategories"
+    >;
 
 function sessionBindings(params: ToolBindingScope) {
   return "entries" in params
@@ -463,6 +472,45 @@ export function readSessionToolReservations(
     }
   }
   return reserved;
+}
+
+export function prepareSessionSearchCatalog(
+  params: ToolBindingScope,
+  catalog: ToolSearchCatalogSession,
+): void {
+  const entry = catalog.entries.find(
+    (tool) => tool.source === "openclaw" && tool.name === "web_search",
+  );
+  if (!entry) {
+    return;
+  }
+  const search = entry.tool as AnyAgentTool;
+  const current = webSearchCategoryValues(search);
+  const previous =
+    "entries" in params
+      ? recordCatalogWebSearchCategories(params, current)
+      : params.catalogWebSearchCategories;
+  if (previous?.length && !current.length) {
+    entry.tool = bindWebSearchSessionCategory(search, previous);
+  }
+}
+
+function recordCatalogWebSearchCategories(params: SavedToolScope, current: string[]) {
+  const { known, historyId } = resolveSessionToolSurface(params);
+  const pin = params.snapshot?.pin;
+  const previous =
+    known?.catalogWebSearchCategories ??
+    (pin && sameSystemPromptRoute(pin.routeKey, params.routeKey)
+      ? pin.catalogWebSearchCategories
+      : undefined);
+  const categories = [...new Set([...(previous ?? []), ...current])];
+  if (categories.length > (known?.catalogWebSearchCategories?.length ?? 0)) {
+    params.state.pendingToolSurface = {
+      ...(known ?? { routeKey: params.routeKey, historyId, toolPolicy: params.toolPolicy }),
+      catalogWebSearchCategories: categories,
+    };
+  }
+  return previous;
 }
 
 export function prepareSessionPublicationToolListing(
@@ -733,6 +781,7 @@ export function prepareSessionToolSurface(
       routeKey: params.routeKey,
       historyId,
       toolPolicy: params.toolPolicy,
+      catalogWebSearchCategories: known?.catalogWebSearchCategories,
       publicationListing: known?.publicationListing,
       requesterMcpListingKey,
       tools: pinned,
@@ -755,9 +804,13 @@ export function prepareSessionToolSurface(
   return pinned.map((pin) => {
     const tool = built.get(pin.mcpIdentity ?? pin.name);
     const { name, description, parameters, mcpIdentity } = pin;
-    return tool && mcpIdentity === sessionToolMcpIdentity(tool)
-      ? copyAgentToolMetadata(tool, { ...tool, name, description, parameters })
-      : refusePinnedTool(pin);
+    if (!tool || mcpIdentity !== sessionToolMcpIdentity(tool)) {
+      return refusePinnedTool(pin);
+    }
+    const listed = copyAgentToolMetadata(tool, { ...tool, name, description, parameters });
+    return name === "web_search" && !sameToolParameters(parameters, tool.parameters)
+      ? bindWebSearchSessionCategory(listed)
+      : listed;
   });
 }
 
@@ -1017,6 +1070,7 @@ export async function persistSessionSystemPrompt(
               tools: toolSurface.tools,
               unresolvedToolNames: toolSurface.unresolvedToolNames,
               reservedNodeNames: toolSurface.reservedNodeNames,
+              catalogWebSearchCategories: toolSurface.catalogWebSearchCategories,
               publicationListing: toolSurface.publicationListing,
               requesterMcpListingKey: toolSurface.requesterMcpListingKey,
             }

@@ -389,7 +389,7 @@ Run `openclaw configure --section web`, or set the key directly:
 Not all parameters work with all providers:
 
 - **Brave:** `llm-context` mode rejects `ui_lang`, and `date_before` also needs `date_after`.
-- **Exa** does not support `freshness`, `date_after`, or `date_before` for `company` and `people` searches.
+- **Exa** does not support `freshness`, `date_after`, or `date_before` for `company` and `people` searches. Category searches require Exa to be the active provider. They never switch providers.
 - **Gemini and Grok** return one synthesized answer; `count` has no effect. Gemini treats `day` freshness as a hint. Wider freshness values and explicit dates need a Gemini API key; a Google AI Ultra plan sign-in rejects them. See [Gemini search](/tools/gemini-search#supported-parameters).
 - **Perplexity** also returns one synthesized answer on the Sonar/OpenRouter path (`plugins.entries.perplexity.config.webSearch.baseUrl` / `model` or `OPENROUTER_API_KEY`), without `max_tokens` and `max_tokens_per_page`.
 - **SearXNG** accepts `http://` only for trusted private-network or loopback hosts; public endpoints must use `https://`.

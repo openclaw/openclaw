@@ -42,6 +42,7 @@ import {
   prepareSessionToolUsageRanking,
   prepareSessionToolSurface,
   prepareSessionPublicationToolListing,
+  prepareSessionSearchCatalog,
   readReservedMcpNames,
   readSessionPinnedTools,
   readSessionToolReservations,
@@ -350,6 +351,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       () => (forkPin ? forkPin.tools : readSessionPinnedTools(toolScope())),
       (tools) => readSessionToolReservations(forkPin ?? toolScope(), tools),
       forkPin ? undefined : () => toolScope().snapshot,
+      (catalog) => prepareSessionSearchCatalog(forkPin ?? toolScope(), catalog),
     );
     if (changed) {
       const prepare = systemPrompt.prepareToolPrompt;

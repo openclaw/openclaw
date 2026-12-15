@@ -24,11 +24,6 @@ const ExaSearchSchema = {
       minimum: 1,
       maximum: EXA_MAX_SEARCH_COUNT,
     },
-    category: {
-      type: "string",
-      enum: [...EXA_CATEGORIES],
-      description: "Search people profiles or company pages.",
-    },
     freshness: {
       type: "string",
       enum: [...EXA_FRESHNESS_VALUES],
@@ -68,6 +63,18 @@ const ExaSearchSchema = {
   additionalProperties: false,
 } satisfies Record<string, unknown>;
 
+const ExaCategorySearchSchema = {
+  ...ExaSearchSchema,
+  properties: {
+    ...ExaSearchSchema.properties,
+    category: {
+      type: "string",
+      enum: [...EXA_CATEGORIES],
+      description: "Search people profiles or company pages.",
+    },
+  },
+};
+
 export function createExaWebSearchProvider(): WebSearchProviderPlugin {
   return {
     id: "exa",
@@ -87,10 +94,12 @@ export function createExaWebSearchProvider(): WebSearchProviderPlugin {
       configuredCredential: { pluginId: "exa" },
       selectionPluginId: "exa",
     }),
+    exaCategories: EXA_CATEGORIES,
     createTool: (ctx) => ({
-      description:
-        "Search the web, people profiles, or company pages with Exa. General web search supports publication-date filters.",
-      parameters: ExaSearchSchema,
+      description: ctx.useExaCategory
+        ? "Search the web, people profiles, or company pages with Exa. General web search supports publication-date filters."
+        : "Search the web with Exa. Supports publication-date filters and content extraction.",
+      parameters: ctx.useExaCategory ? ExaCategorySearchSchema : ExaSearchSchema,
       execute: async (args, context) => {
         context?.signal?.throwIfAborted();
         const { executeExaWebSearchProviderTool } = await loadExaWebSearchRuntime();

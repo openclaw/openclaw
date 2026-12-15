@@ -22,10 +22,11 @@ describe("web_search tool schema", () => {
     expect(tool?.outputSchema).toBe(WebSearchOutputSchema);
   });
 
-  it("offers Exa people and company search as an optional input", () => {
-    const tool = createWebSearchTool();
+  it("only offers the categories advertised during preparation", () => {
+    expect(createWebSearchTool()?.parameters).not.toHaveProperty("properties.category");
+    const tool = createWebSearchTool({ exaCategories: ["company", "people"] });
     expect(tool?.parameters).toHaveProperty("properties.category.enum", ["company", "people"]);
-    expect(tool?.parameters.required).toEqual(["query"]);
+    expect(tool?.parameters).toHaveProperty("required", ["query"]);
   });
 });
 

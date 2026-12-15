@@ -73,7 +73,11 @@ function invalidContentsPayload(message: string) {
 }
 
 export async function executeExaWebSearchProviderTool(
-  ctx: { config?: Record<string, unknown>; searchConfig?: SearchConfigRecord },
+  ctx: {
+    config?: Record<string, unknown>;
+    searchConfig?: SearchConfigRecord;
+    useExaCategory?: true;
+  },
   args: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
@@ -121,9 +125,11 @@ export async function executeExaWebSearchProviderTool(
   const query = readStringParam(args, "query", { required: true });
   const rawType = readStringParam(args, "type");
   const type = EXA_SEARCH_TYPES.find((candidate) => candidate === rawType) ?? "auto";
-  const rawCategory = readStringParam(args, "category", { trim: false });
+  const hasCategory =
+    ctx.useExaCategory === true && Object.hasOwn(args, "category") && args.category !== undefined;
+  const rawCategory = hasCategory ? readStringParam(args, "category", { trim: false }) : undefined;
   const category = EXA_CATEGORIES.find((candidate) => candidate === rawCategory);
-  if (!category && Object.hasOwn(args, "category") && args.category !== undefined) {
+  if (hasCategory && !category) {
     return {
       error: "invalid_category",
       message: 'category must be "company" or "people".',
