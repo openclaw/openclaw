@@ -385,6 +385,20 @@ function resolveDirectoryEntryPath(resolved: string): string {
   }
 }
 
+function listSymlinkHops(location: string): string[] {
+  const hops = [location];
+  let current = location;
+  while (hops.length <= 40) {
+    try {
+      current = path.resolve(path.dirname(current), fs.readlinkSync(current));
+    } catch {
+      break;
+    }
+    hops.push(current);
+  }
+  return hops;
+}
+
 function withoutInstallRecordsInside(
   records: Record<string, PluginInstallRecord>,
   removedDirs: readonly string[],
@@ -394,6 +408,12 @@ function withoutInstallRecordsInside(
     const resolved = path.resolve(dir);
     return { resolved, entry: resolveDirectoryEntryPath(resolved) };
   });
+  const isRemoved = (location: string) => {
+    const entry = resolveDirectoryEntryPath(location);
+    return removed.some(
+      (dir) => isPathInside(dir.resolved, location) || isPathInside(dir.entry, entry),
+    );
+  };
   let remaining = records;
   for (const [pluginId, record] of Object.entries(records)) {
     const location =
@@ -401,11 +421,7 @@ function withoutInstallRecordsInside(
     if (!location) {
       continue;
     }
-    const resolved = path.resolve(resolveUserPath(location, env));
-    const entry = resolveDirectoryEntryPath(resolved);
-    if (
-      removed.some((dir) => isPathInside(dir.resolved, resolved) || isPathInside(dir.entry, entry))
-    ) {
+    if (listSymlinkHops(path.resolve(resolveUserPath(location, env))).some(isRemoved)) {
       remaining = removePluginInstallRecordFromRecords(remaining, pluginId);
     }
   }
