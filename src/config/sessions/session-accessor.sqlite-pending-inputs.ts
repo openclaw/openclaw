@@ -731,7 +731,10 @@ export function resolveSessionPendingInputAppend(
   if (row) {
     assertPendingInputOwnerCurrent(owner);
   }
-  const input = parseSessionPendingInputMessage(row?.message_json ?? owner.messageJson);
+  const input = parseSessionPendingInputMessage(
+    row?.message_json ?? owner.messageJson,
+    owner.redeliveredMedia,
+  );
   const requesterSettleRecovery =
     row?.origin_source_json &&
     row.run_id.startsWith("announce:requester-settle:") &&

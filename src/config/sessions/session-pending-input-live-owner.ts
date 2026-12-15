@@ -61,6 +61,7 @@ export function copySessionPendingInputWorkerFacts(
     idempotencyKey: owner.idempotencyKey,
     lifecycleGeneration: owner.lifecycleGeneration,
     messageJson: owner.messageJson,
+    redeliveredMedia: owner.redeliveredMedia,
     mentionInvitation: owner.mentionInvitation,
     preparedAuthority:
       owner.authority || owner.sources?.some((source) => source.authority) ? true : undefined,
