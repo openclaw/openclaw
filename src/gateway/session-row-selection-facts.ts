@@ -62,6 +62,7 @@ export function sameActivityFacetFacts(previous: SelectionRow, next: SelectionRo
     previous.agentId === next.agentId &&
     previous.storeTarget.storePath === next.storeTarget.storePath &&
     before.visibility === after.visibility &&
+    before.createdVia === after.createdVia &&
     before.incognito === after.incognito &&
     sessionActivityTimestamp(before) === sessionActivityTimestamp(after) &&
     before.participantCount === after.participantCount &&

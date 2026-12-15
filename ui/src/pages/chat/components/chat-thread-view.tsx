@@ -424,7 +424,7 @@ function ChatThreadContent(
   const announcement = createMemo(() => {
     const open = searchOpen();
     contents();
-    return open ? "" : current().session.liveAnnouncementText;
+    return open ? null : current().session.liveAnnouncement;
   });
   return (
     <>
@@ -582,7 +582,9 @@ function ChatThreadContent(
           aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
           aria-atomic="true"
         >
-          {announcement()}
+          <Show when={announcement()} keyed>
+            {(entry) => <span>{entry.text}</span>}
+          </Show>
         </span>
         <ChatPositionRail
           positions={current().projection.positionIndex}

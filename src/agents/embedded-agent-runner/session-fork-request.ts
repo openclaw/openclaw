@@ -192,12 +192,19 @@ export type SessionForkRequest = {
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
+  /** Appended to the refusal a fork model reads when it calls a tool outside its allowlist. */
+  toolRefusalNote?: string;
+  /** Allowed tools the fork may run but the parent request need not list for replay. */
+  optionalTools?: readonly string[];
 };
 
 export function listSessionForkTools(
   pin: SessionForkPin,
   builtTools: AnyAgentTool[],
-  { cachePrewarm }: Pick<SessionForkRequest, "cachePrewarm"> = {},
+  {
+    cachePrewarm,
+    toolRefusalNote,
+  }: Pick<SessionForkRequest, "cachePrewarm" | "toolRefusalNote"> = {},
 ): AnyAgentTool[] {
   const tools = cachePrewarm ? [] : builtTools;
   const built = indexSessionTools(tools);
@@ -227,7 +234,10 @@ export function listSessionForkTools(
             label: name,
             execute: async () => ({ content: [], details: {} }),
           },
-          `${name} is not available in this background run. Do not retry ${name}.`,
+          [
+            `${name} is not available in this background run. Do not retry ${name}.`,
+            ...(toolRefusalNote ? [toolRefusalNote] : []),
+          ].join(" "),
         );
       }
       return !unresolved?.has(name.toLowerCase()) && sameToolParameters(parameters, tool.parameters)
@@ -263,7 +273,9 @@ export function applySessionForkRequest(
   const prepared = fork.preparedRequest;
   const toolFree = allowedTools.length === 0;
   const listed = prepared && !toolFree ? requestToolNames(prepared) : undefined;
-  if (prepared && (toolFree || allowedTools.every((name) => listed?.has(name)))) {
+  const optional = new Set(fork.optionalTools);
+  const required = allowedTools.filter((name) => !optional.has(name));
+  if (prepared && (toolFree || required.every((name) => listed?.has(name)))) {
     const own = OUTPUT_LIMIT_KEYS.map((key) => [key, payload[key]] as const);
     replayPreparedRequest(payload, prepared);
     if (fork.ownOutputLimit) {

@@ -320,8 +320,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   }
 
-  get liveAnnouncementText(): string {
-    return this.#announcement.text;
+  get liveAnnouncement() {
+    return this.#announcement.current;
   }
 
   #stopGeometry?: () => void;
@@ -652,7 +652,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.searchReturn.syncOpen(open, this.scrollElement, this.canFollowEnd);
     this.entryAnimations.setEnabled(!open && announce && !this.offsetState.pendingScrollOffset);
     if (open) {
-      this.#announcement.text = "";
+      this.#announcement.current = null;
     }
   }
 
