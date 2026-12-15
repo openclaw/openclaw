@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Command } from "commander";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { captureAgentLifecycleBinding } from "../../agents/agent-lifecycle-binding.js";
 import { CONFIG_AUDIT_STORE_LABEL } from "../../config/io.audit.js";
 import type { ConfigSnapshotReadOptions } from "../../config/io.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.js";
@@ -12,6 +14,13 @@ import type { GatewayServerOptions } from "../../gateway/server-public.js";
 import { createNewerSqliteSchemaVersionError } from "../../infra/sqlite-user-version.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../../infra/supervisor-markers.js";
+import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
+import {
+  agentConfig,
+  closeDatabases,
+  databaseFixture,
+  execSql,
+} from "../../state/database-preflight-fixtures.test-support.js";
 import { openOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
 import { OPENCLAW_AGENT_SCHEMA_V25_SQL } from "../../state/openclaw-agent-schema-v25.test-support.js";
 import { OpenClawDatabaseSchemaPreflightError } from "../../state/openclaw-database-preflight.js";
@@ -21,6 +30,7 @@ import {
   hydrateOpenClawStateWorkerError,
   retainOpenClawStateWorkerErrorPayload,
 } from "../../state/openclaw-state-worker-error.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
   captureEnv,
   deleteTestEnvValue,
@@ -385,6 +395,7 @@ vi.mock("./run-loop.js", () => ({ runGatewayLoop: mocks.runGatewayLoop }));
 describe("gateway run option collisions", () => {
   let addGatewayRunCommand: typeof import("./run-command.js").addGatewayRunCommand;
   let sharedProgram: Command;
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
   beforeAll(async () => {
     ({ addGatewayRunCommand } = await import("./run-command.js"));
@@ -698,33 +709,60 @@ describe("gateway run option collisions", () => {
     );
   });
 
-  it("forwards parent-captured options to `gateway run` subcommand", async () => {
-    await runGatewayCli([
-      "gateway",
-      "--ambient-channels",
-      "--dangerously-allow-sessions-as-user",
-      "research",
-      "run",
-      "--token",
-      "tok_run",
-      "--bind",
-      "lan",
-      "--allow-unconfigured",
-      "--ws-log",
-      "full",
-      "--force",
-    ]);
+  it("forwards parent options and admits the sessions-as-user agent before gateway start", async () => {
+    const fleet = databaseFixture(tempDirs.make("gateway-sessions-as-user-"));
+    const config = agentConfig(["research", "sibling"], "research");
+    let binding: Awaited<ReturnType<typeof captureAgentLifecycleBinding>>;
+    try {
+      const paths = [fleet.agent("research").path, fleet.agent("sibling").path];
+      closeDatabases();
+      await closeStateDatabaseForTest();
+      for (const pathname of paths) {
+        execSql(pathname, "PRAGMA journal_mode=DELETE;");
+      }
+      beforeRun.mockImplementationOnce(() => fleet.ready(config));
+      startGatewayServer.mockImplementationOnce(async () => {
+        binding = await captureAgentLifecycleBinding(() => config, "research", {
+          env: fleet.env,
+        });
+        expect(readAgentDatabaseAdmissionRefusal("sibling", { env: fleet.env })).toMatchObject({
+          code: "agent-database-inspection-pending",
+        });
+        return { close: vi.fn(async () => {}) };
+      });
+      await withEnvAsync(fleet.env, async () => {
+        await runGatewayCli([
+          "gateway",
+          "--ambient-channels",
+          "--dangerously-allow-sessions-as-user",
+          "research",
+          "run",
+          "--token",
+          "tok_run",
+          "--bind",
+          "lan",
+          "--allow-unconfigured",
+          "--ws-log",
+          "full",
+          "--force",
+        ]);
 
-    expect(callArg(forceFreePortAndWait, 0, 0)).toBe(18789);
-    expect(callArg(waitForPortBindable, 0, 0)).toBe(18789);
-    expect(setGatewayWsLogStyle).toHaveBeenCalledWith("full");
-    expect(gatewayStartOptions()).toMatchObject({
-      auth: { token: "tok_run" },
-      bind: "lan",
-      dangerouslyAllowSessionsAsUser: "research",
-      ambientEnvTriggers: "allow",
-    });
-    expect(normalizeStateDirEnv).toHaveBeenCalledWith(process.env);
+        expect(callArg(forceFreePortAndWait, 0, 0)).toBe(18789);
+        expect(callArg(waitForPortBindable, 0, 0)).toBe(18789);
+        expect(setGatewayWsLogStyle).toHaveBeenCalledWith("full");
+        expect(gatewayStartOptions()).toMatchObject({
+          auth: { token: "tok_run" },
+          bind: "lan",
+          dangerouslyAllowSessionsAsUser: "research",
+          ambientEnvTriggers: "allow",
+        });
+        expect(normalizeStateDirEnv).toHaveBeenCalledWith(process.env);
+      });
+      expect(binding).toEqual({ agentId: "research", provenance: null });
+    } finally {
+      closeDatabases();
+      await closeStateDatabaseForTest();
+    }
   });
 
   it("refuses non-interactive --force when a verified gateway appears before signaling", async () => {
