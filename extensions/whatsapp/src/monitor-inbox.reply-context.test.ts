@@ -169,28 +169,37 @@ describe("web monitor inbox reply context", () => {
       expect(inbound.admission?.conversation.kind).toBe("group");
     } else {
       expect(inbound.platform.recipientJid).toBe("+123");
-      expect(inbound.platform.sender).toMatchObject({ lid: remoteJid, e164: "+" + phone });
+      expect(inbound.platform.sender?.e164).toBe("+" + phone);
       expect(getIdentityAliasIds(inbound.platform.sender)).toEqual([remoteJid]);
     }
     await listener.close();
   });
 
   it.each([
-    { kind: "DM", remoteJid: "999@s.whatsapp.net", key: { remoteJidAlt: "777:3@lid" } },
+    {
+      kind: "DM",
+      remoteJid: "999@s.whatsapp.net",
+      key: { remoteJidAlt: "777:3@lid" },
+      primary: "+999",
+    },
     {
       kind: "group",
       remoteJid: "123@g.us",
       key: { participant: "999@s.whatsapp.net", participantAlt: "777:3@lid" },
+      primary: "+999",
     },
     {
       kind: "LID DM without a phone mapping",
       remoteJid: "777@lid",
       key: { remoteJidAlt: "999@s.whatsapp.net" },
+      primary: "+999",
     },
     {
-      kind: "LID group",
+      // Without a phone mapping the LID stays the primary id, as on main.
+      kind: "LID group without a phone mapping",
       remoteJid: "123@g.us",
       key: { participant: "777:3@lid", participantAlt: "999@s.whatsapp.net" },
+      primary: "777@lid",
     },
   ])(
     "keeps LID and phone-JID toolsBySender denies for a $kind sender with an alternate address",
@@ -209,8 +218,8 @@ describe("web monitor inbox reply context", () => {
       await waitForMessageCalls(onMessage, 1);
 
       const sender = getSenderIdentity(inboundMessage(onMessage));
-      expect(getPrimaryIdentityId(sender)).toBe("+999");
-      for (const key of ["id:777@lid", "id:999@s.whatsapp.net"]) {
+      expect(getPrimaryIdentityId(sender)).toBe(row.primary);
+      for (const key of ["id:777@lid", "id:999@s.whatsapp.net", "id:+999"]) {
         expect(
           resolveToolsBySender({
             toolsBySender: { [key]: { deny: ["exec"] } },

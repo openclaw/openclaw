@@ -29,13 +29,8 @@ const senderLid = "277038292303944@lid";
 const groupSessionKey = `whatsapp:default:${groupJid}`;
 
 function createGroupMessage() {
-  // The message key's participant is the LID; the provider also sent the phone JID as alternate.
   return createTestWebInboundMessage({
-    platform: {
-      chatJid: groupJid,
-      senderJid: senderLid.replace("@", ":3@"),
-      sender: { jid: "15550001111@s.whatsapp.net", lid: senderLid, e164: "+15550001111" },
-    },
+    platform: { chatJid: groupJid, sender: { jid: null, lid: senderLid } },
     admission: {
       conversation: { kind: "group", id: groupJid },
       sender: { id: senderLid },
@@ -56,12 +51,7 @@ type AckReactionParams = Parameters<typeof maybeSendAckReaction>[0];
 const runAckReaction = (overrides: Partial<AckReactionParams> = {}) =>
   maybeSendAckReaction({
     cfg: createConfig("ack"),
-    msg: createTestWebInboundMessage({
-      platform: {
-        chatJid: "15551234567@s.whatsapp.net",
-        sender: { jid: "15551234567@s.whatsapp.net", e164: "+15551234567" },
-      },
-    }),
+    msg: createTestWebInboundMessage({ platform: { chatJid: "15551234567@s.whatsapp.net" } }),
     agentId: "agent",
     sessionKey: "whatsapp:default:15551234567",
     verbose: false,

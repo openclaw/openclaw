@@ -10,6 +10,8 @@ export type WhatsAppIdentity = {
   e164?: string | null;
   name?: string | null;
   label?: string | null;
+  /** Other provider addresses for the same sender (phone JID or LID); aliases only, never primary. */
+  alternateJids?: string[];
 };
 
 export type WhatsAppSelfIdentity = Pick<WhatsAppIdentity, "jid" | "lid" | "e164">;
@@ -175,8 +177,14 @@ export function getIdentityAliasIds(
   identity: WhatsAppIdentity | null | undefined,
 ): string[] | undefined {
   const primary = getPrimaryIdentityId(identity);
-  const aliases = [identity?.jid?.trim(), identity?.lid].filter(
-    (id): id is string => Boolean(id) && id !== primary,
+  const aliases = new Set(
+    [
+      identity?.jid?.trim(),
+      identity?.lid,
+      ...(identity?.alternateJids ?? []).flatMap((jid) =>
+        getComparableIdentityValues({ jid }, undefined, false),
+      ),
+    ].filter((id): id is string => Boolean(id) && id !== primary),
   );
-  return aliases.length ? aliases : undefined;
+  return aliases.size ? [...aliases] : undefined;
 }

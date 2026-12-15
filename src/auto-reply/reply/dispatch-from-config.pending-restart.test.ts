@@ -376,7 +376,7 @@ const signalOrigin = {
 } as const;
 const aliasedSignalOrigin = { ...signalOrigin, senderAliases: [`uuid:${deniedUuid}`] };
 
-async function redeliverSignalInputAfterRestart(
+async function redeliverInputAfterRestart(
   state: OpenClawTestState,
   queuedOrigin: RequesterOrigin,
   redeliveredOrigin: RequesterOrigin,
@@ -386,7 +386,7 @@ async function redeliverSignalInputAfterRestart(
   });
   const target = {
     agentId: "main",
-    sessionKey: signalOrigin.sessionKey,
+    sessionKey: queuedOrigin.sessionKey,
     sessionId: "signal-session",
     config: cfg,
   };
@@ -399,7 +399,7 @@ async function redeliverSignalInputAfterRestart(
       input: {
         text: "run the deploy",
         timestamp: 100,
-        idempotencyKey: "signal:default:direct:+15550001111:1700000000000",
+        idempotencyKey: `${queuedOrigin.sessionKey}:1700000000000`,
         requesterOrigin,
       },
     });
@@ -424,11 +424,26 @@ async function redeliverSignalInputAfterRestart(
 
 it("continues an input queued before sender aliases existed when it is redelivered with aliases", async () => {
   await withOpenClawTestState({ label: "sender-alias-upgrade" }, async (state) => {
-    const { saved } = await redeliverSignalInputAfterRestart(
-      state,
-      signalOrigin,
-      aliasedSignalOrigin,
-    );
+    const { saved } = await redeliverInputAfterRestart(state, signalOrigin, aliasedSignalOrigin);
+
+    expect(JSON.stringify(saved?.message)).not.toContain("senderAliases");
+  });
+});
+
+it("continues a WhatsApp group input from a LID sender when redelivered with its phone alias", async () => {
+  await withOpenClawTestState({ label: "sender-alias-whatsapp-lid" }, async (state) => {
+    // Main records the unmapped LID as the sender; this build keeps it and adds the phone alias.
+    const queued = {
+      sessionKey: "agent:main:whatsapp:group:123@g.us",
+      messageProvider: "whatsapp",
+      chatType: "group",
+      groupId: "123@g.us",
+      senderId: "777@lid",
+    } as const;
+    const { saved } = await redeliverInputAfterRestart(state, queued, {
+      ...queued,
+      senderAliases: ["+999", "999@s.whatsapp.net"],
+    });
 
     expect(JSON.stringify(saved?.message)).not.toContain("senderAliases");
   });
@@ -436,7 +451,7 @@ it("continues an input queued before sender aliases existed when it is redeliver
 
 it("matches tool policy for an input queued without sender aliases on the main sender id only", async () => {
   await withOpenClawTestState({ label: "sender-alias-legacy-row" }, async (state) => {
-    const { cfg, saved, origin } = await redeliverSignalInputAfterRestart(
+    const { cfg, saved, origin } = await redeliverInputAfterRestart(
       state,
       signalOrigin,
       signalOrigin,
@@ -458,7 +473,7 @@ it("matches tool policy for an input queued without sender aliases on the main s
 
 it("keeps a UUID deny for an aliased input redelivered after a restart", async () => {
   await withOpenClawTestState({ label: "sender-alias-restart" }, async (state) => {
-    const { cfg, origin } = await redeliverSignalInputAfterRestart(
+    const { cfg, origin } = await redeliverInputAfterRestart(
       state,
       aliasedSignalOrigin,
       aliasedSignalOrigin,

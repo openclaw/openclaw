@@ -3,7 +3,6 @@ import { shouldAckReaction } from "openclaw/plugin-sdk/channel-feedback";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { getSenderIdentity } from "../../identity.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
-import { normalizeDeviceScopedJid } from "../../phone-identity.js";
 import { resolveWhatsAppReactionLevel } from "../../reaction-level.js";
 import type { sendReactionWhatsApp } from "../../send.js";
 import { resolveGroupActivationFor } from "./group-activation.js";
@@ -63,14 +62,7 @@ export async function resolveWhatsAppReactionEligibility(params: {
   }
 
   const sender = getSenderIdentity(params.msg);
-  // Group reaction keys name the message key's own participant, not its alternate address.
-  // Direct-chat reaction keys carry no participant; the DM sender identity holds the chat JID.
-  const participant = isGroup
-    ? (normalizeDeviceScopedJid(params.msg.platform.senderJid) ??
-      sender.jid ??
-      sender.lid ??
-      undefined)
-    : undefined;
+  const participant = sender.jid ?? sender.lid ?? undefined;
   return {
     status: "prepared" as const,
     chatId: params.msg.platform.chatJid,

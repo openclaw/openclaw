@@ -462,8 +462,7 @@ export function createWebOnMessageHandler(params: {
             ...groupText(msg.payload, body),
             timestamp: msg.event.timestamp,
             id: msg.event.id,
-            // The message key's own participant, so later edits from the same address match.
-            senderJid: msg.platform.senderJid ?? senderIdentity.jid ?? undefined,
+            senderJid: senderIdentity.jid ?? msg.platform.senderJid,
             ...(senderIdentity.lid && senderIdentity.e164
               ? { senderE164: senderIdentity.e164 }
               : {}),

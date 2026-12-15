@@ -7,7 +7,6 @@ import { warnMissingProviderGroupPolicyFallbackOnce } from "openclaw/plugin-sdk/
 import { logWhatsAppVerbose, whatsappInboundLog } from "../auto-reply/loggers.js";
 import { resolveComparableIdentity } from "../identity.js";
 import { resolveWhatsAppInboundPolicy, resolveWhatsAppIngressAccess } from "../inbound-policy.js";
-import { isLidJid } from "../phone-identity.js";
 import { buildWhatsAppInboundAdmission } from "./admission.js";
 import { isRecentOutboundMessage } from "./dedupe.js";
 import { hasInboundUserContent } from "./extract.js";
@@ -106,17 +105,13 @@ export function createWhatsAppInboundMessageNormalizer(options: {
         ? await socketSession.resolveInboundJid(participantJid)
         : null
       : from;
-    // The sender's addresses with the provider's alternate (phone JID or LID): the participant in
-    // groups, never the room; the chat in direct messages. Admission and tool policy both use it.
-    const senderAddresses = group
-      ? [participantJid, msg.key?.participantAlt]
-      : [remoteJid, msg.key?.remoteJidAlt];
+    // Primary identity is the participant (groups) or the resolved phone (DMs), as admission uses.
+    // The provider's other addresses for the sender (never the group room) are aliases only.
+    const alternateJids = (
+      group ? [msg.key?.participantAlt] : [remoteJid, msg.key?.remoteJidAlt]
+    ).filter((jid): jid is string => Boolean(jid));
     const sender = resolveComparableIdentity(
-      {
-        jid: senderAddresses.find((jid) => jid && !isLidJid(jid)),
-        lid: senderAddresses.find((jid) => isLidJid(jid)),
-        e164: senderE164,
-      },
+      { jid: participantJid, e164: senderE164, alternateJids },
       undefined,
       false,
     );
