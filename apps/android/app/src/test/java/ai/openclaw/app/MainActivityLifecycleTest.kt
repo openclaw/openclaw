@@ -30,63 +30,61 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [34])
 class MainActivityLifecycleTest {
   @Test
-  fun recreationPreservesAnAssistantIntentThatHasNotReachedTheViewModel() {
-    for (action in listOf(Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND)) {
-      val router = MainActivityPendingIntentRouter()
-      router.setInitialIntent(Intent(action))
-      router.discardInitialIntent(preserveUnroutedTalk = true)
-      val routed = mutableListOf<Intent>()
-      assertTrue(router.activate(routed::add))
-      assertEquals(listOf(action), routed.map { it.action })
-      assertFalse(router.activate(routed::add))
-    }
+  fun recreationPreservesAnAssistantGestureThatHasNotReachedTheViewModel() {
+    val gesture = assistantGestureIntent()
+    val router = MainActivityPendingIntentRouter()
+    router.setInitialIntent(gesture)
+    router.discardInitialIntent(preserveUnroutedTalk = true)
+    val routed = mutableListOf<Intent>()
+    assertTrue(router.activate(routed::add))
+    assertEquals(listOf(gesture), routed)
+    assertFalse(router.activate(routed::add))
 
-    val ordinaryRouter = MainActivityPendingIntentRouter()
-    ordinaryRouter.setInitialIntent(Intent(Intent.ACTION_MAIN))
-    ordinaryRouter.discardInitialIntent(preserveUnroutedTalk = true)
-    assertTrue(ordinaryRouter.activate { error("Ordinary restored launches should still be discarded") })
-  }
-
-  @Test
-  fun restoredHandledAssistantIntentDoesNotRouteAgain() {
-    for (action in listOf(Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND)) {
-      val savedState = Bundle().apply { putBoolean(assistantTalkIntentHandledStateKey, true) }
-      val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(action)).create(savedState)
-      val router =
-        MainActivity::class.java
-          .getDeclaredField("pendingIntentRouter")
-          .apply { isAccessible = true }
-          .get(controller.get()) as MainActivityPendingIntentRouter
-      val routed = mutableListOf<Intent>()
-      assertTrue(router.activate(routed::add))
-      assertTrue(routed.isEmpty())
-      controller.destroy()
+    for (ordinary in listOf(Intent(Intent.ACTION_MAIN), Intent(Intent.ACTION_ASSIST), Intent(Intent.ACTION_VOICE_COMMAND))) {
+      val ordinaryRouter = MainActivityPendingIntentRouter()
+      ordinaryRouter.setInitialIntent(ordinary)
+      ordinaryRouter.discardInitialIntent(preserveUnroutedTalk = true)
+      assertTrue(ordinaryRouter.activate { error("Ordinary restored launches should still be discarded") })
     }
   }
 
   @Test
-  fun restoredUnroutedColdAssistantIntentIsStillBuffered() {
-    for (action in listOf(Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND)) {
-      val savedState = Bundle().apply { putLong(assistantLaunchExpiresAtStateKey, 25_000L) }
-      val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(action)).create(savedState)
-      val restoredExpiry =
-        MainActivity::class.java
-          .getDeclaredField("assistantLaunchExpiresAtMillis")
-          .apply { isAccessible = true }
-          .getLong(controller.get())
-      assertEquals(25_000L, restoredExpiry)
-      val router =
-        MainActivity::class.java
-          .getDeclaredField("pendingIntentRouter")
-          .apply { isAccessible = true }
-          .get(controller.get()) as MainActivityPendingIntentRouter
-      val routed = mutableListOf<Intent>()
-      assertTrue(router.activate(routed::add))
-      assertEquals(listOf(action), routed.map { it.action })
-      assertFalse(router.activate(routed::add))
-      assertEquals(1, routed.size)
-      controller.destroy()
-    }
+  fun restoredHandledAssistantGestureDoesNotRouteAgain() {
+    val savedState = Bundle().apply { putBoolean(assistantTalkIntentHandledStateKey, true) }
+    val controller = Robolectric.buildActivity(MainActivity::class.java, assistantGestureIntent()).create(savedState)
+    val router =
+      MainActivity::class.java
+        .getDeclaredField("pendingIntentRouter")
+        .apply { isAccessible = true }
+        .get(controller.get()) as MainActivityPendingIntentRouter
+    val routed = mutableListOf<Intent>()
+    assertTrue(router.activate(routed::add))
+    assertTrue(routed.isEmpty())
+    controller.destroy()
+  }
+
+  @Test
+  fun restoredUnroutedColdAssistantGestureIsStillBuffered() {
+    val gesture = assistantGestureIntent()
+    val savedState = Bundle().apply { putLong(assistantLaunchExpiresAtStateKey, 25_000L) }
+    val controller = Robolectric.buildActivity(MainActivity::class.java, gesture).create(savedState)
+    val restoredExpiry =
+      MainActivity::class.java
+        .getDeclaredField("assistantLaunchExpiresAtMillis")
+        .apply { isAccessible = true }
+        .getLong(controller.get())
+    assertEquals(25_000L, restoredExpiry)
+    val router =
+      MainActivity::class.java
+        .getDeclaredField("pendingIntentRouter")
+        .apply { isAccessible = true }
+        .get(controller.get()) as MainActivityPendingIntentRouter
+    val routed = mutableListOf<Intent>()
+    assertTrue(router.activate(routed::add))
+    assertEquals(listOf(gesture), routed)
+    assertFalse(router.activate(routed::add))
+    assertEquals(1, routed.size)
+    controller.destroy()
   }
 
   @Test
@@ -106,10 +104,10 @@ class MainActivityLifecycleTest {
   }
 
   @Test
-  fun backgroundExitConsumesAssistantIntentBeforeViewModelInitialization() {
+  fun backgroundExitConsumesAssistantGestureBeforeViewModelInitialization() {
     val controller =
       Robolectric
-        .buildActivity(MainActivity::class.java, Intent(Intent.ACTION_VOICE_COMMAND))
+        .buildActivity(MainActivity::class.java, assistantGestureIntent())
         .create()
         .start()
         .stop()
@@ -127,11 +125,12 @@ class MainActivityLifecycleTest {
   }
 
   @Test
-  fun lockScreenAssistantIntentSurvivesTheStopUntilItCanExplainTheRefusal() {
+  fun lockScreenAssistantGestureSurvivesTheStopUntilItCanExplainTheRefusal() {
     shadowOf(RuntimeEnvironment.getApplication().getSystemService(KeyguardManager::class.java)).setKeyguardLocked(true)
+    val gesture = assistantGestureIntent()
     val controller =
       Robolectric
-        .buildActivity(MainActivity::class.java, Intent(Intent.ACTION_ASSIST))
+        .buildActivity(MainActivity::class.java, gesture)
         .create()
         .start()
         .stop()
@@ -146,18 +145,40 @@ class MainActivityLifecycleTest {
         .get(controller.get()) as MainActivityPendingIntentRouter
     val routed = mutableListOf<Intent>()
     assertTrue(router.activate(routed::add))
-    assertEquals(listOf(Intent.ACTION_ASSIST), routed.map { it.action })
+    assertEquals(listOf(gesture), routed)
     controller.destroy()
   }
 
   @Test
-  fun restoredLockScreenAssistantIntentKeepsItsLockedArrival() {
+  fun exportedAssistantActionsStayOrdinaryLaunchesOnTheLockScreenAndInTheBackground() {
+    shadowOf(RuntimeEnvironment.getApplication().getSystemService(KeyguardManager::class.java)).setKeyguardLocked(true)
+    for (action in listOf(Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND)) {
+      val exported = Intent(action)
+      val controller =
+        Robolectric
+          .buildActivity(MainActivity::class.java, exported)
+          .create()
+          .start()
+          .stop()
+      val saved = Bundle()
+      controller.saveInstanceState(saved)
+      assertFalse(saved.getBoolean(assistantTalkIntentHandledStateKey))
+      assertFalse(saved.getBoolean(assistantLaunchLockedStateKey))
+      controller.newIntent(Intent(action))
+      controller.saveInstanceState(saved)
+      assertFalse(saved.getBoolean(assistantLaunchLockedStateKey))
+      controller.destroy()
+    }
+  }
+
+  @Test
+  fun restoredLockScreenAssistantGestureKeepsItsLockedArrival() {
     val saved =
       Bundle().apply {
         putLong(assistantLaunchExpiresAtStateKey, 0L)
         putBoolean(assistantLaunchLockedStateKey, true)
       }
-    val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_ASSIST)).create(saved)
+    val controller = Robolectric.buildActivity(MainActivity::class.java, assistantGestureIntent()).create(saved)
     val locked =
       MainActivity::class.java
         .getDeclaredField("assistantLaunchLocked")
@@ -168,7 +189,7 @@ class MainActivityLifecycleTest {
   }
 
   @Test
-  fun assistantIntentRecordsWhetherTheKeyguardWasLockedOnArrival() {
+  fun assistantGestureRecordsWhetherTheKeyguardWasLockedOnArrival() {
     val keyguard = shadowOf(RuntimeEnvironment.getApplication().getSystemService(KeyguardManager::class.java))
     val controller =
       Robolectric
@@ -178,10 +199,10 @@ class MainActivityLifecycleTest {
         .stop()
     val lockedField = MainActivity::class.java.getDeclaredField("assistantLaunchLocked").apply { isAccessible = true }
     keyguard.setKeyguardLocked(true)
-    controller.newIntent(Intent(Intent.ACTION_VOICE_COMMAND))
+    controller.newIntent(assistantGestureIntent())
     assertTrue(lockedField.getBoolean(controller.get()))
     keyguard.setKeyguardLocked(false)
-    controller.newIntent(Intent(Intent.ACTION_ASSIST))
+    controller.newIntent(assistantGestureIntent())
     assertFalse(lockedField.getBoolean(controller.get()))
     keyguard.setKeyguardLocked(true)
     controller.newIntent(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "shared draft"))
@@ -192,7 +213,7 @@ class MainActivityLifecycleTest {
   @Test
   fun shareIntentDoesNotRenewABufferedVoiceLaunchWindow() {
     val saved = Bundle().apply { putLong(assistantLaunchExpiresAtStateKey, 25_000L) }
-    val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_VOICE_COMMAND)).create(saved)
+    val controller = Robolectric.buildActivity(MainActivity::class.java, assistantGestureIntent()).create(saved)
     controller.newIntent(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "shared draft"))
     val expiry =
       MainActivity::class.java
@@ -207,7 +228,7 @@ class MainActivityLifecycleTest {
   fun discardingPendingTalkKeepsBufferedSharesAndPromptActions() {
     val router = MainActivityPendingIntentRouter()
     val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "shared draft")
-    router.setInitialIntent(Intent(Intent.ACTION_VOICE_COMMAND))
+    router.setInitialIntent(assistantGestureIntent())
     router.onNewIntent(share) { error("Router has not activated") }
     router.discardPendingTalkIntent()
     val routed = mutableListOf<Intent>()
@@ -215,12 +236,14 @@ class MainActivityLifecycleTest {
     assertEquals(listOf(share), routed)
 
     val prompt = Intent(actionAskOpenClaw).putExtra(extraAssistantPrompt, "prompt")
-    val promptRouter = MainActivityPendingIntentRouter()
-    promptRouter.setInitialIntent(prompt)
-    promptRouter.discardPendingTalkIntent()
-    val prompts = mutableListOf<Intent>()
-    promptRouter.activate(prompts::add)
-    assertEquals(listOf(prompt), prompts)
+    for (ordinary in listOf(prompt, Intent(Intent.ACTION_ASSIST), Intent(Intent.ACTION_VOICE_COMMAND))) {
+      val ordinaryRouter = MainActivityPendingIntentRouter()
+      ordinaryRouter.setInitialIntent(ordinary)
+      ordinaryRouter.discardPendingTalkIntent()
+      val kept = mutableListOf<Intent>()
+      ordinaryRouter.activate(kept::add)
+      assertEquals(listOf(ordinary), kept)
+    }
   }
 
   @Test

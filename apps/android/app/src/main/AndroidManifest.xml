@@ -121,6 +121,25 @@
             android:exported="false"
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name=".AssistantInteractionService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/voice_interaction_service" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".AssistantInteractionSessionService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <service
+            android:name=".AssistantRecognitionService"
+            android:exported="false" />
         <activity
             android:name=".ui.chat.ChatCameraActivity"
             android:exported="false" />
@@ -178,5 +197,9 @@
                 <data android:mimeType="text/markdown" />
             </intent-filter>
         </activity>
+        <activity-alias
+            android:name=".AssistantGestureLaunch"
+            android:exported="false"
+            android:targetActivity=".MainActivity" />
     </application>
 </manifest>

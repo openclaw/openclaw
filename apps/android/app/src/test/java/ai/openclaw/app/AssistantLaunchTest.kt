@@ -1,7 +1,9 @@
 package ai.openclaw.app
 
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.service.voice.VoiceInteractionSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,6 +14,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.xmlpull.v1.XmlPullParser
+
+internal fun assistantGestureIntent(): Intent = assistantInteractionLaunchIntent(RuntimeEnvironment.getApplication(), VoiceInteractionSession.SHOW_SOURCE_ASSIST_GESTURE)
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -39,14 +43,50 @@ class AssistantLaunchTest {
   }
 
   @Test
-  fun parsesAssistGestureIntent() {
-    val parsed = parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))
+  fun systemAssistantGestureLaunchStartsTalk() {
+    val parsed = parseAssistantLaunchIntent(assistantGestureIntent())
 
     requireNotNull(parsed)
-    assertEquals("assist", parsed.source)
+    assertEquals("assistant_gesture", parsed.source)
     assertNull(parsed.prompt)
     assertFalse(parsed.autoSend)
     assertTrue(parsed.startsTalk)
+  }
+
+  @Test
+  fun exportedAssistantActionsNeverStartTalk() {
+    val app = RuntimeEnvironment.getApplication()
+    val forgedExtras =
+      Intent(Intent.ACTION_ASSIST)
+        .setClass(app, MainActivity::class.java)
+        .putExtra("source", "assistant_gesture")
+        .putExtra("component", assistantGestureLaunchAlias)
+    for (intent in listOf(Intent(Intent.ACTION_ASSIST), Intent(Intent.ACTION_VOICE_COMMAND), forgedExtras)) {
+      val parsed = requireNotNull(parseAssistantLaunchIntent(intent))
+      assertEquals("assist", parsed.source)
+      assertNull(parsed.prompt)
+      assertFalse(parsed.autoSend)
+      assertFalse(parsed.startsTalk)
+    }
+  }
+
+  @Test
+  fun gestureLaunchReplayedFromRecentsOnlyOpensChat() {
+    val replayed = assistantGestureIntent().addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+    assertFalse(requireNotNull(parseAssistantLaunchIntent(replayed)).startsTalk)
+  }
+
+  @Test
+  fun onlyTheAppItselfCanReachTheGestureLaunchAlias() {
+    val app = RuntimeEnvironment.getApplication()
+    val alias = app.packageManager.getActivityInfo(ComponentName(app, assistantGestureLaunchAlias), 0)
+    assertFalse(alias.exported)
+    assertEquals(MainActivity::class.java.name, alias.targetActivity)
+    val implicit = Intent(Intent.ACTION_ASSIST).addCategory(Intent.CATEGORY_DEFAULT).setPackage(app.packageName)
+    assertEquals(
+      listOf(MainActivity::class.java.name),
+      app.packageManager.queryIntentActivities(implicit, PackageManager.MATCH_DEFAULT_ONLY).map { it.activityInfo.name },
+    )
   }
 
   @Test
@@ -58,14 +98,6 @@ class AssistantLaunchTest {
       assertEquals(MainActivity::class.java.name, resolved.activityInfo.name)
       assertTrue(resolved.activityInfo.exported)
     }
-  }
-
-  @Test
-  fun voiceCommandUsesTheSameTalkLaunchAsAssist() {
-    val voiceCommand = requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_VOICE_COMMAND)))
-    assertEquals(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST)), voiceCommand)
-    assertTrue(voiceCommand.startsTalk)
-    assertFalse(voiceCommand.autoSend)
   }
 
   @Test
@@ -84,10 +116,12 @@ class AssistantLaunchTest {
 
   @Test
   fun assistWithPromptStagesDraftInsteadOfStartingTalk() {
-    val parsed = requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST).putExtra(extraAssistantPrompt, "  hello  ")))
-    assertEquals("hello", parsed.prompt)
-    assertFalse(parsed.startsTalk)
-    assertFalse(parsed.autoSend)
+    for (intent in listOf(Intent(Intent.ACTION_ASSIST), assistantGestureIntent())) {
+      val parsed = requireNotNull(parseAssistantLaunchIntent(intent.putExtra(extraAssistantPrompt, "  hello  ")))
+      assertEquals("hello", parsed.prompt)
+      assertFalse(parsed.startsTalk)
+      assertFalse(parsed.autoSend)
+    }
   }
 
   @Test

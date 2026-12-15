@@ -40,7 +40,7 @@ data class AssistantLaunchRequest(
   val prompt: String?,
   val autoSend: Boolean,
 ) {
-  val startsTalk: Boolean get() = source == "assist" && prompt == null
+  val startsTalk: Boolean get() = source == "assistant_gesture" && prompt == null
 }
 
 /** Shared content staged in chat for user review before sending. */
@@ -95,7 +95,8 @@ fun parseAssistantLaunchIntent(intent: Intent?): AssistantLaunchRequest? {
   val action = intent?.action ?: return null
   val source =
     when (action) {
-      Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND -> "assist"
+      Intent.ACTION_ASSIST -> if (intent.isAssistantGestureLaunch()) "assistant_gesture" else "assist"
+      Intent.ACTION_VOICE_COMMAND -> "assist"
       actionAskOpenClaw -> "app_action"
       else -> return null
     }
@@ -105,6 +106,8 @@ fun parseAssistantLaunchIntent(intent: Intent?): AssistantLaunchRequest? {
     autoSend = false,
   )
 }
+
+private fun Intent.isAssistantGestureLaunch(): Boolean = component?.className == assistantGestureLaunchAlias && flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
 
 /** Parses Android Sharesheet metadata without opening or reading shared payload bytes. */
 fun parseShareLaunchIntent(

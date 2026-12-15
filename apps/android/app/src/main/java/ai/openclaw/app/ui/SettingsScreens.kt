@@ -40,10 +40,12 @@ import ai.openclaw.app.gatewayTalkSetupDescription
 import ai.openclaw.app.gatewayTalkSetupStatusText
 import ai.openclaw.app.hasPermission
 import ai.openclaw.app.hasPhotoReadPermission
+import ai.openclaw.app.holdsAssistantRole
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
+import ai.openclaw.app.isAssistantInteractionServiceActive
 import ai.openclaw.app.isReady
 import ai.openclaw.app.loadAndroidLicenseNotices
 import ai.openclaw.app.locationModeAfterBackgroundSettings
@@ -79,6 +81,7 @@ import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.VoiceWakePreferences
 import ai.openclaw.app.voice.audioInputDeviceOptionFromKey
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.media.AudioDeviceInfo
@@ -649,9 +652,12 @@ private fun VoiceSettingsScreen(
   onBack: () -> Unit,
 ) {
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val dictationAvailable = remember(context) { isOnDeviceDictationAvailable(context) }
   val speakerEnabled by viewModel.speakerEnabled.collectAsState()
   val assistantStartsTalk by viewModel.assistantStartsTalk.collectAsState()
+  var assistantServiceActive by remember { mutableStateOf(isAssistantInteractionServiceActive(context)) }
+  var assistantRoleHeld by remember { mutableStateOf(holdsAssistantRole(context)) }
   val preferredAudioInputDevice by viewModel.preferredAudioInputDevice.collectAsState()
   val voiceCaptureMode by viewModel.voiceCaptureMode.collectAsState()
   val activeAudioInputDevicePreference by viewModel.activeAudioInputDevicePreference.collectAsState()
@@ -691,6 +697,11 @@ private fun VoiceSettingsScreen(
   }
 
   SettingsRefreshOnConnect(isConnected) { viewModel.refreshTalkSetupReadiness() }
+
+  RefreshOnResume(lifecycleOwner, context) {
+    assistantServiceActive = isAssistantInteractionServiceActive(context)
+    assistantRoleHeld = holdsAssistantRole(context)
+  }
 
   DisposableEffect(viewModel) {
     val observer = viewModel.observeAudioInputDevices { devices -> audioInputDevices = devices }
@@ -783,13 +794,30 @@ private fun VoiceSettingsScreen(
           listOf(
             SettingsToggleRow(
               title = nativeString("Assistant gesture starts Talk"),
-              subtitle = nativeString("When OpenClaw is the default digital assistant, the assistant gesture or headset button opens Chat and starts Talk. Off: it only opens Chat."),
+              subtitle = nativeString("When OpenClaw is the default digital assistant, the assistant gesture opens Chat and starts Talk. Off: it only opens Chat."),
               icon = Icons.Default.GraphicEq,
               checked = assistantStartsTalk,
               onCheckedChange = viewModel::setAssistantStartsTalk,
             ),
           ),
       )
+      if (assistantStartsTalk && !assistantServiceActive) {
+        Text(
+          text =
+            if (assistantRoleHeld) {
+              nativeString("Android still uses OpenClaw's earlier assistant entry, so the gesture only opens Chat. Select another digital assistant and then OpenClaw again, or restart this device.")
+            } else {
+              nativeString("OpenClaw is not the active digital assistant, so the gesture only opens Chat. Select OpenClaw in Android's digital assistant settings.")
+            },
+          style = ClawTheme.type.caption,
+          color = ClawTheme.colors.textMuted,
+        )
+        ClawSecondaryButton(
+          text = nativeString("Open assistant settings"),
+          onClick = { openDigitalAssistantSettings(context) },
+          modifier = Modifier.fillMaxWidth(),
+        )
+      }
       Text(text = nativeString("Talk Provider Setup"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
       VoiceSetupReadinessRow(title = nativeString("Realtime Talk"), state = talkSetupReadiness.realtimeTalk, icon = Icons.Default.GraphicEq)
       Text(text = nativeString("Status chimes"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
@@ -3434,6 +3462,14 @@ internal fun hasLocationPermission(context: Context): Boolean =
     context.hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
 
 private fun hasBackgroundLocationPermission(context: Context): Boolean = context.hasPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+
+private fun openDigitalAssistantSettings(context: Context) {
+  try {
+    context.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+  } catch (_: ActivityNotFoundException) {
+    context.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+  }
+}
 
 internal fun openNotificationListenerSettings(context: Context) {
   val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

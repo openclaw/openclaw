@@ -186,15 +186,40 @@ class MainViewModelTest {
     val (viewModel, prefs) = createViewModel(assistantStartsTalk = false)
     viewModel.setForeground(true)
     prefs.setOnboardingCompleted(true)
-    for (action in listOf(Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND)) {
-      viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(action))))
-      assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
-      assertNull(viewModel.pendingAssistantTalkStart.value)
-      assertNull(viewModel.pendingTalkSetupMessage.value)
-    }
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
+    assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
+    assertNull(viewModel.pendingAssistantTalkStart.value)
+    assertNull(viewModel.pendingTalkSetupMessage.value)
     viewModel.setAssistantStartsTalk(true)
-    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))))
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
     assertNotNull(viewModel.pendingAssistantTalkStart.value)
+  }
+
+  @Test
+  fun exportedAssistantActionsOnlyOpenChatEvenWhenTalkStartIsEnabled() {
+    val (viewModel, prefs) = createViewModel(assistantStartsTalk = true)
+    viewModel.setForeground(true)
+    prefs.setOnboardingCompleted(true)
+    for (action in listOf(Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND)) {
+      for (locked in listOf(false, true)) {
+        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(action))), launchedWhileLocked = locked)
+        assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
+        assertNull(viewModel.pendingAssistantTalkStart.value)
+        assertNull(viewModel.pendingTalkSetupMessage.value)
+      }
+    }
+  }
+
+  @Test
+  fun exportedAssistantActionCancelsAPendingGestureTalkStart() {
+    val (viewModel, prefs) = createViewModel(assistantStartsTalk = true)
+    viewModel.setForeground(true)
+    prefs.setOnboardingCompleted(true)
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
+    val pending = requireNotNull(viewModel.pendingAssistantTalkStart.value)
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))))
+    assertNull(viewModel.pendingAssistantTalkStart.value)
+    assertFalse(viewModel.consumeAssistantTalkStart(pending))
   }
 
   @Test
@@ -202,7 +227,7 @@ class MainViewModelTest {
     val (viewModel, prefs) = createViewModel()
     viewModel.setForeground(true)
     prefs.setOnboardingCompleted(true)
-    val launch = requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST)))
+    val launch = requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent()))
 
     viewModel.handleAssistantLaunch(launch)
     val waiting = requireNotNull(viewModel.pendingAssistantTalkStart.value)
@@ -224,7 +249,7 @@ class MainViewModelTest {
   @Test
   fun systemAssistantTalkRequestReplacesPendingAndIsConsumedOnce() {
     val (viewModel, _) = createViewModel()
-    val request = requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST)))
+    val request = requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent()))
     viewModel.handleAssistantLaunch(request)
     val pending = requireNotNull(viewModel.pendingAssistantTalkStart.value)
     assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
@@ -241,19 +266,19 @@ class MainViewModelTest {
   }
 
   @Test
-  fun voiceCommandSupersedesAssistWithoutChangingTheDraftOrStartingTwice() {
+  fun repeatedGestureSupersedesTheFirstWithoutChangingTheDraftOrStartingTwice() {
     val (viewModel, _) = createViewModel()
     viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(actionAskOpenClaw).putExtra(extraAssistantPrompt, "existing draft"))))
     val draft = viewModel.chatDraft.value
-    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))))
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
     val previous = requireNotNull(viewModel.pendingAssistantTalkStart.value)
-    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_VOICE_COMMAND))))
-    val voiceCommand = requireNotNull(viewModel.pendingAssistantTalkStart.value)
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
+    val repeated = requireNotNull(viewModel.pendingAssistantTalkStart.value)
     assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
     assertEquals(draft, viewModel.chatDraft.value)
     assertFalse(viewModel.consumeAssistantTalkStart(previous))
-    assertTrue(viewModel.consumeAssistantTalkStart(voiceCommand))
-    assertFalse(viewModel.consumeAssistantTalkStart(voiceCommand))
+    assertTrue(viewModel.consumeAssistantTalkStart(repeated))
+    assertFalse(viewModel.consumeAssistantTalkStart(repeated))
     assertFalse(viewModel.runtimeInitialized.value)
   }
 
@@ -262,7 +287,7 @@ class MainViewModelTest {
     val (viewModel, prefs) = createViewModel()
     viewModel.setForeground(true)
     prefs.setOnboardingCompleted(true)
-    val invocation = requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST)))
+    val invocation = requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent()))
     viewModel.handleAssistantLaunch(invocation)
     val original = requireNotNull(viewModel.pendingAssistantTalkStart.value)
     assertTrue(viewModel.beginTalkPermissionRequest(original, talkTarget))
@@ -285,11 +310,11 @@ class MainViewModelTest {
   }
 
   @Test
-  fun expiredRestoredVoiceCommandCannotReceiveANewStartWindow() {
+  fun expiredRestoredGestureCannotReceiveANewStartWindow() {
     val (viewModel, prefs) = createViewModel()
     prefs.setOnboardingCompleted(true)
     viewModel.handleAssistantLaunch(
-      requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_VOICE_COMMAND))),
+      requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())),
       talkStartWindowMillis = remainingAssistantTalkStartWindow(20_000L, nowMillis = 620_000L),
     )
     assertNull(viewModel.pendingAssistantTalkStart.value)
@@ -304,7 +329,7 @@ class MainViewModelTest {
   fun incompleteSetupConsumesVoiceRequestWithoutReplayingAfterSetup() =
     runBlocking {
       val (viewModel, prefs) = createViewModel()
-      viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))))
+      viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
       val pending = requireNotNull(viewModel.pendingAssistantTalkStart.value)
       assertEquals(MainViewModel.AssistantTalkStartRefusal.SetupIncomplete, viewModel.awaitAssistantTalkRefusal(pending))
       assertTrue(viewModel.consumeAssistantTalkStart(pending))
@@ -326,7 +351,7 @@ class MainViewModelTest {
             statusText = "Connected (node offline)",
             problem = GatewayConnectionProblem(null, "Node offline", null, null, null, pauseReconnect = false, retryable = true),
           )
-        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_VOICE_COMMAND))))
+        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
         assertNull(viewModel.awaitAssistantTalkRefusal(requireNotNull(viewModel.pendingAssistantTalkStart.value)))
         viewModel.ensureTalkStarted()
         assertNull(viewModel.pendingTalkSetupMessage.value)
@@ -346,7 +371,7 @@ class MainViewModelTest {
             statusText = "Reconnecting…",
             problem = GatewayConnectionProblem("NETWORK_UNREACHABLE", "Could not reach the Gateway.", "unreachable", null, null, pauseReconnect = false, retryable = true),
           )
-        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_VOICE_COMMAND))))
+        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
         val admission = async { viewModel.awaitAssistantTalkRefusal(requireNotNull(viewModel.pendingAssistantTalkStart.value)) }
         yield()
         assertFalse(admission.isCompleted)
@@ -367,7 +392,7 @@ class MainViewModelTest {
             statusText = "Token mismatch",
             problem = GatewayConnectionProblem("AUTH_TOKEN_MISMATCH", "Token mismatch", null, null, "retry_with_device_token", pauseReconnect = false, retryable = false),
           )
-        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_VOICE_COMMAND))))
+        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
         val admission = async { viewModel.awaitAssistantTalkRefusal(requireNotNull(viewModel.pendingAssistantTalkStart.value)) }
         yield()
         assertFalse(admission.isCompleted)
@@ -388,7 +413,7 @@ class MainViewModelTest {
             statusText = "Offline",
             problem = GatewayConnectionProblem("AUTH_TOKEN_MISMATCH", "Token mismatch", null, null, null, pauseReconnect = true, retryable = false),
           )
-        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_VOICE_COMMAND))))
+        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
         assertEquals(MainViewModel.AssistantTalkStartRefusal.GatewayUnavailable, viewModel.awaitAssistantTalkRefusal(requireNotNull(viewModel.pendingAssistantTalkStart.value)))
       }
     }
@@ -422,7 +447,7 @@ class MainViewModelTest {
       shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO)
       withFixtureRuntime(viewModel, prefs) { display ->
         display.value = GatewayConnectionDisplay(isConnected = false, statusText = "Offline", problem = null)
-        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))), talkStartWindowMillis = 1)
+        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())), talkStartWindowMillis = 1)
         val offline = requireNotNull(viewModel.pendingAssistantTalkStart.value)
         val refusal = requireNotNull(viewModel.awaitAssistantTalkRefusal(offline))
         assertEquals(MainViewModel.AssistantTalkStartRefusal.GatewayUnavailable, refusal)
@@ -431,7 +456,7 @@ class MainViewModelTest {
         assertEquals(MainViewModel.AssistantTalkStartRefusal.GatewayUnavailable.message, viewModel.pendingTalkSetupMessage.value)
 
         display.value = GatewayConnectionDisplay(isConnected = true, statusText = "Connected", problem = null)
-        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))))
+        viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
         val online = requireNotNull(viewModel.pendingAssistantTalkStart.value)
         assertNull(viewModel.awaitAssistantTalkRefusal(online))
         assertTrue(viewModel.consumeAssistantTalkStart(online))
@@ -453,7 +478,7 @@ class MainViewModelTest {
   @Test
   fun promptActionSupersedesPendingTalkAndRetainsComposerBehavior() {
     val (viewModel, _) = createViewModel()
-    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))))
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
     val pending = requireNotNull(viewModel.pendingAssistantTalkStart.value)
     viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(actionAskOpenClaw).putExtra(extraAssistantPrompt, "hello"))))
     assertFalse(viewModel.consumeAssistantTalkStart(pending))
@@ -466,7 +491,7 @@ class MainViewModelTest {
     val (viewModel, prefs) = createViewModel()
     viewModel.setForeground(true)
     prefs.setOnboardingCompleted(true)
-    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))))
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
     val request = requireNotNull(viewModel.pendingAssistantTalkStart.value)
     assertTrue(viewModel.consumeAssistantTalkStart(request))
     assertTrue(viewModel.beginTalkPermissionRequest(request, talkTarget))
@@ -504,7 +529,7 @@ class MainViewModelTest {
     val (viewModel, prefs) = createViewModel()
     viewModel.setForeground(true)
     prefs.setOnboardingCompleted(true)
-    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))))
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
     val request = requireNotNull(viewModel.pendingAssistantTalkStart.value)
     assertTrue(viewModel.consumeAssistantTalkStart(request))
     ShadowSystemClock.advanceBy(Duration.ofSeconds(10))
@@ -518,7 +543,7 @@ class MainViewModelTest {
   fun incompleteSetupRefusalExplainsSetupInsteadOfGateway() {
     val (viewModel, _) = createViewModel()
     viewModel.setForeground(true)
-    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))))
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
     val refusal = viewModel.assistantTalkStartRefusal(requireNotNull(viewModel.pendingAssistantTalkStart.value))
     assertEquals(MainViewModel.AssistantTalkStartRefusal.SetupIncomplete, refusal)
     viewModel.showAssistantTalkStartRefusal(requireNotNull(refusal))
@@ -531,7 +556,7 @@ class MainViewModelTest {
       val (viewModel, prefs) = createViewModel()
       prefs.setOnboardingCompleted(true)
       viewModel.handleAssistantLaunch(
-        requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))),
+        requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())),
         talkStartWindowMillis = remainingWindow,
         launchedWhileLocked = true,
       )
@@ -547,13 +572,13 @@ class MainViewModelTest {
   @Test
   fun lockScreenInvocationKeepsSetupAndSettingPrecedence() {
     val (setupViewModel, _) = createViewModel()
-    setupViewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))), launchedWhileLocked = true)
+    setupViewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())), launchedWhileLocked = true)
     assertNull(setupViewModel.pendingAssistantTalkStart.value)
     assertEquals(MainViewModel.AssistantTalkStartRefusal.SetupIncomplete.message, setupViewModel.pendingTalkSetupMessage.value)
 
     val (chatOnlyViewModel, prefs) = createViewModel(assistantStartsTalk = false)
     prefs.setOnboardingCompleted(true)
-    chatOnlyViewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))), launchedWhileLocked = true)
+    chatOnlyViewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())), launchedWhileLocked = true)
     assertEquals(HomeDestination.Chat, chatOnlyViewModel.requestedHomeDestination.value)
     assertNull(chatOnlyViewModel.pendingAssistantTalkStart.value)
     assertNull(chatOnlyViewModel.pendingTalkSetupMessage.value)
@@ -565,7 +590,7 @@ class MainViewModelTest {
     val (viewModel, prefs) = createViewModel(isKeyguardLocked = { locked })
     viewModel.setForeground(true)
     prefs.setOnboardingCompleted(true)
-    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))))
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
     val request = requireNotNull(viewModel.pendingAssistantTalkStart.value)
     assertEquals(MainViewModel.AssistantTalkStartRefusal.Locked, viewModel.assistantTalkStartRefusal(request))
     locked = false
@@ -577,7 +602,7 @@ class MainViewModelTest {
     val (viewModel, prefs) = createViewModel()
     viewModel.setForeground(true)
     prefs.setOnboardingCompleted(true)
-    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))))
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
     val request = requireNotNull(viewModel.pendingAssistantTalkStart.value)
     viewModel.consumeAssistantTalkStart(request)
     viewModel.beginTalkPermissionRequest(request, talkTarget)
@@ -589,7 +614,7 @@ class MainViewModelTest {
   fun foregroundExitDiscardsPendingTalk() {
     val (viewModel, _) = createViewModel()
     viewModel.setForeground(true)
-    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST))))
+    viewModel.handleAssistantLaunch(requireNotNull(parseAssistantLaunchIntent(assistantGestureIntent())))
     viewModel.setForeground(false)
     assertNull(viewModel.pendingAssistantTalkStart.value)
   }
