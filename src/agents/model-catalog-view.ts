@@ -25,7 +25,7 @@ import {
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveAgentHarnessAutoSelectionHint } from "./harness/auto-selection.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
-import { buildAgentHarnessSupportContext } from "./harness/support.js";
+import { resolveSharedNativeLoginRoute } from "./harness/support.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import { supportsExplicitNoAuthApi } from "./model-auth-markers.js";
 import { resolveSelectedModelCredential } from "./model-auth-selected-credential.js";
@@ -378,19 +378,14 @@ export function prepareModelCatalogView(params: {
         (runtimeId === runtime ||
           host.requestedRuntimeId === runtime ||
           prepared.policy.runtimeSource !== "implicit") &&
-        harness?.authBootstrap === "harness" &&
-        harness.modelCatalogProviderIds?.includes(provider) &&
-        resolveAgentHarnessAutoSelectionHint({ harness, provider }) !== undefined &&
-        harness.supports(
-          buildAgentHarnessSupportContext({
-            config: params.cfg,
-            agentId: params.agentId,
-            provider,
-            modelId: entry.id,
-            requestedRuntime: runtime,
-            modelProvider: { preparedAuth: { source: "harness" } },
-          }),
-        ).supported;
+        harness !== undefined &&
+        resolveSharedNativeLoginRoute({
+          harness,
+          provider,
+          modelId: entry.id,
+          config: params.cfg,
+          agentId: params.agentId,
+        }) !== undefined;
       if (sharedLogin && sameProvider && params.pinnedProfileId) {
         return { ...host, availability: false };
       }

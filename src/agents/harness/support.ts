@@ -329,3 +329,29 @@ export function assertPluginHarnessConversationToolPolicySupport(
     );
   }
 }
+
+export function resolveSharedNativeLoginRoute(params: {
+  harness: AgentHarnessImplementation;
+  provider: string;
+  modelId?: string;
+  config?: OpenClawConfig;
+  agentId?: string;
+}): AgentHarnessSupportContext["modelProvider"] | undefined {
+  const { harness, provider } = params;
+  if (
+    harness.authBootstrap !== "harness" ||
+    !harness.modelCatalogProviderIds?.includes(provider) ||
+    resolveAgentHarnessAutoSelectionHint({ harness, provider }) === undefined
+  ) {
+    return undefined;
+  }
+  const context = buildAgentHarnessSupportContext({
+    config: params.config,
+    agentId: params.agentId,
+    provider,
+    modelId: params.modelId,
+    requestedRuntime: harness.id,
+    modelProvider: { preparedAuth: { source: "harness" } },
+  });
+  return harness.supports(context).supported ? context.modelProvider : undefined;
+}

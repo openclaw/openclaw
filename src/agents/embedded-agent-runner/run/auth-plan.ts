@@ -6,8 +6,7 @@ import {
 } from "../../../plugins/provider-runtime.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolveExternalCliAuthOverlayScopeFromSelection } from "../../auth-profiles/external-cli-auth-selection.js";
-import { resolveAgentHarnessAutoSelectionHint } from "../../harness/auto-selection.js";
-import { buildAgentHarnessSupportContext } from "../../harness/support.js";
+import { resolveSharedNativeLoginRoute } from "../../harness/support.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
 import {
@@ -125,26 +124,15 @@ export function prepareSharedNativeLoginAuth(params: {
   workspaceDir: string;
   metadataSnapshot?: PreparedModelRuntimeSnapshot["metadataSnapshot"];
 }): PreparedAgentRuntimeAuth | undefined {
-  const { harness, provider } = params;
-  if (
-    harness.authBootstrap !== "harness" ||
-    !harness.modelCatalogProviderIds?.includes(provider) ||
-    resolveAgentHarnessAutoSelectionHint({ harness, provider }) === undefined
-  ) {
+  const route = resolveSharedNativeLoginRoute(params);
+  if (!route) {
     return undefined;
   }
-  const route = buildAgentHarnessSupportContext({
-    config: params.config,
-    agentId: params.agentId,
-    provider,
-    modelId: params.modelId,
-    requestedRuntime: harness.id,
-  }).modelProvider;
   const plan = buildAgentRuntimeAuthPlan({
-    provider,
+    provider: params.provider,
     modelId: params.modelId,
-    harnessId: harness.id,
-    ...(route?.runtimePolicy && {
+    harnessId: params.harness.id,
+    ...(route.runtimePolicy && {
       deferredRouteSupport: {
         requestTransportOverrides: route.requestTransportOverrides ?? "none",
         runtimePolicy: route.runtimePolicy,
