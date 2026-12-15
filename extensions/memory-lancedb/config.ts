@@ -1,10 +1,11 @@
 import { join } from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   parseFiniteNumber,
   resolveOptionalIntegerOption,
 } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { DEFAULT_CAPTURE_MAX_CHARS, DEFAULT_RECALL_MAX_CHARS } from "./memory-policy-data.js";
 
 type ProducedMemoryConfig = ReturnType<typeof memoryConfigSchema.parse>;
@@ -52,6 +53,45 @@ export function resolveEnvVars(value: string, env: NodeJS.ProcessEnv = process.e
     }
     return envValue;
   });
+}
+
+function configuredDbPath(value: unknown, stateDir?: string): string {
+  return typeof value === "string" ? value : resolveDefaultDbPath(stateDir);
+}
+
+export function resolveMemoryDbPath(
+  value: unknown,
+  resolvePath: (input: string) => string,
+  stateDir?: string,
+): string {
+  const dbPath = configuredDbPath(value, stateDir);
+  return dbPath.includes("://") ? dbPath : resolvePath(dbPath);
+}
+
+export function resolveStorageOptions(
+  config: OpenClawConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string> | undefined {
+  const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
+  const rawOptions = asOptionalRecord(pluginConfig?.storageOptions);
+  return rawOptions
+    ? normalizeStorageOptions(rawOptions, env, "memory-lancedb storageOptions")
+    : undefined;
+}
+
+function normalizeStorageOptions(
+  rawOptions: Record<string, unknown>,
+  env: NodeJS.ProcessEnv,
+  label: string,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(rawOptions).map(([key, value]) => {
+      if (typeof value !== "string") {
+        throw new Error(`${label}.${key} must be a string`);
+      }
+      return [key, resolveEnvVars(value, env)];
+    }),
+  );
 }
 
 function resolveEmbeddingModel(
@@ -167,13 +207,7 @@ export const memoryConfigSchema = {
       if (!isRecord(storageOpts)) {
         throw new Error("storageOptions must be an object");
       }
-      storageOptions = {};
-      for (const [key, valueLocal] of Object.entries(storageOpts)) {
-        if (typeof valueLocal !== "string") {
-          throw new Error(`storageOptions.${key} must be a string`);
-        }
-        storageOptions[key] = resolveEnvVars(valueLocal);
-      }
+      storageOptions = normalizeStorageOptions(storageOpts, process.env, "storageOptions");
     }
 
     return {
@@ -186,7 +220,7 @@ export const memoryConfigSchema = {
         dimensions,
       },
       dreaming,
-      dbPath: typeof cfg.dbPath === "string" ? cfg.dbPath : resolveDefaultDbPath(),
+      dbPath: configuredDbPath(cfg.dbPath),
       autoCapture: cfg.autoCapture === true,
       autoRecall: cfg.autoRecall !== false,
       captureMaxChars,

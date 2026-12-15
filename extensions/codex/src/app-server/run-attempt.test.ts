@@ -1408,14 +1408,12 @@ describe("runCodexAppServerAttempt", () => {
       }
       const { markdown, plan } = input;
       const planSteps = Array.isArray(plan) ? plan.filter(isJsonObject) : [];
-      const activeSteps = planSteps.filter((entry) => entry.status === "in_progress");
       const hasOversizedStep = planSteps.some((entry) => {
         const { step } = entry;
         return typeof step === "string" && Buffer.byteLength(step, "utf8") > 512;
       });
       if (
         planSteps.length > 50 ||
-        activeSteps.length > 1 ||
         hasOversizedStep ||
         (typeof markdown === "string" && Buffer.byteLength(markdown, "utf8") > 8 * 1024)
       ) {
@@ -1561,7 +1559,8 @@ describe("runCodexAppServerAttempt", () => {
     expect(canonicalPlan).toHaveLength(50);
     expect(canonicalPlan.at(-1)?.step).toBe("Native step 49");
     expect(canonicalPlan[0]?.status).toBe("in_progress");
-    expect(canonicalPlan[1]?.status).toBe("pending");
+    expect(canonicalPlan[1]?.status).toBe("in_progress");
+    expect(canonicalPlan[2]?.status).toBe("pending");
     const firstStep = canonicalPlan[0]?.step;
     expect(
       Buffer.byteLength(typeof firstStep === "string" ? firstStep : "", "utf8"),
