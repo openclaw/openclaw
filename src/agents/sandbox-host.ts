@@ -338,6 +338,29 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
     const doctypeEnd = resolveLeadingDoctypeEnd(html);
     return html.slice(0, doctypeEnd) + documentGuard + html.slice(doctypeEnd);
   };
+  // The JSON-RPC relay is bound to the current App document. A cross-origin
+  // navigation of the inner frame replaces that document while keeping the
+  // same WindowProxy, so the bridge is revoked as soon as the frame loads a
+  // document the proxy did not author.
+  let bridgeRevoked = false;
+  const revokeBridge = () => {
+    if (bridgeRevoked) return;
+    bridgeRevoked = true;
+    try {
+      window.parent.postMessage({
+        jsonrpc: "2.0",
+        method: "ui/notifications/sandbox-inner-navigated",
+        params: {},
+      }, hostOrigin);
+    } catch {}
+    // Destroy the navigated browsing context so the replacement document can
+    // neither invoke the App's operations nor receive in-flight results.
+    if (inner.isConnected) {
+      const replacement = createInner();
+      inner.replaceWith(replacement);
+      inner = replacement;
+    }
+  };
   window.addEventListener("message", (event) => {
     if (event.source === window.parent) {
       if (event.origin !== hostOrigin) return;
@@ -357,11 +380,20 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
                 params: { renderId: params.renderId },
               }, hostOrigin);
             }, { once: true });
+            let appDocumentLoads = 0;
+            nextInner.addEventListener("load", () => {
+              appDocumentLoads += 1;
+              // The first load is the App document just installed; any later
+              // load means the frame navigated away from it.
+              if (appDocumentLoads > 1 && inner === nextInner) revokeBridge();
+            });
             nextInner.srcdoc = guardedHtml;
           };
           slotObserver?.disconnect();
           slotObserver = undefined;
           widgetPortsOffered.clear();
+          // A fresh App document re-arms the bridge for its own lifetime.
+          bridgeRevoked = false;
           const fitToSlot = Number.isFinite(params.slotWidth) && params.slotWidth >= 0;
           if (fitToSlot && params.slotWidth > 0) nextInner.style.setProperty("--widget-slot-width", params.slotWidth + "px");
           if (!fitToSlot) navigate();
@@ -398,6 +430,7 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
         return;
       }
       if (typeof event.data?.method === "string" && event.data.method.startsWith("ui/notifications/sandbox-")) return;
+      if (bridgeRevoked) return;
       // A frame whose root color-scheme differs from its embedding element gets
       // an opaque UA canvas. Follow the host theme (widget theme messages, or
       // MCP host context from ui/initialize and later changes) so this shell
@@ -411,6 +444,7 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
       return;
     }
     if (event.source === inner.contentWindow) {
+      if (bridgeRevoked) return;
       if (typeof event.data?.method === "string" && event.data.method.startsWith("ui/notifications/sandbox-")) return;
       if (event.data?.type === "openclaw:widget-bridge-port-offer" || event.data?.type === "openclaw:widget-prompt-offer") {
         const port = event.ports[0];
