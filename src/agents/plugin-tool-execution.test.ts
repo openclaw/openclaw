@@ -298,7 +298,8 @@ it("runs plugin commands through the shell runner on a backend without a local p
       throw new Error("plugin commands must not spawn an interactive process");
     },
   });
-  const runShell = vi.mocked(backend.runShellCommand);
+  const runShell = vi.fn<typeof backend.runShellCommand>();
+  backend.runShellCommand = runShell;
   runShell.mockResolvedValueOnce({
     stdout: Buffer.from("remote-out"),
     stderr: Buffer.from("remote-err"),

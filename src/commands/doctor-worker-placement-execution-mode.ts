@@ -26,7 +26,7 @@ async function countUnclaimedWorkerTurnPlacements(env: NodeJS.ProcessEnv): Promi
     },
     { env },
   );
-  return Number(count ?? 0);
+  return count ?? 0;
 }
 
 export async function hasWorkerPlacementExecutionModeWork(

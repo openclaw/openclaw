@@ -227,7 +227,7 @@ it.skipIf(process.platform === "win32")(
               sessionKey: key,
               limit: 100,
             })
-          ).messages.filter((m) => m.__openclaw?.kind === "compaction").length;
+          ).messages.filter((m) => m["__openclaw"]?.kind === "compaction").length;
         const observed: Record<Side, unknown> = { local: undefined, paired: undefined };
 
         for (const side of ["local", "paired"] as const) {

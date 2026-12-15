@@ -684,7 +684,13 @@ export async function createPairedNodeWorkerHost(
                     : (options.workspaceGatewayUrl?.(frame) ?? options.gateway.wsUrl),
               })),
       )
-      .finally(async () => await sandboxIo?.close())
+      .then(
+        async () => await sandboxIo?.close(),
+        async (error: unknown) => {
+          await sandboxIo?.close();
+          throw error;
+        },
+      )
       .then(async () => await options.afterInvoke?.(frame, host))
       .catch((error: unknown) => {
         invokeErrors.push(error);
