@@ -280,8 +280,14 @@ export function createWebOnMessageHandler(params: {
         ? undefined
         : resolveGroupThreadConfig({ cfg, channel: "whatsapp", peerId });
     let recoveredBroadcast: ReturnType<typeof resolveBroadcast>;
-    let edit: Awaited<ReturnType<typeof editGroupHistory>>;
-    if (revisionId) {
+    const edit = revisionId
+      ? {
+          messageId: revisionId,
+          sender: getSenderIdentity(msg, account.authDir),
+          authDir: account.authDir,
+        }
+      : undefined;
+    if (edit) {
       const revoked = revision === "revoke";
       const history = resolveWhatsAppIngressLifecycle(msg)?.groupHistory;
       if (history?.restoredIngressIds && msg.wasMentioned && !revoked) {
@@ -297,21 +303,19 @@ export function createWebOnMessageHandler(params: {
           return;
         }
       } else {
-        edit = await editGroupHistory(
+        const matched = await editGroupHistory(
           params.groupHistories,
           groupHistoryKey,
-          account.authDir,
-          getSenderIdentity(msg, account.authDir),
-          revisionId,
+          edit,
           revoked ? null : groupText(msg.payload),
         );
-        if (!edit) {
+        if (!matched) {
           return;
         }
         cacheInboundMessageEdit(
           admission.accountId,
           msg.platform.chatJid,
-          revisionId,
+          edit.messageId,
           revoked
             ? null
             : {

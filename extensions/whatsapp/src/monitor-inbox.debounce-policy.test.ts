@@ -332,7 +332,7 @@ it("keeps corrections to unread group text and dispatches only the edit with a n
   ]);
 });
 
-it.each(["single", "broadcast"])(
+it.each(["single", "blocked", "broadcast"])(
   "recovers only the accepted mentioned edit after losing quiet group history (%s)",
   async (route) => {
     const durableInboundQueue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
@@ -347,7 +347,7 @@ it.each(["single", "broadcast"])(
       },
     });
     const recovered: unknown[] = [];
-    const queued = route === "single";
+    const queued = route !== "broadcast";
     const followups: unknown[] = [];
     const arrivals: string[] = [];
     for (const restart of [false, true]) {
@@ -376,6 +376,15 @@ it.each(["single", "broadcast"])(
           if (ctx.MessageSid === "question") {
             const rows = ctx.InboundHistory!;
             const note = rows[0]!;
+            if (restart && route === "blocked") {
+              currentNote = () => note.body;
+              await replyOptions!.turnAdoptionLifecycle!.onAdopted();
+              return {
+                beforeAgentRunBlocked: true,
+                queuedFinal: true,
+                counts: { final: 1, block: 0, tool: 0 },
+              };
+            }
             const save = () =>
               history.capture!({
                 entries: [
@@ -447,7 +456,7 @@ it.each(["single", "broadcast"])(
           expect(currentNote?.()).toBe("Saturday");
         }
         expect(await durableInboundQueue.listClaims()).toHaveLength(
-          Number(queued) + Number(!restart),
+          Number(queued && !(restart && route === "blocked")) + Number(!restart),
         );
       } finally {
         until.abort();

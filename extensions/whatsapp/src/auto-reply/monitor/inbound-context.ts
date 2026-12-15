@@ -108,24 +108,36 @@ export function restoreGroupHistory(saved: GroupHistorySnapshot): GroupHistoryEn
   }));
 }
 
+type GroupHistoryEdit = {
+  messageId: string;
+  sender: Parameters<typeof identitiesOverlap>[1];
+  authDir?: string;
+};
+
+function matchesGroupHistoryEdit(
+  row: GroupHistoryEntry,
+  { messageId, sender, authDir }: GroupHistoryEdit,
+  withdrawing = false,
+) {
+  const matchesId =
+    (withdrawing && row.pendingWithdrawals?.has(messageId)) ||
+    (row.batchedMessages
+      ? row.batchedMessages.some((part) => part.id === messageId)
+      : row.id === messageId);
+  return (
+    matchesId && identitiesOverlap({ jid: row.senderJid, e164: row.senderE164 }, sender, authDir)
+  );
+}
+
 export async function editGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
-  authDir: string | undefined,
-  sender: Parameters<typeof identitiesOverlap>[1],
-  messageId: string,
+  edit: GroupHistoryEdit,
   replacement: ReturnType<typeof groupText> | null,
 ) {
-  const matches = (row: GroupHistoryEntry) => {
-    const matchesId =
-      (replacement === null && row.pendingWithdrawals?.has(messageId)) ||
-      (row.batchedMessages
-        ? row.batchedMessages.some((part) => part.id === messageId)
-        : row.id === messageId);
-    return (
-      matchesId && identitiesOverlap({ jid: row.senderJid, e164: row.senderE164 }, sender, authDir)
-    );
-  };
+  const { messageId, authDir } = edit;
+  const matches = (row: GroupHistoryEntry) =>
+    matchesGroupHistoryEdit(row, edit, replacement === null);
   const rows = new Set(
     histories.get(key)?.filter((row) => !inFlightHistory.has(row) && matches(row)),
   );
@@ -145,7 +157,6 @@ export async function editGroupHistory(
       }
     }
   }
-  let edited: { row: GroupHistoryEntry; messageId: string } | undefined;
   for (const row of rows) {
     if (replacement !== null) {
       editGroupHistoryEntry(row, messageId, replacement);
@@ -172,7 +183,6 @@ export async function editGroupHistory(
         }
       }
     }
-    edited ??= { row, messageId };
   }
   for (const write of writes) {
     await write();
@@ -182,7 +192,7 @@ export async function editGroupHistory(
       row.pendingWithdrawals?.delete(messageId);
     }
   }
-  return edited;
+  return rows.size > 0;
 }
 
 function joinGroupText(parts: GroupHistoryPart[]) {
@@ -217,14 +227,15 @@ export function snapshotGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   reserve: boolean,
-  edit?: Awaited<ReturnType<typeof editGroupHistory>>,
+  edit?: GroupHistoryEdit,
 ) {
   const entries =
     histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry)) ?? [];
   let contextEntries = entries;
-  const rowIndex = edit ? entries.indexOf(edit.row) : -1;
+  const rowIndex = edit ? entries.findIndex((row) => matchesGroupHistoryEdit(row, edit)) : -1;
   if (edit && rowIndex >= 0) {
-    const { row, messageId } = edit;
+    const { messageId } = edit;
+    const row = entries[rowIndex]!;
     const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
     const lastSibling = siblings.at(-1);
     contextEntries = lastSibling
