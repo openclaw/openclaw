@@ -1,5 +1,14 @@
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
+
+export type ChatQueuePreview = {
+  connection: GatewayConnectionScope;
+  snapshotKey: string;
+  sessionId: string;
+  leaf: string | null | undefined;
+  items: ChatPendingInputsPage["items"];
+};
 
 export type ChatPendingInputAction =
   | { kind: "steer"; runId: string }

@@ -3,7 +3,10 @@ import {
   isVisibleChatHistoryMessage,
   visibleChatHistoryMessages,
 } from "../../lib/chat/message-visibility.ts";
-import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
+import {
+  isGatewayAccessDeniedError,
+  isMissingOperatorReadScopeError,
+} from "../../lib/gateway-errors.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
@@ -539,6 +542,10 @@ export async function hydrateChatHistory(
       return undefined;
     }
     const missingReadScope = isMissingOperatorReadScopeError(err);
+    if (isGatewayAccessDeniedError(err)) {
+      retireInitialChatSnapshot(state);
+      state.chatQueuePreview = undefined;
+    }
     if (missingReadScope) {
       resetChatHistoryProjection(state, requestAgentId);
       state.chatVerboseLevel = null;

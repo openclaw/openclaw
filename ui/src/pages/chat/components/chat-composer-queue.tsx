@@ -312,6 +312,11 @@ function ChatQueueItem(rowProps: {
     (rowProps.controls.offline === true ||
       isChatSendReconnecting(item().sendState, rowProps.controls.connected));
   const stateLabel = (): string | null => {
+    if (item().preview) {
+      return item().preview === "updating"
+        ? t("chat.queue.states.updating")
+        : t("chat.queue.states.unconfirmed");
+    }
     if (item().cancelled) {
       return t("chat.queue.notSent");
     }
@@ -631,7 +636,7 @@ function ChatQueueItem(rowProps: {
             </button>
           </>
         ) : null}
-        {busy() || editing() ? null : (
+        {busy() || editing() || item().preview ? null : (
           <button
             class="chat-queue__remove"
             type="button"

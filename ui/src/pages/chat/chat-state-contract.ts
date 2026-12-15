@@ -8,7 +8,7 @@ import type { AuthenticatedUser } from "../../app/user-profile.ts";
 import type { ChatAttachment, ChatQueueItem, ChatReplyTarget } from "../../lib/chat/chat-types.ts";
 import type { SessionCapability, SessionMessageSubscription } from "../../lib/sessions/index.ts";
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
-import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
+import type { ChatPendingInputView, ChatQueuePreview } from "./chat-pending-inputs.types.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
 import type { ChatDraftWithRecall } from "./input-history.ts";
 import type { ChatRunError, LocalTerminalReconcile } from "./run-lifecycle.ts";
@@ -57,6 +57,7 @@ export type ChatState = StreamCausalBoundaryState & {
   chatHistoryPagination: ChatHistoryPagination;
   chatMessages: unknown[];
   chatPendingInputs?: ChatPendingInputView;
+  chatQueuePreview?: ChatQueuePreview;
   chatMessagesBySession?: ChatMessageCache;
   chatHistoryCursor?: ChatHistoryCursor;
   chatDisplayedLeafEntryId?: string | null;

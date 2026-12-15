@@ -8,6 +8,10 @@ import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 const ChatQueue = lazy(() => import("./chat-composer-queue.tsx"), {
   export: "renderChatQueueSolid",
 });
+export async function preloadChatQueue() {
+  await ChatQueue.preload().catch(() => undefined);
+}
+
 const ComposerProgressCard = lazy(() => import("./chat-composer-progress-card.tsx"), {
   export: "ComposerProgressCard",
 });
