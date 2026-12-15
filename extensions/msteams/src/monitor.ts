@@ -313,7 +313,6 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
 
   const ingress = createMSTeamsIngress({
     accountId: appId,
-    historyLimit: msteamsCfg.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
     runtime,
     dispatch: async (activity, lifecycle, liveContext) => {
       if (liveContext) {

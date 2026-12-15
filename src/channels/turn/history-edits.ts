@@ -107,10 +107,11 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
     pendingGroupHistory(
       key: string,
       limit: number,
-      entries: HistoryEntry[] | undefined,
-      selected = historyMap.get(key),
+      entries: HistoryEntry[] = [],
+      selected = historyMap.get(key) ?? [],
+      includesSender?: (ids: readonly string[]) => boolean,
     ) {
-      if (!entries?.length || !selected) {
+      if (!entries.length && !(includesSender && windows.has(key))) {
         return undefined;
       }
       const rows = selected.slice(-entries.length);
@@ -128,7 +129,7 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
         limit,
         rowCount: entries.length,
         senders,
-        includesSender: () => false,
+        includesSender: includesSender ?? (() => false),
         retainQueuedRows(pending: Window, until: AbortSignal) {
           const active = windows.get(key) ?? new Set<Window>();
           windows.set(key, active);

@@ -7,7 +7,6 @@ import {
   type ChannelIngressMonitorLifecycle,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import {
   isRecord,
@@ -15,7 +14,6 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { classifyMSTeamsSendError } from "./errors.js";
-import { resolveMSTeamsConversation } from "./inbound.js";
 import { MSTEAMS_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
@@ -38,7 +36,6 @@ export type MSTeamsIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admi
 export type MSTeamsIngressDispatchResult = ChannelIngressMonitorDeliveryResult;
 
 type MSTeamsIngressOptions = {
-  historyLimit?: number;
   accountId: string;
   runtime: Pick<RuntimeEnv, "error" | "log">;
   dispatch: (
@@ -135,7 +132,6 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
     getMSTeamsRuntime().state.openChannelIngressQueue<MSTeamsIngressPayload>({
       accountId: options.accountId,
     });
-  const historyEnabled = resolvePromptHistoryLimit(options.historyLimit) > 0;
   const liveContexts = new Map<string, MSTeamsTurnContext>();
   let sequence = 0;
   const monitor = createChannelIngressMonitor<
@@ -180,17 +176,6 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
     waitForDeliveryIdleOnStop: false,
     drain: {
       receiptTieBreaker: (metadata) => (typeof metadata === "number" ? metadata : 0),
-      deriveLaneKey: (record) => {
-        if (!historyEnabled) {
-          return record.laneKey;
-        }
-        try {
-          const scope = resolveMSTeamsConversation(parseClaimedActivity(record.payload));
-          return scope.isChannel ? scope.historyKey : record.laneKey;
-        } catch {
-          return record.laneKey;
-        }
-      },
       orderBy: "received",
       scanLimit: MSTEAMS_INGRESS_SCAN_LIMIT,
       startLimit: MSTEAMS_INGRESS_MAX_CONCURRENT_DELIVERIES,

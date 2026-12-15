@@ -115,6 +115,10 @@ export function extractMSTeamsConversationMessageId(raw: string): string | undef
   return value || undefined;
 }
 
+export function teamsHistoryKey(conversationId: string, threadId?: string) {
+  return threadId ? `${conversationId}:thread:${threadId}` : conversationId;
+}
+
 export function resolveMSTeamsConversation(activity: MSTeamsTurnContext["activity"]) {
   const conversation = activity.conversation;
   const rawConversationId = conversation?.id ?? "";
@@ -129,7 +133,7 @@ export function resolveMSTeamsConversation(activity: MSTeamsTurnContext["activit
     conversationType,
     isChannel,
     threadId,
-    historyKey: threadId ? `${conversationId}:thread:${threadId}` : conversationId,
+    historyKey: teamsHistoryKey(conversationId, threadId),
   };
 }
 

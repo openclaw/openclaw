@@ -822,7 +822,6 @@ describe("msteams message authorization and supplemental context", () => {
         const factory = vi.spyOn(channelOutbound, "createChannelIngressMonitor");
         const ingress = createMSTeamsIngress({
           accountId: "default",
-          historyLimit,
           queue,
           runtime: deps.runtime,
           dispatch: (input, lifecycle) => handler(createTurnContext(input), lifecycle),
@@ -831,23 +830,30 @@ describe("msteams message authorization and supplemental context", () => {
         factory.mockRestore();
         const conversationType = scenario === "groupChat" ? "groupChat" : "channel";
         const conversation = direct ? { id: "dm" } : { id: channelId, conversationType };
-        const replyToId = history ? parentId : undefined;
         const entities = buildChannelActivity().entities;
         const send = async (input: Partial<MSTeamsTurnContext["activity"]>) => {
-          const incoming = activity({ id: parentId, conversation, replyToId, ...input });
+          const incoming = activity({ id: parentId, conversation, ...input });
           await ingress.accept(incoming.activity);
           await monitor.waitForIdle();
         };
+        const ask = (id: string, text: string) =>
+          send({
+            id,
+            text,
+            replyToId: parentId,
+            entities,
+            channelData: threadActivity().activity.channelData,
+          });
         ingress.start();
         try {
           await send({ text: "Tuesday", entities: retry || history ? [] : entities });
           if (history) {
+            await send({ id: "sibling", text: "Another post", entities: [] });
             await clock.flush(1000);
             await monitor.waitForIdle();
             graph.fetchChannelMessage.mockResolvedValue(threadMessage(parentId, "Tuesday"));
             graph.fetchThreadReplies.mockResolvedValue([threadMessage("other", "unrelated")]);
-            const { channelData } = threadActivity().activity;
-            await send({ id: "question", text: "When?", entities, channelData });
+            await ask("question", "When?");
           }
           await vi.advanceTimersByTimeAsync(100);
           const batch = scenario === "batch";
@@ -858,7 +864,8 @@ describe("msteams message authorization and supplemental context", () => {
           }
           await send({
             id: "next",
-            replyToId: scenario === "disabled" ? "another-root" : replyToId,
+            replyToId:
+              scenario === "disabled" || history ? "another-root" : retry ? parentId : undefined,
             text: "Which day?",
             entities: retry || batch ? entities : [],
             from: batch || isolated ? sender : { id: "bob", aadObjectId: "bob-aad", name: "Bob" },
@@ -887,7 +894,7 @@ describe("msteams message authorization and supplemental context", () => {
             expectThreadContext([{ message_id: "other", sender: "Alice", body: "unrelated" }]);
             expect(events.mock.calls.flat()).not.toContain("Replying to @Alice: Tuesday");
             const rows = context().InboundHistory!;
-            expect(rows[0]!.body).toBe("Wednesday");
+            expect(rows).toMatchObject([{ body: "Wednesday" }]);
             expect(context().CommandBody).toBe("When?");
             const queued = dispatch.mock.calls[0]![0].replyOptions!.pendingGroupHistory!;
             const until = new AbortController();
@@ -902,9 +909,19 @@ describe("msteams message authorization and supplemental context", () => {
             });
             expect(read(rows[0]!)).toBe("Thursday");
             expect(rows[0]!.body).toBe("Wednesday");
-            until.abort();
             await clock.flush(1000);
+            await monitor.waitForIdle();
             expect(dispatch).toHaveBeenCalledTimes(1);
+            await ask("more", "More?");
+            await clock.flush(1000);
+            const next = dispatch.mock.calls[1]![0];
+            expect(next.ctx.ChannelStructuredContext).toEqual(
+              dispatch.mock.calls[0]![0].ctx.ChannelStructuredContext,
+            );
+            expect(
+              next.replyOptions!.pendingGroupHistory!.includesSender(queued.senders.get(rows[0]!)!),
+            ).toBe(true);
+            until.abort();
           } else {
             const suffix = batch ? "\nWhich day?" : "";
             expect(context().BodyForAgent).toBe(isolated ? "Tuesday" : "Wednesday" + suffix);
