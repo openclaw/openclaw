@@ -1,5 +1,3 @@
-// Benchmark-only instrumentation of the built create owner's existing phase tracker.
-// Load after team-shape-stress-loader.mjs; never changes the production export surface.
 import { registerHooks } from "node:module";
 import { isMainThread } from "node:worker_threads";
 

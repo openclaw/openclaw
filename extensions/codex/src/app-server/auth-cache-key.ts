@@ -1,4 +1,3 @@
-/** Auth cache identity and native CLI credential reads, without login or refresh. */
 import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,7 +27,6 @@ export function resolveCodexAppServerFallbackApiKeyCacheKey(params: {
   return fingerprintAuthCacheKey(apiKey.key, "env-api-key", apiKey.key, apiKey.value);
 }
 
-/** Secret-free cache identity for an API key already resolved by the runtime plan. */
 export function resolveCodexAppServerPreparedApiKeyCacheKey(
   apiKey: string | undefined,
 ): string | undefined {

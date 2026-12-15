@@ -5,7 +5,6 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { resolveTsxImport } from "../scripts/lib/tsx-cli-shim.mjs";
 
-// Exercise the environment installed by the native preload, including in VM tests.
 const require = process.getBuiltinModule("module").createRequire(import.meta.url);
 const { builtinEnvironments }: typeof import("vitest/runtime") = require("vitest/runtime");
 
@@ -100,7 +99,6 @@ describe("jsdom native API boundary", () => {
     form.append("label", "synthetic");
     form.append("file", file);
     const multipart = new Request("https://example.test/", { method: "POST", body: form });
-    // Node's native multipart decoder reads the jsdom File global.
     const boundary = multipart.headers.get("content-type")?.match(/boundary=(.+)$/u)?.[1];
     expect(boundary).toBeTruthy();
     expect(await multipart.text()).toBe(

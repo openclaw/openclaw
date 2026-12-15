@@ -14,11 +14,6 @@ import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { resolveSessionModelRef } from "../session-utils.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 
-// These inputs prepare model/runtime selection, native restrictions, command/retry
-// semantics, and creator defaults. Sharing authorization rechecks live policy;
-// unrelated logging and UI publications do not invalidate a prepared send.
-// Plugin-owned settings belong to the admitted runtime generation; core plugin
-// admission policy still affects preparation and must remain current.
 export function chatSendPreparationConfig(
   cfg: OpenClawConfig,
   agentId: string,
@@ -46,7 +41,6 @@ export function chatSendPreparationConfig(
   const modelRefs = [
     ...(selected ? [selected] : []),
     ...fallbacks.flatMap((model) => {
-      // Without a primary no turn runs, so its fallbacks need no provider config.
       const parsed = selected && parseModelRef(model, selected.provider);
       return parsed ? [parsed] : [];
     }),
@@ -81,7 +75,6 @@ export function chatSendPreparationConfig(
     agentModel: agent?.model,
     defaultModels: defaults?.models,
     agentModels: agent?.models,
-    // Canonical alias owner survives migration; empty allowlists remain unrestricted.
     modelPolicy: { refs, owner: refs.length > 0 ? repairConfigPath : null },
     runtime: agent?.runtime,
     models: { mode: cfg.models?.mode, providers },

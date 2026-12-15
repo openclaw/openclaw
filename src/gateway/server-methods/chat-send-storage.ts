@@ -73,7 +73,6 @@ export async function runChatSendWithStorage(
       }),
     );
   } finally {
-    // The existing chat admission retains the binding across ACK and collected work.
     if (!retained) {
       release();
     }

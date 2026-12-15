@@ -15,7 +15,6 @@ type ReasoningFallbackFixture = {
   };
 };
 
-// Register inside the runner suite so its hoisted mocks and operation resets own these cases.
 export function registerReasoningFallbackTests({
   runEmbeddedAgentMock,
   createMinimalRun,

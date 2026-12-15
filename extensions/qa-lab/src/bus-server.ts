@@ -197,7 +197,6 @@ export async function readQaJsonBody(
     await readRequestBodyWithLimit(req, {
       maxBytes: options?.maxBytes ?? QA_HTTP_JSON_MAX_BODY_BYTES,
       timeoutMs: QA_HTTP_JSON_BODY_TIMEOUT_MS,
-      // Defer destruction so writeQaRequestBodyLimitError can answer before the close.
       destroyOnLimit: false,
     })
   ).trim();
@@ -220,8 +219,6 @@ export function writeError(res: ServerResponse, statusCode: number, error: unkno
 }
 
 export function dispatchQaHttpRequest(res: ServerResponse, task: () => Promise<void>): void {
-  // Node does not observe promises returned by request listeners. Own rejection here so
-  // every admitted request receives an HTTP failure or an explicit connection close.
   void task().catch((error: unknown) => {
     if (res.headersSent) {
       res.destroy(error instanceof Error ? error : new Error(formatErrorMessage(error)));
@@ -331,9 +328,8 @@ export async function closeQaHttpServer(server: Server, state?: QaBusState): Pro
   try {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
-      state?.reset(true); // Fence first so late request bodies cannot add waiter timers.
+      state?.reset(true);
       server.closeIdleConnections?.();
-      // Awaited shutdown must keep its deadline alive even when paused sockets cannot wake Node.
       forceCloseTimer = setTimeout(() => {
         server.closeAllConnections?.();
       }, 250);
@@ -404,16 +400,12 @@ export async function handleQaBusRequest(params: {
           return true;
         }
         try {
-          // An empty eligible page has consumed the current tail. Retained adopted
-          // inputs must not wake it; use the same query that owns replay filtering.
           await params.state.waitForCursorAdvance(
             initial.cursor,
             timeoutMs,
             () => params.state.poll(input).events.length > 0,
           );
-        } catch {
-          // timeout ok for long-poll
-        }
+        } catch {}
         writeJson(params.res, 200, params.state.poll(input));
         return true;
       }

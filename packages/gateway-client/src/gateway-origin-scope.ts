@@ -20,12 +20,10 @@ function normalizeGatewayScope(gatewayUrl: string, includeSearch: boolean): stri
   return `${parsed.protocol}//${parsed.host}${pathname}${includeSearch ? parsed.search : ""}`;
 }
 
-/** Normalizes the gateway URL scope used for origin-bound device tokens. */
 export function gatewayOriginScope(gatewayUrl: string): string {
   return normalizeGatewayScope(gatewayUrl, false);
 }
 
-/** Normalizes the gateway URL scope used for browser credential records. */
 export function gatewayCredentialScope(gatewayUrl: string): string {
   return normalizeGatewayScope(gatewayUrl, true);
 }

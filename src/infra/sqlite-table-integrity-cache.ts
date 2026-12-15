@@ -18,7 +18,6 @@ const maintenanceChecks = new WeakMap<
   { committed: Map<string, Set<string>>; transactions: WeakMap<DatabaseSync, TableChecks> }
 >();
 
-/** Passing scoped checks belong to the offline owner and the existing physical write receipt. */
 export function getMaintenanceSqliteTableChecks(database: DatabaseSync): Set<string> | undefined {
   const scope = getOpenClawDatabaseMaintenanceScope();
   if (!scope?.ownsSchemaMaintenance || scope.sqliteIntegrityCheck !== "quick") {
@@ -50,7 +49,6 @@ export function getMaintenanceSqliteTableChecks(database: DatabaseSync): Set<str
     }
     return tables;
   }
-  // Uncommitted proof never crosses handles or becomes committed proof on rollback.
   const transactionToken = `${token}:${mutation}`;
   let transaction = checks.transactions.get(database);
   if (!transaction) {

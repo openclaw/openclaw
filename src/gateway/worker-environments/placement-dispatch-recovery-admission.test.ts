@@ -134,7 +134,6 @@ describe("placement recovery session admission with persisted placements", () =>
     );
   let releaseOwnedWork: (() => Promise<void>) | undefined;
   afterEach(async () => {
-    // Release blocked provider work before the service fixture drains on a failed test.
     await releaseOwnedWork?.();
     releaseOwnedWork = undefined;
   });

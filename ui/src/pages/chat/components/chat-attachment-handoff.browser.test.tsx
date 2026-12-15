@@ -52,9 +52,6 @@ it.each(["entering", "resizing"] as const)(
       .not.toBeNull();
     if (presentation === "resizing") {
       await expect.poll(() => surface.dataset.phase).toBe("open");
-      // The menu frame owns the panel height and measures it a layout frame after opening;
-      // `auto` does not interpolate. Wait for that pixel height, then grow the menu the way
-      // late capabilities do, slowing only the panel's own height transition.
       await expect.poll(() => surface.style.height).toMatch(/px$/);
       surface.style.transitionDuration = "10s";
       setRootToggles([

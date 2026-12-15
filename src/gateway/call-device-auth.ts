@@ -32,9 +32,7 @@ export type GatewayCallDeviceAuthOptions = Pick<
 > & {
   useStoredDeviceAuth?: boolean;
   requireLocalBackendSharedAuth?: boolean;
-  /** Reuse local auth-none authority without opening device storage for ordinary CLI RPCs. */
   allowLocalBackendAuthNone?: boolean;
-  /** CLI storage selection is lazy until authentication needs a local identity. */
   beforeDeviceIdentityLoad?: () => Promise<void>;
 };
 
@@ -70,9 +68,6 @@ export class GatewayLocalBackendSharedAuthUnavailableError extends Error {
   }
 }
 
-// Readiness and maintenance are the same local-control trust boundary. Shared
-// secrets/auth-none keep their local contracts; other modes reuse only a paired
-// identity from the service's state directory, without pairing or state writes.
 export async function resolveReadOnlyLocalGatewayAuth(params: {
   auth?: { token?: string; password?: string };
   authNone: boolean;
@@ -153,8 +148,6 @@ export async function resolveGatewayCallDeviceAuth(params: {
   const clientName = clientOptions.clientName ?? GATEWAY_CLIENT_NAMES.CLI;
   const allowAuthNone =
     clientOptions.requireLocalBackendSharedAuth === true && params.authMode === "none";
-  // Inactive ambient credentials must not turn an auth-none CLI call device-less.
-  // Omit identity only when the Gateway will actually authenticate the supplied secret.
   const hasSharedSecretAuth =
     (params.authMode === "token" && Boolean(params.token)) ||
     (params.authMode === "password" && Boolean(params.password));
@@ -218,12 +211,6 @@ export async function loadStoredOperatorDeviceAuthToken(
   }
 }
 
-/**
- * A device with no identity behind gateway.remote.edgeAuth reaches the Gateway
- * through the proxy but holds no scopes. `gateway call` is read-only and cannot
- * pair it; the TUI can. An explicit --url stays in the command, because a bare
- * `openclaw tui` may select another Gateway (for example a local one).
- */
 export function withEdgeAuthPairingHint(
   error: Error,
   edgeAuthHeaders: Readonly<Record<string, string>> | undefined,

@@ -1,11 +1,3 @@
-/**
- * Real synchronous source-capture owner, 40 synthetic packages with 24 files each.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-capture-stat-measure.ts
- *   --dist /absolute/build/dist --iterations 2000 [--allocations]
- * Compare built revisions in AB/BA order; allocations use a separate sampled pass.
- * Includes capture and disposal, excludes fixture creation, imports and warmup.
- * Gateway readiness is measured separately with bench-gateway-startup.ts --case teamBoot.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";

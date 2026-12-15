@@ -99,7 +99,6 @@ export function transitionSessionActorMemoryConversationDelivery(
   if (params.session) {
     const { sessionKey, sessionId, lifecycleRevision } = params.session;
     const entry = context.get(sessionKey)?.hot.entry;
-    // Captured replies must not be attached to a replacement user conversation.
     if (entry?.sessionId !== sessionId || entry.lifecycleRevision !== lifecycleRevision) {
       throw new Error(`session changed before captured reply persistence: ${sessionKey}`);
     }

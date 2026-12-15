@@ -12,6 +12,5 @@ export type FreeBsdServiceDiscovery =
 
 export function discoverFreeBsdService(options: {
   timeoutMs?: number;
-  /** Register synchronous cleanup without changing the caller's exit policy. */
   registerExitCleanup: (cleanup: () => void) => () => void;
 }): Promise<FreeBsdServiceDiscovery>;

@@ -10,7 +10,6 @@ import type { ExecApprovalsFile, ExecAsk, ExecSecurity } from "./exec-approvals-
 import { maxAsk, minSecurity } from "./exec-approvals-policy.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
 import { snapshotFromExecApprovalsRow } from "./exec-approvals-sqlite.js";
-// Retains cron policy eligibility through policy publication and native launch settlement.
 import type { EngineConnection } from "./sql-connection.js";
 import { stageSqliteTransactionState } from "./sqlite-post-commit.js";
 
@@ -42,7 +41,6 @@ export function retainCronPolicyPublication(key: string, file: ExecApprovalsFile
   pendingPolicyPublications.set(key, pending);
   pending.add(file);
   for (const use of affected) {
-    // Rollback and an unknown write outcome cannot revive an already revoked use.
     use.retired = true;
   }
   let unregister = () => {};
@@ -63,7 +61,6 @@ export function retainCronPolicyPublication(key: string, file: ExecApprovalsFile
   return release;
 }
 
-/** Live uses retain eligibility, not policy snapshots; native writers publish before returning. */
 export async function prepareCronExecHostPolicyUse(
   context: OpenClawStateWorkerContext,
   params: {
@@ -144,7 +141,6 @@ export async function prepareCronExecHostPolicyUse(
       env: context.environment,
       row: reply.row,
     }).file;
-    // A commit during this read permanently retires the old use, even after policy restoration.
     use.retired ||= !use.accepts(file);
     use.ready = true;
     assertCurrent();
@@ -161,9 +157,7 @@ export async function prepareCronExecHostPolicyUse(
               use.initiating = false;
               release();
             },
-            () => {
-              // Unknown native initiation retains the mutation fence until source retirement.
-            },
+            () => {},
           );
         }
         try {
@@ -213,7 +207,6 @@ export function stageCronExecHostPolicyPublication(
         }
       },
       commit: retire,
-      // A failed/uncertain write cannot revive this use; a fresh read may prepare another.
       rollback: retire,
     })
   ) {

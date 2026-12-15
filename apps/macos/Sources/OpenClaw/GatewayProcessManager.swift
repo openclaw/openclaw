@@ -905,10 +905,7 @@ final class GatewayProcessManager {
         let message = ns.localizedDescription.isEmpty ? "unknown error" : ns.localizedDescription
         let lower = message.lowercased()
         if self.isGatewayTokenAuthFailure(error) {
-            return """
-            Gateway on port \(port) rejected auth. Set gateway.auth.token to match the running gateway \
-            (or clear it on the gateway) and retry.
-            """
+            return Self.tokenRejectionReason(port: port)
         }
         if lower.contains("unexpected response") || lower.contains("invalid response") {
             return "Port \(port) returned non-gateway data; another process is using it."
@@ -929,6 +926,21 @@ final class GatewayProcessManager {
 }
 
 extension GatewayProcessManager {
+    private static func tokenRejectionReason(port: Int) -> String {
+        """
+        Gateway on port \(port) rejected auth. Set gateway.auth.token to match the running gateway \
+        (or clear it on the gateway) and retry.
+        """
+    }
+
+    static func additionalFailure(_ reason: String?, alongside message: String?) -> String? {
+        guard let reason, message == ControlChannel.storedGatewayTokenMessage else { return reason }
+        if reason == message || reason == self.tokenRejectionReason(port: GatewayEnvironment.gatewayPort()) {
+            return nil
+        }
+        return reason
+    }
+
     func gatewayReadinessContext(
         purpose: GatewayReadinessPurpose,
         port: Int,

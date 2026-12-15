@@ -51,6 +51,9 @@ the matching image-to-video model; omitting it selects the text-to-video
 model. Hailuo 2.3 models always require an image. Seedance uses the same
 model id for both modes.
 
+The table lists examples. Other Kie model ids go out unchanged with a prompt and,
+in image mode, `image_urls`; Kie's own error reaches you if it does not serve one.
+
 | Family           | Duration (seconds) | Resolution controls                        | Audio toggle |
 | ---------------- | ------------------ | ------------------------------------------ | ------------ |
 | Grok Imagine     | 6–30               | `480P`, `720P`, `1080P`                    | No           |

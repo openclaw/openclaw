@@ -46,7 +46,7 @@ vi.mock("./send-context.js", () => ({
 vi.mock("./file-consent-helpers.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./file-consent-helpers.js")>()),
   requiresFileConsent: mockState.requiresFileConsent,
-  prepareFileConsentActivityFs: vi.fn(),
+  prepareFileConsentActivity: vi.fn(),
 }));
 
 vi.mock("./graph-upload.js", async (importOriginal) => {
@@ -134,7 +134,6 @@ async function withRealTeamsSdkHttp(
     },
     async (baseUrl) => {
       const api = new TeamsApiClient(serviceUrl);
-      // OpenClaw's minimal SDK ambient declaration omits the real client's public HTTP transport.
       const transport = (api as unknown as { http: TeamsSdkHttpTransport }).http;
       for (const method of ["post", "put"] as const) {
         vi.spyOn(transport, method).mockImplementation(async (destination, data) => {

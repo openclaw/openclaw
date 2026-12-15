@@ -23,7 +23,7 @@ type SidebarMenuPosition = {
 export function renderSidebarMenuAction(
   value: string,
   label: string,
-  icon: IconName,
+  icon: IconName | undefined,
   options: { disabled?: boolean; title?: string; className?: string; details?: JSX.Element } = {},
 ): MenuItem {
   return {
@@ -32,11 +32,11 @@ export function renderSidebarMenuAction(
     class: ["sidebar-customize-menu__item", options.className],
     disabled: options.disabled,
     attributes: { title: options.title },
-    icon: (
+    icon: icon ? (
       <span class="nav-item__icon" aria-hidden="true">
         <Icon name={icon} />
       </span>
-    ),
+    ) : undefined,
     content: <span class="sidebar-customize-menu__text">{label}</span>,
     details: options.details,
   };
@@ -72,13 +72,11 @@ export function SidebarDropdown(params: SidebarDropdownProps): JSX.Element {
       },
       params.position.bottom === undefined ? "top" : "bottom",
     );
-    // This point sits on the rail edge; native button padding must not widen it.
     return sidePlacement()
       ? { ...attributes, style: { ...attributes.style, width: "0px", padding: "0", border: "0" } }
       : attributes;
   };
   let removeListeners: (() => void)[] = [];
-  // Menu publishes its handle after settled setup has registered this teardown.
   onSettled(() => () => removeListeners.forEach((stop) => stop()));
   return (
     <Menu

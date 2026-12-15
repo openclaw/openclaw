@@ -1,4 +1,3 @@
-// Prepare declared workers during collection, outside the scenario deadline.
 import "../server-start.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -33,7 +32,6 @@ import { seedLegacyAgentDeletionFixture } from "./legacy-agent-deletion-fixture.
 
 let scenarioWork: Promise<void> | undefined;
 afterEach(async () => {
-  // Join a timed-out body before another fixture changes process.env.
   await scenarioWork;
   scenarioWork = undefined;
 });

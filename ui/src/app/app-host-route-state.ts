@@ -6,7 +6,7 @@ import { selectRenderedRouteMatch } from "./router-outlet-presentation.ts";
 export type ShellRouteState = {
   routeId?: RouteId;
   routeFailed?: boolean;
-  sessionRouteNotice?: boolean;
+  renderedSessionKey?: string | null;
   location?: RouteLocation;
   committedRouteId?: RouteId;
   committedLocation?: RouteLocation;
@@ -43,12 +43,10 @@ export function selectShellRouteState(routerState: RouterState<RouteId>): ShellR
     routeFailed: match
       ? match.status === "error" || match.status === "notFound"
       : routerState.status === "notFound" || undefined,
-    sessionRouteNotice:
-      isSessionRouteId(match?.routeId) && match?.data !== undefined && !renderedSessionKey,
+    renderedSessionKey: renderedSessionKey || (match?.data === undefined ? undefined : null),
     committedRouteId: committedMatch?.routeId,
     committedLocation: committedMatch?.location,
     committedSessionKey,
-    // Deferred identity resolution owns canonicalization, including conflicting answers.
     sessionUrlPending:
       routerState.pendingMatches.length > 0 ||
       Boolean(committedSession?.canonicalLocationReady) ||
@@ -60,7 +58,7 @@ export function equalShellRouteState(previous: ShellRouteState, next: ShellRoute
   return (
     previous.routeId === next.routeId &&
     previous.routeFailed === next.routeFailed &&
-    previous.sessionRouteNotice === next.sessionRouteNotice &&
+    previous.renderedSessionKey === next.renderedSessionKey &&
     sameRouteLocation(previous.location, next.location) &&
     previous.committedRouteId === next.committedRouteId &&
     sameRouteLocation(previous.committedLocation, next.committedLocation) &&

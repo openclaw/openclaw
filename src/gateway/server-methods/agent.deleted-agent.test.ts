@@ -27,12 +27,11 @@ vi.mock("../chat-attachments.js", async (importOriginal) => ({
   parseMessageWithAttachments: parseMessageWithAttachmentsMock,
 }));
 
-// Load the handler after the shared helper has registered its storage mocks.
 const { agentRunHandler: handleAgent } = await import("./agent-run-handler.js");
 
 async function invoke(
   params: Record<string, unknown>,
-  client: Parameters<typeof handleAgent>[0]["client"] = null,
+  client: Parameters<typeof handleAgent>[0]["client"],
   pending?: { dedupe: Map<string, unknown>; sessionKey: string; agent: string },
 ) {
   const respond = vi.fn<RespondFn>();

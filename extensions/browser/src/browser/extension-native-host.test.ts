@@ -107,7 +107,6 @@ async function nativeFixture(allowedOrigins = [ORIGIN]) {
 }
 
 async function invokeHost(overrides: Partial<Parameters<typeof runBrowserNativeHost>[0]> = {}) {
-  // Callers that mutate manifests or credentials supply their own private fixture.
   const fixture = await (defaultFixture ??= nativeFixture());
   return runBrowserNativeHost({
     ...fixture,
@@ -253,7 +252,6 @@ it("wakes the non-first automatic profile through the native frame and config bo
     { OPENCLAW_STATE_DIR: fixture.stateDir, OPENCLAW_GATEWAY_PORT: undefined },
     async () => {
       let daemon: ReturnType<typeof runExtensionRelayDaemon> | undefined;
-      // Only process creation is mocked; config, credentials and relay stay real.
       vi.mocked(spawn).mockImplementation((_command, args) => {
         daemon = runExtensionRelayDaemon({
           port: Number(Array.isArray(args) ? args[2] : undefined),

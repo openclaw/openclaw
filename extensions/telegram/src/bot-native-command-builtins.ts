@@ -44,7 +44,6 @@ async function resolveTelegramCommandMenuModelContext(
   params: { cfg: OpenClawConfig; agentId: string; sessionKey: string },
   mode: "menu" | "fast" = "menu",
 ): Promise<TelegramCommandMenuModelContext> {
-  // Fast menus retain configured defaults even if session lookup fails.
   const fastDefault = mode === "fast" ? resolveDefaultModelForAgent(params) : undefined;
   const fallback = fastDefault ? { provider: fastDefault.provider, model: fastDefault.model } : {};
   if (!params.sessionKey.trim()) {
@@ -99,7 +98,6 @@ async function resolveTelegramCommandMenuModelContext(
       ...context,
       ...(thinkingLevel ? { thinkingLevel } : {}),
       ...(fastMode !== undefined ? { fastMode } : {}),
-      // No selected or configured model: the runtime is unknown until one is chosen.
       ...(runtimeProvider && runtimeModel
         ? {
             agentRuntime: resolveEffectiveAgentRuntime({
@@ -126,8 +124,6 @@ export async function executeTelegramBuiltinCommand(
     shouldSkip?: () => boolean;
   },
 ): Promise<TelegramBuiltinCommandResult> {
-  // Loaded-registry lookup only: Telegram defines no resolveNativeCommandName
-  // hook, and the bundled fallback would jiti-load the plugin source in dev/test.
   const commandDefinition = findCommandByNativeName(params.commandName, "telegram", {
     includeBundledChannelFallback: false,
   });
@@ -188,7 +184,6 @@ export async function executeTelegramBuiltinCommand(
         commandDefinition.key === "fast" ? "fast" : "menu",
       )
     : {};
-  // Native /think must not wait on provider discovery; persisted rows retain its metadata.
   const menuModelCatalog =
     commandDefinition.key === "think" && menuNeedsModelContext
       ? await loadCommandArgMenuModelCatalog({
@@ -205,7 +200,6 @@ export async function executeTelegramBuiltinCommand(
     catalog: menuModelCatalog,
   });
   if (menu) {
-    // The tracker consumes the update; a menu with no choices must leave it for the pipeline.
     if (params.shouldSkip?.()) {
       return "handled";
     }
