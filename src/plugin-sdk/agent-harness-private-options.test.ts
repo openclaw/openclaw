@@ -67,6 +67,12 @@ it("keeps host-owned controls out of public attempt and tool inputs", () => {
   expectTypeOf<KeysIn<Inputs, PrivateControls>>().toEqualTypeOf<never>();
   expectTypeOf<KeysIn<[SurfaceParams], "preparedToolOverrideAllowlist">>().toEqualTypeOf<never>();
   expectTypeOf<Surface>().not.toHaveProperty("plan");
+  type Builders =
+    | typeof buildEmbeddedAttemptToolRunContext
+    | typeof resolveEmbeddedAttemptToolConstructionPlan;
+  expectTypeOf<ReturnType<Builders>["runtimeToolAllowlist"]>().toEqualTypeOf<
+    string[] | undefined
+  >();
   type Factories = typeof createSync | typeof createAsync;
   type LegacyNames = readonly string[] | undefined;
   expectTypeOf<Options<Factories>["runtimeToolAllowlist"]>().toEqualTypeOf<LegacyNames>();
@@ -186,6 +192,24 @@ it.each(["sync", "async"] as const)(
     expect(Object.isFrozen(runtime.toolSearchConfig)).toBe(true);
   },
 );
+
+it("keeps discovery controls out of exact runtime grants without a presentation", async () => {
+  const runtime = await createAsync({
+    modelToolsEnabled: true,
+    config: { tools: { codeMode: false, toolSearch: true } },
+    runtimeToolAllowlist: { mode: "exact", allow: ["read"] },
+    executeTool: execute,
+  });
+  onTestFinished(runtime.cleanup);
+  expect(runtime.toolSearchControlsEnabled).toBe(false);
+  expect(
+    runtime
+      .compactTools([
+        { name: "read", label: "read", description: "read", parameters: Type.Object({}), execute },
+      ])
+      .tools.map((tool) => tool.name),
+  ).toEqual(["read"]);
+});
 
 it("keeps ordinary SDK selectors inert across tool preparation and filtering", () => {
   const tools = [{ name: "read" }, { name: "skills_read" }, { name: "=read" }];

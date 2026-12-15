@@ -152,11 +152,19 @@ function buildToolRunContext(
 type ToolRunContextParams = Parameters<typeof buildToolRunContext>;
 type ToolRunContext = ReturnType<typeof buildToolRunContext>;
 
-export function buildEmbeddedAttemptToolRunContext(
-  params: ToolRunContextParams[0] & { toolsAllow?: string[]; exactToolGrant?: undefined },
+type ArrayOptions = ToolRunContextParams[0] & { toolsAllow?: string[]; exactToolGrant?: undefined };
+type ArrayContext = Omit<ToolRunContext, "runtimeToolAllowlist"> & {
+  runtimeToolAllowlist?: string[];
+};
+
+export function buildEmbeddedAttemptToolRunContext<Options extends ToolRunContextParams[0]>(
+  params: Options,
   overrides?: ToolRunContextParams[1],
-): Omit<ToolRunContext, "runtimeToolAllowlist"> & { runtimeToolAllowlist?: string[] };
-export function buildEmbeddedAttemptToolRunContext(...args: ToolRunContextParams): ToolRunContext;
+): Options extends ArrayOptions ? ArrayContext : ToolRunContext;
+export function buildEmbeddedAttemptToolRunContext(
+  params: ArrayOptions,
+  overrides?: ToolRunContextParams[1],
+): ArrayContext;
 export function buildEmbeddedAttemptToolRunContext(...args: ToolRunContextParams): ToolRunContext {
   return buildToolRunContext(...args);
 }
