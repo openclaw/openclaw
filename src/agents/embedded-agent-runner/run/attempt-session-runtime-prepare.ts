@@ -332,7 +332,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     getOpenClawSystemUpdateKind(message) === "prompt-update";
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
     usesSystemPromptSeries
-      ? async (nextPrompt: string, freshlyRendered = false) => {
+      ? async (nextPrompt: string, freshlyRendered = false, permissionNotice?: string) => {
           if (forkPin) {
             return {
               systemPrompt: forkPin.prefix,
@@ -363,6 +363,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           const prepared = prepareSessionSystemPrompt({
             ...series,
             systemPrompt: freshSystemPrompt,
+            permissionNotice,
           });
           if (prepared.restart || state.systemPromptSeries === undefined) {
             state.systemPromptSeries = prepared.seriesStatus;

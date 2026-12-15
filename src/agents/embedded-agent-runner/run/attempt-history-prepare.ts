@@ -457,6 +457,7 @@ export async function prepareEmbeddedAttemptHistory(
 
   const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
   const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
+    registerSystemPromptTransform: input.prepared.systemPrompt.registerSystemPromptTransform,
     ...attempt,
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,

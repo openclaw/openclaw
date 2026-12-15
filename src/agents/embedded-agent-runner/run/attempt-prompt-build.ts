@@ -103,6 +103,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     toolsAllow: string[] | undefined,
     pruneForDecision?: boolean,
   ) => string[];
+  registerSystemPromptTransform?: (transform: (prompt: string) => string) => void;
   prepareSystemPrompt?: (currentSystemPrompt: string) => Promise<string>;
   setActiveSessionSystemPrompt: (systemPrompt: string) => void;
 }) {
@@ -284,28 +285,30 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     effectivePrompt = `${effectivePrompt}\n\n${promptBuildAppendContext}`;
   }
   const legacySystemPrompt = normalizeOptionalString(hookResult?.systemPrompt) ?? "";
-  if (legacySystemPrompt) {
-    setSystemPrompt(legacySystemPrompt);
-  }
-  const composedSystemPrompt = composeSystemPromptWithHookContext({
-    baseSystemPrompt: systemPromptText,
-    prependSystemContext: hookResult?.prependSystemContext,
-    appendSystemContext: hookResult?.appendSystemContext,
-  });
-  if (composedSystemPrompt) {
+  const { prependSystemContext, appendSystemContext } = hookResult ?? {};
+  const model = input.runtimeModel;
+  const compose = (prompt: string) => {
+    const baseSystemPrompt = legacySystemPrompt || prompt;
+    const composed =
+      composeSystemPromptWithHookContext({
+        baseSystemPrompt,
+        prependSystemContext,
+        appendSystemContext,
+      }) ?? baseSystemPrompt;
+    return isSettledTurnFinalization
+      ? composed
+      : appendModelIdentitySystemPrompt({
+          systemPrompt:
+            buildModelIdentityPromptLine(model) && composed.trim().length > 0
+              ? ensureSystemPromptCacheBoundary(composed)
+              : composed,
+          model,
+        });
+  };
+  input.registerSystemPromptTransform?.(compose);
+  const composedSystemPrompt = compose(systemPromptText);
+  if (composedSystemPrompt !== systemPromptText) {
     setSystemPrompt(composedSystemPrompt);
-  }
-  const modelAwareSystemPrompt = isSettledTurnFinalization
-    ? systemPromptText
-    : appendModelIdentitySystemPrompt({
-        systemPrompt:
-          buildModelIdentityPromptLine(input.runtimeModel) && systemPromptText.trim().length > 0
-            ? ensureSystemPromptCacheBoundary(systemPromptText)
-            : systemPromptText,
-        model: input.runtimeModel,
-      });
-  if (modelAwareSystemPrompt !== systemPromptText) {
-    setSystemPrompt(modelAwareSystemPrompt);
   }
 
   const leafEntry = input.orphanRepair?.messageEntry;

@@ -100,6 +100,7 @@ async function assembleWithCapturedHookCtx({
     ],
   });
   let systemPrompt = "";
+  let recompose: ((prompt: string) => string) | undefined;
   const priorMessages = structuredClone(session.messages);
   const assembly = await prepareEmbeddedAttemptPromptAssembly({
     attempt,
@@ -116,12 +117,15 @@ async function assembleWithCapturedHookCtx({
     hasBaselineTools: () => session.getActiveToolNames().length > 0,
     applyPromptBuildToolsAllow: promptPolicy.applyPromptBuildToolsAllow ?? (() => []),
     prepareSystemPrompt: promptPolicy.prepareSystemPrompt,
+    registerSystemPromptTransform: (compose) => {
+      recompose = compose;
+    },
     setActiveSessionSystemPrompt: (prompt) => {
       systemPrompt = prompt;
     },
   });
   expect(session.messages).toEqual(priorMessages);
-  return { attempt, assembly, captured, prompts, continuities, systemPrompt };
+  return { attempt, assembly, captured, prompts, continuities, systemPrompt, recompose };
 }
 
 describe("prompt-build hook context input provenance", () => {
@@ -148,7 +152,7 @@ describe("prompt-build hook context input provenance", () => {
       expect(current).toBe("Base system prompt");
       return "Filtered capability guidance";
     });
-    const { captured, systemPrompt } = await assembleWithCapturedHookCtx({
+    const { captured, systemPrompt, recompose } = await assembleWithCapturedHookCtx({
       hookResult: {
         toolsAllow: ["read"],
         prependSystemContext: "Hook prefix",
@@ -166,6 +170,9 @@ describe("prompt-build hook context input provenance", () => {
     expect(systemPrompt).not.toContain("Base system prompt");
     expect(systemPrompt.match(/Hook prefix/g)).toHaveLength(1);
     expect(systemPrompt.match(/Hook suffix/g)).toHaveLength(1);
+    expect(recompose?.("Updated guidance")).toBe(
+      systemPrompt.replace("Filtered capability guidance", "Updated guidance"),
+    );
   });
 
   it.each([{ requiresToolAuthority: undefined }, { requiresToolAuthority: true }] as const)(
