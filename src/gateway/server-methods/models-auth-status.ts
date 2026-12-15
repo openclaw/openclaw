@@ -50,7 +50,7 @@ import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.j
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunsForProvider } from "../chat-abort.js";
 import { refreshModelAuthStateAfterMutation } from "../model-auth-refresh.js";
-import { hasGatewayAdminScope, WRITE_SCOPE } from "../operator-scopes.js";
+import { hasGatewayAdminScope, READ_SCOPE } from "../operator-scopes.js";
 import { loadDeferredCatalog, readPreparedCatalog } from "../server-model-catalog-auth.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { formatForLog } from "../ws-log.js";
@@ -241,13 +241,12 @@ async function readPersonalAccountStatus(options: GatewayRequestHandlerOptions, 
     !requester ||
     !context.modelAccountConnectService ||
     !hasCurrentPersonalGatewaySource(client, context) ||
-    !(hasGatewayAdminScope(client) || client.connect.scopes?.includes(WRITE_SCOPE)) ||
     !(await listUserProfileAuthLinksAsync(requester)).length
   ) {
-    return;
+    return undefined;
   }
   const result: Pick<ModelAuthStatusResult, "personalAccounts" | "personalExpiryAt"> = {};
-  const action = await prepareUserModelAccountAction(options);
+  const action = await prepareUserModelAccountAction(options, undefined, READ_SCOPE);
   const { profiles } = await readPersonalCatalogProfiles(
     { requesterProfileId: action.owner },
     captureOpenClawStateReadWorkerContext(),
@@ -256,6 +255,7 @@ async function readPersonalAccountStatus(options: GatewayRequestHandlerOptions, 
   let catalog: ReturnType<typeof context.modelAccountConnectService.catalog> | undefined;
   for (const [profileId, profile] of Object.entries(profiles)) {
     const selected: PersonalModelAccountStatus = { profileId };
+    (result.personalAccounts ??= []).push(selected);
     const { credential } = profile;
     const { expiresAt, rejected } = personalSignInStatus(profile);
     if (rejected || (expiresAt !== undefined && expiresAt <= now)) {
@@ -274,7 +274,6 @@ async function readPersonalAccountStatus(options: GatewayRequestHandlerOptions, 
     } else if (expiresAt !== undefined && expiresAt > now) {
       result.personalExpiryAt = Math.min(result.personalExpiryAt ?? Infinity, expiresAt);
     }
-    (result.personalAccounts ??= []).push(selected);
   }
   return result;
 }
