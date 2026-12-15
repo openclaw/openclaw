@@ -37,6 +37,7 @@ import {
   stripSessionsYieldArtifacts,
 } from "./attempt-sessions-yield.js";
 import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
+import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
@@ -74,7 +75,7 @@ type TrajectoryRecorder = Awaited<ReturnType<typeof createTrajectoryRuntimeRecor
 
 export async function submitEmbeddedAttemptPrompt(input: {
   attempt: Pick<
-    EmbeddedRunAttemptParams,
+    EmbeddedRunAttemptInternalParams,
     | "promptCacheKey"
     | "replayCurrentTranscript"
     | "sessionId"

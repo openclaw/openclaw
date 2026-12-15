@@ -173,7 +173,6 @@ export type CronFailureNotificationDetail =
   | { kind: "agent-stall"; classification: string };
 
 export type CronRunOutcome = {
-  unsubmittedNoticeAtMs?: number;
   agentTerminal?: AgentTerminalSnapshot;
   status: CronRunStatus;
   error?: string;
@@ -289,7 +288,6 @@ export type CronJobState = Omit<
   };
   startupCatchupAtMs?: number;
   restartRetryConsumed?: true;
-  unsubmittedNoticeAtMs?: number;
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
   unreadNoticeThroughMs?: number;
@@ -377,6 +375,7 @@ export type CronToolsAllowProvenance =
     ));
 
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
+  state: CronJobState & { unsubmittedNoticeAtMs?: number };
   requiresOperatorSource?: true;
   pluginCommand?: PluginCommandSchedule;
   operatorSource?: {
@@ -424,7 +423,6 @@ type CronJobStateInput = Partial<
     | "sourceIdentity"
     | "runningReceiptId"
     | "restartRetryConsumed"
-    | "unsubmittedNoticeAtMs"
     | "conditionCheckReceiptId"
     | "runSlotWaitReceiptId"
     | "runSlotWaitProvider"

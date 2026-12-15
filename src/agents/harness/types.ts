@@ -101,7 +101,6 @@ type AgentHarnessLegacyAttemptResult = Omit<AgentHarnessCanonicalAttemptResult, 
 
 type AgentHarnessAttemptParamsBase = Omit<
   InternalEmbeddedRunAttemptParams,
-  | "beforePrompt"
   | "thinkingExplicit"
   | "admittedRunContext"
   | "disableToolSearch"

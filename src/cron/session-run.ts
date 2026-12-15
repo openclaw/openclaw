@@ -247,21 +247,21 @@ export async function runCronSessionTurn(
       createIfMissing: true,
       deliveryContext: route,
       abortSignal: params.abortSignal,
+      beforeNoticeExposure: markExposure
+        ? (assertInputCurrent, source) =>
+            (exposure ??= markExposure(assertInputCurrent, source).catch((error: unknown) => {
+              if (
+                error instanceof PluginStateStoreError &&
+                error.code === "PLUGIN_STATE_WRITE_FAILED" &&
+                isSqliteLockError(error.cause) &&
+                !hasSqliteWorkerOutcomeUnknown(error)
+              ) {
+                noticePreflightFailure = { kind: "transient-preflight" };
+              }
+              throw error;
+            }))
+        : undefined,
       scheduledAutomation: {
-        beforeNoticeExposure: markExposure
-          ? (assertInputCurrent, source) =>
-              (exposure ??= markExposure(assertInputCurrent, source).catch((error: unknown) => {
-                if (
-                  error instanceof PluginStateStoreError &&
-                  error.code === "PLUGIN_STATE_WRITE_FAILED" &&
-                  isSqliteLockError(error.cause) &&
-                  !hasSqliteWorkerOutcomeUnknown(error)
-                ) {
-                  noticePreflightFailure = { kind: "transient-preflight" };
-                }
-                throw error;
-              }))
-          : undefined,
         job,
         occurrence: params.occurrence,
         ...admission,

@@ -180,7 +180,6 @@ export type ScheduledSessionAutomation = {
     operation?: ReplyOperationObservation,
   ) => boolean | NonNullable<CronRunOutcome["admissionDeferredReason"]>;
   waitForIdle?: (signal?: AbortSignal, operation?: ReplyOperationObservation) => Promise<void>;
-  beforeNoticeExposure?: (assertCurrent: () => void, source?: "transport") => Promise<void>;
   onStarted?: (source?: "cli") => void;
   onLaneWait?: (info: { waiting: boolean }) => void;
   onExecutionStarted?: (info: {
@@ -201,6 +200,12 @@ export type ScheduledSessionAutomation = {
   finalizePromptForResolvedTools?: ResolvedToolPromptFinalizer;
 };
 
+export const prepareScheduledNotice = Symbol("prepareScheduledNotice");
+
+export type HostSessionEventExecution = SessionEventExecution & {
+  [prepareScheduledNotice]?: (runId: string, source?: "transport") => Promise<void>;
+};
+
 export type SessionEventExecution = {
   execSourceRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
@@ -219,7 +224,7 @@ export type SessionEventExecution = {
   assertCurrent?: () => void;
   bindSessionCreation?: (operation: SessionEntryCreationOperation) => () => void;
   beforeStart?: () => Promise<void>;
-  beforeScheduledStart?: (runId: string, source?: "transport") => Promise<void>;
+  beforeScheduledStart?: (runId: string) => Promise<void>;
   onCliLaunch?: () => void;
   onFailed?: (error: unknown) => void;
   onSuppressed?: (

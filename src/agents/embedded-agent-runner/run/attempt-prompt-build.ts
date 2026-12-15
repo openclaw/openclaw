@@ -61,6 +61,7 @@ import {
 } from "./attempt-prompt-helpers.js";
 import { applyResolvedToolPromptFinalizer } from "./attempt-prompt-support.js";
 import { composeSystemPromptWithHookContext } from "./attempt-thread-helpers.js";
+import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { buildMcpDiagnosticPromptFragments } from "./mcp-diagnostic-prompt.js";
 import {
   buildRuntimeContextCustomMessage,
@@ -74,7 +75,7 @@ type OrphanRepairPlan = ReturnType<typeof resolveOrphanRepairPlan>;
 
 export async function prepareEmbeddedAttemptPromptAssembly(input: {
   attempt: Omit<
-    EmbeddedRunAttemptParams,
+    EmbeddedRunAttemptInternalParams,
     | "authStorage"
     | "authProfileStore"
     | "modelRegistry"

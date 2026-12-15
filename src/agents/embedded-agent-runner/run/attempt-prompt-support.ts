@@ -32,7 +32,7 @@ import { log } from "../logger.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
 import { summarizeSessionContext } from "./attempt-context-summary.js";
 import { resolvePromptSubmissionSkipReason } from "./attempt-prompt-submit.js";
-import type { EmbeddedRunAttemptParams } from "./types.js";
+import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 
 type NamedTool = { name: string };
 type PromptBuildToolPolicyBaseline = {
@@ -204,7 +204,7 @@ export function applyPromptBuildToolsAllow<
 }
 
 type AttemptPromptObservabilityParams = Pick<
-  EmbeddedRunAttemptParams,
+  EmbeddedRunAttemptInternalParams,
   | "beforePrompt"
   | "channelContext"
   | "chatId"

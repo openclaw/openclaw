@@ -18,7 +18,6 @@ import { applyDefaultCronToolsAllow, cronJobUsesToolRuntime } from "../tools-all
 import type {
   CronJobCreate,
   CronJobPatch,
-  CronJobState,
   CronSchedule,
   CronStoredJob,
   CronToolsAllowExecTarget,
@@ -229,7 +228,7 @@ export function createJob(
   const ownerAgentId = normalizeOptionalAgentId(input.owner?.agentId);
   const ownerSessionKey = normalizeOptionalString(input.owner?.sessionKey);
   const ownerAccountId = normalizeOptionalAccountId(input.owner?.accountId);
-  const initialState = { ...input.state } as Partial<CronJobState>;
+  const initialState = { ...input.state } as Partial<CronStoredJob["state"]>;
   delete initialState.scheduleActivatedAtMs;
   delete initialState.oneShotEnded;
   delete initialState.unreadNoticeThroughMs;
@@ -480,7 +479,7 @@ export function applyJobPatch(
         "This script manages its own state; an automation update cannot replace it.",
       );
     }
-    const statePatch = { ...patch.state } as Partial<CronJobState>;
+    const statePatch = { ...patch.state } as Partial<CronStoredJob["state"]>;
     delete statePatch.scheduleActivatedAtMs;
     delete statePatch.oneShotEnded;
     delete statePatch.unreadNoticeThroughMs;

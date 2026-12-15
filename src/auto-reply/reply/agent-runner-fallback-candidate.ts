@@ -45,6 +45,10 @@ import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
+  prepareScheduledNotice,
+  type HostSessionEventExecution,
+} from "./session-event-contract.js";
+import {
   bindSourceReplyDeliveryRuntime,
   createSourceReplyDeliveryRuntime,
   readSourceReplyDeliveryRuntime,
@@ -119,7 +123,8 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
   const queuedRun = turn.followupRun.run;
-  const eventExecution = queuedRun.internalEventExecution;
+  const eventExecution: HostSessionEventExecution | undefined = queuedRun.internalEventExecution;
+  const beforePrompt = eventExecution?.[prepareScheduledNotice]?.bind(undefined, params.runId);
   const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
@@ -130,9 +135,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         onDispatch:
           eventExecution &&
           (async () => {
-            if (queuedRun.scheduledAutomation?.beforeNoticeExposure) {
-              await eventExecution.beforeScheduledStart?.(params.runId);
-            }
+            await beforePrompt?.();
             eventExecution.onStarted(params.runId);
           }),
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
@@ -359,14 +362,13 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             signalExecutionPhaseForTyping: signalExecutionPhaseForCandidate,
             prepareAgentRunStart: runStart.prepareAgentRunStart,
             notifyAgentRunStart: runStart.notifyAgentRunStart,
+            beforePrompt,
             notifyScheduledExecutionStarted: async (lifecycleBackstop, resolveSessionKey) => {
               try {
-                if (turn.followupRun.run.scheduledAutomation?.beforeNoticeExposure) {
-                  await turn.followupRun.run.internalEventExecution?.beforeStart?.();
+                if (beforePrompt) {
+                  await eventExecution?.beforeStart?.();
                 } else {
-                  await turn.followupRun.run.internalEventExecution?.beforeScheduledStart?.(
-                    params.runId,
-                  );
+                  await eventExecution?.beforeScheduledStart?.(params.runId);
                 }
                 params.runAbortSignal?.throwIfAborted();
                 turn.followupRun.run.internalEventExecution?.assertCurrent?.();

@@ -51,10 +51,11 @@ import {
   prepareSessionEventOccurrence,
   stageSessionEventInput,
 } from "./session-event-context.js";
-import type {
-  SessionEventOptions,
-  SessionEventOutcome,
-  SessionEventReceipt,
+import {
+  prepareScheduledNotice,
+  type SessionEventOptions,
+  type SessionEventOutcome,
+  type SessionEventReceipt,
 } from "./session-event-contract.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
@@ -135,7 +136,9 @@ const loadTurnReadmission = createLazyRuntimeNamedExport(
 
 export function enqueueSessionEventForHost(
   text: string,
-  options: SessionEventOptions,
+  options: SessionEventOptions & {
+    beforeNoticeExposure?: (assertCurrent: () => void, source?: "transport") => Promise<void>;
+  },
   retry: SessionEventReadmission = createSessionEventReadmission(),
 ): SessionEventReceipt {
   const input = prepareSessionEventOccurrence(text, options);
@@ -346,7 +349,7 @@ export function enqueueSessionEventForHost(
       return;
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
-    const handoff = runId ? options.scheduledAutomation?.beforeNoticeExposure : undefined;
+    const handoff = runId ? options.beforeNoticeExposure : undefined;
     const bootstrapStart =
       runId && hasInternalHookListeners("agent", "bootstrap") ? () => start(runId) : undefined;
     await prepareScheduledAutomationStart({
@@ -629,7 +632,7 @@ export function enqueueSessionEventForHost(
               assertEffectCurrent();
               if (
                 selection.cliExecution &&
-                options.scheduledAutomation?.beforeNoticeExposure &&
+                options.beforeNoticeExposure &&
                 hasInternalHookListeners("agent", "bootstrap")
               ) {
                 input.configPolicy.start();
@@ -691,7 +694,7 @@ export function enqueueSessionEventForHost(
               assertCurrent();
             };
             try {
-              const handoff = options.scheduledAutomation?.beforeNoticeExposure;
+              const handoff = options.beforeNoticeExposure;
               const beforePrepareMessage = () =>
                 hasGlobalHooks("before_message_write") ? handoff?.(assertInputCurrent) : undefined;
               await stageSessionEventInput(
@@ -751,10 +754,14 @@ export function enqueueSessionEventForHost(
           },
           beforeStart: () => prepareStart(),
           ...(options.scheduledAutomation
-            ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
+            ? {
+                beforeScheduledStart: prepareStart,
+                [prepareScheduledNotice]: options.beforeNoticeExposure ? prepareStart : undefined,
+                onCliLaunch: () => start(undefined, "cli"),
+              }
             : {}),
           onStarted: (runId) => {
-            if (!options.scheduledAutomation?.beforeNoticeExposure) {
+            if (!options.beforeNoticeExposure) {
               start(runId);
             }
           },
