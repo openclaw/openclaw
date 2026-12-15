@@ -8,6 +8,7 @@ import {
   noteActiveCronJobRemoval,
   onCronJobInactive,
   requestActiveCronJobCancellation,
+  stopCronJobForIdentityReset,
 } from "../active-jobs.js";
 import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import {
@@ -20,7 +21,7 @@ import { removeCronJobBaseSession } from "../session-reaper.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
-import type { CronJobCreate, CronJobPatch } from "../types.js";
+import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
 import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
@@ -40,7 +41,9 @@ import {
   registerPendingCronSessionCleanup,
 } from "./locked.js";
 import { normalizeOptionalAgentId } from "./normalize.js";
+import type { OpenClawIdScheduleLineage } from "./openclaw-id-impact.js";
 import { resolveCurrentDefaultAgentId } from "./ops-shared.js";
+import { refreshCronScheduler } from "./scheduler-actor.js";
 import { captureCronSchedulerSnapshot } from "./scheduler-config.js";
 import type {
   CronAddOptions,
@@ -50,7 +53,7 @@ import type {
   CronUpdateOptions,
   CronUpdatePrecondition,
 } from "./state.js";
-import { emit, prepareCronServiceStore } from "./state.js";
+import { discardCommittedJobNotices, emit, prepareCronServiceStore } from "./state.js";
 import {
   captureCronJobMutationSource,
   captureCronServiceMutationSource,
@@ -62,6 +65,73 @@ import {
 } from "./store.js";
 
 const RETRY_ADD_AFTER_SESSION_CLEANUP = new Error("retry add after session cleanup");
+
+export async function suspendOpenClawIdJobs(
+  state: CronServiceState,
+  input: OpenClawIdScheduleLineage,
+  assertCurrent: () => void,
+) {
+  const lineage = { clawId: input.clawId, rootPub: input.rootPub };
+  if (!lineage.clawId || !lineage.rootPub) {
+    throw new Error("Reset requires the retiring claw and root.");
+  }
+  assertCurrent();
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
+  const source = captureCronServiceMutationSource(state);
+  const result = { enabled: 0, disabled: 0, stopRequested: 0 };
+  const jobs = await locked(state, async () => {
+    const check = () => {
+      if (state.stopped) {
+        throw new Error("The automation scheduler has stopped.");
+      }
+      assertCurrent();
+    };
+    check();
+    source.assertCurrent();
+    const affected: CronStoredJob[] = [];
+    await persistCronJobMutation({
+      state,
+      source,
+      method: "cron.update",
+      assertCurrent: check,
+      jobMutation: { kind: "suspend-openclaw-id", lineage },
+      jobMutationSnapshot: {
+        nowMs: state.deps.nowMs(),
+        scheduler: await captureCronSchedulerSnapshot(state),
+      },
+      afterCommit() {
+        for (const job of state.store!.jobs) {
+          const suspended = job.openClawIdSuspension;
+          if (suspended?.clawId !== lineage.clawId || suspended.rootPub !== lineage.rootPub) {
+            continue;
+          }
+          affected.push(job);
+          result[suspended.wasEnabled ? "enabled" : "disabled"]++;
+          if (stopCronJobForIdentityReset(job.id, source.context.admission.identity.key)) {
+            result.stopRequested++;
+          }
+        }
+      },
+      afterPublish() {
+        for (const job of affected) {
+          emit(state, { jobId: job.id, action: "updated", job });
+        }
+        refreshCronScheduler(state);
+      },
+    });
+    return affected;
+  });
+  await Promise.all(
+    jobs.map(async (job) => {
+      await state.deps.stopSuspendedWatcher?.(job);
+      await discardCommittedJobNotices(state, job.id);
+    }),
+  );
+  return result;
+}
 
 export async function quiesceJobs(
   state: CronServiceState,
@@ -311,6 +381,7 @@ async function updateLoadedJob(params: {
       offerOwnerProfileId: opts?.offerOwnerProfileId,
       expectedOfferedOwner: opts?.expectedOfferedOwner,
       requireOwnerReauthorization: opts?.requireOwnerReauthorization,
+      reauthorizeOpenClawId: opts?.reauthorizeOpenClawId,
       operatorSourceCaptured: opts?.operatorSourceCaptured,
       adoptPersonalOwner: opts?.adoptPersonalOwner,
       captured: false,

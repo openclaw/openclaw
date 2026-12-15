@@ -31,7 +31,10 @@ import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js
 import { CronJobsStoreChangedError } from "../store/save-error.js";
 import { CronStreamExecApprovalRequiredError } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronJob, CronStoreFile } from "../types.js";
-import { prepareCronStreamMutationAdmission } from "./config-mutation.js";
+import {
+  createCronStandingGrantAdmission,
+  prepareCronStreamMutationAdmission,
+} from "./config-mutation.js";
 import { assertTimeScheduleSatisfiable } from "./jobs-validation.js";
 import { dispatchCronNotification } from "./notification-dispatch.js";
 import { wakeCronRunQueues } from "./run-queue-wake.js";
@@ -482,7 +485,10 @@ export async function persistCronJobMutation(params: {
     await runCronRuntimeMutation({
       context: source.context,
       type: "cron.mutateJobs",
-      createAdmission: streamAdmission?.createAdmission,
+      createAdmission:
+        jobMutation.kind === "suspend-openclaw-id"
+          ? createCronStandingGrantAdmission(source.context, assertCurrent)
+          : streamAdmission?.createAdmission,
       input: structuredClone({
         storeKey: source.storeKey,
         includeConfigRevisions: Boolean(state.deps.onDefinitionChange),

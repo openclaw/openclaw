@@ -195,6 +195,7 @@ function requestCronRunsInDatabase(
     } else if (
       (request.mode === "scheduled" &&
         input.nowMs < (job.state.admissionDeferred?.retryAtMs ?? 0)) ||
+      job.openClawIdSuspension ||
       resolveCronJobConfigRevision(job) !== request.configRevision ||
       (!isJobEnabled(job) && (request.mode !== "force" || isPluginCommandCronJob(job))) ||
       (request.mode === "on-exit" && !matchingExit(job, request)) ||
@@ -431,7 +432,8 @@ function drainCronQueueInDatabase(
       : tryResolveCronJobEffectiveAgentId(job, input.defaultAgentId);
     const error = fresh
       ? undefined
-      : (!isJobEnabled(job) &&
+      : job.openClawIdSuspension ||
+          (!isJobEnabled(job) &&
             ((context.mode !== "force" && context.mode !== "on-exit") ||
               isPluginCommandCronJob(job))) ||
           (context.mode === "on-exit" && !matchingExit(job, context))

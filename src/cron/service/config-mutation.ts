@@ -1,6 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assertSessionEntryCurrentAdmission } from "../../config/sessions/session-entry-current-admission.js";
-import { operatorApprovalPublication } from "../../gateway/operator-approval-store.publication.js";
+import {
+  operatorApprovalPublication,
+  operatorStandingGrantPublication,
+} from "../../gateway/operator-approval-store.publication.js";
 import type { OperatorApprovalRecord } from "../../gateway/operator-approval-store.types.js";
 import {
   observeSqliteWorkerCommittedFacts,
@@ -111,4 +114,34 @@ export function prepareCronStreamMutationAdmission(params: {
     return retained;
   };
   return { createAdmission, mutation: () => mutation };
+}
+
+export function createCronStandingGrantAdmission(
+  context: OpenClawStateWorkerContext,
+  check: () => void,
+): SqliteWorkerAdmissionFactory {
+  return (operation) => {
+    let commitAdmitted = false;
+    const retained = createSqliteWorkerWriteAdmission(
+      (request) => {
+        check();
+        if (request.stage === "commit") {
+          commitAdmitted = true;
+        }
+      },
+      [context.admission.databasePath],
+    )(operation);
+    const publication = operatorStandingGrantPublication.begin({
+      identity: context.admission.identity.key,
+      assertCurrent: context.assertPublicationCurrent ?? context.admission.assertCurrent,
+    });
+    observeSqliteWorkerCommittedFacts(retained.admission, ({ facts }) => {
+      publication.committed(isRecord(facts) ? facts.standingGrantFacts : undefined);
+    });
+    observeSqliteWorkerAdmissionFinish(retained.admission, () => {
+      const confirmed = retained.admission.settlement?.kind === "completed";
+      publication.finish(confirmed, confirmed && !retained.admission.committed && !commitAdmitted);
+    });
+    return retained;
+  };
 }

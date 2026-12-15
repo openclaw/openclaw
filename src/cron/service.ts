@@ -223,6 +223,10 @@ export class CronService implements CronServiceContract {
     return this.state.deps.storeKey;
   }
 
+  async suspendOpenClawIdJobs(lineage: OpenClawIdScheduleLineage, assertCurrent: () => void) {
+    return await mutationOps.suspendOpenClawIdJobs(this.state, lineage, assertCurrent);
+  }
+
   openClawIdResetImpact(lineage: OpenClawIdScheduleLineage) {
     const { store, stopped } = this.state;
     return store && !stopped && hasCurrentCronStore(this.state)

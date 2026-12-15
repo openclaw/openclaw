@@ -187,6 +187,17 @@ export function createLazyGatewayCronState(
     acceptsScriptPayload(job, script) {
       return loaded?.cron.acceptsScriptPayload(job, script) ?? false;
     },
+    async suspendOpenClawIdJobs(lineage, assertCurrent) {
+      const captured = { ...lineage };
+      assertCurrent();
+      const current = await load();
+      if (!current.cron.suspendOpenClawIdJobs || stopped || closed) {
+        throw new Error("The automation scheduler is unavailable.");
+      }
+      return await runWithInstallation(() =>
+        current.cron.suspendOpenClawIdJobs!(captured, assertCurrent),
+      );
+    },
     openClawIdResetImpact(lineage) {
       return loaded?.cron.openClawIdResetImpact?.(lineage) ?? null;
     },

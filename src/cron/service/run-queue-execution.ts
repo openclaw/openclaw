@@ -161,6 +161,7 @@ export async function launchCronRun(
     pending.generation !== state.lifecycleGeneration ||
     !current ||
     unavailable ||
+    current.openClawIdSuspension ||
     disabledBeforeLaunch ||
     current.state.runningReceiptId !== entry.runReceipt.receiptId ||
     (options.event && cronSourceIdentity(current) !== options.event.input.sourceIdentity) ||
