@@ -2863,6 +2863,7 @@ src/agents/failover/context-overflow-tables.ts
 src/agents/failover/error.ts
 src/agents/failover/local-preparation-error.ts
 src/agents/failover/message-patterns.ts
+src/agents/failover/provider-access-failure.ts
 src/agents/failover/request-error-facets.ts
 src/agents/failover/selected-auth-profile-copy.ts
 src/agents/failover/signal-details.ts

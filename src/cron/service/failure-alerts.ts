@@ -6,7 +6,6 @@ import {
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { classifyOAuthRefreshFailure } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveUserTimezone } from "../../agents/date-time.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
@@ -27,9 +26,12 @@ import {
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
+import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
+import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
+  CronAuthRecovery,
   CronCompletionStatus,
   CronDeliveryTrace,
   CronFailureNotificationDelivery,
@@ -50,6 +52,9 @@ import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js
 
 const DEFAULT_FAILURE_ALERT_AFTER = 1;
 const DEFAULT_FAILURE_ALERT_COOLDOWN_MS = 60 * 60_000;
+const REJECTED_API_KEY_HINT =
+  "Check or replace the provider’s API key under Models in the OpenClaw app.";
+const ONE_TIME_RUN_ENDED = "This one-time run has ended.";
 const SAME_FAILURE_REMINDER_MS = 24 * 60 * 60_000;
 const REPAIR_SIGNATURE = "owner-repair";
 
@@ -278,6 +283,40 @@ function isSignInFailure(reason: FailoverReason | undefined): boolean {
   return reason === "auth" || reason === "auth_permanent";
 }
 
+function resolveFailureAlertAuthRecovery(
+  reason: FailoverReason | undefined,
+  error: string | undefined,
+  job: CronJob,
+  terminalAuthRecovery?: CronAuthRecovery,
+) {
+  const recovery = terminalAuthRecovery ?? resolveCronAuthRecovery(error);
+  return {
+    keyHint:
+      recovery.kind === "api-key-rejected" &&
+      (reason === "auth_permanent" || terminalAuthRecovery !== undefined)
+        ? REJECTED_API_KEY_HINT
+        : undefined,
+    accountHint:
+      recovery.kind === "no-usable-account"
+        ? [
+            "Check or add a provider account under Models in the OpenClaw app.",
+            ...(job.schedule.kind !== "at" &&
+            isJobEnabled(job) &&
+            job.state.nextRunAtMs !== undefined
+              ? ["This automation is still scheduled."]
+              : []),
+          ].join("\n")
+        : undefined,
+    login:
+      recovery.kind === "oauth"
+        ? buildProviderLoginRecovery({
+            provider: normalizeOptionalString(recovery.provider),
+            oauthReason: recovery.reason,
+          })
+        : undefined,
+  };
+}
+
 function deliveryOutcomeLine(state: CronJob["state"], delivery?: CronDeliveryTrace): string[] {
   const resolved = delivery?.resolved;
   const channel = findChatChannelLabel(
@@ -312,19 +351,48 @@ function buildFailureAlertPayload(params: {
   job: CronJob;
   error?: string;
   errorReason?: FailoverReason;
+  terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
   consecutiveErrors: number;
   delivery?: CronDeliveryTrace;
   route: ResolvedFailureAlert;
   status: "error" | "skipped";
+  authRunEnded: boolean;
   localProviderUnavailable?: boolean;
   userTimezone?: string;
 }) {
   const safeJobName = params.job.name || params.job.id;
   const errorReason = params.status === "error" ? params.errorReason : undefined;
+  const signInFailure = isSignInFailure(errorReason);
+  const recovery = signInFailure
+    ? resolveFailureAlertAuthRecovery(
+        errorReason,
+        params.error,
+        params.job,
+        params.route.mode === "webhook" ? undefined : params.terminalAuthRecovery,
+      )
+    : undefined;
+  const keyHint = params.route.mode === "webhook" ? undefined : recovery?.keyHint;
+  const accountHint = params.route.mode === "webhook" ? undefined : recovery?.accountHint;
+  const unconfirmedAuth = errorReason === "auth" && params.terminalAuthRecovery?.kind === "none";
+  const providerLoginRecovery = recovery?.login;
+  const payloadKind = params.job.payload.kind;
+  const modelTarget =
+    payloadKind === "agentTurn"
+      ? "automation"
+      : payloadKind === "systemEvent"
+        ? "conversation"
+        : undefined;
   const refusal = params.status === "error" ? readOperatorRefusalCause(params.error) : undefined;
   const statusVerb = params.status === "skipped" ? "skipped" : "failed";
   const detailLabel = params.status === "skipped" ? "Skip reason" : "Last error";
+  const nextRunAtMs = params.job.state.nextRunAtMs;
+  const nextRunTimestamp =
+    errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined
+      ? formatZonedTimestamp(new Date(nextRunAtMs), {
+          timeZone: resolveUserTimezone(params.userTimezone),
+        })
+      : undefined;
   const detailLines =
     params.route.mode === "webhook"
       ? [
@@ -342,42 +410,53 @@ function buildFailureAlertPayload(params: {
           ]
         : refusal
           ? [`Cause: ${refusal}`, operatorRefusalGuidance(refusal)]
-          : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
-  const nextRunAtMs = params.job.state.nextRunAtMs;
-  const nextRunTimestamp =
-    errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined
-      ? formatZonedTimestamp(new Date(nextRunAtMs), {
-          timeZone: resolveUserTimezone(params.userTimezone),
-        })
-      : undefined;
+          : cronFailureDetailLines(
+              keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
+              params.failureNotificationDetail,
+              {
+                modelTarget,
+                latestRun: params.consecutiveErrors > 1 && modelTarget !== undefined,
+                nextRunShown: nextRunTimestamp !== undefined,
+                legacySetupTimeout:
+                  errorReason === "timeout" &&
+                  params.job.state.lastDiagnostics?.entries.some(
+                    (entry) =>
+                      entry.source === "cron-setup" && isCronTimeoutErrorText(entry.message),
+                  ),
+              },
+            );
   const text = [
     params.consecutiveErrors > 1
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
     ...detailLines,
+    ...(params.authRunEnded && !refusal && params.route.mode !== "webhook"
+      ? [ONE_TIME_RUN_ENDED]
+      : []),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
     ...(params.status === "error" && params.route.mode !== "webhook"
       ? deliveryOutcomeLine(params.job.state, params.delivery)
       : []),
   ].join("\n");
-  const signInFailure = params.status === "error" && isSignInFailure(errorReason);
-  const oauthRefreshFailure = params.error ? classifyOAuthRefreshFailure(params.error) : null;
-  const providerLoginRecovery = signInFailure
-    ? buildProviderLoginRecovery({
-        provider: normalizeOptionalString(oauthRefreshFailure?.provider),
-        oauthReason: oauthRefreshFailure?.reason,
-      })
-    : undefined;
-  const signInHint = signInFailure
-    ? [
-        providerLoginRecovery?.hint ?? AUTH_INVALID_TOKEN_USER_TEXT,
-        ...(isJobEnabled(params.job) && params.job.state.nextRunAtMs !== undefined
-          ? ["OpenClaw will check again on a later scheduled run."]
-          : []),
-      ].join("\n")
-    : undefined;
+  const accessHint =
+    keyHint ??
+    accountHint ??
+    (signInFailure &&
+    ((errorReason === "auth" && !unconfirmedAuth) ||
+      providerLoginRecovery ||
+      params.route.mode === "webhook")
+      ? [
+          providerLoginRecovery?.hint ??
+            (params.route.mode === "webhook"
+              ? AUTH_INVALID_TOKEN_USER_TEXT
+              : "Check the provider account under Models in the OpenClaw app."),
+          ...(isJobEnabled(params.job) && params.job.state.nextRunAtMs !== undefined
+            ? ["OpenClaw will check again on a later scheduled run."]
+            : []),
+        ].join("\n")
+      : undefined);
   const payload: ReplyPayload = {
-    text: signInHint ? `${text}\n${signInHint}` : text,
+    text: accessHint ? `${text}\n${accessHint}` : text,
     ...(providerLoginRecovery ? { presentation: providerLoginRecovery.presentation } : {}),
   };
 
@@ -497,6 +576,7 @@ function maybeEmitFailureAlert(
     status: "error" | "skipped";
     error?: string;
     errorReason?: FailoverReason;
+    terminalAuthRecovery?: CronAuthRecovery;
     failureNotificationDetail?: CronFailureNotificationDetail;
     runAtMs: number;
     consecutiveCount: number;
@@ -520,6 +600,8 @@ function maybeEmitFailureAlert(
   recordUnresolvedFailure(params.job, params.failureNotificationDetail);
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
+  const authRunEnded =
+    terminal && params.job.schedule.kind === "at" && isSignInFailure(params.errorReason);
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
     if (
@@ -541,17 +623,32 @@ function maybeEmitFailureAlert(
       } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
         return;
       }
+      const { keyHint, accountHint, login } = resolveFailureAlertAuthRecovery(
+        params.errorReason,
+        params.error,
+        params.job,
+        params.terminalAuthRecovery,
+      );
+      const accessHint = keyHint ?? accountHint ?? login?.hint;
       params.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
-        text: [
-          `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
-          terminal
-            ? "This one-time run has ended; sign in, then run it again."
-            : "It stays scheduled and runs again by itself once an account is signed in.",
-          AUTH_INVALID_TOKEN_USER_TEXT,
-        ].join("\n"),
+        text: (params.terminalAuthRecovery !== undefined || params.errorReason === "auth_permanent"
+          ? [
+              `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
+              ...cronFailureDetailLines("auth_permanent"),
+              ...(authRunEnded ? [ONE_TIME_RUN_ENDED] : []),
+              ...(accessHint ? [accessHint] : []),
+            ]
+          : [
+              `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
+              terminal
+                ? "This one-time run has ended; sign in, then run it again."
+                : "It stays scheduled and runs again by itself once an account is signed in.",
+              AUTH_INVALID_TOKEN_USER_TEXT,
+            ]
+        ).join("\n"),
       });
     }
     return;
@@ -614,11 +711,13 @@ function maybeEmitFailureAlert(
       job: params.job,
       error: params.error,
       errorReason: params.errorReason,
+      terminalAuthRecovery: params.terminalAuthRecovery,
       failureNotificationDetail: params.failureNotificationDetail,
       consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
       route: alertConfig,
       status: params.status,
+      authRunEnded,
       localProviderUnavailable,
       userTimezone: state.deps.resolveUserTimezone?.(),
     }),
@@ -672,6 +771,7 @@ export function finalizeCronFailureNotifications(
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
+      terminalAuthRecovery?: CronAuthRecovery;
       delivery?: CronDeliveryTrace;
       startedAt: number;
     };
@@ -708,6 +808,7 @@ export function finalizeCronFailureNotifications(
       status: params.result.status,
       error: params.result.error,
       errorReason: params.job.state.lastErrorReason,
+      terminalAuthRecovery: params.result.terminalAuthRecovery,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,
