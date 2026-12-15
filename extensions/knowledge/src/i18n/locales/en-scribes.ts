@@ -145,6 +145,8 @@ export default {
     openRun: "Open run",
     noResult: "No result yet. Open the session to follow along.",
     suggested: {
+      firstConversation:
+        "Send a message in {agent}’s main conversation to check whether Scribes can use {plugins}.",
       permissions: "Review permissions",
       edit: "Edit instructions",
       starts: "Runs now, then daily at {time}.",

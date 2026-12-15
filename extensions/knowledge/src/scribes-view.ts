@@ -252,7 +252,11 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const discovered = Array.isArray(answer?.recipes)
     ? answer.recipes.flatMap((recipe) => parseScribeRecipe(recipe) ?? [])
     : undefined;
-  const { drafts, isRetiredDraft } = await suggestScribes(host, agentId, discovered);
+  const { drafts, isRetiredDraft, needsConversation } = await suggestScribes(
+    host,
+    agentId,
+    discovered,
+  );
   const supplied = [...(discovered ?? []), ...drafts];
   const load = (previous?: readonly ScribeSnapshot[]) =>
     loadScribes(host, agentId, ui, previous, supplied, isRetiredDraft);
@@ -291,7 +295,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   renderScribesTab(ui.scribesTab, snapshots.filter((entry) => isOn(entry.status)).length);
   s.scribesCountAgent = agentId;
   target.replaceChildren(
-    snapshot ? detail(ui, snapshot, detection) : list(ui, snapshots, detection),
+    snapshot ? detail(ui, snapshot, detection) : list(ui, snapshots, detection, needsConversation),
   );
 }
 
@@ -439,12 +443,34 @@ function openScribe(ui: Page, id: string) {
   void ui.load();
 }
 
-function list(ui: Page, snapshots: ScribeSnapshot[], detection: ScribeDetection) {
+function list(
+  ui: Page,
+  snapshots: ScribeSnapshot[],
+  detection: ScribeDetection,
+  needsConversation: boolean,
+) {
   const { agentName, storeName } = pageNames(ui);
   const root = el("div", undefined, "scribes");
   root.append(el("p", t("knowledge.scribes.intro", { store: storeName }), "scribes-intro"));
   const on = snapshots.filter((entry) => isOn(entry.status)),
     rest = snapshots.filter((entry) => !isOn(entry.status));
+  if (needsConversation) {
+    const plugins = rest.flatMap(({ scribe, job }) =>
+      !job && scribe.drafted && !offersReading(scribe) ? [scribe.drafted.source] : [],
+    );
+    if (plugins.length) {
+      root.append(
+        el(
+          "p",
+          t("knowledge.scribes.suggested.firstConversation", {
+            agent: agentName,
+            plugins: listText(plugins),
+          }),
+          "scribe-row",
+        ),
+      );
+    }
+  }
   for (const [heading, group] of [
     ["on", on],
     ["suggested", rest.filter((entry) => entry.scribe.supplied && offersReading(entry.scribe))],

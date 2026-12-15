@@ -444,13 +444,18 @@ it("keeps long ClawHub names distinct when the plugin recipe list is unavailable
     plugins: [crm],
     effective: [crmSearch],
     skills: names.map((name) => ({ ...workspaceNotes, name })),
+    assess: () => ({ worth: true, reason: "Notes", recipe: "Read notes." }),
   });
   failRequest(w, "plugins.recipes");
   const view = await w.render();
   expect.soft(rows(view, "Learn from CRM")).toHaveLength(0);
   for (const name of names) {
-    expect.soft(rows(view, name)).toHaveLength(1);
+    w.ui.s.scribe = "";
+    await approve(await openDraft(w, name));
   }
+  const keys = writes(w.calls).map(([, add]) => add?.declarationKey);
+  expect(keys).toHaveLength(2);
+  expect(new Set(keys).size).toBe(2);
 });
 
 it("suggests installed sources this agent can read; Set up asks whether each is worth learning from", async () => {
@@ -494,6 +499,7 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
         ...usable,
         blockedByAgentFilter: true,
       },
+      { name: "remote", fileHost: "workspace", source: "openclaw-workspace", ...usable, clawhub },
       { name: "recipes", source: "openclaw-workspace", ...usable, clawhub },
       { name: "drafts", source: "openclaw-managed", ...usable },
       { name: "forged", source: "openclaw-workspace", ...usable, clawhub: { valid: false } },
@@ -508,7 +514,7 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
   });
   const view = await render();
   expect(view.textContent).toContain("Suggested for what you installed · 5");
-  for (const title of ["Notes A", "Brain", "Hidden", "drafts", "forged", "blocked"]) {
+  for (const title of ["Notes A", "Brain", "Hidden", "drafts", "forged", "blocked", "remote"]) {
     expect(rows(view, `Learn from ${title}`)).toHaveLength(0);
   }
   for (const [started, [title, read]] of [
@@ -624,22 +630,6 @@ it("fits a large source into the assessment contract and grants only the reviewe
       ...Array.from({ length: 64 }, (_, index) => `notes__read_${index}`),
     ],
   });
-});
-
-it("omits workspace-host readers that skills.files.get cannot open", async () => {
-  const w = fixture({
-    skills: [
-      {
-        ...usable,
-        name: "notes",
-        fileHost: "workspace",
-        source: "openclaw-workspace",
-        filePath: "/remote/notes/SKILL.md",
-        clawhub,
-      },
-    ],
-  });
-  expect(rows(await w.render(), "Learn from notes")).toHaveLength(0);
 });
 
 it("keeps progress for the same ClawHub source and starts fresh for a replacement", async () => {
@@ -870,6 +860,22 @@ it("pauses a drafted scribe whose source is gone, keeping its history", async ()
   expect(buttonNamed(detail, "Run now")).toBeUndefined();
 });
 
+it("keeps an installed connection visible before the agent has a main conversation", async () => {
+  const w = fixture({ plugins: [crm], effective: [crmSearch], skills: [workspaceNotes] });
+  w.ui.viewedAgent = () => "orchard";
+  const request = w.request.getMockImplementation()!;
+  failRequest(w, "tools.effective");
+  const view = await w.render();
+  const pending = rows(view, "CRM");
+  expect(pending).toHaveLength(1);
+  expect(pending[0]?.textContent).toContain("orchard’s main conversation");
+  expect(pending[0]?.querySelector("button")).toBeNull();
+  expect(rows(view, "Learn from notes")).toHaveLength(1);
+  expect(w.create).not.toHaveBeenCalled();
+  w.request.mockImplementation(request);
+  expect(buttonNamed(rows(await w.render(), "Learn from CRM")[0]!, "Set up…").disabled).toBe(false);
+});
+
 it("keeps a connection's drafted scribe running while its tools are not listed yet", async () => {
   const job = {
     ...fieldNotesJob,
@@ -892,7 +898,7 @@ it("keeps a connection's drafted scribe running while its tools are not listed y
 
 it("skips shadowed readers instead of assigning them to a plugin by name", async () => {
   const w = fixture({
-    plugins: [{ id: "field", name: "Field", origin: "global", enabled: true }],
+    plugins: [{ id: "shared", name: "Field", origin: "global", enabled: true }],
     skills: [workspaceNotes],
     effective: [
       {

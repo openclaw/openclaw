@@ -211,9 +211,16 @@ export async function suggestScribes(
       sources.set(plugin.id, { id, name, agentId, pluginId: plugin.id, skills: [], tools: [] });
     }
   }
+  let needsConversation = false;
   if (sources.size) {
-    const readers = await readConnectionTools(host, agentId).catch(() => []);
-    for (const { id, pluginId, description } of readers) {
+    const readers = await readConnectionTools(host, agentId).catch(() => undefined);
+    if (!readers) {
+      const main = await host
+        .request<{ session: unknown }>("sessions.describe", { key: `agent:${agentId}:main` })
+        .catch(() => undefined);
+      needsConversation = main?.session === null;
+    }
+    for (const { id, pluginId, description } of readers ?? []) {
       sources.get(pluginId)?.tools.push({ id, description });
     }
   }
@@ -250,6 +257,7 @@ export async function suggestScribes(
     }
   }
   return {
+    needsConversation,
     drafts: [...sources.values(), ...fromClawHub].map(draftScribe),
     isRetiredDraft: (id: string, jobs: readonly ScribeJob[]): boolean => {
       if (id.startsWith(`${DRAFTED_PREFIX}p-`)) {
