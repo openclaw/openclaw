@@ -219,7 +219,9 @@ it.each([
     const info = vi.spyOn(whatsappLog, "info").mockImplementation(() => {});
     try {
       await openOnce();
-      expect(info).toHaveBeenCalledWith(`Listening for WhatsApp inbound messages (DM + ${scope}).`);
+      expect(info).toHaveBeenCalledWith(
+        `[default] Listening for WhatsApp inbound messages (DM + ${scope}).`,
+      );
     } finally {
       info.mockRestore();
     }
@@ -502,6 +504,24 @@ it("forces reconnect when watchdog closes without onClose", async () => {
         lastDisconnect && typeof lastDisconnect === "object" && "expected" in lastDisconnect,
     ),
   ).toBe(false);
+});
+
+it("attributes the watchdog recovery line to its account on a multi-account gateway", async () => {
+  const { runtime } = await withWatchdog(
+    { seedInbound: true, cleanupWithoutError: true, accountId: "valentina" },
+    async ({ scripted }) => {
+      await vi.advanceTimersByTimeAsync(200);
+      await Promise.resolve();
+      await waitForScriptedListeners(scripted, 2, true);
+    },
+  );
+  const recoveries = mockStringMessages(runtime.log).filter((line) =>
+    line.includes("WhatsApp Web watchdog is recovering a stale connection"),
+  );
+  expect(recoveries).not.toHaveLength(0);
+  for (const line of recoveries) {
+    expect(line).toContain("[valentina]");
+  }
 });
 
 it("keeps quiet linked-device sessions open when transport frames keep arriving", async () => {

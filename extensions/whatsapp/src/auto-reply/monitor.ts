@@ -95,6 +95,10 @@ export async function monitorWebChannel(
     cfg: baseCfg,
     accountId: tuning.accountId,
   });
+  // Multi-account gateways share one channel logger; tag every operator-facing
+  // lifecycle line with the resolved account so the events stay attributable.
+  const accountId = account.accountId;
+  const accountLogPrefix = `[${accountId}] `;
   const loadCurrentMonitorConfig = () =>
     resolveWebMonitorConfigSnapshot({
       cfg: getRuntimeConfig(),
@@ -287,7 +291,7 @@ export async function monitorWebChannel(
               "WhatsApp watchdog timeout detected - forcing reconnect",
             );
             whatsappHeartbeatLog.warn(
-              `WhatsApp watchdog timeout (${watchdogReason}) - restarting connection`,
+              `${accountLogPrefix}WhatsApp watchdog timeout (${watchdogReason}) - restarting connection`,
             );
           },
         });
@@ -311,6 +315,7 @@ export async function monitorWebChannel(
           healthState: decision.healthState,
         });
         const logData = {
+          accountId,
           connectionId,
           ...(normalized ? { status: normalized.statusLabel } : {}),
           reconnectAttempts: decision.reconnectAttempts,
@@ -324,19 +329,19 @@ export async function monitorWebChannel(
           );
           if (!normalized) {
             runtime.error(
-              `WhatsApp auth state is still stabilizing after ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts} attempts. Stopping web monitoring.`,
+              `${accountLogPrefix}WhatsApp auth state is still stabilizing after ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts} attempts. Stopping web monitoring.`,
             );
           } else if (decision.healthState === "logged-out") {
             runtime.error(
-              `WhatsApp session logged out during setup. Run \`${formatCliCommand("openclaw channels login --channel whatsapp")}\` to relink.`,
+              `${accountLogPrefix}WhatsApp session logged out during setup. Run \`${formatCliCommand("openclaw channels login --channel whatsapp")}\` to relink.`,
             );
           } else if (decision.healthState === "conflict") {
             runtime.error(
-              `WhatsApp Web connection closed during setup (status ${normalized.statusLabel}: session conflict). Resolve conflicting WhatsApp Web sessions, then restart the channel. To force a fresh QR, run \`${formatCliCommand("openclaw channels logout --channel whatsapp")}\` before \`${formatCliCommand("openclaw channels login --channel whatsapp")}\`. Stopping web monitoring.`,
+              `${accountLogPrefix}WhatsApp Web connection closed during setup (status ${normalized.statusLabel}: session conflict). Resolve conflicting WhatsApp Web sessions, then restart the channel. To force a fresh QR, run \`${formatCliCommand("openclaw channels logout --channel whatsapp")}\` before \`${formatCliCommand("openclaw channels login --channel whatsapp")}\`. Stopping web monitoring.`,
             );
           } else {
             runtime.error(
-              `WhatsApp Web connection closed during setup (status ${normalized.statusLabel}) after ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts} attempts. Relink with \`${formatCliCommand("openclaw channels login --channel whatsapp")}\` if the issue persists.`,
+              `${accountLogPrefix}WhatsApp Web connection closed during setup (status ${normalized.statusLabel}) after ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts} attempts. Relink with \`${formatCliCommand("openclaw channels login --channel whatsapp")}\` if the issue persists.`,
             );
           }
           await controller.shutdown();
@@ -350,8 +355,8 @@ export async function monitorWebChannel(
         );
         runtime.error(
           normalized
-            ? `WhatsApp Web connection closed during setup (status ${normalized.statusLabel}). Retry ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts || "∞"} in ${formatDurationPrecise(decision.delayMs ?? 0)}.`
-            : `WhatsApp auth state is still stabilizing. Retry ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts || "∞"} for inbox attach in ${formatDurationPrecise(decision.delayMs ?? 0)}.`,
+            ? `${accountLogPrefix}WhatsApp Web connection closed during setup (status ${normalized.statusLabel}). Retry ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts || "∞"} in ${formatDurationPrecise(decision.delayMs ?? 0)}.`
+            : `${accountLogPrefix}WhatsApp auth state is still stabilizing. Retry ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts || "∞"} for inbox attach in ${formatDurationPrecise(decision.delayMs ?? 0)}.`,
         );
         try {
           await controller.waitBeforeRetry(decision.delayMs ?? 0);
@@ -457,7 +462,9 @@ export async function monitorWebChannel(
           groupScope = `${explicitGroupCount} configured ${groupLabel}`;
         }
       }
-      whatsappLog.info(`Listening for WhatsApp inbound messages (DM + ${groupScope}).`);
+      whatsappLog.info(
+        `${accountLogPrefix}Listening for WhatsApp inbound messages (DM + ${groupScope}).`,
+      );
       if (process.stdout.isTTY || process.stderr.isTTY) {
         whatsappLog.raw("Ctrl+C to stop.");
       }
@@ -487,6 +494,7 @@ export async function monitorWebChannel(
 
       reconnectLogger.info(
         {
+          accountId,
           connectionId: connection.connectionId,
           status: decision.normalized.statusLabel,
           loggedOut: decision.normalized.isLoggedOut,
@@ -513,11 +521,12 @@ export async function monitorWebChannel(
 
         if (decision.healthState === "logged-out") {
           runtime.error(
-            `WhatsApp session logged out. Run \`${formatCliCommand("openclaw channels login --channel whatsapp")}\` to relink.`,
+            `${accountLogPrefix}WhatsApp session logged out. Run \`${formatCliCommand("openclaw channels login --channel whatsapp")}\` to relink.`,
           );
         } else if (decision.healthState === "conflict") {
           reconnectLogger.warn(
             {
+              accountId,
               connectionId: connection.connectionId,
               status: decision.normalized.statusLabel,
               error: decision.normalized.errorText,
@@ -525,11 +534,12 @@ export async function monitorWebChannel(
             "web reconnect: non-retryable close status; stopping monitor",
           );
           runtime.error(
-            `WhatsApp Web connection closed (status ${decision.normalized.statusLabel}: session conflict). Resolve conflicting WhatsApp Web sessions, then restart the channel. To force a fresh QR, run \`${formatCliCommand("openclaw channels logout --channel whatsapp")}\` before \`${formatCliCommand("openclaw channels login --channel whatsapp")}\`. Stopping web monitoring.`,
+            `${accountLogPrefix}WhatsApp Web connection closed (status ${decision.normalized.statusLabel}: session conflict). Resolve conflicting WhatsApp Web sessions, then restart the channel. To force a fresh QR, run \`${formatCliCommand("openclaw channels logout --channel whatsapp")}\` before \`${formatCliCommand("openclaw channels login --channel whatsapp")}\`. Stopping web monitoring.`,
           );
         } else {
           reconnectLogger.warn(
             {
+              accountId,
               connectionId: connection.connectionId,
               status: decision.normalized.statusLabel,
               reconnectAttempts: decision.reconnectAttempts,
@@ -538,7 +548,7 @@ export async function monitorWebChannel(
             "web reconnect: max attempts reached; continuing in degraded mode",
           );
           runtime.error(
-            `WhatsApp Web reconnect: max attempts reached (${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts}). Stopping web monitoring.`,
+            `${accountLogPrefix}WhatsApp Web reconnect: max attempts reached (${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts}). Stopping web monitoring.`,
           );
         }
 
@@ -557,6 +567,7 @@ export async function monitorWebChannel(
       });
       reconnectLogger.info(
         {
+          accountId,
           connectionId: connection.connectionId,
           status: decision.normalized.statusLabel,
           reconnectAttempts: decision.reconnectAttempts,
@@ -566,8 +577,8 @@ export async function monitorWebChannel(
         "web reconnect: scheduling retry",
       );
       const reconnectMessage = isWatchdogRecoveryReconnect
-        ? `WhatsApp Web watchdog is recovering a stale connection (status ${decision.normalized.statusLabel}). Retry ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts || "∞"} in ${formatDurationPrecise(decision.delayMs ?? 0)}.`
-        : `WhatsApp Web connection closed (status ${decision.normalized.statusLabel}). Retry ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts || "∞"} in ${formatDurationPrecise(decision.delayMs ?? 0)}… (${decision.normalized.errorText})`;
+        ? `${accountLogPrefix}WhatsApp Web watchdog is recovering a stale connection (status ${decision.normalized.statusLabel}). Retry ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts || "∞"} in ${formatDurationPrecise(decision.delayMs ?? 0)}.`
+        : `${accountLogPrefix}WhatsApp Web connection closed (status ${decision.normalized.statusLabel}). Retry ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts || "∞"} in ${formatDurationPrecise(decision.delayMs ?? 0)}… (${decision.normalized.errorText})`;
       if (isWatchdogRecoveryReconnect) {
         runtime.log(warn(reconnectMessage));
       } else {
