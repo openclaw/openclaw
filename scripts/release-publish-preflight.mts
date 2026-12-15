@@ -725,7 +725,9 @@ export async function runReleasePublishPreflight(
     command:
       context.allowPlannedTag || !releaseSha
         ? "# Verify the remote signed release tag and repeat pinned preflight before dispatch."
-        : buildReleasePublishDispatchCommand(options, attempt, workflowRef, resume),
+        : rows.some((row) => row.id === "validation.publish-inputs" && row.status === "FAIL")
+          ? "# Resolve the sealed publication inputs and repeat pinned preflight before dispatch."
+          : buildReleasePublishDispatchCommand(options, attempt, workflowRef, resume),
     failed: rows.some((row) => row.status === "FAIL"),
   };
 }

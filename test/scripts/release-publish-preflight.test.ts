@@ -175,7 +175,7 @@ describe("release publish preflight core npm resume", () => {
 });
 
 describe("extended-stable publication preflight", () => {
-  it.each(["exact", "prepared", "mismatched seal"] as const)(
+  it.each(["exact", "prepared", "mismatched seal", "wrong candidate"] as const)(
     "authenticates extended-stable selection: %s",
     async (scenario) => {
       const publicationRoute = scenario === "prepared" ? "prepared" : undefined;
@@ -189,6 +189,12 @@ describe("extended-stable publication preflight", () => {
         },
         publicationRoute: scenario === "mismatched seal" ? "normal" : "extended-stable",
       });
+      if (scenario === "wrong candidate") {
+        Object.assign(evidenceFixture.manifest, {
+          targetSha: "d".repeat(40),
+          publishInputs: { version: 1, targetSha: "d".repeat(40) },
+        });
+      }
       vi.stubGlobal("fetch", async (url: string) =>
         url.endsWith("/2026.9.38")
           ? new Response("{}", { status: 404 })
@@ -210,6 +216,13 @@ describe("extended-stable publication preflight", () => {
           publicationRoute,
         });
         expect(report.rows.find((row) => row.id === "dispatch.inputs")?.status).toBe("PASS");
+        if (scenario === "wrong candidate") {
+          expect(report.rows.find((row) => row.id === "validation.publish-inputs")?.status).toBe(
+            "FAIL",
+          );
+          expect(report.command).not.toContain("gh workflow run");
+          return;
+        }
         if (scenario === "exact") {
           expect(report.rows.filter((row) => row.id.startsWith("stable-closeout."))).toEqual([]);
           expect(
