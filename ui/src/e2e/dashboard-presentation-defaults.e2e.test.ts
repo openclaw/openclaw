@@ -1,10 +1,7 @@
-import { writeFile } from "node:fs/promises";
-import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { UiSettings } from "../app/settings.ts";
 import { openChatDashboardMenu, selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
-import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
@@ -110,40 +107,25 @@ suite.define(() => {
             details: { reference: "synthetic-default-diagnostic" },
           },
         });
-        const toast = page.locator('openclaw-toast-host [role="alert"]').filter({
-          hasText: "OpenClaw couldn’t confirm the dashboard default was saved.",
+        const notice = page.locator('.chat-topbar-notices [role="alert"]').filter({
+          hasText: "Synthetic dashboard save refusal",
         });
-        await toast.waitFor();
-        expect(
-          await page
-            .locator(".chat-topbar-notices")
-            .getByText("Synthetic dashboard save refusal")
-            .count(),
-        ).toBe(0);
-        expect(await toast.textContent()).toContain("Synthetic dashboard save refusal");
-        const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
-          animations: "disabled",
-          elements: [toast],
-        });
-        await writeFile(path.join(suite.artifactDir, "dashboard-default-failure.png"), frame.png);
-        await writeFile(
-          path.join(suite.artifactDir, "dashboard-default-failure-crop.png"),
-          frame.elements[0]!.png,
-        );
-        const disclosure = toast.locator("details > summary");
-        await disclosure.press("Enter");
-        await toast.getByText("synthetic-default-diagnostic", { exact: false }).waitFor();
-        expect(await toast.getByRole("button", { name: "Copy error", exact: true }).count()).toBe(
-          1,
-        );
-        await page.clock.runFor(11_000);
-        await toast.waitFor({ state: "visible" });
-        await disclosure.blur();
+        await notice.waitFor();
+        const failureToast = page.locator('openclaw-toast-host [role="alert"]');
+        expect(await failureToast.count()).toBe(0);
+        expect(await notice.count()).toBe(1);
         await page.mouse.move(2, 898);
         await page.clock.runFor(10_500);
-        expect(await toast.count()).toBe(0);
+        await notice.waitFor({ state: "visible" });
+        await notice.locator("details > summary").press("Enter");
+        await notice.getByText("synthetic-default-diagnostic", { exact: false }).waitFor();
+        expect(await notice.getByRole("button", { name: "Copy error", exact: true }).count()).toBe(
+          1,
+        );
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(1);
         await saveDefault(page, gateway);
-        expect(await toast.count()).toBe(0);
+        await notice.waitFor({ state: "hidden" });
+        expect(await failureToast.count()).toBe(0);
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(2);
       },
     );

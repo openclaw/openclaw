@@ -40,7 +40,6 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
-import { showDashboardDefaultSaveError } from "./chat-dashboard-default-notice.tsx";
 import { ChatPaneHistory } from "./chat-pane-history.ts";
 import type { ChatBoardPanelSource } from "./chat-pane-panel-source.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
@@ -62,6 +61,7 @@ import {
 export abstract class ChatPaneBoard extends ChatPaneHistory {
   boardView: HTMLElementTagNameMap["openclaw-board-view"] | null = null;
   private nullBoardProvider: { cacheKey: string; provider: BoardProvider } | undefined;
+  private dashboardDefaultError?: { key: string; clear: (() => void) | undefined };
   readonly dashboardPresentation: { defaultWrite: { owner: string } | undefined } = {
     defaultWrite: undefined,
   };
@@ -151,6 +151,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       return;
     }
     const operation = { owner: this.dashboardDefaultWriteOwner };
+    const noticeKey = JSON.stringify([operation.owner, row.sessionId, presentation]);
     this.dashboardPresentation.defaultWrite = operation;
     const isCurrent = () =>
       this.ownsHeaderOutcomeScope(scope) &&
@@ -171,8 +172,11 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
         return;
       }
       if (!result) {
-        showDashboardDefaultSaveError(this.element);
-        return;
+        throw new Error(t("chat.sidePanel.defaultSaveError"));
+      }
+      if (this.dashboardDefaultError?.key === noticeKey) {
+        this.dashboardDefaultError.clear?.();
+        this.dashboardDefaultError = undefined;
       }
       showToast({
         severity: "success",
@@ -181,7 +185,13 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       });
     } catch (error) {
       if (isCurrent()) {
-        showDashboardDefaultSaveError(this.element, error);
+        this.dashboardDefaultError = {
+          key: noticeKey,
+          clear: this.publishHeaderError(
+            error ?? t("chat.sidePanel.defaultSaveError"),
+            scope.headerOutcomeOwner,
+          ),
+        };
       }
     } finally {
       if (this.dashboardPresentation.defaultWrite === operation) {

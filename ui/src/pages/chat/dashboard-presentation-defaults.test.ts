@@ -11,7 +11,6 @@ import { sessionsResult } from "../../lib/sessions/session-capability.test-suppo
 import { showToast } from "../../lib/toast.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
-import { showDashboardDefaultSaveError } from "./chat-dashboard-default-notice.tsx";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
 import {
   createDashboardHarness,
@@ -616,64 +615,82 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     });
   });
 
-  it("shows a rejected save and releases the pending menu without changing either preference", async () => {
-    const h = createDashboardHarness();
-    expandDashboard(h, { dashboardPresentation: "personal" });
-    const before = structuredClone(h.saved());
-    const reply = pendingSave(h);
-    const save = vi.spyOn(h.pane, "saveDashboardDefault");
-    await select(await h.header(), "dashboard-default");
-    const operation = save.mock.results[0]?.value;
-    expect(operation).toBeDefined();
-    expect((await h.header()).querySelector(defaultAction)?.getAttribute("aria-disabled")).toBe(
-      "true",
-    );
-    reply.reject(new Error("Dashboard default denied"));
-    await operation;
-    expect(h.state.chatError).toBeNull();
-    expect(showToast).toHaveBeenCalledExactlyOnceWith({
-      severity: "error",
-      message: "OpenClaw couldn’t confirm the dashboard default was saved.",
-      description: "Dashboard default denied",
-      anchor: h.pane.element,
-    });
-    const retry = (await h.header()).querySelector<HTMLButtonElement>(defaultAction);
-    expect(retry).not.toBeNull();
-    expect(retry!.disabled).toBe(false);
-    expect(h.saved()).toEqual(before);
-    expect(h.state.sessionsResult?.sessions[0]?.boardPresentation).toBe("split");
-  });
+  it.each([false, true])(
+    "clears only the matching rejected save on successful retry (unrelated error=%s)",
+    async (unrelated) => {
+      const h = createDashboardHarness();
+      expandDashboard(h, { dashboardPresentation: "personal" });
+      const before = structuredClone(h.saved());
+      const reply = pendingSave(h);
+      const save = vi.spyOn(h.pane, "saveDashboardDefault");
+      const patch = vi.spyOn(h.sessions, "patch");
+      await select(await h.header(), "dashboard-default");
+      const operation = save.mock.results[0]?.value;
+      expect(operation).toBeDefined();
+      expect((await h.header()).querySelector(defaultAction)?.getAttribute("aria-disabled")).toBe(
+        "true",
+      );
+      const error = new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Dashboard default denied",
+        details: { reference: "synthetic-reference" },
+      });
+      reply.reject(error);
+      await operation;
+      expect(h.state.lastError).toBe(error.message);
+      expect(h.state.lastErrorDetail).toBe(error);
+      expect(h.state.chatError).toBe(error.message);
+      expect(showToast).not.toHaveBeenCalled();
+      expect(patch).toHaveBeenCalledTimes(1);
+      expect(h.state.sessionsResult?.sessions[0]?.boardPresentation).toBe("split");
 
-  it("shows only the dashboard save title when there is no cause", () => {
-    const anchor = document.createElement("div");
-    showDashboardDefaultSaveError(anchor);
-    expect(showToast).toHaveBeenCalledExactlyOnceWith({
-      severity: "error",
-      message: t("chat.sidePanel.defaultSaveError"),
-      description: undefined,
-      anchor,
-    });
-  });
+      const next = pendingSave(h);
+      const retry = await h.header();
+      expect(retry.querySelector(defaultAction)?.getAttribute("aria-disabled")).not.toBe("true");
+      await select(retry, "dashboard-default");
+      expect(h.state.lastErrorDetail).toBe(error);
+      const other = new Error(error.message);
+      if (unrelated) {
+        h.state.setRecoverableChatError(other.message, other);
+      }
+      next.resolve({
+        ok: true,
+        key,
+        path: "(multiple)",
+        entry: { sessionId: "dashboard-session", updatedAt: 20, boardPresentation: "expanded" },
+      });
+      await save.mock.results[1]?.value;
+      expect(h.state.lastError).toBe(unrelated ? other.message : null);
+      expect(h.state.lastErrorDetail).toBe(unrelated ? other : undefined);
+      expect(h.state.chatError).toBe(unrelated ? other.message : null);
+      expect(patch.mock.calls).toEqual([
+        [
+          key,
+          { boardFace: "dashboard", boardPresentation: "expanded" },
+          { agentId: "main", expectedSessionId: "dashboard-session" },
+        ],
+        [
+          key,
+          { boardFace: "dashboard", boardPresentation: "expanded" },
+          { agentId: "main", expectedSessionId: "dashboard-session" },
+        ],
+      ]);
+      expect(h.saved()).toEqual(before);
+      expect(showToast).toHaveBeenCalledExactlyOnceWith({
+        severity: "success",
+        message: t("chat.sidePanel.defaultSaved"),
+        anchor: h.pane.element,
+      });
+    },
+  );
 
-  it("uses the shared error toast lifetime when the dashboard save includes diagnostics", async () => {
+  it("reports the defensive null result without inventing a cause", async () => {
     const h = createDashboardHarness();
     expandDashboard(h, { persist: false });
-    const reply = pendingSave(h);
-    const operation = h.pane.saveDashboardDefault(session(), "main");
-    reply.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Synthetic save refusal",
-        details: { reference: "synthetic-reference" },
-      }),
-    );
-    await operation;
-    const [toast] = vi.mocked(showToast).mock.calls[0]!;
-    onTestFinished(() => toast.onDismiss?.("dismiss"));
-    expect(toast.message).toBeInstanceOf(DocumentFragment);
-    expect(toast).toMatchObject({ severity: "error", anchor: h.pane.element });
-    expect(toast.durationMs).toBeUndefined();
-    expect(h.state.chatError).toBeNull();
+    vi.spyOn(h.sessions, "patch").mockResolvedValueOnce(null);
+    await h.pane.saveDashboardDefault(session(), "main");
+    expect(h.state.lastError).toBe(t("chat.sidePanel.defaultSaveError"));
+    expect(showToast).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -347,11 +347,15 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     }
   }
 
-  publishHeaderError(error: unknown, owner = this.headerOutcomeOwner, expected = false): void {
+  publishHeaderError(
+    error: unknown,
+    owner = this.headerOutcomeOwner,
+    expected = false,
+  ): (() => void) | undefined {
     if (!this.state || !this.ownsHeaderOutcome(owner)) {
-      return;
+      return undefined;
     }
-    this.state.setRecoverableChatError(formatUiError(error), expected ? undefined : error);
+    return this.state.setRecoverableChatError(formatUiError(error), expected ? undefined : error);
   }
 
   protected async revealHeaderWorkspace(row: GatewaySessionRow): Promise<void> {
