@@ -23,6 +23,8 @@ import {
   gatewayMethodsTestInclude,
   gatewayMethodsTestExclude,
   gatewayMethodsIsolatedTestFiles,
+  gatewayServerTestInclude,
+  gatewayServerTestExclude,
 } from "../../test/vitest/vitest.gateway-server-paths.mjs";
 import {
   filterFilesByPatterns,
@@ -34,6 +36,7 @@ import {
   autoReplyCoreTestInclude,
   autoReplyCoreTestExclude,
   autoReplyTopLevelReplyTestInclude,
+  autoReplyReplySubtreeTestInclude,
   infraTestOwner,
   runtimeConfigTestOwner,
   tuiPtyTestFiles,
@@ -93,8 +96,9 @@ export function listScopedOwnerTestFiles(owner: {
   root: string;
   include: string[];
   exclude: string[];
+  excludeUnitFastTests?: boolean;
 }): string[] {
-  const unitFastFiles = new Set(getUnitFastTestFiles());
+  const unitFastFiles = new Set(owner.excludeUnitFastTests === false ? [] : getUnitFastTestFiles());
   const files = listTrackedTestFiles(owner.root).filter((file) =>
     isStripeEligibleTestFile(file, unitFastFiles),
   );
@@ -221,6 +225,28 @@ export function listNodeTestConfigFiles(config: string): string[] | undefined {
 }
 
 export function listNodeTestVolumeConfigFiles(config: string): string[] | undefined {
+  if (config === "test/vitest/vitest.gateway-server.config.ts") {
+    return listScopedOwnerTestFiles({
+      root: "src/gateway",
+      include: gatewayServerTestInclude,
+      exclude: gatewayServerTestExclude,
+    }).filter((file) => !isSharedVitestExcludedPath(file, "src/gateway"));
+  }
+  if (config === "test/vitest/vitest.agents-core-isolated.config.ts") {
+    return listScopedOwnerTestFiles({
+      ...agentVitestProjectOwners.coreIsolated,
+      excludeUnitFastTests: false,
+    }).filter(
+      (file) => !isSharedVitestExcludedPath(file, agentVitestProjectOwners.coreIsolated.root),
+    );
+  }
+  if (config === "test/vitest/vitest.auto-reply-reply.config.ts") {
+    return listScopedOwnerTestFiles({
+      root: "src/auto-reply",
+      include: autoReplyReplySubtreeTestInclude,
+      exclude: databaseWorkerCoreTestFiles,
+    }).filter((file) => !isSharedVitestExcludedPath(file, "src/auto-reply"));
+  }
   if (config === "test/vitest/vitest.unit-fast.config.ts") {
     const excluded = new Set([...getUnitFastTimerTestFiles(), ...getUnitFastIsolatedTestFiles()]);
     return getUnitFastTestFiles().filter(
