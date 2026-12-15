@@ -92,6 +92,12 @@ describe("managed worktree protocol schemas", () => {
       removed: ["removed"],
       orphansRetired: 1,
       retiredCheckoutPaths: ["/retired"],
+      retiredCheckoutBacklog: {
+        directories: 6,
+        directoriesComplete: true,
+        bytes: 2048,
+        bytesComplete: false,
+      },
       outcome: "partial",
       issues: [{ id: "retained", stage: "snapshots", outcome: "failed", reason: "unavailable" }],
       issueCount: 1,

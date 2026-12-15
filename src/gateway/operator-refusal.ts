@@ -27,6 +27,10 @@ const refusalCauses = {
     why: "The sign-in it was started with is no longer valid.",
     nextStep: "Reconnect to the Gateway, then send your message again.",
   },
+  "node-session-read-required": {
+    why: "This device has no connected operator that can read the session.",
+    nextStep: "Reconnect the companion app with session read access, then subscribe again.",
+  },
   "role-denies": {
     why: "Your role on this Gateway does not allow it.",
     nextStep: "Ask a Gateway admin to do it, or to add the permission to your role.",
@@ -57,9 +61,22 @@ const refusalCauses = {
     why: "This automation runs on the computer running OpenClaw, but your role requires a sandbox.",
     nextStep: "Create an agent-turn automation in a sandboxed session.",
   },
+  "managed-skill-read-only": {
+    why: "This run is read-only.",
+    nextStep: "Present the proposed skill change in your reply for later authorized application.",
+  },
   "tool-policy-denies": {
     why: "This session's current tool policy does not allow it.",
     nextStep: "Ask a Gateway admin to change the session's tool policy, or use another session.",
+  },
+  "gateway-tool-policy-denies": {
+    why: "This Gateway's tool policy does not allow it.",
+    nextStep: "Ask a Gateway admin to change the Gateway-wide tool policy.",
+  },
+  "portal-session-required": {
+    why: "An environment ID does not grant access to its conversation.",
+    nextStep:
+      "Open the preview from its conversation, or call portal.session.open with that conversation's sessionKey and environmentId.",
   },
   "channel-access-ended": {
     why: "The sender no longer has access to this channel.",
@@ -125,10 +142,6 @@ const refusalCauses = {
     why: "The automation's human owner is not recorded.",
     nextStep:
       "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
-  },
-  "automation-requester-source-required": {
-    why: "The automation’s original Gateway access wasn’t saved, so it can’t be checked.",
-    nextStep: "Open it on the Automations page and enable it again while signed in.",
   },
   "automation-edit-chat-unrecorded": {
     why: "This automation isn’t linked to a chat for editing.",

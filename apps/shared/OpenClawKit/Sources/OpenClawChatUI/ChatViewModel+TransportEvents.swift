@@ -76,6 +76,10 @@ extension OpenClawChatViewModel {
             self.invalidateAgentCatalog(clear: true)
             switch evt {
             case .routeChanged, .reconnected:
+                #if os(iOS)
+                self.pendingRewind = nil
+                self.appliedRewindRevision = nil
+                #endif
                 self.messages = self.messages.map(\.retiringPrivateCommandDisplay)
                 self.resetSessionPullRequests()
                 self.questionAttentionOwnerID = UUID()
@@ -260,26 +264,21 @@ extension OpenClawChatViewModel {
         }
         if change.reason == "rewind" || change.reason == "branch-switch" {
             guard matchesCurrentSession(change.sessionKey) else { return nil }
-            self.invalidateHistoryCursor(replacingCanonicalHistory: true)
-            self.replyTarget = nil
-            self.narration = ChatNarration()
-            self.runMessageScopesByRunID.removeAll()
-            self.provisionalFinalMessagesByID.removeAll()
-            let context = self.beginHistoryRequest()
-            if change.reason == "branch-switch" {
-                let switchActivity = self.beginSessionBranchSwitchActivity(for: context.session)
-                return Task {
-                    defer { self.endSessionBranchSwitchActivity(switchActivity) }
-                    await self.reconcileSessionBranchChange(
-                        switchActivity,
-                        confirmFromBranchRefresh: true)
+            #if os(iOS)
+            if change.reason == "rewind", let revision = change.session?.lifecycleRevision, !revision.isEmpty {
+                if let pendingRewind = self.pendingRewind {
+                    pendingRewind.revisions.insert(revision)
+                    return nil
                 }
+                if revision == self.appliedRewindRevision { return nil }
+                let rewind = PendingRewind()
+                rewind.revisions.insert(revision)
+                self.pendingRewind = rewind
+                let session = self.currentSessionSnapshot()
+                return Task { await self.reconcileRewindNotifications(rewind, for: session) }
             }
-            return Task {
-                await self.refreshHistoryAfterRun(historyRequest: context)
-                guard self.isCurrentSession(context.session) else { return }
-                await self.refreshSessionBranches(confirmingBranchChange: true)
-            }
+            #endif
+            return self.refreshAfterSessionCut(branchSwitch: change.reason == "branch-switch")
         }
         if phase == "message", matchesCurrentSession(eventSessionKey) {
             self.cancelHistoryInvalidationRefresh()
@@ -295,6 +294,29 @@ extension OpenClawChatViewModel {
         guard matchesCurrentSession(eventSessionKey) else { return nil }
         let session = self.currentSessionSnapshot()
         return Task { [weak self] in await self?.fetchModels(sessionSnapshot: session) }
+    }
+
+    func refreshAfterSessionCut(branchSwitch: Bool) -> Task<Void, Never> {
+        self.invalidateHistoryCursor(replacingCanonicalHistory: true)
+        self.replyTarget = nil
+        self.narration = ChatNarration()
+        self.runMessageScopesByRunID.removeAll()
+        self.provisionalFinalMessagesByID.removeAll()
+        let context = self.beginHistoryRequest()
+        if branchSwitch {
+            let switchActivity = self.beginSessionBranchSwitchActivity(for: context.session)
+            return Task {
+                defer { self.endSessionBranchSwitchActivity(switchActivity) }
+                await self.reconcileSessionBranchChange(
+                    switchActivity,
+                    confirmFromBranchRefresh: true)
+            }
+        }
+        return Task {
+            await self.refreshHistoryAfterRun(historyRequest: context)
+            guard self.isCurrentSession(context.session) else { return }
+            await self.finishRewindRefresh(context)
+        }
     }
 
     private func handleLifecycleSessionChange(
