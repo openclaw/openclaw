@@ -148,7 +148,7 @@ const catalog = {
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
       microphoneInsecureContext:
         "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
-      microphoneListUnsupported: "This browser cannot list microphone inputs.",
+      microphoneListUnsupported: "This browser can’t list microphones.",
       noCameras: "No additional cameras found",
       noMicrophones: "No additional microphones found",
       microphoneNoneFound: "No microphone found. Plug one in and it appears here.",

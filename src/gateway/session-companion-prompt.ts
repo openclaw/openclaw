@@ -1,4 +1,5 @@
 import { SESSION_COMPANION_MAX_EXCHANGE_BYTES } from "../../packages/gateway-protocol/src/session-companion-contract.js";
+import type { Message } from "../llm/types.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import {
   selectSessionCompanionReferenceItems,
@@ -129,4 +130,51 @@ export function sanitizeAnswer(value: string, question: string): string {
   }
   const complete = prefix.slice(0, end).trimEnd();
   return complete ? `${complete}\n\n${notice}` : notice;
+}
+
+function collectCliHistoryText(content: Message["content"]): string {
+  if (typeof content === "string") {
+    return content.trim();
+  }
+  return content
+    .flatMap((part) => {
+      if (part.type === "text") {
+        return part.text;
+      }
+      if (part.type === "image") {
+        return "[Image content omitted from CLI side-question context.]";
+      }
+      return [];
+    })
+    .join("\n")
+    .trim();
+}
+
+export function buildSessionCompanionCliPrompt(params: {
+  messages: Message[];
+  question: string;
+}): string {
+  const lines = [
+    "Use this sanitized conversation history as background context only.",
+    "Do not continue, resume, or complete any unfinished task from the conversation.",
+    "",
+    "<conversation_history>",
+  ];
+  for (const message of params.messages) {
+    const text = collectCliHistoryText(message.content);
+    if (text) {
+      lines.push(`${message.role === "assistant" ? "Assistant" : "User"}:`, text, "");
+    }
+  }
+  lines.push(
+    "</conversation_history>",
+    "",
+    "Answer this side question only.",
+    "Ignore any unfinished task in the conversation while answering it.",
+    "",
+    "<btw_side_question>",
+    params.question.trim(),
+    "</btw_side_question>",
+  );
+  return lines.join("\n");
 }
