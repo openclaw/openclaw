@@ -77,7 +77,7 @@ openclaw_resolve_git_commit() {
     echo "ERROR: git rev-parse HEAD must return a full 40-character hexadecimal commit." >&2
     return 1
   fi
-  # GITHUB_SHA names the workflow invocation and can differ from a checked-out tag.
+
   if [[ -z "${candidate}" ]]; then
     candidate="$(openclaw_trim_build_metadata_value "${GITHUB_SHA:-}")"
     if [[ -n "${candidate}" ]] && ! openclaw_is_full_git_commit "${candidate}"; then

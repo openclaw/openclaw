@@ -25,7 +25,7 @@ describe("renderAssistantRequestFailureCopy", () => {
   it("preserves safe expired-key recovery in terminal output and history", () => {
     const raw = "401 PRIVATE_PROVIDER_DETAIL Authorization: Bearer synthetic-secret-canary";
     const expiredKeyCopy =
-      "⚠️ This API key has expired. Create a new API key in your provider's console and replace it in OpenClaw or its secret store. Signing in again will not renew this key.";
+      "⚠️ Your API key has expired. Create a new key with your model provider and replace the one OpenClaw uses.";
     expectBoth(expiredKeyCopy, {
       provider: "opencode",
       stopReason: "error",
@@ -233,6 +233,13 @@ describe("renderAssistantRequestFailureCopy", () => {
       errorType: "invalid_request_error",
       errorBody: "PRIVATE_NON_ERROR_BODY",
     });
+    expectBoth(
+      String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
+      {
+        errorMessage: "gpt-test does not support Ultrafast. Choose a supported speed.",
+        errorType: "invalid_request_error",
+      },
+    );
   });
 
   it("explains an Ollama embedding model rejection in live and saved replies", () => {

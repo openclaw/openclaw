@@ -62,7 +62,6 @@ export function resolveEmbeddedRunEffectiveModel(
     ...(params.runParams.fastMode === undefined ? [] : [{ fastMode: params.runParams.fastMode }]),
   ];
   const requestExtraParams: Record<string, unknown> = Object.assign({}, ...sources);
-  // Budget the same winning aliases that request assembly sends.
   requestExtraParams.serviceTier = resolveAliasedParamValue(sources, [
     "serviceTier",
     "service_tier",

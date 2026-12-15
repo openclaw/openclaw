@@ -1,4 +1,3 @@
-// Retained artifact and extracted-source provenance for public ClawHub Templates.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
@@ -256,21 +255,17 @@ export async function persistExtractedSource(params: {
 
 const MAX_REPORTED_MANIFEST_DIAGNOSTICS = 3;
 
-// Without the reason, a publisher or user cannot tell a retired format from a broken release.
-// Reader messages name files by their Gateway cache path; clients only need the package path.
 async function describeManifestDiagnostics(
   sourceRoot: string,
   diagnostics: readonly TemplateDiagnostic[],
 ): Promise<string> {
   const canonicalRoot = await fs.realpath(sourceRoot).catch(() => sourceRoot);
-  // Longest first: a realpath such as /private/tmp/x contains its link path /tmp/x.
   const roots = [...new Set([canonicalRoot, sourceRoot])].toSorted((a, b) => b.length - a.length);
   const reported = diagnostics.slice(0, MAX_REPORTED_MANIFEST_DIAGNOSTICS).map((diagnostic) => {
     let message = diagnostic.message;
     for (const root of roots) {
       message = message.replaceAll(`${root}${path.sep}`, "").replaceAll(root, ".");
     }
-    // Diagnostics quote publisher text; Gateway RPC clients print this message verbatim.
     return sanitizeTerminalText(`${diagnostic.code} at ${diagnostic.path}: ${message}`);
   });
   const remaining = diagnostics.length - reported.length;

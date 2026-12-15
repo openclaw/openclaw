@@ -17,7 +17,6 @@ let container: HTMLElement;
 let onGoalAction = vi.fn<ChatGoalActionHandler>();
 beforeEach(() => {
   installTranscriptDomMocks();
-  // Import latency must not advance the elapsed-time display under test.
   vi.spyOn(Date, "now").mockReturnValue(Date.now());
   container = createComposerContainer();
   onGoalAction = vi.fn<ChatGoalActionHandler>();

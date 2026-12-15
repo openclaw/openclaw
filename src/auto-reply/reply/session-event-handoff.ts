@@ -7,6 +7,7 @@ import {
 } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -20,9 +21,11 @@ import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
-import { isCronSessionKey } from "../../routing/session-key.js";
+import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
@@ -30,6 +33,9 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import { normalizeMessageChannel } from "../../utils/message-channel.js";
+import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
   prepareCronRunContinuationCleanup,
@@ -60,6 +66,8 @@ import {
   readSessionEventTargetOperatorAuthority,
   readSessionEventTargetScheduledOrigin,
   readSessionEventTargetProducingRunModel,
+  readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
 } from "./session-event-target.js";
@@ -76,16 +84,54 @@ export type { SessionEventReceipt, SessionEventTarget } from "./session-event-co
 
 const log = createSubsystemLogger("session-events");
 
-// The loader exposes this synchronous facade; enter auth/plugin preparation only in admitted async work.
+function wakeRouteMatchesOrigin(
+  route: DeliveryContext,
+  origin: RequesterOrigin | undefined,
+): boolean {
+  const channel = normalizeMessageChannel(route.channel);
+  const peer = channel
+    ? normalizeEffectiveReplyTarget(route.to, channel, route.threadId)
+    : undefined;
+  if (
+    !channel ||
+    !peer ||
+    !origin?.conversationId?.trim() ||
+    normalizeMessageChannel(origin.messageProvider) !== channel ||
+    normalizeAccountId(route.accountId) !== normalizeAccountId(origin.accountId)
+  ) {
+    return false;
+  }
+  const norm = (value: string | null | undefined, threadId?: string | number | null) =>
+    normalizeEffectiveReplyTarget(value ?? undefined, channel, threadId ?? undefined);
+  const parseTelegramTopic = (value: string | undefined) =>
+    channel === "telegram" && value ? /^(.+):(?:direct-)?topic:([^:]+)$/i.exec(value) : null;
+  const routeThread = stringifyRouteThreadId(route.threadId);
+  const originThread = stringifyRouteThreadId(origin.messageThreadId);
+  const originPeer = norm(origin.conversationId);
+  const routeTopic = parseTelegramTopic(peer);
+  const originTopic = parseTelegramTopic(originPeer);
+  if (
+    (routeTopic && routeThread && routeThread !== routeTopic[2]) ||
+    (originTopic && originThread && originThread !== originTopic[2])
+  ) {
+    return false;
+  }
+  if ((routeThread ?? routeTopic?.[2]) !== (originThread ?? originTopic?.[2])) {
+    return false;
+  }
+  return (
+    peer === norm(origin.conversationId, origin.messageThreadId) ||
+    (routeTopic !== null && routeTopic[1] === (originTopic ? originTopic[1] : originPeer)) ||
+    (origin.chatType === "direct" &&
+      (peer === norm(origin.senderId) || peer === norm(origin.senderE164)))
+  );
+}
+
 const loadTurnReadmission = createLazyRuntimeNamedExport(
   () => import("./queue/drain-admission-scope.js"),
   "runOutsideAdmittedTurnScopes",
 );
 
-/**
- * Producer-owned occurrence; passive notices continue to use enqueueSystemEvent.
- * Producers omit `retry`; only re-admission of the same occurrence passes it.
- */
 export function enqueueSessionEventForHost(
   text: string,
   options: SessionEventOptions,
@@ -113,15 +159,13 @@ export function enqueueSessionEventForHost(
   const { promise: settled, resolve } = createDeferredCore<SessionEventOutcome>();
   const acceptance = createDeferredCore<Awaited<SessionEventReceipt["accepted"]>>();
   let accepted = false;
-  let started = false;
+  let startedAtMs: number | undefined;
   let admissionStarted = false;
   let deferred = false;
   let waitingProvider: string | undefined;
   const automationAdmission: ScheduledAutomationAdmission = { admissionDeferred: false };
   let adopted = false;
-  // Queue-owner abandonment (lifecycle cleanup) stays terminal.
   let abandoned = false;
-  // The live re-admission attempt; receipt.cancel forwards to it once it exists.
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
@@ -129,7 +173,6 @@ export function enqueueSessionEventForHost(
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
-  // Placeholder text; the operation's recorded cause is more actionable when present.
   let genericFailure: string | undefined;
   let terminalOutcome: AgentRunTerminalOutcome | undefined;
   let errorReason: SessionEventOutcome["errorReason"];
@@ -210,11 +253,13 @@ export function enqueueSessionEventForHost(
       target?.deliveryContext?.channel,
     ]);
   });
-  const accept = () => {
+  const accept = (source?: "cli") => {
     if (accepted || settlement === "finished") {
       return;
     }
-    assertCurrent();
+    if (source !== "cli") {
+      assertCurrent();
+    }
     accepted = true;
     acceptanceAssertion = undefined;
     acceptance.resolve({ ok: true });
@@ -246,20 +291,57 @@ export function enqueueSessionEventForHost(
     }
     assertCurrent();
   };
-  const start = () => {
-    assertCurrent();
-    if (started) {
+  let stopRestartTyping: (() => void) | undefined;
+  const start = (runId?: string, source?: "cli") => {
+    if (startedAtMs !== undefined) {
       return;
     }
-    options.scheduledAutomation?.onStarted?.();
-    input.claim.ownership.start();
+    if (source === "cli") {
+      options.scheduledAutomation?.onStarted?.("cli");
+      input.claim.ownership.settleStarted();
+    } else {
+      assertCurrent();
+      options.scheduledAutomation?.onStarted?.();
+      input.claim.ownership.start();
+    }
     input.configPolicy.start();
-    started = true;
-    accept();
+    startedAtMs = Date.now();
+    accept(source);
+    const progress = options.restartProgress;
+    if (!progress || options.source !== "restart" || !runId) {
+      return;
+    }
+    const progressRoute = delivery.channelRoute;
+    if (!progressRoute?.channel || !progressRoute.to) {
+      return;
+    }
+    const { channel, to, accountId, threadId } = progressRoute;
+    const isCurrent = () => {
+      if (settlement) {
+        return false;
+      }
+      assertEffectCurrent();
+      return true;
+    };
+    const destination = { channel, to, accountId, threadId, isCurrent };
+    try {
+      assertEffectCurrent();
+      void progress
+        .sendNotice({
+          ...destination,
+          replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
+          text: "Resumed after gateway restart.",
+          idempotencyKey: `restart-resume:${runId}`,
+        })
+        .catch(() => log.warn("Could not deliver restart progress notice"));
+      stopRestartTyping = progress.startTyping?.({ ...destination, agentId, runId });
+    } catch {
+      log.warn("Restart progress unavailable; continuing the resumed turn");
+    }
   };
   const prepareStart = async (runId?: string) => {
     await prepareCurrent();
-    if (started) {
+    if (startedAtMs !== undefined) {
       return;
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
@@ -269,8 +351,6 @@ export function enqueueSessionEventForHost(
       signal: startSignal,
       prepareCurrent,
       admission: automationAdmission,
-      // Registered bootstrap hooks can perform arbitrary work before native preparation
-      // reports activity. Conservatively consume custody even if bootstrap is later skipped.
       onReady: runId && hasInternalHookListeners("agent", "bootstrap") ? start : undefined,
     });
   };
@@ -279,6 +359,7 @@ export function enqueueSessionEventForHost(
       return;
     }
     settlement = "settling";
+    stopRestartTyping?.();
     const complete = async () => {
       let inputSettled = true;
       try {
@@ -294,8 +375,6 @@ export function enqueueSessionEventForHost(
         inputSettled = false;
         failure ??= error instanceof Error ? error : String(error);
       }
-      // Submitting custody ends at the first acceptance; a pre-acceptance re-admission
-      // carries the still-live assertion so revoked ingress rejects the retry.
       const pendingAcceptanceAssertion = accepted ? undefined : acceptanceAssertion;
       acceptanceAssertion = undefined;
       const readmission = await settleSessionEventAttempt({
@@ -320,7 +399,7 @@ export function enqueueSessionEventForHost(
           inputSettled,
           accepted,
           adopted,
-          started,
+          started: startedAtMs !== undefined,
           conversationResultCommitted,
           previouslyCommitted,
           delivery,
@@ -364,7 +443,7 @@ export function enqueueSessionEventForHost(
       const { status } = terminal;
       resolve({
         status,
-        executionStarted: started,
+        executionStarted: startedAtMs !== undefined,
         previouslyCommitted,
         terminalOutcome,
         errorReason: status === "failed" ? errorReason : undefined,
@@ -375,9 +454,10 @@ export function enqueueSessionEventForHost(
         deliveryAmbiguous: delivery.deliveryAmbiguous,
         deliveryError: delivery.deliveryError,
         deliverySuppressionReason,
-        admissionDeferredReason: !started ? automationAdmission.admissionDeferredReason : undefined,
+        admissionDeferredReason:
+          startedAtMs === undefined ? automationAdmission.admissionDeferredReason : undefined,
         admissionDeferred:
-          !started &&
+          startedAtMs === undefined &&
           (automationAdmission.admissionDeferred ||
             (operation?.result?.kind === "aborted" &&
               operation.result.code === "aborted_for_supersession")),
@@ -387,7 +467,7 @@ export function enqueueSessionEventForHost(
         automationResult,
         ...(failure ? { error: String(failure) } : {}),
         ...(failure instanceof SessionWorkStartError ? { retryable: failure.retryable } : {}),
-        ...(!started && !signal.aborted && isOperatorAuthorityUnavailable(failure)
+        ...(startedAtMs === undefined && !signal.aborted && isOperatorAuthorityUnavailable(failure)
           ? { retryable: true }
           : {}),
       });
@@ -400,7 +480,6 @@ export function enqueueSessionEventForHost(
     }
   };
   const onAbort = () => {
-    // Started admission owns native preparation and reply settlement, even before model start.
     if (!operation && !admissionStarted) {
       finish();
     }
@@ -419,9 +498,6 @@ export function enqueueSessionEventForHost(
   });
   const deliver = delivery.deliver;
   signal.addEventListener("abort", onAbort, { once: true });
-  // Completion outlives the producer's request scope and transcript writer.
-  // Keep detached work through settlement; explicit request/Stop signals above
-  // still cancel the occurrence and join its native execution owner.
   const execute = async () => {
     await readAgentDeletionJournalStatusInWorker(agentId, { env }, signal);
     isDeletionBlocked = prepareAgentDeletionBlocked(agentId, { env });
@@ -454,7 +530,6 @@ export function enqueueSessionEventForHost(
     await prepareCurrent();
     checkedSettings = generationLease.readSessionSettings();
     settings = narrowSessionEventSettings(settings, checkedSettings);
-    // A host readmission retains the original execution obligation, not a new producer retry.
     if (
       options.source === "plugin" &&
       options.sourceTurnId &&
@@ -481,7 +556,6 @@ export function enqueueSessionEventForHost(
         ) {
           throw new Error("Plugin event identity belongs to a different transcript input");
         }
-        // Acknowledge only this input. The original turn/recovery owner still owns its result.
         accept();
         previouslyCommitted = true;
         finish();
@@ -513,6 +587,16 @@ export function enqueueSessionEventForHost(
       target,
       assertCurrent,
     });
+    const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
+    const requesterOrigin =
+      !options.scheduledAutomation &&
+      !isCronSessionKey(sessionKey) &&
+      hasSessionEventOriginatingCaller(target) &&
+      isRequesterWakeEventSource(options.source) &&
+      delivery.channelRoute &&
+      wakeRouteMatchesOrigin(delivery.channelRoute, wakeOrigin)
+        ? wakeOrigin
+        : undefined;
     const result = await dispatchInboundMessageWithRoutedChannelDispatcher({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
@@ -534,8 +618,6 @@ export function enqueueSessionEventForHost(
               assertEffectCurrent();
             }
           : undefined,
-        // Only host-authored, unattributed events may borrow the session person's grant. A device
-        // event carries text its phone's third parties wrote, so it never acts as the owner.
         sessionPrincipalTurn:
           !options.scheduledAutomation &&
           !isCronSessionKey(sessionKey) &&
@@ -576,7 +658,12 @@ export function enqueueSessionEventForHost(
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           producingRunModel: readSessionEventTargetProducingRunModel(target),
-          // The admitted source authorizes board writes, not a disconnected inline renderer.
+          ...(requesterOrigin
+            ? {
+                requesterOrigin,
+                requesterSteerEligible: readSessionEventTargetRequesterSteerEligible(target),
+              }
+            : {}),
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
           prepareInput: async (recorder, sourceSignal) => {
@@ -595,7 +682,6 @@ export function enqueueSessionEventForHost(
               assertInputCurrent();
               inputRecorder = recorder;
             } catch (error) {
-              // Stop can race native commit. Raw preparation owns the receipt until handoff.
               await settleUserTurnPendingInput(
                 recorder,
                 sourceSignal?.aborted ? sourceSignal : signal,
@@ -609,7 +695,6 @@ export function enqueueSessionEventForHost(
           },
           execRequestOwners: input.execRequestOwners,
           deliver: options.deliver === false || target.deliver === false ? false : undefined,
-          // Restart resume passes a route only when it is the interrupted requester's saved one.
           restartRequester:
             options.source === "restart" && options.deliveryContext
               ? { replyToId: options.restartReplyToId }
@@ -643,7 +728,9 @@ export function enqueueSessionEventForHost(
             }
           },
           beforeStart: () => prepareStart(),
-          ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
+          ...(options.scheduledAutomation
+            ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
+            : {}),
           onStarted: start,
           onTerminalEvent: (event) => {
             const observation = event.data.errorObservation;
@@ -653,8 +740,6 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
-            // Settlement rechecks authority and can reject after Stop. Capture the
-            // runtime's timeout/cancellation facts before that asynchronous boundary.
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
               buildAgentRunTerminalOutcomeFromLifecycleEvent({
@@ -670,6 +755,7 @@ export function enqueueSessionEventForHost(
               sessionKey,
               binding: preparedBinding ?? target,
               runStartedAt: input.claim.occurrence.ts,
+              turnStartedAtMs: startedAtMs,
               signal,
               assertCurrent: assertEffectCurrent,
               onFailure: (error, generic) => {
@@ -697,7 +783,7 @@ export function enqueueSessionEventForHost(
               options.scheduledAutomation?.onReplyCommitted?.({
                 ...automationResult,
                 status: "ok",
-                executionStarted: started,
+                executionStarted: startedAtMs !== undefined,
                 sessionId: preparedBinding?.sessionId ?? target?.sessionId,
                 sessionKey,
                 summary: delivery.summary,
@@ -737,9 +823,6 @@ export function enqueueSessionEventForHost(
             if (!operation) {
               throw new Error("Session event has no admitted reply owner");
             }
-            // The normal owner may create a previously absent session or
-            // rotate through compaction during admission. Adopt only its
-            // published binding while that exact reply operation is live.
             if (
               preparedBinding &&
               !generationLease?.isCreationAdopted() &&
@@ -757,8 +840,6 @@ export function enqueueSessionEventForHost(
             accept();
           },
           onAbandoned: () => {
-            // A stale-policy rejection before adoption also ends as abandonment;
-            // only abandonment without that rejection (Stop, cleanup) is terminal.
             abandoned ||= !input.configPolicy.changed;
             genericFailure ??= "Session event was abandoned before execution";
           },
@@ -771,18 +852,18 @@ export function enqueueSessionEventForHost(
       },
     });
     if (result.deferredToActiveRun) {
-      // onDeferred precedes queue insertion; only the dispatch result proves acceptance.
       accept();
     } else {
-      if (!started && waitingProvider === undefined) {
-        genericFailure ??= "Session event was not admitted; retry against the current session";
+      if (startedAtMs === undefined && waitingProvider === undefined) {
+        genericFailure ??= result.sessionEventFinalDispatchRefusal
+          ? `Session event was not admitted. Final reply dispatch was ${result.sessionEventFinalDispatchRefusal}. Retry against the current session.`
+          : "Session event was not admitted; retry against the current session";
       }
       finish();
     }
     await settled;
   };
   const settleExecutionFailure = (error: unknown) => {
-    // Preserve the execution failure if terminal cleanup also rejects admission.
     failure ??= error instanceof Error ? error : String(error);
     if (isOperatorAuthorityUnavailable(error)) {
       errorReason = "server_error";
@@ -804,15 +885,13 @@ export function enqueueSessionEventForHost(
   return {
     id: occurrenceId,
     cancel: () => {
-      // Producers keep this original handle; cancellation reaches the live attempt.
       if (readmittedReceipt) {
         return readmittedReceipt.cancel();
       }
-      if (options.preserveOccurrenceOnRejection && !adopted && !started) {
+      if (options.preserveOccurrenceOnRejection && !adopted && startedAtMs === undefined) {
         if (settlement === "finished" || signal.aborted) {
           return false;
         }
-        // Native preparation and a queued reply retain custody until finish releases the claim.
         input.controller.abort();
         return true;
       }

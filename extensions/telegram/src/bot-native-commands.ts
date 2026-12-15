@@ -78,9 +78,6 @@ export const registerTelegramNativeCommands = async ({
       : [];
   const pluginCommandRuntime = createPluginCommandRuntime();
   const pluginCommandSpecs = pluginCommandRuntime.listNativeCandidates("telegram");
-  // Telegram is the channel here: resolve native names from the loaded registry
-  // only. The bundled fallback would jiti-load this whole plugin from source in
-  // dev/test checkouts (minutes of transpile) to call a hook Telegram never defines.
   const nativeCommands = nativeEnabled
     ? listNativeCommandSpecsForConfig(cfg, {
         skillCommands,
@@ -186,7 +183,6 @@ export const registerTelegramNativeCommands = async ({
       `Telegram menu text still exceeded the conservative ${maxTotalChars}-character payload budget after shortening descriptions; registering first ${commandsToRegister.length} commands.`,
     );
   }
-  // Telegram only limits menu entries; hidden commands remain callable.
   void syncTelegramMenuCommands({
     bot,
     runtime,

@@ -173,6 +173,7 @@ final class IOSChatViewModelOwner {
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
         if let previousPresentation { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         viewModel.statusStrip.toasts = appModel.toasts
+        viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)

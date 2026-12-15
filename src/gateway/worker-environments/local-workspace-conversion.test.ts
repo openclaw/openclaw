@@ -33,7 +33,6 @@ const reference = (raw: string) => `sha256:${createHash("sha256").update(raw).di
 
 it("converts an accepted empty runtime directory without changing its manifest or root reference", async () => {
   const worktreeId = randomUUID();
-  // A historical receipt can predate the runtime ownership of this empty directory.
   const raw = JSON.stringify({
     version: 1,
     baseCommit,
@@ -68,7 +67,6 @@ it.each(["legacy", "v31"] as const)(
   async (format) => {
     const worktreeId = randomUUID();
     const records = createLocalWorkspaceManifestTree([{ path: "empty", type: "directory" }]);
-    // The valid legacy digest owns bytes that canonical serialization would normalize.
     const raw = JSON.stringify({
       version: 1,
       baseCommit,

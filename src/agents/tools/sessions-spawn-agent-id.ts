@@ -7,11 +7,6 @@ import {
   resolveSubagentSpawnTargetConfig,
 } from "../subagents/spawn/subagent-target-policy.js";
 
-/**
- * Describe the `sessions_spawn` `agentId` parameter for the requester's admitted targets.
- * Returns undefined when neither runtime has a target choice worth describing.
- * A session lists one definition: a per-turn sender restriction refuses the call instead.
- */
 export function describeSessionsSpawnAgentId(params: {
   cfg: OpenClawConfig;
   requesterAgentId?: string;
@@ -31,7 +26,6 @@ export function describeSessionsSpawnAgentId(params: {
   if (!params.acpAvailable) {
     return native;
   }
-  // ACP spawn admission applies subagent target policy to subagent requesters.
   const subagentRequesterId = params.requesterIsSubagent ? requesterAgentId : undefined;
   const acp = describeAcpSpawnTargetParameter(params.cfg, subagentRequesterId, {
     requesterAgentId,

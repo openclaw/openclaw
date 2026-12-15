@@ -1,4 +1,3 @@
-// Reads HTTP request and response bodies with timeout and byte limits.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from "node:timers";
 import {
@@ -83,7 +82,6 @@ export type ReadRequestBodyOptions = {
   maxBytes: number;
   timeoutMs?: number;
   encoding?: BufferEncoding;
-  /** Pause instead of destroying on size/timeout failures so a caller can flush a response first. */
   destroyOnLimit?: boolean;
 };
 
@@ -100,8 +98,6 @@ function stopRequestBodyAfterLimit(req: IncomingMessage, destroyOnLimit: boolean
     return;
   }
   if (destroyOnLimit) {
-    // Limit violations are expected user input; destroying with an Error causes
-    // an async 'error' event which can crash the process if no listener remains.
     req.destroy();
     return;
   }

@@ -1,5 +1,3 @@
-// Tool image backend-unavailable tests cover safe pass-through when native
-// image processing cannot load on constrained Linux/Termux platforms.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { backendUnavailableError, getImageMetadataMock, readImageMetadataFromHeaderMock } =

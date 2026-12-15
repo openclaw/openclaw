@@ -1,11 +1,3 @@
-/**
- * Host dispatch cost, excluding SQL and worker result decoding.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sqlite-worker-dispatch-measure.ts
- * Run unchanged on base/candidate in alternating order. Prepared jobs carry the
- * eight-family SQLite selection. A real worker drains transport;
- * this isolates dispatch and does not claim Gateway throughput or job frequency.
- * Five untraced CPU passes and a separate allocation pass, 10,000 jobs each.
- */
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { Session } from "node:inspector/promises";

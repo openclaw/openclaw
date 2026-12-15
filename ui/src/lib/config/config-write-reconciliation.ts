@@ -107,7 +107,6 @@ export function createConfigWriteReconciliation({
     }
     const config = resolveEditableSnapshotConfig(snapshot);
     const revision = snapshot.configRevisionHash ?? snapshot.hash;
-    // Without raw bytes, editable content only confirms an unchanged Form save.
     const snapshotRaw =
       submitted?.form && submitted.raw === state.configRawOriginal
         ? comparableSnapshotRaw(snapshot)
@@ -120,7 +119,6 @@ export function createConfigWriteReconciliation({
       snapshot.hash &&
       config
     ) {
-      // Persisted content advances the retry base; Apply also needs runtime confirmation.
       const ack = { config, hash: snapshot.hash };
       const confirmed =
         submitted.operation === "save" ||
@@ -173,14 +171,12 @@ export function createConfigWriteReconciliation({
           flight.snapshotAtDispatch = state.configSnapshot;
         }
         flight.submission = receipt;
-        // Old-connection completions retain their flight receipt only for teardown.
         if (!isDisposed() && isCurrentConfigConnection(state, client, epoch)) {
           lastSubmission = submission.rejected && previousSubmission ? previousSubmission : receipt;
           if (submission.ack) {
             clearInterruptedWrite();
           }
         }
-        // Keep the ack for teardown, but only a live flight may retire older loads.
         if (submission.ack && !isDisposed() && getFlight() === flight) {
           invalidateConfigLoad();
         }
@@ -195,7 +191,6 @@ export function createConfigWriteReconciliation({
       if (uncertain && state.configSnapshot && state.configSnapshot !== flight.snapshotAtDispatch) {
         applySnapshot(state.configSnapshot);
       }
-      // Explicit operations own recovery status; a failed patch keeps its Retry action.
       reconcileDraft?.();
       if (
         flight.submission?.rejected &&
@@ -204,13 +199,11 @@ export function createConfigWriteReconciliation({
         state.configSnapshot
       ) {
         applyConfigSnapshot(state, state.configSnapshot);
-        // A reverted, definitively rejected save has no remaining failure to recover.
         if (flight.submission.operation === "save") {
           resetStaleAutoSaveStatus(state);
           publish();
         }
       } else if (flight.submission?.rejected && hasUnacknowledgedDraftWrite()) {
-        // The rejected successor may have raced our own earlier commit. Read once; retry stays explicit.
         if (state.configAutoSaveStatus === "rejected") {
           state.configAutoSaveStatus = "error";
           state.lastError = t("configView.writeUnconfirmed");
@@ -224,7 +217,6 @@ export function createConfigWriteReconciliation({
       canDispatch: () => boolean,
     ) {
       void flight.promise.then(() => {
-        // Adopt the acknowledged pair even when admission prevents a final write.
         const submitted = flight.submission;
         const ack = submitted?.ack ?? null;
         if (ack && submitted && matchesGateway(submitted, client)) {
@@ -240,18 +232,11 @@ export function createConfigWriteReconciliation({
       interruptedSubmission = submitted?.ack ? null : submitted;
     },
     refreshInterrupted() {
-      // The interrupted write may or may not have committed. Fetch the
-      // authoritative snapshot so an uncertain flight cannot leave a
-      // clean-looking draft or a stale base. Replacement connections
-      // never resume autosave for the retained draft.
       const interrupted = interruptedSubmission;
       const interruptedRaw = interrupted?.raw ?? null;
       if (interrupted && !interrupted.ack && !interrupted.rejected) {
         lastSubmission = interrupted;
       }
-      // A revert made while the write was in flight reads clean (the ack
-      // never rebased the originals), so the reload below would replace
-      // it with the committed bytes. Capture it for restoration.
       const captureDraft = () => ({
         form: state.configForm ?? {},
         raw: state.configRaw,
@@ -271,9 +256,6 @@ export function createConfigWriteReconciliation({
           return;
         }
         if (!loaded || !state.connected) {
-          // Reload failed or the connection flipped again: keep the
-          // interruption metadata so the NEXT reconnect retries
-          // reconciliation instead of silently taking the plain path.
           reconcileAppliedRefresh();
           return;
         }
@@ -285,7 +267,6 @@ export function createConfigWriteReconciliation({
             if (draftBefore && unchanged && !draftBefore.dirty) {
               resetConfigPendingChanges(state);
             }
-            // Original bytes do not fence a delayed commit; foreign bytes do not acknowledge it.
             const foreign = typeof snapshotRaw === "string" && !unchanged;
             if (foreign) {
               state.configFormDirty = true;
@@ -298,21 +279,13 @@ export function createConfigWriteReconciliation({
             interrupted?.operation === "apply" &&
             unacknowledgedDraftWrite() === interrupted
           ) {
-            // Persisted bytes alone do not settle a failed runtime Apply.
             state.configAutoSaveStatus = "error";
             state.lastError ??= t("configView.writeUnconfirmed");
           } else if (interruptedRaw !== null && state.configSnapshot?.raw === interruptedRaw) {
-            // If the interrupted write DID commit, the fresh snapshot is
-            // exactly its bytes. Rebase a surviving draft onto the fresh hash
-            // so the retry doesn't false-conflict against our own write. Any
-            // other server content keeps the old base and conflicts instead
-            // of clobbering a foreign writer.
             if (state.configSnapshot.appliedConfigHash === undefined) {
               state.configNeedsApply = true;
             }
             const pendingDraft = state.configFormDirty ? captureDraft() : draftBefore;
-            // Rebase originals and hash together, then retain newer edits or
-            // a pre-ack revert. Raw bytes and mode stay manual-save-only.
             if (pendingDraft && pendingDraft.submittedRaw !== interruptedRaw) {
               rebaseConfigDraft(state);
               state.configForm = pendingDraft.form;

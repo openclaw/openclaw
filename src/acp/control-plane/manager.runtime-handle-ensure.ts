@@ -179,8 +179,6 @@ export async function ensureManagerRuntimeHandle(
           agent,
           mode,
           ...(resumeSessionId ? { resumeSessionId } : {}),
-          // Stored options lack caller intent; runtime controls validate the
-          // saved model before submitting any prompt.
           ...(model ? { model } : {}),
           ...(thinking ? { thinking } : {}),
           cwd,
@@ -192,7 +190,6 @@ export async function ensureManagerRuntimeHandle(
       assertCurrent();
       return ensured;
     } catch (error) {
-      // Ensure may finish after its actor was reset.
       if (!isCurrentActor()) {
         await closeSupersededRuntimeHandle({
           runtime,
@@ -245,8 +242,6 @@ export async function ensureManagerRuntimeHandle(
           agentSessionId: _staleAgentSessionId,
           ...retryIdentity
         } = identityForEnsure;
-        // The persisted resume identifiers already failed, so do not merge them back into the
-        // fresh named-session handle returned by the retry path.
         identityForEnsure = {
           ...retryIdentity,
           state: "pending",
@@ -265,8 +260,6 @@ export async function ensureManagerRuntimeHandle(
     ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
   };
   const ensuredIdentity = createIdentityFromEnsure({ handle: ensured, now });
-  // A new physical record cannot inherit resolved IDs from the previous record.
-  // In particular, a completed oneshot may be re-ensured for cleanup or status.
   if (
     identityForEnsure?.acpxRecordId &&
     ensuredIdentity?.acpxRecordId &&
@@ -350,7 +343,6 @@ export async function ensureManagerRuntimeHandle(
           return entry ? nextMeta : null;
         },
       });
-      // Ordinary writes may log errors; a refused cancellation publication cannot be cached.
       if (publication.refusal) {
         throw publication.refusal.error;
       }
@@ -373,7 +365,6 @@ export async function ensureManagerRuntimeHandle(
       agent,
     };
   } catch (error) {
-    // Ensure can reopen backend-owned state; task/binding loss grants no right to discard it.
     if (!isCurrentActor()) {
       await closeSupersededRuntimeHandle({
         runtime,

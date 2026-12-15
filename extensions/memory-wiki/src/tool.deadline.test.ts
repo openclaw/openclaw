@@ -19,7 +19,6 @@ afterEach(() => {
 });
 
 it.each(["maintenance", "query"] as const)("owns %s cancellation", async (phase) => {
-  // Only one-shot callers await maintenance; a running service refreshes after the search.
   const causes =
     phase === "maintenance"
       ? (["deadline", "caller"] as const)

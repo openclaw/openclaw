@@ -95,8 +95,6 @@ describe.skipIf(process.platform !== "linux")("matrix prepared process owner", (
   it.each(["prepared", "overlay"] as const)(
     "runs and joins the built owner from the %s runtime after another cell retires",
     async (layout) => {
-      // Reuse the invocation's real compiled native owner, not a mocked registry
-      // or a source-loader substitute. A new host gets no Vitest process bindings.
       const builtOwner = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.serviceChildGroupAnchor);
       expect(builtOwner.pathname).toMatch(/\.js$/u);
       const builtRoot = path.resolve(path.dirname(fileURLToPath(builtOwner)), "../../..");

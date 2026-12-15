@@ -277,6 +277,44 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it("starts at the configured CLI memory floor without evicting an idle process", async () => {
+    const owner = await createExecution();
+    owner.context.params.sessionId = "other-owner";
+    owner.context.params.sessionKey = "agent:main:other-owner";
+    const idle = registerOwnerSession(owner.context, "idle");
+    const { context } = await createExecution({
+      config: { agents: { defaults: { cliLiveSessionMinFreeMiB: 512 } } },
+    });
+    hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
+
+    await expect(
+      runTurn(context, (execution) => Boolean(execution.liveSession), { liveSession: true }),
+    ).resolves.toBe(true);
+    expect(idle.close).not.toHaveBeenCalled();
+  });
+
+  it("allows a first session with the CLI memory floor disabled", async () => {
+    const { context } = await createExecution({
+      config: { agents: { defaults: { cliLiveSessionMinFreeMiB: 0 } } },
+    });
+    hostMemory.freeBytes.mockReturnValue(0);
+
+    await expect(
+      runTurn(context, (execution) => Boolean(execution.liveSession), { liveSession: true }),
+    ).resolves.toBe(true);
+  });
+
+  it("refuses a new process below a raised CLI memory floor", async () => {
+    const { context } = await createExecution({
+      config: { agents: { defaults: { cliLiveSessionMinFreeMiB: 2048 } } },
+    });
+    hostMemory.freeBytes.mockReturnValue(2048 * 1024 ** 2 - 1);
+
+    await expect(runTurn(context, () => {}, { liveSession: true })).rejects.toMatchObject({
+      code: "cli_live_session_host_memory",
+    });
+  });
+
   it("closes the least recently used idle process before low memory starts another", async () => {
     const owner = async (name: string) => {
       const { context } = await createExecution({ runId: `memory-${name}` });
@@ -287,7 +325,6 @@ describe("plugin-owned CLI execution host boundary", () => {
     const older = await owner("older");
     const busy = await owner("busy");
     const recent = await owner("recent");
-    // A later turn on the oldest process makes it the most recently used.
     older.capability.activate(older.handle);
     const { context } = await createExecution({ runId: "memory-new" });
     context.params.sessionId = "memory-new";
@@ -494,8 +531,6 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
-  // Claude's own tools follow Claude's own permission controls; OpenClaw's exec policy no
-  // longer gates them or asks for an exec approval.
   it("allows an available native tool without an OpenClaw exec approval", async () => {
     const { context } = await createExecution({
       config: { tools: { exec: { security: "allowlist", ask: "off" } } },

@@ -47,7 +47,6 @@ function probeArgs(
   ];
 }
 
-// Advance only retry sleeps; transport deadlines still use real timers.
 function virtualFetch(body: string, status: string, delay: number) {
   return writeProbeImport(
     [
@@ -119,7 +118,6 @@ it("drains stderr after process exit before publishing the probe result", ({ sig
       (child) => {
         const stderr = child.stderr!;
         const emit = stderr.emit.bind(stderr);
-        // Hold the real drain events, including close, until the test releases them.
         const drain = vi.spyOn(stderr, "emit").mockImplementation((event, ...args) => {
           if (event === "data" || event === "end" || event === "close") {
             heldDrain.push(() => emit(event, ...args));

@@ -138,7 +138,6 @@ export async function withStreamApprovalFixture(
   setRuntimeConfigSnapshot(config);
   const fixture = createCronFixture(options.listConfiguredChannels, config);
   fixture.context.getRuntimeConfig = () => config;
-  // The approval and Cron mutation must use the same real state database.
   const manager = new ExecApprovalManager<ExecApprovalRequestPayload>({
     scheduler: createTestGatewayScheduler(),
     persistence: { runtimeEpoch: "stream-approval-fixture" },
@@ -415,7 +414,6 @@ export async function withStreamApprovalFixture(
   }
 }
 
-/** A later exec gets its own approval; neither decision changes the refused watcher. */
 export async function expectIndependentExecApproval({
   tools,
   takeApproval,

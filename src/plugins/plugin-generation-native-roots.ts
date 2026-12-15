@@ -5,7 +5,6 @@ import {
 } from "./plugin-native-root-lease.js";
 import type { PluginNativeCaptureRoot } from "./plugin-native-root.types.js";
 
-/** Host leases retain the capture owner; execution workers only borrow paths. */
 export function createPluginGenerationNativeRoots() {
   const roots = new Map<
     number,
@@ -31,7 +30,6 @@ export function createPluginGenerationNativeRoots() {
       if (closed || !entry) {
         throw new Error("Unknown plugin native preparation root");
       }
-      // The returned closures retain only filesystem custody, never this client.
       return retainPluginNativeRoot(entry.root);
     },
     retainByDirectory(directory: string) {

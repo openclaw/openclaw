@@ -18,7 +18,6 @@ import type { MemoryFileWatcher } from "./file-watcher.js";
 import type { MemoryIndexDatabase } from "./manager-database-context.js";
 import { MemoryIndexManager } from "./manager.js";
 
-// Keep owner fault injection in this process; real worker transport has separate coverage.
 vi.mock("./local-file-watcher.js", async (original) => {
   const watcher = await import("./file-watcher.js");
   return {
@@ -89,7 +88,6 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     vi.unstubAllEnvs();
   });
   afterAll(async () => {
-    // Sticky physical failures keep these managers owned by the isolated process.
     await Promise.allSettled(managers.map((manager) => manager.close()));
     resetMemoryCoreDreamingStateForTests();
     await state.cleanup();
@@ -156,7 +154,6 @@ describe("MemoryIndexManager observation close lifecycle", () => {
       const concurrent = manager.close();
       const outcomes = Promise.allSettled([closing, concurrent]);
       try {
-        // A pre-fix rejection wakes the wait instead of hanging on unreachable cleanup.
         await Promise.race([workerEntered.promise, outcomes]);
         expect(unsubscribe).toHaveBeenCalledOnce();
         expect(fields.sessionUnsubscribe).toBeNull();
@@ -177,7 +174,6 @@ describe("MemoryIndexManager observation close lifecycle", () => {
         ]);
         expect(release).toHaveBeenCalledOnce();
 
-        // Retrying the provider cannot erase the observer failure.
         await expect(manager.close()).rejects.toBe(watcherError);
         await expect(manager.close()).rejects.toBe(watcherError);
         expect(embedding.close).toHaveBeenCalledTimes(failProvider ? 2 : 1);
@@ -265,7 +261,6 @@ describe("MemoryIndexManager observation close lifecycle", () => {
       await first.promise;
       await fs.writeFile(note, "second watch generation");
       fields.markMemoryWatchDirty();
-      // The background waiter claims the newer generation before the explicit caller joins it.
       calls.push(watch(), manager.sync({ reason: "explicit-sync" }));
       finishFirst.resolve();
       await second.promise;
@@ -290,7 +285,6 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     const workerFailure = new Error("publication worker join failed");
     let failWorker = true;
     const { manager, fields, entry, release } = await open((closingFields) => {
-      // Fail the final join, not the accepted sync's own publication cleanup.
       if (closingFields.closed && failWorker) {
         failWorker = false;
         throw workerFailure;
@@ -394,7 +388,6 @@ describe("MemoryIndexManager observation close lifecycle", () => {
       await fields.syncPublishedIndexInBackground({ reason: "reconcile" });
       expect(fields.dirty).toBe(false);
 
-      // Boundary: once closing starts, detached maintenance must not start new embedding work.
       embedding.embedBatch.mockClear();
       fields.dirty = true;
       fields.closing = true;

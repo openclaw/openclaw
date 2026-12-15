@@ -152,7 +152,6 @@ describe("Matrix client custody at the real SQLite snapshot boundary", () => {
         if (!meta) {
           throw new Error("Clean stop did not publish snapshot metadata");
         }
-        // Model losing only the seal commit, keeping snapshot bytes/digest unchanged.
         const unsealed = { ...meta };
         delete unsealed.cleanOwnerGeneration;
         await store.register("current:meta", unsealed);

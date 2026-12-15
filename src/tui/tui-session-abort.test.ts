@@ -32,7 +32,6 @@ function abortHarness({
     listSessions: vi
       .fn<TuiBackend["listSessions"]>()
       .mockResolvedValue({ ts: 0, path: "", count: 0, sessions: [] }),
-    // The embedded (--local) backend has no whole-session Stop.
     abortSession: local
       ? undefined
       : vi
@@ -171,7 +170,6 @@ it.each([
   expect(used).toHaveBeenCalledWith({ sessionKey: "agent:main:main" });
   expect(unused).not.toHaveBeenCalled();
   expect(h.setActivityStatus).toHaveBeenCalledWith("aborted");
-  // Nothing of the session is left to report after a whole-session Stop.
   expect(h.listSessions).toHaveBeenCalledTimes(scope === "turn" ? 1 : 0);
 });
 
@@ -245,9 +243,7 @@ it("drops a queued row that terminalizes while a whole-session Stop is pending",
   });
   h.abortSession?.mockImplementation(() => result.promise);
   const pending = h.abortActive({ wholeSession: true });
-  // The queued run's aborted event clears it before the RPC answers.
   h.state.pendingSubmit = null;
-  // sessions.abort reports only the first stopped run.
   result.resolve({ ok: true, aborted: true, runIds: ["run-active"] });
   await pending;
 

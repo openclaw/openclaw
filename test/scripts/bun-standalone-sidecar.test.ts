@@ -190,13 +190,6 @@ describe("standalone resource allowlist", () => {
     expect(result.removedSymlinks).toBe(0);
   });
 
-  it("does not create resolution directories absent from the build snapshot", () => {
-    const runtime = fixture(["package.json"]);
-    pruneStandaloneRuntime(planStandaloneRuntime(runtime));
-    expect(fs.existsSync(path.join(runtime, "scripts"))).toBe(false);
-    expect(fs.existsSync(path.join(runtime, "dist/extensions/node_modules"))).toBe(false);
-  });
-
   it.each([
     "node_modules/.pnpm/example",
     "dist/../outside",

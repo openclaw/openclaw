@@ -1,6 +1,3 @@
-// node scripts/perf/prepared-workspace-verification.mjs <fixture-root> <baseline-module>
-// Fresh processes, warm filesystem, five interleaved pairs. Acceptance: identical
-// manifest, zero candidate content reads, lower median and p95 verification time.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";

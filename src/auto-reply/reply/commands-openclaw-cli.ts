@@ -7,7 +7,6 @@ function quoteShellArg(value: string): string {
   return `'${value.replaceAll("'", escapedQuote)}'`;
 }
 
-/** Prepares one CLI command and its source context before exec approval or dispatch. */
 export function buildCurrentOpenClawCliExecRequest(
   args: string[],
   env: NodeJS.ProcessEnv = process.env,

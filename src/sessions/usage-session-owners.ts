@@ -13,11 +13,6 @@ export function usageSessionIdentity(agentId: string, sessionId: string): string
   return `${agentId}\0${sessionId}`;
 }
 
-/**
- * The usage creator key of a stored session's creator: a profile by its id (`profileIdOf`
- * gives the canonical one), a channel human by agent, channel, account and sender, an agent
- * or the system by id. Creators without a usable identity share the unknown key.
- */
 export function usageCreatorKey(
   entry: Partial<Pick<SessionEntry, "createdActor" | "delivery">> | undefined,
   agentId: string,
@@ -50,15 +45,8 @@ export function usageCreatorKey(
   return JSON.stringify([actor.type === "agent" ? "agent" : "system", id]);
 }
 
-/** The entry fields ownership reads. */
 type UsageOwnerEntry = Pick<SessionEntry, "sessionId" | "updatedAt" | "usageFamilySessionIds">;
 
-/**
- * The stored session that owns each transcript for usage: `storeByIdentity` by current
- * session id, and `familyOwners` also by the historical ids a session records, keyed by
- * agent and session id. Aliases within one agent share a transcript; another agent's
- * identical id does not.
- */
 export function buildUsageSessionOwners<Entry extends UsageOwnerEntry>(
   store: Record<string, Entry>,
   targetsBySessionKey: ReadonlyMap<string, { agentId: string }>,
@@ -100,8 +88,6 @@ export function buildUsageSessionOwners<Entry extends UsageOwnerEntry>(
       }
     }
   }
-  // Direct current owners beat recorded history (for example cron continuation
-  // aliases). Ambiguous history stays an instance rather than being counted twice.
   const familyOwners = new Map(storeByIdentity);
   for (const [identity, { sessionId, matches }] of familyMatches) {
     const key = resolvePreferredSessionKeyForSessionIdMatches(matches, sessionId);

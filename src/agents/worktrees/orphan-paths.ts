@@ -6,6 +6,7 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { hasMissingManagedWorktreeGitdir } from "./checkout-inspection.js";
 import { listGitWorktrees } from "./git.js";
 import { isWorktreePermissionError } from "./removal-errors.js";
+import { resolveManagedWorktreeRoot } from "./storage-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 const REMOVING_PREFIX = ".openclaw-removing-";
@@ -23,9 +24,24 @@ export function retiredCheckoutRecordId(name: string): string | undefined {
     : undefined;
 }
 
+export function worktreePathKey(target: string): string {
+  const resolved = path.resolve(target);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 export async function canonicalPathKey(target: string): Promise<string> {
-  const canonical = await fs.realpath(target);
-  return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+  return worktreePathKey(await fs.realpath(target));
+}
+
+export async function defaultWorktreeRootKey(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  try {
+    return await canonicalPathKey(resolveManagedWorktreeRoot(env));
+  } catch (error) {
+    if (!isMissingPathError(error)) {
+      throw error;
+    }
+    return undefined;
+  }
 }
 
 export async function resolveManagedWorktreePathKeys(
@@ -37,7 +53,6 @@ export async function resolveManagedWorktreePathKeys(
       managedPaths.add(await canonicalPathKey(record.path));
     } catch (error) {
       if (isWorktreePermissionError(error)) {
-        // Unresolved registered paths cannot authorize deletion of possible aliases.
         return undefined;
       }
       if (!isMissingPathError(error)) {
@@ -51,17 +66,15 @@ export async function resolveManagedWorktreePathKeys(
 export async function hasOrphanPathProtection(
   target: string,
   managedPaths: ReadonlySet<string>,
-  customRoots: ReadonlySet<string>,
+  customRoots: readonly string[],
 ): Promise<boolean> {
-  // Exact retirement owns this namespace through its retained snapshot. An
-  // interrupted native operation can leave it without a .git marker.
   if (/^\.openclaw-retiring-[a-f0-9-]{36}$/u.test(path.basename(target))) {
     return true;
   }
   const targetKey = await canonicalPathKey(target);
   return (
     managedPaths.has(targetKey) ||
-    [...customRoots].some((root) => isPathInside(root, targetKey) || isPathInside(targetKey, root))
+    customRoots.some((root) => isPathInside(root, targetKey) || isPathInside(targetKey, root))
   );
 }
 

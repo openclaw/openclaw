@@ -1,4 +1,3 @@
-// Whatsapp tests cover channel outbound plugin behavior.
 import type {
   ExecApprovalRequest,
   PluginApprovalRequest,

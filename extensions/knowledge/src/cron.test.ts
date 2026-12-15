@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import { nextRun, parseCron } from "./cron.js";
 
-// Next run strictly after `after` for `expr` in `timeZone`, as an ISO string.
 function next(expr: string, timeZone: string, after: string): string {
   return new Date(nextRun(parseCron(expr, timeZone), Date.parse(after))).toISOString();
 }
@@ -49,7 +48,6 @@ it("keeps the next Monday midnight after a fall-back day", () => {
 });
 
 it("does not step back when the next civil day has no local midnight", () => {
-  // Santiago springs forward at local midnight: 2026-09-06 starts at 01:00.
   expect(next("0 1 * * 0", "America/Santiago", "2026-09-05T04:00:00Z")).toBe(
     "2026-09-06T04:00:00.000Z",
   );

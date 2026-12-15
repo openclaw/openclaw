@@ -49,7 +49,6 @@ async function connectObserver(cleanups: Cleanups, url: string) {
 export async function connectRfbObserver(cleanups: Cleanups, url: string) {
   const observer = await connectObserver(cleanups, url);
   expect(await observer.nextFrame()).toEqual(RFB_VERSION);
-  // Coalesce version/security replies with exclusive ClientInit.
   observer.ws.send(Buffer.concat([RFB_VERSION, Buffer.from([1, 0])]));
   expect(await observer.nextFrame()).toEqual(Buffer.from([1, 1]));
   return observer;

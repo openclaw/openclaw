@@ -4,7 +4,6 @@ import { readPreparedGatewaySessionRowPolicy } from "./server-model-catalog-view
 import type { Inputs } from "./session-row-projection-record.js";
 
 function changedModelAgents(previous: Inputs["modelCatalog"], next: Inputs["modelCatalog"]) {
-  // Missing policy owners can still resolve rows through active plugin metadata.
   if (
     !(previous instanceof Map) ||
     !(next instanceof Map) ||
@@ -36,7 +35,6 @@ function changedModelAgents(previous: Inputs["modelCatalog"], next: Inputs["mode
   return changed;
 }
 
-/** The projection's one catalog snapshot survives asynchronous renewal. */
 export function createSessionRowProjectionCatalog(params: {
   modelCatalog?: Inputs["modelCatalog"];
   getModelCatalog?: () => Promise<Inputs["modelCatalog"]>;
@@ -48,7 +46,6 @@ export function createSessionRowProjectionCatalog(params: {
   let invalidationRevision = 0;
   let pending: Promise<void> | undefined;
   let replacement: Promise<void> | undefined;
-  // Rows materialized during a replacement may lack the retired policy; the successor re-projects.
   let presentedDuringReplacement = false;
   const lifecycle = new AbortController();
   const unsubscribe = registerPreparedModelRuntimePublicationListener((event) => {
@@ -58,16 +55,13 @@ export function createSessionRowProjectionCatalog(params: {
     if (event.phase === "invalidated" && event.replacement) {
       replacement = event.replacement;
       const settled = () => {
-        // A superseded reload must not release its successor's catalog gate.
         if (!lifecycle.signal.aborted && replacement === event.replacement) {
           replacement = undefined;
           params.onInvalidated();
         }
       };
-      // Scoped auth invalidations need not publish globally; only the owner gate can pause reads.
       void replacement.then(settled, settled).catch(() => {});
     }
-    // An incomplete catalog read still needs the next publication to recover its rows.
     if (
       event.phase !== "failed" &&
       event.modelFactsChanged === false &&
@@ -113,11 +107,9 @@ export function createSessionRowProjectionCatalog(params: {
       const readRevision = invalidationRevision;
       const work = (async () => {
         const next = await params.getModelCatalog?.();
-        // Replacement can begin while the catalog read yields.
         if (lifecycle.signal.aborted || (replacement && modelCatalog !== undefined)) {
           return;
         }
-        // A completed read must not acknowledge a newer publication.
         const changed = presentedDuringReplacement
           ? undefined
           : changedModelAgents(modelCatalog, next);

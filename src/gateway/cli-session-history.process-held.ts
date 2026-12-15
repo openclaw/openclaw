@@ -15,7 +15,6 @@ import { createSessionActorTranscriptReader } from "./session-transcript-memory-
 
 type MemoryHistoryRead = NonNullable<ReturnType<typeof captureSessionActorTranscriptRead>>;
 
-/** Read canonical memory history from its actor while CLI matching stays in a compute worker. */
 export async function readProcessHeldCliHistory(
   params: ChatHistoryPageParams,
   signal?: AbortSignal,

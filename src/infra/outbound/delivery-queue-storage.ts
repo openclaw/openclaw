@@ -1,6 +1,4 @@
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
-// Delivery queue storage persists replayable outbound send intents and tracks
-// platform-send recovery state in the shared SQLite queue.
 import {
   hydrateOpenClawStateWorkerError,
   retainOpenClawStateWorkerErrorPayload,
@@ -72,7 +70,6 @@ export async function findDeliveryIntentOwner(
   return (await findDeliveryIntentOwners([id], stateDir, context))[0] ?? null;
 }
 
-/** Resolve one ordered batch without reopening the store for each intent. */
 async function findDeliveryIntentOwners(
   ids: readonly string[],
   stateDir?: string,
@@ -131,7 +128,6 @@ function createQueuedDelivery(
   };
 }
 
-/** Keep uncertain publication with recovery even when the broker returns a cleanup error. */
 async function enqueueQueuedDelivery(
   input: DeliveryQueueWorkerOperations["deliveryQueue.enqueue"]["input"],
   context: DeliveryQueueStateContext,
@@ -149,7 +145,6 @@ async function enqueueQueuedDelivery(
       {
         createAdmission: (retained) => {
           settlement = retained.settled;
-          // This operation observes native settlement; it grants no additional authority.
           const admission = createSqliteWorkerOperationAdmission(() => {
             throw new Error("Delivery enqueue does not request host transaction admission");
           });
@@ -165,7 +160,6 @@ async function enqueueQueuedDelivery(
       const error = new OutboundDeliveryError("Delivery queue publication could not be confirmed", {
         cause,
       });
-      // Even a completed rejection may follow COMMIT and coordinator cleanup.
       error.queueCustody = "held";
       throw error;
     }
@@ -174,7 +168,6 @@ async function enqueueQueuedDelivery(
   if (typeof result !== "string") {
     const error = new Error("Delivery queue publication failed");
     retainOpenClawStateWorkerErrorPayload(error, result.error);
-    // A full rollback result proves nonpublication; do not reclassify it as uncertain execution.
     const failure = new OutboundDeliveryError(
       "Delivery queue admission rejected before publication",
       {
@@ -193,7 +186,6 @@ async function enqueueQueuedDelivery(
   return result;
 }
 
-/** Persist a delivery entry before attempting send. Returns the entry ID. */
 export async function enqueueDelivery(
   params: QueuedDeliveryAdmissionPayload,
   stateDir?: string,
@@ -217,7 +209,6 @@ export async function enqueueDelivery(
   return id;
 }
 
-/** Inserts one stable queue id without replacing prior pending or completed ownership. */
 export async function enqueueDeliveryOnce(
   params: QueuedDeliveryAdmissionPayload,
   id: string,
@@ -238,7 +229,6 @@ export async function enqueueDeliveryOnce(
   return { id: normalizedId, created: result === "created" };
 }
 
-/** Atomically replaces a payload-free stable preparation owner with prepared custody. */
 export async function enqueuePreparedDeliveryOnce(
   params: QueuedDeliveryAdmissionPayload,
   id: string,
@@ -268,7 +258,6 @@ export async function enqueuePreparedDeliveryOnce(
   return { id: normalizedId, created: true };
 }
 
-/** Update retry evidence on the queue worker's exact namespace and claim. */
 function deliveryFailureRecorder(kind: "fail" | "fail-before-send" | "fail-after-send") {
   return async (
     id: string,
@@ -304,7 +293,6 @@ export async function reserveDeliveryAttempt(
   });
 }
 
-/** Restore only the exact reserved attempt before recipient-visible dispatch. */
 export async function restoreDeliveryAttemptBeforeDispatch(
   entry: QueuedDelivery,
   reservedAttemptCount: number,
@@ -403,7 +391,6 @@ function outboundDeliveryReader(mode: "pending" | "unfinished") {
 export const loadPendingDelivery = outboundDeliveryReader("pending");
 export const loadUnfinishedDelivery = outboundDeliveryReader("unfinished");
 
-/** Includes unfinished settlement in FIFO order across both executable formats. */
 export async function loadUnfinishedDeliveries(
   stateDir?: string,
   context?: DeliveryQueueStateContext,
@@ -411,7 +398,6 @@ export async function loadUnfinishedDeliveries(
   return await readOutboundDeliveries({ mode: "unfinished" }, stateDir, context);
 }
 
-/** Close send custody before awaiting completion projection; retain its restart work. */
 export async function stageDeliveryFailureSettlement(
   entry: QueuedDelivery,
   settlement: DeliveryFailureSettlement,
@@ -441,7 +427,6 @@ export async function finalizeDeliveryFailureSettlement(
   });
 }
 
-/** One-time migration inventory; normal recovery never reads the legacy namespace. */
 export function loadLegacyPendingDeliveries(stateDir?: string): LegacyQueuedDelivery[] {
   return loadDeliveryQueueEntries(
     LEGACY_OUTBOUND_DELIVERY_QUEUE_NAME,
@@ -449,7 +434,6 @@ export function loadLegacyPendingDeliveries(stateDir?: string): LegacyQueuedDeli
   ) as LegacyQueuedDelivery[];
 }
 
-/** Prepared legacy rows awaiting media staging and canonical publication. */
 export function loadPendingDeliveryMigrations(stateDir?: string): QueuedDelivery[] {
   return loadDeliveryQueueEntries(
     OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME,
@@ -457,7 +441,6 @@ export function loadPendingDeliveryMigrations(stateDir?: string): QueuedDelivery
   ) as QueuedDelivery[];
 }
 
-/** Claimed pre-D4 rows whose modifying policy has not safely published yet. */
 export function loadPendingLegacyDeliveryPreparations(
   stateDir?: string,
 ): LegacyQueuedDeliveryPreparation[] {
@@ -467,10 +450,6 @@ export function loadPendingLegacyDeliveryPreparations(
   ) as LegacyQueuedDeliveryPreparation[];
 }
 
-/**
- * Dead-letter the unsent replies of a deleted chat, so that a recreated key never
- * sends them. A send that started stays with its recovery owner.
- */
 export async function failChatDeliveries(
   chat: { agentId: string; sessionKey: string },
   stateDir?: string,
@@ -492,7 +471,6 @@ export async function failChatDeliveries(
   if (!idsReply || idsReply.type !== "deliveryQueue.pendingSessionIds") {
     return;
   }
-  // Keep returned bodies bounded even when one deleted session owns a long backlog.
   const pageSize = 8;
   for (let offset = 0; offset < idsReply.ids.length; offset += pageSize) {
     const pageReply = await executeExistingOpenClawStateRead(
@@ -520,7 +498,6 @@ export async function failChatDeliveries(
   }
 }
 
-/** Move a queue entry out of the pending retry set. */
 export async function moveToFailed(
   id: string,
   requestedStateDir?: string,

@@ -76,6 +76,9 @@ function createFilteredSessionController(
       if (method === "sessions.subscribe") {
         return Promise.resolve({ subscribed: true } as T);
       }
+      if ((params as { source?: string } | undefined)?.source === "agent-roster") {
+        return Promise.resolve(sessionsResult([]) as T);
+      }
       const { archived, ...options } = (params ?? {}) as NonNullable<
         Parameters<SessionCapability["list"]>[0]
       > & { archived?: true | "all" };
@@ -114,6 +117,7 @@ function createFilteredSessionController(
     client,
     agentsList: {
       defaultId: "main",
+      mainKey: "main",
       agents: [{ id: "main" }, { id: "research" }],
     } as ApplicationContext["agents"]["state"]["agentsList"],
   };
@@ -124,12 +128,14 @@ function createFilteredSessionController(
     sessions,
     agents: {
       state: agentsState,
+      ensureList: async () => agentsState.agentsList,
       subscribe(listener: (state: ApplicationContext["agents"]["state"]) => void) {
         agentListeners.add(listener);
         return () => agentListeners.delete(listener);
       },
     },
     agentSelection,
+    agentIdentity: { get: () => null, subscribe: () => () => undefined, ensure: async () => {} },
   } as unknown as ApplicationContext;
   const host = createSessionDataHost(context, {
     connected: true,
@@ -421,7 +427,6 @@ describe("filtered sidebar session event refresh", () => {
       expectQuery({ agentId: "research", involvingMe: true });
       expectRows(pageSize);
 
-      // A mutation of the previous agent can settle after this selection.
       const outcome = await context.sessions.reconcileMutation("main");
       expect(outcome.status).toBe("refreshed");
       expectQuery({ agentId: "main" });

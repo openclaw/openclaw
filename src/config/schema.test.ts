@@ -1,4 +1,3 @@
-// Covers canonical config schema defaults, validation, and sensitive redaction.
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -179,7 +178,6 @@ describe("config schema", () => {
     for (const server of [
       { url: mcpUrl, oauth: { ...oauth, authProfileId: "docs:mcp" } },
       { command: "docs-mcp", oauth },
-      // URL plus command resolves stdio and would strand the server silently.
       { url: mcpUrl, command: "docs-mcp", oauth },
       { url: mcpUrl, transport: "stdio", oauth },
     ]) {
@@ -198,7 +196,6 @@ describe("config schema", () => {
     ]) {
       expect(accepts({ gateway: { publicOrigin } })).toBe(true);
     }
-    // Built via URL so no credential-shaped literal lands in source (secret scanners).
     const userinfoOrigin = new URL("https://gateway.example.com");
     userinfoOrigin.username = "operator";
     for (const publicOrigin of [

@@ -1,4 +1,3 @@
-// Builds secret-sanitized backup replacements for legacy audit append archives.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -87,7 +86,6 @@ export function legacyAuditBackupCapturesMatch(
   );
 }
 
-/** Replaces live raw checkpoints with metadata for the transformed backup files. */
 export function rewriteLegacyAuditBackupCheckpoints(
   database: DatabaseSync,
   snapshots: readonly LegacyAuditBackupSnapshot[],
@@ -154,8 +152,6 @@ async function createLegacyAuditBackupSnapshotsOnce(params: {
         break;
       }
     }
-    // Interrupted moves have one logical source. Capture its destination once
-    // without unlinking either live name; quarantined destinations stay excluded.
     if (linkedMove && linkedMove.retained !== sourceRelativePath) {
       continue;
     }
@@ -196,8 +192,6 @@ async function createLegacyAuditBackupSnapshotsOnce(params: {
           `Legacy ${source.label} append archive is shorter than its durable checkpoint`,
         );
       }
-      // Backup rewrites raw bytes to sanitized JSONL. Preserve the source ordinal
-      // and rebase the checkpoint hash onto the equivalent transformed prefix.
       const transformedPrefix = Buffer.from(
         serializePreparedAuditRecords(prepared.records.slice(0, previousCheckpoint.recordCount)),
         "utf8",

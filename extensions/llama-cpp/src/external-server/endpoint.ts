@@ -1,7 +1,6 @@
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
 
-/** Resolves the server origin and its OpenAI-compatible `/v1` inference base. */
 export function resolveLlamaServerEndpoint(
   configuredBaseUrl?: string,
   server: LlamaServerIdentity = LLAMA_CPP_SERVER,
@@ -28,7 +27,6 @@ export function resolveLlamaServerEndpoint(
   };
 }
 
-/** Canonicalizes persisted provider config for the shared OpenAI transport. */
 export function normalizeLlamaServerProviderConfig(
   provider: ModelProviderConfig,
   server: LlamaServerIdentity = LLAMA_CPP_SERVER,

@@ -1,5 +1,3 @@
-// Minimal W3C WebDriver adapter for the released-browser HTTP-auth benchmark.
-// Keep real network requests and browser authentication; do not synthesize auth.
 import { writeFile } from "node:fs/promises";
 
 type HttpCredentials = { username: string; password: string; origin?: string };
@@ -193,8 +191,6 @@ export async function createHttpAuthWebDriverBrowser(
           },
           fill: async (selector: string, value: string) => {
             const elementId = await element(selector);
-            // Element Clear can leave a controlled input's state unchanged in
-            // Firefox. Select and replace through real keyboard input instead.
             const modifier = /mac|darwin/i.test(
               created.capabilities.platformName ?? process.platform,
             )

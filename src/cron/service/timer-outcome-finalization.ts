@@ -23,6 +23,7 @@ import {
   runPostPersistCronNotifications,
 } from "./store.js";
 import type { TimedCronRunOutcome } from "./timer-execution-timeout.js";
+import { rescheduleDeferredNotices } from "./wake.js";
 
 type CompletedCronRunOutcomeFinalizationOptions = {
   discardWhenStopped?: boolean;
@@ -45,7 +46,6 @@ async function retryContendedFinalization<T>(
   }
 }
 
-/** Sends terminal facts to the worker; the host only publishes committed results. */
 export async function finalizeCompletedCronRunOutcomes(
   state: CronServiceState,
   outcomes: readonly TimedCronRunOutcome[],
@@ -172,6 +172,24 @@ export async function finalizeCompletedCronRunOutcomes(
           continue;
         }
         finalized.push(outcome);
+        const toMs = plan.nextOccurrenceAtMs ?? plan.job.state.nextRunAtMs;
+        const previous = outcome.job.state.nextRunAtMs;
+        let from: number | ReadonlySet<string> | undefined =
+          outcome.activeJobMarker?.deferredNoticeIds;
+        if (outcome.request?.preserveCadence) {
+          const recovered = outcome.status === "ok" && previous !== undefined;
+          from = recovered && toMs !== undefined && toMs < previous ? previous : undefined;
+        }
+        if (toMs !== undefined && from !== undefined && !outcome.activeJobMarker?.scheduleMutated) {
+          try {
+            await rescheduleDeferredNotices(state, plan.job, from, toMs);
+          } catch (error) {
+            state.deps.log.warn(
+              { jobId: plan.job.id, err: String(error) },
+              "cron: deferred notices could not follow the next check",
+            );
+          }
+        }
         const quietTrigger = outcome.status === "ok" && outcome.triggerEval?.fired === false;
         if (!quietTrigger || outcome.request?.runId) {
           let eventContext = cronFailureNotificationEventContext(outcome.failureNotificationDetail);
@@ -184,8 +202,6 @@ export async function finalizeCompletedCronRunOutcomes(
               admissionDeferredReason: outcome.admissionDeferredReason,
             };
           }
-          // The terminal event publishes this wake time; only a different resident
-          // schedule (or a quiet evaluation without an event) still needs publication.
           state.durableNextRunAtMsByJobId.set(plan.job.id, plan.job.state.nextRunAtMs);
           emit(
             state,
@@ -217,12 +233,10 @@ export async function finalizeCompletedCronRunOutcomes(
     const committed = await retryContendedFinalization(
       () => locked(state, commit),
       () => {
-        // A lost reply may hide a committed result. Refresh views without replaying the run.
         noteCronJobsStoreCommit(storeKey);
         return !committedSuccessfully && canRetry();
       },
     );
-    // Notification failures cannot hold the writer or undo terminal accounting.
     void runPostPersistCronNotifications(state, committed.notifications).catch((error: unknown) => {
       state.deps.log.warn({ err: String(error) }, "cron: post-run notification failed");
     });

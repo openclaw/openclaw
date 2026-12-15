@@ -1,4 +1,3 @@
-// Suites load this fixture before the CLI so runtime dependencies see the mocks.
 import { Command } from "commander";
 import { vi } from "vitest";
 import type { ClientSocketRecord } from "../infra/client-credential-store.js";

@@ -4,7 +4,6 @@ import { TerminalStates, type CallRecord } from "../types.js";
 
 const CHECK_INTERVAL_MS = 30_000;
 
-/** Stop joins provider hangups before the call manager can close. */
 export function startStaleCallReaper(params: {
   scheduler: PluginServiceSchedulerV1;
   manager: {
@@ -23,7 +22,6 @@ export function startStaleCallReaper(params: {
     const now = Date.now();
     const hangups: Promise<void>[] = [];
     for (const call of params.manager.getActiveCalls()) {
-      // Twilio can reach a live conversation without delivering call.answered.
       if (
         call.answeredAt ||
         TerminalStates.has(call.state) ||
@@ -33,7 +31,6 @@ export function startStaleCallReaper(params: {
         continue;
       }
 
-      // Unanswered provider calls can be stranded when callbacks are missed; end them explicitly.
       const age = now - call.startedAt;
       if (age > maxAgeMs) {
         console.log(

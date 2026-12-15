@@ -1,4 +1,3 @@
-/** Types for test controls at the real Telegram/SDK module boundaries. */
 export type TelegramBotFixtureMocks = {
   getRuntimeConfig: typeof import("openclaw/plugin-sdk/runtime-config-snapshot").readRuntimeConfig;
   resolveStorePath: typeof import("openclaw/plugin-sdk/session-store-runtime").resolveStorePath;

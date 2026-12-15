@@ -41,17 +41,12 @@
       crossorigin="use-credentials"
     />
     <script data-cfasync="false">
-      // Advertise command readiness before deferred startup can outlive document load.
-      // The shell listener owner changes this to true after installing its handlers.
       window.__OPENCLAW_NATIVE_COMMANDS_READY__ = false;
 
-      // Configure Zod before module evaluation so its JIT probe cannot violate strict CSP.
       globalThis.__zod_globalConfig ??= {};
       globalThis.__zod_globalConfig.jitless = true;
 
       (function () {
-        // The critical frame can paint while the entry stylesheet downloads.
-        // Activate it before the app mounts, including when module loading stalls.
         function activateBootStyles(event) {
           var link = event.target;
           if (link.id !== "openclaw-boot-styles") return;
@@ -64,7 +59,6 @@
         var bootBase =
           document.documentElement.getAttribute("data-openclaw-control-ui-base-path") || "";
         var bootPath = location.pathname.slice(bootBase.length) || "/";
-        // Keep this data-free route selection in sync with ConnectingSplash.
         var bootRoute = /^\/new\/?$/.test(bootPath)
           ? "new"
           : /^\/(?:settings\/)?sessions\/?$/.test(bootPath)
@@ -79,8 +73,6 @@
                   : "other";
         document.documentElement.setAttribute("data-openclaw-boot-route", bootRoute);
         document.documentElement.toggleAttribute("data-openclaw-boot-chat", bootRoute === "chat");
-        // The native host injects this capability before the document runs.
-        // Embedded iOS pages follow device appearance even before app startup.
         var nativeHost = window.__OPENCLAW_NATIVE_EMBED__;
         var nativeIOS =
           nativeHost &&
@@ -120,7 +112,6 @@
             }
           }
           s = raw ? JSON.parse(raw) : null;
-          // A hint only: startup still admits the account and exact snapshot.
           var bootScope =
             (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + bootBase;
           if (
@@ -129,7 +120,6 @@
           ) {
             document.documentElement.setAttribute("data-openclaw-warm-frame", "holding");
             var warmDeadline = performance.now() + 450;
-            // Check wall time before paint; a delayed frame's animation timestamp can be stale.
             function expireWarmFrame() {
               if (document.documentElement.getAttribute("data-openclaw-warm-frame") !== "holding")
                 return;
@@ -145,12 +135,10 @@
               s.navWidth + "px",
             );
           }
-          // The boot composer follows the saved send shortcut before the app loads.
           if (s && s.chatSendShortcut === "modifier-enter") {
             document.documentElement.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
           }
         } catch (e) {
-          // Native first paint does not depend on saved browser preferences.
           if (!nativeIOS) return;
         }
         try {
@@ -164,16 +152,12 @@
           if (mode === "system") {
             mode = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
           }
-          // Keep resolved names in lockstep with app/theme.ts.
           var family = theme === "knot" ? "openknot" : theme;
           var resolved = theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
           if (theme !== "claw" || nativeIOS) {
-            // Script-created links need explicit render blocking before first paint.
-            // The gateway stamps the mount prefix and asset version before this runs.
             var buildId = document.documentElement.getAttribute(
               "data-openclaw-control-ui-build-id",
             );
-            // Keep the first-paint URL identical to app/public-assets.ts.
             var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
             var paletteName = nativeIOS ? "native-ios" : theme;
             var palette = document.createElement("link");
@@ -188,14 +172,11 @@
           }
           document.documentElement.setAttribute("data-theme", resolved);
           document.documentElement.setAttribute("data-theme-mode", mode);
-          // Plugin semantic styles select on [data-theme-resolved]; keep in lockstep.
           document.documentElement.setAttribute("data-theme-resolved", mode);
         } catch (e) {}
       })();
     </script>
     <style>
-      /* Paint before the app stylesheet arrives so WebKit never exposes a white
-         document between its native dark canvas and the persisted UI theme. */
       html,
       body {
         min-height: 100%;
@@ -306,8 +287,6 @@
         opacity: 0;
       }
 
-      /* Critical loading layout lives here so HTML and the Solid fallback share
-         one geometry owner before either the entry stylesheet or JS arrives. */
       openclaw-app {
         display: block;
         box-sizing: border-box;
@@ -316,7 +295,6 @@
           env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
       }
 
-      /* Connection and route loading share the document's static placeholder paint. */
       .connect-splash--skeleton,
       .content--workbench .lazy-view-state--route {
         --boot-ink: var(--text, #bcbcc0);
@@ -372,8 +350,6 @@
 
       /* control-ui-status-sidebar-styles */
 
-      /* The standalone recovery sidebar keeps its defaults. In the boot shell,
-         use the same palette as the chat, even before the app CSS arrives. */
       .connect-splash__sidebar {
         --status-sidebar-canvas: var(--bg-content, var(--boot-content-bg));
         --status-sidebar-ink: var(--boot-ink);
@@ -403,7 +379,6 @@
         background: color-mix(in srgb, var(--boot-ink) 8%, transparent);
       }
 
-      /* Static placeholders do not animate or hold compositor layers during boot. */
       :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route) .skeleton::after {
         content: none;
         animation: none;
@@ -511,21 +486,14 @@
         border-radius: 20px;
       }
 
-      /* Chat frames hold the live boot composer; status text stays above it.
-         First-paint tokens only, so every loading frame paints identical pixels.
-         Sizes mirror the chat composer (one editor line plus its action row,
-         growing to six lines) so the handoff keeps text and frame still. */
       html:not([data-openclaw-boot-chat]) #openclaw-boot-composer {
         display: none;
       }
 
-      /* Before session metadata arrives, chat cannot promise saved messages. */
       html[data-openclaw-boot-chat] #openclaw-boot-shell .loading-skeleton__message {
         display: none;
       }
 
-      /* The chat composer's surface; fallbacks match the default theme's tokens
-         until the app stylesheet defines --chat-composer-surface. */
       html[data-openclaw-boot-chat]
         :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
         .loading-skeleton__composer:has(> #openclaw-boot-composer) {
@@ -577,7 +545,6 @@
         bottom: 132px;
       }
 
-      /* A growing draft needs no status text over it. */
       .connect-splash__main:has(> .loading-skeleton #openclaw-boot-composer:not(:placeholder-shown))
         > .connect-splash__status {
         visibility: hidden;
@@ -592,7 +559,6 @@
 
       @media (max-width: 900px),
         (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-        /* Merged web chrome uses the mobile composer; native shells retain its base gap. */
         html:not(.openclaw-native-macos, .openclaw-native-nav, .openclaw-native-web-chrome)
           :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
           .loading-skeleton:has(#openclaw-boot-composer:focus, .loading-skeleton__content) {
@@ -604,7 +570,6 @@
         html:not(.openclaw-native-macos, .openclaw-native-nav, .openclaw-native-web-chrome)
           :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
           .loading-skeleton:has(#openclaw-boot-composer) {
-          /* Measure available width outside the border, like the live composer. */
           container-name: chat-composer;
           container-type: inline-size;
           padding-inline: 16px;
@@ -618,7 +583,6 @@
           :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
           .loading-skeleton:has(#openclaw-boot-composer:focus)
           > .loading-skeleton__messages:not(.loading-skeleton__content) {
-          /* Decorative messages yield space to the focused composer in a short pane. */
           min-height: 0;
           overflow: hidden;
         }
@@ -632,7 +596,6 @@
             :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
             .loading-skeleton:has(#openclaw-boot-composer:focus, .loading-skeleton__content)
             .loading-skeleton__composer:has(> #openclaw-boot-composer) {
-            /* Match the native mobile editor's three-line cap and footer. */
             min-height: 112px;
             padding: 6px 0 48px;
           }
@@ -662,7 +625,6 @@
             :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
             .loading-skeleton:has(#openclaw-boot-composer:focus, .loading-skeleton__content)
             .loading-skeleton__composer:has(> #openclaw-boot-composer) {
-            /* Reserve the live row and footer outside the editor's scrollport. */
             min-height: 112px;
             padding: 6px 0 48px;
           }
@@ -685,8 +647,6 @@
       }
 
       @media (max-width: 768px) {
-        /* The idle mobile capsule shows one line beside its attachment button;
-           focus opens the editing form like the chat composer. */
         #openclaw-boot-composer {
           min-height: 50px;
           max-height: 50px;
@@ -700,8 +660,6 @@
           border-radius: 20px;
         }
 
-        /* Recovery controls must not move between pointer down and click when
-           the editor loses focus. Keep its editing space while recovery is shown. */
         #openclaw-boot-composer:focus,
         .loading-skeleton:has(.loading-skeleton__content) #openclaw-boot-composer {
           min-height: 90px;
@@ -713,7 +671,6 @@
 
       @media (pointer: coarse) {
         #openclaw-boot-composer {
-          /* Touch browsers zoom into editors below 16px. */
           font-size: 16px;
           line-height: 24px;
         }
@@ -730,8 +687,6 @@
         html[data-openclaw-boot-chat] #openclaw-boot-shell .loading-skeleton__composer,
         .connect-splash[data-chat] .loading-skeleton__composer,
         .content--workbench .lazy-view-state--route .loading-skeleton__composer {
-          /* Match composer-surface: one editor line, five vertical insets,
-             the send control, the footer margin, and both surface borders. */
           height: max(
             var(--chat-composer-min-height, 88px),
             calc(
@@ -743,8 +698,6 @@
         }
       }
 
-      /* Use the same skeleton nodes before and after Solid takes over. New
-         Session starts with its welcome and draft, never a chat transcript. */
       :is(
           html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
           .connect-splash[data-route="new"]
@@ -844,8 +797,6 @@
         border-radius: 12px;
       }
 
-      /* Settings owns a narrower sidebar; list routes retain the normal
-         rail. No route below starts with a transcript or a chat composer. */
       :is(
           html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
           .connect-splash[data-route="settings"]
@@ -1129,7 +1080,6 @@
         }
       }
 
-      /* The standalone recovery screen uses the Claw palette, like Gateway startup. */
       body.openclaw-mount-fallback-active {
         --mount-fallback-bg: light-dark(#f8f8f8, #0e1015);
         --mount-fallback-text: light-dark(#202020, #f4f4f5);
@@ -1182,8 +1132,6 @@
         flex-direction: column;
         min-width: 0;
         min-height: 0;
-        /* The app stylesheet clips the root scrollers, so this pre-app error
-           surface must own its scrolling on short windows. */
         overflow-y: auto;
       }
 
@@ -1196,7 +1144,6 @@
         color: var(--mount-fallback-text);
       }
 
-      /* On desktop the sidebar header carries the wordmark; the bar keeps its height. */
       .mount-fallback__wordmark {
         display: block;
         width: 105px;
@@ -1208,8 +1155,6 @@
         flex: 1;
       }
 
-      /* Every status page shares one anatomy: the OpenClaw mascot stands above a centred
-         title, which holds a fixed height a little above centre, so nothing jumps. */
       .mount-fallback__main {
         position: relative;
       }
@@ -1224,8 +1169,6 @@
         text-align: center;
       }
 
-      /* The mascot is the busy indicator while recovery runs; once it stops, the mascot
-         stands still and looks down toward Reload. */
       .mount-fallback__mascot {
         --mascot-size: 88px;
         --mascot-gx: 0px;
@@ -1608,16 +1551,11 @@
       </main>
     </openclaw-app>
     <script data-cfasync="false">
-      // A chat link accepts typing at first paint; Enter only records intent.
-      // app/boot-composer.ts carries this element to the chat pane. Enter, IME
-      // and touch rules mirror lib/ime.ts, lib/browser-platform.ts and the chat
-      // composer's keydown handler.
       (function () {
         var root = document.documentElement;
         var input = document.getElementById("openclaw-boot-composer");
         if (!input || !root.hasAttribute("data-openclaw-boot-chat")) return;
         var nav = navigator;
-        // Touch Return keeps native editing, matching the chat composer.
         var touch =
           /iPad|iPhone|iPod|Android/.test(nav.userAgent) ||
           (nav.platform === "MacIntel" && nav.maxTouchPoints > 1);
@@ -1648,7 +1586,6 @@
           input.setAttribute("data-focused", "");
         });
         input.addEventListener("blur", function () {
-          // Loading frames move this node within a task; a lasting blur is the operator's.
           setTimeout(function () {
             if (input.isConnected && document.activeElement !== input) {
               input.removeAttribute("data-focused");
@@ -1795,10 +1732,8 @@
         var documentLoaded = document.readyState === "complete";
         var recoveryController;
 
-        // The recovery page cannot import the app's drag helper when its bundle failed.
         fallback.addEventListener("mousedown", function (event) {
           if (event.button !== 0 || event.defaultPrevented) return;
-          // The decorative shell and empty page drag the window; the message and its actions do not.
           if (!(event.target instanceof Element) || event.target.closest(".mount-fallback__panel"))
             return;
           var drag = window.webkit?.messageHandlers?.openclawWindowDrag;
@@ -1812,7 +1747,6 @@
         try {
           var initialUrl = new URL(window.location.href);
           var recoveryMarker = initialUrl.searchParams.get("openclaw_mount_recovery");
-          // Runtime reloads pass a timestamp cache buster; count it as the first recovery navigation.
           if (recoveryMarker !== null) {
             var count = Number(recoveryMarker);
             recoveryNavigation =
@@ -1888,7 +1822,6 @@
             })
             .catch(function () {
               if (recoveryController !== controller) return;
-              // Network failure says nothing about worker health. Keep offline recovery.
               finishRecoveryAttempt();
             })
             .finally(function () {
@@ -1922,8 +1855,6 @@
 
         armFallbackTimer();
 
-        // The nonblocking entry sheet can outlive DOMContentLoaded. A slow
-        // download is not a failed bootstrap: recovery would cancel it.
         document.addEventListener(
           "DOMContentLoaded",
           function () {
@@ -1956,7 +1887,6 @@
         window.addEventListener("openclaw-control-ui-rendered", retireMountRecovery, {
           once: true,
         });
-        // Admission rejection is terminal even while its fallback assets are still loading.
         window.addEventListener("openclaw-control-ui-unsupported-browser", retireMountRecovery, {
           once: true,
         });

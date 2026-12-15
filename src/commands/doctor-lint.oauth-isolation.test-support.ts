@@ -1,4 +1,3 @@
-// Keep the OAuth source-lock fixture separate from the private-handle retirement matrix.
 import { expect, vi } from "vitest";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import { resolveMcpOAuthAccessToken } from "../agents/mcp-oauth.js";
@@ -28,8 +27,6 @@ export async function verifyDoctorLintOAuthStateIsolation(
     await closeOpenClawStateDatabaseByPathAsync(databasePath);
     const lock = openNodeSqliteDatabase(databasePath);
     try {
-      // Materialize the caller's WAL sidecars before measuring Doctor's effects.
-      // Windows byte-range locks prohibit raw snapshots during the transaction.
       lock.exec("BEGIN IMMEDIATE; ROLLBACK");
       const before = snapshotDoctorLintSqliteFamily(databasePath);
       lock.exec("BEGIN IMMEDIATE");

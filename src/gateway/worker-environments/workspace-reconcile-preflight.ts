@@ -51,8 +51,6 @@ async function localWorkspaceDescendantPaths(
         throw new Error("Gateway workspace manifest paths exceed their byte limit");
       }
       if (isRuntimeOwnedWorkspacePath(childPath)) {
-        // Runtime-owned paths are excluded edits, not disposable cache children.
-        // Surface their presence as a conflict before replacing an ancestor.
         if (hasPathAncestor(nonDirectoryReplacements, childPath)) {
           paths.push(childPath);
         }
@@ -99,8 +97,6 @@ export async function preflightWorkspaceApplyImpl(
       localStructuralRoots.push(entryPath);
     }
   }
-  // Traverse disjoint replacement roots once with one shared budget. A manifest
-  // lists every nested directory, so walking from each changed path is quadratic.
   const localStructuralPaths = await localWorkspaceDescendantPaths(
     params.root,
     localStructuralRoots,
@@ -112,8 +108,6 @@ export async function preflightWorkspaceApplyImpl(
   const applyPaths = new Set<string>();
   const conflicts = new Set<string>();
   const blockingConflicts = new Set<string>();
-  // Node snapshots may be shared only inside this pass. Separate preflight
-  // calls are concurrency fences and must stat paths again.
   const localNodes = new Map<string, Promise<WorkspaceNode>>();
   const localNode = (entryPath: string): Promise<WorkspaceNode> =>
     getOrCreatePromise(localNodes, entryPath, () => localWorkspaceNode(params.root, entryPath));
@@ -123,8 +117,6 @@ export async function preflightWorkspaceApplyImpl(
     }
     const currentNode = currentNodes.get(entryPath);
     if (currentNode === undefined) {
-      // This preflight runs in a Git worker. Avoid a threadpool round trip for
-      // every already-absent deletion without caching facts across passes.
       try {
         if (!lstatSync(localPath(params.root, entryPath), { throwIfNoEntry: false })) {
           continue;
@@ -206,7 +198,6 @@ export async function preflightWorkspaceApplyImpl(
       }
     }
   }
-  // Lift descendant conflicts before a file/symlink replacement can erase them.
   const conflictsBeforeLifting = [...conflicts];
   for (const conflictPath of conflictsBeforeLifting) {
     for (const ancestor of workspacePathAncestors(conflictPath)) {

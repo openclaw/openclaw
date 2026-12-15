@@ -47,21 +47,19 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("./chat-send-handler.js", () => ({ handleTrustedInternalChatSend: mocks.send }));
-// Hidden refreshes must never load or invoke visible reply/transcript delivery.
 vi.mock("./chat-send-source-finalization.js", () => ({
   createChatSendLateReplyFinalizer: () => {
     throw new Error("hidden refresh attempted visible reply delivery");
   },
 }));
-// Keep enqueue, drain, adoption, completion, and the followup runner real. Only
-// replace session/provider admission and the execution/accounting/delivery edges.
 vi.mock("../../auto-reply/reply/reply-agent-turn-preparation.js", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../../auto-reply/reply/reply-agent-turn-preparation.js")
   >()),
   prepareReplyAgentTurn: mocks.admit,
 }));
-vi.mock("../../auto-reply/reply/followup-turn-execution.js", () => ({
+vi.mock("../../auto-reply/reply/followup-turn-execution.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../auto-reply/reply/followup-turn-execution.js")>()),
   executeFollowupTurn: mocks.execute,
 }));
 vi.mock("../../auto-reply/reply/agent-runner-result-accounting.js", () => ({
@@ -136,8 +134,6 @@ function fixture(options: { parkSteer?: boolean; onQueuedFollowupSettled?: () =>
     defaultModel: "test",
     typingMode: "never",
   });
-  // This bounded admission adapter replays the real Gateway dedupe map. It does
-  // not implement queued completion: only the real runner/lifecycle may do that.
   mocks.send.mockImplementation(async (request, _onAdmissionOwned, inputOptions) => {
     const runId = request.params.idempotencyKey;
     if (typeof runId !== "string") {
@@ -444,7 +440,6 @@ describe("queued progress refresh settlement", () => {
         sessionId: "successor-session",
       },
     );
-    // The old producer retains custody; replacing correlation cannot transfer it.
     rpcSourceTesting.set(source.runId, successor);
     const successorReceipt = {
       ts: Date.now(),

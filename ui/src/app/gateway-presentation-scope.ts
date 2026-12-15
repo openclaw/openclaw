@@ -22,7 +22,6 @@ type GatewayPresentationSource = {
 const scopes = new WeakMap<GatewayPresentationSource, OwnedPresentationScope>();
 let nextScopeKey = 0;
 
-/** Stable page scope and display identity; never an authentication source. */
 export function gatewayPresentationScope(
   gateway: GatewayPresentationSource,
 ): Readonly<GatewayPresentationScope> {
@@ -53,9 +52,6 @@ export function gatewayPresentationScope(
     scopes.set(gateway, next);
     return next.scope;
   }
-  // Transport/startup phases may temporarily clear selfUser, including after
-  // hello while users.self is pending. Keep display identity in this scope until
-  // explicit profileless resolution or stop; it never grants request authority.
   previous.userId ??= userId;
   previous.recoveryScope ??= recoveryScope;
   previous.scope.readyOnce ||= ready;

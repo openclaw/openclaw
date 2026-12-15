@@ -317,8 +317,6 @@ describe("OpenAI realtime voice provider routing", () => {
     expect(await ready(request)).toBe(true);
     await session(request);
     expectAuth(oauth(subscriptionToken, "token-account"));
-    // A pasted bearer without the ChatGPT account claim never shadows a usable
-    // OAuth login, and falls through to Platform auth when it is the only one.
     store.profiles["openai:default"] = tokenProfile("opaque-pasted-token");
     const profile = oauthProfile("codex-account", "codex-refresh");
     const codexToken = profile.access;

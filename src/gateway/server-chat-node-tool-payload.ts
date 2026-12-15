@@ -26,7 +26,6 @@ export function createNodeToolPayloadSender({
     agentId: string | undefined,
     payload: AgentEventPayload,
   ) => {
-    // Incomplete widget source is a transient Control UI projection, never channel output.
     if (event.data.phase === "widget_preview") {
       return;
     }
@@ -52,7 +51,6 @@ export function createNodeToolPayloadSender({
       ...channelPayload,
       ...buildSessionEventSnapshot(sessionKey, undefined, agentId),
     };
-    // Registration is demand only; each send still validates its pairing generation.
     nodeSendToSession(firstDeliveryKey, "agent", nodePayload, { sessionKeys: deliveryKeys });
   };
 }

@@ -55,7 +55,6 @@ import {
 import type { ClientVoiceSessionRecord } from "./client-voice-session-store.js";
 import type { VoiceSessionMutation } from "./client-voice-session-write.kernel.js";
 
-/** Ensure Talk has the same canonical agent-session row that chat turns append to. */
 export async function ensureClientVoiceAgentSessionEntry(params: {
   agentId: string;
   sessionKey: string;
@@ -169,7 +168,6 @@ export async function ensureClientVoiceAgentSessionEntry(params: {
           assertPreparedSessionSourceCurrent(requester);
         };
         if (selected.creating || !requester.opaqueCommitGuard) {
-          // Preparation publishes the physical source through the existing database worker.
           await execution.prepare({
             readCustody: selected.readCustody,
             assertCurrent: () => {
@@ -279,7 +277,6 @@ export type ClientVoiceSessionMutationAuthority = {
   };
 };
 
-/** Prepare authority once, then mutate and publish under the existing physical-store FIFO. */
 export async function mutateAuthorizedClientVoiceSession<T>(
   params: ClientVoiceSessionMutationAuthority & { agentId: string },
   writer: ClientVoiceSessionWriter,
@@ -299,7 +296,6 @@ export async function mutateAuthorizedClientVoiceSession<T>(
         ? prepareSessionStoreCandidatesInWorker({ storePath: params.source.storePath })
         : Promise.resolve({ candidates: [] });
     void pendingCandidates.catch(() => {});
-    // Reserve accepted order before authority preparation yields, without a native write lock.
     return await runOpenClawAgentWriteAdmission(
       writer.options,
       async () => {
@@ -354,7 +350,6 @@ export async function mutateAuthorizedClientVoiceSession<T>(
           const canonical = resolveUnsuffixedSqliteTargetFromSessionStorePath(
             params.source.storePath,
           );
-          // Reuse the prepared physical owner; opaque SDK sources resolve their original selector.
           const sourceTarget =
             preparedSource ??
             (canonical.agentId
@@ -423,7 +418,6 @@ export async function mutateAuthorizedClientVoiceSession<T>(
           authority?.nativeSource ||
           authority?.opaqueCommitGuard
         ) {
-          // Released synchronous SDK writers require cross-store event-loop atomicity until the next major.
           const [
             { withOpenClawAgentDatabaseAsync, withOpenClawAgentDatabaseRuntimeFromExecution },
             { runOpenClawAgentWriteWithYieldingAdmission },
@@ -449,7 +443,6 @@ export async function mutateAuthorizedClientVoiceSession<T>(
             assertPreparedSessionSourceCurrent(requester);
           };
           const assertNativeCurrent = (transaction?: OpenClawAgentDatabase) => {
-            // An SDK guard need not check a source alias, even when it shares the writer's file.
             assertPreparationCurrent();
             if (transaction) {
               acceptSessionSourceValidation(
@@ -530,7 +523,6 @@ export async function mutateAuthorizedClientVoiceSession<T>(
   });
 }
 
-/** Create a call record or resume the same open call across transport restarts. */
 export async function createOrResumeClientVoiceSession(
   input: ClientVoiceSessionMutationAuthority & {
     agentId: string;

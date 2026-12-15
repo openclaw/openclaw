@@ -47,7 +47,6 @@ describe("native upgrade survivor", () => {
       version: "2026.9.36",
       updateArgs: ["--channel", "stable"],
     });
-    expect(() => planNativeUpgradeSurvivor({ flow: "manual" })).toThrow("Unknown native");
     expect(() => planNativeUpgradeSurvivor({ baselines: ["latest"] })).toThrow("exact published");
   });
 

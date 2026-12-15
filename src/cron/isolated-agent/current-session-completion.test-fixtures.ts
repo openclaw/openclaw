@@ -145,7 +145,6 @@ async function createCompletionFixture(
     agentId: "main",
     agentSessionKey: "agent:main:cron:report-job",
     sourceSessionKey: sessionKey,
-    // Run preparation links an automation's creating conversation by key alone.
     sourceSessionGeneration:
       sessionTarget === "isolated" ? { sessionId, lifecycleRevision: undefined } : generation,
     runSessionKey: "agent:main:cron:report-job:run:report-run",
@@ -193,7 +192,6 @@ async function createCompletionFixture(
       return;
     }
     updates += 1;
-    // Observe records at publication, before a wrongly late write could make the test pass.
     const { entries } = managedImageRecordReadOperations["managedImages.entries"](
       { sessionKey },
       database.db,

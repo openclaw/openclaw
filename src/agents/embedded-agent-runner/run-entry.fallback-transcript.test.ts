@@ -21,7 +21,6 @@ import { resetStickyRateLimitFallbacksForTest } from "../model-fallback-sticky.t
 import { runEmbeddedAgentEntry } from "./run-entry.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
 
-// Provider I/O and plugin preparation are fixtures; fallback decisions and durable writes are real.
 // mock-isolation: Candidate outcomes are explicit; exclude ambient credential-store discovery.
 vi.mock("../auth-profiles/source-check.js", () => ({
   hasAnyAuthProfileStoreSourceAsync: () => false,
@@ -40,7 +39,6 @@ describe("run entry durable fallback notices", () => {
   const backup = "anthropic/claude-haiku-3-5";
   const files = useTempSessionsFixture("fallback-transcript-");
   afterEach(() => {
-    // These cases share one session id and deliberately leave rate-limit stickiness behind.
     resetStickyRateLimitFallbacksForTest();
     clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
@@ -184,7 +182,6 @@ describe("run entry durable fallback notices", () => {
     const result = await f.run();
     expect(result.provider).toBe("anthropic");
     expect(result.result.meta.modelFallbackTranscriptToModel).toBe(backup);
-    // Stickiness skips the second transition; this test covers de-duplication across repeated transitions.
     resetStickyRateLimitFallbacksForTest();
     expect((await f.run()).provider).toBe("anthropic");
     expect(f.steps.map((step) => step.fallbackStepFinalOutcome)).toEqual([
@@ -322,7 +319,6 @@ describe("run entry durable fallback notices", () => {
       if (boundary === "observer") {
         await expect(f.run()).rejects.toThrow(message);
       } else {
-        // The backup has returned; cancellation must win settlement and suppress its notice.
         expect((await f.run()).terminal.outcome).toMatchObject({
           status: "error",
           stopReason: "aborted",

@@ -1,4 +1,3 @@
-// Policy automatic repairs apply only deterministic narrowing config changes.
 import { isRecord } from "openclaw/plugin-sdk/channel-secret-basic-runtime";
 import { ensureRecord } from "openclaw/plugin-sdk/collection-input-runtime";
 import type {

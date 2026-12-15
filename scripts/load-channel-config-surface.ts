@@ -1,4 +1,3 @@
-// Load Channel Config Surface script supports OpenClaw repository automation.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createJiti } from "jiti";
@@ -53,8 +52,6 @@ export async function loadChannelConfigSurfaceModule(
 ): Promise<{ schema: Record<string, unknown>; uiHints?: Record<string, unknown> } | null> {
   const resolvedPath = path.resolve(modulePath);
   const aliasMap = buildPluginLoaderAliasMap(resolvedPath, "", undefined, "src");
-  // Jiti 2.7 passes Windows drive paths raw to import(); use its source loader there.
-  // Disabled caches keep generation source-current.
   const jiti = createJiti(import.meta.url, {
     ...buildPluginLoaderJitiOptions(aliasMap),
     tryNative: process.platform !== "win32",

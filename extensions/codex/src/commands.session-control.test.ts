@@ -96,8 +96,6 @@ describe("codex session control commands", () => {
   it.each([
     { entry: "admin Gateway client", scopes: ["operator.admin"], grant: true, allowed: true },
     { entry: "write Gateway client", scopes: ["operator.write"], grant: true, allowed: false },
-    // A verified channel owner's admitted grant travels with setPermissionModeV1; sessions.patch
-    // decides full access from it.
     { entry: "verified channel owner", scopes: undefined, grant: true, allowed: true },
     { entry: "channel owner without a grant", scopes: undefined, grant: false, allowed: false },
   ])(
@@ -141,7 +139,6 @@ describe("codex session control commands", () => {
     const storePath = path.join(tempDir, "permission-sessions.json");
     await seedSession(storePath, sessionKey, { sessionRoot: tempDir });
     const before = getSessionEntry({ sessionKey, storePath, readConsistency: "latest" });
-    // Only a verified entry carries the admitted grant that builds setPermissionModeV1.
     await expectCommand(
       "I did not change Codex permissions. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
       "permissions default",

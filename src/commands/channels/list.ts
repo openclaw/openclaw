@@ -31,8 +31,6 @@ async function readGatewayChannelStatus(signal?: AbortSignal) {
       signal,
     });
   } catch {
-    // A Ctrl+C cancels the pending read; keep the canonical abort outcome instead
-    // of reporting the gateway request as unreachable.
     signal?.throwIfAborted();
     return null;
   }
@@ -117,8 +115,6 @@ export async function channelsListCommand(
     env: process.env,
   });
   const workspaceDir = workspace.workspaceDir;
-  // Plugin metadata is process-stable. Resolve it once and carry its manifest,
-  // discovery, and installed-index facts through every list projection.
   const metadataSnapshot = resolvePluginMetadataSnapshot({
     config: cfg,
     ...(workspaceDir ? { workspaceDir } : {}),
@@ -126,8 +122,6 @@ export async function channelsListCommand(
     allowWorkspaceScopedCurrent: true,
   });
 
-  // JSON needs only manifest-backed account ids. Text keeps setup-backed snapshots
-  // because its credential/status details are part of the human output contract.
   const plugins = await listReadOnlyChannelPluginsForConfigAsync(cfg, {
     ...(!opts.json ? { includeSetupFallbackPlugins: true } : {}),
     metadataSnapshot,
@@ -145,8 +139,6 @@ export async function channelsListCommand(
       ? new Map<string, ChannelAccountSnapshot[]>()
       : normalizeRuntimeChannelAccountSnapshots(await readGatewayChannelStatus(signal));
   signal?.throwIfAborted();
-  // Installed ids are one prepared manifest fact set for the invocation. Rebuilding
-  // discovery for each catalog row turns this read into a full filesystem walk per row.
   const manifestInstalledChannelIds = new Set<string>(
     listPluginContributionIds({
       contribution: "channels",
@@ -157,8 +149,6 @@ export async function channelsListCommand(
   const installedByChannelId = new Map(
     catalogEntries.map((entry) => [entry.id, manifestInstalledChannelIds.has(entry.id)]),
   );
-  // Metadata-backed plugins are installed by definition; catalog-only rows use
-  // the manifest snapshot above because no plugin projection exists for them.
   const isInstalled = (channelId: string): boolean => installedByChannelId.get(channelId) ?? true;
 
   const accountLines: Parameters<typeof formatAccountLine>[0][] = [];
@@ -188,7 +178,6 @@ export async function channelsListCommand(
         );
       }
     } else {
-      // Unconfigured --all rows still inspect the default account before applying runtime facts.
       const snapshot = await resolveChannelAccountSnapshot({ plugin, cfg, accountId: "default" });
       const runtimeSnapshot = runtimeAccountsByChannel
         .get(plugin.id)
@@ -200,8 +189,6 @@ export async function channelsListCommand(
     }
   }
 
-  // --all includes installed and installable catalog-only channels; ordinary lists
-  // retain missing configured owners. Evaluate presence once for this inventory.
   const catalogOnlyEntries = catalogEntries.filter((entry) => !renderedChannelIds.has(entry.id));
   const repairHintsByChannelId = new Map(
     resolveMissingOfficialExternalChannelPluginRepairHints({

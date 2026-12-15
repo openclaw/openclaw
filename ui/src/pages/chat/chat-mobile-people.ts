@@ -30,7 +30,6 @@ type SessionPeopleFacts = Pick<
   "createdActor" | "owner" | "participants" | "expandedParticipants" | "participantCount"
 >;
 
-/** Membership and participation are separate facts; People presents their identity union. */
 export function projectSessionPeople(
   session: SessionPeopleFacts | undefined,
   sharing?: SessionMembersListEvidenceResult,
@@ -57,15 +56,11 @@ export function projectSessionPeople(
   return [...people.values()];
 }
 
-/** Presentation only. Session, presence and composer owners retain their lifecycles. */
 export function projectChatMobilePeople(input: {
   session: SessionPeopleFacts;
   sharing?: SessionMembersListEvidenceResult;
-  /** The pane key used by the native viewer-presence owner, not a row alias. */
   sessionKey: string;
-  /** Unfiltered native presence projection: include self, owner and participants. */
   viewers: readonly PresenceViewer[];
-  /** Current composer directory results, never membership-derived permissions. */
   mentionableUsers: readonly ChatMobilePeopleMention[];
 }): ChatMobilePeople {
   const mentions = new Map(input.mentionableUsers.map((entry) => [entry.profileId, entry]));
@@ -107,8 +102,6 @@ export function projectChatMobilePeople(input: {
     if (!value) {
       return undefined;
     }
-    // An untyped actor id is not proof of a profile identity. Missing ids also
-    // cannot establish that two role records describe the same person.
     const key = value.identity
       ? sessionParticipantIdentityKey(value.identity)
       : JSON.stringify(["actor", value.type, value.id ?? null, value.id ? null : role]);

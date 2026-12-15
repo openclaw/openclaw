@@ -73,7 +73,6 @@ export function registerPackageRootRollbackTests(
     const previousPackageVersion = installationDrift ? "2026.1.1" : VERSION;
     const changesAfterRestore =
       scenario === "changed manager after restore" || scenario === "foreign command after restore";
-    // A removed group must not resolve to the fixture's enclosing package.
     await fs.rm(path.join(root, "package.json"));
     const globalRoot = path.join(root, "pnpm", "global", "v11");
     const previousOwner = path.join(globalRoot, "previous");
@@ -115,7 +114,6 @@ export function registerPackageRootRollbackTests(
         return readFile(...args);
       });
     }
-    // Keep real schema/config comparisons without starting a package worker in this service fixture.
     vi.spyOn(candidateState, "readUpdateStateSchemaVersions").mockImplementation(
       candidateState.readUpdateStateSchemaVersionsInProcess,
     );

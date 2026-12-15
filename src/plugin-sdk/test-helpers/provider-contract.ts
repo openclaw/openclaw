@@ -1,4 +1,3 @@
-// Provider contract helpers expose reusable provider plugin contract test setup.
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { describe, expect, it } from "vitest";
 import { resolveProviderContractEntriesForPluginId } from "../../plugins/contracts/registry.js";

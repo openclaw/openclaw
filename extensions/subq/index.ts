@@ -20,7 +20,6 @@ export default definePluginEntry({
         context.signal.throwIfAborted();
         const { evaluate } = await loadRuntime();
         context.signal.throwIfAborted();
-        // Read the host-prepared credential after loading; never cache or resolve SecretRefs here.
         const apiKey = credential();
         if (!apiKey) {
           return { status: "unavailable", reason: "credentials-unavailable" };

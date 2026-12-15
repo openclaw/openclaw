@@ -123,7 +123,6 @@ async function inspectStates(
       samples.push({ state, ...sample });
     } finally {
       if (state === "pressed") {
-        // Release outside the action so measuring :active cannot submit or navigate.
         await page.mouse.move(0, 0);
         await page.mouse.up();
       }
@@ -204,7 +203,6 @@ suite.define(() => {
           .fill("Review this draft.");
         const send = page.getByRole("button", { name: "Send message", exact: true });
         const sendSamples = [];
-        // Hold each real lifecycle state while checking every palette.
         for (const appearance of themes) {
           await page.setViewportSize({ width: 1440, height: 900 });
           const id = await applyAppearance(appearance);
@@ -236,7 +234,6 @@ suite.define(() => {
           );
           await screenshot(page, `${id}-mobile-send`, [chatInput]);
           if (appearance.theme === "crt" && appearance.mode === "dark") {
-            // An explicit theme token must reach the SVG, not only its button.
             await page.evaluate(() =>
               document.documentElement.style.setProperty("--chat-send-foreground", "#000000"),
             );
@@ -263,9 +260,9 @@ suite.define(() => {
           const stopDesktop = await inspectStates(page, stop, `${id} stop`, "var(--danger)");
           stopSamples.push({ stopMobile, stopDesktop });
         }
-        const abortCount = (await gateway.getRequests("chat.abort")).length;
+        const abortCount = (await gateway.getRequests("sessions.abort")).length;
         await stop.click();
-        await gateway.waitForRequest("chat.abort", { after: abortCount });
+        await gateway.waitForRequest("sessions.abort", { after: abortCount });
         await stop.waitFor({ state: "detached" });
         await evaluateControlUiContext(page, (app) => app.navigate("new-session"));
         await waitForControlUiRoute(page, { routeId: "new-session" });

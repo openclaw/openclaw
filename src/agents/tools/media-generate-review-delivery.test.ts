@@ -553,7 +553,6 @@ it.each(["review", "automatic-retired"] as const)(
       ).resolves.toMatchObject({ details: { status: "approved" } });
 
       const automatic = await task();
-      // This later provider output does not exist during the earlier cleanup.
       await fs.writeFile(
         file("automatic.png"),
         createSolidPngBuffer(1, 1, { r: 17, g: 34, b: 51 }),
@@ -574,8 +573,6 @@ it.each(["review", "automatic-retired"] as const)(
         }
       });
       try {
-        // A queued handoff still honors its recorded retry backoff. Replay at
-        // eligibility rather than assuming SQLite work consumed that interval.
         for (const entry of await queue.loadPendingSessionDeliveries(context)) {
           await drainPendingSessionDelivery({
             id: entry.id,

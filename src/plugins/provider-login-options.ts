@@ -19,7 +19,6 @@ export type ProviderLoginOption = {
   docsUrl?: string;
   kind: "oauth" | "device-code" | "secret";
   featured: boolean;
-  /** This sign-in activates a provider runtime rather than only saving credentials. */
   requiresSetup?: true;
 };
 export type ProviderChannelLoginChoice = {
@@ -58,7 +57,6 @@ function loginKind(choice: ProviderAuthChoiceMetadata): ProviderLoginOption["kin
   return choice.appGuidedAuth ?? (choice.appGuidedSecret ? "secret" : undefined);
 }
 
-/** CLI `--device-code` (method `device-code`) also selects a declared device-code sign-in with another method id. */
 export function matchesProviderLoginMethod(
   choice: Pick<ProviderAuthChoiceMetadata, "methodId" | "appGuidedAuth">,
   method: string,
@@ -89,7 +87,6 @@ export function hasProviderModelSignIn(
   );
 }
 
-/** CLI API-key logins use the same credential-only runner without changing UI discovery. */
 export function isProviderCliLoginChoiceStartable(choice: ProviderAuthChoiceMetadata): boolean {
   return (
     isProviderLoginChoiceStartable(choice) ||
@@ -125,7 +122,6 @@ export function sortProvidersForLogin<T extends LoginGroup>(
   );
 }
 
-/** Order the provider groups first, then their methods, even for unlabelled declarations. */
 export function sortProviderLoginChoices(
   choices: readonly ProviderAuthChoiceMetadata[],
 ): ProviderAuthChoiceMetadata[] {

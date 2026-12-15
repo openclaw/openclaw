@@ -72,11 +72,9 @@ it("keeps the suspension limit while required observers collect existing process
     assert(value && typeof value === "object" && "sessionId" in value);
     assert(typeof value.sessionId === "string");
     const sessionId = value.sessionId;
-    // Background completion may precede delivery of the catalog result.
     const session = getSession(sessionId) ?? getFinishedSession(sessionId);
     assert(session);
     await waitForExecSession(session);
-    // Bound concurrent VM starts without fabricating capacity slots.
     for (let offset = 0; offset < owners.length; offset += 4) {
       const batch = await Promise.all(
         owners.slice(offset, offset + 4).map(async (h, index) => {

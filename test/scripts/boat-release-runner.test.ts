@@ -11,7 +11,7 @@ const linuxRunnerTest = it.skipIf(process.platform === "win32");
 const roots: string[] = [];
 afterEach(() => cleanupTempDirs(roots));
 
-function fixture(mode = "") {
+function fixture(mode = "", role = "decision") {
   const root = mkdtempSync(join(tmpdir(), "boat-runner-test-"));
   roots.push(root);
   const binary = `#!${process.execPath}
@@ -69,7 +69,7 @@ if (args.includes("deletion")) {
     FIXTURE_MODE: mode,
   };
   const run = (command: string, extra: Record<string, string> = {}) =>
-    spawnSync(process.execPath, [resolve("scripts/boat-release-runner.mjs"), command, "decision"], {
+    spawnSync(process.execPath, [resolve("scripts/boat-release-runner.mjs"), command, role], {
       env: { ...env, ...extra },
       encoding: "utf8",
     });
@@ -91,6 +91,21 @@ if (args.includes("deletion")) {
       .map((line) => JSON.parse(line) as string[]);
   return { run, value, calls };
 }
+
+linuxRunnerTest.each([
+  ["nightly", "small", "small"],
+  ["decision", "standard", "default"],
+  ["drain", "standard", "default"],
+])("selects the Boat profile for %s", (role, size, type) => {
+  const f = fixture("", role);
+  expect(f.run("provision").status).toBe(0);
+  const args = expectDefined(
+    f.calls().find(([command]) => command === "warmup"),
+    "Missing Boat warmup command",
+  );
+  expect(args.at(args.indexOf("--class") + 1)).toBe(size);
+  expect(args.at(args.indexOf("--type") + 1)).toBe(type);
+});
 
 linuxRunnerTest("publishes only public identities and cleans up both resources", () => {
   const f = fixture();

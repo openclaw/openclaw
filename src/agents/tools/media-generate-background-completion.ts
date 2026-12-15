@@ -65,12 +65,9 @@ export type MediaGenerationTaskHandle = {
   requestedThreadOrigin?: DeliveryContext;
   detach: boolean;
   deliveryMode?: "review";
-  /** Original physical queue owner retained when accepted generation outlives its requester. */
   deliveryQueueContext?: OpenClawStateWorkerContext;
-  /** Data-only reference to the original owner's decision; never live execution authority. */
   acceptedOperation: Pick<MediaGenerationOperation, "superseded">;
   requesterTranscript?: SessionTranscriptTargetBinding & { lifecycleRevision: string | null };
-  /** Settles when the requester work active at tool-call time, i.e. the originating turn, ends. */
   requesterSettlement?: Promise<void>;
   resolveGatewayContext?: GatewayContextResolver;
   taskLabel: string;
@@ -94,7 +91,6 @@ function isMediaGenerationSourceCurrent(handle: MediaGenerationTaskHandle): bool
   );
 }
 
-/** Delivery and sandbox writes must belong to the same admitted conversation. */
 export async function readCurrentMediaGenerationRequester(handle: MediaGenerationTaskHandle) {
   const target = handle.requesterTranscript;
   if (
@@ -126,7 +122,6 @@ export async function readCurrentMediaGenerationRequester(handle: MediaGeneratio
   return isMediaGenerationSourceCurrent(handle) ? entry : undefined;
 }
 
-/** Preserve an undelivered result in its original conversation without resending it. */
 export async function retainBlockedMediaCompletion(params: {
   handle: MediaGenerationTaskHandle | null;
   terminalResult: RequiredCompletionTerminalResult | undefined;
@@ -174,7 +169,6 @@ export function mediaGenerationCompletionDeliveryKey(toolName: string, taskId: s
   return `${toolName}:${taskId}:ok:agent-loop`;
 }
 
-/** Prepare durable bytes before the queue arbitrates supersession against send admission. */
 export async function supersedeMediaGenerationCandidate(
   entry: QueuedSessionDelivery,
   taskId: string,
@@ -409,7 +403,6 @@ async function wakeMediaGenerationTaskCompletionOnce(
     mediaUrls = retained.mediaUrls;
     candidateId = retained.candidateId;
   }
-  // Candidate custody must precede this fallible wait and the reviewer wake.
   await handle.requesterSettlement?.catch(() => {});
   if (candidateId && queueContext) {
     const candidate = await loadPendingSessionDelivery(candidateId, queueContext);
@@ -469,8 +462,6 @@ async function wakeMediaGenerationTaskCompletionOnce(
   const announceId = `${params.toolName}:${handle.taskId}:${params.status}`;
   const inputAttachments: NonNullable<AgentRunRequest["attachments"]> = [];
   let imageInspectionUnavailable = false;
-  // Admit only this producer's successful outputs, bound to the requester above.
-  // They are ordinary input attachments, not a new prompt-path read permission.
   if (params.status === "ok" && params.toolName === "image_generate") {
     for (const attachment of params.attachments ?? []) {
       if (attachment.type !== "image" || !attachment.path) {
@@ -596,7 +587,6 @@ async function wakeMediaGenerationTaskCompletionOnce(
   if (delivery.delivered) {
     return { status: "delivered" };
   }
-  // The durable media queue owns the handoff; its receipt settles this completion.
   if (delivery.path === "queued") {
     return { status: "queued" };
   }

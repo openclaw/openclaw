@@ -1,4 +1,3 @@
-// Run with node --expose-gc --import ./scripts/tsx.mjs scripts/perf/restricted-history-projection-measure.mjs
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
@@ -13,7 +12,6 @@ import {
   gatewayProfile,
 } from "../../src/gateway/server/client-fixtures.test-support.js";
 
-// Optional baseline encoder source, materialized beside its original relative imports.
 const baselineEncoder = process.argv[2]
   ? (await import(pathToFileURL(resolve(process.argv[2])).href)).encodeChatHistoryResponsePage
   : undefined;

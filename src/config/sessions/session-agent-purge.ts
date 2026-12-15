@@ -51,7 +51,6 @@ import { prepareSessionMaintenancePreservation } from "./store-maintenance-prese
 import { resolveMaintenanceConfig } from "./store-maintenance-runtime.js";
 import { normalizeResolvedMaintenanceConfigInput } from "./store-maintenance.js";
 
-/** Retire logical entries without widening their selected transcript generations. */
 export async function purgeDeletedAgentSessionEntries(
   params: DeletedAgentSessionEntryPurgeParams,
 ): Promise<void> {
@@ -231,8 +230,6 @@ export async function purgeDeletedAgentSessionEntries(
           ) {
             throw error;
           }
-          // This guard refuses preparation before commit; unknown native outcomes are
-          // wrapped by the worker owner and must never be replayed here.
           execution?.assertCurrent();
           assertSourceCurrent();
           return await attemptPurge();

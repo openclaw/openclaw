@@ -77,7 +77,6 @@ async function createCompletionFixture(
   };
   const generation = { sessionId: source.sessionId, lifecycleRevision: "creator-generation" };
   const executionSessionKey = `agent:main:cron:${kind}-job`;
-  // Keep the v2026.9.9 persisted shape independent of current job defaults.
   const releasedJob = {
     id: `${kind}-job`,
     agentId: "main",
@@ -111,7 +110,6 @@ async function createCompletionFixture(
     await replaceSessionEntry(scope, {
       sessionId: scope.sessionId,
       updatedAt: 1,
-      // A tempting unrelated route must not become the source result destination.
       delivery: normalizeSessionDeliveryState({
         context: { channel: "telegram", to: "123" },
       }),
@@ -184,7 +182,7 @@ async function createCompletionFixture(
       .map(readTranscriptEventMessage)
       .filter((message) => message?.role === "assistant");
   };
-  const inspectText = `${text}\n[Inspect run](https://automation.example.test/automations?job=${kind}-job&run=cron%3A${kind}-job%3A1000)`;
+  const inspectText = `[test]\n${text}\n[Inspect run](https://automation.example.test/automations?job=${kind}-job&run=cron%3A${kind}-job%3A1000)`;
   const assertMessages = async (scope?: typeof source, messageText?: string, metadata = {}) => {
     for (const target of [source, ...otherScopes]) {
       expect(await messages(target)).toEqual(
@@ -201,10 +199,14 @@ async function createCompletionFixture(
   };
   const assertText = (value: string, metadata = {}) => assertMessages(destination, value, metadata);
   const assertResult = (scope = destination) =>
-    assertMessages(scope, scope.sessionKey === source.sessionKey ? text : inspectText, {
-      model: "automation-result",
-      openclawAutomation: { kind: "cron", jobId: job.id, runId: `cron:${job.id}:1000` },
-    });
+    assertMessages(
+      scope,
+      scope.sessionKey === source.sessionKey ? `[test]\n${text}` : inspectText,
+      {
+        model: "automation-result",
+        openclawAutomation: { kind: "cron", jobId: job.id, runId: `cron:${job.id}:1000` },
+      },
+    );
   const finalize = (
     overrides: Partial<Parameters<typeof finalizeCronCompletionAnnouncement>[0]> = {},
   ) =>
@@ -253,11 +255,9 @@ async function createCompletionFixture(
           cronStoreKey(cronStorePath),
           job.id,
         );
-        // v2026.9.9 receipts predate this column; migration assigns the unknown default.
         db.prepare(
           "UPDATE cron_run_receipts SET delivery_attempt_state = 'unknown' WHERE receipt_id = ?",
         ).run(receipt.receiptId);
-        // A retained terminal receipt uses only columns shipped in v2026.9.9.
         db.prepare(
           `INSERT INTO cron_run_receipts (
             cursor_id, receipt_id, store_key, job_id, config_revision, agent_id, request_run_id,
@@ -339,9 +339,6 @@ async function withCompletionFixture(
   });
 }
 
-// Exercise the shared Gateway completion entry point with real conversation persistence,
-// target resolution, and durable notification delivery. Only the channel I/O is synthetic.
-// Command execution and script evaluation belong to their respective runner suites.
 describe("completion announcement", () => {
   const confirmed = { deliveryAttempted: true, delivered: true };
 
@@ -473,9 +470,9 @@ describe("completion announcement", () => {
           onDeliverySettled,
         });
         expect(fixture.sendText).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ text: "Scheduled command failed." }),
+          expect.objectContaining({ text: `[test]\nScheduled command failed.` }),
         );
-        await fixture.assertText("Scheduled command failed.", {
+        await fixture.assertText(`[test]\nScheduled command failed.`, {
           provider: "openclaw",
           model: "automation-result",
         });
@@ -543,7 +540,7 @@ describe("completion announcement", () => {
         expect(fixture.sendText).toHaveBeenCalledOnce();
         expect(fixture.sendText.mock.calls[0]?.[0]).toMatchObject({
           to: "123",
-          text: `${fixture.text}\n[Inspect run](https://automation.example.test/automations?job=${payloadKind}-job&run=cron%3A${payloadKind}-job%3A1000)`,
+          text: `[test]\n${fixture.text}\n[Inspect run](https://automation.example.test/automations?job=${payloadKind}-job&run=cron%3A${payloadKind}-job%3A1000)`,
         });
         expect(result).toMatchObject({
           deliveryAttempted: true,
@@ -717,7 +714,7 @@ describe("completion announcement", () => {
           deliveryAttempted: true,
           deliveryError: undefined,
         });
-        const deliveredText = `${text}\n[Inspect run](https://automation.example.test/automations?job=script-job&run=cron%3Ascript-job%3A1000)`;
+        const deliveredText = `[test]\n${text}\n[Inspect run](https://automation.example.test/automations?job=script-job&run=cron%3Ascript-job%3A1000)`;
         expect(fixture.sendText).toHaveBeenCalledWith(
           expect.objectContaining({ text: deliveredText }),
         );
@@ -744,8 +741,6 @@ describe("completion announcement", () => {
 
   it("routes a route-less job to its session-key owner's default destination", async () => {
     await withCompletionFixture("script", async (fixture) => {
-      // The job names its agent only through its session key; the resolver's
-      // fallback agent must not select the defaults.
       fixture.job.agentId = undefined;
       fixture.job.delivery = { mode: "announce" };
       const cfg = {

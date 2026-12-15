@@ -153,7 +153,6 @@ describe("handleSendChat browser annotation context", () => {
               ? `> def greet&#40;\\)\\:\n>\n>     ${blankLineBody[0]}\n>\n>     ${blankLineBody[1]}\n\nIs this still current?\n\nExplain the highlighted issue`
               : "> Review the deployment checklist\\.\n\nIs this still current?\n\nExplain the highlighted issue",
       );
-      // Selection comments are message text, never an uploaded file.
       expect(modelPrompt.attachments).toEqual(
         kind === "browser" ? [expect.objectContaining({ mimeType: "image/png" })] : undefined,
       );
@@ -285,8 +284,6 @@ describe("handleSendChat browser annotation context", () => {
         pendingSettingsPatches: { "agent:main": settingsPatch.promise },
       });
 
-      // Browser annotations prepend model text; Home snapshots remain separate
-      // and retain their original value through navigation, delivery, and retry.
       const expected =
         source === "home"
           ? "🔎 @Alex Use the marked area"

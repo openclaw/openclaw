@@ -72,12 +72,9 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
       }
     });
 
-    // A failed statement aborts the whole PostgreSQL transaction unless bookkeeping
-    // runs in its own savepoint; the update write must commit regardless.
     it.runIf(engine === "postgres")(
       "commits update writes when outcome bookkeeping fails",
       async () => {
-        // Outcome policy reads CI; clear it so admission and claims actually run.
         const options = { env: { ...process.env, CI: undefined } };
         const settled = await createUpdateRunAsync({ trigger: "cli" }, options);
         execState(rejectBookkeeping);

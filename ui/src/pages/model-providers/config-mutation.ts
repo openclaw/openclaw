@@ -34,8 +34,6 @@ export function modelDefaultsActions(
     const runtimes = getDefaults().runtimes;
     const prior = runtimes?.[model];
     const previous = prior?.id ?? pick.base;
-    // The catalog omits its default from alternatives. Keep the old route selectable
-    // when the operator promotes its only configured alternative.
     const choices = prior?.pickerRuntimes;
     const pickerRuntimes =
       previous !== pick.id && choices?.includes(pick.id) && !choices.includes(previous)
@@ -74,7 +72,6 @@ export function modelDefaultsActions(
       });
     },
     onDecisionChange: (model: string | null) => stageDefaults({ decisionModel: model }),
-    // The picker edits only the primary; a saved fallback chain is kept exactly as written.
     onSubagentChange: (model: string | null) => {
       const current = getDefaults().subagentModel;
       const fallbacks = typeof current === "object" ? current?.fallbacks : undefined;
@@ -111,11 +108,6 @@ export function readModelBehaviorConfig(
   };
 }
 
-/**
- * Removing or reordering fallbacks shrinks a config array; the gateway's
- * destructive-array guard rejects such merge patches unless the exact path is
- * confirmed via replacePaths.
- */
 const DEFAULT_MODELS_REPLACE_PATHS = [
   "agents.defaults.model.fallbacks",
   "agents.defaults.utilityModel.fallbacks",
@@ -196,7 +188,6 @@ export function runModelProviderDefaultsMutation(
   },
 ): Promise<boolean | null> {
   const scope = gateway.capture();
-  // Global defaults remain editable when the configured roster is empty.
   if (
     !scope ||
     owner.busy ||
@@ -240,7 +231,6 @@ export function runModelProviderDefaultsMutation(
               : {}),
             utilityModel: modelSettingPatch(params.utilityModel),
             ...(params.decisionModel !== undefined ? { decisionModel: params.decisionModel } : {}),
-            // Untouched and unset stays out of the patch, so no empty subagents object is written.
             ...(params.subagentModel !== undefined
               ? { subagents: { model: modelSettingPatch(params.subagentModel) } }
               : {}),
@@ -312,11 +302,6 @@ export async function modelProviderMutationWarnings(
   return warnings.length ? warnings.join(" ") : null;
 }
 
-/**
- * The config owner adopts the committed snapshot and reconciles application.
- * Saving ends at its acknowledgement, not at a second read or provider discovery.
- * Null keeps an undispatched or superseded draft; false reports a settled failure.
- */
 export async function runModelProviderConfigMutation(
   owner: ModelProviderConfigMutationOwner,
   params: ModelProviderConfigMutation,
@@ -337,7 +322,6 @@ export async function runModelProviderConfigMutation(
     if (!owner.isCurrentClient()) {
       return null;
     }
-    // No dispatched write or recorded failure leaves the caller's draft intact.
     if (!patched && !runtimeConfig.state.lastError) {
       return null;
     }
@@ -363,11 +347,6 @@ export async function runModelProviderConfigMutation(
   }
 }
 
-/**
- * Credential writes share config serialization and retain acknowledged success during refresh.
- * A saved key is then checked against its provider while the form stays busy, so the message
- * the user sees is the check's outcome rather than a save receipt for a key that doesn't work.
- */
 export async function runModelProviderApiKeyMutation(
   owner: ModelProviderConfigMutationOwner & {
     canMutate: () => boolean;
@@ -418,7 +397,6 @@ export async function runModelProviderApiKeyMutation(
       return { ok: false };
     }
     const message = checked ?? { kind: "success" as const, text: params.success };
-    // Billing notices describe a successful save, so they are shown without holding the form open.
     const billing = result.value.billingRouteWarnings ?? [];
     const warnings = [message.warning, warning, ...billing].filter(Boolean).join(" ");
     owner.setMessage({ ...message, ...(warnings ? { warning: warnings } : {}) });

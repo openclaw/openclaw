@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from "node:timers";
 import type { PermissionExec as ExecFn } from "@openclaw/fs-safe/advanced";
@@ -5,16 +6,13 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import {
-  normalizeStringEntries,
-  uniqueStrings,
-} from "@openclaw/normalization-core/string-normalization";
+import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveAuthProfileDatabaseFilePaths } from "../agents/auth-profiles/sqlite.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig, ConfigFileSnapshot } from "../config/config.js";
 import { collectIncludePathsRecursive } from "../config/includes-scan.js";
 import { resolveOAuthDir } from "../config/paths.js";
-import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
+import { runExec } from "../process/exec.js";
 import { createLazyRuntimeModule, createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 
@@ -31,7 +29,7 @@ const loadConfigModule = createLazyRuntimeModule(() => import("../config/config.
 
 const loadAuditFsModule = createLazyRuntimeModule(() => import("./audit-fs.js"));
 
-const loadAgentScopeModule = createLazyRuntimeModule(() => import("../agents/agent-scope.js"));
+const loadAgentStorePaths = createLazyRuntimeModule(() => import("./agent-store-paths.js"));
 
 const loadExecDockerRaw = createLazyRuntimeNamedExport(
   () => import("../agents/sandbox/docker.js"),
@@ -347,6 +345,29 @@ export async function collectIncludeFilePermFindings(params: {
   return findings;
 }
 
+export async function hasWritableDarwinAcl(directory: string): Promise<boolean> {
+  const { stdout } = await runExec("/bin/ls", ["-lde", directory], {
+    env: { ...process.env, LC_ALL: "C" },
+    timeoutMs: 3000,
+  });
+  const trustedUsers = new Set(["user:root", "user:" + os.userInfo().username]);
+  return stdout
+    .split("\n")
+    .slice(1)
+    .some((line) => {
+      const [, principal, rights] =
+        /^\s*\d+:\s(.+?)\s(?:inherited\s+)?allow\s(.+)$/u.exec(line) ?? [];
+      return Boolean(
+        principal &&
+        rights &&
+        !trustedUsers.has(principal) &&
+        /\b(?:write|append|delete|add_file|add_subdirectory|delete_child|writeattr|writeextattr|writesecurity|chown)\b/u.test(
+          rights,
+        ),
+      );
+    });
+}
+
 export async function collectStateDeepFilesystemFindings(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -381,54 +402,56 @@ export async function collectStateDeepFilesystemFindings(params: {
     return undefined;
   });
 
-  const agentScope = await loadAgentScopeModule();
-  const agentIds = agentScope.listAgentEntries(params.cfg).map((agent) => agent.id);
-  let defaultAgentId: string | undefined;
-  if (agentIds.length > 0) {
-    try {
-      defaultAgentId = agentScope.resolveDefaultAgentId(params.cfg);
-    } catch {
-      // Security audits must still inspect known agent stores when a malformed
-      // roster prevents normal default selection; config findings report that defect.
+  const { listAgentStorePaths } = await loadAgentStorePaths();
+  for (const { agentRoot, stores } of listAgentStorePaths(params)) {
+    for (const { agentDir, externalStore } of stores) {
+      if (externalStore) {
+        const aclWritable =
+          params.platform !== "win32" &&
+          process.platform === "darwin" &&
+          (await hasWritableDarwinAcl(agentDir).catch(() => false));
+        await auditPermissions(agentDir, true, (perms) =>
+          perms.isDir && (perms.groupWritable || perms.worldWritable || aclWritable)
+            ? {
+                checkId: "fs.auth_profiles.perms_writable",
+                severity: "critical",
+                title: "External auth store directory is writable by others",
+                detail: aclWritable
+                  ? "another user could replace stored model credentials. Review the macOS access control list and remove unintended write access. Changing mode bits alone does not remove ACL entries."
+                  : "another user could replace stored model credentials.",
+              }
+            : undefined,
+        );
+      }
+      const authTargets = [
+        { path: path.join(agentDir, "auth-profiles.json"), label: "legacy auth-profiles.json" },
+        ...resolveAuthProfileDatabaseFilePaths(agentDir).map((targetPath) => ({
+          path: targetPath,
+          label: "auth profile SQLite store",
+        })),
+      ];
+      for (const authTarget of authTargets) {
+        await auditPermissions(authTarget.path, false, (authPerms) => {
+          if (authPerms.worldWritable || authPerms.groupWritable) {
+            return {
+              checkId: "fs.auth_profiles.perms_writable",
+              severity: "critical",
+              title: `${authTarget.label} is writable by others`,
+              detail: "another user could inject credentials.",
+            };
+          } else if (authPerms.worldReadable || authPerms.groupReadable) {
+            return {
+              checkId: "fs.auth_profiles.perms_readable",
+              severity: "warn",
+              title: `${authTarget.label} is readable by others`,
+              detail: "auth profile storage contains API keys and OAuth tokens.",
+            };
+          }
+          return undefined;
+        });
+      }
     }
-  }
-  const ids = uniqueStrings([
-    LEGACY_IMPLICIT_AGENT_ID,
-    ...(defaultAgentId ? [defaultAgentId] : []),
-    ...agentIds,
-  ]).map((id) => normalizeAgentId(id));
-
-  for (const agentId of ids) {
-    const agentDir = path.join(params.stateDir, "agents", agentId, "agent");
-    const authTargets = [
-      { path: path.join(agentDir, "auth-profiles.json"), label: "legacy auth-profiles.json" },
-      ...resolveAuthProfileDatabaseFilePaths(agentDir).map((targetPath) => ({
-        path: targetPath,
-        label: "auth profile SQLite store",
-      })),
-    ];
-    for (const authTarget of authTargets) {
-      await auditPermissions(authTarget.path, false, (authPerms) => {
-        if (authPerms.worldWritable || authPerms.groupWritable) {
-          return {
-            checkId: "fs.auth_profiles.perms_writable",
-            severity: "critical",
-            title: `${authTarget.label} is writable by others`,
-            detail: "another user could inject credentials.",
-          };
-        } else if (authPerms.worldReadable || authPerms.groupReadable) {
-          return {
-            checkId: "fs.auth_profiles.perms_readable",
-            severity: "warn",
-            title: `${authTarget.label} is readable by others`,
-            detail: "auth profile storage contains API keys and OAuth tokens.",
-          };
-        }
-        return undefined;
-      });
-    }
-
-    const storePath = path.join(params.stateDir, "agents", agentId, "sessions", "sessions.json");
+    const storePath = path.join(agentRoot, "sessions", "sessions.json");
     await auditPermissions(storePath, false, (storePerms) => {
       if (storePerms.worldReadable || storePerms.groupReadable) {
         return {

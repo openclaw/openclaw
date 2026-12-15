@@ -219,7 +219,6 @@ export async function runRecallSubagent(params: {
         });
       }
     } catch (error) {
-      // Cleanup failure invalidates recall, independently of the completed agent outcome.
       attachPartialTimeoutData(error, { cleanupFailed: true });
       throw error;
     }
@@ -301,10 +300,6 @@ export async function runRecallSubagent(params: {
         reasoningLevel: "off",
         silentExpected: true,
         authProfileFailurePolicy: "local",
-        // On subscription-only claude-cli setups, direct provider API calls
-        // either fail with a billing rejection or silently draw metered extra
-        // usage; route recall through the CLI backend so it runs on plan
-        // limits like the session's main turns.
         cliBackendDispatch: "subscription-auth",
         cleanupBundleMcpOnRunEnd: true,
         abortSignal: params.abortSignal,
@@ -322,8 +317,6 @@ export async function runRecallSubagent(params: {
     const agentMeta = result.meta.agentMeta;
     const activeSessionFile = normalizeOptionalString(agentMeta?.sessionFile);
     const marker = parseSqliteSessionFileMarker(activeSessionFile);
-    // The host validates successors against this binding. CLI results without
-    // sessionFile carry a native sessionId, not an OpenClaw transcript identity.
     const activeSessionId =
       marker?.sessionId ??
       (activeSessionFile === subagentSessionKey

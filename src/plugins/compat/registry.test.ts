@@ -1,4 +1,3 @@
-// Plugin compatibility registry tests cover compatibility metadata loading and validation.
 import { describe, expect, it } from "vitest";
 import { listPluginCompatRecords, type PluginCompatCode } from "./registry.js";
 

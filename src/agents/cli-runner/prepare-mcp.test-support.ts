@@ -197,8 +197,6 @@ export function registerCliMcpPreparationTests({
   createConfig: () => OpenClawConfig;
 }) {
   const setupLiveMcp = (turnOwnerToken: string) => {
-    // Keep real mint, transfer, capture and cleanup. Only external preparation
-    // seams are replaced, so the same regression also runs against token cleanup.
     resetCliRunnerPrepareTestDeps();
 
     setCliRunnerPrepareTestDeps({
@@ -400,8 +398,6 @@ export function registerCliMcpPreparationTests({
         expect(secondGrant?.admittedRunContext).toBe(second.params.admittedRunContext);
         expect(secondGrant?.isCurrent()).toBe(true);
 
-        // This cleanup must remove the transferred row before process removal.
-        // Resolving an inactive capture alone would conceal the retained-row bug.
         await finish(second);
         expect(grants.activateMcpLoopbackClientGrantCapture(processGrant)).toBe(false);
         expect(secondGrant?.isCurrent()).toBe(false);
@@ -427,7 +423,6 @@ export function registerCliMcpPreparationTests({
         await finish(third);
         expect(grants.activateMcpLoopbackClientGrantCapture(processGrant)).toBe(false);
       } finally {
-        // Only fixture teardown removes the process; all three turn assertions precede it.
         original.remove(handle);
       }
     } finally {
@@ -554,6 +549,7 @@ export function registerCliMcpPreparationTests({
       admittedRunContext: params.admittedRunContext,
       toolPolicyConfig: {},
       sessionEventSourcePolicy: { toolsAllow: undefined, settings },
+      sessionEventSteerEligible: true,
       messageActionTurnCapability,
       bindQuestionAnswerAuthority: expect.any(Function),
       toolAuth: {
@@ -638,8 +634,97 @@ export function registerCliMcpPreparationTests({
     },
   );
 
+  it.each<[name: string, eligible: boolean, overrides?: McpRunOverrides]>([
+    ["ordinary", true],
+    ["wildcard tools", true, { toolsAllow: ["*"] }],
+    ["exact tools", false, { toolsAllow: ["message"] }],
+  ])(
+    "carries host-owned wake steering eligibility into the MCP grant for %s",
+    async (_name, eligible, overrides = {}) => {
+      const projectTools = () => ({
+        agentId: "main",
+        tools: [createCliMcpTool("message", "Message", "Send a message")],
+      });
+      const { mint } = mockCliMcpPreparation({
+        resolveMcpLoopbackScopedTools: projectTools,
+        resolveMcpLoopbackPolicyTools: projectTools,
+      });
+      setRawCliBackendForPrepareTest({
+        id: "managed-cli",
+        pluginId: "managed-plugin",
+        bundleMcp: true,
+        bundleMcpMode: "claude-config-file",
+        nativeToolMode: "selectable",
+        hostOwnedTools: ["exec", "process"],
+        toolAvailabilityEnforcement: "execution-args",
+        resolveExecutionArgs: ({ baseArgs }) => baseArgs,
+        config: createJsonlStdinBackendConfig("managed-cli"),
+      });
+      await getFixture().prepare({
+        provider: "managed-cli",
+        agentId: "main",
+        ...overrides,
+        config: { ...createConfig(), ...overrides.config },
+      });
+      expect(mint).toHaveBeenCalledTimes(1);
+      const mintArgs = mint.mock.calls[0]?.[0];
+      if (eligible) {
+        expect(mintArgs).toHaveProperty("sessionEventSteerEligible", true);
+      } else {
+        expect(mintArgs).not.toHaveProperty("sessionEventSteerEligible");
+      }
+    },
+  );
+
+  it.each<[name: string, hookToolsAllow: string[] | undefined, narrowed: boolean]>([
+    ["no hook allowlist", undefined, false],
+    ["a wildcard hook allowlist", ["*"], false],
+    ["a narrowing hook allowlist", ["exec"], true],
+  ])(
+    "carries before_prompt_build narrowing into the MCP grant for chained wakes with %s",
+    async (_name, hookToolsAllow, narrowed) => {
+      const projectTools = () => ({
+        agentId: "main",
+        tools: [createCliMcpTool("message", "Message", "Send a message")],
+      });
+      const { mint } = mockCliMcpPreparation({
+        resolveMcpLoopbackScopedTools: projectTools,
+        resolveMcpLoopbackPolicyTools: projectTools,
+      });
+      vi.mocked(getGlobalHookRunner).mockReturnValue({
+        hasHooks: (hookName: string) => hookName === "before_prompt_build",
+        runBeforePromptBuild: vi.fn(async () =>
+          hookToolsAllow ? { toolsAllow: hookToolsAllow } : undefined,
+        ),
+      } as never);
+      setRawCliBackendForPrepareTest({
+        id: "managed-cli",
+        pluginId: "managed-plugin",
+        bundleMcp: true,
+        bundleMcpMode: "claude-config-file",
+        nativeToolMode: "selectable",
+        hostOwnedTools: ["exec", "process"],
+        toolAvailabilityEnforcement: "execution-args",
+        resolveExecutionArgs: ({ baseArgs }) => baseArgs,
+        config: createJsonlStdinBackendConfig("managed-cli"),
+      });
+      await getFixture().prepare({
+        provider: "managed-cli",
+        agentId: "main",
+        config: createConfig(),
+      });
+      expect(mint).toHaveBeenCalledTimes(1);
+      const mintArgs = mint.mock.calls[0]?.[0];
+      if (narrowed) {
+        expect(mintArgs).toHaveProperty("sessionEventSteerNarrowed", true);
+        expect(mintArgs).not.toHaveProperty("sessionEventSteerEligible");
+      } else {
+        expect(mintArgs).not.toHaveProperty("sessionEventSteerNarrowed");
+      }
+    },
+  );
+
   it("hands the admitted turn's memory audience to the CLI grant and releases it at run end", async () => {
-    // Turn hooks now receive this audience too, and they accept only host-minted ones.
     await withChildAudience(true, async ({ audience: memoryAudience }) => {
       const sessionKey = AUDIENCE_CHILD_KEY;
       const release = vi.fn();
@@ -671,7 +756,6 @@ export function registerCliMcpPreparationTests({
           context: expect.not.objectContaining({ memoryAudience: expect.anything() }),
         }),
       );
-      // The prompt-build hook and the prepared turn carry the same audience as the grant.
       const hookCtx = runBeforePromptBuild.mock.calls[0]?.[1] as {
         memoryAudience?: MemoryAudience;
         assertMemoryAudienceCurrent?: () => void;
@@ -683,7 +767,6 @@ export function registerCliMcpPreparationTests({
       await context.preparedBackend.cleanup?.();
       expect(revokeMinted).toHaveBeenCalledExactlyOnceWith(mint.mock.results[0]?.value);
       expect(release).toHaveBeenCalledOnce();
-      // The grant that carries the audience is revoked before its leases end.
       expect(revokeMinted.mock.invocationCallOrder[0]).toBeLessThan(
         release.mock.invocationCallOrder[0] ?? 0,
       );
@@ -691,8 +774,6 @@ export function registerCliMcpPreparationTests({
   });
 
   it("admits a prepared-only scheduled run before resolving its shared turn audience", async () => {
-    // Cron hands over only a prepared admission. Its scheduled memory parent is keyed
-    // by the admitted run instance, so the audience resolves only after admission.
     await withChildAudience(true, async ({ audience: memoryAudience }) => {
       const sessionKey = AUDIENCE_CHILD_KEY;
       const admission = prepareSystemAgentRunAdmission({}, "run-scheduled", "main", "cron");

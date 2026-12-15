@@ -16,7 +16,6 @@ export function appMetadata(id: string): CodexAppServerRequestResult<"app/read">
   };
 }
 
-/** Builds app-server inventory fixtures from the existing app policy test shape. */
 export function codexAppInventoryResponse<Method extends CodexAppInventoryMethod>(
   method: Method,
   apps: readonly v2.AppInfo[],

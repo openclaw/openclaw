@@ -36,10 +36,8 @@ import { parseTemplateManifest, type TemplateManifest } from "./schema.js";
 export const MAX_TEMPLATE_DRAFT_BYTES = 1_000_000;
 const DRAFT_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
-/** ClawHub reads a package's listing icon only from `assets/icon.png`, as a PNG of at most 512 KiB. */
 const TEMPLATE_ICON_MAX_BYTES = 512 * 1024;
 const TEMPLATE_ICON_SIDES = [512, 384, 256, 192, 128];
-/** Where Add writes the packaged avatar in the new agent's workspace. */
 const TEMPLATE_AVATAR_WORKSPACE_PATH = "avatars/avatar.png";
 const TEMPLATE_AVATAR_ITEM_ID = `file:${PORTABLE_PLUGIN_ICON_PATH}`;
 const RASTER_AVATAR_FORMATS: Record<string, string> = {
@@ -61,7 +59,6 @@ export function templateDraftRelativePath(draftId: string): string {
   return `.openclaw/template-drafts/${draftId}.json`;
 }
 
-/** The agent edits a private proposal. No source workspace files are copied. */
 export async function createTemplateDraft(workspaceDir: string, assertCurrent?: () => void) {
   const draftId = randomUUID();
   const relativePath = templateDraftRelativePath(draftId);
@@ -145,10 +142,6 @@ function parseProposal(content: string): TemplateDraftDocument {
   return value;
 }
 
-/**
- * Read the one image a draft may name and re-encode it as the package icon.
- * Only decoded pixels are published, so the workspace file's metadata stays private.
- */
 async function readDraftAvatarIcon(workspaceDir: string, path: string): Promise<Buffer> {
   const invalid = (problem: string) =>
     new TemplateProjectError(
@@ -191,8 +184,6 @@ async function readDraftAvatarIcon(workspaceDir: string, path: string): Promise<
       throw invalid("is not a self-contained SVG image.");
     }
     try {
-      // Accepted edge: a pathological SVG rasterizes on the Gateway thread. The file is the
-      // administrator's own bounded workspace avatar, and a slow review is visible and recoverable.
       const { Resvg } = await import("@resvg/resvg-js");
       const font = { loadSystemFonts: false };
       const { width, height } = new Resvg(svg, { font });
@@ -247,7 +238,6 @@ function packageReviewId(kind: "skill" | "plugin", pkg: TemplateManifest["skills
     : `package:${kind}:clawhub:${pkg.ref}`;
 }
 
-/** Build a disposable, immutable publication snapshot from authored text and one optional avatar. */
 export async function prepareTemplateDraft(params: {
   workspaceDir: string;
   draftId: string;
@@ -283,7 +273,6 @@ export async function prepareTemplateDraft(params: {
     }
   }
   if (authored.avatar !== undefined) {
-    // Without this, the manifest's own avatar would be replaced silently.
     if (draftManifest.agent.identity?.avatar) {
       throw new TemplateProjectError(
         "invalid_draft_avatar",
@@ -337,10 +326,8 @@ export async function prepareTemplateDraft(params: {
     );
   }
   const draftName = choices?.name ?? authored.name;
-  // Only the slug-derived default is title-cased; a CLAW.md agent name is the author's text.
   const displayName =
     choices?.displayName?.trim() || draftManifest.agent.name || titleCaseTemplateName(draftName);
-  // New drafts start with `description: ""`; that must not erase the CLAW.md description.
   const description = (
     choices?.description ??
     (authored.description || draftManifest.agent.description) ??
@@ -372,8 +359,6 @@ export async function prepareTemplateDraft(params: {
   draftManifest.automations = draftManifest.automations.filter(
     (job) => !excluded.has(`cron:${job.id}`),
   );
-  // One reviewed image is both the ClawHub listing icon and the new agent's avatar, so
-  // excluding it removes the file and both manifest references together.
   const icon =
     authored.avatar !== undefined && !excluded.has(TEMPLATE_AVATAR_ITEM_ID)
       ? await readDraftAvatarIcon(params.workspaceDir, authored.avatar)
@@ -472,7 +457,6 @@ export async function prepareTemplateDraft(params: {
         workspacePaths.push(path);
       }
       const mapped = workspacePaths.length ? { workspacePaths } : {};
-      // The icon is the archive's only binary file; the review shows it through iconUrl.
       if (icon && path === PORTABLE_PLUGIN_ICON_PATH) {
         publishedFiles.push({ path, ...mapped });
         continue;

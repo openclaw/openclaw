@@ -57,7 +57,6 @@ function splitGitSpecRef(input: string): { base: string; ref?: string } {
   return { base: input };
 }
 
-/** Render a local Git install source without changing its transport URL or stored selector. */
 export function formatLocalGitSpecForDisplay(spec: string): string | undefined {
   if (!/^git:file:\/\//i.test(spec)) {
     return undefined;
@@ -148,7 +147,6 @@ function normalizeGitLabel(value: string): string {
 }
 
 export function formatGitPluginSpec(url: string, ref?: string): string {
-  // A normalized Windows path can make an @ref mistaken for part of a local repository path.
   const separator = process.platform === "win32" && path.isAbsolute(url) ? "#" : "@";
   return `git:${url}${ref ? `${separator}${ref}` : ""}`;
 }

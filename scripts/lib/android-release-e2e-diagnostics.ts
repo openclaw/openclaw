@@ -1,6 +1,5 @@
 import path from "node:path";
 
-/** Public failure facts must never copy command arguments, app text or raw logs. */
 export function androidReleaseCommandFacts(
   bin: string,
   args: string[],
@@ -25,7 +24,6 @@ export function androidReleaseCommandFacts(
   return {
     tool,
     operation,
-    // Stable-client build output is private too; retain only fixed failure classes.
     buildFailure:
       (
         [

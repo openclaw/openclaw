@@ -1,5 +1,4 @@
 import { expectChannelInboundContextContract as expectInboundContextContract } from "openclaw/plugin-sdk/channel-contract-testing";
-// Signal tests cover event handler.inbound context plugin behavior.
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -104,7 +103,6 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
   return {
     ...actual,
     readAgentRunTerminalOutcome: readAgentRunTerminalOutcomeMock,
-    // Timer-driven delivery tests prepare descriptive facts without worker scheduling.
     resolveInboundSessionEnvelopeContextAsync: vi
       .fn<typeof actual.resolveInboundSessionEnvelopeContextAsync>()
       .mockImplementation(async ({ cfg }) => ({
@@ -209,7 +207,6 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
         });
         throw err;
       } finally {
-        // Match the real buffered dispatcher's ownership of typing timers.
         resolved.dispatcherOptions?.typingCallbacks?.onIdle?.();
       }
       await params.adapter.onFinalize?.(result);
@@ -353,7 +350,6 @@ function createTestHandler(overrides: Partial<SignalEventHandlerDeps> = {}): Sig
         historyLimit: 0,
         ...overrides,
       },
-      // These assertions cover the real inbound context contract.
       createPluginRuntimeMock({
         channel: { inbound: { buildContext: buildChannelInboundEventContext } },
       }),
@@ -768,7 +764,6 @@ describe("signal createSignalEventHandler inbound context", () => {
         1700000000000,
         rpcOpts,
       );
-      // The finished reply turn must clear the indicator it started, without keepalive repeats.
       await vi.advanceTimersByTimeAsync(3_000);
       expect(sendTypingMock.mock.calls).toEqual([
         ["+15550001111", rpcOpts],

@@ -1,24 +1,3 @@
-/**
- * Real history-worker accounting and concurrent unrelated session writes.
- * First create a synthetic team-shape-fixture.ts --state-dir, then run --prepare.
- * Its background --transcript-mib controls database size independently of the
- * 40,000-event accounting target. Inspect physical bytes; compression and indexes
- * make logical bytes a poor size proxy. No live state or copied data is accepted.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-active-accounting-measure.ts
- *   --state-dir <fixture> --prepare --events 40000
- * Repeat without --prepare: --label A1 --scenario bounded|estimate|after-append|bytes-after-append|actor-bytes-after-append
- *   --samples 5 --iterations 10 --mode timing|allocation
- * Run A1/A2 controls and baseline/candidate serially in counterbalanced order,
- * using separate processes at each head. For all-thread CPU profiles add
- * --cpu-prof --cpu-prof-dir=<dir> --import ./scripts/lib/gateway-bench-cpu-profile.mjs.
- * For cumulative worker allocation (including collected objects), use the
- * gateway-bench-heap-profile.mjs preload with its absolute output directory query.
- * Acceptance: exact accounting, no history-sized per-turn scan, lower read/write
- * latency and CPU/allocation beyond A/A spread, no >20% regression in any metric.
- * Cold means first request in this process, not eviction of the OS page cache.
- * Allocation is sampled MAIN-thread allocation; process CPU includes workers.
- */
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -247,7 +226,6 @@ try {
         skipMaintenance: true,
         preserveActivity: true,
       });
-    // Warm only the unrelated writer; the first accounting request stays cold.
     await write();
     const coldStarted = performance.now();
     const cold = checkResult(await read());
@@ -364,7 +342,6 @@ try {
         }),
       );
     }
-    // Let worker allocation sampling capture completed work before owner shutdown.
     if (values.mode === "allocation") {
       await delay(1200);
     }

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// The module the loader receives from require, whichever path it tries.
 const loaded = vi.hoisted(() => ({ binding: undefined as unknown, sourceCheckout: true }));
 vi.mock("node:fs", () => ({ existsSync: () => loaded.sourceCheckout }));
 vi.mock("node:module", () => ({
@@ -16,7 +15,6 @@ vi.mock("node:module", () => ({
 
 const { loadIrohBinding } = await import("./addon.js");
 
-// A binding whose Endpoint class has exactly these methods.
 function bindingWith(endpointMethods: Record<string, () => unknown>) {
   return { bind: vi.fn(), Endpoint: { prototype: endpointMethods } };
 }

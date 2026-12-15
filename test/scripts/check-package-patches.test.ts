@@ -42,7 +42,6 @@ it("allows approved pnpm patches together", () => {
     ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
     ["@openclaw/crabline@0.2.0", "patches/@openclaw__crabline@0.2.0.patch"],
     ["playwright-core@1.64.1", "patches/playwright-core@1.64.1.patch"],
-    ["minizlib@3.1.0", "patches/minizlib@3.1.0.patch"],
     ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
     ["vitest@5.0.5", "patches/vitest@5.0.5.patch"],
     ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],

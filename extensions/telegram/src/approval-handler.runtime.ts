@@ -49,8 +49,6 @@ import { normalizeTelegramChatId, parseTelegramTarget } from "./targets.js";
 import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 
 const log = createSubsystemLogger("telegram/approvals");
-// Retain one origin notice across all terminal entries for an approval.
-// The finalization observer releases it after fan-out; without this lifecycle bound, ids leak.
 const terminalizedSystemAgentApprovals = new Set<string>();
 
 type ApprovalRequest = ExecApprovalRequest | PluginApprovalRequest | SystemAgentApprovalRequest;
@@ -236,8 +234,6 @@ export const telegramApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
           ? { messageThreadId: preparedTarget.messageThreadId }
           : {}),
       }).catch(() => {});
-      // Core delivery records the prompt in the receiving chat's history; a prompt in the
-      // requesting chat stays with that chat's own turn.
       const sent = await sendDurableMessageBatch({
         cfg,
         channel: "telegram",
@@ -249,7 +245,6 @@ export const telegramApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
             channelData: { telegram: { buttons: pendingPayload.buttons } },
           },
         ],
-        // A replayed prompt after a restart would carry dead approval buttons.
         skipQueue: true,
         session: buildOutboundSessionContext({
           cfg,
@@ -314,7 +309,6 @@ export const telegramApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
             messageThreadId: originThreadId,
             directMessagesTopicId: parsedOrigin?.directMessagesTopicId,
           };
-          // Wait for a later origin card before deciding whether a fallback is needed.
           const originKey = approvalTargetKey(origin);
           const needsFallback = approvalTargetKey(entry) !== originKey || editError !== undefined;
           const awaitingOrigin =

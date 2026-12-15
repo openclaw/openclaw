@@ -147,7 +147,6 @@ async function persistBindingsSnapshot(params: {
       await store.delete(entry.key);
     }
   }
-  // The persistence queue captures these records after earlier touches have settled.
   for (const record of params.bindings) {
     const key = buildThreadBindingStoreKey(record);
     await store.register(key, toPluginJsonValue(record));
@@ -189,7 +188,6 @@ export async function createMatrixThreadBindingManager(params: {
     }
     await existingEntry.manager.stop();
   }
-  // Adapter calls can run outside the Matrix plugin instance, so keep this instance's runtime.
   const runtime = getMatrixRuntime();
   const loaded = await loadBindingsFromPluginState({
     runtime,
@@ -251,7 +249,6 @@ export async function createMatrixThreadBindingManager(params: {
         );
       }
       try {
-        // Individual snapshot writes can commit before a later write fails or loses authority.
         const committed = await loadBindingsFromPluginState({
           runtime,
           accountId: params.accountId,
@@ -479,7 +476,6 @@ export async function createMatrixThreadBindingManager(params: {
             throw new Error("Matrix thread binding changed while recording activity");
           }
         };
-        // This queue owns every binding write; foreign writers are unsupported.
         const store = createThreadBindingStore({
           runtime,
           env: params.env,
@@ -580,7 +576,6 @@ export async function createMatrixThreadBindingManager(params: {
       stopPromise = (async () => {
         try {
           await persistQueue;
-          // Accepted touches may request a flush while the queue drains during stop.
           if (touchPersistPending) {
             touchPersistPending = false;
             await enqueuePersist();

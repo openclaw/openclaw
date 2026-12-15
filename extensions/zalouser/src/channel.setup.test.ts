@@ -1,4 +1,3 @@
-// Zalouser tests cover channel.setup plugin behavior.
 import { createPluginSetupWizardStatus } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { describe, expect, it } from "vitest";
 import "./zalo-js.test-mocks.js";

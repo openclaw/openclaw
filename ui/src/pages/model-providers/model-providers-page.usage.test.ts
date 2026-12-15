@@ -247,7 +247,6 @@ describe("ModelProvidersPage usage convergence", () => {
       "Loading…",
       "Signed-in account: Offline · Refresh to try again.",
     ]);
-    // Opening the pending account adds credential actions, not a second copy of the grid outcome.
     bars.querySelectorAll<HTMLButtonElement>(".model-providers__segment-name")[1]!.click();
     const expanded = () =>
       openai.querySelector('[data-profile-id="openai:two"] .model-providers__account-limits');

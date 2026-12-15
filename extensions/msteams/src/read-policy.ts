@@ -167,9 +167,6 @@ async function resolveConfiguredBotFrameworkTeamKey(
   if (stableConfiguredKeys.length === 0) {
     return undefined;
   }
-  // Bot Framework identifies a team with a channel conversation id, while
-  // Graph reads use the Entra group id. Roster membership proves the mapping
-  // without relying on the localized General channel display name.
   const token = await resolveGraphToken(cfg, { accountId });
   const channelResult = await listChannelsForTeamWithPageInfo(token, graphTeamId);
   if (channelResult.truncated) {

@@ -6,7 +6,6 @@ import type {
   ReplyToolAuthorityRoute,
 } from "../../sessions/session-controller.contracts.js";
 
-/** Only the fallback owner can establish that a new route still serves the original selection. */
 export function bindReplyFallbackSteeringRoute(params: {
   operation: ReplyOperation | undefined;
   provenance: ModelFallbackAttemptProvenance;

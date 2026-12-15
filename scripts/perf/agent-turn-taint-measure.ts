@@ -1,12 +1,3 @@
-/**
- * Measure current-turn taint lookup over 10,000 synthetic historical messages.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-turn-taint-measure.ts --mode timing --iterations 3000
- * Repeat with --mode allocation, alternating base/candidate for five pairs.
- * --owner /absolute/path/turn-taint.ts loads a saved, unchanged baseline owner.
- * Fixtures are outside measurement; results must remain true for the network
- * tail and false after the next user message. Accept lower allocation with
- * stable CPU. This measures turn setup, not per-event or Gateway performance.
- */
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";

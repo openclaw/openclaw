@@ -22,7 +22,6 @@ function item(overrides: Partial<ChatQueueItem> = {}): ChatQueueItem {
 
 describe("outbox queue codec widget-prompt compatibility", () => {
   it("loads pre-upgrade stored queue items unchanged and without the marker", () => {
-    // A payload exactly as a pre-widgetPrompt release could have stored it.
     const legacy = normalizeStoredQueueItem(baseStoredItem());
     expect(legacy).not.toBeNull();
     expect(legacy?.widgetPrompt).toBeUndefined();
@@ -40,9 +39,7 @@ describe("outbox queue codec widget-prompt compatibility", () => {
   });
 
   it("treats undefined and true as distinct delivery versions without breaking legacy comparisons", () => {
-    // Legacy items (both sides undefined) remain the same delivery version.
     expect(sameQueuedDeliveryVersion(item(), item())).toBe(true);
-    // A widget-prompt retry must not be confused with an unmarked duplicate.
     expect(sameQueuedDeliveryVersion(item(), item({ widgetPrompt: true }))).toBe(false);
     expect(
       sameQueuedDeliveryVersion(item({ widgetPrompt: true }), item({ widgetPrompt: true })),
@@ -50,8 +47,6 @@ describe("outbox queue codec widget-prompt compatibility", () => {
   });
 
   it("loads a pre-upgrade stored composer session, queue items, and drafts unchanged", () => {
-    // A stored session exactly as a pre-widgetPrompt release could have persisted
-    // it: drafts plus queued and failed rows. It must load and normalize cleanly.
     const legacySession = normalizeStoredSession({
       draft: "Unfinished draft",
       draftMentions: [],
@@ -72,8 +67,6 @@ describe("outbox queue codec widget-prompt compatibility", () => {
     for (const row of legacySession?.queue ?? []) {
       expect(row.widgetPrompt).toBeUndefined();
     }
-    // A marked item stored by the new release also round-trips through the
-    // whole stored-session path, so a reload preserves the marker for retry.
     const modernSession = normalizeStoredSession({
       queue: [baseStoredItem({ id: "marked", widgetPrompt: true })],
       updatedAt: 6,
