@@ -1025,6 +1025,7 @@ describe("session event requester origin", () => {
     principalTurn?: boolean;
     unattested?: true;
     inheritedEligible?: true;
+    narrowed?: true;
   };
 
   async function withCaller<T>(
@@ -1036,6 +1037,7 @@ describe("session event requester origin", () => {
       inherited,
       unattested,
       inheritedEligible,
+      narrowed,
     }: OriginOpts,
     run: () => Promise<T> | T,
   ): Promise<T> {
@@ -1055,6 +1057,7 @@ describe("session event requester origin", () => {
           sessionKey: callerKey,
           requesterOrigin: origin,
           ...(unattested ? {} : { sessionEventSteerEligible: true as const }),
+          ...(narrowed ? { sessionEventSteerNarrowed: () => true } : {}),
           operationalRunInstance: runId ? createOperationalRunInstanceRef(runId) : undefined,
         },
         run,
@@ -1076,6 +1079,19 @@ describe("session event requester origin", () => {
         runId: "w1",
         inherited: alice,
         inheritedEligible: true,
+        origin: noConv,
+        principalTurn: false,
+      },
+      alice,
+    ],
+    [
+      "chained wake after the current turn narrowed tools stays ineligible",
+      {
+        runId: "w4",
+        inherited: alice,
+        inheritedEligible: true,
+        narrowed: true,
+        unattested: true,
         origin: noConv,
         principalTurn: false,
       },
@@ -1138,7 +1154,8 @@ describe("session event requester origin", () => {
       const call = dispatch.mock.calls[0]?.[0];
       expect(call?.replyOptions?.internalEventExecution?.requesterOrigin).toEqual(expectedOrigin);
       const expectedEligible =
-        expectedOrigin && (opts.inherited ? opts.inheritedEligible : !opts.unattested);
+        expectedOrigin &&
+        (opts.inherited ? opts.inheritedEligible && !opts.narrowed : !opts.unattested);
       expect(call?.replyOptions?.internalEventExecution?.requesterSteerEligible).toBe(
         expectedEligible ? true : undefined,
       );

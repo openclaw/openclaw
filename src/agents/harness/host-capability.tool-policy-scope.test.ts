@@ -126,3 +126,35 @@ it.for([
     expect(identity?.sessionEventSteerEligible).toBe(eligible);
   },
 );
+
+it.for([
+  { name: "no hook allowlist", steerEligible: false, toolsAllow: undefined, narrowed: undefined },
+  {
+    name: "a wildcard hook allowlist",
+    steerEligible: false,
+    toolsAllow: ["*"],
+    narrowed: undefined,
+  },
+  {
+    name: "a narrowing hook allowlist",
+    steerEligible: false,
+    toolsAllow: ["file_fetch"],
+    narrowed: true,
+  },
+  {
+    name: "a narrowing hook allowlist on an eligible turn",
+    steerEligible: true,
+    toolsAllow: ["file_fetch"],
+    narrowed: true,
+  },
+] as const)(
+  "reports prompt narrowing to chained wakes with $name",
+  async ({ steerEligible, toolsAllow, narrowed }) => {
+    const identity = await observeHostTool(
+      "conversation",
+      steerEligible,
+      toolsAllow ? { toolsAllow: [...toolsAllow] } : {},
+    );
+    expect(identity?.sessionEventSteerNarrowed).toBe(narrowed);
+  },
+);

@@ -328,6 +328,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       swarmCollector: attempt.swarmCollector,
       policy,
     }),
+    narrowed: false,
   };
   const computerAllowed =
     shouldConstructTools &&
@@ -416,6 +417,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         ...(sessionEventSteerEligibility.eligible
           ? { sessionEventSteerEligible: () => sessionEventSteerEligibility.eligible }
           : {}),
+        sessionEventSteerNarrowed: () => sessionEventSteerEligibility.narrowed,
         ...buildConversationContext(),
         toolBindings: {
           ...attempt.toolBindings,
@@ -568,6 +570,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       settleSessionEventSteerEligibility: (promptToolsAllow: string[] | undefined) => {
         if (promptToolsAllowRestrictsTools(promptToolsAllow)) {
           sessionEventSteerEligibility.eligible = false;
+          sessionEventSteerEligibility.narrowed = true;
         }
       },
       bindRunAbortDeadline: (source: () => number | undefined) => {

@@ -74,6 +74,7 @@ type GatewayToolCallerIdentity = {
   sessionEventToolsAllowSessionScoped?: true;
   sessionEventToolsAllowHostPrepared?: true;
   sessionEventSteerEligible?: true | (() => boolean);
+  sessionEventSteerNarrowed?: true | (() => boolean);
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   sessionEventDelivery?: false;
   sessionEventModel?: ModelRef;
@@ -221,6 +222,13 @@ export function resolveGatewayToolCallerSteerEligible(
 ): true | undefined {
   const eligible = caller?.sessionEventSteerEligible;
   return (typeof eligible === "function" ? eligible() : eligible) ? true : undefined;
+}
+
+export function resolveGatewayToolCallerSteerNarrowed(
+  caller?: Pick<GatewayToolCallerIdentity, "sessionEventSteerNarrowed">,
+): true | undefined {
+  const narrowed = caller?.sessionEventSteerNarrowed;
+  return (typeof narrowed === "function" ? narrowed() : narrowed) ? true : undefined;
 }
 
 export function getGatewayToolCallerIdentity(): GatewayToolCallerIdentity | undefined {
@@ -517,6 +525,9 @@ export async function withGatewayToolCallerIdentity<T>(
           sessionEventSteerEligible: resolveGatewayToolCallerSteerEligible(inheritedOwner),
         },
       ),
+      sessionEventSteerNarrowed:
+        resolveGatewayToolCallerSteerNarrowed(identity) ??
+        resolveGatewayToolCallerSteerNarrowed(inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
       workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),
       workspacePublicationRunId: inheritedValue("workspacePublicationRunId"),

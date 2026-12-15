@@ -105,7 +105,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const attempt = params.attempt;
   const readToolPolicyConfig = captureHostToolPolicyConfigReader(attempt);
   let toolPolicyScope: "conversation" | "turn" | undefined;
-  const sessionEventSteerEligibility = { eligible: false };
+  const sessionEventSteerEligibility = { eligible: false, narrowed: false };
   const prepareContinuationRetryCount = attempt.prepareContinuationRetryCount;
   const requestCustody = captureExecRequestCustody(attempt);
   const runtimePluginToolGrant = attempt.runtimePluginToolGrant
@@ -461,6 +461,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         sessionEventSteerEligible: sessionEventSteerEligibility.eligible
           ? () => sessionEventSteerEligibility.eligible
           : undefined,
+        sessionEventSteerNarrowed: () => sessionEventSteerEligibility.narrowed,
         skillsSnapshot: options?.skillsSnapshot ?? skillsSnapshot,
         installedSkills: getInstalledSkills(
           effectiveOptions.sandbox,
@@ -725,6 +726,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     setToolPolicyScope: (scope: "conversation" | "turn" | undefined, steerEligible?: boolean) => {
       toolPolicyScope = scope;
       sessionEventSteerEligibility.eligible = scope === "conversation" && steerEligible === true;
+      sessionEventSteerEligibility.narrowed = false;
     },
     runWithScope: async <T>(run: () => Promise<T>) => {
       const preparedCaller = getGatewayToolCallerIdentity();
@@ -752,6 +754,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
             runWithPromptToolNarrowingSettlement((promptToolsAllow) => {
               if (promptToolsAllowRestrictsTools(promptToolsAllow)) {
                 sessionEventSteerEligibility.eligible = false;
+                sessionEventSteerEligibility.narrowed = true;
               }
             }, run),
         );

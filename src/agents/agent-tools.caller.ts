@@ -73,6 +73,9 @@ export function createCodingToolsGatewayCaller(params: {
           ...(options.sessionEventSteerEligible
             ? { sessionEventSteerEligible: options.sessionEventSteerEligible }
             : {}),
+          ...(options.sessionEventSteerNarrowed
+            ? { sessionEventSteerNarrowed: options.sessionEventSteerNarrowed }
+            : {}),
           sessionEventSettings: params.sessionEventSourcePolicy?.settings ?? {
             permissionMode: options.pluginExecutionAuthority?.participationCeiling
               ? options.sessionPermissionPolicy?.sourceMode
