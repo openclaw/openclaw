@@ -263,11 +263,9 @@ describe("shared model saturation guards", () => {
 
   it("leaves a primary refused by its explicit auth order to the runner (#194689)", () => {
     const backupProvider = `${provider}-backup`;
-    // No `auth: "api-key"`: a required provider key bypasses the profile order.
     const { auth: _requiredAuth, ...inferredAuth } = cfg.models.providers[provider];
     const authConfig: OpenClawConfig = {
       ...cfg,
-      // Declared but never stored, like the reporter's terminally failed profile.
       auth: {
         profiles: { [`${provider}:revoked`]: { provider, mode: "api_key" } },
         order: { [provider]: [`${provider}:revoked`] },
@@ -286,9 +284,39 @@ describe("shared model saturation guards", () => {
       manifestPlugins: [],
     });
     const routed = prepareModelFallbackRateLimit(chain, { cfg: authConfig, authStore: null });
-    // Demoting it here would skip the runner's failure record and "Model switched" notice.
     expect(routed.candidates.map(({ model }) => model)).toEqual(["primary", "backup"]);
     expect(routed.attempts).toEqual([]);
+  });
+
+  it("gives the working backup the final wait when only refused logins follow it (#194689)", () => {
+    const backupProvider = `${provider}-backup`;
+    const { auth: _requiredAuth, ...inferredAuth } = cfg.models.providers[provider];
+    const authConfig: OpenClawConfig = {
+      ...cfg,
+      auth: {
+        profiles: { [`${provider}:revoked`]: { provider, mode: "api_key" } },
+        order: { [provider]: [`${provider}:revoked`] },
+      },
+      agents: {
+        defaults: {
+          model: {
+            primary: `${provider}/primary`,
+            fallbacks: [`${backupProvider}/backup`, `${provider}/last`],
+          },
+        },
+      },
+      models: { providers: { [provider]: inferredAuth, [backupProvider]: inferredAuth } },
+    };
+    const chain = resolveModelCandidateChain({
+      cfg: authConfig,
+      provider,
+      model: "primary",
+      manifestPlugins: [],
+    });
+    const routed = prepareModelFallbackRateLimit(chain, { cfg: authConfig, authStore: null });
+    expect(routed.candidates.map(({ model }) => model)).toEqual(["primary", "backup", "last"]);
+    expect(routed.isFinalAttempt(routed.candidates, 0, new Set())).toBe(false);
+    expect(routed.isFinalAttempt(routed.candidates, 1, new Set())).toBe(true);
   });
 });
 
@@ -320,6 +348,5 @@ it("rechecks a fallback refused for an unusable saved login on the next turn (#1
     });
   await turn();
   await turn();
-  // Fixing the order takes effect on the next turn instead of after the skip window.
   expect(run.mock.calls.filter(([, model]) => model === "backup")).toHaveLength(2);
 });

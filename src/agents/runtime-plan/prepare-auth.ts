@@ -632,8 +632,6 @@ export function prepareAgentRuntimeAuth(
       });
     }
     if (decision.reason === "explicit-order") {
-      // A local refusal, not a provider response: no HTTP status, and the saved-login code keeps
-      // its copy and lets fallback owners (turns and compaction) move to the next model.
       return new FailoverError(decision.message, {
         reason: "auth",
         code: "selected_auth_profile_unavailable",

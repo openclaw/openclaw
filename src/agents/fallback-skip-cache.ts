@@ -67,7 +67,6 @@ function pruneAllExpired(now: number): void {
   }
 }
 
-/** Auth failures are remembered; a saved-login refusal reflects current config, so each turn rechecks it. */
 export function cachesAuthFailureSkip(error: { reason: string; code?: string }): boolean {
   return (
     (error.reason === "auth" || error.reason === "auth_permanent") &&
