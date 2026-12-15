@@ -5,6 +5,19 @@ import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { resolveCronPayloadOutcome } from "./helpers.js";
 
 describe("cron delivery outcomes", () => {
+  it("keeps an intentional silent parent silent when it only has a speed notice", () => {
+    const notice = {
+      text: "Fast isn't available for fixture; using Standard.",
+      isFallbackNotice: true,
+    };
+    const result = resolveCronPayloadOutcome({
+      payloads: [notice],
+      terminalReplyDisposition: "silent",
+    });
+    expect(result.deliveryDisposition.kind).toBe("empty");
+    expect(result.deliveryPayloads).toEqual([notice]);
+    expect(result.synthesizedText).toBeUndefined();
+  });
   it.each([false, true])(
     "keeps speed notices with the actual terminal result (failed=%s)",
     (failed) => {

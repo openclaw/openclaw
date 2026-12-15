@@ -276,6 +276,7 @@ export type CodexTurnStartParams = JsonObject & {
   approvalsReviewer?: CodexApprovalsReviewer | null;
   sandboxPolicy?: CodexSandboxPolicy;
   serviceTier?: CodexServiceTier | null;
+  serviceTierForTurn?: "ultrafast" | "priority" | "default";
   effort?: string | null;
   outputSchema?: JsonObject;
   personality?: CodexPersonality | null;

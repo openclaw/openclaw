@@ -224,6 +224,24 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     );
   });
 
+  it("keeps a notice-only silent cron parent in child collection", async () => {
+    await useRealOutcome();
+    const notice = {
+      text: "Fast isn't available for fixture; using Standard.",
+      isFallbackNotice: true,
+    };
+    mockChildRun([notice], true, { terminalReply: { disposition: "silent" } });
+    mockDelivery({});
+    await runTurn();
+    expect(harness.dispatchCronDeliveryMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        spawnOnlyHandoff: true,
+        deliveryPayloads: [notice],
+        synthesizedText: undefined,
+      }),
+    );
+  });
+
   it.each([
     { child: "failed", collected: true, handoff: false },
     { child: "running", collected: true, handoff: true },

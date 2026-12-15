@@ -1,3 +1,4 @@
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { createCodexAttemptPreparationTiming } from "./attempt-preparation-timing.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
@@ -150,6 +151,13 @@ export async function runCodexAppServerAttempt(
             try {
               try {
                 await activeTurn.ready;
+                if (turnStart.speedFallback) {
+                  try {
+                    await params.onSpeedFallback?.(turnStart.speedFallback);
+                  } catch {
+                    embeddedAgentLog.warn("Speed fallback notice delivery failed.");
+                  }
+                }
                 finalizedResult = await finalizeCodexAttempt(
                   startedResources,
                   turnRuntime,

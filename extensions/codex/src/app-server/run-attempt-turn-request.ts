@@ -21,6 +21,7 @@ import {
   createCodexModelCallDiagnosticEmitter,
   utf8JsonByteLength,
 } from "./attempt-diagnostics.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import { codexPreparedInferenceApi } from "./auth-types.js";
 import {
@@ -74,6 +75,7 @@ const accessProgramLabels = {
 export type CodexStartedTurn = {
   turn: CodexTurnStartResponse;
   upstreamUserText: string;
+  speedFallback?: Parameters<NonNullable<CodexRunAttemptParams["onSpeedFallback"]>>[0];
 };
 
 export async function prepareCodexAttemptTurnRequest(
@@ -484,6 +486,7 @@ export async function prepareCodexAttemptTurnRequest(
       },
     });
     let acceptedTurnId: string | undefined;
+    let speedFallback: CodexStartedTurn["speedFallback"];
     const upstreamUserText = turnStartParams.input
       .flatMap((item) => (item.type === "text" ? [item.text] : []))
       .join("\n");
@@ -516,9 +519,11 @@ export async function prepareCodexAttemptTurnRequest(
         if (timeoutMs <= 0) {
           throw new Error("codex app-server turn/start timed out before speed fallback");
         }
-        turnStartParams.serviceTier = tier;
-        connection.mutable.pluginAppServer = { ...turnAppServer, serviceTier: tier };
-        return turnClient.request("turn/start", turnStartParams, {
+        const requestParams =
+          tier === serviceTier
+            ? turnStartParams
+            : { ...turnStartParams, serviceTierForTurn: tier ?? "default" };
+        return turnClient.request("turn/start", requestParams, {
           timeoutMs,
           signal: runAbortController.signal,
           withCurrent: (write) =>
@@ -546,7 +551,9 @@ export async function prepareCodexAttemptTurnRequest(
               provider: modelProvider ?? params.provider,
               model: turnStartParams.model ?? params.modelId,
               signal: runAbortController.signal,
-              onFallback: params.onSpeedFallback,
+              onFallback: (notice) => {
+                speedFallback = notice;
+              },
               request: requestTurn,
             })
           : await requestTurn(serviceTier),
@@ -595,7 +602,7 @@ export async function prepareCodexAttemptTurnRequest(
           signal: runAbortController.signal,
         });
       }
-      return { turn: startedTurn, upstreamUserText };
+      return { turn: startedTurn, upstreamUserText, speedFallback };
     } catch (error) {
       if (acceptedTurnId || isCodexAppServerIndeterminateRequestCancellationError(error)) {
         try {
@@ -611,6 +618,13 @@ export async function prepareCodexAttemptTurnRequest(
         }
       } else {
         await activeTurnRoute.cancelTurn();
+      }
+      if (speedFallback) {
+        try {
+          await params.onSpeedFallback?.(speedFallback);
+        } catch {
+          embeddedAgentLog.warn("Speed fallback notice delivery failed.");
+        }
       }
       if (params.providerReviewAcknowledgment) {
         // oxlint-disable-next-line preserve-caught-error -- Native RPC errors can contain the submitted steer; continuation diagnostics must stay generic.

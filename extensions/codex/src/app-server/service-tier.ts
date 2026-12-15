@@ -4,7 +4,6 @@ import {
   isUnsupportedRequestSpeed,
   runWithSpeedFallback,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
-import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexAppServerClient } from "./client.js";
 import { listAllCodexAppServerModels } from "./models.js";
 import type { CodexServiceTier } from "./protocol.js";
@@ -106,13 +105,6 @@ export async function requestCodexWithSpeedFallback<T>(params: {
   const advertised = resolveSupportedRequestSpeeds({ serviceTiers: params.supportedServiceTiers });
   return runWithSpeedFallback({
     ...params,
-    onFallback: async (notice) => {
-      try {
-        await params.onFallback?.(notice);
-      } catch {
-        embeddedAgentLog.warn("Speed fallback notice delivery failed.");
-      }
-    },
     supported: candidates?.filter((speed) => advertised?.includes(speed) !== false),
     isRejection: (error, speed) =>
       error instanceof CodexAppServerRpcError &&

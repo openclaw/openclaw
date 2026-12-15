@@ -69,8 +69,10 @@ export async function dispatchCronDelivery(
     outputText = synthesizedText;
     summary = pickSummaryFromOutput(synthesizedText) ?? summary;
     deliveryPayloads = [
-      ...deliveryPayloads.filter((payload) =>
-        hasOutboundReplyContent({ ...payload, text: undefined }, { trimText: true }),
+      ...deliveryPayloads.filter(
+        (payload) =>
+          payload.isFallbackNotice ||
+          hasOutboundReplyContent({ ...payload, text: undefined }, { trimText: true }),
       ),
       { text: synthesizedText },
     ];
@@ -263,7 +265,11 @@ export async function dispatchCronDelivery(
     if (child.finalReply) {
       adoptChild(child.finalReply);
     }
-    if (params.spawnOnlyHandoff && !synthesizedText?.trim() && deliveryPayloads.length === 0) {
+    if (
+      params.spawnOnlyHandoff &&
+      !synthesizedText?.trim() &&
+      deliveryPayloads.every((payload) => payload.isFallbackNotice)
+    ) {
       deliveryAttempted = true;
       return finish({
         kind: "error",

@@ -388,9 +388,10 @@ export async function finalizeCronRun(params: {
   const spawnOnlyHandoff =
     acceptedSessionSpawn &&
     (quietResponse ||
-      (deliveryPayloads.length === 0 && normalizeOptionalString(synthesizedText) === undefined));
+      (deliveryPayloads.every((payload) => payload.isFallbackNotice) &&
+        normalizeOptionalString(synthesizedText) === undefined));
   if (spawnOnlyHandoff && quietResponse) {
-    deliveryPayloads = [];
+    deliveryPayloads = deliveryPayloads.filter((payload) => payload.isFallbackNotice);
     synthesizedText = undefined;
     summary = undefined;
     outputText = undefined;

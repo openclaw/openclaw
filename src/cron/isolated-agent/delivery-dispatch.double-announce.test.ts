@@ -457,6 +457,40 @@ describe("dispatchCronDelivery", () => {
     expect(deliverOutboundPayloads).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "retains a speed notice without replacing the accepted child result (reply=%s)",
+    async (hasReply) => {
+      const notice = "Fast isn't available for fixture; using Standard.";
+      const childReply = "Collected child result.";
+      descendants.mockReset().mockResolvedValue(false);
+      childResult.mockResolvedValue(hasReply ? { reply: childReply } : {});
+      const params = emptyParams(true);
+      params.deliveryPayloads = [{ text: notice, isFallbackNotice: true }];
+      const state = await dispatchCronDelivery(params);
+      if (hasReply) {
+        expectDeliveryCall(0, {
+          payloads: [
+            expect.objectContaining({
+              text: expect.stringContaining(notice),
+              isFallbackNotice: true,
+            }),
+            expect.objectContaining({ text: expect.stringContaining(childReply) }),
+          ],
+        });
+        expect(state).toMatchObject({ delivered: true, outputText: childReply });
+      } else {
+        expect(state).toMatchObject({
+          disposition: {
+            kind: "error",
+            error: "cron child-session handoff completed without a final assistant payload",
+          },
+          delivered: false,
+        });
+        expect(deliverOutboundPayloads).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   describe("spawn-only handoff settlement", () => {
     const childReply = "[blocked] Unable to execute the command: no shell tool.";
     let runStartedAt = 0;

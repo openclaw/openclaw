@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import { requireCodexThreadForkSettings } from "./client-fork-settings.js";
 import { createModelFixture } from "./model-fixture.test-support.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
@@ -329,7 +330,11 @@ export function registerCodexFastModeTests({
           };
         }
         if (method === "turn/start") {
-          const tier = (request as { serviceTier?: string | null }).serviceTier;
+          const fields = request as { serviceTier?: string | null; serviceTierForTurn?: string };
+          const tier =
+            fields.serviceTierForTurn === "default"
+              ? null
+              : (fields.serviceTierForTurn ?? fields.serviceTier);
           tiers.push(tier);
           if (tier) {
             throw new CodexAppServerRpcError(
@@ -354,6 +359,85 @@ export function registerCodexFastModeTests({
       );
     },
   );
+
+  it.each(["priority", "default"] as const)(
+    "keeps a native %s retry local to its turn",
+    async (selected) => {
+      const { sessionFile, workspaceDir } = createRunPaths();
+      const requests: Array<{ serviceTier?: string | null; serviceTierForTurn?: string }> = [];
+      const harness = createStartedThreadHarness(async (method, request) => {
+        if (method === "model/list") {
+          return { data: [fastModeModel(true)] };
+        }
+        if (method === "turn/start") {
+          const fields = request as { serviceTier?: string | null; serviceTierForTurn?: string };
+          requests.push({ ...fields });
+          const tier = fields.serviceTierForTurn ?? fields.serviceTier ?? "default";
+          if (tier !== selected) {
+            throw new CodexAppServerRpcError(
+              { code: -32602, message: `serviceTier ${tier} is not supported` },
+              "turn/start",
+            );
+          }
+        }
+        return undefined;
+      });
+      const params = createParams(sessionFile, workspaceDir);
+      params.fastMode = "ultrafast";
+      const run = runCodexAppServerAttempt(params);
+      await run.waitForTurnAccepted();
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await run;
+      expect(requests.map(({ serviceTier }) => serviceTier)).toEqual(
+        selected === "priority"
+          ? ["ultrafast", "ultrafast"]
+          : ["ultrafast", "ultrafast", "ultrafast"],
+      );
+      expect(requests.map(({ serviceTierForTurn }) => serviceTierForTurn)).toEqual(
+        selected === "priority" ? [undefined, "priority"] : [undefined, "priority", "default"],
+      );
+      expect(requireCodexThreadForkSettings(harness.client, "thread-1").turn.serviceTier).toBe(
+        "ultrafast",
+      );
+    },
+  );
+
+  it("binds an accepted native turn before awaiting its speed notice", async () => {
+    const { sessionFile, workspaceDir } = createRunPaths();
+    const harness = createStartedThreadHarness(async (method) =>
+      method === "model/list" ? { data: [fastModeModel(false)] } : undefined,
+    );
+    const entered = Promise.withResolvers<void>();
+    const recorded = Promise.withResolvers<void>();
+    let accepted = false;
+    let acceptedAtNotice = false;
+    const params = createParams(sessionFile, workspaceDir);
+    params.fastMode = "ultrafast";
+    params.onExecutionPhase = ({ phase }) => {
+      accepted ||= phase === "turn_accepted";
+    };
+    params.onSpeedFallback = async () => {
+      acceptedAtNotice = accepted;
+      entered.resolve();
+      await recorded.promise;
+    };
+    const run = runCodexAppServerAttempt(params);
+    await entered.promise;
+    try {
+      expect(acceptedAtNotice).toBe(true);
+      await run.waitForTurnAccepted();
+      for (let index = 0; index < 300; index += 1) {
+        await harness.notify({
+          method: "item/agentMessage/delta",
+          params: { threadId: "thread-1", turnId: "turn-1", itemId: "message-1", delta: "x" },
+        });
+      }
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    } finally {
+      recorded.resolve();
+    }
+    expect(readAttemptTerminal(await run).promptError).toBeNull();
+  });
 
   it("surfaces a native tier rejection after acceptance without replaying the turn", async () => {
     const { sessionFile, workspaceDir } = createRunPaths();

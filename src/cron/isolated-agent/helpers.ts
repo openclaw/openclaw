@@ -294,9 +294,7 @@ export function resolveCronPayloadOutcome(input: {
     synthesizedText: fatalDeliveryText ?? synthesizedText,
     deliveryPayload: fatalDeliveryPayload ?? deliveryPayload,
     deliveryPayloads: [...fallbackNotices, ...delivery.deliveryPayloads],
-    deliveryDisposition: fallbackNotices.length
-      ? { kind: "visible" }
-      : delivery.deliveryDisposition,
+    deliveryDisposition: delivery.deliveryDisposition,
     deliveryPayloadHasStructuredContent: fatalDeliveryPayload
       ? false
       : deliveryPayloadHasStructuredContent,
