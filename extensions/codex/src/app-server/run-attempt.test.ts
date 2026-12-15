@@ -1561,7 +1561,8 @@ describe("runCodexAppServerAttempt", () => {
     expect(canonicalPlan).toHaveLength(50);
     expect(canonicalPlan.at(-1)?.step).toBe("Native step 49");
     expect(canonicalPlan[0]?.status).toBe("in_progress");
-    expect(canonicalPlan[1]?.status).toBe("pending");
+    expect(canonicalPlan[1]?.status).toBe("in_progress");
+    expect(canonicalPlan[2]?.status).toBe("pending");
     const firstStep = canonicalPlan[0]?.step;
     expect(
       Buffer.byteLength(typeof firstStep === "string" ? firstStep : "", "utf8"),
