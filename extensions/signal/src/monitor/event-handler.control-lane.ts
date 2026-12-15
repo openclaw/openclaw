@@ -10,7 +10,7 @@ import {
 } from "openclaw/plugin-sdk/command-auth-native";
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type { SignalSender } from "../identity.js";
+import { formatSignalSenderAliasIds, type SignalSender } from "../identity.js";
 import type { SignalIngressLifecycle } from "./event-handler.types.js";
 
 export type SignalInboundEntry = {
@@ -76,7 +76,9 @@ export function resolveSignalInboundDebounceKey(
   if (!conversationId || !entry.senderPeerId) {
     return null;
   }
-  return `signal:${accountId}:${conversationId}:${entry.senderPeerId}`;
+  // Messages with different sender id sets never share a batch, so each keeps its own tool policy.
+  const senderIds = [entry.senderPeerId, ...(formatSignalSenderAliasIds(entry.sender) ?? [])];
+  return `signal:${accountId}:${conversationId}:${senderIds.join(",")}`;
 }
 
 function resolveSignalInboundConversationKey(

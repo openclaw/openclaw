@@ -5,6 +5,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { expect, it, vi } from "vitest";
 import { createWebOnMessageHandler } from "./auto-reply/monitor/on-message.js";
+import { getIdentityAliasIds } from "./identity.js";
 import { createWhatsAppDurableInboundQueue } from "./inbound/durable-receive.js";
 import { resolveWhatsAppIngressLifecycle } from "./inbound/ingress-lifecycle.js";
 import {
@@ -629,6 +630,46 @@ it("delivers shared contacts and ad referrals with follow-up text in the same ba
       },
     },
   ]);
+});
+
+it.each([
+  [
+    "keeps a LID-aliased message out of a later phone-only batch",
+    undefined,
+    [
+      ["first", true],
+      ["second", false],
+    ],
+  ],
+  ["still combines a same-identity burst", "777@lid", [["first\nsecond", true]]],
+])("debounce %s", async (_label, secondAlternate, expected) => {
+  const onMessage = vi.fn<InboxOnMessage>(async () => {});
+  const secondPrepared = createDeferred<void>();
+  const { listener, sock } = await startInboxMonitor(onMessage, {
+    debounceMs: 60_000,
+    shouldDebounce: (message) => {
+      if (message.event.id === "second") {
+        secondPrepared.resolve();
+      }
+      return true;
+    },
+  });
+  const first = groupMessage("first", "first", 0, "999");
+  Object.assign(first.key, { participantAlt: "777@lid" });
+  const second = groupMessage("second", "second", 1, "999");
+  Object.assign(second.key, secondAlternate ? { participantAlt: secondAlternate } : {});
+  try {
+    sock.ev.emit("messages.upsert", { type: "notify", messages: [first, second] });
+    await secondPrepared.promise;
+  } finally {
+    await listener.close();
+  }
+  expect(
+    onMessage.mock.calls.map(([message]) => [
+      message.payload.body,
+      getIdentityAliasIds(message.platform.sender)?.includes("777@lid") ?? false,
+    ]),
+  ).toEqual(expected);
 });
 
 it("updates WhatsApp timing and drains batches enabled after socket attachment", async () => {

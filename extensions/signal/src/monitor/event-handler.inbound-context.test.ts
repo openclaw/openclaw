@@ -1052,6 +1052,44 @@ describe("signal createSignalEventHandler inbound context", () => {
     ).toEqual({ deny: ["exec"] });
   });
 
+  const aliasUuid = "123e4567-e89b-12d3-a456-426614174000";
+  it.each([
+    ["keeps a UUID-aliased message out of a later number-only batch", null, ["first", "second"]],
+    ["still combines a same-identity burst", aliasUuid, ["first\nsecond"]],
+  ])("debounce %s", async (_label, secondUuid, bodies) => {
+    vi.useFakeTimers();
+    const uuid = aliasUuid;
+    const cfg = createDirectConfig({
+      messages: { inbound: { debounceMs: 10 } },
+      signal: {
+        groups: { g1: { toolsBySender: { [`id:uuid:${uuid}`]: { deny: ["exec"] } } } },
+      },
+    });
+    const handler = createTestHandler({ cfg });
+    try {
+      const sourceNumber = "+15550001111";
+      await receiveGroupMessage(handler, "first", {}, { sourceNumber, sourceUuid: uuid });
+      await receiveGroupMessage(handler, "second", {}, { sourceNumber, sourceUuid: secondUuid });
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.waitFor(() => {
+        expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(bodies.length);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const contexts = dispatchInboundMessageMock.mock.calls.map(([params]) => params.ctx);
+    expect(contexts.map((context) => context.CommandBody)).toEqual(bodies);
+    expect(
+      resolveChannelGroupToolsPolicy({
+        cfg,
+        channel: "signal",
+        groupId: "g1",
+        senderId: contexts[0]?.SenderId,
+        senderAliases: contexts[0]?.SenderAliases,
+      }),
+    ).toEqual({ deny: ["exec"] });
+  });
+
   it("drops sync envelopes when syncMessage is present but null", async () => {
     const handler = createTestHandler({ cfg: createDirectConfig() });
 
