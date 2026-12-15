@@ -1,4 +1,6 @@
+import { lookup } from "node:dns/promises";
 import { existsSync, readFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { userInfo } from "node:os";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -43,7 +45,9 @@ type LaunchContext = {
   command: string;
   args: string[];
   cwd?: string;
-  useLoopbackHealth?: (listeners: string[]) => void;
+  baseUrl?: string;
+  healthUrl?: string;
+  resolveHost?: (hostname: string) => Promise<readonly { address: string }[]>;
   getEnv: (name: string) => string | undefined;
 };
 
@@ -63,6 +67,7 @@ function nativePolicy({ getEnv, cwd }: LaunchContext) {
       ? [getEnv("PROGRAMDATA"), getEnv("APPDATA")]
       : ["/etc", getEnv("XDG_CONFIG_HOME") || accountConfigDir(getEnv("HOME"))];
   let host: string | undefined;
+  let port: string | undefined;
   for (const root of roots) {
     if (!root) {
       continue;
@@ -72,7 +77,13 @@ function nativePolicy({ getEnv, cwd }: LaunchContext) {
       continue;
     }
     let section = "default";
-    type Policy = { envHost?: string; host?: string; explicit?: boolean };
+    type Policy = {
+      port?: string;
+      envPort?: string;
+      envHost?: string;
+      host?: string;
+      explicit?: boolean;
+    };
     const sections: Record<"default" | "*", Policy> = { default: {}, "*": {} };
     for (const raw of readFileSync(file, "utf8").split(/[\r\n]/u)) {
       const line = raw.split(/[;#]/u, 1)[0]?.trim() ?? "";
@@ -93,6 +104,8 @@ function nativePolicy({ getEnv, cwd }: LaunchContext) {
       const key = line.slice(0, index).trim();
       if (key === "cors-origins" || key === "LLAMA_ARG_CORS_ORIGINS") {
         sections[section].explicit = true;
+      } else if (key === "port" || key === "LLAMA_ARG_PORT") {
+        sections[section][key === "port" ? "port" : "envPort"] = line.slice(index + 1).trim();
       } else if (key === "host" || key === "LLAMA_ARG_HOST") {
         // b12774 iterates sorted keys, so host wins over LLAMA_ARG_HOST in either file order.
         sections[section][key === "host" ? "host" : "envHost"] = line.slice(index + 1).trim();
@@ -101,6 +114,12 @@ function nativePolicy({ getEnv, cwd }: LaunchContext) {
     if (sections.default.explicit || sections["*"].explicit) {
       return { explicit: true };
     }
+    port =
+      sections.default.port ??
+      sections.default.envPort ??
+      sections["*"].port ??
+      sections["*"].envPort ??
+      port;
     host =
       sections.default.host ??
       sections.default.envHost ??
@@ -108,7 +127,7 @@ function nativePolicy({ getEnv, cwd }: LaunchContext) {
       sections["*"].envHost ??
       host;
   }
-  return { explicit: false, host };
+  return { explicit: false, host, port };
 }
 
 // Match b12774 parse_csv_row and the host handler's empty-field filtering.
@@ -136,7 +155,39 @@ function listeners(value: string) {
   return result.filter(Boolean);
 }
 
-export function resolveLocalServiceArgs(ctx: LaunchContext): string[] {
+// b12774 checks Host against the authority of each entry, but compares
+// Origin against the entire entry. A non-web scheme admits a native Host
+// without granting either HTTP or HTTPS cross-origin access. Recheck on pin changes.
+async function nativeAliasPolicy(ctx: LaunchContext, hosts: string[], port: number) {
+  const entries = new Set<string>();
+  const resolve = ctx.resolveHost ?? ((name: string) => lookup(name, { all: true }));
+  for (const raw of new Set([ctx.baseUrl, ctx.healthUrl])) {
+    const url = raw ? URL.parse(raw) : null;
+    if (
+      !url ||
+      !["http:", "https:"].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      Number(url.port || (url.protocol === "https:" ? 443 : 80)) !== port ||
+      url.hostname === "localhost" ||
+      isIP(url.hostname) ||
+      !/^[a-z0-9._-]+$/iu.test(url.hostname)
+    ) {
+      continue;
+    }
+    const addresses = await resolve(url.hostname).catch(() => []);
+    if (
+      addresses.length &&
+      addresses.every(({ address }) => isLoopbackHost(address)) &&
+      addresses.some(({ address }) => hosts.includes(address) || hosts.includes("localhost"))
+    ) {
+      entries.add("openclaw-native://" + url.host);
+    }
+  }
+  return [...entries].join(",") || "localhost";
+}
+
+export async function resolveLocalServiceArgs(ctx: LaunchContext): Promise<string[]> {
   const { command, args, getEnv } = ctx;
   if (
     !findManagedLlamaServerAsset(command) ||
@@ -149,8 +200,14 @@ export function resolveLocalServiceArgs(ctx: LaunchContext): string[] {
   if (native.explicit) {
     return args;
   }
+  let port = getEnv("LLAMA_ARG_PORT") ?? native.port ?? "8080";
   let host = getEnv("LLAMA_ARG_HOST") ?? native.host ?? "127.0.0.1";
   for (const [i, arg] of args.entries()) {
+    if (arg === "--port") {
+      port = args[i + 1] ?? "";
+    } else if (arg.startsWith("--port=")) {
+      port = arg.slice(7);
+    }
     if (arg === "--host") {
       host = args[i + 1] ?? "";
     } else if (arg.startsWith("--host=")) {
@@ -161,6 +218,5 @@ export function resolveLocalServiceArgs(ctx: LaunchContext): string[] {
   if (!hosts.length || !hosts.every((listener) => isLoopbackHost(listener))) {
     return args;
   }
-  ctx.useLoopbackHealth?.(hosts);
-  return [...args, "--cors-origins", "localhost"];
+  return [...args, "--cors-origins", await nativeAliasPolicy(ctx, hosts, Number(port))];
 }

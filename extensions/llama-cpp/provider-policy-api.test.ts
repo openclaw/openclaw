@@ -53,7 +53,7 @@ describe("saved managed server launch policy", () => {
     args: ["--host", "127.0.0.1", "--port", "19432", "--models-preset", "/fixture/models.ini"],
     env: { FLAG: "1" },
   });
-  it("reloads saved models without persisting a launch default across Gateway environments", () => {
+  it("reloads saved models without persisting a launch default across Gateway environments", async () => {
     const saved = JSON.stringify({
       models: [{ id: "custom", params: { modelPath: "/fixture/model.gguf" } }],
       localService: managed(),
@@ -63,25 +63,25 @@ describe("saved managed server launch policy", () => {
       localService: ReturnType<typeof managed>;
     };
     const service = row.localService;
-    expect(launch(service)).toEqual([...service.args, "--cors-origins", "localhost"]);
+    expect(await launch(service)).toEqual([...service.args, "--cors-origins", "localhost"]);
     expect(JSON.stringify(row)).toBe(saved);
     expect(
-      launch({
+      await launch({
         ...service,
         env: { ...service.env, LLAMA_ARG_CORS_ORIGINS: "http://localhost:4000" },
       }),
     ).toBe(service.args);
   });
-  it("applies the default only to all-loopback listeners", () => {
+  it("applies the default only to all-loopback listeners", async () => {
     const service = managed();
     for (const value of ["127.0.0.1,::1", "127.0.0.1,", '"127.0.0.1",,"::1",']) {
       const args = ["--host", value];
-      expect(launch({ ...service, args })).toEqual([...args, "--cors-origins", "localhost"]);
+      expect(await launch({ ...service, args })).toEqual([...args, "--cors-origins", "localhost"]);
     }
     const mixed = ["--host", "127.0.0.1,0.0.0.0"];
-    expect(launch({ ...service, args: mixed })).toBe(mixed);
+    expect(await launch({ ...service, args: mixed })).toBe(mixed);
   });
-  it("reads native user policy without treating named model sections as defaults", () => {
+  it("reads native user policy without treating named model sections as defaults", async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "llama-policy-"));
     try {
       const dir = path.join(root, "llama.cpp");
@@ -100,7 +100,7 @@ describe("saved managed server launch policy", () => {
         "LLAMA_ARG_CORS_ORIGINS = http://localhost:4000",
       ]) {
         writeFileSync(file, policy);
-        expect(launch(service)).toBe(service.args);
+        expect(await launch(service)).toBe(service.args);
       }
       for (const policy of [
         "[model]\nhost = 0.0.0.0",
@@ -109,16 +109,16 @@ describe("saved managed server launch policy", () => {
         "[*]\nhost = 0.0.0.0\n[*]\nport = 19432",
       ]) {
         writeFileSync(file, policy);
-        expect(launch(service)).toEqual([...service.args, "--cors-origins", "localhost"]);
+        expect(await launch(service)).toEqual([...service.args, "--cors-origins", "localhost"]);
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
-  it("uses the effective binding and preserves explicit policy and custom commands", () => {
+  it("uses the effective binding and preserves explicit policy and custom commands", async () => {
     const service = managed();
     const args = service.args.slice(2);
-    expect(launch({ ...service, args })).toEqual([...args, "--cors-origins", "localhost"]);
+    expect(await launch({ ...service, args })).toEqual([...args, "--cors-origins", "localhost"]);
     for (const candidate of [
       { ...service, command: path.resolve("/custom/llama-server") },
       { ...service, command: service.command.replace("b12774", "b10809") },
@@ -127,7 +127,44 @@ describe("saved managed server launch policy", () => {
       { ...service, args: [...args, "--cors_origins", "http://localhost:4000"] },
       { ...service, args: [...args, "--cors-origins=http://localhost:4000"] },
     ]) {
-      expect(launch(candidate)).toBe(candidate.args);
+      expect(await launch(candidate)).toBe(candidate.args);
     }
+  });
+  it("admits only verified same-port native authorities without HTTP browser grants", async () => {
+    const service = managed();
+    const ctx = {
+      ...service,
+      getEnv: () => undefined,
+      baseUrl: "https://inference.internal:19432/v1",
+      healthUrl: "http://proxy.internal:19433/ready",
+      resolveHost: async () => [{ address: "127.0.0.1" }],
+    };
+    expect((await resolveLocalServiceArgs(ctx)).at(-1)).toBe(
+      "openclaw-native://inference.internal:19432",
+    );
+    expect(
+      (await resolveLocalServiceArgs({ ...ctx, baseUrl: "http://127.0.0.1:19432/v1" })).at(-1),
+    ).toBe("localhost");
+    expect(
+      (
+        await resolveLocalServiceArgs({
+          ...ctx,
+          resolveHost: async () => [{ address: "127.0.0.1" }, { address: "192.0.2.1" }],
+        })
+      ).at(-1),
+    ).toBe("localhost");
+    expect(
+      (
+        await resolveLocalServiceArgs({
+          ...ctx,
+          resolveHost: async () => [{ address: "127.0.0.2" }],
+        })
+      ).at(-1),
+    ).toBe("localhost");
+    expect(
+      (
+        await resolveLocalServiceArgs({ ...ctx, healthUrl: "http://probe.internal:19432/health" })
+      ).at(-1),
+    ).toBe("openclaw-native://inference.internal:19432,openclaw-native://probe.internal:19432");
   });
 });

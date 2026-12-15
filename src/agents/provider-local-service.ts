@@ -35,7 +35,6 @@ import {
   createLocalServiceLease,
   type LocalServiceDiagnostics,
 } from "./provider-local-service-diagnostics.js";
-import { resolveLoopbackHealthUrl } from "./provider-local-service-health.js";
 import {
   forceStopLocalServiceProcess,
   hasLocalServiceProcessExited,
@@ -85,7 +84,6 @@ type ModelWithProviderLocalService = {
 
 type ManagedLocalService = {
   process?: ManagedLocalServiceProcess;
-  ownedHealthUrl?: string;
   processStop?: Promise<void>;
   stopping?: { promise?: Promise<void> };
   starting?: Promise<void>;
@@ -271,12 +269,7 @@ async function acquireProviderLocalService(
         currentProcess &&
         !managed.processStop &&
         !hasLocalServiceProcessExited(currentProcess.child)
-          ? await probeHealth(
-              managed.ownedHealthUrl ?? healthUrl,
-              healthHeaders,
-              signal,
-              assertAuthCurrent,
-            )
+          ? await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)
           : false;
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
@@ -295,6 +288,7 @@ async function acquireProviderLocalService(
         const startup = {
           key,
           provider: target.providerId,
+          baseUrl: target.baseUrl,
           service,
           healthUrl,
           healthHeaders,
@@ -453,6 +447,7 @@ async function probeHealth(
 }
 
 async function startAndWaitForLocalService(params: {
+  baseUrl: string;
   key: string;
   provider: string;
   service: NonNullable<ProviderLocalServiceTarget["service"]>;
@@ -496,20 +491,15 @@ async function startAndWaitForLocalService(params: {
   log.info(`starting ${provider} local service: ${service.command}`);
   const serviceEnv = service.env ? mergeProcessEnv([process.env, service.env]) : process.env;
   const args = service.args ?? [];
-  let listeners: string[] | undefined;
   const launchArgs =
-    resolveDirectBundledProviderPolicySurface(provider)?.resolveLocalServiceArgs?.({
+    (await resolveDirectBundledProviderPolicySurface(provider)?.resolveLocalServiceArgs?.({
+      baseUrl: params.baseUrl,
+      healthUrl,
       command: service.command,
       args,
       getEnv: (name) => resolveEnvironmentValue(serviceEnv, name),
-      useLoopbackHealth: (hosts) => {
-        listeners = hosts;
-      },
       cwd: service.cwd,
-    }) ?? args;
-  const ownedHealthUrl = listeners
-    ? await resolveLoopbackHealthUrl(healthUrl, listeners)
-    : healthUrl;
+    })) ?? args;
   assertCurrentServiceAcquisition(key, managed, signal);
   assertAuthCurrent?.();
   const preparedSpawn = prepareLocalServiceSpawn(service.command, launchArgs, {
@@ -523,7 +513,6 @@ async function startAndWaitForLocalService(params: {
   });
   const owned = trackLocalServiceProcess(child);
   managed.process = owned;
-  managed.ownedHealthUrl = ownedHealthUrl;
   diagnostics.pid = child.pid;
   diagnostics.waitForExit = (waitSignal) => once(child, "exit", { signal: waitSignal });
   child.stdout?.resume();
@@ -552,7 +541,7 @@ async function startAndWaitForLocalService(params: {
   );
   const deadline = monotonicNow() + readyTimeoutMs;
   for (;;) {
-    if (await probeHealth(ownedHealthUrl, healthHeaders, signal, assertAuthCurrent)) {
+    if (await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)) {
       diagnostics.readyAt = Date.now();
       unrefLocalServiceOutput(child);
       log.info(
