@@ -92,6 +92,10 @@ private enum SimulatorCapabilityProbe {
     private static func notifications() async throws {
         let center = UNUserNotificationCenter.current()
         let adapter = LiveNotificationCenter(center: center)
+        let initialStatus = try await self.perform("initial-settings", timeoutSeconds: 60) {
+            await adapter.authorizationStatus()
+        }
+        guard case .notDetermined = initialStatus else { throw Failure(phase: "initial-state-unexpected") }
         let granted = try await self.perform("authorization") {
             await PermissionRequestBridge.awaitRequest { completion in
                 center.requestAuthorization(
@@ -158,10 +162,11 @@ private enum SimulatorCapabilityProbe {
 
     private static func perform<Value: Sendable>(
         _ phase: String,
+        timeoutSeconds: Double = 10,
         operation: @escaping @Sendable () async throws -> Value) async throws -> Value
     {
         try Task.checkCancellation()
-        let result = await NotificationOperationRunner.run(timeoutSeconds: 10, operation: operation)
+        let result = await NotificationOperationRunner.run(timeoutSeconds: timeoutSeconds, operation: operation)
         try Task.checkCancellation()
         guard case let .success(value) = result else { throw Failure(phase: phase) }
         return value

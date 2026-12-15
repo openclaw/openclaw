@@ -139,7 +139,10 @@ not a performance comparison or release UI qualification.
 Simulator boot/readiness and cleanup remain required. CPU-idle admission belongs
 to the timing runs; this functional card can run while the host is busy.
 The capability card owns a loopback mock and does not install or start a Gateway.
-It uses `xcode-27`; timing qualification remains on `xcode-27-xlarge`.
+Cold notification-service admission allows up to 60 seconds for the initial
+settings read and requires an undecided permission state. Authorization and each
+delivery/removal operation retain their 10-second limits. The notification UI
+test allows 150 seconds to observe the complete sequence.
 
 Run `OpenClawWatchTests` through the `OpenClawWatchApp` scheme for configuration,
 call lifecycle, and native codec coverage. These tests and signed simulator

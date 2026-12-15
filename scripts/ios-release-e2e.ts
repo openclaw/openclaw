@@ -85,7 +85,7 @@ export function summarizeXcodeFailure(output: string): string[] {
   );
   const capabilityResults = lines.flatMap((line) => {
     const result = line.match(
-      /\bOPENCLAW_CAPABILITY_RESULT (?:network|notifications) (?:passed|unexpected|failed:(?:loopback-input|network-path|loopback-response|authorization|authorization-denied|authorization-status|schedule-control|schedule-delivery|delivery|targeted-removal|cleanup|cancelled|probe))(?=\s|$)/u,
+      /\bOPENCLAW_CAPABILITY_RESULT (?:network|notifications) (?:passed|unexpected|failed:(?:loopback-input|network-path|loopback-response|initial-settings|initial-state-unexpected|authorization|authorization-denied|authorization-status|schedule-control|schedule-delivery|delivery|targeted-removal|cleanup|cancelled|probe))(?=\s|$)/u,
     );
     return result ? [result[0]] : [];
   });

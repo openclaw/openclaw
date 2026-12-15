@@ -872,20 +872,7 @@ describe("release qualification workflow authority", () => {
     }
     expect(recovery.with["if-no-files-found"]).toBe("error");
     expect(workflow.permissions).toEqual({ actions: "read", contents: "read" });
-    expect(workflow.jobs.qualify["runs-on"]).toBe(
-      "${{ inputs.capability_fidelity && 'xcode-27' || 'xcode-27-xlarge' }}",
-    );
-    expect(evaluateWorkflow(workflow.jobs.qualify["runs-on"], { inputs: {} })).toBe(
-      "xcode-27-xlarge",
-    );
-    expect(
-      evaluateWorkflow(workflow.jobs.qualify["runs-on"], {
-        inputs: { capability_fidelity: false },
-      }),
-    ).toBe("xcode-27-xlarge");
-    expect(
-      evaluateWorkflow(workflow.jobs.qualify["runs-on"], { inputs: { capability_fidelity: true } }),
-    ).toBe("xcode-27");
+    expect(workflow.jobs.qualify["runs-on"]).toBe("xcode-27-xlarge");
     expect(workflow.jobs.qualify.environment).toBeUndefined();
     expect(workflow.on.workflow_dispatch.inputs.target_sha).toMatchObject({
       type: "string",
@@ -1117,6 +1104,12 @@ it("retains only fixed capability outcomes ahead of path-redacted assertion line
     "xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control",
   );
   expect(summary).toHaveLength(8);
+  for (const phase of ["initial-settings", "initial-state-unexpected"]) {
+    expect(
+      summarizeXcodeFailure(`OPENCLAW_CAPABILITY_RESULT notifications failed:${phase}`),
+    ).toEqual([`xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:${phase}`]);
+  }
+
   expect(summary.join("\n")).not.toMatch(/private-value|Users\/example/);
   expect(
     summarizeXcodeFailure("OPENCLAW_CAPABILITY_RESULT notifications failed:private-value"),
