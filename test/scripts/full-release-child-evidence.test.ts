@@ -47,6 +47,7 @@ function fixture(role = "normalCi") {
     },
     jobs,
     attempts: [jobs],
+    firstListing: undefined as typeof jobs | undefined,
     role,
   };
 }
@@ -83,7 +84,11 @@ if (endpoint === "repos/openclaw/openclaw/actions/runs/101") {
   process.stdout.write(JSON.stringify(fixture.run));
 } else if (endpoint.startsWith("repos/openclaw/openclaw/actions/runs/101/attempts/")) {
   const attempt = Number(endpoint.split("/").at(-2));
-  const jobs = fixture.attempts[attempt - 1];
+  const jobs = fixture.firstListing ?? fixture.attempts[attempt - 1];
+  if (fixture.firstListing) {
+    delete fixture.firstListing;
+    fs.writeFileSync(process.env.FRV_FIXTURE, JSON.stringify(fixture));
+  }
   const page = Number(new URL("https://example.invalid/" + endpoint).searchParams.get("page") ?? 1);
   process.stdout.write(JSON.stringify({total_count: jobs.length, jobs: jobs.slice((page - 1) * 100, page * 100)}));
 } else {
@@ -270,6 +275,31 @@ describe("full release child evidence producer", () => {
       { name: "resolve target", acceptedRunAttempt: 1, conclusion: "success" },
     ]);
   });
+
+  it.each([false, true])(
+    "waits for the exact prerelease Docker job before sealing (replaced=%s)",
+    (replaced) => {
+      const data = fixture("pluginPrereleaseCandidate");
+      const docker = data.jobs[1]!;
+      docker.name = "plugin-prerelease-docker-suite / Docker checks";
+      data.firstListing = structuredClone(data.jobs);
+      Object.assign(data.firstListing[1]!, { status: "in_progress", conclusion: null });
+      if (replaced) {
+        docker.id = 99;
+        const { result, receipt } = seal(data);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain("job identity changed");
+        expect(existsSync(receipt)).toBe(false);
+      } else {
+        docker.conclusion = "failure";
+        const { evidence } = sealed(data);
+        expect(evidence.workloadConclusion).toBe("failure");
+        expect(evidence.jobs).toContainEqual(
+          expect.objectContaining({ name: docker.name, conclusion: "failure" }),
+        );
+      }
+    },
+  );
 
   it("identifies nonterminal predecessors and leaves the receipt unwritten", () => {
     const data = fixture();
