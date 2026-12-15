@@ -311,6 +311,7 @@ describe("createGatewayRequestContext", () => {
 
     expect(context.portalService).toBeUndefined();
     portalService = {
+      isPermanentPort: () => false,
       open: vi.fn(async () => {
         throw new Error("unused");
       }),
