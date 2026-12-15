@@ -49,6 +49,14 @@ struct ChatMessageVisibleTextTests {
         #expect(AssistantTextParser.visibleSegments(from: "A \(marker)B").map(\.text) == ["A B"])
     }
 
+    @Test func `incomplete citation preserves the answer before the next citation`() {
+        let prefix = "\u{E200}cite\u{E202}turn1view0 Answer [Source](https://example.org/guide)"
+        let marker = "\u{E200}cite\u{E202}turn1view1\u{E201}"
+        let message = OpenClawChatMessage(role: "assistant", content: [textContent(prefix + marker)], timestamp: 1)
+
+        #expect(ChatMessageVisibleText.copyText(in: message) == prefix)
+    }
+
     @Test func `assistant visible text skips non text blocks`() {
         let message = OpenClawChatMessage(
             role: "assistant",
