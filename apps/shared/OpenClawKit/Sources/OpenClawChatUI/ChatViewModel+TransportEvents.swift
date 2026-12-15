@@ -850,9 +850,12 @@ extension OpenClawChatViewModel {
         let text = content.filter(isText).compactMap(\.text).joined(separator: "\n")
         let savedWords = (saved ?? "").split(whereSeparator: \.isWhitespace)
         guard !savedWords.isEmpty else { return nil }
-        var rest = Substring(text)
-        for word in savedWords {
-            rest = rest.drop(while: \.isWhitespace)
+        var rest = Substring(text).drop(while: \.isWhitespace)
+        for (index, word) in savedWords.enumerated() {
+            if index > 0 {
+                guard rest.first?.isWhitespace == true else { return nil }
+                rest = rest.drop(while: \.isWhitespace)
+            }
             guard rest.hasPrefix(word) else { return nil }
             rest = rest.dropFirst(word.count)
         }

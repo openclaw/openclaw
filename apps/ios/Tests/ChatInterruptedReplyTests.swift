@@ -325,6 +325,30 @@ final class ChatInterruptedReplyTests: XCTestCase {
             ["Try again.\n\nTry again."])
     }
 
+    func testOlderGatewayStopKeepsTextThatOnlyLooksLikeSavedText() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("r")
+        let saved = try JSONDecoder().decode(OpenClawSessionMessageEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","message":{"role":"assistant","stopReason":"toolUse","__openclaw":{"runId":"r"},
+         "content":[{"type":"text","text":"Draft text."},{"type":"toolCall","id":"c1","name":"exec","arguments":{}}]}}
+        """#.utf8))
+        await model.handleTransportEvent(.sessionMessage(saved))?.value
+        let full = "Drafttext.\n\nDraft text.\n\nTail."
+        let abort = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","runId":"r","state":"aborted",
+         "message":{"role":"assistant","content":"Drafttext.\n\nDraft text.\n\nTail."}}
+        """#.utf8))
+        await model.handleTransportEvent(.chat(abort))?.value
+        XCTAssertEqual(model.transcriptMessages.filter(\.isInterruptedReply).map(\.rawText), [full])
+        let savedStop = try JSONDecoder().decode(OpenClawSessionMessageEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","message":{"role":"assistant","content":"Drafttext.\n\nDraft text.\n\nTail.",
+         "__openclaw":{"runId":"r"},"openclawAbort":{"aborted":true,"runId":"r"}}}
+        """#.utf8))
+        await model.handleTransportEvent(.sessionMessage(savedStop))?.value
+        XCTAssertEqual(model.transcriptMessages.filter(\.isInterruptedReply).map(\.rawText), [full])
+    }
+
     private func assertSingleStoppedTail(in model: OpenClawChatViewModel, line: UInt = #line) {
         XCTAssertEqual(model.transcriptMessages.filter { $0.rawText.contains("Saved.") }.count, 1, line: line)
         let interrupted = model.transcriptMessages.filter(\.isInterruptedReply)
