@@ -2,7 +2,6 @@ import { channel } from "node:diagnostics_channel";
 import { stat } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
-import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
 import {
   canShareSqliteDatabaseAdmissions,
@@ -27,7 +26,11 @@ import {
 import { getChildLogger } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runStoreWriterAcquisitions } from "../shared/store-writer-acquisitions.js";
-import { isActiveStoreWriter, runQueuedStoreWrite } from "../shared/store-writer-queue.js";
+import {
+  isActiveStoreWriter,
+  runQueuedStoreWrite,
+  waitForStoreWriterDrain,
+} from "../shared/store-writer-queue.js";
 import { shortenHomePath } from "../utils.js";
 import type { OpenClawAgentDatabaseOptions } from "./openclaw-agent-db-contract.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
@@ -41,6 +44,8 @@ type ReservationTiming = AgentDatabaseWriteTiming & {
   blockingCaller?: string;
   blockingWorker?: SqliteWorkerReservationObservation;
 };
+
+const MAX_BACKGROUND_DEFERRAL_MS = 5_000;
 
 function acquireAgentDatabaseWriter<T, Prepared>(
   prepared: Prepared | undefined,
@@ -419,15 +424,18 @@ export async function runOpenClawAgentWorkerWrite<T>(
 ): Promise<T> {
   if (priority === "background") {
     const storePath = await resolveDatabasePathKeyAsync(resolveOpenClawAgentSqlitePath(options));
-    let draining: Promise<void> | null | undefined;
-    while ((draining = admission.queues.get(storePath)?.drainPromise)) {
+    const deadline = performance.now() + MAX_BACKGROUND_DEFERRAL_MS;
+    let queue = admission.queues.get(storePath);
+    while (queue?.drainPromise) {
+      const remaining = deadline - performance.now();
       if (
-        !admission.queues.get(storePath)?.holder?.worker &&
-        isActiveStoreWriter(admission.queues, storePath)
+        remaining <= 0 ||
+        (!queue.holder?.worker && isActiveStoreWriter(admission.queues, storePath))
       ) {
         break;
       }
-      await racePromiseWithAbortSignal(draining, signal, (aborted) => aborted.reason);
+      await waitForStoreWriterDrain(queue, Math.ceil(remaining), signal);
+      queue = admission.queues.get(storePath);
     }
   }
   const worker: SqliteWorkerReservationObservation = { operations: new Set() };

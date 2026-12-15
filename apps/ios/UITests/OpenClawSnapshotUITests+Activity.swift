@@ -952,8 +952,14 @@ extension OpenClawSnapshotUITests {
         let open = self.activityPill("pr-paper-trail/review-notes#148", in: app)
         XCTAssertTrue(open.waitForExistence(timeout: 8))
         open.press(forDuration: 1)
-        XCTAssertTrue(app.buttons["Hide"].waitForExistence(timeout: 5))
+        let hide = app.buttons["Hide"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Hide merged and closed"].exists)
+        let copy = app.buttons["Copy link"]
+        let github = app.buttons["Open on GitHub"]
+        XCTAssertTrue(copy.exists && github.exists)
+        XCTAssertLessThan(hide.frame.maxY, copy.frame.minY)
+        XCTAssertLessThan(copy.frame.midY, github.frame.midY)
     }
 
     func testPullRequestPillsOpenTheirSheet() throws {
@@ -975,6 +981,13 @@ extension OpenClawSnapshotUITests {
         open.tap()
         XCTAssertTrue(app.staticTexts["chat-activity-pr-title"].waitForExistence(timeout: 5))
         let action = app.buttons["chat-activity-pr-open"]
+        XCTAssertTrue(app.buttons["chat-activity-pr-menu"].exists)
+        XCTAssertEqual(app.buttons["chat-activity-pr-menu"].frame.midY, action.frame.midY, accuracy: 2)
+        let settled = app.buttons["chat-activity-pr-checks-settled"]
+        XCTAssertTrue(settled.waitForExistence(timeout: 5))
+        XCTAssertTrue(settled.label.contains("16 passed"))
+        XCTAssertFalse(app.staticTexts["Check 1"].exists)
+        settled.tap()
         let rows = app.scrollViews.containing(.staticText, identifier: "Check 16").firstMatch
         XCTAssertTrue(rows.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(rows.frame.maxY, action.frame.maxY)

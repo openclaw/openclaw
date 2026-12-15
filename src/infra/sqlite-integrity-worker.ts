@@ -28,6 +28,7 @@ import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.
 import {
   isSqliteInspectionDeadlineOwnedByCaller,
   readSqliteInspectionBudget,
+  readSqliteInspectionBudgetAsync,
   sqliteInspectionTimeoutError,
 } from "./sqlite-readonly-worker.js";
 import type { DatabaseFileIdentity } from "./sqlite-worker-identity.js";
@@ -237,11 +238,13 @@ export function assertSqliteIntegrityInWorker(
       ));
     signal.throwIfAborted();
     heldScope?.assertCurrent();
-    const { timeoutMs, size } = readSqliteInspectionBudget(
+    const { timeoutMs, size } = await readSqliteInspectionBudgetAsync(
       "integrity check",
       databaseLabel,
       identity.size,
     );
+    signal.throwIfAborted();
+    heldScope?.assertCurrent();
     const startedAt = performance.now();
     let active = heldScope?.queue.process;
     if (!active || active.retired) {
