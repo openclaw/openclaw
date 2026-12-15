@@ -35,15 +35,15 @@ type MentionPerson = UsersMentionableResult["users"][number];
 const sessionRoles = (roles: readonly Role[]) =>
   grantableRoles([...roles]).filter((role) => role.defined && role.sessions !== "none");
 
-const currentStatus = (invite: Invite) =>
-  invite.status === "open" && invite.expiresAt * 1000 <= Date.now() ? "expired" : invite.status;
+const currentStatus = (invite: Invite, now: number) =>
+  invite.status === "open" && invite.expiresAt * 1000 <= now ? "expired" : invite.status;
 
-const selectablePerson = (person: MentionPerson | undefined, invites: Link["invites"]) =>
+const selectablePerson = (person: MentionPerson | undefined, invites: Invite[], now: number) =>
   person?.invitePending &&
-  !invites?.some(
+  !invites.some(
     (invite) =>
       invite.existingProfile?.id === person.profileId &&
-      (currentStatus(invite) === "open" || invite.status === "pending"),
+      (currentStatus(invite, now) === "open" || invite.status === "pending"),
   )
     ? undefined
     : person;
@@ -104,8 +104,8 @@ export function showMentionInviteDialog(params: {
         );
       };
       let connected = true;
-      let recipientRead = 0;
-      let mentionRequested = false;
+      let previewVersion = 0;
+      let inserting = false;
       let emailInput: HTMLInputElement | undefined;
       const roles = () => sessionRoles(link()?.roles ?? []);
       const role = () =>
@@ -117,16 +117,18 @@ export function showMentionInviteDialog(params: {
       const beginRefresh = () => {
         preserveFocus(primaryButton);
         setBusy(true);
-        return ++recipientRead;
+        return ++previewVersion;
       };
       const refreshRecipient = async (mention = false, initial?: RegisteredInvite) => {
         const registered = initial ?? created();
         if (!registered) {
           return;
         }
-        const read = beginRefresh();
-        const current = () => !modal.settled && read === recipientRead;
-        mentionRequested ||= mention;
+        inserting = mention;
+        changes.cancel();
+        const version = beginRefresh();
+        const current = () => !modal.settled && (mention || version === previewVersion);
+        const now = Date.now();
         const recipient = params
           .resolvePerson(registered.email, registered.profileId)
           .catch(() => null);
@@ -134,26 +136,25 @@ export function showMentionInviteDialog(params: {
           let invites: Link["invites"];
           if (!initial) {
             const { link: people } = await request<{ link: Link }>("openclawId.people");
-            if (!current()) {
-              return;
-            }
             invites = people.invites ?? [];
-            const saved = invites.find((invite) => invite.inviteId === registered.inviteId);
-            setInviteStatus(saved ? currentStatus(saved) : "unavailable");
-            setPerson(selectablePerson(person(), invites));
+            if (!modal.settled && version === previewVersion) {
+              const saved = invites.find((invite) => invite.inviteId === registered.inviteId);
+              setInviteStatus(saved ? currentStatus(saved, now) : "unavailable");
+              if (!mention) {
+                setPerson(selectablePerson(person(), invites, now));
+              }
+            }
           }
           const resolved = await recipient;
-          if (!current()) {
-            return;
-          }
-          const next = resolved && invites ? selectablePerson(resolved, invites) : resolved;
-          if (next) {
-            preserveFocus(closeButton);
-          }
-          setPerson(next ?? undefined);
-          setError(next === null ? t("chat.mentions.inviteLookupFailed") : null);
-          if (mentionRequested && next) {
+          const next = resolved && invites ? selectablePerson(resolved, invites, now) : resolved;
+          if (mention && next) {
             modal.finish(next);
+          } else if (current()) {
+            if (next) {
+              preserveFocus(closeButton);
+            }
+            setPerson(next ?? undefined);
+            setError(next === null ? t("chat.mentions.inviteLookupFailed") : null);
           }
         } catch {
           if (current()) {
@@ -162,53 +163,53 @@ export function showMentionInviteDialog(params: {
           }
         } finally {
           if (current()) {
-            mentionRequested = false;
+            inserting = false;
             setBusy(false);
           }
         }
       };
-      const expiry = createTimeout(() => {
-        if (inviteStatus() === "open") {
-          setInviteStatus("expired");
+      const changes = createPeopleRefreshTimer(() => void refreshRecipient());
+      const invalidatePreview = (reason: "expired" | "people" | "offline" | "connected") => {
+        changes.cancel();
+        beginRefresh();
+        if (reason === "expired" || reason === "offline") {
+          setInviteStatus(reason);
+        } else if (reason === "connected" || inviteStatus() === "open") {
+          setInviteStatus(undefined);
+        }
+        if (inserting || !connected) {
+          setPerson(undefined);
+          setError(null);
+        } else if (reason === "people") {
+          changes.schedule();
+        } else {
           void refreshRecipient();
         }
+      };
+      const expiry = createTimeout(() => {
+        if (inviteStatus() === "open") {
+          invalidatePreview("expired");
+        }
       });
-      const changes = createPeopleRefreshTimer(() => void refreshRecipient());
       const onDirectoryChange = (state: DirectoryState) => {
         if (state === "changed") {
           modal.finish(undefined);
           return;
         }
         connected = state === "connected";
-        if (!created()) {
-          return;
+        if (created()) {
+          invalidatePreview(state);
         }
-        changes.cancel();
-        if (connected) {
-          setInviteStatus(undefined);
-          void refreshRecipient();
-          return;
-        }
-        beginRefresh();
-        mentionRequested = false;
-        setPerson(undefined);
-        setError(null);
-        setInviteStatus("offline");
       };
       const onGatewayEvent: GatewayEventListener = ({ event, payload }) => {
         if (
-          event !== "openclawId.people.changed" ||
-          asNullableRecord(payload)?.activityOnly === true ||
-          !connected ||
-          !created()
+          event === "openclawId.people.changed" &&
+          asNullableRecord(payload)?.activityOnly !== true &&
+          connected &&
+          created()
         ) {
-          return;
+          invalidatePreview("people");
         }
-        beginRefresh();
-        if (inviteStatus() === "open") {
-          setInviteStatus(undefined);
-        }
-        changes.schedule();
       };
       onSettled(() => {
         void request<{ link: Link }>("openclawId.people").then(

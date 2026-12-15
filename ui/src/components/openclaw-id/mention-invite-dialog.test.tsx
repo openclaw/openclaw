@@ -179,7 +179,7 @@ it("catches up on a denial missed while disconnected without creating another li
 });
 
 it("hides a link whose status could not be checked until Retry confirms it", async () => {
-  const { create, request, done, dana, link } = await inviteDana();
+  const { create, request, done, dana, link, resolvePerson } = await inviteDana();
   create();
   await ready("Mention them");
   const status = Promise.withResolvers<{ link: typeof link }>();
@@ -206,8 +206,15 @@ it("hides a link whose status could not be checked until Retry confirms it", asy
   button("Retry")!.click();
   await ready("Mention them");
   expect(copy()?.disabled).toBe(false);
+  const lookup = Promise.withResolvers<typeof dana>();
+  resolvePerson.mockReturnValueOnce(lookup.promise);
   button("Mention them")!.click();
-  await expect(done).resolves.toEqual(dana);
+  peopleChanged();
+  lookup.reject(new Error("timeout"));
+  await ready("Retry");
+  expect(copy()).toBeNull();
+  button("Close")!.click();
+  await expect(done).resolves.toBeUndefined();
 });
 
 it.each(["denied", "expired"] as const)(
@@ -273,28 +280,27 @@ it.each(["approved", "pending", "another invite", "denied"] as const)(
   },
 );
 
-it.each(["pending", "denied"] as const)(
-  "uses the newer %s decision during insertion",
-  async (status) => {
-    const { create, done, invite, resolvePerson, dana } = await inviteDana();
-    create();
-    await ready("Mention them");
-    const pending = Promise.withResolvers<typeof dana>();
-    resolvePerson.mockReturnValueOnce(pending.promise);
-    button("Mention them")!.click();
-    await waitForSolid(() => expect(button("Mention them")?.disabled).toBe(true));
-    invite.status = status;
-    peopleChanged();
-    pending.resolve(dana);
-    await nextTurn();
-    if (status === "denied") {
-      await ready("Close");
-      expect(button("Mention them")).toBeUndefined();
-      button("Close")!.click();
-    }
-    await expect(done).resolves.toEqual(status === "denied" ? undefined : dana);
-  },
-);
+it("uses one eligibility check when Mention them starts", async () => {
+  const { create, done, request, resolvePerson, dana, expiresAt } = await inviteDana();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  create();
+  await ready("Mention them");
+  const pending = Promise.withResolvers<typeof dana>();
+  resolvePerson.mockClear().mockReturnValueOnce(pending.promise);
+  request.mockClear();
+  button("Mention them")!.click();
+  await nextTurn();
+  await vi.advanceTimersByTimeAsync(expiresAt * 1000 - Date.now());
+  expect(copy()).toBeNull();
+  peopleChanged();
+  await vi.advanceTimersByTimeAsync(300);
+  directoryChanged?.("offline");
+  directoryChanged?.("connected");
+  pending.resolve(dana);
+  expect(request).toHaveBeenCalledOnce();
+  expect(resolvePerson).toHaveBeenCalledOnce();
+  await expect(done).resolves.toEqual(dana);
+});
 
 it("defaults to a role that sees only the sessions it is invited into", async () => {
   const own = formatEd25519PublicKey((await ensureOwnerDeviceSigner("claw-1")).publicKey);
