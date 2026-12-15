@@ -327,6 +327,54 @@ describe("parseCliJsonl", () => {
       },
     );
 
+    it.each([
+      ["complete", { input: 20, output: 3, total: 23 }, 23, false],
+      ["complete object", { input: 20, output: 3, total: 23 }, 23, false],
+      ["measured zero", { input: 0, output: 0, total: 0 }, 0, false],
+      ["missing", undefined, undefined, false],
+      ["partial", { cacheRead: 4 }, undefined, false],
+      ["earlier incomplete query", { input: 20, output: 3, total: 23 }, undefined, true],
+    ] as const)(
+      "settles native progress through a custom result: %s",
+      (_label, usage, expected, priorGap) => {
+        const observations: Array<{ usage: unknown; terminal: boolean }> = [];
+        const parser = createClaudeParser({
+          onUsage: (observedUsage, terminal) =>
+            observations.push({ usage: observedUsage, terminal }),
+          parseJsonlEvent: (line) => {
+            const decoded: unknown = JSON.parse(line);
+            return Array.isArray(decoded) ||
+              (typeof decoded === "object" && decoded !== null && "custom" in decoded)
+              ? { kind: "result", text: "custom answer", ...(usage ? { usage } : {}) }
+              : null;
+          },
+        });
+        parser.push(
+          joinJsonlFrames(
+            ...(priorGap ? [resultFrame("incomplete", { openclaw_interim_result: true })] : []),
+            measuredCall("native progress", positive),
+            "",
+          ),
+        );
+        const before = observations.length;
+        parser.push(
+          JSON.stringify(
+            _label === "complete object" ? { custom: "terminal" } : [{ custom: "terminal" }],
+          ) + "\n",
+        );
+        parser.finish();
+        expect(parser.hasTerminalResult()).toBe(true);
+        expect(parser.getOutput()?.text).toBe("custom answer");
+        expect(parser.getOutput()?.usage).toMatchObject({ input: 10, output: 2 });
+        expect(settled(parser.getOutput()!)).toBe(expected);
+        expect(observations.slice(before)).toHaveLength(1);
+        expect(observations.at(-1)?.terminal).toBe(true);
+        if (expected === undefined) {
+          expect(parser.getDiagnosticUsage()?.usageReport?.state).toBe("unavailable");
+        }
+      },
+    );
+
     it("uses the completion receipt to own live frames when start omitted its tool ID", () => {
       const [launch, start, complete] = task(true);
       const { tool_use_id: _tool, ...startWithoutTool } = start!;

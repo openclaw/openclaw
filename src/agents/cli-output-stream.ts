@@ -278,6 +278,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         terminalResultCount++;
       }
       const previousOutput = output;
+      const previousUsage = usage;
       const state: CliEventProjectionState = {
         assistantText,
         customThinkingText,
@@ -286,9 +287,23 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         output,
         sawCustomJsonlEvent,
       };
-      projectCliBackendEvent({ ...params, event, state, texts, toolTracker });
+      projectCliBackendEvent({
+        ...params,
+        onUsage: claudeStreamJson ? undefined : params.onUsage,
+        event,
+        state,
+        texts,
+        toolTracker,
+      });
       ({ assistantText, customThinkingText, sessionId, usage, output, sawCustomJsonlEvent } =
         state);
+      if (claudeStreamJson && event.kind === "result") {
+        usage =
+          usageObserver.observe({ type: "result", usage: event.usage }, previousUsage) ?? usage;
+        if (output) {
+          output = { ...output, usage };
+        }
+      }
       if (event.kind === "toolStart") {
         currentMessageStart = assistantText.length;
       } else if (event.kind === "result" && output && !output.errorText) {
