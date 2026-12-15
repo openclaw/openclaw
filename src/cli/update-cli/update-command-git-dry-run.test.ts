@@ -127,6 +127,9 @@ it.each([
   { current: false, unselected: true },
   { current: false, phase: "pending", refusal: "release-selection-mismatch" },
   { current: false, refusal: "installation-mismatch" },
+  { current: false, phase: "pending", selectionFault: "missing-both" },
+  { current: false, phase: "pending", selectionFault: "missing-slot" },
+  { current: false, selectionFault: "io-error" },
 ] as const)(
   "previews a managed Git tag or commit with shared consumers (%j)",
   async ({
@@ -140,6 +143,7 @@ it.each([
     resolvedSibling = false,
     unselected = false,
     refusal,
+    selectionFault,
   }: {
     current: boolean;
     unknownServing?: boolean;
@@ -151,6 +155,7 @@ it.each([
     resolvedSibling?: boolean;
     unselected?: boolean;
     refusal?: "release-selection-mismatch" | "installation-mismatch";
+    selectionFault?: "missing-both" | "missing-slot" | "io-error";
   }) => {
     const home = tempDirs.make("git-sibling-preview-");
     const { checkout, source } = createGitFixture(home);
@@ -214,18 +219,27 @@ it.each([
           phase,
           previous: path.relative(
             prefix,
-            refusal === "release-selection-mismatch" ? candidate : serving,
+            selectionFault === "missing-both"
+              ? path.join(prefix, "releases", "missing", "openclaw")
+              : refusal === "release-selection-mismatch"
+                ? candidate
+                : serving,
           ),
           target: path.relative(prefix, candidate),
           version: "2026.9.2",
           createdAt: 1,
-          attempts: 1,
+          attempts: selectionFault ? 0 : 1,
         },
         prefix,
       );
       if (active || phase === "committed") {
         await updateStore.switchLink(path.relative(prefix, candidate), prefix);
       }
+    }
+    const slotMissing =
+      unselected || selectionFault === "missing-both" || selectionFault === "missing-slot";
+    if (selectionFault === "missing-both" || selectionFault === "missing-slot") {
+      fs.unlinkSync(slot);
     }
     if (refusal === "release-selection-mismatch") {
       const trial = (await updateStore.readTrial(prefix))!;
@@ -236,7 +250,7 @@ it.each([
     const releases = fs.readdirSync(path.join(prefix, "releases"));
     const native = createMockGatewayService();
     vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(native);
-    const selection = unselected ? undefined : fs.readlinkSync(slot);
+    const selection = slotMissing ? undefined : fs.readlinkSync(slot);
     const refs = git(checkout, "show-ref");
     vi.spyOn(databaseContexts, "inspectUpdateDatabaseContexts").mockResolvedValue({
       service: undefined,
@@ -296,7 +310,17 @@ it.each([
         version: null,
       });
     }
-    await previewUpdateCommand({
+    const ioFailure =
+      selectionFault === "io-error"
+        ? Object.assign(new Error("fixture: unexpected read failure"), { code: "EACCES" })
+        : undefined;
+    if (ioFailure) {
+      const lstat = fs.promises.lstat;
+      vi.spyOn(fs.promises, "lstat").mockImplementation((...args) =>
+        args[0] === slot ? Promise.reject(ioFailure) : lstat(...args),
+      );
+    }
+    const previewRun = previewUpdateCommand({
       runId: "git-sibling-preview",
       opts: {
         dryRun: true,
@@ -309,7 +333,10 @@ it.each([
       },
       updateStepTimeoutMs: 10_000,
       target: {
-        root: rollback || unselected || refusal === "installation-mismatch" ? checkout : slot,
+        root:
+          rollback || slotMissing || selectionFault || refusal === "installation-mismatch"
+            ? checkout
+            : slot,
         mode: "git",
         updateInstallKind: "git",
         switchToGit: false,
@@ -350,6 +377,11 @@ it.each([
         nodeSecurityWarning: undefined,
       },
     });
+    if (ioFailure) {
+      await expect(previewRun).rejects.toBe(ioFailure);
+    } else {
+      await previewRun;
+    }
     const preview = output.mock.calls[0]?.[0] as {
       failures?: Array<{ reason: string }>;
       actions: string[];
@@ -358,7 +390,25 @@ it.each([
     if (retry) {
       expect(preview.actions).toContain(`Select Git commit ${servingSha}`);
     }
-    if (refusal) {
+    if (selectionFault) {
+      if (ioFailure) {
+        expect(output).not.toHaveBeenCalled();
+      } else {
+        expect(output).toHaveBeenCalledOnce();
+        expect(preview).toMatchObject({
+          failures: [
+            {
+              reason: "release-selection-mismatch",
+              message:
+                selectionFault === "missing-both"
+                  ? "The release trial has no valid selected release. Repair its selection before updating."
+                  : "The selected release changed while the update was starting. Repair its selection before updating.",
+            },
+          ],
+        });
+      }
+      expect(discover).not.toHaveBeenCalled();
+    } else if (refusal) {
       expect(output).toHaveBeenCalledOnce();
       expect(preview).toMatchObject({
         failures: [
@@ -418,7 +468,7 @@ it.each([
       }
     }
     expect(staging).not.toHaveBeenCalled();
-    if (unselected) {
+    if (slotMissing) {
       expect(fs.lstatSync(slot, { throwIfNoEntry: false })).toBeUndefined();
     } else {
       expect(fs.readlinkSync(slot)).toBe(selection);

@@ -44,7 +44,6 @@ import { writeLauncher } from "./launcher.js";
 import * as preparePackageModule from "./prepare-package.js";
 import { bin, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
-import { assertNoLiveSlotSibling } from "./serving-release.js";
 import { createTrialPending, readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
 import * as targets from "./target.js";
@@ -702,10 +701,11 @@ it.each([
     [
       "live",
       "late",
+      "late-plugin",
       "registry-current",
       "artifact-current",
       "rebuilt",
-      "separate",
+      "lookalike",
       "selected",
     ] as const
   ).map((scenario) => ({ scenario, platform: "win32" as const })),
@@ -720,7 +720,7 @@ it.each([
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
     const prefix = resolvePrefix();
     const servingRoot = path.join(prefix, "releases", "serving", "openclaw");
-    const separateRoot = path.join(root, "separate");
+    const separateRoot = path.join(prefix, "openclaw-extra");
     await fs.mkdir(path.join(separateRoot, "dist"), { recursive: true });
     await fs.writeFile(
       path.join(separateRoot, "package.json"),
@@ -728,7 +728,12 @@ it.each([
     );
     await fs.writeFile(path.join(separateRoot, "dist", "index.js"), "");
     const current = scenario === "registry-current" || scenario === "artifact-current";
-    const version = current || scenario === "rebuilt" ? "2026.11.20" : "2026.11.21";
+    const version =
+      scenario === "late-plugin"
+        ? "2026.11.19"
+        : current || scenario === "rebuilt"
+          ? "2026.11.20"
+          : "2026.11.21";
     await fs.mkdir(path.join(servingRoot, "dist"), { recursive: true });
     await fs.writeFile(
       path.join(servingRoot, "package.json"),
@@ -769,6 +774,7 @@ it.each([
           : path.join(root, "target.tgz"),
       engines: {},
     });
+    let startDuringPlugins = scenario === "late-plugin";
     const originalRunCommand = processExec.runCommandWithTimeout;
     vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (args, options) => {
       if (args[0] === npmBesideNode(node)) {
@@ -781,6 +787,10 @@ it.each([
         (args[0] === node || args[0] === process.execPath) &&
         (args.includes("check-release") || args.includes("plugins"))
       ) {
+        if (args.includes("plugins") && startDuringPlugins) {
+          siblingLive = true;
+          startDuringPlugins = false;
+        }
         return createCommandResult({
           code: 0,
           stdout: JSON.stringify(
@@ -858,7 +868,7 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
         OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway (sibling)",
       },
     };
-    let siblingLive = scenario !== "late";
+    let siblingLive = scenario !== "late" && scenario !== "late-plugin";
     vi.spyOn(managedGatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue(
       scenario === "selected" ? [selectedBinding] : [selectedBinding, siblingBinding],
     );
@@ -877,7 +887,7 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
               !sibling && scenario === "selected"
                 ? launcher
                 : path.join(
-                    sibling && scenario === "separate" ? path.join(root, "separate") : slot,
+                    sibling && scenario === "lookalike" ? separateRoot : slot,
                     "dist",
                     "index.js",
                   ),
@@ -934,6 +944,7 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
         attempts: 0,
       });
       const pending = await readTrial();
+      const pendingBytes = await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8");
       const update = async () => {
         const run = await createUpdateRunAsync({ trigger: "cli" });
         return withMockedPlatform(platform, () =>
@@ -978,14 +989,32 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
         return;
       }
       const outcome = await update();
-      if (scenario === "selected" || scenario === "separate") {
+      if (scenario === "late-plugin") {
+        expect(startDuringPlugins).toBe(false);
+        expect(outcome).toMatchObject({ status: "failed", reason: "runtime-artifact-publication" });
+        for (const method of [
+          "stage",
+          "install",
+          "uninstall",
+          "start",
+          "stop",
+          "restart",
+        ] as const) {
+          expect(native[method]).not.toHaveBeenCalled();
+        }
+      }
+      if (scenario === "selected" || scenario === "lookalike") {
         expect(outcome).toMatchObject({ status: "pending" });
         expect(await readTrial()).toMatchObject({ phase: "pending", buildId: "candidate-build" });
         return;
       }
       expect(await fs.readlink(slot)).toBe(selectedTarget);
       expect(await fs.realpath(slot)).toBe(await fs.realpath(servingRoot));
-      expect(await fs.readFile(launcher, "utf8")).toBe(olderLauncher);
+      if (scenario === "late-plugin") {
+        expect(await fs.readFile(launcher, "utf8")).not.toBe(olderLauncher);
+      } else {
+        expect(await fs.readFile(launcher, "utf8")).toBe(olderLauncher);
+      }
       expect((await fs.readdir(path.join(prefix, "releases"))).toSorted()).toEqual(
         current ? ["serving"] : [".trial", "serving"],
       );
@@ -1012,6 +1041,9 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
           ),
         });
         expect(await readTrial()).toEqual(pending);
+        expect(await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8")).toBe(
+          pendingBytes,
+        );
         if (scenario === "live") {
           expect(prepare).not.toHaveBeenCalled();
         }
@@ -1019,7 +1051,7 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
         siblingLive = false;
         expect(await update()).toMatchObject({ status: "pending" });
         expect(await readTrial()).toMatchObject({ phase: "pending", buildId: "candidate-build" });
-        if (scenario === "late") {
+        if (scenario === "late" || scenario === "late-plugin") {
           const gateway = spawn(requireNodeTool("node"), [launcher, "gateway", "run"], {
             env: Object.fromEntries(
               Object.entries(process.env).filter(([key]) => !key.startsWith("OPENCLAW_")),
@@ -1050,61 +1082,3 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
     }
   },
 );
-
-it("matches Windows extended-length slot paths and ignores lookalike sibling prefixes", async () => {
-  const prefix = "C:\\Users\\Dev\\.openclaw\\git-install";
-  const slot = `${prefix}\\openclaw`;
-  const siblingBinding = {
-    scope: "system" as const,
-    env: {
-      USERPROFILE: "C:\\Users\\Dev",
-      OPENCLAW_PROFILE: "sibling",
-      OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway (sibling)",
-    },
-  };
-  vi.spyOn(managedGatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([
-    siblingBinding,
-  ]);
-  let siblingEntrypoint = `${slot}\\dist\\index.js`;
-  vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState").mockImplementation(
-    async (binding) => {
-      if (binding.env.OPENCLAW_PROFILE !== "sibling") {
-        return {
-          env: binding.env,
-          installed: false,
-          loadState: { status: "not-loaded" },
-          running: false,
-          command: null,
-        };
-      }
-      return {
-        env: binding.env,
-        installed: true,
-        loadState: { status: "loaded" },
-        running: true,
-        command: {
-          programArguments: ["C:\\Program Files\\nodejs\\node.exe", siblingEntrypoint, "gateway"],
-          environment: binding.env,
-        },
-        runtime: { status: "running" },
-      };
-    },
-  );
-  await withMockedPlatform("win32", async () => {
-    await expect(
-      assertNoLiveSlotSibling(`\\\\?\\${slot}`, { USERPROFILE: "C:\\Users\\Dev" }),
-    ).rejects.toMatchObject({
-      reason: "runtime-artifact-publication",
-      message:
-        'Scheduled Task "OpenClaw Gateway (sibling)" still uses this installation. Stop that Gateway, retry the update, then start it again.',
-    });
-    siblingEntrypoint = `${prefix}\\openclaw-extra\\dist\\index.js`;
-    await expect(
-      assertNoLiveSlotSibling(slot, { USERPROFILE: "C:\\Users\\Dev" }),
-    ).resolves.toBeUndefined();
-    siblingEntrypoint = `${prefix}\\openclaw-launcher.mjs\\sidecar.js`;
-    await expect(
-      assertNoLiveSlotSibling(slot, { USERPROFILE: "C:\\Users\\Dev" }),
-    ).resolves.toBeUndefined();
-  });
-});

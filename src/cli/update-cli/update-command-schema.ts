@@ -41,7 +41,12 @@ import {
   readGitPinInstallation,
   readNodeOnlyPendingTrial,
 } from "../../update/installation-identity.js";
-import { captureServingRelease, assertNoLiveSlotSibling } from "../../update/serving-release.js";
+import {
+  assertNoLiveSlotSibling,
+  assertTrialIdle,
+  captureServingRelease,
+  isTrialRetry,
+} from "../../update/serving-release.js";
 import { hasReleaseUpdateOwner, readTrial, resolvePrefix } from "../../update/store.js";
 import { gitTargetIsCurrent } from "../../update/target.js";
 import { VERSION } from "../../version.js";
@@ -151,16 +156,12 @@ export async function previewUpdateCommand(params: {
         const prefix = resolvePrefix(previewEnv);
         if (await hasReleaseUpdateOwner(previewEnv)) {
           const trial = await readTrial(prefix);
+          assertTrialIdle(trial);
           const nodeOnlyTrial =
             target.updateInstallKind === "package" && !target.switchToPackage
               ? await readNodeOnlyPendingTrial(target.root, previewEnv, trial)
               : undefined;
-          if (trial?.phase === "trial" || trial?.phase === "restoring") {
-            const message =
-              "Another update is switching releases. Wait for the Gateway to finish starting, then update again.";
-            preflight.preflightFailures.push({ reason: "update-running", message });
-            preflight.preflightNotes.push(`Would refuse update: ${message}`);
-          } else if (!nodeOnlyTrial) {
+          if (!nodeOnlyTrial) {
             const serving = await captureServingRelease({
               runningRoot: pinnedServing?.root ?? target.root,
               runningVersion: pinnedServing?.version ?? target.currentVersion ?? VERSION,
@@ -173,10 +174,10 @@ export async function previewUpdateCommand(params: {
               target.updateInstallKind === "git" &&
               !target.switchToGit &&
               preflight.gitTargetSha &&
-              !(
-                preflight.gitPin &&
-                opts.sha &&
-                (trial?.phase === "pending" || serving.selection.sourceRollback)
+              !isTrialRetry(
+                trial,
+                preflight.gitPin && opts.sha,
+                serving.selection.sourceRollback,
               ) &&
               (!pinnedServing ||
                 (pinnedServing.root === serving.root &&

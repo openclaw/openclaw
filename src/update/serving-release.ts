@@ -2,10 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { assertManagedGatewayArtifactPublication } from "../cli/update-cli/update-command-service-revalidation.js";
-import {
-  gatewayServiceCommandOverlapsPhysicalInstallation,
-  resolveServiceEntrypoint,
-} from "../daemon/service-layout.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -13,7 +9,6 @@ import {
   capturePackageReleaseSlot,
   type PackageReleaseSlotCapture,
 } from "../infra/package-release-slot.js";
-import { isPathInside } from "../infra/path-guards.js";
 import { readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import {
@@ -39,6 +34,19 @@ export type ServingRelease = {
     sourceRollback: boolean;
   };
 };
+
+export function assertTrialIdle(trial: Trial | null) {
+  if (trial?.phase === "trial" || trial?.phase === "restoring") {
+    throw new UpdatePreMutationError(
+      "update-running",
+      "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
+    );
+  }
+}
+
+export function isTrialRetry(trial: Trial | null, sha?: string, sourceRollback = false) {
+  return Boolean(sha && (trial?.phase === "pending" || sourceRollback));
+}
 
 export async function readReleaseSchemas(
   root: string,
@@ -70,7 +78,8 @@ export async function captureServingRelease(params: {
   const selected = readPackageReleaseSlotSync(slot);
   if (!selected && !rollbackRoot) {
     if (trial !== null) {
-      throw new Error(
+      throw new UpdatePreMutationError(
+        "release-selection-mismatch",
         "The release trial has no valid selected release. Repair its selection before updating.",
       );
     }
@@ -81,15 +90,18 @@ export async function captureServingRelease(params: {
       schemas: { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
     };
   }
-  const capture = await capturePackageReleaseSlot(slot);
+  const capture = await capturePackageReleaseSlot(slot).catch(ignoreMissingPath);
   if (
-    capture.kind !== "link" ||
+    capture?.kind !== "link" ||
     (selected
       ? capture.target !== selected.target || capture.release.path !== selected.releaseRoot
       : capture.release.path !== rollbackRoot) ||
     !capture.release.version
   ) {
-    throw new Error("The selected release changed while the update was starting.");
+    throw new UpdatePreMutationError(
+      "release-selection-mismatch",
+      "The selected release changed while the update was starting. Repair its selection before updating.",
+    );
   }
   const mismatch = await updateInstallationMismatch(
     await resolveUpdateInstallationIdentity(params.runningRoot, params.env),
@@ -135,22 +147,12 @@ export async function verifyServingRelease(release: ServingRelease, env?: NodeJS
 
 export async function assertNoLiveSlotSibling(slot: string, env: NodeJS.ProcessEnv) {
   await assertManagedGatewayArtifactPublication({
-    roots: [slot, path.join(slot, "..", "openclaw-launcher.mjs")],
+    roots: [slot],
     selectedRoot: slot,
     env,
     timeoutMs: 10_000,
     assertCurrent: () => {},
     updateInstallKind: "unknown",
     shouldRestart: false,
-    inspectOverlap: async (root, command) => {
-      const entry = command && resolveServiceEntrypoint(command);
-      if (root !== slot) {
-        return Boolean(entry && isPathInside(root, entry) && isPathInside(entry, root));
-      }
-      return (
-        Boolean(entry && isPathInside(root, entry)) ||
-        (await gatewayServiceCommandOverlapsPhysicalInstallation(root, command))
-      );
-    },
   });
 }

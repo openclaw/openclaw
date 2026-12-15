@@ -68,7 +68,9 @@ import { checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
+  assertTrialIdle,
   captureServingRelease,
+  isTrialRetry,
   readReleaseSchemas,
   verifyServingRelease,
   type ServingRelease,
@@ -204,12 +206,7 @@ export async function prepareUpdate(params: {
     }
     try {
       const trial = await readTrial(prefix);
-      if (trial?.phase === "trial" || trial?.phase === "restoring") {
-        return await fail(
-          "update-running",
-          "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
-        );
-      }
+      assertTrialIdle(trial);
       supersededTrial = trial?.phase === "pending" ? trial : undefined;
       const superseded = supersededTrial?.runId;
       await checkUpdateInstallationSlot(params.runningRoot, env);
@@ -416,7 +413,7 @@ export async function prepareUpdate(params: {
       if (
         !firstSwitch &&
         target.kind === "git" &&
-        !(pin && params.sha && (superseded || serving.selection?.sourceRollback)) &&
+        !isTrialRetry(trial, pin && params.sha, serving.selection?.sourceRollback) &&
         (await gitTargetIsCurrent(target, servingSha, remainingMs()))
       ) {
         return await current(target.version);
@@ -655,7 +652,7 @@ export async function prepareUpdate(params: {
           ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
         },
       });
-      await verifyServingRelease(serving);
+      await verifyServingRelease(serving, env);
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(
