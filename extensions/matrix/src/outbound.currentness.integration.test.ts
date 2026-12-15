@@ -542,6 +542,72 @@ describe("registered Matrix sender currentness", () => {
     );
   });
 
+  it(`${registration} preserves a same-room callback-free SDK follower when a 429 retry is canceled`, async () => {
+    await withMatrixFixture(
+      registration,
+      async ({ client, pendingText, handlers, timeline, pending, pause }) => {
+        const room = "!sdk-follower-retry:example.org";
+        const firstCaller = new AbortController();
+        const cancellation = new Error("first Matrix caller canceled before its SDK retry");
+        const firstResponse = pause();
+        const redactions: string[] = [];
+        handlers.request = ({ request, response, path }) => {
+          if (request.method === "PUT" && path.includes(`/rooms/${room}/redact/`)) {
+            redactions.push(path);
+            request.resume();
+            respondJson(response, { event_id: "$redaction-accepted" });
+            return true;
+          }
+          return false;
+        };
+        handlers.timeline = async ({ response, path }) => {
+          if (!path.includes(`/rooms/${room}/`)) {
+            throw new Error(`unexpected held room: ${path}`);
+          }
+          await firstResponse.wait();
+          respondJson(
+            response,
+            {
+              errcode: "M_LIMIT_EXCEEDED",
+              error: "fixture rate limit",
+              retry_after_ms: 1,
+            },
+            429,
+          );
+        };
+        const probe = new MatrixEvent({
+          room_id: room,
+          type: "m.room.message",
+          content: { msgtype: "m.text", body: "fixture" },
+        });
+        const first = pendingText("held sender awaiting retry", {
+          to: room,
+          ...guardedCaller(firstCaller),
+          onPlatformSendDispatch: async () => {},
+        });
+        await waitForBoundary(firstResponse.entered, first, "the held 429 timeline request");
+        const redaction = pending(client.redactEvent(room, "$target-event", "cleanup"));
+        const queuedTypes = () =>
+          client.sdk
+            .getScheduler()
+            ?.getQueueForEvent(probe)
+            ?.map((queued) => queued.getType());
+        await expect.poll(queuedTypes).toEqual(["m.room.message", "m.room.redaction"]);
+        expect(redactions).toEqual([]);
+        firstCaller.abort(cancellation);
+        firstResponse.release();
+        const [firstResult, redactionResult] = await Promise.all([first, redaction]);
+        expectCanceled(firstResult, cancellation);
+        expect(redactionResult.error).toBeUndefined();
+        expect(redactionResult.value).toBe("$redaction-accepted");
+        expect(timeline).toHaveLength(1);
+        expect(redactions).toHaveLength(1);
+        expect(redactions[0]).toContain(`/rooms/${room}/redact/$target-event/`);
+        expect(client.sdk.getScheduler()?.getQueueForEvent(probe)).toBeNull();
+      },
+    );
+  });
+
   it.each([false, true])(
     `${registration} preserves per-room FIFO after a rate-limited caller while another room progresses with canceled=%s`,
     async (canceled) => {
