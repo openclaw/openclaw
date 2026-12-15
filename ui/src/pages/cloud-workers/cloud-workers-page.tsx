@@ -101,7 +101,6 @@ export function CloudWorkersPage() {
     catalogRequest?.abort();
     const appliedHash = key[3];
     const controller = (catalogRequest = new AbortController());
-    // A nested bridge can flush effects while its parent is still rendering.
     queueMicrotask(() => {
       if (controller.signal.aborted) {
         return;
@@ -143,7 +142,6 @@ export function CloudWorkersPage() {
           },
         );
       setCatalogLoad({ promise });
-      // The async memo owns feedback; retired and unobserved tasks still settle safely.
       void promise.catch(() => undefined);
     });
   }
@@ -152,7 +150,6 @@ export function CloudWorkersPage() {
     profileLink.follow();
   }
   onSettled(() => {
-    // Applied-config receipts abort the prior catalog request before refreshing profiles.
     const stop = configProjection.subscribe(refreshPresentation);
     refreshPresentation();
     return () => {
@@ -169,7 +166,6 @@ export function CloudWorkersPage() {
 
   function canManage(): boolean {
     const configState = configProjection.read().state;
-    // Controls read saving separately; page eligibility must not join its optimistic lane.
     return Boolean(
       hasManageAccess() &&
       configState.configSnapshot?.hash &&
@@ -440,7 +436,6 @@ export function CloudWorkersPage() {
     const advertised = createMemo(() => {
       const { configSnapshot: snapshot, configNeedsApply } = configProjection.read().state;
       const configured = profiles().find((profile) => profile.id === view.draft.id);
-      // Match applied revisions, not raw-file hashes; unapplied writes keep stale revision fields.
       if (
         !editing() ||
         !configured ||
@@ -465,7 +460,6 @@ export function CloudWorkersPage() {
         const advertisedSystems = current.summary?.operatingSystems;
         os = advertisedSystems?.find((system) => system.default)?.id ?? "";
         if (!advertisedSystems?.length) {
-          // The Gateway omits a singleton OS list; use its machine tags only if they agree.
           const single = options.find((machine) => machine.os)?.os;
           if (single && options.every((machine) => !machine.os || machine.os === single)) {
             os = single;

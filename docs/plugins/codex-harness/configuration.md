@@ -134,9 +134,10 @@ This byte budget is separate from the character-based workspace bootstrap
 limits configured through `agents.defaults.bootstrapMaxChars` and
 `agents.defaults.bootstrapTotalMaxChars`.
 
-`/context` reports native project documents as unverified because app-server
-exposes their source paths but not the retained byte counts needed to tell
-whether any individual file was fully loaded or truncated.
+When OpenClaw can confirm that Codex used `AGENTS.override.md` instead of
+`AGENTS.md` in the same directory, `/context list` and `/context detail` say so.
+If OpenClaw can't identify the source file, the count stays unverified even
+when the recorded text matches the file exactly.
 
 ### Compaction
 

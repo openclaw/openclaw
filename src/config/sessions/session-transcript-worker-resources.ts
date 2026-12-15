@@ -551,25 +551,31 @@ function waitForCapacityOrDeadline(
 export async function prepareSessionStoreCandidatesInWorker(
   request: SessionStoreTargetPreparationRequest,
   pointRead?: true,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const { request: prepared, inputBytes } = prepareSessionStoreTargetDiscovery(request);
   const lane = sessionStoreLane;
   clearDatabaseWorkerIdleRetirement(lane);
   lane.pending++;
   try {
-    const reply = await runSessionReadWithCapacityWait(() =>
-      lane.pool.run(
-        () => {
-          lane.native = true;
-          return { kind: "session-target-prepare", request: prepared };
-        },
-        {
-          diagnosticOperation: "session-target-prepare",
-          pointRead,
-          inputBytes,
-          timeoutMs: 60_000,
-        },
-      ),
+    const reply = await runSessionReadWithCapacityWait(
+      () =>
+        lane.pool.run(
+          () => {
+            lane.native = true;
+            return { kind: "session-target-prepare", request: prepared };
+          },
+          {
+            diagnosticOperation: "session-target-prepare",
+            pointRead,
+            inputBytes,
+            timeoutMs: 60_000,
+            signal,
+          },
+        ),
+      SESSION_READ_CAPACITY_WAIT_MS,
+      signal,
     );
     const result = unwrapSessionTranscriptWorkerReply(reply);
     if (

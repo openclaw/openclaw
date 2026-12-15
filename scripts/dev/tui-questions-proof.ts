@@ -1,5 +1,3 @@
-// Run with: node --import ./scripts/tsx.mjs scripts/dev/tui-questions-proof.ts --output <directory>
-// Exercises real source TUI backends with isolated state and a scripted loopback model.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -160,7 +158,6 @@ function frame(run: PtyRun) {
 
 function hasAnswer(value: unknown, answer: string): boolean {
   if (typeof value === "string") {
-    // ask_user's textResult contains its human-readable summary before the JSON payload.
     const payloadStart = value.indexOf("\n\n{");
     const candidate = payloadStart >= 0 ? value.slice(payloadStart + 2) : value;
     try {
@@ -485,7 +482,6 @@ async function runProof(outputDir: string) {
       failures.push(`Could not preserve terminal evidence: ${describeFailure(captureError)}`);
     }
   } finally {
-    // Keep only answer witnesses and call counts; mock requests contain full system prompts.
     try {
       const requestText = await readFile(requestLog, "utf8").catch((error: unknown) => {
         if (error instanceof Error && "code" in error && error.code === "ENOENT") {

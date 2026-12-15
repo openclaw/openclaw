@@ -363,7 +363,6 @@ describe("Gateway update run watcher", () => {
         updatedAtMs: 2,
         finishedAtMs: 2,
       };
-      // The row is committed, but this verification cycle still holds its reply.
       ledger.run = terminal;
       await clock.advanceBy(2_000);
       await firstNotice.promise;
@@ -378,7 +377,6 @@ describe("Gateway update run watcher", () => {
       ledger.run = settled;
       verification.resolve([settled]);
       await correctionNotice.promise;
-      // A follow-up cycle starts only after the held result's scan has completed.
       await nextCycle.promise;
       await watcher.stop();
       expect(

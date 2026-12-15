@@ -20,7 +20,6 @@ type SlackFailurePolicyParams = {
   statusThreadTs?: string;
 };
 
-/** Whether the sender addressed this bot directly (mention, mention pattern or command). */
 export function isSlackTurnExplicitlyAddressed(
   context: Pick<MsgContext, "ExplicitlyMentionedBot" | "MentionSource" | "CommandTurn">,
 ): boolean {
@@ -36,7 +35,6 @@ export function isSlackTurnExplicitlyAddressed(
   );
 }
 
-/** One outage policy for immediate replies and later origin-routed queue drains. */
 export function createSlackFailureNoticePolicy(
   params: SlackFailurePolicyParams,
   hasVisibleReply: () => boolean,
@@ -142,7 +140,6 @@ export function createSlackQueuedFailureNoticePolicy(
   let policy = createSlackFailureNoticePolicy(params, () => visibleReplySent);
   return {
     begin() {
-      // A retry owns fresh run state; the shared thread outage cache survives it.
       visibleReplySent = false;
       policy = createSlackFailureNoticePolicy(params, () => visibleReplySent);
       const release = beginSessionRun();

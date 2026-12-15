@@ -96,8 +96,6 @@ describe("policy writer response ownership", () => {
       const credentialExecutions: Promise<void>[] = [];
       runtime.handler.mockImplementation(async (options) => {
         if (options.req.method === "test.credential-checkpoint") {
-          // Starts are FIFO across dispatchers. Join earlier mutations that reached
-          // the router, without waiting for the held connection's mutation barrier.
           await Promise.all(credentialExecutions);
           options.respond(true, {});
           return;
@@ -192,7 +190,6 @@ describe("policy writer response ownership", () => {
         const request = fixture.dispatch("bound-writer", "config.patch", source.id);
         await gate.during(request, () => {
           linkEmail("policy-source@example.test", target.id);
-          // The accepted policy writer may bypass transport invalidation, never profile binding.
           fixture.invalidate();
         });
         expect(await fixture.harness.awaitResponseFrame("bound-writer")).toEqual({
@@ -337,8 +334,6 @@ describe("policy writer response ownership", () => {
     });
     const dispatch = fixture.dispatch("writer", "device.token.rotate");
     await gate.during(dispatch, async () => {
-      // Invalidation is the authority fence; defer transport close so the test
-      // detects an illicit held response even when the socket could still send.
       fixture.client.invalidated = true;
       fixture.client.invalidatedReason = "device-token-revoked";
       gate.release();

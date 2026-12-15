@@ -91,6 +91,54 @@ function preparePublic(context: ReturnType<typeof createModelsListTestContext>) 
   });
 }
 
+it.each(["codex", "openclaw"])(
+  "respects native Standard-only limits on the %s picker row",
+  async (runtime) => {
+    const model = catalogModel("synthetic-native-speed");
+    const pluginRegistry = createEmptyPluginRegistry();
+    pluginRegistry.agentHarnesses.push({
+      pluginId: "codex",
+      source: "test",
+      harness: {
+        id: "codex",
+        label: "Codex",
+        supports: () => ({ supported: true }),
+        runAttempt: vi.fn(),
+      },
+    });
+    const cfg = modelConfig([model.id], runtime, ["codex", "openclaw"]);
+    cfg.models = {
+      providers: {
+        openai: { ...platformRoute, auth: "api-key", apiKey: apiCredential.key, models: [] },
+      },
+    };
+    const context = createModelsListTestContext({
+      cfg,
+      pluginRegistry,
+      catalog: [
+        model,
+        {
+          id: model.id,
+          provider: model.provider,
+          name: model.name,
+          nativeRuntime: "codex",
+          compat: { supportedServiceTiers: [] },
+        },
+      ],
+      preparedAuthStore: { version: 1, profiles: {} },
+    });
+    const row = readModel(await preparePublic(context), model.id);
+    expect(row?.agentRuntime?.id).toBe(runtime);
+    const choices = [row, ...(row?.runtimeChoices ?? [])];
+    const codex = choices.find((choice) => choice?.agentRuntime?.id === "codex");
+    expect(codex?.available).toBe(true);
+    expect(codex?.supportsFastMode).toBe(false);
+    expect(choices.find((choice) => choice?.agentRuntime?.id === "openclaw")?.serviceTiers).toEqual(
+      advertisedTiers,
+    );
+  },
+);
+
 it.each(["profile", "direct"] as const)(
   "keeps %s API-key tiers selectable and projects transient fulfillment without discovery",
   async (source) => {
@@ -178,7 +226,6 @@ it.each(["profile", "direct"] as const)(
         env: WITHOUT_OPENAI_ENV_AUTH,
       },
       async (state) => {
-        // GPT-6 Cyber advertises no speed tier, GPT-6 Sol only Fast; one model has no row.
         const ids = ["synthetic-standard-only", "synthetic-fast-only", "synthetic-unadvertised"];
         const profileId = source === "profile" ? "openai:api-fixture" : undefined;
         const cfg = modelConfig(ids);
@@ -225,7 +272,6 @@ it.each(["profile", "direct"] as const)(
           return ids.map((id) => result.models.find((model) => model.id === id)?.serviceTiers);
         };
         expect(await read()).toEqual([[], ["priority"], advertisedTiers]);
-        // Another account's listing says nothing about this key.
         expect(await read("openai:other-account")).toEqual(ids.map(() => advertisedTiers));
       },
     ),
@@ -298,7 +344,14 @@ it.for(["codex", "openclaw"] as const)(
           cfg,
           agentDir: state.agentDir("main"),
           workspaceDir: state.workspaceDir,
-          catalog: [model],
+          catalog: [
+            model,
+            {
+              ...model,
+              nativeRuntime: "codex",
+              compat: { supportedServiceTiers: advertisedTiers },
+            },
+          ],
           pluginRegistry: registry,
         });
         let current = true;
@@ -355,7 +408,9 @@ it.for(["codex", "openclaw"] as const)(
           expect(readRuntime(result, "codex")?.serviceTiers).toEqual(tiers);
         expectTiers(await prepare(accountA));
         expect(discover).toHaveBeenCalledOnce();
-        expectTiers(await prepare(accountB, false, true), []);
+        const b = await prepare(accountB, false, true);
+        expectTiers(b, []);
+        expect(readRuntime(b, "codex")?.supportsFastMode).not.toBe(false);
         expect(discover).toHaveBeenCalledTimes(2);
         expectTiers(await prepare(accountA, true));
         expect(discover).toHaveBeenCalledTimes(2);
@@ -381,7 +436,6 @@ it.for(["codex", "openclaw"] as const)(
         expect(discover).toHaveBeenCalledTimes(3);
         expect(a.isCurrent()).toBe(false);
         current = false;
-        // Descriptive rows may survive retirement, but cannot carry tiers or publish a result.
         expect(readRuntime(a, "codex")?.serviceTiers).toBeUndefined();
         expect(readRuntime(a, "openclaw")?.serviceTiers).toBeUndefined();
         await expect(buildModelsListResult(requestParams(accountA, true))).rejects.toThrow(
@@ -451,7 +505,6 @@ it("asks speed policy about the implicit OpenClaw runtime a row will use", async
   const provider = "example-router";
   const ids = ["synthetic-priority-route", "synthetic-standard-route"];
   const pluginRegistry = createEmptyPluginRegistry();
-  // Bundled speed policies answer only for the runtime that maps the request.
   pluginRegistry.providers.push({
     pluginId: provider,
     source: "test",

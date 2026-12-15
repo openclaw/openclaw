@@ -1,4 +1,3 @@
-/** Gateway durable session-face behavior. */
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, test } from "vitest";
@@ -67,7 +66,6 @@ test("dashboard defaults persist for another client and clear without changing t
     expect(invalid).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
   });
 
-  // Drop the cached handle before the next client reads the durable session row.
   const target = resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" });
   await closeOpenClawAgentDatabaseByPathAsync(target.path);
   await withClient(["operator.read"], async (ws) => {

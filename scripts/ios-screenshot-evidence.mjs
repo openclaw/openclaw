@@ -366,8 +366,6 @@ export function collectIosScreenshotEvidence({
       captureSource,
     }),
   );
-  // Account for every source entry before publishing family evidence;
-  // filtering alone would hide stale or unrecognized devices.
   const screenshots = families.flatMap((family) => family.screenshots);
   const captures = families.flatMap((family) => family.captureAttempts);
   const actualPngs = listEntries(screenshotDirectory)
@@ -618,8 +616,6 @@ export function reduceIosScreenshotEvidence({ inputDirectory, outputRoot, expect
     if (manifest.runId !== expected.runId) {
       fail(`${manifest.family} workflow run id does not match the reducer context`);
     }
-    // A reducer-only rerun reuses the successful capture job from this run.
-    // All three families must still come from that one capture invocation.
     if (
       !Number.isInteger(manifest.runAttempt) ||
       manifest.runAttempt < 1 ||

@@ -69,8 +69,6 @@ it("packaged skills have discoverable metadata and self-contained readable refer
   }
 });
 
-// Bundled builds copy the manifest-declared skills directory recursively into
-// dist (scripts/copy-bundled-plugin-metadata.mts), so its tree is the payload.
 it("bundled skill payload includes all skill entrypoints, references and upstream attribution", async () => {
   const skillFiles = (await listDirectoryTreeStrict(path.join(root, "skills")))
     .filter((entry) => entry.dirent.isFile())

@@ -287,8 +287,6 @@ export function updateSecretStoreAllowedHostsInDatabase(
         kind: "secret",
         deleted_at_ms: null,
       });
-      // Read only the policy and its metadata, in the same write transaction.
-      // Also compare the hosts so concurrent writes within one millisecond do not collide.
       const expected = params.expectedEntry;
       if (expected) {
         const current = executeSqliteQueryTakeFirstSync(

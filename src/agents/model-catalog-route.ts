@@ -125,7 +125,9 @@ function applyLogicalOverrides(
     return entry;
   }
   const thinkingLevelMap = mergeConfiguredThinkingLevelMap(entry, overrides);
-  const merged = { ...entry, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
+  const { catalogReasoningEfforts: _catalogReasoningEfforts, ...rest } = entry;
+  const base = overrides.thinkingLevelMap !== undefined ? rest : entry;
+  const merged = { ...base, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
   const servingWindow = effectiveModelServingContextWindow(merged);
   return servingWindow === undefined ? merged : { ...merged, contextTokens: servingWindow };
 }
@@ -200,6 +202,7 @@ export function projectModelCatalogEntryForRoute(params: {
         : {}),
       ...(donor?.reasoning !== undefined ? { reasoning: donor.reasoning } : {}),
       ...(donor?.thinkingLevelMap ? { thinkingLevelMap: donor.thinkingLevelMap } : {}),
+      ...(donor?.catalogReasoningEfforts ? { catalogReasoningEfforts: true } : {}),
       ...(donor?.thinkingPolicyProvider
         ? { thinkingPolicyProvider: donor.thinkingPolicyProvider }
         : {}),

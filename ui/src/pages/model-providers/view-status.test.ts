@@ -135,7 +135,6 @@ it("uses the scoped quota once for a single login, retaining the collapsed summa
   expect(text(summary)).not.toContain("Week 0% left");
   expect(text(container.querySelector(".model-providers__account-limits"))).toContain("Pro");
 
-  // A provider-level Admin API spend snapshot isn't a duplicate of the login quota.
   mount(
     {
       ...view,
@@ -211,7 +210,6 @@ it("reports nonrenewable OAuth expiry even when the catalog accepted the account
     container,
   );
   expect(status()).toBe("Expired");
-  // A refresh in progress settles on its own; the row keeps its catalog evidence.
   mount(
     {
       ...viewProps,
@@ -244,7 +242,6 @@ it("reports nonrenewable OAuth expiry even when the catalog accepted the account
     container,
   );
   expect(status()).toBe("Expiring");
-  // Inventory can include an excluded unusable account; the Gateway rollup owns selection.
   mount(
     {
       ...viewProps,
@@ -372,7 +369,6 @@ it("keeps one signal per state: the row speaks for an only account, not beside o
   expect(accountStatus(failing.profileId, several)).toBe("Sign-in expired");
   expect(accountStatus(healthy.profileId, several)).toBe("");
 
-  // A key could be what was rejected, so the account can't be assumed to be the cause.
   const besideKey = mount(
     props({ cards: [card({ ...rejected, apiKey: { source: "config" }, profiles: [failing] })] }),
   );

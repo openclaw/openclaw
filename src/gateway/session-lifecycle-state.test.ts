@@ -22,7 +22,6 @@ const loggerMocks = vi.hoisted(() => ({
   warn: vi.fn(),
 }));
 
-// Lifecycle projection formats stored failures without initializing provider runtime.
 vi.mock("../plugins/loader-runtime-load.js", () => {
   throw new Error("Session lifecycle presentation imported plugin runtime ownership");
 });
@@ -389,8 +388,6 @@ describe("session lifecycle state", () => {
       { ...goalFailure.data, phase: "end", stopReason: "timeout" },
       "timeout",
     ),
-    // operator-run-cancellation also uses rpc: chat-abort publishes this shape
-    // without the private authority-revoked diagnostic, so it cannot prove Stop.
     terminalCase(
       "RPC authority revocation or Stop",
       {
@@ -466,7 +463,6 @@ describe("session lifecycle state", () => {
   );
 
   it("leaves unread activity alone when a visible run ends without a new visible reply", async () => {
-    // A run that ended in NO_REPLY added nothing to read; its transcript has no visible reply.
     const visibleRun = { ts: 2_000, controlUiVisible: true };
     const persisted = await persistLifecycle(
       { ...runningEntry, lastActivityAt: 1_000 },
@@ -547,7 +543,6 @@ describe("session lifecycle state", () => {
     );
 
     expect(persisted?.status).toBe(expectedStatus);
-    // One exact-row write only. Continuation settlement owns base projection.
     expect(persistenceMocks.updateSessionEntry).toHaveBeenCalledTimes(1);
     expect(persistenceMocks.updateSessionEntry.mock.calls[0]?.[0]).toMatchObject({
       target: { canonicalKey: exactCronSessionKey },

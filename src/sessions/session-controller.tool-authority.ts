@@ -5,10 +5,7 @@ import {
   captureReplyToolAuthorityCallerBinding,
   prepareReplyToolAuthorityCallerRead,
 } from "../agents/harness/host-private-capabilities.js";
-import {
-  MessageInjectionPolicyMismatchError,
-  MessageInjectionTargetUnavailableError,
-} from "../auto-reply/reply/message-injection-authority.js";
+import { MessageInjectionTargetUnavailableError } from "../auto-reply/reply/message-injection-authority.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type {
@@ -498,47 +495,12 @@ export function bindCapturedReplyToolAuthorityCallerRead(params: {
       toolAuthority?.assertActive();
     };
     assertCaptured();
-    const selectedBinding = captureReplyToolAuthorityCallerBinding(
+    return captureReplyToolAuthorityCallerBinding(
       toolAuthority?.projectAsync ?? operation.projectToolAuthorityFingerprintAsync,
       caller,
       expected,
-      operation.toolAuthorityRoute,
+      route,
       assertCaptured,
     );
-    if (!selectedBinding) {
-      return undefined;
-    }
-    return {
-      ...selectedBinding,
-      prepare: async () => {
-        if (!attemptAuthority && caller && "kind" in caller) {
-          const selected = operation.requestedToolAuthorityRoute;
-          const active = operation.toolAuthorityRoute;
-          const fallback = operation.automaticFallbackRoute;
-          const selectionChanged =
-            selected !== undefined &&
-            (selected.provider !== caller.selectedRoute.provider ||
-              selected.model !== caller.selectedRoute.model);
-          const activeDiffers =
-            active !== undefined &&
-            (active.provider !== caller.selectedRoute.provider ||
-              active.model !== caller.selectedRoute.model);
-          const compatibleFallback =
-            selected &&
-            !selectionChanged &&
-            caller.fallbackAvailability.kind !== "disabled_by_model_override" &&
-            caller.fallbackAvailability.kind !== "disabled_by_model_selection_lock" &&
-            fallback?.provider === active?.provider &&
-            fallback?.model === active?.model;
-          if (selectionChanged || (activeDiffers && !compatibleFallback)) {
-            throw new MessageInjectionPolicyMismatchError(
-              "model-fallback-changed",
-              "The selected model changed before steering",
-            );
-          }
-        }
-        return selectedBinding.prepare();
-      },
-    };
   });
 }

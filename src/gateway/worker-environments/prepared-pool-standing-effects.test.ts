@@ -438,7 +438,6 @@ it.each([
 );
 
 it("keeps stable v1 project rows, active ownership, settings, and finite deadlines on reopen", async () => {
-  // v2026.10.9 (8b18b5578f66) writes this v1 project identity and the same reserve tuple.
   const expiresAtMs = f.nowMs + 10;
   const legacyProfile = {
     settings: {},
@@ -677,7 +676,6 @@ it.each(["load-error", "disabled", "intent-validation"] as const)(
     ).toEqual(original.map((record) => record.environmentId).toSorted());
     expect(effects.allocate).toHaveBeenCalledTimes(2);
 
-    // A confirmed replacement generation must still retire the old capacity.
     f.developmentProfile.settings = { region: "changed" };
     await service.setHumanPresence(false);
     for (const record of original) {

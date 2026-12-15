@@ -39,7 +39,6 @@ function visit(node, callback, owner) {
   }
 }
 
-/** Keep metadata reads on their existing owners; only immutable image bytes become build facts. */
 export function createStandaloneMetadataAdapter({
   runtimeRoot,
   embeddedPaths,
@@ -72,7 +71,6 @@ export function createStandaloneMetadataAdapter({
   }
   const imageSizes = new Map();
   for (const [target, entries] of imageSources) {
-    // Source aliases share bytes with their typed module; the .js alias may not exist on disk.
     const source = entries
       .toSorted(
         (left, right) => Number(/\.[cm]?tsx?$/.test(right)) - Number(/\.[cm]?tsx?$/.test(left)),
@@ -83,7 +81,6 @@ export function createStandaloneMetadataAdapter({
     }
     imageSizes.set(target, physicalSize(source));
   }
-  // Split worker bundles shorten import locals while retaining their owners in export metadata.
   const resolvesTo = (callee, expected, ast, filename) => {
     if (callee?.type !== "Identifier") {
       return false;
@@ -135,7 +132,6 @@ export function createStandaloneMetadataAdapter({
     }
     return false;
   };
-  // SDK aliases enumerate source filenames, then select an embedded built target.
   const extensionsRoot = path.join(runtimeRoot, "extensions");
   if (fs.existsSync(extensionsRoot)) {
     for (const entry of fs.readdirSync(extensionsRoot, { withFileTypes: true })) {
@@ -173,7 +169,6 @@ export function createStandaloneMetadataAdapter({
       }
     }
   }
-  // Legacy emitted chunks describe metadata closure, but only embeddedPaths admits image code.
   for (const entry of metadataPaths) {
     if (
       /^dist(?:-runtime)?\/extensions\/[^/]+\/(?:dist\/)?(?:doctor-contract-api|contract-api)\.[cm]?js$/.test(
@@ -183,7 +178,6 @@ export function createStandaloneMetadataAdapter({
       const bytes = fs.readFileSync(path.join(runtimeRoot, entry));
       doctor[entry] = {
         hash: createHash("sha256").update(bytes).digest("hex"),
-        // Preserve the generic metadata cache's real contents contract for any subsequent reader.
         bytes: bytes.toString("base64"),
       };
     }
@@ -382,7 +376,6 @@ export function createStandaloneMetadataAdapter({
         ) {
           const join = slice(node.init.callee);
           const current = slice(node.init.arguments[0]);
-          // Validated segments preserve the name even when minification shadows the parameter.
           edits.push([
             node.init.start,
             node.init.end,
@@ -443,7 +436,6 @@ export function createStandaloneMetadataAdapter({
               `("fd" in ${slice(node.arguments[0].object)} && ${slice(node)})`,
             ]);
           }
-          // Single-file workers inline and rename the receipt identity helper.
           if (
             ownerName === "preparePluginModule" &&
             node.arguments.length === 2 &&
@@ -724,7 +716,6 @@ export function createStandaloneMetadataAdapter({
           ) {
             throw new Error("Unsupported plugin metadata freshness check");
           }
-          // Test the image hash before the physical-signature shortcut, including image replacement.
           edits.push([
             declaration.start,
             declaration.start,

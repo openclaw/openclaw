@@ -26,7 +26,6 @@ export async function workspaceIdentity(
     }
     const planned = Object.hasOwn(additions, relative);
     const addition = additions[relative];
-    // Directory clocks change during owned writes/rollback, not its incarnation.
     if (!planned) {
       entries.push(relative + ":" + stat.dev + ":" + stat.ino + ":" + stat.mode);
     }
@@ -105,8 +104,6 @@ export async function configuredSourceIntegrity(plan: TemplateAddPlan): Promise<
       throw new Error("Template source changed after consent.");
     }
   }
-  // Reader integrity binds development consent to its exact source path. The
-  // retained checkpoint instead compares bytes across verified extraction roots.
   const withoutRealPath = ({
     realPath: _realPath,
     ...file
@@ -135,7 +132,6 @@ export async function readTemplateMainSession(
   );
 }
 
-/** An unfinished Add of this exact release: a repeated request resumes it instead of adding a copy. */
 export async function isRetainedTemplateInitialization(
   config: OpenClawConfig,
   agentId: string,

@@ -718,7 +718,6 @@ describe("session roster event traffic", () => {
       { profileId: "ada", open: 8, running: 1 },
     ]);
     expect(sessions.state.result?.ownerSessionCounts).toBeUndefined();
-    // Descendant-only changes on a held conversation outside the facet page also change counts.
     for (const [index, hasActiveSubagentRun] of [true, false].entries()) {
       counts.running = hasActiveSubagentRun ? 2 : 1;
       emitEvent(

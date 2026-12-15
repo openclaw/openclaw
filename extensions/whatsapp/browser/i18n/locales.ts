@@ -21,7 +21,5 @@ async function loadTranslated(): Promise<void> {
       with: { type: "json" },
     });
     setTranslated(catalog);
-  } catch {
-    // Translation assets are optional; keep the English fallback if a fetch fails.
-  }
+  } catch {}
 }

@@ -389,8 +389,6 @@ describe("resolveEmbeddedRuntimeModelPolicy", () => {
     const registry = ModelRegistry.inMemory(AuthStorage.inMemory());
     const provider = "fixture-runtime";
     const id = "shared-model";
-    // A -> B -> A metadata replacement models account-scoped rematerialization;
-    // no credential selection, provider request, or operator state is involved.
     for (const [contextTokens, threshold] of [
       [872_000, 741_200],
       [64_000, 44_000],
@@ -596,7 +594,6 @@ describe("native model-owned harness policy", () => {
       expect(result.contextWindowInfo?.source).toBe("modelsConfig");
       expect(result.contextTokensSource).toBeUndefined();
       expect(result.authoredContextTokenCap).toBe(contextTokens);
-      // Authored policy must not become discovered native capacity metadata.
       expect(result.effectiveModel).toBe(runtimeModel);
     },
   );

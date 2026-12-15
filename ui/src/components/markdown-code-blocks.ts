@@ -23,7 +23,6 @@ type Highlighter = typeof import("./markdown-highlight-runtime.ts").highlightCod
 const [readHighlighter, setHighlighter] = createSignal<Highlighter | null | undefined>(undefined);
 let highlighterLoad: Promise<void> | undefined;
 
-/** Shared by code renderers; a failed optional chunk leaves escaped, copyable text. */
 function loadMarkdownHighlighter(): Promise<void> {
   highlighterLoad ??= import("./markdown-highlight-runtime.ts").then(
     (runtime) => {
@@ -37,7 +36,6 @@ function loadMarkdownHighlighter(): Promise<void> {
   return highlighterLoad;
 }
 
-// Cached Markdown must subscribe even when a previous render already filled its cache.
 export function markdownHighlightingReady(): boolean {
   return typeof readHighlighter() === "function";
 }
@@ -47,8 +45,6 @@ export function markdownHighlightingPending(): boolean {
 }
 
 function encodeCodeBlockCopyPayload(value: string): string {
-  // DOMPurify removes attributes containing XML comment ends or closing tags.
-  // JSON escapes survive sanitization and decode only as clipboard text.
   const payload = JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
   return `${blockArtCopyPayloadPrefix}${payload}`;
 }
@@ -72,11 +68,6 @@ export function readMarkdownCodeBlockCopyText(button: HTMLElement): string {
   return decodeCodeBlockCopyPayload(button.dataset.code ?? "", button.dataset.codeEncoding);
 }
 
-/**
- * Single click owner for every fenced-code control. Copy, reveal, and wrap ship
- * in the same markup, so one entry point keeps a host from wiring part of it and
- * leaving the rest of the block inert.
- */
 export function handleMarkdownCodeBlockClick(event: Event): void {
   const target = event.target;
   if (!(target instanceof Element)) {
@@ -138,8 +129,6 @@ function handleCodeBlockDisclosure(target: Element): void {
     const transferFocus = expandButton.matches(":focus-visible");
     wrapper.classList.add("is-expanded");
     expandButton.setAttribute("aria-expanded", "true");
-    // Revealing hides this one-way control. Keep keyboard readers on the code
-    // without moving pointer focus or scrolling the transcript to the block's start.
     if (transferFocus) {
       const viewport = expandButton.ownerDocument.getElementById(
         expandButton.getAttribute("aria-controls") ?? "",
@@ -178,15 +167,12 @@ function updateCodeBlockWidthOverflow(wrapper: HTMLElement): void {
   measureCodeBlockWidthOverflow(wrapper)?.();
 }
 
-/** Read geometry before applying overflow chrome. */
 export function measureCodeBlockWidthOverflow(wrapper: HTMLElement): (() => void) | undefined {
   const viewport = wrapper.querySelector<HTMLElement>(".code-block-viewport");
   const code = viewport?.querySelector<HTMLElement>("code");
   if (!viewport || !code) {
     return undefined;
   }
-  // Human fences start wrapped, so their toggle matters only while a row soft-wraps.
-  // Unwrapped, their rows scroll with the padding that clears the toggle.
   const wrapOnly = wrapper.classList.contains("code-block-wrapper--wrap-only");
   const overflowing = wrapper.classList.contains("is-wrapped")
     ? wrapOnly && softWraps(code)
@@ -201,7 +187,6 @@ function softWraps(code: HTMLElement): boolean {
   return rows > (code.textContent ?? "").replace(/\n$/, "").split("\n").length + 0.5;
 }
 
-/** Highlight when available; plain escaped code remains readable while the chunk loads. */
 export function highlightCodeHtml(text: string, lang: string): string {
   const highlighter = readHighlighter();
   if (highlighter) {
@@ -213,7 +198,6 @@ export function highlightCodeHtml(text: string, lang: string): string {
   return escapeHtml(text);
 }
 
-/** Highlight a JSON/JSON5 snippet; output is escaped hljs markup safe for unsafeHTML in a code block. */
 export function highlightJsonHtml(text: string): string {
   return highlightCodeHtml(text, "json");
 }
@@ -232,7 +216,6 @@ function renderCodeBlockHeader(lang: string, actions: string): string {
 }
 
 function renderCodeBlockCopyButton(text: string): string {
-  // Attribute sanitization trims plain values; encode copied whitespace with the text.
   const attrSafe = escapeHtml(markdownCodeBlockCopyAttributes(text)["data-code"]);
   return `<button type="button" class="code-block-copy" data-markdown-key="copy" data-code="${attrSafe}" data-code-encoding="${blockArtCodeBlockCopyPayloadEncoding}" aria-label="${escapeHtml(t("common.copyCode"))}"><span class="code-block-copy__idle" aria-hidden="true"></span><span class="code-block-copy__done" aria-hidden="true"></span><span class="code-block-copy__failed" aria-hidden="true">!</span></button>`;
 }
@@ -253,7 +236,6 @@ export function renderMarkdownCodeBlock(
   // SAFETY: markdown-it supplies normalized internal renderer options.
   const renderEnv = env as Partial<MarkdownRenderEnv> | undefined;
   const interactive = renderEnv?.codeBlockInteraction === "interactive";
-  // Aligned block art never wraps, so it keeps the passive block.
   const wrapOnly = renderEnv?.codeBlockInteraction === "wrap" && !blockArt;
   const { wrapperClass, hiddenLineCount, long } = markdownCodeBlockLayout(text, lang);
   const deferredHighlight =
@@ -274,8 +256,6 @@ export function renderMarkdownCodeBlock(
     return `<div class="code-block-wrapper code-block-wrapper--wrap-only is-wrapped">${renderCodeBlockWrapButton(true)}<div class="code-block-viewport" data-markdown-key="viewport">${codeBlock}</div></div>`;
   }
   const copyButton = copyEnabled ? renderCodeBlockCopyButton(options.copyText ?? text) : "";
-  // Reveal and wrap controls are inert without a host that runs the code-block
-  // lifecycle, so only interaction-owning hosts get the collapsible markup.
   if (!interactive) {
     return `<div class="${wrapperClass}">${renderCodeBlockHeader(lang, copyButton)}${codeBlock}</div>`;
   }
@@ -322,7 +302,6 @@ export function markdownCodeBlockCopyAttributes(text: string) {
 function countCodeBlockLines(text: string): number {
   let lines = 1;
   let index = -1;
-  // Match copied code: one terminal newline does not add a displayed line.
   while ((index = text.indexOf("\n", index + 1)) >= 0 && index < text.length - 1) {
     lines += 1;
   }

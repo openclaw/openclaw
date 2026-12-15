@@ -43,9 +43,7 @@ async function resolveNativeInstall(): Promise<{ buildId: string; capture: strin
         continue;
       }
       return { buildId, capture };
-    } catch {
-      // Try the other supported Homebrew prefix.
-    }
+    } catch {}
   }
   throw new Error(`Compatible FaceTime native helpers are not installed. Run: ${INSTALL_COMMAND}`);
 }

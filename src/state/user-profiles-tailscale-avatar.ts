@@ -11,7 +11,6 @@ export async function fetchTailscaleAvatar(
   url: string,
 ): Promise<{ bytes: Buffer; mime: UserProfileAvatarMime } | null> {
   try {
-    // Keep the media runtime behind an actual avatar fetch.
     const [{ readRemoteMediaBuffer }, { fileTypeFromBuffer }] = await Promise.all([
       import("../media/fetch.js"),
       import("file-type"),

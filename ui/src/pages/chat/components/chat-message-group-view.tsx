@@ -91,7 +91,6 @@ function MessageActionsRow(props: {
   );
 }
 
-/** A flat reply has no bubble edge: its reactions lead the row under it instead. */
 function RowReactions(props: {
   frame: MessageGroupFrame;
   details: MessageActionDetails | null | undefined;
@@ -114,7 +113,6 @@ function PreparedMessage(props: {
   options: NativeMessageGroupOptions & Pick<GroupedMessageOptions, "replyLine">;
   prepared?: ReturnType<typeof prepareGroupMessage>;
   completionDelay?: number;
-  /** Off when the row under a flat reply carries its reactions. */
   bubbleReactions?: boolean;
 }) {
   const prepared = createMemo(
@@ -156,7 +154,6 @@ function PreparedMessage(props: {
       messageActions: actionDetails,
     };
   });
-  // A spoken handoff acknowledgment marks where its run resumed.
   const resumed = createMemo(() => {
     const handoff = readHandoffDisplay(props.item.message);
     const resumedAt = handoff?.resumedAt;
@@ -282,7 +279,6 @@ function GroupAvatar(props: {
 }) {
   const frame = () => props.frame;
   const options = () => frame().options;
-  // Agent-written openings show their agent like forwarded agent messages do.
   const agentSenderId = () => {
     const identity = frame().group.sender?.identity;
     return identity?.type === "agent" ? identity.id : undefined;
@@ -422,7 +418,7 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
     !frame().rowReactions || (props.index < frame().lastMessageIndex && !showActions());
   return (
     <>
-      {/* Showing a previously absent peer reply changes this local message's structural wrapper. */}
+      {}
       <Show
         when={peerHoldsRow()}
         fallback={
@@ -595,7 +591,7 @@ function FramedMessageGroup(props: {
                   />
                 ) : undefined}
                 <SenderIdentity frame={frame()} />
-                {/* Keep delivery status and timestamp in one slot to avoid wrapping them together. */}
+                {}
                 <Show
                   when={frame().sendStatus?.id}
                   keyed

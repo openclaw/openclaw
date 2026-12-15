@@ -73,7 +73,6 @@ it("restarts Slack when plugin approvers are edited", async () => {
   });
 });
 
-// Slack reads media caps from the live config at each download.
 it.each([
   ["the channel", (mb: number): OpenClawConfig => ({ channels: { slack: { mediaMaxMb: mb } } })],
   [
@@ -96,7 +95,6 @@ it.each([
   expect(isNoopGatewayReloadPlan(planChange(config(20), config(250)))).toBe(true);
 });
 
-// Linking a personal phone adds its number to the allowlist right after the channel starts.
 it.each([
   [
     "the channel",

@@ -1,5 +1,3 @@
-// Gateway maintenance-state test helper.
-// Builds minimal timer/health/chat state for maintenance tests.
 import { vi } from "vitest";
 import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
@@ -13,23 +11,19 @@ import { createChatRunState } from "./server-chat-state.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 import * as localWorkspaceGc from "./worker-environments/local-workspace-gc.js";
 
-/** Create a Gateway maintenance-state stub with configurable health/presence versions. */
 export function createGatewayMaintenanceStateForTest(params?: {
   healthSummary?: HealthSummary;
   healthVersion?: number;
   presenceVersion?: number;
   restartRunningChannels?: (shouldContinue: () => boolean) => Promise<boolean>;
 }) {
-  // Fake-clock timer fixtures must not dispatch transcript database maintenance.
   const config: OpenClawConfig = {
     session: { maintenance: { coldStorage: { enabled: false } } },
   };
   const chatRunState = createChatRunState();
   const worktreeGcResult = new WorktreeGcProgress().result;
   const worktreeGc = vi.spyOn(managedWorktrees, "gc").mockResolvedValue(worktreeGcResult);
-  // Fake-clock timer tests must not wait for real Linux kernel-counter IO.
   vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(async () => false);
-  // Timer fixtures keep worktree cleanup inventories out of shared-state workers.
   vi.spyOn(managedWorktrees, "maintainGit").mockResolvedValue(undefined);
   vi.spyOn(localWorkspaceGc, "sweepLocalWorkspaceManifests").mockResolvedValue(undefined);
   vi.spyOn(scratchMaintenance, "prepareScratchMaintenanceTargets").mockResolvedValue({

@@ -105,7 +105,6 @@ it.each(["crash", "shutdown"] as const)(
         expect(() =>
           subagentRuns.runWithCompletionBatchAuthority([restoredParticipant], ownerEffect),
         ).toThrow("Constrained completion requires");
-        // A late waiter must read the durable result without a new completion event.
         expect((await tool.execute("late-wait", args, signal)).details).toMatchObject(expected);
         for (const entry of entries) {
           expect(subagentRuns.isCompletionAuthorityRetired(subagentRuns.get(entry.runId)!)).toBe(
@@ -155,8 +154,6 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
         },
       }),
     );
-    // These frozen rows record main as the requester. Even a verified child revision
-    // cannot tell us whether a wake on the shared global key had a requester at launch.
     const globalWakeRows = [
       { runId: "legacy-global-wake", lifecycleRevision: "legacy-global-wake" },
       { runId: "unverified-global-wake", lifecycleRevision: undefined },
@@ -225,7 +222,6 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
           outcome: { status: "ok" },
         },
       }),
-      // Inline acknowledgment clears the completion flag on a requester-bound run.
       createSubagentRunRecord({
         runId: "acknowledged-bound-global",
         childAgentId: "work",
@@ -313,7 +309,6 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
         completionTarget: "parent",
         delivery: { status: "not_required" },
       });
-      // Restoring metadata grants no authority to deliver historical work.
       for (const entry of subagentRuns.values()) {
         expect(subagentRuns.isCompletionAuthorityRetired(entry)).toBe(true);
       }

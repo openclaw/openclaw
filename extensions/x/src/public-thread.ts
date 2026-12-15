@@ -1,11 +1,9 @@
 import type { XApiClient, XPost, XUser } from "./api.js";
 
-/** Necessary audience metadata; public work-session publication also needs an app-only lookup. */
 export function hasPublicXPostMetadata(post: XPost, authors: ReadonlyMap<string, XUser>): boolean {
   return !post.withheld && authors.get(post.author_id)?.protected === false;
 }
 
-/** Never infer audience from a permalink, mention feed, or user-context API success. */
 export async function verifyPublicXThread(
   api: Pick<XApiClient, "getPublicPosts">,
   posts: readonly XPost[],
@@ -36,7 +34,6 @@ export async function verifyPublicXThread(
     });
   } catch {
     signal.throwIfAborted();
-    // Missing entitlement, field, deleted/protected post, or lookup error denies only publication.
     return false;
   }
 }

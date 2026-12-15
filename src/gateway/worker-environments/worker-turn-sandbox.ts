@@ -10,7 +10,6 @@ import type { WorkerTurnLauncherOptions } from "./worker-turn-launcher.types.js"
 
 const loadPlacementSandbox = createLazyRuntimeModule(() => import("./placement-sandbox.js"));
 
-/** Execution and read-only previews select the same saved remote sandbox. */
 export function isActiveRemoteExecPlacementForSession(
   placement: WorkerSessionPlacementRecord | undefined,
   session: Pick<SessionPlacementSandboxParams, "agentId" | "sessionKey">,
@@ -23,7 +22,6 @@ export function isActiveRemoteExecPlacementForSession(
   );
 }
 
-/** Keep the prepared placement and remote sandbox under one disposable lifetime. */
 export async function prepareWorkerTurnSandbox(
   options: Pick<WorkerTurnLauncherOptions, "placements" | "environments" | "resolveWorkspace">,
   params: SessionPlacementSandboxParams,

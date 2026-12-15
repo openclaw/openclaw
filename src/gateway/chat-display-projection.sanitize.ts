@@ -111,9 +111,6 @@ function projectChatHistoryMediaBlock(entry: Record<string, unknown>, fact = fal
       if (!Object.hasOwn(record, field)) {
         continue;
       }
-      // Managed inbound file paths persisted on media facts are host-local absolute
-      // paths; rewrite them to canonical `media://inbound/<id>` URIs the UI loads through
-      // the authenticated assistant-media route, instead of redacting the reference entirely.
       const inboundUri = fact ? buildInboundMediaUriFromPath(String(record[field])) : undefined;
       const projected = inboundUri ?? projectChatHistoryMediaReference(record[field]);
       record[field] = projected;
@@ -123,7 +120,6 @@ function projectChatHistoryMediaBlock(entry: Record<string, unknown>, fact = fal
       }
     }
     if (!fact && omitted) {
-      // Preserve shipped image/audio omission ownership; new video blocks mark both levels.
       if (record === media || media.type !== "image") {
         record.omitted = true;
       }
@@ -176,13 +172,10 @@ export function sanitizeChatHistoryContentBlock(
     return { block, changed: false, truncated: false };
   }
   const entry = { ...(block as Record<string, unknown>) };
-  // Native inline blocks are host projections of admitted tool details, never transcript-authored UI.
   if (entry.type === "plugin_view") {
     return { block: { type: "text", text: "" }, changed: true, truncated: false };
   }
   let changed = stripPrivateToolCallContextForDisplay(entry);
-  // Display-cap truncation is a fact consumers need (to fetch the full row), so
-  // it is tracked apart from `changed`, which also covers metadata stripping.
   let truncated = false;
   const preserveExactToolPayload =
     opts?.preserveExactToolPayload === true || isToolHistoryBlockType(entry.type);
@@ -202,8 +195,6 @@ export function sanitizeChatHistoryContentBlock(
     truncated ||= projectedDetails.truncated;
   }
   if (preserveExactToolPayload && Array.isArray(entry.content)) {
-    // Some transcripts carry both nested output blocks and their joined text.
-    // Keep one representation, and apply the same media privacy rules recursively.
     if (typeof entry.text === "string") {
       const text = entry.content
         .flatMap((item) => {
@@ -290,8 +281,6 @@ function projectAssistantMixedToolContent(content: unknown[], maxChars: number):
     }
   }
 
-  // Mixed messages supply both the visible bubble and its reasoning/tool trace.
-  // Keep structured siblings or a history reload loses activity shown while live.
   return hasVisibleText ? projectedContent : null;
 }
 
@@ -336,7 +325,6 @@ function sanitizeNumericMetadata(
     if (generationRate !== undefined) {
       projected.generationTokensPerSecond = generationRate;
     }
-    // Availability markers: whether usage, and its cache split, were reported at all.
     for (const key of ["usageReport", "cacheTelemetry"] as const) {
       const state = readObjectRecord(record[key])?.state;
       if (state === "available" || state === "unavailable") {
@@ -391,16 +379,10 @@ export function sanitizeChatHistoryMessage(
       "chatInputRecovery" in openClawMeta ||
       "media" in openClawMeta)
   ) {
-    // Codex retains the decorated upstream prompt for transcript reconstruction.
-    // It is not display data and can otherwise evict the visible row from history.
     const projectedMeta = { ...openClawMeta };
     delete projectedMeta.upstreamUserText;
-    // Captured model input is private replay state, not part of the display transcript.
     delete projectedMeta.modelPromptProjection;
-    // Durable delivery facts contain private endpoint bindings, not display data.
     delete projectedMeta.sessionSendDelivery;
-    // Keep only the direct channel/account provenance needed for native-reference
-    // display. Never expose the requester's profile, grants, or endpoint bindings.
     const origin = decodeRequesterOrigin(projectedMeta.requesterOrigin);
     const transport = readRecord(projectedMeta.transport);
     if (
@@ -411,7 +393,6 @@ export function sanitizeChatHistoryMessage(
     ) {
       projectedMeta.transport = { ...transport, accountId: origin.accountId };
     }
-    // Operational requester custody is independent of redacted display identity.
     delete projectedMeta.requesterOrigin;
     delete projectedMeta.chatInputRecovery;
     if ("media" in projectedMeta) {
@@ -448,8 +429,6 @@ export function sanitizeChatHistoryMessage(
       !conflictDetails && messageHasToolResultShape(entry)
         ? projectToolResultDetails(entry.details, maxChars, entry)
         : undefined;
-    // Only the terminal owner's presentation category crosses this report boundary.
-    // Correlation is projected separately; raw diagnostics and report fields stay private.
     const runFailureDetails =
       entry.role === "custom" &&
       entry.customType === "run-failed-before-reply" &&
@@ -586,10 +565,6 @@ export function sanitizeChatHistoryMessage(
   }
 
   if (truncated || activityTruncated || detailsTruncated) {
-    // Record the display cap where it is applied so any session.message or
-    // chat.history consumer can tell a bounded preview from the full row and
-    // fetch it via chat.message.get. An upstream "oversized" transcript
-    // marker already explains the truncation; never overwrite its reason.
     const field = truncated ? undefined : activityTruncated ? "activity" : "details";
     entry["__openclaw"] = markChatHistoryDisplayTruncated(entry["__openclaw"], field);
     changed = true;

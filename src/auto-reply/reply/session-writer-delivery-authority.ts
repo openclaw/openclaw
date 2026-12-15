@@ -11,7 +11,6 @@ import {
   type SessionWriterDeliveryAuthority,
 } from "../reply-payload.js";
 
-/** Capture before preparation yields; ended actors never enter durable discovery. */
 function captureSessionWriterDeliveryRead(
   target: Pick<SessionWriterDeliveryAuthority, "agentId" | "sessionKey" | "storePath">,
 ): SessionWriterDeliveryAuthority["readCurrentSession"] {
@@ -36,7 +35,6 @@ function isEntryAuthorized(
   return true;
 }
 
-/** One worker preparation per delivery custody; write receipts keep its final check current. */
 export async function prepareSessionWriterDeliveryAuthority(
   authority: SessionWriterDeliveryAuthority | undefined,
   fallbackStorePath?: string,
@@ -99,7 +97,6 @@ function isAuthorityCurrent(authority: SessionWriterDeliveryAuthority): boolean 
   return isEntryAuthorized(authority, authority.readCurrentSession?.());
 }
 
-/** A dispatcher's payload copies share one retained read until that dispatcher settles. */
 export function createSessionWriterDeliveryPreparation(params: {
   storePath: string | undefined;
   retain: (release: () => void) => void;
@@ -130,7 +127,6 @@ export function createSessionWriterDeliveryPreparation(params: {
   };
 }
 
-/** Revalidates a settled final payload against the latest committed session writer. */
 export function isDispatchFinalReplySessionWriterAuthorized(
   payload: ReplyPayload,
   fallbackSessionKey?: string,
@@ -148,7 +144,6 @@ export function isDispatchFinalReplySessionWriterAuthorized(
   return authorized;
 }
 
-/** Fails closed at the provider's last pre-I/O boundary when writer ownership changed. */
 export function assertSessionWriterDeliveryAuthorized(
   authority: SessionWriterDeliveryAuthority | undefined,
 ): void {

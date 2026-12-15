@@ -108,7 +108,6 @@ export function registerAgentPreDispatchFailureTests() {
           expect(resolveActiveEmbeddedRunOwnerByRunId(priorRunId)).toBeDefined();
           prior.complete();
           mocks.agentCommand.mockImplementationOnce(() => {
-            // Command startup follows withSessionTurn; its exact replacement owns admission.
             const operation = rpcSourceTesting.get(runId)?.input.claim?.operation;
             expect(operation).toBeDefined();
             expect(operation).not.toBe(prior);
@@ -146,7 +145,6 @@ export function registerAgentPreDispatchFailureTests() {
           });
           expect(mocks.agentCommand).toHaveBeenCalledOnce();
           expect(resolveActiveEmbeddedRunOwnerByRunId(priorRunId)).toBeUndefined();
-          // Direct Gateway admission has no channel message counter to clean up.
           expect(getDiagnosticSessionState({ sessionKey, sessionId })).toMatchObject({
             state: "idle",
             queueDepth: 0,

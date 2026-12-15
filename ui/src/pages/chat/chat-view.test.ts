@@ -217,7 +217,6 @@ describe("chat typing status", () => {
   ])(
     "renders $expectedText in the transcript",
     async ({ actors, expectedText, expectedAvatars }) => {
-      // This checks presentation; cold module compilation is separate fixture setup.
       await import("./components/chat-typing-indicator.tsx");
       const container = renderChatView({ typingActors: actors });
       await waitForSolid(() =>
@@ -450,7 +449,6 @@ describe("chat code-block copy", () => {
 
 describe("chat transcript rendering", () => {
   it("refreshes cached inline reply handlers when the callback identity changes", async () => {
-    // Freeze the separate minute-based timestamp dependency while checking callback rebinding.
     vi.spyOn(Date, "now").mockReturnValue(60_000);
     const transcript = createTestTranscript();
     const firstReply = vi.fn();
@@ -664,7 +662,7 @@ describe("chat transcript rendering", () => {
         );
       }
       expect(mixedAnnouncement).toBe(
-        "settings.toml: Not sent. This file type cannot be attached here. If it is saved in this session, download it from Files, or ask for a ZIP containing the original file. Partial result",
+        "settings.toml: Not sent. OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file. Partial result",
       );
     },
   );
@@ -771,37 +769,20 @@ describe("chat loading skeleton", () => {
   });
 
   it("releases the embedded status when later work steals ownership from an unchanged reply", async () => {
-    // Rows memoize on their own item identity, so an unchanged reply that
-    // stops owning the status must still re-render without it.
-    const replyGroup = {
-      kind: "group",
-      key: "group:assistant:reply",
-      role: "assistant",
-      visibleContent: "text",
-      messages: [
-        {
-          key: "message:assistant:reply",
-          message: { role: "assistant", content: "Interim answer", timestamp: 1 },
-        },
-      ],
-      timestamp: 1,
-      isStreaming: false,
-    };
+    function textGroup(role: "assistant" | "tool", id: string, content: string, timestamp: number) {
+      return {
+        kind: "group",
+        key: `group:${role}:${id}`,
+        role,
+        visibleContent: "text",
+        messages: [{ key: `message:${role}:${id}`, message: { role, content, timestamp } }],
+        timestamp,
+        isStreaming: false,
+      };
+    }
+    const replyGroup = textGroup("assistant", "reply", "Interim answer", 1);
     const readingIndicator = { kind: "reading-indicator", key: "reading:test", startedAt: 1 };
-    const toolGroup = {
-      kind: "group",
-      key: "group:tool:later",
-      role: "tool",
-      visibleContent: "text",
-      messages: [
-        {
-          key: "message:tool:later",
-          message: { role: "tool", content: "Later tool result", timestamp: 2 },
-        },
-      ],
-      timestamp: 2,
-      isStreaming: false,
-    };
+    const toolGroup = textGroup("tool", "later", "Later tool result", 2);
     const props = {
       canAbort: true,
       messages: [{ role: "assistant", content: "Interim answer", timestamp: 1 }],
@@ -841,8 +822,6 @@ describe("chat loading skeleton", () => {
       selectedSession: createContextUsageSessions().sessions[0],
     });
 
-    // The composer shows no working chrome; the thread spark is the visible
-    // signal and the sr-only region carries the phase announcement.
     const context = container.querySelector(".context-ring");
     const contextUsage = context?.closest(".context-usage");
     expect(container.querySelector(".agent-chat__run-status")).toBeNull();
@@ -895,8 +874,6 @@ describe("chat loading skeleton", () => {
       selectedSession: createContextUsageSessions().sessions[0],
     });
 
-    // The session provider matches a plan-usage group, so dollar estimates
-    // yield to the subscription windows.
     container.querySelector<HTMLElement>(".context-usage summary")!.click();
     await vi.dynamicImportSettled();
     expect(container.querySelector("[data-chat-usage-account='true']")?.textContent).toBe("OpenAI");
@@ -1305,17 +1282,21 @@ describe("chat slash menu accessibility", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  function typeCommandDraft(value: string, overrides: Partial<ChatProps> = {}) {
+    const onSend = vi.fn();
+    const onSlashCommand = vi.fn();
+    const harness = createReactiveDraftHarness({ onSend, onSlashCommand, ...overrides });
+    inputDraftAtEnd(harness.container, value);
+    return { ...harness, onSend, onSlashCommand };
+  }
+
   it.each([{ args: "example/model explain this", allowed: false }])(
     "checks the complete inline model command before sending $args",
     ({ args, allowed }) => {
-      const onSend = vi.fn();
-      const onSlashCommand = vi.fn();
-      const { container, readDraft } = createReactiveDraftHarness({
-        onSend,
-        onSlashCommand,
-        modelRequiredReason: "Connect a provider to send messages.",
-      });
-      inputDraftAtEnd(container, "retained draft /model");
+      const { container, readDraft, onSend, onSlashCommand } = typeCommandDraft(
+        "retained draft /model",
+        { modelRequiredReason: "Connect a provider to send messages." },
+      );
       keydownComposer(container, "Enter");
       inputDraftAtEnd(container, `retained draft /model ${args}`);
       keydownComposer(container, "Enter");
@@ -1331,15 +1312,9 @@ describe("chat slash menu accessibility", () => {
   );
 
   it("keeps a typed inline argument on plain Enter in modifier-enter mode", () => {
-    const onSend = vi.fn();
-    const onSlashCommand = vi.fn();
-    const { container, readDraft } = createReactiveDraftHarness({
-      onSend,
-      onSlashCommand,
+    const { container, readDraft, onSend, onSlashCommand } = typeCommandDraft("hello /think high", {
       sendShortcut: "modifier-enter",
     });
-
-    inputDraftAtEnd(container, "hello /think high");
     const plainEnter = keydownComposer(container, "Enter");
 
     expect(plainEnter.defaultPrevented).toBe(false);
@@ -1350,9 +1325,9 @@ describe("chat slash menu accessibility", () => {
     const modifierEnter = keydownComposer(container, "Enter", { ctrlKey: true });
 
     expect(modifierEnter.defaultPrevented).toBe(true);
-    expect(onSlashCommand).toHaveBeenCalledExactlyOnceWith("/think high");
-    expect(onSend).not.toHaveBeenCalled();
-    expect(readDraft()).toBe("hello ");
+    expect(onSlashCommand).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(readDraft()).toBe("hello /think high");
   });
 
   it("preserves typed inline argument mode across command hydration", async () => {
@@ -1412,11 +1387,9 @@ describe("chat slash menu accessibility", () => {
   });
 
   it("does not consume trailing prose as a directly typed inline argument", () => {
-    const onSend = vi.fn();
-    const onSlashCommand = vi.fn();
-    const { container, readDraft } = createReactiveDraftHarness({ onSend, onSlashCommand });
-
-    inputDraftAtEnd(container, "before /think high then answer concisely");
+    const { container, readDraft, onSend, onSlashCommand } = typeCommandDraft(
+      "before /think high then answer concisely",
+    );
     keydownComposer(container, "Enter");
 
     expect(onSlashCommand).not.toHaveBeenCalled();
@@ -1688,13 +1661,8 @@ describe("chat slash menu accessibility", () => {
   ])(
     "does not dispatch stale $commandDraft selections after disconnect",
     async ({ commandDraft, optionName, argument }) => {
-      const onSend = vi.fn();
-      const onSlashCommand = vi.fn();
-      const { container, readDraft, renderCurrent } = createReactiveDraftHarness({
-        onSend,
-        onSlashCommand,
-      });
-      inputDraftAtEnd(container, commandDraft);
+      const { container, readDraft, renderCurrent, onSend, onSlashCommand } =
+        typeCommandDraft(commandDraft);
       if (argument) {
         keydownComposer(container, "Enter");
       }
@@ -1754,7 +1722,6 @@ describe("chat slash menu accessibility", () => {
     replayInput(submittedTextarea, "submitted message");
     expect(submittedTextarea.value).toBe("submitted message");
     expect(drafts["replay-a"]).toBe("submitted message");
-    // Re-arm the submitted-value marker before checking replay across sessions.
     keydownComposer(container, "Enter");
     expect(getComposerTextarea(container).value).toBe("");
     expect(drafts["replay-a"]).toBe("");
@@ -2552,9 +2519,6 @@ describe("chat model controls", () => {
     if (!state.sessionsResult || !session) {
       throw new Error("Expected session fixture");
     }
-    // Defaults row advertises selectable windows, but the active session runs an
-    // override model without any: the switch must not fall back field-by-field
-    // to the defaults row and offer options the session's model cannot honor.
     state.sessionsResult = {
       ...state.sessionsResult,
       defaults: {
@@ -2975,7 +2939,6 @@ describe("chat model controls", () => {
 
       const switching = switchChatModel(host, "openai/gpt-agent-a-new");
       await waitForFast(() => expect(patch).toHaveBeenCalledOnce());
-      // Bare global follows the selector; an explicit agent key retains its conversation owner.
       host.assistantAgentId = "main";
       modelPatch.reject(new Error("agent A patch failed"));
 
@@ -3071,7 +3034,6 @@ describe("chat model controls", () => {
     pendingPatches[1]?.resolve();
     await expect(second).resolves.toBe(true);
 
-    // The newer selection keeps its own validation turn after the older failure.
     const row = host.sessionsResult?.sessions.find((entry) => entry.key === "main");
     expect(row?.fastMode).toBe(false);
   });
@@ -3247,7 +3209,6 @@ describe("right-click Reply", () => {
         document.querySelector('.chat-reply-context-menu [aria-label="Reply to message"] svg'),
       ).toBeNull();
 
-      // Another session's message uses the peer bubble but is not this viewer's prompt.
       group.className = "chat-group user chat-group--peer chat-group--inter-session";
       dispatchContextMenu(bubble);
       expect(

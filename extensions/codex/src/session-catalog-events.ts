@@ -77,7 +77,6 @@ function notifyEphemeralThread(homeKey: string, rawId: string): void {
   }
 }
 
-/** Uses prepared local identity or resolves it once during client/index startup. */
 export async function codexCatalogResidentHomeKey(params: {
   startOptions: CodexAppServerStartOptions;
   agentDir?: string;
@@ -89,7 +88,6 @@ export async function codexCatalogResidentHomeKey(params: {
     params.startOptions.transport !== "stdio" ||
     isCodexAppServerProxyLaunch(params.startOptions.args)
   ) {
-    // Even a loopback socket can select a different server or credential partition.
     const connectionClass = inferCodexAppServerConnectionClass(params.startOptions);
     const fingerprint = buildCodexAppServerConnectionFingerprint(
       { start: params.startOptions, connectionClass },
@@ -136,7 +134,6 @@ export function subscribeCodexCatalogEvents(
   };
 }
 
-/** Observes physical clients without extending their lease or native thread lifetime. */
 export function observeCodexCatalogClient(
   client: CodexAppServerClient,
   params: { startOptions: CodexAppServerStartOptions; agentDir?: string },
@@ -155,14 +152,12 @@ export function observeCodexCatalogClient(
       return undefined;
     }
     const source = codexCatalogSourceForClient(client);
-    // Retain only the home key, never the client or its lease, in the source callback.
     observeCodexCatalogEphemeralThreads(source, notifyEphemeralThread.bind(undefined, homeKey));
     const notifyLifecycle = (callback: "onRemoteReady" | "onClose") => {
       for (const listener of state.listeners.get(homeKey) ?? []) {
         try {
           listener[callback]?.(source);
         } catch (error) {
-          // Catalog observers must not replace physical startup or close outcomes.
           embeddedAgentLog.warn("Codex catalog lifecycle observer failed", { callback, error });
         }
       }
@@ -197,7 +192,6 @@ export function observeCodexCatalogClient(
   return observing.then(() => undefined);
 }
 
-/** Acknowledged resume settings may differ from the response thread's persisted metadata. */
 export async function publishCodexCatalogResume(
   client: CodexAppServerClient,
   response: CodexCatalogResumeMetadata,
@@ -224,7 +218,6 @@ export async function publishCodexCatalogResume(
       }),
     );
   } catch (error) {
-    // Catalog publication never changes the outcome of a successful native resume.
     embeddedAgentLog.warn("Codex catalog resume publication failed", { error });
   }
 }

@@ -1,4 +1,3 @@
-/** Retire only this synthetic morning arm through the existing lifecycle owners. */
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import type { ManagedWorktreeService } from "../../src/agents/worktrees/service.js";
@@ -82,7 +81,6 @@ export async function cleanupMorningWorktrees(params: {
   };
 }
 
-/** Offline fixture audit: call only after agent/state owners and singleton work have closed. */
 export async function verifyMorningWorktreeCleanup(stateDir: string) {
   const { resolveOpenClawStateSqlitePath } =
     await import("../../src/state/openclaw-state-db.paths.js");

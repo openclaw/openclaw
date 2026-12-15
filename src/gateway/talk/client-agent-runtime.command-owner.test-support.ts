@@ -1,6 +1,3 @@
-// Unit-suite stand-in for the typed-turn command owner that Gateway Talk consults enter.
-// Real dispatch is covered by server.talk-consult-session-runtime.test.ts; here only the
-// contract Talk relies on is modelled: admission from the forwarded authority, then the run.
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 
 type Admission = { close: () => void };

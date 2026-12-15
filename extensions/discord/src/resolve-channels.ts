@@ -148,13 +148,10 @@ export async function resolveDiscordChannelAllowlist(params: {
         return ids;
       }
     }
-    // Keep non-Latin letters; a name with none (emoji only) slugs to "" and would match others.
     const slug = normalizeDiscordDisplaySlug(query);
     if (!slug) {
       return [];
     }
-    // ASCII keys keep the ASCII-only match, so existing keys stay bound to the same channel id
-    // (an unbound key would apply its policy to any other channel or thread of that name).
     const matchSlug =
       normalizeDiscordSlug(query) === slug ? normalizeDiscordSlug : normalizeDiscordDisplaySlug;
     return channels.filter((channel) => matchSlug(channel.name) === slug);

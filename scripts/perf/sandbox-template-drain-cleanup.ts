@@ -4,7 +4,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { readRegistry } from "../../src/agents/sandbox/registry.js";
 
-/** The caller has stopped and joined its Gateway before retiring persistent runtimes. */
 export async function cleanupDrainFixtureContainers(params: {
   env: NodeJS.ProcessEnv;
   engine: string;
@@ -28,8 +27,6 @@ export async function cleanupDrainFixtureContainers(params: {
     assert.match(id, /^[a-f0-9]{64}$/u, "Container inspection must return an immutable ID");
     return id;
   };
-  // Allocation reserves this registry before native effects, including partial builders.
-  // The CLI wrapper does not observe runtime allocations routed through the node worker.
   const { entries } = await readRegistry({ env: params.env });
   assert(entries.every((entry) => entry.backendId === params.backend));
   const ids = [...new Set(entries.flatMap((entry) => inspect(entry.containerName) ?? []))];

@@ -5,8 +5,6 @@ import type {
   PublishablePluginPackageCandidate,
 } from "./plugin-publication-collector.ts";
 
-// Any change here can alter the package inventory for both registries. Range
-// selectors and workflow triggers must keep this closure in sync.
 export const PLUGIN_PUBLICATION_SHARED_AUTHORITY_PATHS = [
   "scripts/lib/bounded-response.mjs",
   "package.json",

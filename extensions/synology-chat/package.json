@@ -31,6 +31,10 @@
       "docsLabel": "synology-chat",
       "blurb": "Connect your Synology NAS Chat to OpenClaw with full agent capabilities.",
       "order": 90,
+      "doctorCapabilities": {
+        "dmAllowFromKey": "allowedUserIds",
+        "dmSupportsPairing": false
+      },
       "setup": {
         "fields": [
           {

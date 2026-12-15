@@ -11,7 +11,6 @@ const repositorySeeds = useAutoCleanupTempDirTracker(afterAll);
 let seed: ReturnType<typeof buildRepository> | undefined;
 
 function makeRepository(): { root: string; commit: string } {
-  // Cases mutate private Git copies; the suite owns the pristine seed until all finish.
   seed ??= buildRepository(repositorySeeds.make("openclaw-apple-release-source-seed-"));
   const root = tempDirs.make("openclaw-apple-release-source-");
   cpSync(seed.root, root, { recursive: true, mode: constants.COPYFILE_FICLONE });

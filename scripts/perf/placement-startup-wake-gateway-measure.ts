@@ -1,11 +1,3 @@
-/**
- * Isolated built-Gateway companion to placement-startup-wake-measure.ts.
- * First generate a team-shape fixture with --sessions 10000 --local-placements 1000.
- * node --import ./scripts/tsx.mjs scripts/perf/placement-startup-wake-gateway-measure.ts \
- *   --state-dir /new/synthetic/fixture --entry /built/revision/dist/entry.js --port 42761
- * Run base/base/candidate serially on the same synthetic fixture. No external provider.
- * Lease tombstones enter the real publication owner; startup owns the parked lookups.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createWriteStream, readFileSync } from "node:fs";
@@ -29,7 +21,6 @@ if (process.env.OPENCLAW_BENCH_STARTUP_WAKE === "1") {
   if (isMainThread) {
     assert(process.send && global.gc, "requires IPC and --expose-gc");
     const measurePublications = async () => {
-      // Source and build share the Symbol.for("openclaw.stateDomainPublication.worktree-registry") slot.
       const { worktreeRegistryPublication } =
         await import("../../src/agents/worktrees/registry-publication.ts");
       const { openTrackedStateDatabase } =
@@ -107,7 +98,6 @@ if (process.env.OPENCLAW_BENCH_STARTUP_WAKE === "1") {
   const root = path.resolve(values["state-dir"]);
   const summary = JSON.parse(readFileSync(path.join(root, "team-shape-summary.json"), "utf8"));
   assert(summary.format === "openclaw-team-shape-v1" && summary.sessionCount >= 10000);
-  // Offline synthetic setup: preserve sessions while making their startup workspace unavailable.
   const db = new DatabaseSync(path.join(root, "agents/main/agent/openclaw-agent.sqlite"));
   db.exec(`UPDATE session_nodes SET entry_json = json_set(entry_json,
     '$.worktree', json_object('id', 'parked-' || current_session_id,
@@ -150,7 +140,6 @@ if (process.env.OPENCLAW_BENCH_STARTUP_WAKE === "1") {
       isDone: () => child.exitCode !== null,
     });
     assert.equal(ready.status, 200, "Gateway readiness failed; inspect startup-wake-gateway.log");
-    // The normal minute sweep performs initial orphan discovery after readiness.
     await delay(90_000);
     const result = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("publication probe timed out")), 60_000);
