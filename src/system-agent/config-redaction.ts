@@ -280,19 +280,19 @@ function matchesHintPath(pattern: readonly string[], path: readonly string[]): b
 }
 
 function contextualArgsConfigPathKind(path: readonly string[]): "array" | "entry" | undefined {
-  if (
-    path[0] === "security" &&
-    path[1] === "installPolicy" &&
-    path[2] === "exec" &&
-    path[3] === "args"
-  ) {
-    return path.length === 4 ? "array" : "entry";
+  for (const pattern of [
+    ["mcp", "servers", "*", "args"],
+    ["nodeHost", "mcp", "servers", "*", "args"],
+    ["security", "installPolicy", "exec", "args"],
+    ["models", "providers", "*", "localService", "args"],
+    ["tools", "media", "models", "*", "args"],
+    ["tools", "links", "models", "*", "args"],
+  ]) {
+    if (matchesHintPath(pattern, path.slice(0, pattern.length))) {
+      return path.length === pattern.length ? "array" : "entry";
+    }
   }
-  const start = path[0] === "nodeHost" ? 1 : 0;
-  if (path[start] !== "mcp" || path[start + 1] !== "servers" || path[start + 3] !== "args") {
-    return undefined;
-  }
-  return path.length === start + 4 ? "array" : "entry";
+  return undefined;
 }
 
 function configArgvTemplateFlagKind(arg: string): "inline" | "separate" | undefined {

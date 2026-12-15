@@ -113,7 +113,8 @@ text stays hidden. If an exact file or exec reference could itself contain
 credentials, OpenClaw declines that delegated
 change. An admin with access to the computer running OpenClaw can inspect and
 apply it through the existing [config CLI](/cli/config#config-set-modes).
-For MCP server arguments, submit the complete `args` list for delegated review.
+For MCP servers, local model services, configured media/link commands, and the
+installation policy command, submit the complete `args` list for delegated review.
 The approval includes the currently configured command when one exists.
 OpenClaw declines individual indexed argument changes because the proposal does
 not include the surrounding arguments needed to identify credential values.

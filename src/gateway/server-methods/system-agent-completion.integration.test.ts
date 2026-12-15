@@ -204,6 +204,55 @@ const cases: ConfigApprovalCase[] = [
       ),
     ];
   }),
+  ...(["apply", "deny", "replace-args", "partial-set", "partial-unset"] as const).map(
+    (kind): ConfigApprovalCase => {
+      const path = "models.providers.local.localService";
+      const service = {
+        command: "/usr/bin/true",
+        args: ["--token", "synthetic-service-original"],
+      };
+      const initial: OpenClawConfig = {
+        models: { providers: { local: { models: [], localService: service } } },
+      };
+      const next = {
+        ...service,
+        args: ["--token", "synthetic-service-secret", "COMPLETE_SERVICE_END"],
+        env: { API_TOKEN: "synthetic-service-env" },
+      };
+      if (kind === "partial-unset") {
+        return fixedCase(`local service: ${kind}`, {
+          initial,
+          path: `${path}.args`,
+          command: `config unset ${path}.args[0]`,
+          outcome: "refuse",
+          guidance: "complete updated args list",
+          hidden: ["synthetic-service-original"],
+        });
+      }
+      return fixedCase(
+        `local service: ${kind}`,
+        configSet(
+          kind === "partial-set"
+            ? `${path}.args[1]`
+            : kind === "replace-args"
+              ? `${path}.args`
+              : path,
+          kind === "partial-set"
+            ? "synthetic-service-secret"
+            : kind === "replace-args"
+              ? next.args
+              : next,
+          initial,
+          {
+            outcome: kind === "partial-set" ? "refuse" : kind === "deny" ? "deny" : "apply",
+            guidance: kind === "partial-set" ? "complete updated args list" : undefined,
+            visible: kind === "partial-set" ? undefined : ["/usr/bin/true", "COMPLETE_SERVICE_END"],
+            hidden: ["synthetic-service-secret", "synthetic-service-env"],
+          },
+        ),
+      );
+    },
+  ),
   fixedCase("malformed structured input reaches the writer", {
     ...configSet(
       "mcp.servers.docs",

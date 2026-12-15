@@ -101,41 +101,98 @@ describe("configuration approval evidence", () => {
     },
   );
 
-  it.each(["mcp.servers.docs", "nodeHost.mcp.servers.docs", "security.installPolicy.exec"])(
-    "includes the configured executable when replacing %s arguments",
-    (path) => {
-      const command = "C:\\tools\\runner\u202e.exe";
-      const server = { command, args: ["old-argument"] };
-      const config: OpenClawConfig = {
-        mcp: { servers: { docs: server } },
-        nodeHost: { mcp: { servers: { docs: server } } },
-        security: { installPolicy: { exec: { source: "exec", ...server } } },
-      };
-      setRuntimeConfigSnapshot(config, config);
-      expect(
-        configSet(`${path}.args`, ["--token", "synthetic-secret", "visible-argument"]),
-      ).toEqual({
-        description: `set config ${path}.args to ["--token","<redacted>","visible-argument"]\nCurrent command: "C:\\\\tools\\\\runner\\u202e.exe"`,
-      });
-    },
-  );
+  it.each([
+    "models.providers.local.localService",
+    "tools.media.models[0]",
+    "tools.links.models[0]",
+  ])("reviews declared executable arguments at %s", (path) => {
+    const executable = {
+      command: "/usr/bin/true",
+      args: ["--token", "synthetic-argv-secret", "visible-argument"],
+    };
+    expect(configSet(path, executable)).toEqual({
+      description: `set config ${path} to ${JSON.stringify({
+        ...executable,
+        args: ["--token", "<redacted>", "visible-argument"],
+      })}`,
+    });
+    expect(configSet(`${path}.args[1]`, "synthetic-argv-secret")).toEqual({
+      unavailable: true,
+      retry: "arguments",
+    });
+    expect(
+      describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}.args[0]` }),
+    ).toEqual({ unavailable: true, retry: "arguments" });
+    expect(isSystemAgentSensitiveConfigValueImpl(path, executable)).toBe(true);
+  });
 
-  it.each(["mcp.servers.docs", "nodeHost.mcp.servers.docs", "security.installPolicy.exec"])(
-    "redacts values introduced by adjacent credential flags at %s",
-    (path) => {
-      for (const flag of ["--password", "${SYNTHETIC_FLAG:---password}"]) {
-        const result = configSet(`${path}.args`, [
-          "--token",
-          flag,
-          "synthetic-adjacent-credential",
-          "visible-argument",
-        ]);
-        expect(result).toHaveProperty("description");
-        expect(JSON.stringify(result)).not.toContain("synthetic-adjacent-credential");
-        expect(JSON.stringify(result)).toContain("visible-argument");
-      }
-    },
-  );
+  it("projects nested local model-service arguments before approval delivery", () => {
+    const service = {
+      command: "/usr/bin/true",
+      args: ["--token", "synthetic-argv-secret", "visible-argument"],
+      env: { API_TOKEN: "synthetic-env-secret" },
+    };
+    expect(configSet("models.providers.local", { models: [], localService: service })).toEqual({
+      description: `set config models.providers.local to ${JSON.stringify({
+        models: [],
+        localService: {
+          ...service,
+          args: ["--token", "<redacted>", "visible-argument"],
+          env: { API_TOKEN: "<redacted>" },
+        },
+      })}`,
+    });
+    expect(configSet("secrets.providers.local", { source: "exec", ...service })).toEqual({
+      unavailable: true,
+    });
+  });
+
+  it.each([
+    "mcp.servers.docs",
+    "nodeHost.mcp.servers.docs",
+    "security.installPolicy.exec",
+    "models.providers.local.localService",
+    "tools.media.models[0]",
+    "tools.links.models[0]",
+  ])("includes the configured executable when replacing %s arguments", (path) => {
+    const command = "C:\\tools\\runner\u202e.exe";
+    const server = { command, args: ["old-argument"] };
+    const config: OpenClawConfig = {
+      mcp: { servers: { docs: server } },
+      nodeHost: { mcp: { servers: { docs: server } } },
+      security: { installPolicy: { exec: { source: "exec", ...server } } },
+      models: { providers: { local: { models: [], localService: server } } },
+      tools: {
+        media: { models: [{ type: "cli", ...server }] },
+        links: { models: [server] },
+      },
+    };
+    setRuntimeConfigSnapshot(config, config);
+    expect(configSet(`${path}.args`, ["--token", "synthetic-secret", "visible-argument"])).toEqual({
+      description: `set config ${path}.args to ["--token","<redacted>","visible-argument"]\nCurrent command: "C:\\\\tools\\\\runner\\u202e.exe"`,
+    });
+  });
+
+  it.each([
+    "mcp.servers.docs",
+    "nodeHost.mcp.servers.docs",
+    "security.installPolicy.exec",
+    "models.providers.local.localService",
+    "tools.media.models[0]",
+    "tools.links.models[0]",
+  ])("redacts values introduced by adjacent credential flags at %s", (path) => {
+    for (const flag of ["--password", "${SYNTHETIC_FLAG:---password}"]) {
+      const result = configSet(`${path}.args`, [
+        "--token",
+        flag,
+        "synthetic-adjacent-credential",
+        "visible-argument",
+      ]);
+      expect(result).toHaveProperty("description");
+      expect(JSON.stringify(result)).not.toContain("synthetic-adjacent-credential");
+      expect(JSON.stringify(result)).toContain("visible-argument");
+    }
+  });
 
   it.each(["mcp", "nodeHost.mcp"])(
     "redacts malformed %s argv and leaves validation to the writer",
