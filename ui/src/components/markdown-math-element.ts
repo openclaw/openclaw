@@ -5,7 +5,7 @@ let loadedRuntime:
   | Pick<typeof import("./markdown-math.runtime.ts"), "getMarkdownMathText" | "typesetMarkdownMath">
   | undefined;
 const readyListeners = new Set<() => void>();
-type RenderedMathSource = { literal: string; text: (following?: string) => string };
+type RenderedMathSource = { source: string; literal: string; text: (following?: string) => string };
 const renderedSources = new WeakMap<Node, RenderedMathSource>();
 let colorStyle: CSSStyleDeclaration | undefined;
 

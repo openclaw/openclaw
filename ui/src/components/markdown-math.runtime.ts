@@ -294,6 +294,7 @@ export function typesetMarkdownMath(element: HTMLElement, literal: string, displ
   }
   element.replaceChildren(fragment);
   rememberRenderedMarkdownMathSource(element, {
+    source,
     literal,
     text: (following) => getMarkdownMathText(source, displayMode, following, element),
   });

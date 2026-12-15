@@ -113,6 +113,7 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
   const parts: string[] = [];
   let length = 0;
   let hasMath = false;
+  let previousMath: ReturnType<typeof getRenderedMarkdownMathSource>;
   let afterRoot = false;
   let cells: BlockText["cells"];
   let block: Element | null | undefined;
@@ -130,7 +131,7 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
       text = node.data;
     } else if (math && node instanceof HTMLElement) {
       target = node;
-      text = math.literal;
+      text = math.source;
       hasMath = true;
     } else if (node instanceof HTMLElement && node.matches(ROOT_BODY)) {
       target = node;
@@ -176,6 +177,11 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
     if (afterRoot && joinsMathDigits(parts.at(-1), text)) {
       append(" ");
     }
+    if (previousMath && joinsMathDigits(parts.at(-1), text)) {
+      append(previousMath.literal.slice(-2));
+      ends[ends.length - 1] = length;
+    }
+    previousMath = math;
     afterRoot = false;
     nodes.push(target);
     starts.push(length);

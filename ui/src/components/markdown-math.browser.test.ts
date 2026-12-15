@@ -434,6 +434,17 @@ describe("Control UI lazy LaTeX rendering", () => {
     },
   );
 
+  it("highlights a TeX command and the prose that follows it", async () => {
+    const content = String.raw`\(\alpha\) elapsed`;
+    const search = compileTranscriptSearch(String.raw`\alpha elapsed`);
+    expect(search.matches!({ role: "assistant", content })).toBe(true);
+    const host = mount(content);
+    await typeset(host);
+    const { range } = search.highlightMatcher!.firstMatch(host)!;
+    expect(range.startContainer).toBe(host.querySelector(leafTag));
+    expect(range.toString()).toMatch(/ elapsed$/u);
+  });
+
   it("finds and highlights a visible phrase across equation markup", async () => {
     await loadMarkdownMath();
     for (const [source, command] of [
