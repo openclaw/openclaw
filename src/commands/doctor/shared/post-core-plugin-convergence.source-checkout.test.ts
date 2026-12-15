@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import discordPackage from "../../../../extensions/discord/package.json" with { type: "json" };
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { runPluginUpdateCommand } from "../../../cli/plugins-update-command.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -269,6 +270,10 @@ it.each([
   },
 );
 
+// The official channel catalog pins prerelease packages, independent of the synthetic host.
+const DISCORD_INSTALL_SPEC = discordPackage.version.includes("-")
+  ? `@openclaw/discord@${discordPackage.version}`
+  : "@openclaw/discord";
 const DISCORD_CORE_VERSION = "2026.9.6";
 const DISCORD_CONFIG: OpenClawConfig = { channels: { discord: { enabled: true, token: "x" } } };
 
@@ -381,7 +386,7 @@ describe("retired source-checkout plugin path records", () => {
           kind: "source-checkout-copy",
           pluginId: "discord",
           installPath: checkoutPluginDir,
-          installSpec: "@openclaw/discord",
+          installSpec: DISCORD_INSTALL_SPEC,
           installSource: "path",
         },
       ]);
@@ -468,7 +473,7 @@ describe("retired source-checkout plugin path records", () => {
         expect.stringContaining('Failed to replace source-checkout copy of plugin "discord"'),
       );
       expect(messages).toContain(
-        `Plugin "discord" still uses the OpenClaw source-checkout copy at ${checkoutPluginDir}. Run openclaw plugins install @openclaw/discord --force to replace it.`,
+        `Plugin "discord" still uses the OpenClaw source-checkout copy at ${checkoutPluginDir}. Run openclaw plugins install ${DISCORD_INSTALL_SPEC} --force to replace it.`,
       );
     } finally {
       await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
