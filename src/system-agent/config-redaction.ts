@@ -44,7 +44,7 @@ import {
   SINGLE_VALUE_FILE_REF_ID,
   type SecretRef,
 } from "../secrets/ref-contract.js";
-import { isConfigSecretInputPath } from "../secrets/target-registry-query.js";
+import { isConfigSecretTargetPath } from "../secrets/target-registry-query.js";
 import type { ConfigUiHint, ConfigUiHints } from "../shared/config-ui-hints-types.js";
 import {
   parseConcreteConfigPathWithProvenance,
@@ -502,7 +502,7 @@ function parseConfigReviewPath(
 function isPartialConfigSecretRefPath(tokens: readonly ConcreteConfigPathSegment[]): boolean {
   return (
     CONFIG_SECRET_REF_FIELDS.includes(String(tokens.at(-1) ?? "")) &&
-    isConfigSecretInputPath(tokens.slice(0, -1))
+    isConfigSecretTargetPath(tokens.slice(0, -1))
   );
 }
 
@@ -579,7 +579,7 @@ export function describeSystemAgentConfigApproval(
     }
     const recordDestination = isConfigRecordDestination(parts, metadata);
     const candidateRef = recordDestination ? null : configObjectSecretRef(value);
-    const secretRef = candidateRef && isConfigSecretInputPath(tokens) ? candidateRef : null;
+    const secretRef = candidateRef && isConfigSecretTargetPath(tokens) ? candidateRef : null;
     if (secretRef) {
       if (!isReviewableConfigSecretRef(secretRef) || hasLegacySecretRefExtraFields(value)) {
         unavailable = true;
@@ -597,7 +597,7 @@ export function describeSystemAgentConfigApproval(
       !recordDestination &&
       typeof value === "string" &&
       (value.startsWith("${") ||
-        (value.trimStart().startsWith("$") && isConfigSecretInputPath(tokens))) &&
+        (value.trimStart().startsWith("$") && isConfigSecretTargetPath(tokens))) &&
       parseEnvTemplateSecretRef(value)
     ) {
       return value;
@@ -620,7 +620,7 @@ export function describeSystemAgentConfigApproval(
       return typeof value === "string"
         ? (describeConfigStringReferences(
             value,
-            value.trimStart().startsWith("$") && isConfigSecretInputPath(tokens),
+            value.trimStart().startsWith("$") && isConfigSecretTargetPath(tokens),
           ) ?? "<redacted>")
         : "<redacted>";
     }

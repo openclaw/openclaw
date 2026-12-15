@@ -464,13 +464,11 @@ export function resolveConfigSecretTargetByPath(
   );
 }
 
-export function isConfigSecretInputPath(pathTokens: readonly ConcreteConfigPathSegment[]): boolean {
+export function isConfigSecretTargetPath(
+  pathTokens: readonly ConcreteConfigPathSegment[],
+): boolean {
   const matches = (entries: readonly CompiledTargetRegistryEntry[]) =>
-    entries.some(
-      (entry) =>
-        entry.secretShape === "secret_input" &&
-        matchPathTokens(pathTokens, entry.pathTokens) !== null,
-    );
+    entries.some((entry) => matchPathTokens(pathTokens, entry.pathTokens) !== null);
   return (
     matches(getCompiledCoreSecretTargetRegistryState().openClawCompiledSecretTargets) ||
     matches(getPluginOwnedConfigPathEntries(pathTokens)) ||
