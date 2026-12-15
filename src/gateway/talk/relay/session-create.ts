@@ -24,6 +24,16 @@ import { markTalkVoiceSessionReady } from "../voice-selection.js";
 import { bindTalkRealtimeRelayAgentConsult } from "./agent-consult.js";
 import {
   buildAlreadyDeliveredToolResult,
+  cancelCorrelatedPendingForcedConsult,
+  clearPendingForcedConsult,
+  clearRelayActiveTranscriptItemId,
+  consumeRelayActiveTranscriptItemId,
+  noteRelayResponseFinished,
+  noteRelayResponseStarted,
+  noteRelayTriggeredResponseRequest,
+  noteRelayUserAudioInputCommitted,
+  noteRelayUserTranscriptEvent,
+  recordNativeConsultForActiveUserInput,
   scheduleForcedAgentConsult,
   submitRealtimeAgentConsultWorkingResponse,
 } from "./forced-consults.js";
@@ -37,6 +47,7 @@ import {
 } from "./operations.js";
 import { submitFinalProviderToolResult, suppressedToolResultOptions } from "./provider-results.js";
 import {
+  createRelayForcedConsultCorrelation,
   pruneInactiveRelayAgentRuns,
   resetTalkRealtimeRelayContinuity,
   RELAY_SESSION_TTL_MS,
@@ -157,6 +168,20 @@ export function createTalkRealtimeRelaySession(
       const bridge = bridgeRef.current?.bridge;
       return bridge?.outputAudioMode === "continuous" || bridge?.announcesResponseStart === false;
     },
+    {
+      onResponseStarted: (responseSeq) => {
+        const relay = getActiveRelay();
+        if (relay) {
+          noteRelayResponseStarted(relay, responseSeq);
+        }
+      },
+      onResponseFinished: (responseSeq) => {
+        const relay = getActiveRelay();
+        if (relay) {
+          noteRelayResponseFinished(relay, responseSeq);
+        }
+      },
+    },
   );
   const { agentId: relayAgentId, canonicalKey } = params.sessionTarget;
   const transcriptReadiness = createClientVoiceTranscriptReadiness({
@@ -221,7 +246,9 @@ export function createTalkRealtimeRelaySession(
       });
     },
     speak: (message) => {
-      if (getActiveRelay()) {
+      const relay = getActiveRelay();
+      if (relay) {
+        noteRelayTriggeredResponseRequest(relay);
         bridgeRef.current?.sendUserMessage?.(message);
       }
     },
@@ -340,7 +367,19 @@ export function createTalkRealtimeRelaySession(
         }
         return;
       }
-      if (event.direction !== "server") {
+      if (event.direction === "client") {
+        if (event.type === "response.create") {
+          noteRelayTriggeredResponseRequest(relay);
+        }
+        return;
+      }
+      if (event.type === "conversation.item.input_audio_transcription.completed") {
+        noteRelayUserTranscriptEvent(relay, event.itemId);
+        return;
+      }
+      clearRelayActiveTranscriptItemId(relay);
+      if (event.type === "input_audio_buffer.committed") {
+        noteRelayUserAudioInputCommitted(relay, event.itemId);
         return;
       }
       if (event.type === "response.created") {
@@ -367,6 +406,7 @@ export function createTalkRealtimeRelaySession(
             type: "toolCallCancelled",
             callId: relayCallId,
           });
+          noteRelayTriggeredResponseRequest(relay);
           bridgeRef.current?.sendUserMessage?.(PROVIDER_CANCELLED_CONSULT_PROMPT);
         }
         return;
@@ -467,6 +507,8 @@ export function createTalkRealtimeRelaySession(
             : "transcript.delta";
       const payload = role === "assistant" ? { text } : { role, text };
       emit(transcriptEvent, { type: eventType, turnId, payload, final });
+      const transcriptItemId =
+        role === "user" && final ? consumeRelayActiveTranscriptItemId(relay) : undefined;
       if (params.controlSource === "transcript" && role === "user" && final && text.trim()) {
         const question = text.trim();
         if (relay.harness.isLikelyAssistantEchoTranscript(question)) {
@@ -476,7 +518,7 @@ export function createTalkRealtimeRelaySession(
           return;
         }
         if (params.forceAgentConsultOnFinalTranscript === true) {
-          scheduleForcedAgentConsult(relay, question);
+          scheduleForcedAgentConsult(relay, question, transcriptItemId);
         }
       }
     },
@@ -500,6 +542,13 @@ export function createTalkRealtimeRelaySession(
           toolCall.args,
           providerCallId,
         );
+        if (forcedConsult.kind === "pending") {
+          clearPendingForcedConsult(relay, forcedConsult.handle.id);
+          recordNativeConsultForActiveUserInput(relay, toolCall.args);
+        } else if (forcedConsult.kind === "none") {
+          cancelCorrelatedPendingForcedConsult(relay, toolCall.args);
+          recordNativeConsultForActiveUserInput(relay, toolCall.args);
+        }
         if (forcedConsult.kind === "in_flight" || forcedConsult.kind === "already_delivered") {
           if (forcedConsult.kind === "already_delivered") {
             const result = relay.harness.forcedConsults.isCancelled(forcedConsult.handle)
@@ -649,6 +698,7 @@ export function createTalkRealtimeRelaySession(
     pendingProviderToolResults: new Map(),
     pendingWorkingToolResults: new Map(),
     forcedTerminalProviderResults: new Map(),
+    forcedConsultCorrelation: createRelayForcedConsultCorrelation(),
     toolResultEpoch: 0,
     ...(params.cfg ? { voiceConfig: params.cfg } : {}),
     voiceSessionCreated: false,

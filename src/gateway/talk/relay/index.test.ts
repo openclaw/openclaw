@@ -1,10 +1,14 @@
+import { once } from "node:events";
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { WebSocketServer } from "../../../../packages/gateway-client/src/websocket.js";
+import { createDeferred, withTestTimeout } from "../../../../test/helpers/promise.js";
 import {
   detachActiveEmbeddedRun,
   attachActiveEmbeddedRun,
@@ -16,6 +20,7 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import { rawDataToString } from "../../../infra/ws.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { requestRpcSourceCancellation } from "../../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
@@ -31,6 +36,7 @@ import {
   type RealtimeVoiceBridge,
   type RealtimeVoiceProviderCapabilities,
 } from "../../../talk/provider-types.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { expectObjectFields as expectRecordFields } from "../../../test-utils/mock-call-assertions.js";
 import { createChatRunState } from "../../server-chat-state.js";
@@ -1619,6 +1625,256 @@ describe("talk realtime gateway relay", () => {
     void stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
   });
 
+  it("cancels a sole pending forced consult when the native consult rewrites noisy ASR", async () => {
+    vi.useFakeTimers();
+    const { session, captured, events } = await createEventRelay(
+      makeRelayTransport({
+        supportsToolResultContinuation: true,
+        sendUserMessage: vi.fn(),
+        submitToolResult: vi.fn(),
+      }),
+      {
+        instructions: "be brief",
+        forceAgentConsultOnFinalTranscript: true,
+      },
+    );
+
+    const rewritten = "On 46 halls, verify whether the quarterly summary letter was received.";
+    captured.request?.onTranscript?.("user", "So on 46 calls", true);
+    consultCall(captured.request, "native-consult-item", "native-consult-call", rewritten);
+
+    await vi.advanceTimersByTimeAsync(250);
+
+    const consultCalls = eventPayloads(events, "toolCall");
+    expect(consultCalls).toHaveLength(1);
+    expect(consultCalls[0]?.forced).toBeUndefined();
+    expect(consultCalls[0]?.args).toEqual({ question: rewritten });
+
+    void stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
+  });
+
+  it("preserves a newer pending forced fallback when a late native consult matches an earlier delivered request", async () => {
+    vi.useFakeTimers();
+    const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
+    const sendUserMessage = vi.fn();
+    const { session, captured, events } = await createEventRelay(
+      makeRelayTransport({
+        supportsToolResultContinuation: true,
+        supportsToolResultSuppression: true,
+        sendUserMessage,
+        submitToolResult,
+      }),
+      {
+        instructions: "be brief",
+        forceAgentConsultOnFinalTranscript: true,
+      },
+    );
+
+    captured.request?.onTranscript?.("user", "check billing", true);
+    await vi.advanceTimersByTimeAsync(250);
+    const billingCall = findEventPayload(events, "toolCall", { forced: true });
+    await submitResult(session, String(billingCall.callId), { result: "Billing is current." });
+
+    captured.request?.onTranscript?.("user", "check status", true);
+    consultCall(captured.request, "late-billing-item", "late-billing-call", "check billing");
+
+    expect(submitToolResult).toHaveBeenCalledWith("late-billing-call", DELIVERED_RESULT, {
+      suppressResponse: true,
+    });
+    expect(eventPayloads(events, "toolCall", "late-billing-call")).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(250);
+
+    const forcedCalls = eventPayloads(events, "toolCall").filter(
+      (payload) => payload.forced === true,
+    );
+    expect(forcedCalls).toHaveLength(2);
+    expect(forcedCalls[1]?.args).toMatchObject({ question: "check status" });
+
+    void stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
+  });
+
+  it("does not cancel a newer pending forced fallback when an already-active native response emits an unrelated consult", async () => {
+    vi.useFakeTimers();
+    const { session, captured, events } = await createEventRelay(
+      makeRelayTransport({
+        supportsToolResultContinuation: true,
+        sendUserMessage: vi.fn(),
+        submitToolResult: vi.fn(),
+      }),
+      {
+        instructions: "be brief",
+        providerConfig: { interruptResponseOnInputAudio: false },
+        forceAgentConsultOnFinalTranscript: true,
+      },
+    );
+
+    providerEvent(captured.request, "response.created", { responseId: "resp-billing" });
+    captured.request?.onTranscript?.("user", "check status", true);
+    consultCall(captured.request, "billing-item", "billing-call", "check billing");
+
+    await vi.advanceTimersByTimeAsync(250);
+
+    const consultCalls = eventPayloads(events, "toolCall");
+    expect(consultCalls).toHaveLength(2);
+    expect(consultCalls[0]?.forced).toBeUndefined();
+    expect(consultCalls[0]?.args).toEqual({ question: "check billing" });
+    expect(consultCalls[1]?.forced).toBe(true);
+    expect(consultCalls[1]?.args).toMatchObject({ question: "check status" });
+
+    void stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
+  });
+
+  it("keeps a pending forced fallback when a correlated native consult omits question", async () => {
+    vi.useFakeTimers();
+    const { session, captured, events } = await createEventRelay(
+      makeRelayTransport({
+        supportsToolResultContinuation: true,
+        sendUserMessage: vi.fn(),
+        submitToolResult: vi.fn(),
+      }),
+      {
+        instructions: "be brief",
+        forceAgentConsultOnFinalTranscript: true,
+      },
+    );
+
+    captured.request?.onTranscript?.("user", "So on 46 calls", true);
+    providerEvent(captured.request, "response.created", { responseId: "resp-empty-args" });
+    captured.request?.onToolCall?.({
+      itemId: "empty-item",
+      callId: "empty-call",
+      name: "openclaw_agent_consult",
+      args: {},
+    });
+
+    await vi.advanceTimersByTimeAsync(250);
+
+    const consultCalls = eventPayloads(events, "toolCall");
+    expect(consultCalls).toHaveLength(2);
+    expect(consultCalls[0]?.forced).toBeUndefined();
+    expect(consultCalls[0]?.args).toEqual({});
+    expect(consultCalls[1]?.forced).toBe(true);
+    expect(consultCalls[1]?.args).toMatchObject({ question: "So on 46 calls" });
+
+    void stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
+  });
+
+  it("cancels a pending forced consult when response.created arrives before transcript completion for the same user input item", async () => {
+    vi.useFakeTimers();
+    const { session, captured, events } = await createEventRelay(
+      makeRelayTransport({
+        supportsToolResultContinuation: true,
+        sendUserMessage: vi.fn(),
+        submitToolResult: vi.fn(),
+      }),
+      {
+        instructions: "be brief",
+        forceAgentConsultOnFinalTranscript: true,
+      },
+    );
+
+    const rewritten = "On 46 halls, verify whether the quarterly summary letter was received.";
+    providerEvent(captured.request, "input_audio_buffer.committed", { itemId: "item-u1" });
+    providerEvent(captured.request, "response.created", { responseId: "resp-early" });
+    providerEvent(captured.request, "conversation.item.input_audio_transcription.completed", {
+      itemId: "item-u1",
+    });
+    captured.request?.onTranscript?.("user", "So on 46 calls", true);
+    consultCall(captured.request, "native-early-item", "native-early-call", rewritten);
+
+    await vi.advanceTimersByTimeAsync(250);
+
+    const consultCalls = eventPayloads(events, "toolCall");
+    expect(consultCalls).toHaveLength(1);
+    expect(consultCalls[0]?.forced).toBeUndefined();
+    expect(consultCalls[0]?.args).toEqual({ question: rewritten });
+
+    void stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
+  });
+
+  it("skips scheduling a forced consult when the user input item's response already completed a rewritten native consult before transcript completion", async () => {
+    vi.useFakeTimers();
+    const { session, captured, events } = await createEventRelay(
+      makeRelayTransport({
+        supportsToolResultContinuation: true,
+        sendUserMessage: vi.fn(),
+        submitToolResult: vi.fn(),
+      }),
+      {
+        instructions: "be brief",
+        forceAgentConsultOnFinalTranscript: true,
+      },
+    );
+
+    const rewritten = "On 46 halls, verify whether the quarterly summary letter was received.";
+    providerEvent(captured.request, "input_audio_buffer.committed", { itemId: "item-u2" });
+    providerEvent(captured.request, "response.created", { responseId: "resp-early-done" });
+    consultCall(captured.request, "native-early-done-item", "native-early-done-call", rewritten);
+    captured.request?.onResponseDone?.({ status: "completed", responseId: "resp-early-done" });
+    providerEvent(captured.request, "conversation.item.input_audio_transcription.completed", {
+      itemId: "item-u2",
+    });
+    captured.request?.onTranscript?.("user", "So on 46 calls", true);
+
+    await vi.advanceTimersByTimeAsync(250);
+
+    const consultCalls = eventPayloads(events, "toolCall");
+    expect(consultCalls).toHaveLength(1);
+    expect(consultCalls[0]?.forced).toBeUndefined();
+    expect(consultCalls[0]?.args).toEqual({ question: rewritten });
+
+    void stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
+  });
+
+  it("preserves a pending forced fallback when an earlier unsuppressed tool result starts a response with an unmatched follow-up consult", async () => {
+    vi.useFakeTimers();
+    const { session, captured, events } = await createEventRelay(
+      makeRelayTransport({
+        supportsToolResultContinuation: true,
+        supportsToolResultSuppression: true,
+        sendUserMessage: vi.fn(),
+        submitToolResult: vi.fn(),
+      }),
+      {
+        instructions: "be brief",
+        forceAgentConsultOnFinalTranscript: true,
+      },
+    );
+
+    providerEvent(captured.request, "input_audio_buffer.committed", { itemId: "item-billing" });
+    providerEvent(captured.request, "response.created", { responseId: "resp-billing-1" });
+    consultCall(captured.request, "billing-item", "billing-call", "check billing");
+    captured.request?.onResponseDone?.({ status: "completed", responseId: "resp-billing-1" });
+
+    await submitResult(session, "billing-call", { result: "Billing is current." });
+
+    providerEvent(captured.request, "input_audio_buffer.committed", { itemId: "item-status" });
+    providerEvent(captured.request, "conversation.item.input_audio_transcription.completed", {
+      itemId: "item-status",
+    });
+    captured.request?.onTranscript?.("user", "check status", true);
+
+    providerEvent(captured.request, "response.created", { responseId: "resp-billing-followup" });
+    consultCall(
+      captured.request,
+      "billing-followup-item",
+      "billing-followup-call",
+      "verify invoice 2 for billing",
+    );
+
+    await vi.advanceTimersByTimeAsync(250);
+
+    const consultCalls = eventPayloads(events, "toolCall");
+    expect(consultCalls).toHaveLength(3);
+    expect(consultCalls[1]?.forced).toBeUndefined();
+    expect(consultCalls[1]?.args).toEqual({ question: "verify invoice 2 for billing" });
+    expect(consultCalls[2]?.forced).toBe(true);
+    expect(consultCalls[2]?.args).toMatchObject({ question: "check status" });
+
+    void stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
+  });
+
   it.each([
     { label: "without native calls", nativeCallIds: [] },
     { label: "with a matching native call", nativeCallIds: ["native-call"] },
@@ -3026,4 +3282,209 @@ describe("talk realtime gateway relay", () => {
       .filter((type) => type === "error" || type === "close" || type === "clear");
     expect(terminalTypes).toEqual(["error", "close"]);
   });
+
+  it("handles same-turn ASR rewrite and late delivered native consult over the production OpenAI realtime transport", async () => {
+    vi.useRealTimers();
+    const { buildOpenAIRealtimeVoiceProvider } = await loadBundledPluginFacade<{
+      buildOpenAIRealtimeVoiceProvider: () => RealtimeVoiceProviderPlugin;
+    }>({ pluginId: "openai", artifactBasename: "api.js" });
+
+    const clientMessages: Array<Record<string, unknown>> = [];
+    const server = createServer();
+    const wss = new WebSocketServer({ server, maxPayload: 1024 * 1024 });
+    const connected = createDeferred<import("ws").WebSocket>();
+    wss.on("connection", (ws) => {
+      connected.resolve(ws);
+      ws.on("message", (raw) => {
+        const parsed = JSON.parse(rawDataToString(raw)) as Record<string, unknown>;
+        clientMessages.push(parsed);
+        if (parsed.type === "session.update" && clientMessages.length === 1) {
+          ws.send(JSON.stringify({ type: "session.updated" }));
+        }
+      });
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const port = (server.address() as AddressInfo).port;
+
+    const events: Array<Record<string, unknown> & { type?: string }> = [];
+    const ready = createDeferred<void>();
+    const context = {
+      broadcastToConnIds: (_event: string, payload: unknown) => {
+        if (payload && typeof payload === "object") {
+          const entry = payload as Record<string, unknown> & { type?: string };
+          events.push(entry);
+          if (entry.type === "ready") {
+            ready.resolve();
+          }
+        }
+      },
+    } as never;
+
+    let relaySessionId: string | undefined;
+    try {
+      const created = await createRelay({
+        connId: "conn-1",
+        context,
+        provider: buildOpenAIRealtimeVoiceProvider(),
+        providerConfig: { apiKey: "test-key", azureEndpoint: `http://127.0.0.1:${port}` },
+        instructions: "be brief",
+        tools: [],
+        controlSource: "transcript",
+        forceAgentConsultOnFinalTranscript: true,
+      });
+      relaySessionId = created.relaySessionId;
+
+      const ws = await withTestTimeout(connected.promise, 5_000, "loopback realtime socket");
+      await withTestTimeout(ready.promise, 5_000, "relay ready event");
+
+      const sendServerEvent = (event: Record<string, unknown>) => ws.send(JSON.stringify(event));
+      const waitFor = async <T>(check: () => T | undefined, label: string, timeoutMs = 5_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const value = check();
+          if (value !== undefined) {
+            return value;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+        throw new Error(`Timed out waiting for ${label}`);
+      };
+      const toolCalls = () => events.filter((entry) => entry.type === "toolCall");
+
+      const rewritten = "On 46 halls, verify whether the quarterly summary letter was received.";
+      sendServerEvent({
+        type: "conversation.item.input_audio_transcription.completed",
+        transcript: "So on 46 calls",
+      });
+      sendServerEvent({
+        type: "response.created",
+        response: { id: "resp-rewrite-1" },
+      });
+      sendServerEvent({
+        type: "response.done",
+        response: {
+          id: "resp-rewrite-1",
+          status: "completed",
+          output: [
+            {
+              type: "function_call",
+              id: "item-rewrite-1",
+              call_id: "native-rewrite-call",
+              name: "openclaw_agent_consult",
+              arguments: JSON.stringify({ question: rewritten }),
+            },
+          ],
+        },
+      });
+
+      const firstCall = await waitFor(() => toolCalls()[0], "native rewrite call");
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(toolCalls()).toHaveLength(1);
+      expect(firstCall.forced).toBeUndefined();
+      expect(firstCall.args).toEqual({ question: rewritten });
+
+      await submitTalkRealtimeRelayToolResult({
+        relaySessionId,
+        connId: "conn-1",
+        callId: String(firstCall.callId),
+        result: { result: "The quarterly summary letter was received." },
+      });
+      await waitFor(
+        () =>
+          clientMessages.find(
+            (message) =>
+              message.type === "conversation.item.create" &&
+              (message.item as { call_id?: string } | undefined)?.call_id === "native-rewrite-call",
+          ),
+        "native rewrite tool result",
+      );
+
+      sendServerEvent({
+        type: "conversation.item.input_audio_transcription.completed",
+        transcript: "check billing",
+      });
+      const billingCall = await waitFor(
+        () => toolCalls().find((call) => call.forced === true),
+        "forced billing consult",
+      );
+      expect(billingCall.args).toMatchObject({ question: "check billing" });
+      await submitTalkRealtimeRelayToolResult({
+        relaySessionId,
+        connId: "conn-1",
+        callId: String(billingCall.callId),
+        result: { result: "Billing is current." },
+      });
+
+      sendServerEvent({
+        type: "conversation.item.input_audio_transcription.completed",
+        transcript: "check status",
+      });
+      sendServerEvent({
+        type: "response.created",
+        response: { id: "resp-late-billing" },
+      });
+      sendServerEvent({
+        type: "response.done",
+        response: {
+          id: "resp-late-billing",
+          status: "completed",
+          output: [
+            {
+              type: "function_call",
+              id: "item-late-billing",
+              call_id: "late-billing-call",
+              name: "openclaw_agent_consult",
+              arguments: JSON.stringify({ question: "check billing" }),
+            },
+          ],
+        },
+      });
+
+      const deliveredAck = await waitFor(
+        () =>
+          clientMessages.find(
+            (message) =>
+              message.type === "conversation.item.create" &&
+              (message.item as { call_id?: string } | undefined)?.call_id === "late-billing-call",
+          ),
+        "already_delivered ack for late billing call",
+      );
+      expect(JSON.parse(String((deliveredAck.item as { output?: string }).output))).toMatchObject({
+        status: "already_delivered",
+      });
+
+      const statusCall = await waitFor(
+        () =>
+          toolCalls().find(
+            (call) =>
+              call.forced === true &&
+              (call.args as { question?: string } | undefined)?.question === "check status",
+          ),
+        "forced status fallback",
+      );
+      expect(toolCalls().filter((call) => call.callId === "late-billing-call")).toHaveLength(0);
+      await submitTalkRealtimeRelayToolResult({
+        relaySessionId,
+        connId: "conn-1",
+        callId: String(statusCall.callId),
+        result: { result: "All systems operational." },
+      });
+      await waitFor(
+        () =>
+          clientMessages.find(
+            (message) =>
+              message.type === "conversation.item.create" &&
+              JSON.stringify(message.item).includes("All systems operational."),
+          ),
+        "status fallback spoken result",
+      );
+    } finally {
+      if (relaySessionId) {
+        await stopRelay({ relaySessionId, connId: "conn-1" });
+      }
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 15_000);
 });

@@ -51,6 +51,7 @@ import {
   drainingRelaySessions,
   ensureRelayTurn,
   relaySessions,
+  resetRelayForcedConsultCorrelation,
   resolveRelayProviderToolCallId,
   retireRelayAgentRuns,
   type RelaySession,
@@ -654,6 +655,8 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   }
   const terminalEpoch = ++session.toolResultEpoch;
   session.forcedTerminalProviderResults.clear();
+  session.pendingForcedConsult = undefined;
+  resetRelayForcedConsultCorrelation(session.forcedConsultCorrelation);
   if (!session.toolCalls.markCancelled([...rootCallIds, ...forcedNativeCallIds], turnId)) {
     throw new Error("Realtime relay cancellation could not record tool state");
   }

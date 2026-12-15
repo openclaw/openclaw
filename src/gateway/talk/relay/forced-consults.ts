@@ -6,7 +6,10 @@ import {
 } from "../../../talk/agent-consult-tool.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import type { RealtimeVoiceAgentControlResult } from "../../../talk/agent-run-control.js";
-import { readSpeakableRealtimeVoiceToolResult } from "../../../talk/consult-question.js";
+import {
+  readRealtimeVoiceConsultQuestion,
+  readSpeakableRealtimeVoiceToolResult,
+} from "../../../talk/consult-question.js";
 import type { RealtimeVoiceForcedConsultHandle } from "../../../talk/forced-consult-coordinator.js";
 import type { RealtimeVoiceToolResultOptions } from "../../../talk/provider-types.js";
 import {
@@ -150,16 +153,225 @@ export function submitRelayAgentControlProviderResults(
   };
 }
 
-export function scheduleForcedAgentConsult(session: RelaySession, question: string): void {
+const MAX_TRACKED_USER_AUDIO_ITEMS = 32;
+
+function normalizeItemId(itemId: string | undefined): string | undefined {
+  const trimmed = itemId?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function rememberBoundedItemId(set: Set<string>, itemId: string): void {
+  if (set.has(itemId)) {
+    return;
+  }
+  set.add(itemId);
+  while (set.size > MAX_TRACKED_USER_AUDIO_ITEMS) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    set.delete(oldest);
+  }
+}
+
+function enqueueUnclaimedUserAudioItemId(session: RelaySession, itemId: string | undefined): void {
+  const normalized = normalizeItemId(itemId);
+  if (!normalized) {
+    return;
+  }
+  const correlation = session.forcedConsultCorrelation;
+  if (
+    correlation.claimedUserAudioItemIds.has(normalized) ||
+    correlation.unclaimedUserAudioItemIds.includes(normalized)
+  ) {
+    return;
+  }
+  correlation.unclaimedUserAudioItemIds.push(normalized);
+  while (correlation.unclaimedUserAudioItemIds.length > MAX_TRACKED_USER_AUDIO_ITEMS) {
+    correlation.unclaimedUserAudioItemIds.shift();
+  }
+}
+
+export function noteRelayUserAudioInputCommitted(
+  session: RelaySession,
+  itemId: string | undefined,
+): void {
+  enqueueUnclaimedUserAudioItemId(session, itemId);
+}
+
+export function noteRelayUserTranscriptEvent(
+  session: RelaySession,
+  itemId: string | undefined,
+): void {
+  const normalized = normalizeItemId(itemId);
+  session.forcedConsultCorrelation.activeTranscriptItemId = normalized;
+  enqueueUnclaimedUserAudioItemId(session, normalized);
+}
+
+export function clearRelayActiveTranscriptItemId(session: RelaySession): void {
+  session.forcedConsultCorrelation.activeTranscriptItemId = undefined;
+}
+
+export function consumeRelayActiveTranscriptItemId(session: RelaySession): string | undefined {
+  const itemId = session.forcedConsultCorrelation.activeTranscriptItemId;
+  session.forcedConsultCorrelation.activeTranscriptItemId = undefined;
+  return itemId;
+}
+
+export function noteRelayTriggeredResponseRequest(session: RelaySession): void {
+  session.forcedConsultCorrelation.pendingRelayResponseRequested = true;
+}
+
+export function noteRelayResponseStarted(session: RelaySession, responseSeq: number): void {
+  const correlation = session.forcedConsultCorrelation;
+  if (correlation.activeResponse?.seq === responseSeq) {
+    return;
+  }
+  if (correlation.pendingRelayResponseRequested) {
+    correlation.pendingRelayResponseRequested = false;
+    correlation.activeResponse = { seq: responseSeq, origin: "relay" };
+    return;
+  }
+  const pending = session.pendingForcedConsult;
+  const committedItemId = correlation.unclaimedUserAudioItemIds.shift();
+  if (committedItemId) {
+    rememberBoundedItemId(correlation.claimedUserAudioItemIds, committedItemId);
+    correlation.activeResponse = {
+      seq: responseSeq,
+      origin: "user-audio",
+      inputItemId: committedItemId,
+    };
+    if (
+      pending &&
+      pending.awaitingUserResponse &&
+      (!pending.inputItemId || pending.inputItemId === committedItemId)
+    ) {
+      pending.inputItemId ??= committedItemId;
+      pending.boundResponseSeq = responseSeq;
+      pending.awaitingUserResponse = false;
+    }
+    return;
+  }
+  if (pending && pending.awaitingUserResponse && !pending.inputItemId) {
+    correlation.activeResponse = {
+      seq: responseSeq,
+      origin: "user-audio",
+    };
+    pending.boundResponseSeq = responseSeq;
+    pending.awaitingUserResponse = false;
+    return;
+  }
+  correlation.activeResponse = {
+    seq: responseSeq,
+    origin: "unknown",
+  };
+}
+
+export function noteRelayResponseFinished(session: RelaySession, responseSeq: number): void {
+  const correlation = session.forcedConsultCorrelation;
+  if (correlation.activeResponse?.seq === responseSeq) {
+    correlation.activeResponse = undefined;
+  }
+  if (session.pendingForcedConsult?.boundResponseSeq === responseSeq) {
+    session.pendingForcedConsult.boundResponseSeq = undefined;
+  }
+}
+
+export function recordNativeConsultForActiveUserInput(session: RelaySession, args: unknown): void {
+  const record = asOptionalRecord(args);
+  if (!record || !readRealtimeVoiceConsultQuestion(record)) {
+    return;
+  }
+  const active = session.forcedConsultCorrelation.activeResponse;
+  if (
+    active &&
+    active.seq === session.outputOwnership.responseSeq &&
+    active.origin === "user-audio" &&
+    active.inputItemId
+  ) {
+    rememberBoundedItemId(
+      session.forcedConsultCorrelation.consultedUserAudioItemIds,
+      active.inputItemId,
+    );
+  }
+}
+
+export function clearPendingForcedConsult(session: RelaySession, handleId?: string): void {
+  if (!handleId || session.pendingForcedConsult?.handle.id === handleId) {
+    session.pendingForcedConsult = undefined;
+  }
+}
+
+export function cancelCorrelatedPendingForcedConsult(
+  session: RelaySession,
+  args: unknown,
+): boolean {
+  const pending = session.pendingForcedConsult;
+  const active = session.forcedConsultCorrelation.activeResponse;
+  if (
+    !pending ||
+    pending.boundResponseSeq === undefined ||
+    pending.boundResponseSeq !== session.outputOwnership.responseSeq ||
+    !active ||
+    active.seq !== session.outputOwnership.responseSeq ||
+    active.origin !== "user-audio" ||
+    (pending.inputItemId && active.inputItemId && pending.inputItemId !== active.inputItemId)
+  ) {
+    return false;
+  }
+  const record = asOptionalRecord(args);
+  if (!record || !readRealtimeVoiceConsultQuestion(record)) {
+    return false;
+  }
+  session.pendingForcedConsult = undefined;
+  session.harness.forcedConsults.cancelPending(pending.handle);
+  return true;
+}
+
+export function scheduleForcedAgentConsult(
+  session: RelaySession,
+  question: string,
+  inputItemId?: string,
+): void {
+  const normalizedItemId = normalizeItemId(inputItemId);
+  if (
+    normalizedItemId &&
+    session.forcedConsultCorrelation.consultedUserAudioItemIds.has(normalizedItemId)
+  ) {
+    return;
+  }
   if (session.harness.forcedConsults.hasRecentNativeConsult(question)) {
     return;
   }
+  const previous = session.pendingForcedConsult;
+  const hadUnrespondedPending = previous !== undefined && previous.boundResponseSeq === undefined;
+  session.pendingForcedConsult = undefined;
   session.harness.forcedConsults.clearPending();
   const handle = session.harness.forcedConsults.prepare(question);
   if (!handle) {
     return;
   }
+  const active = session.forcedConsultCorrelation.activeResponse;
+  const matchesActiveUserResponse =
+    normalizedItemId !== undefined &&
+    session.outputOwnership.phase === "owned" &&
+    active !== undefined &&
+    active.seq === session.outputOwnership.responseSeq &&
+    active.origin === "user-audio" &&
+    active.inputItemId === normalizedItemId;
+  session.pendingForcedConsult = {
+    handle,
+    ...(normalizedItemId ? { inputItemId: normalizedItemId } : {}),
+    ...(matchesActiveUserResponse
+      ? { boundResponseSeq: active.seq, awaitingUserResponse: false }
+      : {
+          awaitingUserResponse:
+            normalizedItemId !== undefined ||
+            (!hadUnrespondedPending && session.outputOwnership.phase === "unowned"),
+        }),
+  };
   session.harness.forcedConsults.schedule(handle, FORCED_CONSULT_FALLBACK_DELAY_MS, () => {
+    clearPendingForcedConsult(session, handle.id);
     if (!relaySessions.has(session.id)) {
       return;
     }
@@ -360,6 +572,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   const final = params.options?.willContinue !== true;
   if (!final) {
     if (!suppressResponse && asOptionalRecord(params.result)?.status === "working") {
+      noteRelayTriggeredResponseRequest(session);
       session.bridge.sendUserMessage(FORCED_CONSULT_CHECKING_PROMPT);
     }
     broadcastToolResultToOwner(session, {
@@ -395,6 +608,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
     }
     const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
     if (!suppressResponse && text && (!hasNativeCalls || providerOptions)) {
+      noteRelayTriggeredResponseRequest(session);
       session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text));
     }
     broadcastToolResultToOwner(session, {

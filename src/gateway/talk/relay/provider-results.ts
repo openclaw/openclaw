@@ -100,8 +100,12 @@ export function submitFinalProviderToolResult(params: {
   if (pending) {
     return pending;
   }
-  const submit = () =>
-    params.session.bridge.submitToolResult(providerCallId, params.result, params.options);
+  const submit = () => {
+    if (params.options?.suppressResponse !== true && params.options?.willContinue !== true) {
+      params.session.forcedConsultCorrelation.pendingRelayResponseRequested = true;
+    }
+    return params.session.bridge.submitToolResult(providerCallId, params.result, params.options);
+  };
   const working = params.session.pendingWorkingToolResults.get(params.callId);
   const submitAfterWorking = async () => {
     if (relaySessions.get(params.session.id) !== params.session) {
@@ -112,12 +116,16 @@ export function submitFinalProviderToolResult(params: {
         return false;
       }
       const cancellationEpoch = params.session.toolResultEpoch;
+      const cancelOptions = suppressedToolResultOptions(params.session);
+      if (cancelOptions?.suppressResponse !== true && cancelOptions?.willContinue !== true) {
+        params.session.forcedConsultCorrelation.pendingRelayResponseRequested = true;
+      }
       await params.session.bridge.submitToolResult(
         providerCallId,
         buildRealtimeVoiceAgentCancelProviderResult(
           "OpenClaw cancelled this consult before completion. Do not restart it.",
         ),
-        suppressedToolResultOptions(params.session),
+        cancelOptions,
       );
       if (
         relaySessions.get(params.session.id) !== params.session ||

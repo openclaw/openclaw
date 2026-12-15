@@ -12,6 +12,7 @@ import type {
   ClientVoiceSessionWriter,
 } from "../../../talk/client-voice-session-source.js";
 import type { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
+import type { RealtimeVoiceForcedConsultHandle } from "../../../talk/forced-consult-coordinator.js";
 import type { InternalRealtimeVoiceProviderCapabilities } from "../../../talk/provider-internal.js";
 import type {
   RealtimeVoiceAudioClearReason,
@@ -98,10 +99,48 @@ export type RelayAgentControlProviderSubmission = {
   providerResponseStarted: boolean;
 };
 
+export type RelayResponseOrigin = "user-audio" | "relay" | "unknown";
+
+export type RelayForcedConsultResponseState = {
+  seq: number;
+  origin: RelayResponseOrigin;
+  inputItemId?: string;
+};
+
+export type RelayForcedConsultCorrelation = {
+  unclaimedUserAudioItemIds: string[];
+  claimedUserAudioItemIds: Set<string>;
+  consultedUserAudioItemIds: Set<string>;
+  activeTranscriptItemId?: string;
+  pendingRelayResponseRequested: boolean;
+  activeResponse?: RelayForcedConsultResponseState;
+};
+
+export function createRelayForcedConsultCorrelation(): RelayForcedConsultCorrelation {
+  return {
+    unclaimedUserAudioItemIds: [],
+    claimedUserAudioItemIds: new Set(),
+    consultedUserAudioItemIds: new Set(),
+    pendingRelayResponseRequested: false,
+  };
+}
+
+export function resetRelayForcedConsultCorrelation(
+  correlation: RelayForcedConsultCorrelation,
+): void {
+  correlation.unclaimedUserAudioItemIds.length = 0;
+  correlation.claimedUserAudioItemIds.clear();
+  correlation.consultedUserAudioItemIds.clear();
+  correlation.activeTranscriptItemId = undefined;
+  correlation.pendingRelayResponseRequested = false;
+  correlation.activeResponse = undefined;
+}
+
 export class TalkRealtimeRelayOutputOwnership {
   mode: "turn-bound" | "exact-response" = "turn-bound";
   phase: "unowned" | "owned" | "cancelling" | "discarding" = "unowned";
   outputGeneration = 0;
+  responseSeq = 0;
   turnId?: string;
   responseId?: string;
   drain?: { promise: Promise<void>; resolve: () => void };
@@ -112,6 +151,10 @@ export class TalkRealtimeRelayOutputOwnership {
     private readonly ensureTurn: () => string,
     private readonly fail: (message: string) => void,
     private readonly outputStartsResponse: () => boolean,
+    private readonly lifecycle?: {
+      onResponseStarted?: (responseSeq: number) => void;
+      onResponseFinished?: (responseSeq: number) => void;
+    },
   ) {}
 
   get discarding(): boolean {
@@ -136,12 +179,14 @@ export class TalkRealtimeRelayOutputOwnership {
     }
     if (this.phase === "unowned") {
       this.cancelledTerminal = undefined;
+      this.responseSeq += 1;
       Object.assign(this, {
         mode: normalizedResponseId ? ("exact-response" as const) : ("turn-bound" as const),
         phase: "owned" as const,
         turnId: this.ensureTurn(),
         responseId: normalizedResponseId,
       });
+      this.lifecycle?.onResponseStarted?.(this.responseSeq);
       return true;
     }
     if (
@@ -167,7 +212,9 @@ export class TalkRealtimeRelayOutputOwnership {
         : undefined);
     if (activeTurnId && this.mode === "turn-bound" && claim && this.phase === "unowned") {
       this.cancelledTerminal = undefined;
+      this.responseSeq += 1;
       Object.assign(this, { phase: "owned" as const, turnId: activeTurnId });
+      this.lifecycle?.onResponseStarted?.(this.responseSeq);
     }
     const turnId =
       this.phase === "owned" && this.turnId === activeTurnId ? activeTurnId : undefined;
@@ -187,7 +234,9 @@ export class TalkRealtimeRelayOutputOwnership {
       return "ignore";
     }
     this.drain?.resolve();
+    const finishedSeq = this.responseSeq;
     Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
+    this.lifecycle?.onResponseFinished?.(finishedSeq);
     return cancelled ? "cancelled" : "completed";
   }
 
@@ -204,7 +253,9 @@ export class TalkRealtimeRelayOutputOwnership {
     this.outputGeneration += 1;
     this.cancelledTerminal = undefined;
     this.drain?.resolve();
+    const finishedSeq = this.responseSeq;
     Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
+    this.lifecycle?.onResponseFinished?.(finishedSeq);
   }
 
   bind(
@@ -297,6 +348,13 @@ export type RelaySession = {
   pendingProviderToolResults: Map<string, Promise<void>>;
   pendingWorkingToolResults: Map<string, Promise<void>>;
   forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
+  pendingForcedConsult?: {
+    handle: RealtimeVoiceForcedConsultHandle;
+    inputItemId?: string;
+    boundResponseSeq?: number;
+    awaitingUserResponse: boolean;
+  };
+  forcedConsultCorrelation: RelayForcedConsultCorrelation;
   toolResultEpoch: number;
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
@@ -538,6 +596,8 @@ export function resetTalkRealtimeRelayContinuity(
   session.pendingProviderToolResults.clear();
   session.pendingWorkingToolResults.clear();
   session.forcedTerminalProviderResults.clear();
+  session.pendingForcedConsult = undefined;
+  resetRelayForcedConsultCorrelation(session.forcedConsultCorrelation);
   session.harness.forcedConsults.clear();
   retireRelayAgentRuns(session);
   const turnId = session.harness.talk.activeTurnId;
