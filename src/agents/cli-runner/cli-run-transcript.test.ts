@@ -12,6 +12,7 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import type { PluginHookBeforeMessageWriteEvent } from "../../plugins/hook-types.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import {
   onInternalSessionTranscriptUpdate,
   readSessionTranscriptRunId,
@@ -22,6 +23,7 @@ import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runn
 import { resolveCliAssistantRows } from "./assistant-identity.js";
 import {
   buildCliAssistantTranscriptUsage,
+  buildCliHookUserMessage,
   persistCliAssistantTranscript,
 } from "./cli-run-transcript.js";
 import { loadCliSessionContextEngineMessages } from "./session-history.js";
@@ -81,6 +83,31 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
     typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
   );
 }
+
+it("strips a strict inter-session envelope from the hook prompt and keeps display policy", () => {
+  const provenance = {
+    kind: "inter_session" as const,
+    sourceTool: "subagent_announce",
+    sourceSessionKey: "agent:main:subagent:child-1",
+  };
+  const enveloped = annotateInterSessionPromptText("child done", provenance);
+  expect(buildCliHookUserMessage(enveloped)).toMatchObject({
+    role: "user",
+    content: "child done",
+    provenance,
+  });
+  expect(buildCliHookUserMessage("[Inter-session message] isUser=false\nchild done")).toMatchObject(
+    {
+      content: "[Inter-session message] isUser=false\nchild done",
+    },
+  );
+  expect(
+    buildCliHookUserMessage("child done", {
+      kind: "internal_system",
+      sourceTool: "cron_execution",
+    }),
+  ).toMatchObject({ content: "child done", display: false });
+});
 
 it("saves missing narration outside model context and gives transcript hooks each original reply", async () => {
   const { persist, target } = await transcriptFixture("tool-narration");

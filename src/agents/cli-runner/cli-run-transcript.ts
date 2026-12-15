@@ -38,6 +38,11 @@ import {
   resolveModelCostConfig,
 } from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  applyInputProvenanceToUserMessage,
+  type InputProvenance,
+  readInterSessionPromptEnvelope,
+} from "../../sessions/input-provenance.js";
 import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
@@ -74,12 +79,24 @@ import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
 
-export function buildCliHookUserMessage(prompt: string): Extract<AgentMessage, { role: "user" }> {
-  return {
-    role: "user",
-    content: prompt,
-    timestamp: Date.now(),
-  };
+export function buildCliHookUserMessage(
+  prompt: string,
+  inputProvenance?: InputProvenance,
+  executionPrompt?: string,
+): Extract<AgentMessage, { role: "user" }> {
+  const promptEnvelope = readInterSessionPromptEnvelope(prompt);
+  const provenance =
+    inputProvenance ??
+    promptEnvelope?.provenance ??
+    (executionPrompt ? readInterSessionPromptEnvelope(executionPrompt)?.provenance : undefined);
+  return applyInputProvenanceToUserMessage(
+    {
+      role: "user",
+      content: promptEnvelope ? prompt.slice(promptEnvelope.length) : prompt,
+      timestamp: Date.now(),
+    },
+    provenance,
+  );
 }
 
 export function resolveCliAssistantStopReason(output: CliOutput): StopReason {

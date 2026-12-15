@@ -42,6 +42,7 @@ import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookBeforeAgentRunEvent } from "../plugins/hook-types.js";
 import type { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunExit } from "../process/supervisor/types.js";
+import { annotateInterSessionPromptText } from "../sessions/input-provenance.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
@@ -1539,6 +1540,12 @@ describe("runCliAgent reliability", () => {
         storePath,
         prompt: "secret prompt",
         images: [image],
+        inputProvenance: {
+          kind: "inter_session",
+          sourceTool: "sessions_send",
+          sourceSessionKey: "agent:main:subagent:blocked-child",
+          sourceSummary: "matched secret prompt relay summary",
+        },
       }),
     ).then((result) => {
       resolved = true;
@@ -1592,7 +1599,21 @@ describe("runCliAgent reliability", () => {
       ]),
     });
     expect(callArg(hookRunner.runAgentEnd, 0, 1, "agent_end context")).toBeTypeOf("object");
+    const blockedHookMessages = requireArray(
+      callArg(hookRunner.runAgentEnd, 0, 0, "agent_end event").messages,
+      "blocked agent_end messages",
+    );
+    const blockedRefusal = requireRecord(
+      blockedHookMessages.find(
+        (message) =>
+          requireRecord(message, "blocked refusal").role === "user" &&
+          requireRecord(message, "blocked refusal").content === BLOCK_MESSAGE,
+      ),
+      "blocked refusal",
+    );
+    expect(blockedRefusal).not.toHaveProperty("provenance");
     expect(JSON.stringify(hookRunner.runAgentEnd.mock.calls)).not.toContain("secret prompt");
+    expect(JSON.stringify(hookRunner.runAgentEnd.mock.calls)).not.toContain("relay summary");
 
     const blockedLine = requireRecord(
       expectDefined(
@@ -1803,7 +1824,102 @@ describe("runCliAgent reliability", () => {
     );
     expect(userMessage.content).toBe("hello");
     expect(JSON.stringify(userMessage)).not.toContain("OpenClaw runtime context:");
+    expect(userMessage).not.toHaveProperty("provenance");
   });
+
+  it.each([
+    {
+      label: "typed inter-session relay",
+      provenance: {
+        kind: "inter_session",
+        sourceTool: "subagent_announce",
+        sourceRole: "subagent",
+        sourceSessionKey: "agent:main:subagent:child-1",
+      },
+      executionPrompt:
+        "[Inter-session message] sourceSession=agent:main:subagent:child-1 sourceTool=subagent_announce isUser=false\nrouted\nhi",
+      authoredPrompt: "hi",
+      expectedProvenance: {
+        kind: "inter_session",
+        sourceTool: "subagent_announce",
+        sourceRole: "subagent",
+        sourceSessionKey: "agent:main:subagent:child-1",
+      },
+    },
+    {
+      label: "typed exec completion",
+      provenance: { kind: "internal_system", sourceTool: "exec", runId: "run-exec-1" },
+      executionPrompt:
+        "[OpenClaw exec completion]\nbuild finished\n\nTreat each completion result above as an internal continuation.",
+      authoredPrompt: "build finished",
+      expectedProvenance: { kind: "internal_system", sourceTool: "exec", runId: "run-exec-1" },
+    },
+    {
+      label: "relay envelope fallback without typed provenance",
+      provenance: undefined,
+      executionPrompt: annotateInterSessionPromptText("peer reply", {
+        kind: "inter_session",
+        sourceTool: "sessions_send",
+        sourceSessionKey: "agent:main:peer",
+      }),
+      authoredPrompt: "peer reply",
+      expectedProvenance: {
+        kind: "inter_session",
+        sourceTool: "sessions_send",
+        sourceSessionKey: "agent:main:peer",
+      },
+    },
+    {
+      label: "typed external user taking precedence over an envelope",
+      provenance: { kind: "external_user", sourceChannel: "webchat" },
+      executionPrompt: annotateInterSessionPromptText("quoted relay", {
+        kind: "inter_session",
+        sourceTool: "sessions_send",
+      }),
+      authoredPrompt: "quoted relay",
+      expectedProvenance: { kind: "external_user", sourceChannel: "webchat" },
+    },
+    {
+      label: "incomplete lookalike prefix",
+      provenance: undefined,
+      executionPrompt: "[Inter-session message] isUser=false\nhello",
+      authoredPrompt: "hello",
+      expectedProvenance: undefined,
+    },
+  ] as const)(
+    "preserves $label on the agent_end user message without restoring prompt wrappers",
+    async ({ provenance, executionPrompt, authoredPrompt, expectedProvenance }) => {
+      const hookRunner = createLifecycleHooks(["agent_end"]);
+      queueRuns({ stdout: "done" });
+
+      const context = makeClaudePreparedContext({
+        sessionKey: "agent:main:agent-end-provenance",
+        runId: "run-agent-end-provenance",
+      });
+      context.promptForHooks = `${executionPrompt}\n\nOpenClaw runtime context:\nprivate`;
+      context.contextEngineTurnPrompt = authoredPrompt;
+      if (provenance) {
+        context.params.inputProvenance = provenance;
+      }
+
+      await runPreparedCliAgent(context);
+
+      const agentEndEvent = hookEvent(hookRunner.runAgentEnd);
+      const messages = requireArray(agentEndEvent.messages, "agent_end messages");
+      const userMessage = requireRecord(
+        messages.find((message) => requireRecord(message, "message").role === "user"),
+        "agent_end user message",
+      );
+      expect(userMessage.content).toBe(authoredPrompt);
+      expect(JSON.stringify(userMessage)).not.toContain("OpenClaw runtime context:");
+      if (expectedProvenance) {
+        expect(userMessage).toMatchObject({ provenance: expectedProvenance });
+      } else {
+        expect(userMessage).not.toHaveProperty("provenance");
+      }
+      expect(userMessage).not.toHaveProperty("display");
+    },
+  );
 
   it("emits agent_end with failure details when the CLI run fails", async () => {
     const { resolve: releaseAgentEnd, promise: agentEndSettled } = createDeferred();

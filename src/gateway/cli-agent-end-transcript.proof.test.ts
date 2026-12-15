@@ -47,20 +47,35 @@ module.exports = {
         return { prependContext: "The runtime context label is ${RUNTIME_MARKER}." };
       }
     });
-    api.on("llm_input", (event) => {
-      record({ hook: "llm_input", prompt: typeof event.prompt === "string" ? event.prompt : "" });
+    api.on("llm_input", (event, ctx) => {
+      record({
+        hook: "llm_input",
+        sessionKey: ctx && typeof ctx.sessionKey === "string" ? ctx.sessionKey : null,
+        prompt: typeof event.prompt === "string" ? event.prompt : "",
+      });
     });
-    api.on("agent_end", (event) => {
+    api.on("agent_end", (event, ctx) => {
       const userMessages = (event.messages || []).filter((m) => m && m.role === "user");
       const last = userMessages[userMessages.length - 1];
-      record({ hook: "agent_end", content: last ? last.content : null });
+      record({
+        hook: "agent_end",
+        sessionKey: ctx && typeof ctx.sessionKey === "string" ? ctx.sessionKey : null,
+        content: last ? last.content : null,
+        provenance: last && last.provenance ? last.provenance : null,
+      });
     });
   },
 };
 `;
 }
 
-type RecordedHook = { hook: string; prompt?: string; content?: unknown };
+type RecordedHook = {
+  hook: string;
+  sessionKey?: string | null;
+  prompt?: string;
+  content?: unknown;
+  provenance?: { kind?: string; sourceTool?: string } | null;
+};
 
 function readRecords(recordPath: string): RecordedHook[] {
   if (!fs.existsSync(recordPath)) {
@@ -172,8 +187,12 @@ it(
       expect(result.status).toBe("ok");
 
       const records = readRecords(recordPath);
-      const llmInput = records.find((entry) => entry.hook === "llm_input");
-      const agentEnd = records.find((entry) => entry.hook === "agent_end");
+      const llmInput = records.find(
+        (entry) => entry.hook === "llm_input" && entry.sessionKey === key,
+      );
+      const agentEnd = records.find(
+        (entry) => entry.hook === "agent_end" && entry.sessionKey === key,
+      );
       expect(llmInput, "llm_input hook never fired").toBeDefined();
       expect(agentEnd, "agent_end hook never fired").toBeDefined();
 
@@ -182,6 +201,40 @@ it(
       // agent_end records the authored user message, not the enriched prompt.
       expect(agentEnd?.content).toBe("hello");
       expect(JSON.stringify(agentEnd?.content ?? "")).not.toContain(RUNTIME_MARKER);
+      expect(agentEnd?.provenance).toBeNull();
+
+      const relayKey = "agent:main:proof-relay";
+      const relayProvenance = {
+        kind: "inter_session",
+        sourceTool: "subagent_announce",
+        sourceRole: "subagent",
+        sourceSessionKey: "agent:main:subagent:child-proof",
+      };
+      const relayResult = await gateway.client.request<{ status: string }>(
+        "agent",
+        {
+          sessionKey: relayKey,
+          message: "relay reply from child",
+          inputProvenance: relayProvenance,
+          deliver: false,
+          idempotencyKey: randomUUID(),
+        },
+        { expectFinal: true, timeoutMs: 60_000 },
+      );
+      expect(relayResult.status).toBe("ok");
+
+      const relayRecords = readRecords(recordPath);
+      const relayLlmInput = relayRecords.find(
+        (entry) => entry.hook === "llm_input" && entry.sessionKey === relayKey,
+      );
+      const relayAgentEnd = relayRecords.find(
+        (entry) => entry.hook === "agent_end" && entry.sessionKey === relayKey,
+      );
+      expect(relayLlmInput?.prompt).toContain("[Inter-session message]");
+      expect(relayLlmInput?.prompt).toContain("isUser=false");
+      expect(relayLlmInput?.prompt).toContain("relay reply from child");
+      expect(relayAgentEnd?.content).toBe("relay reply from child");
+      expect(relayAgentEnd?.provenance).toMatchObject(relayProvenance);
     } finally {
       await disconnectGatewayClient(gateway.client);
       await gateway.server.close({ reason: "agent_end transcript proof complete" });
