@@ -527,7 +527,7 @@ def checkout_harness(sha):
         "scripts/lib/record-shared.d.mts",
     )
     linux_node_scripts = (
-        *upgrade_scripts, *npm_lock_scripts, "scripts/ci-additional-checks.sh",
+        *upgrade_scripts, *npm_lock_scripts, "scripts/ci-additional-checks.sh", "scripts/ci-check-shard.sh",
         "scripts/ci-install-ui-media.sh",
         "scripts/stage-openclaw-bun.sh", "scripts/lib/openclaw-bun.json",
     )

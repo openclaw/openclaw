@@ -381,6 +381,7 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   operatorSource?: {
     source: import("../gateway/operator-run-recovery-source.codec.js").RestartRecoveryOperatorSource;
     executionRevision: string;
+    directGatewayCapture?: boolean;
   };
   ownerTransferPending?: true;
   useTransferredOwnerAccount?: true;
