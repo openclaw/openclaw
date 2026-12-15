@@ -213,6 +213,59 @@ it("delivers a routeless named-session alert to its creating conversation", asyn
   });
 });
 
+it("does not append a local notice after the alert deadline expires during the write", async () => {
+  await withOwnerConversation(async ({ cfg, transcript }) => {
+    const writer = await import("../../config/sessions/transcript.runtime.js");
+    const append = writer.appendAssistantMessageToSessionTranscript;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    using pending = vi
+      .spyOn(writer, "appendAssistantMessageToSessionTranscript")
+      .mockImplementationOnce(async (params) => {
+        entered.resolve();
+        await release.promise;
+        try {
+          return await append(params);
+        } finally {
+          finished.resolve();
+        }
+      });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const onDeliverySettled = vi.fn<FailureAlert["onDeliverySettled"]>(async () => {});
+    const result = sendGatewayCronFailureAlert({
+      job: {
+        ...cronNotificationJob(
+          makeCronJob({ id: "notice-deadline", agentId: "main", sessionTarget: "isolated" }),
+        ),
+        noticeSessionKey: sessionKey,
+      },
+      routing: {},
+      payload: { text: "Late owner notice" },
+      channel: "last",
+      mode: "announce",
+      onDeliverySettled,
+      deps: createCliDeps(),
+      logger: createNoopLogger(),
+      resolveCronAgent: () => ({ agentId: "main", cfg }),
+    }).catch((error: unknown) => error);
+    try {
+      await Promise.race([entered.promise, result]);
+      expect(pending).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await result).toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+      release.resolve();
+    }
+    await finished.promise;
+    expect(await transcript()).not.toContain("Late owner notice");
+    expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ status: "unknown" }),
+    );
+  });
+});
+
 it.each([
   "send off",
   "unavailable channel",

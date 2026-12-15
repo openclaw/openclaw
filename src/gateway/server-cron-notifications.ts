@@ -559,6 +559,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           const notice = await postSessionNotice({
             config: runtimeConfig,
             pluginId: "cron",
+            pluginOwner: { assertCurrent: () => abortController.signal.throwIfAborted() },
             generation: {
               agentId,
               sessionKey: conversationKey,
