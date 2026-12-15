@@ -5,6 +5,7 @@ import { waitForFixtureFile } from "../../test/helpers/process-wait.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeSubagentRunValuesInDatabase } from "../agents/subagents/registry/subagent-registry.store.kernel.js";
 import { readSelectedSessionEntryRows } from "../config/sessions/session-accessor.sqlite-entry-select.js";
+import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import {
   acquireGatewayStateOwner,
@@ -24,6 +25,7 @@ import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import * as integrity from "../infra/sqlite-integrity.js";
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
+import { updateRunLedgerSchema } from "../infra/update-run-write.js";
 import { readAgentDatabaseAdmissionRefusal } from "./agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
@@ -51,6 +53,7 @@ import {
   snapshotPreflightSourceManifest,
 } from "./openclaw-database-preflight.test-support.js";
 import { sqliteDatabaseSealSchemaFor } from "./openclaw-database-seal-schema.js";
+import { registerOpenClawStateDatabaseAsyncResource } from "./openclaw-state-db-cache.js";
 import {
   closeOpenClawStateDatabase,
   closeOpenClawStateDatabaseAsync,
@@ -151,6 +154,107 @@ it("cold-loads a compatible storage seal without validation SQL or snapshots", a
   expect(fs.readFileSync(agentPath)).toEqual(before);
   expect(readSqliteDatabaseCleanClose(agentPath)).toBe(true);
 });
+
+it.each(["unchanged", "new WAL data", "new catalog"] as const)(
+  "reuses the inspection process check at Gateway lock acquisition only for the unchanged store (%s)",
+  async (change) => {
+    const fixture = databaseFixture(tempDirs.make("state-startup-verification-"));
+    const { path: pathname } = fixture.state();
+    await closeOpenClawStateDatabaseAsync();
+    fs.unlinkSync(`${pathname}.seal`);
+    retireSqliteDatabaseAdmissionForPath(pathname);
+    const onAgentInspection = vi.fn();
+    const check = vi.spyOn(integrity, "assertSqliteIntegrity");
+    await withAgentDatabaseStartupAdmission(async () => {
+      await withLiveStateReads(() =>
+        fixture.ready(undefined, "gateway-startup", { onAgentInspection }),
+      );
+      expect(onAgentInspection).toHaveBeenLastCalledWith(
+        expect.objectContaining({ stateIntegrityCheckCount: 1, stateSealCount: 0 }),
+      );
+      using writer = change === "unchanged" ? undefined : openRawDatabase(pathname);
+      if (change === "new WAL data") {
+        writer?.exec(
+          "PRAGMA wal_autocheckpoint=0; UPDATE schema_meta SET updated_at = updated_at + 1",
+        );
+      } else if (change === "new catalog") {
+        writer?.exec(
+          "CREATE TABLE startup_probe (id INTEGER PRIMARY KEY); PRAGMA wal_checkpoint(TRUNCATE)",
+        );
+      }
+      const lock = await acquireGatewayLock({
+        env: fixture.env,
+        allowInTests: true,
+        listenerMode: "foreground",
+        port: 18789,
+      });
+      try {
+        expect(lock).not.toBeNull();
+        expect(check.mock.calls.filter(([, label]) => label === pathname).length).toBe(
+          change === "unchanged" ? 0 : 1,
+        );
+      } finally {
+        writer?.close();
+        await lock?.release();
+      }
+    });
+  },
+);
+
+it.each(["unchanged", "first-use update ledger", "drifted update ledger"] as const)(
+  "settles shared-state sealing after draining a reader (%s)",
+  async (change) => {
+    const fixture = databaseFixture(tempDirs.make("state-shutdown-seal-"));
+    const lock = await acquireGatewayLock({
+      env: fixture.env,
+      allowInTests: true,
+      listenerMode: "foreground",
+      port: 18789,
+    });
+    expect(lock).not.toBeNull();
+    const { path: pathname } = fixture.state();
+    lock?.markListening?.();
+    if (change !== "unchanged") {
+      using updater = openRawDatabase(pathname);
+      updater.exec(
+        change === "first-use update ledger"
+          ? updateRunLedgerSchema
+          : updateRunLedgerSchema.replace(
+              "created_at_ms DESC, run_id",
+              "updated_at_ms DESC, run_id",
+            ),
+      );
+    }
+    using reader = openRawDatabase(pathname, { readOnly: true });
+    reader.exec("BEGIN");
+    reader.prepare("SELECT * FROM state_leases").all();
+    const unregister = registerOpenClawStateDatabaseAsyncResource({
+      async close() {
+        reader.close();
+        unregister();
+      },
+    });
+    const check = vi.spyOn(integrity, "assertSqliteIntegrity");
+    try {
+      await lock?.release();
+    } finally {
+      unregister();
+    }
+    retireSqliteDatabaseAdmissionForPath(pathname);
+    if (change === "drifted update ledger") {
+      expect(readSqliteDatabaseCleanClose(pathname)).toBe(false);
+      return;
+    }
+    const onAgentInspection = vi.fn();
+    await withLiveStateReads(() =>
+      fixture.ready(undefined, "gateway-startup", { onAgentInspection }),
+    );
+    expect(onAgentInspection).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stateIntegrityCheckCount: 0, stateSealCount: 1 }),
+    );
+    expect(check.mock.calls.filter(([, label]) => label === pathname).length).toBe(0);
+  },
+);
 
 it.each([
   "additive",

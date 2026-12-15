@@ -1,4 +1,5 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
+import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
@@ -146,8 +147,14 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       : runtimeCapabilityProfile.policy.explicitToolDenylist,
   };
   let resolvedMcp: ReturnType<typeof loadSessionMcpConfig> | undefined;
-  const resolveMcp = () =>
-    (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
+  const resolveMcp = () => {
+    mcpConfig.manifestRegistry ??= loadPluginManifestRegistryForPluginRegistry({
+      workspaceDir: mcpConfig.workspaceDir,
+      config: mcpConfig.cfg,
+      includeDisabled: true,
+    });
+    return (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
+  };
   const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForAttempt({
     toolsEnabled: auxiliaryToolsEnabled,
     toolsAllow: bundleRuntimeAllow,
@@ -192,6 +199,8 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const bundleMcpRuntime = bundleMcpAcquisition
     ? await materializeBundleMcpToolsForRun({
         ...bundleMcpAcquisition,
+        manifestRegistry: mcpConfig.manifestRegistry,
+        pluginIdsByServer: resolveMcp().loaded.pluginIdsByServer,
         assertRequesterCurrent: webchatRequester?.assertCurrent,
         agentId: params.setup.sessionAgentId,
         operatorConnect: params.attempt.config

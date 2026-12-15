@@ -1,9 +1,11 @@
 import type { MediaImageLayout } from "../../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
+import type { SteeringInboundContext } from "../../../agents/internal-runtime-context.js";
 import type { PreparedCandidateModelProfile } from "../../../agents/model-profile.types.js";
 import type {
   FollowupRun,
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
+import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
 import type { HistoryEntry } from "../history.types.js";
 
@@ -78,7 +80,16 @@ export function bindQueuedGroupHistory(
   }
 }
 
+export type QueuedSteeringContext = SteeringInboundContext & {
+  refreshQueuedMessage?: (
+    prompt: string,
+  ) => Promise<
+    { prompt: string; transcriptPrompt: string; message: PersistedUserTurnMessage } | undefined
+  >;
+};
+
 export type InternalFollowupRun = FollowupRun & {
+  refreshQueuedMessage?: QueuedSteeringContext["refreshQueuedMessage"];
   pendingGroupHistory?: QueuedGroupHistory;
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
   originatingDeliveryTo?: string;

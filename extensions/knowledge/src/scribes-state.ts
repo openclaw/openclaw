@@ -4,6 +4,8 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "./page-context.js";
 import {
   checkRunMessage,
+  previousMemorySources,
+  type MemorySource,
   SCRIBE_SESSION_TARGET,
   SCRIBES,
   scribeDeclarationKey,
@@ -105,6 +107,7 @@ export type ScribeSnapshot = {
   result?: ScribeResult;
   savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
   runMessage?: RunMessageCheck;
+  memorySources?: MemorySource[];
 };
 
 export type PluginReadiness = "missing" | "disabled" | "needs-sign-in" | "ready";
@@ -492,7 +495,15 @@ function selectMemoryReport(
     unconfirmed ||= belongs === undefined;
     return belongs === true;
   };
-  const answer = parseScribeResult(messages, { answers });
+  const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
+  const setup = messages[latest];
+  const metadata = isRecord(setup) ? setup["__openclaw"] : undefined;
+  const answer = {
+    memorySources: previousMemorySources(
+      isRecord(metadata) ? metadata.knowledgeMemorySources : undefined,
+    ),
+    ...parseScribeResult(messages, { answers }),
+  };
   const { index, result } = answer;
   if (!result) {
     return {
@@ -501,7 +512,6 @@ function selectMemoryReport(
       needsOlder: canReadOlder && (visible || !unconfirmed),
     };
   }
-  const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
   const at = messageTime(messages[index]);
   const stoppedRetry = history.pendingInputs?.items.some(
     (item) =>
@@ -651,6 +661,9 @@ export async function loadScribes(
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
+      if (scribe.id === "memory" && session) {
+        snapshot.memorySources = imported?.memorySources ?? [];
+      }
       if (feature && verifiesSaves(result)) {
         const bounds = dedicated ? { since: latest?.runAtMs, until: latest?.ts } : turn;
         snapshot.savedRecords = await findSavedRecords(

@@ -505,7 +505,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         state.connected && state.client && !mentionsUnsupported && !sessionParticipationBlocked
           ? {
               client: state.client,
-              ownerKey: JSON.stringify([state.connectionEpoch, selfProfileId]),
+              ownerKey: selfProfileId,
+              connectionEpoch: state.connectionEpoch,
               params: { sessionKey: state.sessionKey, agentId: currentAgentId },
               ...this.sessionMentionInvitationProps(),
             }
@@ -542,7 +543,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : undefined,
       ...composerAvailability,
       disabledReasonAction: catalogReason?.action,
-      error: providerPaused ? null : state.lastError,
+      error: providerPaused ? state.pausedError : state.lastError,
       errorDetail: state.lastErrorDetail,
       diskSpace: placementComposer.diskSpace,
       workerRuntimeInstall: placementComposer.workerRuntimeInstall,

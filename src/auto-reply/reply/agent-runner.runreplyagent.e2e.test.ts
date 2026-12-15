@@ -3859,6 +3859,54 @@ describe("runReplyAgent typing", () => {
     },
   );
 
+  it.each([
+    [
+      "direct",
+      "fast",
+      "↪️ Requested speed switched from Ultrafast to Fast: openai/gpt-5.5 does not support Ultrafast.",
+    ],
+    [
+      "direct",
+      "standard",
+      "↪️ Requested speed switched from Ultrafast to Standard: openai/gpt-5.5 does not support Ultrafast or Fast.",
+    ],
+    ["group", "fast", undefined],
+    ["direct", undefined, undefined],
+  ] as const)(
+    "delivers Ultrafast fallback notices in %s chats for %s",
+    async (chatType, ultrafastFallback, expectedNotice) => {
+      const { sessionEntry, sessionStore, storePath } = await makeSessionFixture({
+        modelProvider: "openai",
+        model: "gpt-5.5",
+      });
+      state.runEmbeddedAgentMock.mockResolvedValue({
+        payloads: [{ text: "final" }],
+        meta: { agentMeta: { provider: "openai", model: "gpt-5.5", ultrafastFallback } },
+      });
+      const turns = [];
+      for (let turn = 0; turn < 2; turn += 1) {
+        const { run } = createMinimalRun({
+          sessionEntry,
+          sessionStore,
+          sessionKey: "main",
+          storePath,
+          sessionCtx: { ChatType: chatType, Provider: "telegram", MessageSid: `speed-${turn}` },
+          runOverrides: { provider: "openai", model: "gpt-5.5" },
+        });
+        const result = await run();
+        turns.push(Array.isArray(result) ? result : [result]);
+      }
+      expect(turns.map((payloads) => payloads.map((payload) => payload?.text))).toEqual([
+        expectedNotice ? [expectedNotice, "final"] : ["final"],
+        ["final"],
+      ]);
+      if (expectedNotice) {
+        expect(turns[0]?.[0]).toMatchObject({ isFallbackNotice: true });
+        expect(getReplyPayloadMetadata(turns[0]?.[0] ?? {})?.modelFallbackNotice).toBeUndefined();
+      }
+    },
+  );
+
   it("does not report an interrupted policy retry as successful", async () => {
     const { sessionEntry, sessionStore, storePath } = await makeSessionFixture({
       modelProvider: "openai",

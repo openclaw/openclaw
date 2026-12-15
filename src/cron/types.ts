@@ -218,6 +218,8 @@ export type CronJobExecutionResult = CronRunOutcome &
   CronRunTelemetry &
   CronRunDeliveryResult & {
     hasNoticeOverflow?: true;
+    unreadNoticeThroughMs?: number;
+    exposedNoticeThroughMs?: number;
     nextCheck?: CronNextCheckProposal;
     scriptStateChanged?: boolean;
     scriptState?: unknown;
@@ -288,6 +290,8 @@ export type CronJobState = Omit<
   restartRetryConsumed?: true;
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
+  unreadNoticeThroughMs?: number;
+  exposedNoticeThroughMs?: number;
   pluginCommandRuns?: number;
   pluginCommandBinding?: PluginCommandScheduleBinding;
   queuedAtMs?: number;
@@ -376,6 +380,7 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   operatorSource?: {
     source: import("../gateway/operator-run-recovery-source.codec.js").RestartRecoveryOperatorSource;
     executionRevision: string;
+    directGatewayCapture?: boolean;
   };
   ownerTransferPending?: true;
   useTransferredOwnerAccount?: true;
@@ -411,6 +416,8 @@ type CronJobStateInput = Partial<
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
     | "oneShotEnded"
+    | "unreadNoticeThroughMs"
+    | "exposedNoticeThroughMs"
     | "streamSourceIdentity"
     | "sourceIdentity"
     | "runningReceiptId"
