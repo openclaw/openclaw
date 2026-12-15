@@ -84,6 +84,7 @@ describe("portal gateway methods", () => {
         port: target.port,
       });
       expect(response.mock.calls[0]?.[0]).toBe(false);
+      expect(response.mock.calls[0]?.[2]?.code).toBe("FORBIDDEN");
       expect(service.list()).toEqual([]);
     }
     const owner = harness(service, ["operator.admin"], {
@@ -112,6 +113,24 @@ describe("portal gateway methods", () => {
       message: expect.stringContaining("portal.session.open"),
     });
     expect(service.list()).toEqual([]);
+  });
+
+  it("uses Gateway-wide policy for sessionless host opens on a multi-agent Gateway", async () => {
+    const { service } = makeService();
+    const config: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        entries: { alpha: { tools: { deny: ["portal"] } }, beta: {} },
+      },
+      tools: { profile: "messaging", alsoAllow: ["portal"] },
+    };
+    const owner = harness(service, ["operator.admin"], config);
+    const response = await owner.invoke("portal.open", { port: target.port });
+    expect(response.mock.calls[0]?.[0], JSON.stringify(response.mock.calls[0]?.[2])).toBe(true);
+    expect(await requestText(service.list()[0]!.url!)).toMatchObject({
+      status: 200,
+      body: "target",
+    });
   });
 
   it("lets writers reopen only configured permanent host ports under restrictive tool policy", async () => {

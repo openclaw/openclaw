@@ -6,11 +6,10 @@ import {
   validatePortalListParams,
   validatePortalOpenParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
-import { isConversationToolAllowed } from "../../agents/conversation-tool-policy-pipeline.js";
+import { resolveConfiguredToolPolicies } from "../../agents/agent-tools.policy.js";
 import { assertGatewayToolActionAllowed } from "../../agents/gateway-tool-policy.js";
-import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
+import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
+import { createToolPolicyMatcher } from "../../agents/tool-policy-match.js";
 import { admitGatewayPortalOpen, readGatewayRequestAdmission } from "../operator-admission.js";
 import { OperatorRefusalError } from "../operator-refusal.js";
 import { ADMIN_SCOPE, WRITE_SCOPE } from "../operator-scopes.js";
@@ -21,7 +20,10 @@ import {
 } from "../portals/portal-service.js";
 import { captureSessionPortalTarget } from "../worker-environments/session-portal-target.js";
 import { captureSessionEnvironmentToolPolicy } from "./environments.session-tool-policy.js";
-import { resolveSessionEnvironmentCaller } from "./environments.session.js";
+import {
+  readSessionEnvironmentToolCaller,
+  resolveSessionEnvironmentCaller,
+} from "./environments.session.js";
 import { broadcastPortalChange, sessionPortalHandlers } from "./portals.session.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
@@ -50,14 +52,7 @@ async function portalOperations(
   if (opening && !configuredPermanent) {
     assertGatewayToolActionAllowed("portal", "open", options.context.getRuntimeConfig());
   }
-  const runtime = options.client?.internal?.agentRuntimeIdentity;
-  const ambient = options.client?.internal?.syntheticClient
-    ? getGatewayToolCallerIdentity()
-    : undefined;
-  const toolCaller =
-    options.client?.internal?.agentToolCaller ??
-    runtime ??
-    (ambient?.operationalRunInstance ? ambient : undefined);
+  const toolCaller = readSessionEnvironmentToolCaller(options.client);
   if (!environmentId) {
     if (opening) {
       admitGatewayPortalOpen(
@@ -78,15 +73,9 @@ async function portalOperations(
                   ).assertAllowed();
                   return true;
                 }
-                return isConversationToolAllowed(
-                  resolveConversationCapabilityProfile({
-                    config: options.context.getRuntimeConfig(),
-                    senderIsOwner: admission.grant.owner,
-                    operatorAuthority: null,
-                    pluginMetadataSnapshot: getGatewayPluginMetadataSnapshot(),
-                  }),
-                  "portal",
-                );
+                return resolveConfiguredToolPolicies({
+                  cfg: options.context.getRuntimeConfig(),
+                }).every((policy) => createToolPolicyMatcher(policy)("portal"));
               },
             },
       );
@@ -177,7 +166,9 @@ async function mutatePortal(
       false,
       undefined,
       errorShape(
-        error instanceof OperatorRefusalError ? ErrorCodes.FORBIDDEN : ErrorCodes.UNAVAILABLE,
+        error instanceof OperatorRefusalError || error instanceof ToolAuthorizationError
+          ? ErrorCodes.FORBIDDEN
+          : ErrorCodes.UNAVAILABLE,
         error instanceof Error ? error.message : String(error),
       ),
     );

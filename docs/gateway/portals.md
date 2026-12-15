@@ -337,6 +337,9 @@ Streaming HTTP responses, including server-sent events, forward response headers
 
 The `portal` tool follows ordinary tool policy, described in [Tools configuration](/gateway/config-tools). The optional `gateway.portals.ingress` setting configures only the private wildcard ingress described above, and `gateway.portals.permanent` declares [permanent portals](#permanent-portals); neither grants tool access.
 
+Sessionless `portal.open` requests use the Gateway-wide tool policy. Agent tool
+requests also retain their conversation's effective tool policy.
+
 Out of the box:
 
 - `portal` belongs to `group:ui` and the `coding` profile, so coding agents have it while `messaging` and `minimal` agents do not.

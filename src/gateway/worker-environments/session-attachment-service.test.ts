@@ -12,6 +12,7 @@ import { listenLoopback } from "../../../test/helpers/gateway-integration-fixtur
 import { awaitGateBeforeSettlement as awaitBlocked } from "../../../test/helpers/promise.js";
 import { createEnteredGate as barrier } from "../../agents/entered-gate.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { createAvailablePortalTools } from "../../agents/tools/portal-tool.js";
 import {
   ensureSessionEntrySync,
   replaceSessionEntrySync,
@@ -35,6 +36,7 @@ import {
 } from "../server-methods/environments.session.js";
 import { portalHandlers } from "../server-methods/portals.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
+import { withOperatorToolGatewayAuthority } from "../server-plugin-in-process-dispatch.js";
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { makeGatewayClient } from "../server-request-context.test-support.js";
@@ -235,12 +237,23 @@ it.each([
   bindSessionRowProjection(context, () => projection);
   await projection.ensureMaterialized();
   const registry = createGatewayMethodRegistry(createCoreGatewayMethodDescriptors(portalHandlers));
-  const open = async (selected: string, asOwner = owner) => {
-    const rpc = createRpc({ environmentId: selected, port }, {}, "portal.open", context);
-    rpc.options.client = createSyntheticPluginRuntimeClient({
-      pluginRuntimeOwnerId: "crabbox",
-      scopes: [asOwner ? "operator.admin" : "operator.write"],
+  context.getGatewayMethodRegistry = () => registry;
+  const ownerTool = createAvailablePortalTools()[0]!;
+  const openFromTool = (selected?: string) =>
+    ownerTool.execute("open", {
+      action: "open",
+      port,
+      ...(selected ? { environmentId: selected } : {}),
     });
+  const open = async (selected: string, asOwner = owner) => {
+    if (asOwner) {
+      try {
+        return [true, (await openFromTool(selected)).details, undefined] as const;
+      } catch (error) {
+        return [false, undefined, { message: String(error) }] as const;
+      }
+    }
+    const rpc = createRpc({ environmentId: selected, port }, {}, "portal.open", context);
     await handleGatewayRequest({
       ...rpc.options,
       req: { ...rpc.options.req, params: rpc.options.params },
@@ -272,6 +285,18 @@ it.each([
         state.config.tools = { deny: ["portal"] };
         expect((await open(environmentId))?.[0]).toBe(false);
         state.config.tools = { profile: "messaging", alsoAllow: ["portal"] };
+        if (owner) {
+          await expect(
+            withOperatorToolGatewayAuthority(
+              { scopes: ["operator.write"], operatorRoleActor: { kind: "system" } },
+              () => openFromTool(),
+            ),
+          ).rejects.toThrow();
+          await openFromTool();
+          const host = portalService.list()[0]!;
+          expect(await requestText(host.url!)).toMatchObject({ status: 200 });
+          await portalService.close(host.id);
+        }
         if (sharedHost !== false) {
           expect((await open(environmentId, false))?.[0]).toBe(false);
         }

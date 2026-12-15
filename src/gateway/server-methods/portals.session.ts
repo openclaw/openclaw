@@ -6,6 +6,7 @@ import {
   validateSessionPortalOpenParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { assertGatewayToolActionAllowed } from "../../agents/gateway-tool-policy.js";
+import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
 import {
   createPortalOperations,
   redactPortalSummary,
@@ -101,7 +102,7 @@ function sessionPortalOwner(
 
 function sessionPortalError(error: unknown) {
   return errorShape(
-    ErrorCodes.INVALID_REQUEST,
+    error instanceof ToolAuthorizationError ? ErrorCodes.FORBIDDEN : ErrorCodes.INVALID_REQUEST,
     error instanceof Error ? error.message : "Session preview request failed",
   );
 }

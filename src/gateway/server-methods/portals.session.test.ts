@@ -1,10 +1,11 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createGatewayPortalService } from "../portals/portal-service.js";
 import { portalHandlers } from "./portals.js";
 
-function fixture() {
+function fixture(config: OpenClawConfig = { tools: { profile: "full" } }) {
   const binding = {
     sessionKey: "agent:main:preview",
     agentId: "main",
@@ -73,7 +74,7 @@ function fixture() {
       params: { sessionKey: binding.sessionKey, environmentId: binding.environmentId, ...params },
       respond,
       context: {
-        getRuntimeConfig: () => ({ tools: { profile: "full" } }),
+        getRuntimeConfig: () => config,
         workerEnvironmentService: environments,
         portalService: service,
         broadcast: f.broadcast,
@@ -87,6 +88,18 @@ function fixture() {
 }
 
 describe("session-scoped attached worker portals", () => {
+  it("reports a deployment action-policy denial as forbidden before opening a carrier", async () => {
+    const f = fixture({
+      tools: { gatewayPolicy: { allow: ["portal"], actions: { portal: ["list"] } } },
+    });
+    expect(await f.invoke("open", { port: 3000 })).toMatchObject([
+      false,
+      undefined,
+      { code: "FORBIDDEN", message: expect.stringContaining("Gateway tool policy denies") },
+    ]);
+    expect(f.environments.openNodePortal).not.toHaveBeenCalled();
+  });
+
   it("closes a padded owned id while rejecting a padded foreign id", async () => {
     const f = fixture();
     await f.invoke("open", { port: 3000 });
