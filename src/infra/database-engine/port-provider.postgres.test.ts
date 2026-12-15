@@ -15,18 +15,22 @@ const connection = typeof configured === "string" ? configured : undefined;
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 
 describe.skipIf(!connection).each([
-  { queryTimeout: undefined, verificationReads: 1 },
+  { queryTimeout: 0, verificationReads: process.env.NODE_PG_FORCE_NATIVE ? 3 : 1 },
   { queryTimeout: 15_000, verificationReads: 3 },
 ])(
   "generic database family provider (query timeout $queryTimeout)",
   ({ queryTimeout, verificationReads }) => {
     let client: Client;
     beforeAll(async () => {
-      client = new Client({ connectionString: connection, query_timeout: queryTimeout });
+      const url = new URL(connection!);
+      url.searchParams.delete("query_timeout");
+      vi.stubEnv("PGQUERY_TIMEOUT", "");
+      client = new Client({ connectionString: url.toString(), query_timeout: queryTimeout });
       await client.connect();
     });
     afterAll(async () => {
       await client?.end();
+      vi.unstubAllEnvs();
     });
 
     it("clones wide PostgreSQL rows with bounded verification work and preserves refusal cleanup", async () => {
@@ -45,6 +49,10 @@ describe.skipIf(!connection).each([
         for (let index = 0; index < 12; index++) {
           insert.run(String(index).padStart(2, "0"), String(index) + "x".repeat(512 * 1024));
         }
+        const labels = source.prepare("INSERT INTO port_labels VALUES (?, ?)");
+        for (let index = 0; index < 1001; index++) {
+          labels.run(String(index).padStart(4, "0"), "value");
+        }
       }
       try {
         const expected = await fixture.forward(sourcePath);
@@ -53,6 +61,14 @@ describe.skipIf(!connection).each([
           const copied = await fixture.clone();
           expect(copied.verification).toEqual(expected);
           expect(copied.verification.tables.port_items?.rows).toBe(12);
+          expect(copied.verification.tables.port_labels?.rows).toBe(1001);
+          expect(
+            (
+              await client.query(
+                "SELECT name FROM pg_cursors WHERE starts_with(name, 'port_read_')",
+              )
+            ).rows,
+          ).toEqual([]);
           const reads = queries.mock.calls
             .flatMap(([query]: readonly unknown[]) => {
               if (typeof query === "string") {
@@ -70,10 +86,13 @@ describe.skipIf(!connection).each([
             })
             .filter(
               (sql) =>
-                /^(?:SELECT|WITH)\b/.test(sql.trimStart()) &&
+                /^(?:SELECT|WITH|DECLARE)\b/.test(sql.trimStart()) &&
                 sql.includes(`FROM "${fixture.namespace}"."port_items"`),
             );
           expect(reads).toHaveLength(verificationReads);
+          if (verificationReads === 1) {
+            expect(reads[0]).toMatch(/^DECLARE .* NO SCROLL CURSOR FOR SELECT /);
+          }
         } finally {
           queries.mockRestore();
         }
@@ -109,6 +128,10 @@ describe.skipIf(!connection).each([
             .rows,
         ).toEqual([]);
         expect((await fixture.inspect()).tables).toEqual(expected.tables);
+        expect(
+          (await client.query("SELECT name FROM pg_cursors WHERE starts_with(name, 'port_read_')"))
+            .rows,
+        ).toEqual([]);
       } finally {
         await fixture.cleanup();
       }

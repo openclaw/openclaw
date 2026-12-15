@@ -152,45 +152,55 @@ async function readPostgresTable(
     .map((name) => `${quote(name)}${keyed ? "" : " ASC NULLS FIRST"}`)
     .join(",");
   const columns = table.columns.map(({ name }) => quote(name)).join(",");
-  await new Promise<void>((resolve, reject) => {
-    let failure: Error | undefined;
-    let rows = 0;
-    const query = new Query<Record<string, unknown>>({
-      text: `SELECT ${columns} FROM ${qualified(endpoint, table.name)} ORDER BY ${order}`,
-    });
-    query.on("row", (raw, result) => {
-      if (failure) {
-        return;
-      }
-      try {
-        if (!result) {
-          throw new DatabasePortDataError("Port canonical verification failed");
+  const cursor = quote(`port_read_${randomUUID().replaceAll("-", "")}`);
+  await endpoint.db.query(
+    `DECLARE ${cursor} NO SCROLL CURSOR FOR SELECT ${columns} FROM ${qualified(endpoint, table.name)} ORDER BY ${order}`,
+  );
+  for (;;) {
+    const count = await new Promise<number>((resolve, reject) => {
+      let failure: Error | undefined;
+      let rows = 0;
+      const query = new Query<Record<string, unknown>>({
+        text: `FETCH FORWARD ${MAX_ROWS} FROM ${cursor}`,
+      });
+      query.on("row", (raw, result) => {
+        if (failure) {
+          return;
         }
-        const decoded = decodePostgresRows({ fields: result.fields, rows: [raw] }, true)[0]!;
-        const row: PortRow = {};
-        for (const { name } of table.columns) {
-          row[name] = decoded[name]!;
+        try {
+          if (!result) {
+            throw new DatabasePortDataError("Port canonical verification failed");
+          }
+          const decoded = decodePostgresRows({ fields: result.fields, rows: [raw] }, true)[0]!;
+          const row: PortRow = {};
+          for (const { name } of table.columns) {
+            row[name] = decoded[name]!;
+          }
+          consume(row);
+          rows++;
+        } catch (error) {
+          failure = toErrorObject(error, "Port canonical verification failed");
         }
-        consume(row);
-        rows++;
-      } catch (error) {
-        failure = toErrorObject(error, "Port canonical verification failed");
-      }
+      });
+      query.once("error", (error) => {
+        reject(failure ?? toErrorObject(error, "Port canonical verification failed"));
+      });
+      query.once("end", (result: QueryResult<Record<string, unknown>>) => {
+        if (failure) {
+          reject(failure);
+        } else if (result.rowCount !== rows) {
+          reject(new DatabasePortDataError("Port canonical verification failed"));
+        } else {
+          resolve(rows);
+        }
+      });
+      endpoint.db.query(query);
     });
-    query.once("error", (error) => {
-      reject(failure ?? toErrorObject(error, "Port canonical verification failed"));
-    });
-    query.once("end", (result: QueryResult<Record<string, unknown>>) => {
-      if (failure) {
-        reject(failure);
-      } else if (result.rowCount !== rows) {
-        reject(new DatabasePortDataError("Port canonical verification failed"));
-      } else {
-        resolve();
-      }
-    });
-    endpoint.db.query(query);
-  });
+    if (count < MAX_ROWS) {
+      break;
+    }
+  }
+  await endpoint.db.query(`CLOSE ${cursor}`);
 }
 
 async function* readBatches(
