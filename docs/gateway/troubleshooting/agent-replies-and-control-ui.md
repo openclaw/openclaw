@@ -21,6 +21,8 @@ An error naming the **Gateway state database** identifies a storage failure obse
 
 A transcript writer ownership error means the run lost its session write claim. Retry in the current session and inspect Gateway logs if it recurs. Storage failures do not trigger provider credential rotation or automatic replay of the run.
 
+If a message was saved while the transcript index was rebuilding, OpenClaw can refresh the conversation without saving the message again. If the run still stops with `Session entry committed`, reopen the conversation and check the result of any tool or command before repeating it. The message was saved, but that alone does not confirm that the tool succeeded.
+
 Gateway write requests such as `sessions.create` also report disk-full guidance with `UNAVAILABLE` and `details.code: "SQLITE_FULL"`. Free space on the Gateway host before continuing. When the worker cannot confirm the write outcome, `retryable` is false: check whether the session or change exists before retrying. The failure does not prove that nothing was saved.
 
 If OpenClaw cannot confirm the last conversation update, it may block further work until the conversation reconciles. A known storage cause keeps its disk-space or storage guidance. Otherwise, wait for current work to finish, reopen the conversation, and restart OpenClaw if the problem persists. The internal `Session actor requires reconciliation before another command` diagnostic remains in the logs.

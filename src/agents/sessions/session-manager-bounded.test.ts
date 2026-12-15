@@ -31,9 +31,14 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
+import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
+import * as reloads from "./session-manager-reload.js";
+import { withSessionManagerWriteAssertion } from "./session-manager-write-admission.js";
 import { SessionManager } from "./session-manager.js";
+import { toolResult } from "./session-message-fixtures.test-support.js";
 
 const { uuidQueue } = vi.hoisted(() => ({ uuidQueue: [] as string[] }));
 
@@ -946,3 +951,75 @@ it("preserves explicit reset retention of excluded user input in a bounded reope
     },
   );
 });
+
+async function prepareBoundedBranch() {
+  const { scope } = await createSessionScope("bounded-append-rebuild");
+  const writer = await SessionManager.openAsync(scope);
+  const root = await writer.appendMessageAsync(makeUserMessage("current", 1));
+  if (!root) {
+    throw new Error("Missing branch root");
+  }
+  await writer.appendMessageAsync(buildAssistantMessage("previous"));
+  const manager = await SessionManager.openBoundedAsync(scope, { maxBytes: 4096, maxEvents: 4 });
+  await manager.branchAsync(root);
+  await writer.appendMessageAsync(makeUserMessage("concurrent", 2));
+  return { manager, root, scope };
+}
+
+it.each(["worker", "actor"] as const)(
+  "adopts one committed %s message when the branch projection rebuilds",
+  async (owner) => {
+    const { manager, root, scope } = await prepareBoundedBranch();
+    const reply = owner === "actor" ? toolResult("result") : buildAssistantMessage("replacement");
+    const append = () => manager.appendMessageWithTranscriptAnchorAsync(reply);
+    const result =
+      owner === "actor" ? await withSelectedTranscriptReader(scope, append, true) : await append();
+    expect(result.appended).toBe(true);
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([root, result.entryId]);
+    const stored = await SessionManager.openAsync(scope);
+    expect(stored.getBranch()).toEqual(manager.getBranch());
+    expect(stored.getEntries()).toHaveLength(4);
+    expect(stored.getEntry(result.entryId)).toMatchObject({ message: reply, parentId: root });
+  },
+);
+
+it.each(["stopped", "stale", "missing"] as const)(
+  "rejects a %s committed message reload without replay",
+  async (reason) => {
+    const { manager, scope } = await prepareBoundedBranch();
+    const read = reloads.readCommittedSessionManagerReload;
+    const controller = new AbortController();
+    const stop = new Error("Stopped during recovery");
+    const reload = vi
+      .spyOn(reloads, "readCommittedSessionManagerReload")
+      .mockImplementationOnce(async (...args) => {
+        const current = await read(...args);
+        if (reason === "stopped") {
+          controller.abort(stop);
+        } else if (reason === "stale") {
+          current.snapshot.version = { ...current.snapshot.version, generation: "other" };
+        } else {
+          current.snapshot.events = current.snapshot.events.slice(0, -1);
+        }
+        return current;
+      });
+    try {
+      const failure = await withSessionManagerWriteAssertion(
+        manager,
+        () => controller.signal.throwIfAborted(),
+        () => manager.appendMessageAsync(buildAssistantMessage("replacement")),
+      ).catch((error: unknown) => error);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(failure).toMatchObject({
+        name: "SessionMessageCommittedError",
+        cause:
+          reason === "stopped" ? stop : expect.any(SessionTranscriptProjectionUnavailableError),
+      });
+      expect(isRecordedModelFallbackStop(failure)).toBe(true);
+      expect(() => manager.getEntries()).toThrow("Session entry committed");
+      expect((await SessionManager.openAsync(scope)).getEntries()).toHaveLength(4);
+    } finally {
+      reload.mockRestore();
+    }
+  },
+);
