@@ -1076,14 +1076,7 @@ extension OpenClawChatComposer {
                     }
                 }
             }
-            .background(
-                .regularMaterial,
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.secondary.opacity(0.15), lineWidth: 0.5))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+            .chatComposerSuggestionSurface()
         }
     }
 
@@ -1441,13 +1434,11 @@ extension OpenClawChatComposer {
             return 160
         }
         #endif
-        let base: CGFloat = if self.style == .onboarding {
-            52
-        } else {
-            self.composerChrome == .clean ? 48 : 64
+        if self.composerChrome == .clean {
+            return CleanChatComposerMetrics.editorMaxHeight(
+                lineHeight: self.scaledBodyLineHeight, onboarding: self.style == .onboarding)
         }
-        // The clean draft grows to six lines, then scrolls inside the composer.
-        return max(base, self.scaledBodyLineHeight * (self.composerChrome == .clean ? 6 : 4))
+        return max(self.style == .onboarding ? 52 : 64, self.scaledBodyLineHeight * 4)
     }
 
     private var sendButtonSize: CGFloat {
@@ -1470,8 +1461,7 @@ extension OpenClawChatComposer {
         #if os(macOS)
         self.isDesktopLayout ? CleanChatComposerMetrics.surfaceCornerRadius : 24
         #elseif os(iOS)
-        self.isFocused || self.hasComposerContent ? CleanChatComposerMetrics.expandedCornerRadius :
-            self.cleanControlHeight / 2 + CleanChatComposerMetrics.collapsedControlInset
+        CleanChatComposerMetrics.cornerRadius(expanded: self.isFocused || self.hasComposerContent)
         #else
         CleanChatComposerMetrics.surfaceCornerRadius
         #endif

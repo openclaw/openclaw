@@ -55,7 +55,21 @@ struct ChatSystemNoticeRow: View {
 /// chevron, 44 pt target) that never moves, with content easing in below it. A default
 /// DisclosureGroup there turns into an outline row that the label tap does not toggle.
 struct ChatInlineDisclosureStyle: DisclosureGroupStyle {
-    enum Header { case plain, toolGroup, activity, systemNotice }
+    enum Header {
+        case plain, toolGroup, activity, reasoning, systemNotice
+
+        var asset: String? {
+            switch self {
+            case .plain, .activity, .systemNotice: nil
+            case .toolGroup: "wrench"
+            case .reasoning: "brain"
+            }
+        }
+
+        var symbol: String? {
+            self == .activity ? "rectangle.stack" : nil
+        }
+    }
 
     var header: Header = .plain
 
@@ -87,8 +101,8 @@ private struct ChatInlineDisclosure: View {
                 }
             } label: {
                 let label = ChatToolRowLabel(
-                    asset: self.header == .toolGroup ? "wrench" : nil,
-                    symbol: self.header == .activity ? "rectangle.stack" : nil,
+                    asset: self.header.asset,
+                    symbol: self.header.symbol,
                     disclosure: .degrees(self.configuration.isExpanded ? 90 : 0))
                 {
                     self.configuration.label
@@ -396,6 +410,8 @@ struct ChatGatewayResources: Equatable {
         OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
 
     var loadImageThumbnail: @MainActor @Sendable (String) async throws -> OpenClawChatMediaData? = { _ in nil }
+
+    var allowsYouTubePlayback: @MainActor @Sendable () async -> Bool = { false }
 
     var displayImage: ChatImageDisplay?
 
@@ -823,8 +839,20 @@ extension ChatMessageBubble {
                 let preview = self.inlineWidgets[idx]
                 let widgetID = ChatInlineWidgetID(
                     scope: self.inlineWidgetScope, row: self.message.presentationID, index: idx, viewID: preview.viewId)
-                ChatInlineWidgetView(preview: preview, widgetID: widgetID)
-                    .id(widgetID)
+                #if os(iOS)
+                if let video = preview.youTubeVideo {
+                    ChatYouTubeCard(
+                        video: video,
+                        title: preview.title,
+                        sandbox: preview.sandbox,
+                        playbackAllowed: self.mediaPlaybackAllowed)
+                        .id(video)
+                } else {
+                    ChatInlineWidgetView(preview: preview, widgetID: widgetID).id(widgetID)
+                }
+                #else
+                ChatInlineWidgetView(preview: preview, widgetID: widgetID).id(widgetID)
+                #endif
             }
 
             #if !os(iOS)
@@ -994,7 +1022,7 @@ extension ChatMessageBubble {
         else { return [] }
         return self.message.content.compactMap { content in
             guard (content.type ?? "").lowercased() == "canvas",
-                  content.preview?.inlineWidgetPath != nil
+                  content.preview?.isInlinePreview == true
             else { return nil }
             return content.preview
         }
@@ -1615,6 +1643,69 @@ extension AssistantTextSegment.Kind {
     }
 }
 
+#if os(iOS)
+extension EnvironmentValues {
+    /// Set inside an opened Worked row, which is already the one tap that reveals its reasoning.
+    @Entry var openClawChatReasoningInline = false
+}
+
+private struct ChatReasoningDisclosure<Content: View>: View {
+    let defaultColor: Color
+    @ViewBuilder let content: (Color) -> Content
+    @Environment(\.openClawChatReasoningInline) private var inline
+    private var iconColumn = ChatTranscriptIconColumn()
+
+    init(defaultColor: Color, @ViewBuilder content: @escaping (Color) -> Content) {
+        self.defaultColor = defaultColor
+        self.content = content
+    }
+
+    var body: some View {
+        if self.inline {
+            self.content(self.defaultColor)
+        } else {
+            self.disclosure
+        }
+    }
+
+    private var disclosure: some View {
+        DisclosureGroup {
+            self.content(Color(uiColor: .secondaryLabel))
+                .padding(.leading, self.iconColumn.width + self.iconColumn.spacing)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(Color(uiColor: .separator))
+                        .frame(width: 2)
+                        .frame(width: self.iconColumn.width)
+                        .accessibilityHidden(true)
+                }
+        } label: {
+            Text("Reasoning")
+        }
+        .disclosureGroupStyle(ChatInlineDisclosureStyle(header: .reasoning))
+    }
+}
+#endif
+
+extension AssistantTextSegment.Kind {
+    @MainActor @ViewBuilder
+    fileprivate func render(
+        defaultColor: Color,
+        isListItem: Bool = false,
+        @ViewBuilder content: @escaping (Color) -> some View) -> some View
+    {
+        #if os(iOS)
+        if self == .thinking, !isListItem {
+            ChatReasoningDisclosure(defaultColor: defaultColor, content: content)
+        } else {
+            content(defaultColor)
+        }
+        #else
+        content(defaultColor)
+        #endif
+    }
+}
+
 private struct ChatAssistantTextBody: View {
     let text: String
     let markdownVariant: ChatMarkdownVariant
@@ -1625,14 +1716,16 @@ private struct ChatAssistantTextBody: View {
         let segments = AssistantTextParser.segments(from: self.text, includeThinking: self.includesThinking)
         return VStack(alignment: .leading, spacing: 10) {
             ForEach(segments) { segment in
-                ChatMarkdownRenderer(
-                    text: segment.text,
-                    context: .assistant,
-                    variant: self.markdownVariant,
-                    typography: segment.kind.markdownTypography,
-                    textColor: self.textColor,
-                    isComplete: true)
-                    .chatMarkdownFileLinks()
+                segment.kind.render(defaultColor: self.textColor) { color in
+                    ChatMarkdownRenderer(
+                        text: segment.text,
+                        context: .assistant,
+                        variant: self.markdownVariant,
+                        typography: segment.kind.markdownTypography,
+                        textColor: color,
+                        isComplete: true)
+                        .chatMarkdownFileLinks()
+                }
             }
         }
     }
@@ -1641,6 +1734,7 @@ private struct ChatAssistantTextBody: View {
 @MainActor
 struct ChatStreamingAssistantTextBody: View {
     private let inputSnapshot: Snapshot
+    private let isListItem: Bool
     let markdownVariant: ChatMarkdownVariant
     let textColor: Color
 
@@ -1654,8 +1748,10 @@ struct ChatStreamingAssistantTextBody: View {
         text: ChatStreamingAssistantText,
         markdownVariant: ChatMarkdownVariant,
         textColor: Color,
-        preparation: MarkdownPreparation? = nil)
+        preparation: MarkdownPreparation? = nil,
+        isListItem: Bool = false)
     {
+        self.isListItem = isListItem
         self.markdownVariant = markdownVariant
         self.textColor = textColor
 
@@ -1708,14 +1804,16 @@ struct ChatStreamingAssistantTextBody: View {
             ForEach(Array(self.snapshot.segments.enumerated()), id: \.offset) { entry in
                 let segment = entry.element
                 let reveal = self.reveal(segmentIndex: entry.offset)
-                ChatMarkdownRenderer(
-                    snapshot: segment.markdown,
-                    context: .assistant,
-                    variant: self.markdownVariant,
-                    typography: segment.kind.markdownTypography,
-                    textColor: self.textColor,
-                    reveal: reveal)
-                    .chatMarkdownFileLinks()
+                segment.kind.render(defaultColor: self.textColor, isListItem: self.isListItem) { color in
+                    ChatMarkdownRenderer(
+                        snapshot: segment.markdown,
+                        context: .assistant,
+                        variant: self.markdownVariant,
+                        typography: segment.kind.markdownTypography,
+                        textColor: color,
+                        reveal: reveal)
+                        .chatMarkdownFileLinks()
+                }
             }
         }
     }

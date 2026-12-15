@@ -106,6 +106,7 @@ import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { withSubagentStandingInstructions } from "../subagents/spawn/subagent-session-instructions.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { boundToolOperations, toolPolicyNames } from "../tool-operation-identity.js";
+import { isSessionEventSteerEligible } from "../tool-policy-scope.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { assertNativeCronCreatorCapabilities } from "../tools/cron-tool-creator-cap.js";
 import {
@@ -962,12 +963,21 @@ async function prepareCliRunContextWithinReadFence(
     runtime: NonNullable<typeof mcpLoopbackRuntime>,
     projection: NonNullable<typeof mcpGrant>,
   ) => {
+    const sessionEventSteerEligible =
+      !promptBuildRestrictsTools &&
+      isSessionEventSteerEligible({
+        disableTools: params.disableTools,
+        toolsAllow: runtimeToolsAllowPolicy,
+        scheduled: params.scheduledToolPolicy !== undefined,
+        policy: (await resolveNativeMcpCapabilityProfile()).policy,
+      });
     const mcpClient = await mintCliMcpClientGrant(
       { ...params, config: runConfig },
       sessionAgentId,
       {
         ...projection,
         sessionEventSourcePolicy,
+        ...(sessionEventSteerEligible ? { sessionEventSteerEligible: true as const } : {}),
         preparedSandbox: mcpProjection.preparedSandbox,
         runtimeOwnerToken: runtime.ownerToken,
         bindQuestionAnswerAuthority: (assertActive) =>
@@ -1462,6 +1472,16 @@ async function prepareCliRunContextWithinReadFence(
       ? await loadCliSessionPromptContext({
           ...params,
           allowRawTranscriptReseed,
+          // Claude only; a context engine owns its own selection.
+          switchRoute:
+            isClaudeCli &&
+            (params.contextEngineLogicalTurnLease?.engine.info.id ??
+              runConfig.plugins?.slots?.contextEngine ??
+              "legacy") === "legacy"
+              ? `${params.provider}/${modelId}`
+              : undefined,
+          contextTokens: contextWindowInfo.tokens,
+          config: runConfig,
           rawTranscriptReseedReason,
           nativeSessionId: reusableCliSessionId,
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
@@ -1681,8 +1701,12 @@ async function prepareCliRunContextWithinReadFence(
         fallbackReason: params.modelRoutingProvenance?.fallbackReason,
       });
     }
+    const contextHandoff = shouldPrepareOpenClawHistoryPrompt
+      ? sessionPromptContext?.contextHandoff
+      : undefined;
     const prepared: PreparedCliRunContext = {
       params: preparedParams,
+      ...(contextHandoff && { contextHandoff }),
       memoryScribe,
       bindQuestionAnswerAuthority,
       sessionEventSourcePolicy,

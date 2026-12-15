@@ -1,10 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
-import {
-  projectChatErrorDetail,
-  type ChatEvent,
-} from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { isAgentLifecycleYieldedWaiting } from "../agents/agent-lifecycle-parent-state.js";
 import {
   AGENT_RUN_TERMINAL_RETRY_GRACE_MS,
@@ -41,7 +38,11 @@ import type {
   GatewayBroadcastToConnIdsFn,
 } from "./server-broadcast-types.js";
 import { createAgentTextDelivery, type LivePayloadOptions } from "./server-chat-agent-text.js";
-import { readChatErrorKind, resolveChatErrorKindFromError } from "./server-chat-error-kind.js";
+import {
+  projectLifecycleChatErrorDetail,
+  readChatErrorKind,
+  resolveChatErrorKindFromError,
+} from "./server-chat-error-kind.js";
 import {
   createAgentEventAdmission,
   shouldMirrorAgentEventToHiddenSessionMessages,
@@ -231,7 +232,11 @@ export function createAgentEventHandler({
       );
     }
     const clientRunId = chatLink?.clientRunId ?? evt.runId;
-    const isControlUiVisible = evt.controlUiVisible ?? runContext?.isControlUiVisible ?? true;
+    const isControlUiVisible =
+      (evt.controlUiVisible ?? runContext?.isControlUiVisible ?? true) ||
+      (runContext?.projectNodePermissionNotices === true &&
+        evt.stream === "notice" &&
+        evt.data.kind === "permission_missing");
     const chatDelivery = sessionKey
       ? {
           sessionKey,
@@ -432,7 +437,6 @@ export function createAgentEventHandler({
           const terminalAbortErrorMessage = readToolValidationErrorSummary(
             evt.data.toolErrorSummary,
           );
-          const terminalErrorObservation = evt.data.errorObservation;
           const terminalSuppressErrorNotice = evt.data.suppressErrorNotice === true;
           const terminalAssistantTranscriptIdempotencyKey = readStringValue(
             evt.data.assistantTranscriptIdempotencyKey,
@@ -440,6 +444,25 @@ export function createAgentEventHandler({
           const terminalReply = normalizeAgentRunTerminalReplySnapshot(evt.data.terminalReply);
           const terminalIsCurrent = () =>
             shouldProcessOwnedEvent(evt.runId, evt.contextClaimId, evt.lifecycleGeneration);
+
+          const earlySenderConnId =
+            terminalState === "error" &&
+            terminalPersistence &&
+            isControlUiVisible &&
+            chatLink?.chatSend &&
+            evt.data.executionSettled === true &&
+            !evt.replayAdmissionConflict &&
+            !opts.failureNotice &&
+            !terminalSuppressErrorNotice
+              ? chatLink.senderConnId
+              : undefined;
+          const publishAfterPersistence = (publish: () => void) => {
+            void terminalPersistence?.then(publish, publish).catch((publicationError: unknown) => {
+              logError(
+                `gateway: terminal chat publication failed: ${formatErrorMessage(publicationError)}`,
+              );
+            });
+          };
 
           const readBuffer = chatRunState.captureFinalBuffer(terminalRunId);
           const run = chatRunState.runs.get(terminalRunId);
@@ -454,7 +477,7 @@ export function createAgentEventHandler({
             getSessionRowProjection,
           );
           broadcastBufferedChatDelta(terminalDelivery);
-          const publishTerminal = () => {
+          const publishTerminal = (targetConnIds?: ReadonlySet<string>) => {
             const terminalBuffer = readBuffer();
             const text = terminalBuffer.text;
             const shouldSuppressSilent = terminalReply?.disposition === "silent";
@@ -503,13 +526,7 @@ export function createAgentEventHandler({
               return;
             }
             const publicNotice = resolvePublicLifecycleErrorNotice(evt.data);
-            const errorDetail =
-              publicNotice?.source === "policy"
-                ? undefined
-                : projectChatErrorDetail(terminalErrorObservation);
-            if (publicNotice?.source === "host" && errorDetail) {
-              delete errorDetail.providerErrorMessagePreview;
-            }
+            const errorDetail = projectLifecycleChatErrorDetail(evt.data, publicNotice);
             const errorMessage =
               publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
             const payload = {
@@ -532,6 +549,28 @@ export function createAgentEventHandler({
             };
             const failureNotice = opts.failureNotice;
             if (!failureNotice) {
+              if (targetConnIds) {
+                sendLivePayload(
+                  "agent",
+                  terminalSessionKey,
+                  {
+                    ...terminalPayload,
+                    ts: timestamp,
+                    stream: "notice",
+                    data: {
+                      phase: "chat_error",
+                      message: payload.errorMessage,
+                      error: {
+                        errorKind: payload.errorKind,
+                        errorDetail: payload.errorDetail,
+                        stopReason: payload.stopReason,
+                      },
+                    },
+                  },
+                  { ...terminalDelivery, targetConnIds },
+                );
+                return;
+              }
               sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
               return;
             }
@@ -561,11 +600,10 @@ export function createAgentEventHandler({
             !opts.failureNotice &&
             !terminalSuppressErrorNotice;
           if (terminalState === "error" && terminalPersistence && !publishReplayConflictEarly) {
-            void terminalPersistence.then(publish, publish).catch((publicationError: unknown) => {
-              logError(
-                `gateway: terminal chat publication failed: ${formatErrorMessage(publicationError)}`,
-              );
-            });
+            if (earlySenderConnId) {
+              publishTerminal(new Set([earlySenderConnId]));
+            }
+            publishAfterPersistence(publish);
           } else {
             publish();
           }
@@ -761,6 +799,10 @@ export function createAgentEventHandler({
       ...(opts?.notificationRun ? { notificationRun: opts.notificationRun } : {}),
       liveText: liveText && settle ? { ...liveText, settle: true } : liveText,
     };
+    if (opts?.targetConnIds) {
+      broadcastToConnIds(event, payload, opts.targetConnIds, broadcastOpts);
+      return;
+    }
     if (visible) {
       broadcast(event, payload, broadcastOpts);
       if (deliverySessionKeys?.[0]) {

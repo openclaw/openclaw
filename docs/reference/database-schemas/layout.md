@@ -301,6 +301,18 @@ next maintenance pass. A pass that fails, finds cleanup work, or leaves a sweep
 unfinished never starts the pause. Archiving, externalization, and
 other maintenance keep running every minute while discovery is paused.
 
+On SQLite, a pass that reads every row of a file archive from the first row and
+finds nothing to clean records a verified mark in
+`session_transcript_cold_cleanup_marks`. Later passes skip that archive's row scan
+and spend none of the 65,536-row budget on it. A pass still examines the archive
+record and its search rows and chunks. It also reads the archive's highest event
+sequence, a single primary-key lookup. The skip applies only while the mark matches
+the archive's digest, archive time and highest sequence. It also requires the
+current cleanup rule version and a verification less than seven days old. Otherwise
+the pass scans the archive again and replaces the mark. Writing transcript rows
+back into a cold session clears its mark. Deleting the archive record removes it.
+PostgreSQL stores scan every archive and keep no marks.
+
 The default archive directory is
 `~/.openclaw/agents/<agentId>/sessions/cold/`, with filenames
 `<sha256>.jsonl.zst`. A database in a directory named `agent` uses its sibling

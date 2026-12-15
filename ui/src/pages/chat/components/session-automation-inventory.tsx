@@ -31,6 +31,7 @@ export type SessionAutomationInventoryProps = {
 export function createSessionAutomationInventory(
   props: SessionAutomationInventoryProps,
   host: () => HTMLElement | undefined,
+  createRead = createMemo,
 ) {
   const gateway = createMemo(() => props.gateway);
   const sessionKey = createMemo(() => props.sessionKey);
@@ -60,7 +61,7 @@ export function createSessionAutomationInventory(
     return cron;
   };
   const scope = createMemo(state);
-  const read = createMemo<AutomationReadError | undefined>(() => {
+  const read = createRead<AutomationReadError | undefined>(() => {
     const current = scope();
     const admitted = receipt();
     return admitted?.state === current
