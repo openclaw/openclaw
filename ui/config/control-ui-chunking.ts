@@ -311,7 +311,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/components/chat-context-breakdown.tsx":
     case "src/shared/context-budget-categories.ts":
     case "ui/src/pages/chat/components/chat-context-report.tsx":
-    case "ui/src/pages/chat/components/chat-details-environment-body.tsx":
     case "ui/src/lib/session-context-report.ts":
       return "chat-interaction-runtime";
     case "node_modules/@solidjs/signals/dist/prod/deferred.js":

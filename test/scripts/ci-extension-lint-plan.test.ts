@@ -116,9 +116,9 @@ it("transports roots with empty files and keeps mixed core files separate", () =
   expect(core.args.at(-1)).toBe('["src/changed.ts"]');
   const extension = commands.find(({ name }) => name === "lint extension package stripe 1")!;
   const parsed = parseShardRunnerArgs(extension.args.slice(3));
-  expect([parsed.extensionRoots, parsed.extensionStripe]).toEqual([
+  expect([parsed.extensionRoots, parsed.extensionStripes]).toEqual([
     ["extensions/discord"],
-    { index: 1, total: 3 },
+    [{ index: 1, total: 3 }],
   ]);
   expect(extension.args).not.toContain("--files-json");
   expect(selectedCommands(rootSelection)).toHaveLength(1);
@@ -312,3 +312,29 @@ it.each(fullCases)("retains full lint for %s", async (file, options, reason) => 
     expect(selection.extensionRoots).toEqual([]);
   }
 });
+
+it.each(["full", "package", "file"] as const)(
+  "batches %s extension stripes without changing target selection",
+  (mode) => {
+    const roots = ["extensions/discord", "extensions/telegram"];
+    const files = ["extensions/discord/api.ts", "extensions/telegram/index.ts"];
+    const selection = {
+      ...emptySelection,
+      ...(mode === "full"
+        ? { fullExtensionStripes: [2, 6] }
+        : {
+            extensionStripes: [2, 6],
+            ...(mode === "package" ? { extensionRoots: roots } : { files }),
+          }),
+    };
+    const commands = selectedCommands(selection);
+    expect(commands).toHaveLength(1);
+    const parsed = parseShardRunnerArgs(commands[0]!.args.slice(3));
+    expect(parsed.extensionStripes).toEqual([
+      { index: 2, total: 6 },
+      { index: 6, total: 6 },
+    ]);
+    expect(parsed.extensionRoots).toEqual(mode === "package" ? roots : undefined);
+    expect(parsed.files).toEqual(mode === "file" ? files : undefined);
+  },
+);
