@@ -310,3 +310,58 @@ it("keeps the SQLite transcript for a page row whose session also has an archive
     );
   });
 });
+
+it("reports every key competing for a range session id, not only the winner", async () => {
+  await withOpenClawTestState({ label: "usage-overview-range-keys" }, async (state) => {
+    const now = Date.now();
+    const storePath = path.join(state.sessionsDir("main"), "sessions.json");
+    const shown = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:dup",
+      sessionId: "dup",
+      storePath,
+    };
+    const cron = { ...shown, sessionKey: "agent:main:cron:nightly:run:dup" };
+    await upsertSessionEntryCore(shown, {
+      sessionId: "dup",
+      updatedAt: now - 60_000,
+      createdActor: { type: "human", source: "profile", id: "fixture-viewer" },
+    });
+    await writeUsage(shown, state.workspaceDir, 100, now - 60_000);
+    await upsertSessionEntryCore(cron, {
+      sessionId: "dup",
+      updatedAt: now - 30_000,
+      visibility: "draft",
+      createdActor: { type: "agent", id: "main" },
+    });
+    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
+      await loadSessionCostSummary({
+        agentId: "main",
+        sessionId,
+        sessionFile,
+        config: getRuntimeConfig(),
+      });
+    }
+    const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
+    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+    const result = await readUsageOverviewSqlInWorker({
+      operation: {
+        kind: "overview-sql",
+        startMs: endMs + 1 - 96 * QUARTER_MS,
+        endMs,
+        dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+        grouping: "instance",
+        page: { size: 50, sort: "recent", ascending: false, selected: [] },
+        viewer: { creatorIds: ["fixture-viewer"], sessionCap: "view" },
+      },
+      agentId: "main",
+      listFiles: async () => [],
+      sessionFileOf: (sessionId) => `sqlite:${sessionId}`,
+      readCache: async (read) => read(db),
+      isCacheStore: () => true,
+    });
+    expect("report" in result && result.report.rangeKeys.toSorted()).toEqual(
+      [cron.sessionKey, shown.sessionKey].toSorted(),
+    );
+  });
+});

@@ -1175,15 +1175,7 @@ UNION ALL SELECT ${columns({
       ];
     }
   }
-  const rangeKeys = new Set<string>();
-  for (const sessionId of ids) {
-    for (const owner of [everyOwner.current.get(sessionId), everyOwner.historical.get(sessionId)]) {
-      if (owner) {
-        rangeKeys.add(owner);
-      }
-    }
-  }
-  report.rangeKeys = [...rangeKeys];
+  report.rangeKeys = [...storedFacts.keys()];
   const selection =
     summedMatch && hasRows
       ? {
