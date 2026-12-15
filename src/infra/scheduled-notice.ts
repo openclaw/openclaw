@@ -4,6 +4,8 @@ type PrepareNotice = (assertCurrent: () => void, source?: "transport") => Promis
 
 export const scheduledNoticePreparations = new WeakMap<() => void, PrepareNotice>();
 
+export const scheduledNoticeWrites = new WeakMap<() => void, () => Promise<void> | undefined>();
+
 export const scheduledNoticeStarts = new WeakMap<
   (runId: string) => void,
   (runId: string, source?: "transport") => Promise<void>

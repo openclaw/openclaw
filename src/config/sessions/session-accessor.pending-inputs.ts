@@ -13,6 +13,7 @@ import {
   assertAgentRunLifecycleGenerationCurrent,
 } from "../../infra/agent-events.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { scheduledNoticeWrites } from "../../infra/scheduled-notice.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { cancelSelfSnoozeForUserInput } from "../../sessions/session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
@@ -51,7 +52,6 @@ import {
 import { getSessionInputActor } from "./session-input-actor.js";
 import type { SessionInputLifecycleAdmission } from "./session-input-lifecycle.js";
 import {
-  beforePendingInputMessageWrite,
   withCurrentPendingInputAuthority,
   type SessionPendingInputAuthority,
 } from "./session-pending-input-authority.js";
@@ -240,7 +240,6 @@ type PendingInputStageOptions = PendingInputRequest & {
   reclaimCancelledSourceTurn?: boolean;
   assertCurrent: () => void;
   assertFreshInputCurrent?: SessionSourceAssertion;
-  [beforePendingInputMessageWrite]?: () => Promise<void> | undefined;
   assertAdmittedCurrent?: () => void;
   assertCompletionCurrent?: () => void;
 };
@@ -671,8 +670,11 @@ async function stagePreparedPendingInput(
           options.assertCurrent();
           options.assertFreshInputCurrent?.();
         };
-        const beforeWrite = options[beforePendingInputMessageWrite];
-        if (fresh && beforeWrite && options.prepareMessageAfterIdempotencyCheck) {
+        const beforeWrite =
+          fresh && options.prepareMessageAfterIdempotencyCheck
+            ? scheduledNoticeWrites.get(options.assertCurrent)
+            : undefined;
+        if (beforeWrite) {
           assertMessageCurrent();
           const pending = beforeWrite();
           if (pending) {

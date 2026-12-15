@@ -25,6 +25,7 @@ import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery
 import {
   scheduledNoticePreparations,
   scheduledNoticeStarts,
+  scheduledNoticeWrites,
 } from "../../infra/scheduled-notice.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
@@ -726,16 +727,18 @@ export function enqueueSessionEventForHost(
               assertCurrent();
             };
             try {
-              const beforePrepareMessage = () =>
-                hasGlobalHooks("before_message_write")
-                  ? beforeNoticeExposure?.(assertInputCurrent)
-                  : undefined;
+              if (beforeNoticeExposure) {
+                scheduledNoticeWrites.set(assertInputCurrent, () =>
+                  hasGlobalHooks("before_message_write")
+                    ? beforeNoticeExposure(assertInputCurrent)
+                    : undefined,
+                );
+              }
               await stageSessionEventInput(
                 recorder,
                 occurrenceId,
                 assertInputCurrent,
                 retry.attempt,
-                beforeNoticeExposure ? beforePrepareMessage : undefined,
               );
               assertInputCurrent();
               inputRecorder = recorder;
@@ -748,6 +751,9 @@ export function enqueueSessionEventForHost(
               );
               throw error;
             } finally {
+              if (beforeNoticeExposure) {
+                scheduledNoticeWrites.delete(assertInputCurrent);
+              }
               stagingSignal = undefined;
             }
           },
