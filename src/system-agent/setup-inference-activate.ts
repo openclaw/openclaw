@@ -269,6 +269,9 @@ async function activateCandidate(
   const effects = { credentialsSaved: false, configPersisted: false };
   const params: ActivateSetupInferenceParams = {
     ...callerParams,
+    ...(callerParams.kind === "provider-auth" && callerParams.authChoice?.trim() === "anthropic-cli"
+      ? { selectModel: false }
+      : {}),
     assertCurrent: () => {
       if (!effects.configPersisted) {
         callerParams.assertCurrent?.();
@@ -418,7 +421,7 @@ async function verifyAndActivateCandidate(
   const candidateDeps = {
     ...routeDeps,
     subscriptionOnly:
-      params.kind === "provider-auth" && params.authChoice === "claude-subscription",
+      params.kind === "provider-auth" && params.authChoice?.trim() === "anthropic-cli",
   };
   const requestedAgentId = params.agentId ? routeAgentId : undefined;
   const project = async (

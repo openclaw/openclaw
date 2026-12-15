@@ -7,12 +7,13 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 export function applyPrimaryModel(
   cfg: OpenClawConfig,
   model: string,
-  opts?: { preserveExistingPrimary?: boolean; agentRuntimeId?: string },
+  opts?: { preserveExistingPrimary?: boolean },
 ): OpenClawConfig {
   const normalizedModel = normalizeAgentModelRefForConfig(model);
   const models = {
     ...normalizeAgentModelMapForConfig(cfg.agents?.defaults?.models ?? {}),
   };
+  models[normalizedModel] = models[normalizedModel] ?? {};
 
   const existingModel = cfg.agents?.defaults?.model;
   const existingPrimary =
@@ -24,12 +25,6 @@ export function applyPrimaryModel(
   const normalizedExistingPrimary = existingPrimary
     ? normalizeAgentModelRefForConfig(existingPrimary)
     : undefined;
-  const preservedPrimary = opts?.preserveExistingPrimary ? normalizedExistingPrimary : undefined;
-  const entry = models[normalizedModel] ?? {};
-  models[normalizedModel] =
-    preservedPrimary === undefined && opts?.agentRuntimeId
-      ? { ...entry, agentRuntime: { id: opts.agentRuntimeId } }
-      : entry;
   const existingFallbacks =
     typeof existingModel === "object"
       ? existingModel?.fallbacks?.map(normalizeAgentModelRefForConfig)
@@ -43,7 +38,10 @@ export function applyPrimaryModel(
         models,
         model: {
           ...(existingFallbacks ? { fallbacks: existingFallbacks } : undefined),
-          primary: preservedPrimary ?? normalizedModel,
+          primary:
+            opts?.preserveExistingPrimary === true
+              ? (normalizedExistingPrimary ?? normalizedModel)
+              : normalizedModel,
         },
       },
     },

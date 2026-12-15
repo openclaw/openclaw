@@ -84,13 +84,7 @@ it("registers callable provider hooks before loading execution runtimes", async 
     registerProvider: (provider) => providers.push(provider),
   });
   const provider = providers[0]!;
-  expect(provider.auth.map(({ id }) => id)).toEqual([
-    "cli",
-    "setup-token",
-    "api-key",
-    "subscription",
-  ]);
-  expect(provider.auth.at(-1)?.autoSelect).toBe(false);
+  expect(provider.auth.map(({ id }) => id)).toEqual(["cli", "setup-token", "api-key"]);
   for (const hook of [provider.wrapStreamFn, provider.wrapSimpleCompletionStreamFn]) {
     expect(hook?.({ provider: "anthropic", modelId: "synthetic-model" })).toEqual(
       expect.any(Function),

@@ -136,3 +136,24 @@ export async function probeClaudeCliAuthStatus(params?: {
     };
   }
 }
+
+export function verifiedClaudeSubscription(
+  status: Awaited<ReturnType<typeof probeClaudeCliAuthStatus>>,
+) {
+  return status.status === "available" &&
+    status.authMethod === "claude.ai" &&
+    status.email &&
+    status.subscriptionType
+    ? {
+        email: status.email,
+        subscriptionType: status.subscriptionType,
+        configDirectory: status.configDirectory,
+      }
+    : undefined;
+}
+
+export async function hasClaudeSubscription(
+  params: Parameters<typeof probeClaudeCliAuthStatus>[0],
+) {
+  return Boolean(verifiedClaudeSubscription(await probeClaudeCliAuthStatus(params)));
+}

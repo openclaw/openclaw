@@ -15,8 +15,8 @@ it.skipIf(process.platform === "win32")(
   "installs only with consent and uses the same private Claude launcher for login and chat without a PATH change",
   () =>
     withTempDir("claude-connect-", async (home) => {
-      const method = buildAnthropicProvider().auth.find((entry) => entry.id === "subscription");
-      if (!method) {
+      const method = buildAnthropicProvider().auth.find((entry) => entry.id === "cli");
+      if (!method?.runGuided) {
         throw new Error("Missing Claude subscription setup");
       }
       const messages: string[] = [];
@@ -67,9 +67,9 @@ esac
 `,
         { mode: 0o755 },
       );
-      await expect(method.run(ctx)).rejects.toThrow(/cancel/i);
+      await expect(method.runGuided(ctx)).rejects.toThrow(/cancel/i);
       await expect(fs.stat(path.join(home, "installed"))).rejects.toMatchObject({ code: "ENOENT" });
-      await expect(method.run(ctx)).resolves.toMatchObject({
+      await expect(method.runGuided(ctx)).resolves.toMatchObject({
         profiles: [],
         agentRuntimeId: "claude-cli",
         defaultModel: "anthropic/claude-opus-5-5",
@@ -84,9 +84,9 @@ esac
         await fs.writeFile(login, "team\n");
         return true;
       };
-      await expect(method.run(ctx)).rejects.toThrow(/account changed/);
+      await expect(method.runGuided(ctx)).rejects.toThrow(/account changed/);
       await fs.writeFile(login, "redacted\n");
-      await expect(method.run(ctx)).rejects.toThrow(/supported subscription plan/);
+      await expect(method.runGuided(ctx)).rejects.toThrow(/supported subscription plan/);
       vi.stubEnv("HOME", home);
       vi.stubEnv("PATH", home);
       try {

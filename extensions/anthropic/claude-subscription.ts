@@ -1,5 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { devNull, hostname } from "node:os";
+import { hasNodeErrorCode } from "openclaw/plugin-sdk/path-existence-runtime";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import type { ProviderAuthResult } from "openclaw/plugin-sdk/provider-auth";
@@ -8,7 +9,11 @@ import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,
 } from "openclaw/plugin-sdk/windows-spawn";
-import { probeClaudeCliAuthStatus, signInToLocalClaudeCode } from "./cli-auth-seam.js";
+import {
+  probeClaudeCliAuthStatus,
+  signInToLocalClaudeCode,
+  verifiedClaudeSubscription,
+} from "./cli-auth-seam.js";
 import { claudeInstallLocation, resolveClaudeCommand } from "./cli-command.js";
 import { CLAUDE_CLI_BACKEND_ID, CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_REF } from "./cli-constants.js";
 
@@ -39,8 +44,8 @@ async function installClaudeCode(
       env[name] = source[name];
     }
   }
-  const existing = await lstat(launcher).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") {
+  const existing = await lstat(launcher).catch((error: unknown) => {
+    if (!hasNodeErrorCode(error, "ENOENT")) {
       throw error;
     }
     return undefined;
@@ -172,21 +177,21 @@ export async function connectClaudeSubscription(
         "Could not verify Claude Code on the Gateway computer. Check the installation and try again.",
       );
     }
-    if (status.authMethod !== "claude.ai" || !status.email || !status.subscriptionType) {
+    const account = verifiedClaudeSubscription(status);
+    if (!account) {
       throw new Error(
         `Claude Code on ${host} did not confirm an email and a supported subscription plan. Check your Claude account in Claude Code and retry. No API key was selected.`,
       );
     }
     await confirm(
-      `Test ${CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_REF.split("/")[1]} with ${status.email} (Claude ${status.subscriptionType[0]!.toUpperCase() + status.subscriptionType.slice(1)}) through Claude Code on ${host}? This uses your Claude account. Plan limits and extra usage charges may apply.`,
+      `Test ${CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_REF.split("/")[1]} with ${account.email} (Claude ${account.subscriptionType[0]!.toUpperCase() + account.subscriptionType.slice(1)}) through Claude Code on ${host}? This uses your Claude account. Plan limits and extra usage charges may apply.`,
     );
-    const current = await probe();
+    const current = verifiedClaudeSubscription(await probe());
     if (
-      current.status !== "available" ||
-      current.authMethod !== "claude.ai" ||
-      current.email !== status.email ||
-      current.subscriptionType !== status.subscriptionType ||
-      current.configDirectory !== status.configDirectory
+      !current ||
+      current.email !== account.email ||
+      current.subscriptionType !== account.subscriptionType ||
+      current.configDirectory !== account.configDirectory
     ) {
       throw new Error("The Claude Code account changed. Check the account and try again.");
     }

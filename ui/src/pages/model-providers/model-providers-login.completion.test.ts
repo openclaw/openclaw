@@ -102,7 +102,7 @@ it("starts the verified Claude chat without claiming to change an existing defau
         quickApiKeySetup: true,
         loginOptions: [
           {
-            id: "anthropic/claude-subscription",
+            id: "anthropic/anthropic-cli",
             brandId: "anthropic",
             label: "Claude subscription",
             kind: "oauth",

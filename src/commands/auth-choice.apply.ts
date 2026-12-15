@@ -1,8 +1,5 @@
 import { formatCliCommand } from "../cli/command-format.js";
-import {
-  appliedAuthChoiceResult,
-  prepareAuthChoiceLoadedPluginProvider,
-} from "../plugins/provider-auth-choice.js";
+import { prepareAuthChoiceLoadedPluginProvider } from "../plugins/provider-auth-choice.js";
 import type {
   ApplyAuthChoiceParams,
   ApplyAuthChoiceResult,
@@ -85,5 +82,12 @@ export async function applyAuthChoice(
 ): Promise<ApplyAuthChoiceResult> {
   const prepared = await prepareAuthChoice(params);
   await prepared.persistAuthProfiles();
-  return appliedAuthChoiceResult(prepared);
+  return {
+    config: prepared.config,
+    ...(prepared.utilityModelOverride
+      ? { utilityModelOverride: prepared.utilityModelOverride, modelTarget: prepared.modelTarget }
+      : {}),
+    ...(prepared.agentModelOverride ? { agentModelOverride: prepared.agentModelOverride } : {}),
+    ...(prepared.retrySelection ? { retrySelection: true } : {}),
+  };
 }

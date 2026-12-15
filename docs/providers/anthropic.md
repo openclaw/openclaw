@@ -22,7 +22,7 @@ once in a terminal on that computer as the Gateway user. Enter any sign-in code
 only in Claude Code, then retry in OpenClaw. Signing in on the computer running
 your browser does not sign in the remote Gateway.
 
-If you already have a default model, testing Claude leaves that default in place.
+Testing Claude does not set or replace your default model.
 Use the new chat button to try the verified connection without switching existing chats.
 That chat stops if Claude Code is unavailable instead of automatically trying
 a different provider. Choosing a different model or runtime manually ends this

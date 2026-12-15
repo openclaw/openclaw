@@ -48,21 +48,6 @@ export function createAnthropicAuthMethods() {
         groupHint: "Claude CLI + API key",
       },
     },
-    subscription: {
-      id: "subscription",
-      kind: "oauth" as const,
-      autoSelect: false as const,
-      label: "Claude subscription",
-      run: noopAuth,
-      wizard: {
-        choiceId: "claude-subscription",
-        choiceLabel: "Claude subscription",
-        choiceHint:
-          "Use Claude Code on the Gateway computer. Plan limits and extra usage charges may apply.",
-        groupId: "anthropic",
-        groupLabel: "Claude",
-      },
-    },
   };
 }
 

@@ -28,9 +28,8 @@ API calls, not exported OpenClaw functions.
   details in core.
 </Tip>
 
-Set `autoSelect: false` on an OAuth method to keep it available without
-selecting it automatically when the CLI offers multiple login methods. An
-explicit `--method` still selects it.
+An auth method can supply `runGuided` for interactive Gateway setup when its
+manifest declares `appGuidedAuth`. Offline CLI login still calls `run`.
 
 Auth methods can return `agentRuntimeId` with `defaultModel` when sign-in belongs
 to a native harness. Models applies that runtime to the selected agent's

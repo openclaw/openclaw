@@ -141,7 +141,6 @@ export type ProviderAuthMethod = {
   label: string;
   hint?: string;
   kind: "oauth" | "api_key" | "token" | "device_code" | "custom";
-  autoSelect?: false;
   starterModel?: string;
   credentialImport?: {
     migrationProviderId: string;
@@ -159,6 +158,7 @@ export type ProviderAuthMethod = {
     existing: AuthProfileCredential,
   ) => boolean;
   run: (ctx: ProviderAuthContext) => Promise<ProviderAuthResult>;
+  runGuided?: (ctx: ProviderAuthContext) => Promise<ProviderAuthResult>;
   runNonInteractive?: (
     ctx: ProviderAuthMethodNonInteractiveContext,
   ) => Promise<OpenClawConfig | null>;

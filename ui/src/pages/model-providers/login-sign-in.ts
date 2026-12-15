@@ -112,7 +112,7 @@ export function createLoginSignIn(
       : kind === "secret"
         ? undefined
         : selected.groupLabel;
-    const selectModel = allowSetup && kind !== "secret";
+    const selectModel = allowSetup && !claudeSubscription && kind !== "secret";
     mode = selected.requiresSetup ? (selectModel ? "activate" : "access") : "auth";
     const { id, label, brandId } = selected;
     lastSignIn = {

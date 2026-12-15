@@ -689,12 +689,7 @@ export function createModelProviderLogin(options: {
           : t("modelSetup.wizard.connected"),
         doneDescription:
           signIn.claudeSubscription && completionModel
-            ? t(
-                signIn.mode === "activate"
-                  ? "modelProviders.login.claudeSelected"
-                  : "modelProviders.login.claudeVerified",
-                { model: completionModel.name },
-              )
+            ? t("modelProviders.login.claudeVerified", { model: completionModel.name })
             : `${signIn.signedInEmail ?? ""}\n${
                 completionModel && !modelSelection.choosing
                   ? t("modelProviders.login.modelReady", { model: completionModel.name })

@@ -403,28 +403,19 @@ async function prepareCliRunContextWithinReadFence(
     }
     const { loadBundledPluginPublicArtifactModuleSync } =
       await import("../../plugins/public-surface-loader.js");
-    const { probeClaudeCliAuthStatus } = loadBundledPluginPublicArtifactModuleSync<{
-      probeClaudeCliAuthStatus: (params: {
+    const { hasClaudeSubscription } = loadBundledPluginPublicArtifactModuleSync<{
+      hasClaudeSubscription: (params: {
         command: string;
         env: NodeJS.ProcessEnv;
         signal?: AbortSignal;
-      }) => Promise<{
-        status: string;
-        authMethod?: string;
-        subscriptionType?: string;
-        email?: string;
-      }>;
+      }) => Promise<boolean>;
     }>({ dirName: "anthropic", artifactBasename: "cli-auth-api.js" });
-    const status = await probeClaudeCliAuthStatus({
-      env,
-      command: backendResolved.config.command,
-      signal: params.abortSignal,
-    });
     if (
-      status.status !== "available" ||
-      status.authMethod !== "claude.ai" ||
-      !status.subscriptionType ||
-      !status.email
+      !(await hasClaudeSubscription({
+        env,
+        command: backendResolved.config.command,
+        signal: params.abortSignal,
+      }))
     ) {
       throw new Error(
         "Could not verify a Claude subscription. Reconnect Claude Code and try again.",

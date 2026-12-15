@@ -158,12 +158,7 @@ export async function promptAuthConfig(
       applied.agentModelOverride &&
       !resolveAgentEffectiveModelPrimary(beforeAuthConfig, target.agentId)
     ) {
-      next = applyOnboardingPrimaryModel(
-        next,
-        target,
-        applied.agentModelOverride,
-        applied.agentRuntimeId,
-      );
+      next = applyOnboardingPrimaryModel(next, target, applied.agentModelOverride);
     }
     if (!hasConfiguredProviderModels(next, preferredProvider)) {
       const beforeProviders = beforeAuthConfig.models?.providers ?? {};

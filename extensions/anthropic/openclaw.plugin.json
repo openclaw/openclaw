@@ -339,21 +339,9 @@
   "providerAuthChoices": [
     {
       "provider": "anthropic",
-      "method": "subscription",
-      "choiceId": "claude-subscription",
-      "choiceLabel": "Claude subscription",
-      "choiceHint": "Use Claude Code on the Gateway computer. Plan limits and extra usage charges may apply.",
-      "appGuidedAuth": "oauth",
-      "assistantPriority": -20,
-      "groupId": "anthropic",
-      "groupLabel": "Claude",
-      "onboardingFeatured": true
-    },
-    {
-      "provider": "anthropic",
       "method": "cli",
-      "assistantVisibility": "detected-only",
       "choiceId": "anthropic-cli",
+      "appGuidedAuth": "oauth",
       "deprecatedChoiceIds": ["claude-cli"],
       "choiceLabel": "Anthropic Claude CLI",
       "choiceHint": "Keep using an existing Claude Code CLI login on this host",
@@ -383,9 +371,8 @@
       "choiceId": "apiKey",
       "appGuidedSecret": true,
       "choiceLabel": "Anthropic API key",
-      "choiceHint": "API usage is billed separately from a Claude subscription.",
       "groupId": "anthropic",
-      "groupLabel": "Claude",
+      "groupLabel": "Anthropic",
       "groupHint": "Claude CLI + API key",
       "onboardingFeatured": true,
       "optionKey": "anthropicApiKey",

@@ -559,11 +559,7 @@ export async function stageProviderAuthCandidate(
           };
         }
         return await stagePreparedCandidate(ctx, {
-          result: {
-            profiles: prepared.authProfiles,
-            defaultModel: selectedModel,
-            agentRuntimeId: prepared.agentRuntimeId,
-          },
+          result: { profiles: prepared.authProfiles, defaultModel: selectedModel },
           ...(prepared.modelTarget ? { modelTarget: prepared.modelTarget } : {}),
           config: prepared.config,
           credentialState: "new",
@@ -592,8 +588,10 @@ export async function stageProviderAuthCandidate(
     { ...ctx, choice, activation: params },
     async (loaded) => {
       const { method } = loaded;
+      const guidedRun = interactive && choice.appGuidedAuth ? method.runGuided : undefined;
       if (
         interactive &&
+        !guidedRun &&
         choice.appGuidedDiscovery !== true &&
         method.kind !== "oauth" &&
         method.kind !== "device_code"
@@ -617,7 +615,7 @@ export async function stageProviderAuthCandidate(
                   .map(([profileId, credential]) => ({ profileId, credential }))
               : undefined,
             runtime: params.runtime,
-            method,
+            method: guidedRun ? { ...method, run: guidedRun } : method,
             agentDir: ctx.agentDir,
             workspaceDir: ctx.workspace,
             prompter: params.prompter ?? createQuickstartNotePrompter(params.runtime),

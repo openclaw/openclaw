@@ -99,8 +99,11 @@ export function applyModelOverrideToSessionEntry(params: {
       "modelOverrideFallbackOriginModel",
     ) || updated;
 
-  if (selectionUpdated && selectionSource === "user") {
-    delete entry.subscriptionOnly;
+  if (
+    (selectionUpdated && selectionSource === "user") ||
+    (profileOverride && profileOverrideSource === "user")
+  ) {
+    updated = clearDefinedFields(entry, "subscriptionOnly") || updated;
   }
   const runtimeModel = normalizeOptionalString(entry.model) ?? "";
   const runtimeProvider = normalizeOptionalString(entry.modelProvider) ?? "";

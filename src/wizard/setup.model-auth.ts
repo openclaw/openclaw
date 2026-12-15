@@ -297,12 +297,7 @@ export async function runSetupModelAuthStep(params: {
       break;
     }
     if (authResult.agentModelOverride) {
-      nextConfig = applyOnboardingPrimaryModel(
-        nextConfig,
-        target,
-        authResult.agentModelOverride,
-        authResult.agentRuntimeId,
-      );
+      nextConfig = applyOnboardingPrimaryModel(nextConfig, target, authResult.agentModelOverride);
     }
     if (authResult.utilityModelOverride) {
       nextConfig = applyOnboardingUtilityModel(nextConfig, target, authResult.utilityModelOverride);

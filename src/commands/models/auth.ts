@@ -52,11 +52,7 @@ import {
   select as clackSelect,
   text as clackText,
 } from "../configure.shared.js";
-import {
-  applyOnboardingPrimaryModel,
-  applyOnboardingUtilityModel,
-  prepareAgentModelDefaults,
-} from "../onboard-agent-target.js";
+import { applyOnboardingUtilityModel, prepareAgentModelDefaults } from "../onboard-agent-target.js";
 import { repairModelSelectionRuntimePlugins } from "../runtime-plugin-install.js";
 import { saveModelProviderApiKey } from "./auth-api-key.js";
 import { resolveModelsAuthContext, type ResolvedModelsAuthContext } from "./auth-context.js";
@@ -295,20 +291,9 @@ async function runProviderAuthMethod(
               : applyOnboardingUtilityModel(separated, login, defaultModel);
           }
           if (setPrimaryDefault && defaultModel) {
-            if (!profiles.length && login.agent && login.result.agentRuntimeId) {
-              return applyOnboardingPrimaryModel(
-                next,
-                login,
-                defaultModel,
-                login.result.agentRuntimeId,
-                "agent",
-              );
-            }
             return profiles.length > 0
               ? applyProviderLoginDefaultModel(next, defaultModel)
-              : applyPrimaryModel(next, defaultModel, {
-                  agentRuntimeId: login.result.agentRuntimeId,
-                });
+              : applyPrimaryModel(next, defaultModel);
           }
           return next;
         },
@@ -344,14 +329,10 @@ async function runProviderAuthMethod(
         );
       }
     } else if (defaultModel) {
-      const followUp =
-        login.result.agentRuntimeId && !profiles.length
-          ? `openclaw models auth login --provider ${login.provider.id} --method ${login.method.id}${login.agent ? ` --agent ${login.agentId}` : ""} --set-default`
-          : `openclaw models set ${defaultModel}`;
       login.runtime.log(
         login.setDefault
           ? `Default model set to ${defaultModel}`
-          : `Default model available: ${defaultModel} (current default unchanged; run ${formatCliCommand(followUp)} to apply)`,
+          : `Default model available: ${defaultModel} (current default unchanged; run ${formatCliCommand(`openclaw models set ${defaultModel}`)} to apply)`,
       );
     }
     if (login.result.notes && login.result.notes.length > 0) {

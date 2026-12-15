@@ -1184,7 +1184,9 @@ const enSettings = {
       claudeApiHint: "Anthropic bills API usage separately from your Claude subscription.",
       claudeVerified:
         "Tested {model} through Claude Code. Your default is unchanged. Start a chat below to use this connection.",
-      claudeSelected: "Tested {model} through Claude Code and selected it for new chats.",
+      claudeSubscription: "Claude subscription",
+      claudeSubscriptionHint:
+        "Use Claude Code on the Gateway computer. Plan limits and extra usage charges may apply.",
       apiKeyFor: "{provider} API key",
       compareMethods: "Compare sign-in methods",
       noProviders: "No providers available yet.",

@@ -163,7 +163,6 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
             authChoice: choice.choiceId,
             agentId: params.agentId,
             selectModel: params.selectModel === true,
-            ...(params.selectModel ? { requireUnconfiguredPrimary: true } : {}),
           },
           timeoutMs: 25 * 60_000,
         });

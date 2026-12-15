@@ -481,25 +481,6 @@ describe("agents add command", () => {
     expect(wizard.outro).not.toHaveBeenCalled();
   });
 
-  it("retains the subscription runtime for a newly configured agent", async ({
-    state: { workspaceDir },
-  }) => {
-    const model = "anthropic/claude-opus-5-5";
-    useWizard(["work", workspaceDir], [true, false]);
-    prepareAuth.mockImplementationOnce(async ({ config }) => ({
-      config,
-      agentModelOverride: model,
-      agentRuntimeId: "claude-cli",
-      authProfiles: [],
-      persistAuthProfiles: async () => {},
-    }));
-    await add();
-    expect(createAgent.mock.calls[0]?.[0].entry).toMatchObject({
-      id: "work",
-      models: { [model]: { agentRuntime: { id: "claude-cli" } } },
-    });
-  });
-
   it("does not persist prepared provider auth when a later prompt is cancelled", async ({
     state: { root, workspaceDir, agentDir },
   }) => {
