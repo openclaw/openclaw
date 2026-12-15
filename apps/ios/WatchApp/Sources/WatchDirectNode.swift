@@ -134,7 +134,14 @@ final class WatchDirectNode {
                 ? String(localized: "Ready to connect")
                 : String(localized: "Direct connection is off")
         }
-        self.refreshVoiceConnection()
+        self.voiceConnection = self.resolveVoiceConnection()
+    }
+
+    func startVoiceCall() {
+        guard !self.voiceCall.hasCall, let connection = self.voiceConnection else { return }
+        self.voiceCall.start(connection: connection) { [weak self] in
+            self?.voiceConnection == connection
+        }
     }
 
     func configure(setupCode: String, sentAtMs: Int64) {

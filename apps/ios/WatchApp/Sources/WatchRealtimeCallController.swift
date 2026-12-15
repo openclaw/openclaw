@@ -26,6 +26,13 @@ final class WatchRealtimeCallController {
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var transitionID = UUID()
 
+    var hasCall: Bool {
+        switch self.state {
+        case .idle, .failed: false
+        default: true
+        }
+    }
+
     func start(connection: WatchVoiceConnection, isCurrent: @escaping @MainActor () -> Bool) {
         self.transitionID = UUID()
         self.call = nil

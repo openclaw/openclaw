@@ -2578,6 +2578,7 @@
     {"path":"apps/ios/Sources/Gateway/ExecApprovalPromptDialog.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ab8fbac2fc922cb3","source":"%@ wants to run a command"},
     {"path":"apps/ios/Sources/Gateway/ExecApprovalPromptDialog.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ca083ddec4619905","source":"Approval needed"},
     {"path":"apps/ios/Sources/Gateway/ExecApprovalPromptDialog.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e6d486f689c33567","source":"Expires"},
+    {"path":"apps/ios/WatchTalkWidget/Sources/WatchTalkWidget.swift","kind":"ui-call","surface":"apple","id":"native.apple.0c7e53ad851c77ae","source":"Talk on Watch"},
     {"path":"apps/macos/Sources/OpenClaw/VoiceWakeChime.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.cb16b17de2bb55f4","source":"No Sound"},
     {"path":"apps/macos/Sources/OpenClaw/WebChatSwiftUI.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.35e0a4a5f87bb72c","source":"Catch me up"},
     {"path":"apps/macos/Sources/OpenClaw/WebChatSwiftUI.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.6b7f3681d21393b0","source":"Check OpenClaw status"},

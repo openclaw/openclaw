@@ -1,6 +1,7 @@
 import OpenClawKit
 import SwiftUI
 import UserNotifications
+import WatchKit
 
 private final class WatchNotificationPresentationDelegate: NSObject, UNUserNotificationCenterDelegate,
     @unchecked Sendable
@@ -32,6 +33,7 @@ enum WatchDestination: Hashable {
 @main
 struct OpenClawWatchApp: App {
     @Environment(\.scenePhase) private var scenePhase
+    @WKApplicationDelegateAdaptor(WatchTalkLaunchDelegate.self) private var talkLaunch
     @State private var inboxStore = WatchInboxStore(
         requestNotificationAuthorization: !WatchScreenshotMode.enabled)
     @State private var directNode = WatchDirectNode()
@@ -94,6 +96,9 @@ struct OpenClawWatchApp: App {
                 onSendChatMessage: { text, spokenReply in
                     await self.sendChatMessage(text, spokenReply: spokenReply)
                 })
+                .onChange(of: self.talkLaunch.hasRequest, initial: true) {
+                    self.startTalkFromComplication()
+                }
                 .task {
                     UNUserNotificationCenter.current().delegate = self.notificationDelegate
                     if WatchScreenshotMode.enabled {
@@ -122,6 +127,7 @@ struct OpenClawWatchApp: App {
             switch newPhase {
             case .active:
                 self.directNode.connectForForeground()
+                self.startTalkFromComplication()
                 self.refreshAppSnapshot()
                 self.refreshExecApprovalReview()
                 self.receiver?.replayChatDelivery()
@@ -134,6 +140,16 @@ struct OpenClawWatchApp: App {
                 break
             }
         }
+    }
+
+    private func startTalkFromComplication() {
+        guard self.scenePhase == .active, !WatchScreenshotMode.enabled,
+              self.talkLaunch.takeRequest()
+        else { return }
+        if self.navigationPath.last != .standaloneVoice {
+            self.navigationPath = [.standaloneVoice]
+        }
+        self.directNode.startVoiceCall()
     }
 
     private var navigationPathBinding: Binding<[WatchDestination]> {

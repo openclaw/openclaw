@@ -675,6 +675,11 @@ tailnet-only route is not enough when the Watch is away from the phone.
    The screen shows the latest user and assistant transcripts; the Gateway
    retains the conversation history.
 
+After setup, add **Talk on Watch** to a circular complication slot on a
+supported watch face. Tap the complication to open OpenClaw and start Talk
+without tapping **Start** again. If more than one agent is available, choose
+one on the Watch. You still need microphone permission.
+
 The one-time setup gives the Watch its own node credential and an operator
 credential with exactly `operator.read` and `operator.talk`. It does not grant
 admin access or copy the iPhone's saved Gateway token or password. Setup
@@ -796,8 +801,9 @@ node and limited read/Talk roles; treat it like a password until it expires.
 It never contains the iPhone's saved Gateway password or token. After pairing,
 the watch stores its own device credentials and deletes the bootstrap
 credential. The same setup covers the commands below and
-[standalone voice](/platforms/ios#standalone-voice); calls still require **Start**
-and microphone permission. Companion chat, iPhone Talk controls, approvals,
+[standalone voice](/platforms/ios#standalone-voice). To start a call, tap
+**Start** or the **Talk on Watch** complication and allow microphone access.
+Companion chat, iPhone Talk controls, approvals,
 and the existing `watch.*` notification flow remain iPhone-relay features.
 
 A `watch.notify` receipt reports Watch transport delivery or queuing, not

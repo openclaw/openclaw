@@ -9,13 +9,6 @@ struct WatchRealtimeCallView: View {
         self.directNode.voiceCall
     }
 
-    private var hasCall: Bool {
-        switch self.controller.state {
-        case .idle, .failed: false
-        default: true
-        }
-    }
-
     private var statusText: String {
         switch self.controller.state {
         case .idle:
@@ -174,7 +167,7 @@ struct WatchRealtimeCallView: View {
     }
 
     @ViewBuilder private var controls: some View {
-        if self.hasCall {
+        if self.controller.hasCall {
             HStack(spacing: 6) {
                 Button {
                     self.controller.setMuted(!self.controller.isMuted)
@@ -229,11 +222,7 @@ struct WatchRealtimeCallView: View {
     }
 
     private func startCall() {
-        guard !self.hasCall, self.scenePhase == .active,
-              let connection = self.directNode.voiceConnection
-        else { return }
-        self.controller.start(connection: connection) { [weak directNode = self.directNode] in
-            directNode?.voiceConnection == connection
-        }
+        guard self.scenePhase == .active else { return }
+        self.directNode.startVoiceCall()
     }
 }

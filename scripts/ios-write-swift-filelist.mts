@@ -11,6 +11,7 @@ const iosSourceRoots = [
   "ShareExtension",
   "ActivityWidget",
   path.join("WatchApp", "Sources"),
+  path.join("WatchTalkWidget", "Sources"),
 ];
 
 const sharedSourceRoots = [
