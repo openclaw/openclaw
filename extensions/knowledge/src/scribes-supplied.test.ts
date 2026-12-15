@@ -685,7 +685,8 @@ async function openConnection(missingTools: string[] = []) {
 }
 
 it("checks a new connection draft against its conversation before saving", async () => {
-  const { w, dialog } = await openConnection(["knowledge_grep"]);
+  const missing = ["knowledge_grep"];
+  const { w, dialog } = await openConnection(missing);
   w.preflight.mockResolvedValueOnce({ missing: [] });
   await approve(dialog);
   expect(w.preflight).toHaveBeenCalledWith(
@@ -695,6 +696,23 @@ it("checks a new connection draft against its conversation before saving", async
   );
   expect(writes(w.calls)).toEqual([]);
   expect(dialog.textContent).toContain("knowledge_grep");
+
+  buttonNamed(dialog, "Cancel").click();
+  const request = w.request.getMockImplementation()!;
+  w.request.mockImplementation(async (method, params) =>
+    method === "sessions.describe"
+      ? { session: { key: "agent:main:dock:new" } }
+      : request(method, params),
+  );
+  missing.length = 0;
+  w.preflight.mockClear();
+  await approve(await openDraft(w, "CRM"));
+  expect(w.preflight).toHaveBeenCalledWith("scribe_preflight", expect.anything(), {
+    agentId: "main",
+    sessionKey: "agent:main:dock:new",
+  });
+  expect(w.create).toHaveBeenCalledTimes(1);
+  expect(writes(w.calls)).toMatchObject([["cron.add", { sessionKey: "agent:main:dock:new" }]]);
 });
 
 it.each(["changed", "reassigned", "cold", "cold-changed"] as const)(

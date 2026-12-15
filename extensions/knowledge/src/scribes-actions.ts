@@ -95,12 +95,38 @@ export async function checkScribeActivation(
       }
     }
   };
+  const pendingKey =
+    draft &&
+    !job &&
+    JSON.stringify([
+      ui.s.identity,
+      agentId,
+      scribe.id,
+      draft.clawhub?.registry,
+      draft.clawhub?.slug,
+    ]);
   let sessionKey = draft ? snapshot.session?.key : undefined;
   if (draft && !sessionKey) {
     await preflight();
+    const pending = pendingKey && ui.s.pendingScribeSessions?.get(pendingKey);
+    if (pending) {
+      const { session } = await host.request<{ session?: ScribeSnapshot["session"] }>(
+        "sessions.describe",
+        { key: pending },
+      );
+      if (session?.key === pending && !session.archived) {
+        snapshot.session = session;
+      }
+    }
     sessionKey = await ensureScribeConversation(host, snapshot, agentId);
+    if (pendingKey) {
+      (ui.s.pendingScribeSessions ??= new Map()).set(pendingKey, sessionKey);
+    }
   }
   await preflight(sessionKey);
+  if (pendingKey) {
+    ui.s.pendingScribeSessions?.delete(pendingKey);
+  }
 }
 
 async function ensureScribeConversation(
