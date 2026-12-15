@@ -6,6 +6,7 @@ import {
   type SessionsProcessesListResult,
   type SessionsProcessesStopResult,
 } from "../../../packages/gateway-protocol/src/schema/session-processes.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import {
   readBackgroundProcesses,
   stopBackgroundProcess,
@@ -23,6 +24,7 @@ import { requireSessionRowProjection } from "../session-row-projection-access.js
 import type { MaterializedRow } from "../session-row-projection-record.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { resolveSessionStoreKey } from "../session-store-key.js";
+import { resolveWorkerPlacementSessionRuntimeAsync } from "../worker-environments/placement-session-runtime.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
@@ -116,7 +118,15 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
       owner &&
       owner.state !== "local" &&
       owner.state !== "reclaimed" &&
-      (owner.state !== "active" || owner.executionMode !== "worker-turn")
+      (owner.state !== "active" ||
+        owner.executionMode !== "remote-exec" ||
+        (await resolveWorkerPlacementSessionRuntimeAsync({
+          cfg: context.getRuntimeConfig(),
+          entry: selected.entry,
+          agentId: selected.agentId,
+          sessionKey: selected.key,
+          assertCurrent,
+        })) !== OPENCLAW_AGENT_RUNTIME_ID)
     ) {
       throw new Error(
         "This session's remote process owner is unavailable. Reconnect its worker and retry.",

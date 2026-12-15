@@ -7,6 +7,7 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
+import { activePlacement } from "../worker-environments/placement-suite.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { sessionProcessHandlers } from "./session-processes.js";
 
@@ -75,3 +76,47 @@ it.each([
     });
   },
 );
+
+it("lists Gateway-side processes for an OpenClaw session placed on a remote host", async () => {
+  await withOpenClawTestState(stateOptions, async () => {
+    const cfg = {};
+    setRuntimeConfigSnapshot(cfg);
+    const key = "agent:main:remote-process-test";
+    const sessionId = "remote-process-test";
+    await upsertSessionEntryCore({ agentId: "main", sessionKey: key }, { sessionId, updatedAt: 1 });
+    const record = createProcessSessionFixture({ id: "remote-build", backgrounded: true });
+    record.scopeKey = key;
+    record.agentId = "main";
+    record.processActivity = { resultSettled: false, lastOutputAtMs: record.startedAt };
+    addSession(record);
+    const placement = activePlacement(sessionId, {
+      sessionKey: key,
+      executionMode: "remote-exec",
+    });
+    const context = await createHistoryReadContext({
+      getRuntimeConfig: () => cfg,
+      workerSessionPlacementService: {
+        prepareRuntimeRefresh: async () => ({
+          placement,
+          assertCurrent: () => {},
+          release: () => {},
+        }),
+      } as never,
+    });
+    const respond = vi.fn();
+    await handleGatewayRequest({
+      req: { type: "req", id: "list", method: "sessions.processes.list", params: { key } },
+      context,
+      client: roleClient("write", "remote-process-owner"),
+      respond,
+      isWebchatConnect: () => false,
+      extraHandlers: sessionProcessHandlers,
+    });
+    expect(respond).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({
+        processes: [expect.objectContaining({ processId: record.id })],
+      }),
+    );
+  });
+});
