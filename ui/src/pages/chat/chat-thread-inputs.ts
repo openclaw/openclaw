@@ -138,7 +138,8 @@ export function placeChatInputs(
       (currentRunId || previousTargets) &&
       item.kind === "message" &&
       isPendingSendMessage(item.message) &&
-      !steerTargetRunId(item.message)
+      !steerTargetRunId(item.message) &&
+      (previousTargets?.has(item.key) || readPendingSendStatus(item.message)?.state === "sending")
     ) {
       const target = rememberTarget(item.key, readSessionMessageIdentity(item.message)?.sendId);
       const before = target && nextTurn(target);

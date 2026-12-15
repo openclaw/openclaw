@@ -15,6 +15,7 @@ function isPendingSteerFor(
     metadata?.steerTargetRunId === runId ||
     (metadata?.steerTargetRunId === undefined &&
       metadata?.kind === "pending-send" &&
+      metadata.state === "sending" &&
       entry.pendingRunId !== runId &&
       run?.status === "streaming")
   );

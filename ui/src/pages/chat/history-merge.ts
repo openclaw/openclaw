@@ -437,7 +437,12 @@ export function setActiveChatRun(
       continue;
     }
     const submission = submissions?.deliveredInScope(id);
-    if (!submission?.pending || !submission.requestOrder || submission.requestOrder.targetRunId) {
+    if (
+      !submission?.pending ||
+      !submission.requestOrder ||
+      submission.requestOrder.targetRunId ||
+      submission.message["__openclaw"].state !== "sending"
+    ) {
       continue;
     }
     submission.requestOrder.targetRunId = runId;
