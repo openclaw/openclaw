@@ -482,15 +482,64 @@ function openNoticeService(
   );
 }
 
-async function sendWebhook(cron: CronService) {
+async function sendWebhook(cron: CronService, text = "Parcel arrived") {
   return cron.deferHookWake({
     agentId: "main",
     hookAction: "wake",
     expectedTarget: await captureSessionEventTargetForHost("main", SESSION),
     commitGuard: () => {},
-    text: "Parcel arrived",
+    text,
   });
 }
+
+it("keeps skipped and upcoming webhook batches separate when editing to a one-shot", async () => {
+  const morning = Date.parse("2030-01-02T08:00:00Z");
+  const evening = morning + 12 * 3_600_000;
+  const schedule = { kind: "cron", expr: "0 8,20 * * *", tz: "UTC", staggerMs: 0 } as const;
+  const first = "a".repeat(1200);
+  const second = "b".repeat(1200);
+  const turns: string[][] = [];
+  let now = morning - 60_000;
+  const { cron, state } = openNoticeService(
+    () => now,
+    (notices) => {
+      turns.push(notices);
+    },
+  );
+  try {
+    await cron.start();
+    const { id } = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule,
+        activeHours: { start: "19:00", end: "21:00", timezone: "UTC" },
+      }),
+    );
+    expect(await sendWebhook(cron, first)).toMatchObject({ eventOutcome: "queued" });
+    now = morning;
+    await onTimer(state);
+    now += 60_000;
+    expect(await sendWebhook(cron, second)).toMatchObject({ eventOutcome: "queued" });
+    await cron.update(id, {
+      schedule: { kind: "at", at: new Date(evening).toISOString() },
+      deleteAfterRun: true,
+    });
+    now = evening;
+    await onTimer(state);
+    expect(turns).toEqual([[first]]);
+    expect((await cron.readJob(id))?.enabled).toBe(false);
+    now += 60_000;
+    await cron.update(id, { schedule, enabled: true });
+    now = morning + 86_400_000;
+    await onTimer(state);
+    now = evening + 86_400_000;
+    await onTimer(state);
+    expect(turns).toEqual([[first], [second]]);
+  } finally {
+    cron.stop();
+    await cron.waitForIdle();
+  }
+});
 
 it("delivers the waiting webhook when a weekly slot becomes a one-shot at the same time", async () => {
   const start = Date.parse("2030-01-07T09:00:00Z");

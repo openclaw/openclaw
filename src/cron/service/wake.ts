@@ -212,7 +212,7 @@ export async function rescheduleDeferredNotices(
     return state.deps.rescheduleDeferredSessionEvents(
       job.id,
       directFrom === toMs ? undefined : directFrom,
-      { toMs, previousJob: source, hookTo },
+      { toMs, edit: { previousJob: source, nowMs }, hookTo },
     );
   }
   const hookTo = resolveActivePickup(job, job.schedule, toMs, nowMs, zone, "wake") ?? toMs;

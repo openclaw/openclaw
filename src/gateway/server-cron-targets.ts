@@ -1025,17 +1025,30 @@ export function createGatewayCronTargetResolver(
       return turns.enqueue(key, async () => {
         const store = inbox(key);
         const cancelled = typeof from === "number" ? cancelDispatches(key) : undefined;
-        const { toMs, previousJob, hookTo } =
-          typeof to === "number" ? { toMs: to, previousJob: undefined, hookTo: to } : to;
+        const { toMs, edit, hookTo } =
+          typeof to === "number" ? { toMs: to, edit: undefined, hookTo: to } : to;
+        const entries = await store.entries();
+        const previousJob = edit?.previousJob;
+        let moveFrom = edit ? edit.nowMs + 1 : -1;
+        if (edit && (edit.previousJob.state.nextRunAtMs ?? Infinity) <= edit.nowMs) {
+          let latestPickup = -1;
+          for (const { key: id, value } of entries) {
+            if (value.revision !== undefined && waitingForRun(edit.previousJob, key, id, value)) {
+              latestPickup = Math.max(latestPickup, value.notBeforeRunAtMs);
+            }
+          }
+          moveFrom = Math.min(edit.nowMs, latestPickup);
+        }
         const runningAtMs =
           previousJob?.state.runningAtMs ??
           (previousJob && isCronJobActive(jobId) ? previousJob.state.nextRunAtMs : undefined);
-        for (const { key: id, value } of await store.entries()) {
+        for (const { key: id, value } of entries) {
           const hook = value.revision !== undefined && value.custody?.kind === "scheduled";
           const pickup = hook ? hookTo : toMs;
           const matches =
             hook && previousJob
               ? waitingForRun(previousJob, key, id, value) &&
+                value.notBeforeRunAtMs >= moveFrom &&
                 value.notBeforeRunAtMs > (runningAtMs ?? -1) &&
                 value.notBeforeRunAtMs !== pickup
               : typeof from === "number"

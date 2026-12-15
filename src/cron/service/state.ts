@@ -105,7 +105,11 @@ export type CronIdleAdmissionSource = { signal: AbortSignal; assertCurrent: () =
 
 export type DeferredNoticePickup =
   | number
-  | { toMs: number; previousJob?: CronStoredJob; hookTo: number | undefined };
+  | {
+      toMs: number;
+      edit?: { previousJob: CronStoredJob; nowMs: number };
+      hookTo: number | undefined;
+    };
 
 export type CronServiceDeps = {
   env?: NodeJS.ProcessEnv;
