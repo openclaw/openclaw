@@ -26,8 +26,28 @@ type SystemAgentDialogueOptions = {
   readonly verifiedInference: SystemAgentVerifiedInferenceBinding;
 };
 
-export function approvalQuestion(operation: SystemAgentOperation): string {
-  return `Apply this operation: ${describeSystemAgentPersistentOperation(operation)}?`;
+export function createSystemAgentApprovalReply(
+  operation: SystemAgentOperation,
+  notice?: string,
+  description?: string,
+): SystemAgentChatReply {
+  const question = `Apply this operation: ${
+    description || describeSystemAgentPersistentOperation(operation)
+  }?`;
+  return {
+    text: [notice ?? "", question].filter(Boolean).join("\n\n"),
+    action: "none",
+    question: {
+      id: "operation-approval",
+      header: "Apply change",
+      question,
+      options: [
+        { label: "Yes", reply: "yes" },
+        { label: "No", reply: "no" },
+      ],
+      isOther: true,
+    },
+  };
 }
 
 export async function resolveSystemAgentOperation(
@@ -127,7 +147,6 @@ export async function applyTurnDirective(params: {
   loopReply: {
     text: string;
     directive?: SystemAgentTurnDirective;
-    stagedProposal?: SystemAgentOperation;
   };
   runOperation: (operation: SystemAgentOperation) => Promise<SystemAgentChatReply>;
   applyApproved: (operation: SystemAgentOperation) => Promise<SystemAgentChatReply>;
@@ -135,9 +154,8 @@ export async function applyTurnDirective(params: {
   const { loopReply, runOperation, applyApproved } = params;
   const directive = loopReply.directive;
   if (!directive) {
-    const staged = loopReply.stagedProposal;
     return {
-      text: staged ? `${loopReply.text}\n\n${approvalQuestion(staged)}` : loopReply.text,
+      text: loopReply.text,
       action: "none",
     };
   }

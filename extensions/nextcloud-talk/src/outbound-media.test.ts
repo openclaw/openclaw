@@ -49,6 +49,42 @@ afterEach(() => {
 const send = (ctx: ChannelMessageSendMediaContext) =>
   nextcloudTalkPlugin.message!.send!.media!(ctx);
 
+it("propagates a server callback failure after the body consumes the send rejection", async () => {
+  const failure = new Error("synthetic upload handler failure");
+  let clientRejected = false;
+  await expect(
+    withTalk(async (fixture) => {
+      fixture.respond = (request) => {
+        if (request.method === "PUT") {
+          throw failure;
+        }
+        return false;
+      };
+      await expect(send(fixture.ctx)).rejects.toThrow();
+      clientRejected = true;
+      expect(fixture.requests.filter(({ method }) => method === "PUT")).toHaveLength(1);
+    }),
+  ).rejects.toBe(failure);
+  expect(clientRejected).toBe(true);
+});
+
+it("preserves both the body and server callback failures", async () => {
+  const handlerFailure = new Error("synthetic upload handler failure");
+  const bodyFailure = new Error("synthetic fixture body failure");
+  const result = withTalk(async (fixture) => {
+    fixture.respond = (request) => {
+      if (request.method === "PUT") {
+        throw handlerFailure;
+      }
+      return false;
+    };
+    await expect(send(fixture.ctx)).rejects.toThrow();
+    throw bodyFailure;
+  });
+  await expect(result).rejects.toBeInstanceOf(AggregateError);
+  await expect(result).rejects.toHaveProperty("errors", [handlerFailure, bodyFailure]);
+});
+
 function botOnlyConfig(ctx: ChannelMessageSendMediaContext) {
   const cfg = structuredClone(ctx.cfg) as CoreConfig;
   const account = cfg.channels?.["nextcloud-talk"]?.accounts?.work;

@@ -14,6 +14,7 @@ type ToolExecutionRefusal = Readonly<{
   kind: "gated" | "blocked";
   reason: string;
   pureGate?: true;
+  cause?: "participation";
 }>;
 const executionRefusals = new WeakMap<object, ToolExecutionRefusal>();
 

@@ -15,8 +15,14 @@ import {
 } from "./subagent-delivery-state.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
-import { hasParentStoreColumns } from "./subagent-registry.store.kernel.js";
-import type { SubagentRunSqliteRow } from "./subagent-registry.store.row.js";
+import {
+  hasMaintenanceProtectedColumn,
+  hasParentStoreColumns,
+} from "./subagent-registry.store.kernel.js";
+import type {
+  SubagentRunSqliteRow,
+  SubagentRunSqliteWriteRow,
+} from "./subagent-registry.store.row.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
 import { buildSubagentSessionChildren } from "./subagent-session-read-scope.js";
 
@@ -71,7 +77,7 @@ function readSubagentRegistryRows(
   scope: SubagentRegistryReadScope | undefined,
   database: Pick<OpenClawStateDatabase, "db">,
   projection: "full" | "maintenance" = "full",
-): SubagentRunSqliteRow[] {
+): SubagentRunSqliteWriteRow[] {
   const { db } = database;
   const stateDb = getNodeSqliteKysely<SubagentRegistryDatabase>(db);
   let query = stateDb
@@ -87,6 +93,14 @@ function readSubagentRegistryRows(
     .select(
       projection === "full" ? "payload_json" : subagentMaintenancePayload(db).as("payload_json"),
     );
+  if (projection === "maintenance" && hasMaintenanceProtectedColumn(db)) {
+    query = query.where((eb) =>
+      eb.or([
+        eb("maintenance_protected", "is", null),
+        eb("maintenance_protected", "!=", sql.lit(0)),
+      ]),
+    );
+  }
   if (scope?.kind === "child") {
     query = query.where("child_session_key", "=", scope.sessionKey);
   } else if (scope?.kind === "runs") {
@@ -363,7 +377,7 @@ export function loadSubagentRunsByIdsInDatabase(
 }
 
 function decodeSubagentRegistryRows<T>(
-  rows: Iterable<SubagentRunSqliteRow>,
+  rows: Iterable<SubagentRunSqliteWriteRow>,
   project: (entry: SubagentRunRecord) => T,
 ): Map<string, T> {
   const runs = new Map<string, T>();

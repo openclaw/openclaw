@@ -29,23 +29,18 @@ type PageItem = ChatPendingInputsPage["items"][number];
 
 const sessionKey = "agent:main:retired-inputs";
 const sessionId = "retired-input-session";
-const retained = (
-  id: string,
-  state: PageItem["state"],
-  content: unknown,
-  acceptedAt: number,
-): PageItem => ({
+const cancelledInput = (id: string, content: string, acceptedAt: number): PageItem => ({
   id,
   runId: `${id}-run`,
   acceptedAt,
-  state,
+  state: "cancelled",
   message: { role: "user", content, timestamp: acceptedAt },
 });
 const page: ChatPendingInputsPage = {
   total: 2,
   items: [
-    retained("first-input", "cancelled", "Draft the release notes", 100),
-    retained("cancelled-input", "cancelled", "Rename the staging bucket", 101),
+    cancelledInput("first-input", "Draft the release notes", 100),
+    cancelledInput("cancelled-input", "Rename the staging bucket", 101),
   ],
 };
 const tombstone = (input: PageItem): PageItem => ({
@@ -173,7 +168,7 @@ describe("cancelled pending input dismissal", () => {
         items: [
           ...page.items,
           {
-            ...retained("user-stopped", "cancelled", "Keep my stopped request", 104),
+            ...cancelledInput("user-stopped", "Keep my stopped request", 104),
             endCause: "user-stop",
           },
         ],

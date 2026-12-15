@@ -6,6 +6,7 @@ import type { AnyAgentTool } from "../agent-tools.types.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { isKnowledgeScribeScope } from "../knowledge-scribe-scope.js";
 import {
+  participationPermission,
   participationToolConstraints,
   type ParticipationCeiling,
 } from "../participation-ceiling.js";
@@ -13,7 +14,7 @@ import type { SessionEntry } from "../sessions/session-manager-types.js";
 import type { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 export type ToolDefinition = ReturnType<typeof describeSessionToolDefinition>;
-type PublicationListing = ToolDefinition &
+type PublicationListing = Omit<ToolDefinition, "mcpIdentity"> &
   Pick<AnyAgentTool, "label" | "async" | "catalogMode"> & { scope?: string };
 
 export type ToolSurface = {
@@ -21,16 +22,38 @@ export type ToolSurface = {
   historyId: string | null;
   toolPolicy: string;
   tools?: ToolDefinition[];
+  unresolvedToolNames?: string[];
+  reservedNodeNames?: string[];
   publicationListing?: PublicationListing;
   requesterMcpListingKey?: string;
 };
 
+export function readToolCheckpointSource(entries: SessionEntry[]) {
+  let modelChanged = false;
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index]!;
+    if (entry.type === "model_change") {
+      modelChanged = true;
+    }
+    if (entry.type === "custom" && entry.customType === "openclaw.system-prompt") {
+      return { pin: parseToolSurfaceCheckpoint(entry.data), modelChanged };
+    }
+  }
+  return { pin: undefined, modelChanged };
+}
+
 export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
-  const entry = selectToolSurfaceCheckpoint(
-    entries,
-    (candidate) => candidate.type === "custom" && candidate.customType === "openclaw.system-prompt",
-  );
-  const data = entry?.type === "custom" ? entry.data : undefined;
+  const { pin, modelChanged } = readToolCheckpointSource(entries);
+  return modelChanged ? undefined : pin;
+}
+
+function checkpointNames(value: unknown) {
+  return Array.isArray(value)
+    ? value.filter((name): name is string => typeof name === "string")
+    : undefined;
+}
+
+export function parseToolSurfaceCheckpoint(data: unknown) {
   return isRecord(data) && Array.isArray(data.tools)
     ? {
         prefix: data.prefix,
@@ -41,33 +64,19 @@ export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
           typeof data.requesterMcpListingKey === "string" ? data.requesterMcpListingKey : undefined,
         // SAFETY: the session prompt owner alone writes the tool definitions and publication listing checkpoint.
         tools: data.tools as ToolDefinition[],
+        unresolvedToolNames: checkpointNames(data.unresolvedToolNames),
+        reservedNodeNames: checkpointNames(data.reservedNodeNames),
         // SAFETY: the session prompt owner alone checkpoints PublicationListing values; older pins omit the field.
         publicationListing: data.publicationListing as PublicationListing | undefined,
       }
     : undefined;
 }
 
-function selectToolSurfaceCheckpoint<T extends { type: string }>(
-  entries: readonly T[],
-  isCheckpoint: (entry: T) => boolean,
-): T | undefined {
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index]!;
-    if (entry.type === "model_change") {
-      return undefined;
-    }
-    if (isCheckpoint(entry)) {
-      return entry;
-    }
-  }
-  return undefined;
-}
-
 export function resolveSessionToolPolicyDigest(
   config: OpenClawConfig | undefined,
   agentId: string,
-  participationCeiling?: ParticipationCeiling,
   toolBindings?: Readonly<Record<string, unknown>>,
+  participantSeries?: ParticipationCeiling,
 ) {
   const binding = toolBindings?.knowledge_scribe;
   const scribe = isKnowledgeScribeScope(binding) ? binding : null;
@@ -80,12 +89,13 @@ export function resolveSessionToolPolicyDigest(
       config?.desktop,
       readGitHubPublicationToolSelection(config ?? {}),
       scribe && scribe !== "conversations" ? { scribe, readReceipt: true } : scribe,
-      ...(participationCeiling
+      ...(participantSeries
         ? [
             {
-              participation: participationToolConstraints(participationCeiling).map((allow) =>
+              participation: participationToolConstraints(participantSeries).map((allow) =>
                 [...new Set(allow)].toSorted(),
               ),
+              permission: participationPermission(participantSeries),
             },
           ]
         : []),

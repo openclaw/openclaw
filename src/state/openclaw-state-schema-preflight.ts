@@ -3,6 +3,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import {
   readSqliteDatabaseCleanClose,
   readSqliteDatabaseCleanCloseRefusal,
+  readSqliteDatabaseIntegrityVerification,
 } from "../infra/sqlite-database-admission.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
@@ -65,6 +66,7 @@ export type StateSchemaInspection = {
 export function inspectStateDatabaseSchema(
   database: DatabaseSync,
   input: StateSchemaInspectionInput,
+  onIntegrityCheck?: () => void,
 ): StateSchemaInspection {
   const { pathname, supportedVersion } = input;
   const runtime = input.purpose === "runtime" && supportedVersion === OPENCLAW_STATE_SCHEMA_VERSION;
@@ -76,6 +78,7 @@ export function inspectStateDatabaseSchema(
       admitSqliteSchema(database);
       cleanClose = getStateRuntimeSchemaAdmission(database)?.startupReady === true;
     }
+    const verified = runtime && readSqliteDatabaseIntegrityVerification(database) !== undefined;
     const metrics: StateSchemaInspection["startupMetrics"] = input.requireStartupMigrationReadiness
       ? (inspection.startupMetrics = {
           stateIntegrityCheckCount: 0,
@@ -142,27 +145,30 @@ export function inspectStateDatabaseSchema(
       input.requireStartupMigrationReadiness &&
       (runtime || contentVersion <= OPENCLAW_STATE_SCHEMA_VERSION)
     ) {
-      const integrityStartedAt = performance.now();
-      if (metrics) {
-        metrics.stateIntegrityCheckCount++;
-        metrics.stateIntegrityReason =
-          input.purpose === "maintenance"
-            ? "maintenance"
-            : (readSqliteDatabaseCleanCloseRefusal(database) ?? "startup-not-ready");
-      }
-      assertSqliteIntegrity(
-        database,
-        pathname,
-        contentVersion < supportedVersion
-          ? resolveSchemaMigrationIntegrityCheck({
-              kind: "state",
-              foundVersion: contentVersion,
-              supportedVersion,
-            })
-          : undefined,
-      );
-      if (metrics) {
-        metrics.stateIntegrityMs = performance.now() - integrityStartedAt;
+      if (!verified || contentVersion !== supportedVersion) {
+        const integrityStartedAt = performance.now();
+        if (metrics) {
+          metrics.stateIntegrityCheckCount++;
+          metrics.stateIntegrityReason =
+            input.purpose === "maintenance"
+              ? "maintenance"
+              : (readSqliteDatabaseCleanCloseRefusal(database) ?? "startup-not-ready");
+        }
+        onIntegrityCheck?.();
+        assertSqliteIntegrity(
+          database,
+          pathname,
+          contentVersion < supportedVersion
+            ? resolveSchemaMigrationIntegrityCheck({
+                kind: "state",
+                foundVersion: contentVersion,
+                supportedVersion,
+              })
+            : undefined,
+        );
+        if (metrics) {
+          metrics.stateIntegrityMs = performance.now() - integrityStartedAt;
+        }
       }
       assertCanonicalStateSchemaShape(database, pathname);
       inspectOpenClawStateOwnershipFromDatabase(database, pathname);

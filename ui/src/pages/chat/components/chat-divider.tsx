@@ -33,11 +33,16 @@ export type ChatNoticeProps = {
       | "currentAgentId"
       | "fullMessageAgentId"
       | "failureActionsRunId"
+      | "failureRetirement"
+      | "onFocusComposer"
       | "runActive"
-      | "runWorking"
       | "onRetryRun"
       | "retryTimer"
+      | "onChooseRunFailureModel"
+      | "providerFailureContinue"
       | "onStartNewSession"
+      | "runFailureModelsAction"
+      | "onRefreshRunFailure"
       | "onDismissPendingInput"
     >;
 };

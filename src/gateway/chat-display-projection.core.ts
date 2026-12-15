@@ -18,6 +18,7 @@ import {
   readNestedToolActivity,
   nestedToolActivityContent,
 } from "../sessions/nested-tool-activity.js";
+import { projectSessionRunFailurePresentation } from "../sessions/session-run-error-presentation.js";
 import {
   readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
@@ -29,6 +30,7 @@ import {
 import {
   readRunFailureCause,
   readRunFailureNotice,
+  readRunFailurePresentation,
   RUN_FAILURE_FALLBACK_SUMMARY,
 } from "../shared/run-failure-notice.js";
 import { preserveCollectedSubagentCompletions } from "../shared/subagent-completion.js";
@@ -478,17 +480,18 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
   };
 }
 
-function recoverableWorkspaceFileSummary(error: unknown): string | undefined {
+function recoverableWorkspaceFilePresentation(error: unknown) {
   if (
     typeof error === "string" &&
     (error.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX) ||
       error.startsWith(`Error: ${OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX}`)) &&
     error.endsWith(RECOVERABLE_WORKSPACE_FILE_SUFFIX)
   ) {
-    return (
-      `A workspace file exceeds the ${MAX_RECONCILIATION_FILE_BYTES / (1024 * 1024)} MiB limit.\n` +
-      "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session."
-    );
+    return {
+      title: `A workspace file exceeds the ${MAX_RECONCILIATION_FILE_BYTES / (1024 * 1024)} MiB limit.`,
+      description:
+        "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
+    };
   }
   return undefined;
 }
@@ -516,18 +519,29 @@ function projectRunFailureNotices(
         !desktopSummary &&
         !cause &&
         !summaryAsTitle
-          ? recoverableWorkspaceFileSummary(details?.error)
+          ? recoverableWorkspaceFilePresentation(details?.error)
           : undefined;
-      return runId && summary
+      const projectedSummary = recovery ? recovery.title + "\n" + recovery.description : summary;
+      const presentation = projectSessionRunFailurePresentation({
+        summary: projectedSummary,
+        summaryAsTitle: summaryAsTitle || Boolean(recovery),
+        storedPresentation:
+          notice?.presentation ?? readRunFailurePresentation(details?.presentation) ?? recovery,
+        recoverLegacyActions: !desktopSummary,
+        errorKind: details?.errorKind,
+        observation: cause,
+      });
+      return runId && projectedSummary
         ? [
             {
               ...message,
               openclawRunError: {
                 runId,
-                summary: recovery ?? summary,
+                summary: projectedSummary,
                 ...(summaryAsTitle || recovery ? { summaryAsTitle: true } : {}),
                 ...(desktopSummary ? { desktopSummary } : {}),
                 ...(cause ? { cause } : {}),
+                ...(presentation ? { presentation } : {}),
               },
             },
           ]
