@@ -7,8 +7,10 @@ import { finished } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { resolveNodeHostRuntimeSelection } from "../node-host-launcher.mjs";
 import { resolveNodeProgramArguments } from "../src/daemon/program-args.js";
 import { buildSystemdUnit, parseSystemdExecStart } from "../src/daemon/systemd-unit.js";
+import { compareOpenClawReleaseVersions } from "../src/infra/npm-registry-spec.js";
 import { stageLauncherFixture } from "./helpers/openclaw-launcher-fixture.js";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
@@ -339,6 +341,65 @@ fs.renameSync = (source, destination) => {
 }
 
 describe("managed node launcher", () => {
+  it.each(["managed", "none", "outside"])(
+    "forecasts the runtime selected after package replacement (%s)",
+    async (selector) => {
+      const f = await fixture();
+      const A = "2026.12.9-beta.1";
+      const B = "2026.12.10";
+      const C = "2026.12.12-beta.1";
+      const body = "report(version); process.exit(0);";
+      await fs.writeFile(
+        path.join(f.base, "package.json"),
+        JSON.stringify({ name: "openclaw", type: "module", version: A }),
+      );
+      const release = await f.release(body, C);
+      if (selector === "managed") {
+        await f.select(release.prefix);
+      }
+      if (selector === "outside") {
+        await f.select(f.base);
+      }
+      const before =
+        selector === "none"
+          ? null
+          : {
+              target: await fs.readlink(f.current),
+              mtime: (await fs.lstat(f.current)).mtimeMs,
+            };
+      const forecast = resolveNodeHostRuntimeSelection(
+        {
+          entryPath: path.join(f.base, "openclaw.mjs"),
+          packageRoot: f.base,
+          manifest: { name: "openclaw", version: B },
+        },
+        f.runtimeDirectory,
+        compareOpenClawReleaseVersions,
+      );
+      expect(forecast.runtime.manifest.version).toBe(selector === "managed" ? C : B);
+      await fs.writeFile(
+        path.join(f.base, "package.json"),
+        JSON.stringify({
+          name: "openclaw",
+          type: "module",
+          version: B,
+        }),
+      );
+      await fs.writeFile(
+        path.join(f.base, "dist/entry.js"),
+        `process.stdout.write(JSON.stringify(${JSON.stringify(B)}));`,
+      );
+      const result = await completed(f.run());
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe(JSON.stringify(forecast.runtime.manifest.version));
+      if (before) {
+        await expectSelection(f.current, before.target, before.mtime);
+      } else {
+        await expectMissing(f.current);
+      }
+    },
+  );
+
   it("acknowledges large bootstrap data using the supported transport", async () => {
     const payloadSize = process.platform === "win32" ? 8000 : 80000;
     const f = await fixture(`

@@ -54,7 +54,12 @@ it("publishes the actual YAML default as unmarked catalog values", async () => {
       model: modelId,
       defaultThinkingLevel: "high",
     });
-    expect(catalog.models[0]?.compat).not.toHaveProperty("defaultThinkingLevel");
+    const packaged = expectDefined(
+      catalog.models.find((row) => row.id === modelId),
+      "Flash",
+    );
+    expect(packaged.compat?.defaultThinkingLevel).toBe("high");
+    expect(hasProfileDefaultOrigin(packaged.compat)).toBe(false);
     const before = structuredClone(manifest);
     const seeds = Array.from({ length: 100 }, (_, index) => ({ id: `seed-${index}` }));
     const published = await assembleModelCatalogBundle({

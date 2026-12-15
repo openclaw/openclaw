@@ -1245,6 +1245,18 @@ the additive `targetVersionReason` field explains why. Resolved targets omit thi
 field. The text preview also shows the installed version and explains unresolved
 targets.
 
+For an explicit package target on a verified node-only package installation, the
+preview also reports **Next node runtime** (`nodeRuntime` in JSON), separately
+from the installed package and requested target. A valid managed node release
+at least as new as the requested package remains selected. For example, updating
+package A to B does not select B when a newer managed release C takes precedence.
+The forecast uses the inspected service's profile and current launcher rules;
+it assumes package replacement succeeds and those rules remain unchanged in the
+target. Selection can change before restart. Custom or unverifiable launch
+contexts, unresolved targets and release-owned installations report `unknown`.
+The preview does not change selectors, restart the node, or provide an override
+to select an older managed release.
+
 `--yes` also skips the optional shell-completion setup prompt. Existing
 completion profiles and caches are still repaired when needed; installing
 completion in a new shell profile remains an interactive choice.

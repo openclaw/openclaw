@@ -125,7 +125,7 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
           },
           actions: {
             onRetryQueuedMessage: (id) => {
-              sending = retryQueuedChatMessage(host, id);
+              sending = retryQueuedChatMessage(host, id, { source: "user" });
             },
           },
         }),

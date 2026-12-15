@@ -112,7 +112,7 @@ class LauncherMessageChannel extends EventEmitter {
   }
 }
 
-function parseInvocation(args, env) {
+export function parseNodeHostInvocation(args, env) {
   const words = [];
   const rootArgs = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -223,6 +223,24 @@ function resolveCurrentRuntime(runtimeDirectory) {
     }
   }
   return undefined;
+}
+
+export function resolveNodeHostRuntimeSelection(installed, runtimeDirectory, compareVersions) {
+  try {
+    const managed = resolveCurrentRuntime(runtimeDirectory);
+    if (managed) {
+      const compared = compareVersions(managed.manifest.version, installed.manifest.version);
+      if (compared === null) {
+        throw new Error("The node runtime package has an invalid OpenClaw release version.");
+      }
+      if (compared >= 0) {
+        return { runtime: managed };
+      }
+    }
+    return { runtime: installed };
+  } catch (error) {
+    return { runtime: installed, error };
+  }
 }
 
 function assertCompatibleSchemas(previous, candidate) {
@@ -449,7 +467,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
   if (isNodeHostLauncherChild()) {
     return false;
   }
-  const invocation = parseInvocation(process.argv.slice(2), process.env);
+  const invocation = parseNodeHostInvocation(process.argv.slice(2), process.env);
   if (
     !invocation ||
     existsSync(path.join(packageRoot, "src", "entry.ts")) ||
@@ -496,18 +514,12 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
       throw new Error("Another node already selected this runtime version or a newer one.");
     }
   };
-  try {
-    const managed = resolveCurrentRuntime(runtimeDirectory);
-    // A normal operator update must be able to advance beyond a private runtime.
-    if (managed && compareVersions(managed.manifest.version, active.manifest.version) >= 0) {
-      active = managed;
-    }
-  } catch (error) {
-    if (error.code !== "ENOENT") {
-      process.stderr.write(
-        `openclaw: ignoring an invalid managed node runtime: ${error.message}\n`,
-      );
-    }
+  const selection = resolveNodeHostRuntimeSelection(active, runtimeDirectory, compareVersions);
+  active = selection.runtime;
+  if (selection.error && selection.error.code !== "ENOENT") {
+    process.stderr.write(
+      `openclaw: ignoring an invalid managed node runtime: ${selection.error.message}\n`,
+    );
   }
   let restartArgs = process.argv.slice(2);
   let childExecArgv = process.execArgv;
@@ -633,7 +645,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
               message.argv.every((arg) => typeof arg === "string") &&
               message.argv[0] === "node" &&
               message.argv[1] === "run" &&
-              parseInvocation(message.argv, process.env)
+              parseNodeHostInvocation(message.argv, process.env)
             ) {
               restartArgs = [...invocation.rootArgs, ...message.argv];
             }

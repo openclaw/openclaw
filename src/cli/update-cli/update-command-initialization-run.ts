@@ -15,6 +15,7 @@ import { resolveDebugProxySettings } from "../../proxy-capture/env.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
+import { previewUpdateCommand } from "../../update/preview.js";
 import { createUpdateProgress } from "./progress.js";
 import {
   UpdatePreMutationError,
@@ -50,7 +51,7 @@ import { assertUpdatePackageActivationAdmission } from "./update-command-package
 import { withUpdatePreviewSignals } from "./update-command-preview-signals.js";
 import { UnreportedUpdateAdmissionOutcome, type RefuseUpdate } from "./update-command-result.js";
 import { recordUpdateCommandTarget, type prepareUpdateCommand } from "./update-command-run.js";
-import { preflightUpdateCommandSchemas, previewUpdateCommand } from "./update-command-schema.js";
+import { preflightUpdateCommandSchemas } from "./update-command-schema.js";
 import {
   resolveServiceRefreshEnv,
   resolveUpdateTargetEnv,
