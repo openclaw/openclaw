@@ -347,6 +347,22 @@ it
       completionTarget: "parent",
       expectsCompletionMessage: true,
     });
+    if (noCommand) {
+      const descendant = {
+        childSessionKey: "agent:main:subagent:reused-descendant",
+        requesterSessionKey: childSessionKey,
+        requesterTurnRunId: runId,
+        endedAt: Date.now(),
+        outcome: { status: "ok" as const },
+      };
+      seedSubagentRunForReadTest({ ...descendant, runId: "older", generation: 1 });
+      seedSubagentRunForReadTest({
+        ...descendant,
+        runId: "latest",
+        generation: 2,
+        delivery: { status: "delivered" },
+      });
+    }
     const initiallyLinkedPids = noCommand
       ? []
       : lateLaunch

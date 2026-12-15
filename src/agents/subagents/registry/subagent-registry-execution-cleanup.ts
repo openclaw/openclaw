@@ -41,6 +41,7 @@ import {
   getSubagentRunsForRequesterSession,
   subagentRuns,
 } from "./subagent-registry-memory.js";
+import { hasDescendantRunAwaitingSettleFromRuns } from "./subagent-registry-queries.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { hasRequesterTurn, isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
@@ -49,11 +50,7 @@ import {
   isSameSubagentTask,
   latestSubagentRun,
 } from "./subagent-run-generation.js";
-import {
-  hasSubagentRunEnded,
-  isRetainedUnendedSubagentRun,
-  isYieldedSubagentRun,
-} from "./subagent-run-liveness.js";
+import { hasSubagentRunEnded, isYieldedSubagentRun } from "./subagent-run-liveness.js";
 
 const retiredExecutions = new WeakMap<object, RpcSourceRef | undefined>();
 
@@ -203,36 +200,20 @@ export function pendingDescendantReview(entry: SubagentRunRecord, replyReady = f
   if (entry.wakeOnDescendantSettle) {
     return true;
   }
-  const pending = [entry];
-  const visited = new Set<object>();
-  const now = Date.now();
-  for (const parent of pending) {
-    const key = getSubagentRunRuntimeKey(parent);
-    if (visited.has(key)) {
-      continue;
-    }
-    visited.add(key);
+  const runs = new Map([[entry.runId, entry]]);
+  for (const parent of runs.values()) {
     for (const child of getSubagentRunsForRequesterSession(parent.childSessionKey)) {
       const requester = reviewRequester(child);
       if (
         requester
-          ? !isSameSubagentRunOwner(requester, parent)
-          : !hasRequesterTurn(child, parent.runId)
+          ? isSameSubagentRunOwner(requester, parent)
+          : hasRequesterTurn(child, parent.runId)
       ) {
-        continue;
+        runs.set(child.runId, child);
       }
-      if (
-        hasSubagentRunEnded(child)
-          ? typeof child.cleanupCompletedAt !== "number" &&
-            !isDeliveryTerminalForRequesterSettle(child)
-          : isRetainedUnendedSubagentRun(child, now)
-      ) {
-        return true;
-      }
-      pending.push(child);
     }
   }
-  return false;
+  return runs.size > 1 && hasDescendantRunAwaitingSettleFromRuns(runs, entry.childSessionKey);
 }
 
 function taskForReview(sessionKey: string, runId: string) {
