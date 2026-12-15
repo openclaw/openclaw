@@ -511,7 +511,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         const { sourcePromptPrefix, isExternalHook, commandBody } =
           await prepareCronAutomationPrompt({
             cfg: admittedConfig,
-            job: input.job,
+            job: agentPayload ? { ...input.job, payload: agentPayload } : input.job,
             agentId,
             runSessionKey,
             message: input.message,

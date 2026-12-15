@@ -80,6 +80,31 @@ it("supplies the retained result as data without changing job instructions", () 
   expect(commandBody).toContain('{"action":"record_result","outcome":"no_change"}');
 });
 
+it("does not ask a capped run to call automations when the tool is unavailable", () => {
+  const { commandBody } = buildCronCommandBody({
+    job: {
+      id: "capped-watch",
+      name: "Capped watch",
+      payload: {
+        kind: "agentTurn",
+        message: "Check the queue.",
+        toolsAllow: ["read"],
+      },
+    },
+    cfg: {},
+    message: "Check the queue.",
+    baseSessionKey: "cron:capped-watch",
+    formattedTime: "2026-12-15T00:00:00Z",
+    timeLine: "Current time: 2026-12-15T00:00:00Z",
+  });
+
+  expect(commandBody).toContain(
+    "The automations tool is not available to this run; do not call it to record an outcome.",
+  );
+  expect(commandBody).not.toContain('"action":"record_result"');
+  expect(commandBody).toContain("reply with exactly NO_REPLY as the entire final answer");
+});
+
 it("points a shortened scratch at the scratch_get action instead of an unaddressed reread", () => {
   const content = `oldest-first checklist line\n${"detail ".repeat(420)}`;
   const prompt = appendCronJobScratchPrompt("Run the check.", {
