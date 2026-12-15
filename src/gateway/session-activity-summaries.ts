@@ -143,7 +143,7 @@ export function createSessionActivitySummaries(deps: {
   const queue: Tracked[] = [];
   const running = new Set<Promise<void>>();
   const modelCalls = new Set<AbortController>();
-  let blocked: { waiter: Tracked; until: number } | undefined;
+  let blockedUntil: number | undefined;
   const admissions = new Set<Promise<unknown>>();
   const modelBackoffs = new Map<string, { until: number; failures: number }>();
   let pumpJob: GatewayScheduledJob | undefined;
@@ -200,6 +200,9 @@ export function createSessionActivitySummaries(deps: {
     const index = queue.indexOf(state);
     if (index >= 0) {
       queue.splice(index, 1);
+      if (blockedUntil !== undefined) {
+        pump();
+      }
     }
     setSessionActivitySummaryState(state, owner);
   };
@@ -497,7 +500,7 @@ export function createSessionActivitySummaries(deps: {
           }
         } finally {
           modelCalls.delete(controller);
-          blocked = undefined;
+          blockedUntil = undefined;
           unsubscribe();
           clearTimeout(timer);
         }
@@ -632,17 +635,18 @@ export function createSessionActivitySummaries(deps: {
         publish(next, "unavailable");
         continue;
       }
-      const waiter = full ? next : undefined;
-      if (blocked?.waiter !== waiter) {
-        blocked = waiter ? { waiter, until: now() + MAX_QUEUE_WAIT_MS } : undefined;
+      if (full && next) {
+        blockedUntil ??= now() + MAX_QUEUE_WAIT_MS;
+        if (blockedUntil <= now()) {
+          const oldest = modelCalls.values().next().value;
+          oldest?.abort(new ActivitySummaryCancelledError("unavailable"));
+          return;
+        }
+        earliest = blockedUntil;
+      } else {
+        blockedUntil = undefined;
       }
-      if (blocked && blocked.until <= now()) {
-        const oldest = modelCalls.values().next().value;
-        oldest?.abort(new ActivitySummaryCancelledError("unavailable"));
-        return;
-      }
-      if (!next || !route || blocked) {
-        earliest = blocked?.until ?? earliest;
+      if (full || !next || !route) {
         if (Number.isFinite(earliest)) {
           pumpJob = runInDetachedAsyncContext(() =>
             deps.scheduler.schedule({
@@ -674,6 +678,7 @@ export function createSessionActivitySummaries(deps: {
         });
       running.add(work);
     }
+    blockedUntil = undefined;
   };
   const eventTarget = (key?: string, agentId?: string) =>
     resolveActivitySummaryEventTarget(deps.getConfig(), key, agentId);

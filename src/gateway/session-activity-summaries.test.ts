@@ -1161,7 +1161,8 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     await messages(1);
     const second = makeConversation("agent:main:second", "second");
     const third = makeConversation("agent:main:third", "third");
-    for (const other of [second, third]) {
+    const removed = makeConversation("agent:main:removed", "removed");
+    for (const other of [second, removed, third]) {
       await seedConversation(other.scope, "Summarize");
     }
     await service.dispose();
@@ -1187,8 +1188,15 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       await advance(60);
       expect(pair.every((signal) => !signal.aborted)).toBe(true);
       const queuedAt = performance.now();
+      await ensureRecap(removed.target);
       await ensureRecap(third.target);
       await advance(14);
+      await deleteSessionEntryLifecycle({
+        agentId: "main",
+        archiveTranscript: false,
+        storePath: currentStore(),
+        target: { canonicalKey: removed.target.key, storeKeys: [removed.target.key] },
+      });
       await ensureRecap(third.target);
       await advance(46);
       expect(performance.now() - queuedAt).toBe(15 * 60_000);
