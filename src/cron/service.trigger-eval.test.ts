@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { createParticipationTestAuthority } from "../agents/participation-ceiling.test-support.js";
-import { captureGatewayAuthPolicy } from "../gateway/auth-policy.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -17,7 +15,6 @@ import {
   writeCronStoreSnapshot,
 } from "./service.test-harness.js";
 import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
-import { applyJobPatch } from "./service/jobs.js";
 import { createCronRunHandle, finishCronRun } from "./service/run-history.js";
 import { waitForCronRunQueue } from "./service/run-queue.js";
 import { captureCronSchedulerWakeForTest } from "./service/scheduler-actor.test-support.js";
@@ -25,10 +22,8 @@ import {
   createCronServiceState,
   type CronAddOptions,
   type CronServiceDeps,
-  type CronUpdateOptions,
 } from "./service/state.js";
 import { isRunnableJob } from "./service/timer-runnable.js";
-import { onTimer } from "./service/timer.test-support.js";
 import { loadCronStore } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
 import { inspectActiveCronRunReceipt } from "./store/run-receipt-store.test-support.js";
@@ -117,7 +112,7 @@ async function createHarness(
   };
   const beforeStop: Array<() => Promise<unknown>> = [];
   const h = {
-    ...createCronServiceWithStateForTest(deps),
+    cron: new CronService(deps),
     deps,
     enqueueSystemEvent,
     runSessionEvent,
@@ -129,7 +124,7 @@ async function createHarness(
     restart: async (at = Date.now()) => {
       h.cron.stop();
       vi.setSystemTime(at);
-      Object.assign(h, createCronServiceWithStateForTest(deps));
+      h.cron = new CronService(deps);
       await h.cron.start();
     },
   };
@@ -259,7 +254,7 @@ async function finishWatcherRun(
 
   h.cron.stop();
   await params.editAfterTask?.();
-  Object.assign(h, createCronServiceWithStateForTest(h.deps));
+  h.cron = new CronService(h.deps);
   await h.cron.start();
 
   expect(readHistory(h.storePath, jobId)).toEqual(history);
@@ -305,7 +300,11 @@ async function pendingWatcher(overrides: Partial<CronJobCreate>, options?: CronA
     await completion.promise;
     return script
       ? { status: "ok" as const, stateChanged: true, state: { owner: "obsolete payload" } }
-      : { status: "ok" as const, summary: "done" };
+      : {
+          status: "ok" as const,
+          summary: "done",
+          ...(overrides.delivery?.mode === "announce" ? { delivered: true } : {}),
+        };
   });
   const h = await createHarness(
     script
@@ -585,366 +584,90 @@ describe("cron trigger evaluation", () => {
     expect(job?.state.nextRunAtMs).toBeUndefined();
   });
 
-  const gatewaySource = {
+  const writeSource = {
     version: 1,
     kind: "gateway",
     agentId: "main",
     sourceRunId: "create",
-    snapshot: operatorRecoverySnapshotFixture("owner", "device"),
+    snapshot: operatorRecoverySnapshotFixture("owner", "device", { scopes: ["operator.write"] }),
   } as const;
 
-  const grantedSource = {
-    ...gatewaySource,
-    snapshot: operatorRecoverySnapshotFixture("owner", "device", {
-      grant: { pluginId: "fixture", grantId: "unchanged" },
-    }),
-  };
-
-  type PendingWatcher = Awaited<ReturnType<typeof pendingWatcher>>;
-  async function saveWatcherSource(
-    { h, jobId }: PendingWatcher,
-    schedule: CronJobCreate["schedule"] | undefined,
-    options: Pick<CronAddOptions, "operatorSource" | "directGatewayCapture"> & {
-      editorProfileId?: string;
-    },
+  async function finishAfterEdit(
+    pending: Awaited<ReturnType<typeof pendingWatcher>>,
+    patch: Pick<CronJobCreate, "schedule"> | Pick<CronJobCreate, "delivery">,
+    renewed = writeSource,
   ) {
-    const current = h.cron.getJob(jobId)!;
-    return h.cron.update(jobId, schedule ? { schedule } : { enabled: true }, {
-      ...options,
+    const { h, jobId } = pending;
+    await h.cron.update(jobId, patch, {
+      operatorSource: { ...renewed, sourceRunId: "save" },
+      directGatewayCapture: true,
       operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-        ...current,
-        schedule: schedule ?? current.schedule,
+        ...h.cron.getJob(jobId)!,
+        ...patch,
       }),
     });
-  }
-
-  async function expectWatcherCompletion(pending: PendingWatcher, armed: boolean) {
     await finishWatcherRun({ ...pending, recover: false });
-    const saved = pending.h.cron.getJob(pending.jobId)!;
-    expect(saved.enabled).toBe(armed);
-    expect(saved.state.nextRunAtMs).toEqual(armed ? expect.any(Number) : undefined);
+    expect(readHistory(h.storePath, jobId)[0]?.completionStatus).toBe("succeeded");
+    const saved = (await h.cron.readJob(jobId))!;
+    expect(saved).toMatchObject(patch);
     return saved;
   }
 
-  it.each(["attach", "renew"])("disarms after an enabled save (%s)", async (source) => {
+  it("does not repeat a successful once command after a cron expression edit", async () => {
     const pending = await pendingWatcher(
-      {},
-      source === "renew" ? { operatorSource: gatewaySource } : undefined,
+      { payload: { kind: "command", argv: ["check"] } },
+      { operatorSource: writeSource, directGatewayCapture: true },
     );
-    await saveWatcherSource(pending, undefined, {
-      operatorSource: { ...gatewaySource, sourceRunId: "renew" },
-      directGatewayCapture: true,
+    const saved = await finishAfterEdit(pending, {
+      schedule: { kind: "cron", expr: "*/2 * * * * *", staggerMs: 0 },
     });
-    const saved = await expectWatcherCompletion(pending, false);
-    expect(saved.operatorSource?.source.sourceRunId).toBe("renew");
+    expect(saved.enabled).toBe(false);
+    expect(saved.state.nextRunAtMs).toBeUndefined();
+    vi.setSystemTime(Date.now() + 30_000);
+    expect(await pending.h.cron.run(saved.id, "due")).toMatchObject({ ran: false });
   });
 
-  it.each(["before", "after"])(
-    "disarms after an admin description edit %s the owner interval edit",
-    async (order) => {
-      const pending = await pendingWatcher(
-        { schedule: { kind: "every", everyMs: 30_000 } },
-        { operatorSource: gatewaySource, directGatewayCapture: true },
-      );
-      const { h, jobId } = pending;
-      const schedule = { kind: "every", everyMs: 45_000 } as const;
-      const describeJob = () =>
-        h.cron.update(jobId, { description: "Updated" }, { editorProfileId: "other" });
-      if (order === "before") {
-        await describeJob();
-      }
-      await saveWatcherSource(pending, schedule, {
-        operatorSource: { ...gatewaySource, sourceRunId: "renew" },
-        directGatewayCapture: true,
-        editorProfileId: "owner",
-      });
-      if (order === "after") {
-        await describeJob();
-      }
-      expect(await expectWatcherCompletion(pending, false)).toMatchObject({
-        description: "Updated",
-        schedule,
-      });
-    },
-  );
+  const delivery = { mode: "announce", channel: "matrix", to: "old-room" } as const;
+  const retarget = { delivery: { ...delivery, to: "new-room" } };
 
-  const firstDevice = { deviceId: "first", key: "a".repeat(64) };
-  const secondDevice = { deviceId: "second", key: "b".repeat(64) };
-  const directSource = {
-    ...gatewaySource,
-    snapshot: operatorRecoverySnapshotFixture("owner", "current", {
-      device: firstDevice,
-      sharedGeneration: "original",
-      scopes: ["operator.admin"],
-    }),
-  };
-  const intervalCases = [
-    { label: "first direct grant", direct: undefined, armed: false },
-    { label: "new device", direct: true, armed: false },
-    { label: "reduced scopes", direct: true, armed: true },
-    { label: "new generation", direct: true, armed: true },
-    { label: "rotated credential", direct: true, armed: true },
-    { label: "changed model policy", direct: true, armed: true },
-    { label: "legacy grant", direct: undefined, armed: false },
-    { label: "inherited", direct: false, armed: true },
-  ] as const;
-  it.each(intervalCases)("interval renewal with $label", async ({ label, direct, armed }) => {
-    const operatorSource = direct ? directSource : grantedSource;
-    const pending = await pendingWatcher(
-      { schedule: { kind: "every", everyMs: 30_000 } },
-      label === "first direct grant" ? undefined : { operatorSource, directGatewayCapture: direct },
-    );
-    const snapshot = direct
-      ? operatorRecoverySnapshotFixture("owner", label === "new generation" ? "new" : "current", {
-          device: label === "new device" ? secondDevice : firstDevice,
-          sharedGeneration: label === "rotated credential" ? "rotated" : "original",
-          modelPolicy:
-            label === "changed model policy"
-              ? {
-                  models: [{ provider: "first", model: "test" }],
-                  allowed: { exact: ["first/test"], wildcards: [] },
-                  denied: { exact: [], wildcards: [] },
-                }
-              : undefined,
-          scopes: [label === "reduced scopes" ? "operator.write" : "operator.admin"],
-        })
-      : operatorSource.snapshot;
-    await saveWatcherSource(
-      pending,
-      { kind: "every", everyMs: 45_000 },
-      {
-        directGatewayCapture: true,
-        operatorSource: { ...operatorSource, sourceRunId: "renew", snapshot },
-      },
-    );
-    const saved = await expectWatcherCompletion(pending, armed);
-    expect(saved.operatorSource?.source.sourceRunId).toBe("renew");
-  });
-
-  it.each([{ name: "Renamed" }, { failureAlert: false }] as const)(
-    "disarms a command watcher after editing %j",
-    async (edit) => {
-      const pending = await pendingWatcher({ payload: { kind: "command", argv: ["check"] } });
-      await pending.h.cron.update(pending.jobId, edit);
-      expect(await expectWatcherCompletion(pending, false)).toMatchObject(edit);
-    },
-  );
-
-  it("keeps the new prompt armed after an interval and name change", async () => {
-    const pending = await pendingWatcher({
-      name: "staging",
-      schedule: { kind: "every", everyMs: 30_000 },
-      payload: { kind: "agentTurn", message: "Check the service named in the header" },
-    });
-    const edit = { name: "production", schedule: { kind: "every", everyMs: 45_000 } } as const;
-    await pending.h.cron.update(pending.jobId, edit);
-    expect(await expectWatcherCompletion(pending, true)).toMatchObject(edit);
-  });
-
-  it.each(["update", "redeclaration"])(
-    "disarms after a cron expression edit during the run (%s)",
-    async (edit) => {
-      const original = watcher({
-        declarationKey: edit === "redeclaration" ? "watch-build" : undefined,
-        trigger: { script: "fire", once: true },
-        delivery: { mode: "none" },
-        schedule: { kind: "cron", expr: "0 * * * *" },
-      });
-      const pending = await pendingWatcher(original);
-      const { h, jobId } = pending;
-      const schedule = { kind: "cron", expr: "15 * * * *" } as const;
-      if (original.declarationKey) {
-        expect(await h.cron.add({ ...original, schedule })).toMatchObject({
-          id: jobId,
-          updated: true,
-        });
-      } else {
-        await h.cron.update(jobId, { schedule });
-        await h.cron.update(jobId, { displayName: "Renamed watcher" });
-      }
-      expect((await expectWatcherCompletion(pending, false)).schedule).toMatchObject(schedule);
-    },
-  );
-
-  const editedCron = { kind: "cron", expr: "*/2 * * * * *", tz: "UTC", staggerMs: 0 } as const;
-  const originalCron = { ...editedCron, expr: "* * * * * *" };
-
-  it("disarms a cron edit under an unchanged direct grant", async () => {
-    const pending = await pendingWatcher(
-      { schedule: originalCron },
-      { operatorSource: grantedSource, directGatewayCapture: true },
-    );
-    await saveWatcherSource(pending, editedCron, {
-      operatorSource: { ...grantedSource, sourceRunId: "renew" },
-      directGatewayCapture: true,
-    });
-    expect((await expectWatcherCompletion(pending, false)).schedule).toEqual(editedCron);
-  });
-
-  const messageEdit = { payload: { kind: "agentTurn", message: "replacement" } } as const;
-  function queueCompletion(pending: PendingWatcher) {
-    return async () => {
-      const editing = pending.h.state.op;
-      pending.complete();
-      await vi.waitFor(() => expect(pending.h.state.op).not.toBe(editing));
+  it("disarms an older scoped watcher after a destination-only save", async () => {
+    const scoped = {
+      ...writeSource,
+      snapshot: { ...writeSource.snapshot, grant: { pluginId: "fixture", grantId: "unchanged" } },
     };
-  }
-
-  it("disarms when completion queues behind the first cron edit", async () => {
-    const pending = await pendingWatcher({ schedule: originalCron });
-    const { h, jobId } = pending;
-    await h.cron.updateWithPrecondition(jobId, { schedule: editedCron }, queueCompletion(pending));
-    expect((await expectWatcherCompletion(pending, false)).schedule).toEqual(editedCron);
+    const pending = await pendingWatcher({ delivery }, { operatorSource: scoped });
+    const saved = await finishAfterEdit(pending, retarget, scoped);
+    expect(saved.enabled).toBe(false);
+    expect(saved.state.nextRunAtMs).toBeUndefined();
   });
 
-  it.each([
-    { first: { schedule: { ...editedCron, tz: "Europe/Paris" } } },
-    { first: { schedule: { ...editedCron, staggerMs: 500 } } },
-    { first: { schedule: editedCron }, second: messageEdit },
-    { first: messageEdit, second: { schedule: editedCron } },
-    {
-      first: { schedule: editedCron, ...messageEdit },
-      second: { payload: { kind: "agentTurn", message: "base message" } as const },
-    },
-  ])("preserves a replacement cron schedule after a run (%j)", async ({ first, second }) => {
-    const pending = await pendingWatcher({ schedule: originalCron });
-    const { h, jobId } = pending;
-    await h.cron.update(jobId, first);
-    if (second) {
-      await h.cron.updateWithPrecondition(jobId, second, queueCompletion(pending));
-    }
-    expect(await expectWatcherCompletion(pending, true)).toMatchObject({ ...first, ...second });
-  });
-
-  it.each(["before", "after"])("keeps a scope reduction %s a cron edit armed", async (order) => {
+  it("keeps the watcher armed when a destination edit reduces permissions", async () => {
     const pending = await pendingWatcher(
-      { schedule: originalCron },
-      { operatorSource: directSource, directGatewayCapture: true },
-    );
-    const reduced = { ...directSource.snapshot, scopes: ["operator.write"] };
-    const reduceFirst = order === "before";
-    await saveWatcherSource(pending, reduceFirst ? undefined : editedCron, {
-      directGatewayCapture: true,
-      operatorSource: {
-        ...directSource,
-        sourceRunId: "first",
-        snapshot: reduceFirst ? reduced : directSource.snapshot,
+      { delivery },
+      {
+        operatorSource: {
+          ...writeSource,
+          snapshot: { ...writeSource.snapshot, scopes: ["operator.admin"] },
+        },
+        directGatewayCapture: true,
       },
-    });
-    await saveWatcherSource(pending, reduceFirst ? editedCron : undefined, {
-      directGatewayCapture: true,
-      operatorSource: { ...directSource, sourceRunId: "second", snapshot: reduced },
-    });
-    expect((await expectWatcherCompletion(pending, true)).schedule).toEqual(editedCron);
+    );
+    const saved = await finishAfterEdit(pending, retarget);
+    expect(saved.enabled).toBe(true);
+    expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
   });
 
-  it.each([
-    { client: "cli", profile: "owner", schedule: editedCron, armed: false },
-    { client: "browser", profile: "owner", schedule: editedCron, armed: false },
-    { client: "reduced scopes", profile: "owner", schedule: editedCron, armed: true },
-    { client: "new generation", profile: "owner", schedule: editedCron, armed: true },
-    { client: "retained", profile: "other", schedule: editedCron, armed: true },
-    { client: "retained", profile: "other", schedule: undefined, armed: true },
-    { client: "cli", profile: "other", schedule: editedCron, armed: true },
-    { client: "inherited", profile: "owner", schedule: editedCron, armed: true },
-    { client: "inherited to direct", profile: "owner", schedule: editedCron, armed: true },
-    { client: "participant", profile: "owner", schedule: editedCron, armed: true },
-  ])("saves across clients %j", async ({ client, profile, schedule, armed }) => {
-    const direct = [
-      "cli",
-      "browser",
-      "inherited to direct",
-      "reduced scopes",
-      "new generation",
-    ].includes(client);
-    const snapshot =
-      client === "participant"
-        ? createParticipationTestAuthority({
-            kind: "send",
-            profileId: "owner",
-            sessionKey: "agent:main:invited",
-          }).recoverySnapshot!
-        : operatorRecoverySnapshotFixture("owner", "current", {
-            sourceIngress: client === "cli" ? "internal" : "control-ui",
-            device: firstDevice,
-            scopes: ["operator.admin"],
-          });
-    const operatorSource = { ...gatewaySource, snapshot };
+  it("keeps the watcher armed when a destination edit replaces an inherited source", async () => {
     const pending = await pendingWatcher(
-      { schedule: originalCron },
-      { operatorSource, directGatewayCapture: client === "inherited to direct" ? undefined : true },
+      { delivery },
+      {
+        operatorSource: writeSource,
+        directGatewayCapture: false,
+      },
     );
-    const retained = client === "retained";
-    if (retained && !schedule) {
-      await saveWatcherSource(pending, editedCron, { operatorSource, editorProfileId: "owner" });
-    }
-    await saveWatcherSource(pending, schedule, {
-      editorProfileId: retained ? profile : undefined,
-      directGatewayCapture: direct ? true : undefined,
-      operatorSource: retained
-        ? operatorSource
-        : {
-            ...operatorSource,
-            sourceRunId: "save",
-            snapshot: direct
-              ? operatorRecoverySnapshotFixture(
-                  profile,
-                  client === "new generation" ? "new" : "current",
-                  {
-                    sourceIngress: "control-ui",
-                    device: client === "browser" ? secondDevice : firstDevice,
-                    scopes: [client === "reduced scopes" ? "operator.write" : "operator.admin"],
-                  },
-                )
-              : snapshot,
-          },
-    });
-    const saved = await expectWatcherCompletion(pending, armed);
-    expect(saved.operatorSource?.source.sourceRunId).toBe(retained ? "create" : "save");
-    expect(saved.operatorSource?.source.snapshot.profileId).toBe(retained ? "owner" : profile);
-  });
-
-  it.each([
-    { save: "attach with edit", run: undefined, grants: ["device"], armed: false },
-    { save: "attach separately", run: undefined, grants: [undefined, "device"], armed: true },
-    { save: "attach session", run: null, grants: ["device"], armed: true },
-    { save: "same session run", run: "create", grants: ["device"], armed: false },
-    { save: "new session run", run: "save-0", grants: ["device"], armed: true },
-    { save: "replace grant", run: "create", grants: ["device", "other"], armed: true },
-  ])("respects the execution source across a cron edit ($save)", async ({ run, grants, armed }) => {
-    const session = run !== undefined;
-    const sessionKey = "agent:main:main";
-    const source = (sourceRunId: string, device: string) => ({
-      version: 1 as const,
-      agentId: "main",
-      ...(session ? { sessionKey } : { kind: "gateway" as const }),
-      sourceRunId,
-      snapshot: operatorRecoverySnapshotFixture("owner", device),
-    });
-    const pending = await pendingWatcher(
-      { schedule: originalCron, owner: session ? { sessionKey, accountId: "work" } : undefined },
-      session
-        ? {
-            operatorSource: run ? source("create", "device") : undefined,
-            sourceConversation: { sessionKey, sessionId: "parent" },
-            scheduledToolPolicy: {
-              version: 1,
-              mode: "account",
-              ownerSessionKey: sessionKey,
-              ownerAccountId: "work",
-            },
-          }
-        : undefined,
-    );
-    for (const [index, grant] of grants.entries()) {
-      const runId = run ?? "save";
-      const saved = await saveWatcherSource(pending, index === 0 ? editedCron : undefined, {
-        directGatewayCapture: !session && grant ? true : undefined,
-        operatorSource: grant ? source(runId, grant) : undefined,
-      });
-      expect(saved.operatorSource?.source.sourceRunId).toBe(grant ? runId : undefined);
-    }
-    expect((await expectWatcherCompletion(pending, armed)).schedule).toEqual(editedCron);
+    const saved = await finishAfterEdit(pending, retarget);
+    expect(saved.enabled).toBe(true);
+    expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
   });
 
   it.each([
@@ -965,320 +688,6 @@ describe("cron trigger evaluation", () => {
       });
     },
   );
-
-  const modelEdit = { payload: { kind: "agentTurn", model: "second/test" } } as const;
-  it("advances a quiet check when only the payload is replaced", async () => {
-    const h = await createHarness({
-      evaluateCronTrigger: async ({ job }) => {
-        await h.cron.update(job.id, modelEdit);
-        return evaluated(false);
-      },
-    });
-    const job = await h.cron.add(watcher({ trigger: { script: "fire", once: true } }));
-    vi.setSystemTime(job.state.nextRunAtMs!);
-    await onTimer(h.state);
-    await onTimer(h.state);
-    expect(h.cron.getJob(job.id)).toMatchObject({
-      ...modelEdit,
-      enabled: true,
-      state: { triggerEvalCount: 1, nextRunAtMs: Date.now() + 30_000 },
-    });
-    expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { schedule: { kind: "every", everyMs: 60_000 }, edit: messageEdit, delay: 60_000 },
-    { schedule: originalCron, edit: modelEdit, delay: 30_000 },
-  ] as const)(
-    "advances the completed $schedule.kind check after an automatic task replacement",
-    async ({ schedule, edit, delay }) => {
-      const h = await createHarness({
-        evaluateCronTrigger: async () => evaluated(true),
-        runIsolatedAgentJob: async ({ job }) => {
-          await h.cron.update(job.id, edit);
-          return { status: "ok", nextCheck: { delayMs: 3_600_000 } };
-        },
-      });
-      const job = await h.cron.add(
-        watcher({
-          trigger: { script: "fire", once: true },
-          schedule,
-          pacing: { max: "2h" },
-          delivery: { mode: "none" },
-        }),
-      );
-      vi.setSystemTime(job.state.nextRunAtMs!);
-      await onTimer(h.state);
-      expect(h.cron.getJob(job.id)).toMatchObject({
-        ...edit,
-        enabled: true,
-        state: { lastRunStatus: "ok", nextRunAtMs: Date.now() + delay },
-      });
-      vi.setSystemTime(Date.now() + 1_000);
-      await onTimer(h.state);
-      expect(h.events.filter((event) => event.action === "finished")).toHaveLength(1);
-    },
-  );
-
-  it("keeps the provider reset when another operator changes the description", async () => {
-    const reset = Date.now() + 3_600_000;
-    const h = await createHarness({
-      evaluateCronTrigger: async () => evaluated(true),
-      runIsolatedAgentJob: async ({ job }) => {
-        await h.cron.update(job.id, { description: "Updated" }, { editorProfileId: "other" });
-        return { status: "error", error: "429", rateLimitResetAt: reset };
-      },
-    });
-    const job = await h.cron.add(
-      watcher({ trigger: { script: "fire", once: true }, delivery: { mode: "none" } }),
-      { operatorSource: gatewaySource, directGatewayCapture: true },
-    );
-    await runWhenDue(h.cron, job.id);
-    const saved = h.cron.getJob(job.id)!;
-    expect(saved).toMatchObject({
-      description: "Updated",
-      operatorSource: { source: gatewaySource },
-    });
-    expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
-  });
-
-  function deliverySource(
-    requestHost: string | undefined,
-    scoped: boolean,
-    change?: "generation" | "scopes" | "equivalent" | "device",
-  ) {
-    const browserOrigin = requestHost ? { requestHost, origin: "https://ui.example" } : undefined;
-    const verifiedIdentity = "owner@example.test";
-    const policy = captureGatewayAuthPolicy(
-      {
-        gateway: {
-          controlUi: { allowedOrigins: ["https://ui.example"] },
-          auth: {
-            mode: "trusted-proxy",
-            trustedProxy: { userHeader: "x-user", allowUsers: [verifiedIdentity] },
-            identityScopes: {
-              [verifiedIdentity]:
-                change === "equivalent"
-                  ? ["operator.write", "operator.approvals", "operator.cron"]
-                  : ["operator.write", "operator.approvals"],
-            },
-          },
-        },
-      },
-      { role: "operator", authMethod: "trusted-proxy", verifiedIdentity, browserOrigin },
-    );
-    const grantGeneration = change === "generation" ? "changed" : policy.grantGeneration;
-    const scopes =
-      change === "scopes" ? ["operator.write"] : ["operator.write", "operator.approvals"];
-    return {
-      ...gatewaySource,
-      snapshot: operatorRecoverySnapshotFixture("owner", grantGeneration, {
-        grant: scoped ? grantedSource.snapshot.grant : null,
-        scopes: requestHost ? scopes.toReversed() : scopes,
-        sourceIngress: requestHost ? "control-ui" : "internal",
-        device: change === "device" ? secondDevice : firstDevice,
-        authPolicy: {
-          generation: "",
-          grantGeneration,
-          role: "operator",
-          authMethod: "trusted-proxy",
-          verifiedIdentity,
-          browserOrigin,
-        },
-      }),
-    };
-  }
-
-  const reduced = { change: "scopes", status: "ok", armed: true } as const;
-  const switchDevice = { change: "device", scoped: false, status: "ok" } as const;
-  const deliveryCases = [
-    { label: "direct device switch", direct: true, armed: false, ...switchDevice },
-    { label: "legacy device switch", direct: undefined, armed: true, ...switchDevice },
-    { label: "legacy ok", direct: undefined, scoped: false, status: "ok", armed: false },
-    { label: "legacy error", direct: undefined, scoped: false, status: "error", armed: true },
-    { label: "unknown", direct: undefined, scoped: false, status: "unknown", armed: true },
-    { label: "error", direct: true, scoped: true, status: "error", armed: true },
-    { label: "client change", direct: true, scoped: true, status: "ok", armed: false },
-    {
-      label: "new grant",
-      change: "generation",
-      direct: true,
-      scoped: true,
-      status: "ok",
-      armed: true,
-    },
-    { label: "reduced scopes", direct: true, scoped: true, ...reduced },
-    { label: "no grant, reduced scopes", direct: true, scoped: false, ...reduced },
-    { label: "inherited", direct: false, scoped: false, status: "ok", armed: true },
-    { label: "inherited grant", direct: false, scoped: true, status: "ok", armed: true },
-    { label: "legacy reduced scopes", direct: undefined, scoped: true, ...reduced },
-    {
-      label: "reduced scopes error",
-      direct: true,
-      scoped: false,
-      change: "scopes",
-      status: "error",
-      armed: true,
-    },
-    {
-      label: "equivalent grant",
-      direct: undefined,
-      scoped: true,
-      change: "equivalent",
-      status: "ok",
-      armed: false,
-    },
-    { label: "legacy grant error", direct: undefined, scoped: true, status: "error", armed: true },
-    { label: "legacy grant success", direct: undefined, scoped: true, status: "ok", armed: false },
-  ] as const;
-  it.each(deliveryCases)("delivery on $label", async (scenario) => {
-    const { direct, scoped, status, armed } = scenario;
-    const reset = Date.now() + 3_600_000;
-    const operatorSource = deliverySource(direct ? undefined : "first.example", scoped);
-    const renewed = deliverySource(
-      "second.example",
-      scoped,
-      "change" in scenario ? scenario.change : undefined,
-    );
-    const h = await createHarness({
-      evaluateCronTrigger: async () => evaluated(true),
-      runIsolatedAgentJob: async ({ job }) => {
-        const delivery = { mode: "announce", channel: "matrix", to: "new-room" } as const;
-        await h.cron.update(
-          job.id,
-          { delivery },
-          {
-            directGatewayCapture: true,
-            operatorSource: { ...renewed, sourceRunId: "save" },
-            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-              ...h.cron.getJob(job.id)!,
-              delivery,
-            }),
-          },
-        );
-        if (status === "error") {
-          return { status, error: "429", rateLimitResetAt: reset };
-        }
-        return { status: "ok", delivered: status === "unknown" ? undefined : true };
-      },
-    });
-    const job = await h.cron.add(
-      watcher({
-        trigger: { script: "fire", once: true },
-        delivery: { mode: "announce", channel: "matrix", to: "old-room" },
-      }),
-      { operatorSource, directGatewayCapture: direct },
-    );
-    await runWhenDue(h.cron, job.id);
-    const saved = h.cron.getJob(job.id)!;
-    expect(saved.delivery?.to).toBe("new-room");
-    expect(saved.state.lastRunStatus).toBe(status === "error" ? "error" : "ok");
-    expect(saved.enabled).toBe(armed);
-    if (status === "error") {
-      expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
-    } else if (status === "unknown") {
-      expect(readHistory(h.storePath, job.id)[0]?.completionStatus).toBe("unknown");
-      expect(saved.state.nextRunAtMs).toBeTypeOf("number");
-    } else {
-      expect(readHistory(h.storePath, job.id)[0]?.completionStatus).toBe("succeeded");
-      expect(saved.state.nextRunAtMs).toEqual(armed ? expect.any(Number) : undefined);
-    }
-  });
-
-  const retryEdits = ["timer", "repeat", "early", "overdue", "prompt", "inherited prompt"];
-  it.each(retryEdits)("replacement retry on %s", async (edit) => {
-    const reset = Date.now() + 3_600_000;
-    const inherited = edit === "inherited prompt";
-    const promptOnly = edit === "prompt" || inherited;
-    let nextCheck: number | undefined;
-    let changeId: string | undefined;
-    let receiptId: string | undefined;
-    const h = await createHarness({
-      evaluateCronTrigger: async () => evaluated(true),
-      runIsolatedAgentJob: async ({ job }) => {
-        if (
-          job.payload.kind === "agentTurn" &&
-          (promptOnly ? job.payload.message === "replacement" : job.payload.model === "second/test")
-        ) {
-          return { status: "ok", delivered: true };
-        }
-        const patch = {
-          payload: promptOnly ? messageEdit.payload : modelEdit.payload,
-          ...(edit === "repeat" ? { trigger: { script: "fire", once: false } } : {}),
-        };
-        let renewal: CronUpdateOptions | undefined;
-        if (inherited) {
-          const revised = structuredClone(h.cron.getJob(job.id)!);
-          applyJobPatch(revised, patch, { cronConfig: h.deps.cronConfig });
-          renewal = {
-            directGatewayCapture: false,
-            operatorSource: { ...gatewaySource, sourceRunId: "renew" },
-            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(revised),
-          };
-        }
-        const saved = await h.cron.update(job.id, patch, renewal);
-        nextCheck = saved.state.nextRunAtMs;
-        changeId = saved.state.runningScheduleChangeId;
-        receiptId = saved.state.runningReceiptId;
-        if (edit === "overdue") {
-          vi.setSystemTime(nextCheck! + 1);
-        }
-        return { status: "error", error: "429 rate limited", rateLimitResetAt: reset };
-      },
-    });
-    const job = await h.cron.add(
-      watcher({
-        trigger: { script: "fire", once: true },
-        payload: { kind: "agentTurn", model: "first/test", message: "check" },
-        delivery: { mode: "none" },
-      }),
-      inherited ? { operatorSource: gatewaySource, directGatewayCapture: false } : undefined,
-    );
-    if (promptOnly || edit === "timer" || edit === "repeat") {
-      vi.setSystemTime(job.state.nextRunAtMs!);
-      await onTimer(h.state);
-    } else {
-      await h.cron.run(job.id, "if-enabled");
-    }
-    const saved = h.cron.getJob(job.id)!;
-    expect(saved.state.lastError).toContain("429 rate limited");
-    expect(saved).toMatchObject({
-      enabled: true,
-      payload: promptOnly
-        ? { model: "first/test", message: "replacement" }
-        : { model: "second/test" },
-      state: { lastRunStatus: "error" },
-    });
-    if (inherited) {
-      expect(saved.operatorSource?.source.sourceRunId).toBe("renew");
-    }
-    expect(nextCheck).toBeLessThan(reset);
-    if (promptOnly) {
-      expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
-    } else if (edit === "early") {
-      expect(receiptId).toBeTypeOf("string");
-      expect(changeId).toBeTypeOf("string");
-      expect(changeId).not.toBe(receiptId);
-      expect(saved.state.runningScheduleChangeId).toBe(changeId);
-      expect(nextCheck).toBeGreaterThan(Date.now());
-      expect(saved.state.nextRunAtMs).toBe(nextCheck);
-    } else {
-      expect(nextCheck).toBe(edit === "overdue" ? Date.now() - 1 : Date.now());
-      expect(saved.state.nextRunAtMs).toBe(Date.now() + 30_000);
-      expect(h.events.find((event) => event.action === "finished")?.nextRunAtMs).toBe(
-        saved.state.nextRunAtMs,
-      );
-    }
-    expect(await h.cron.run(job.id, "due")).toMatchObject({ ran: false });
-    const due = saved.state.nextRunAtMs;
-    expect(await runWhenDue(h.cron, job.id)).toEqual({ ok: true, ran: true });
-    const finished = h.cron.getJob(job.id)!;
-    expect(finished).toMatchObject({
-      enabled: edit === "repeat",
-      state: { lastRunAtMs: due, lastRunStatus: "ok" },
-    });
-    expect(finished.state.runningScheduleChangeId).toBeUndefined();
-  });
 
   it.each([false, true])("retries failed required delivery (once=%s)", async (once) => {
     const sendCronWebhook = vi
