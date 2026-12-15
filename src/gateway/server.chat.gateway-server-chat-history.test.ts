@@ -307,7 +307,7 @@ describe("gateway server chat", () => {
       "token-per-minute rate limit",
       "rate_limit_exceeded",
       "413 request too large: 203557 tokens per minute (TPM)",
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+      "⚠️ The AI service needs a short break. Please try again in a few minutes.\n\nError details: request too large: 203557 tokens per minute (TPM)",
     ],
     [
       "private upstream failure",
@@ -331,7 +331,7 @@ describe("gateway server chat", () => {
 
       expect(collectHistoryTextValues(historyMessages)).toEqual([expected]);
       const wirePayload = JSON.stringify(historyMessages);
-      expect(wirePayload).not.toContain("203557");
+      expect(wirePayload).not.toContain("203557 tokens sent");
       expect(wirePayload).not.toContain("196607");
       expect(wirePayload).not.toContain("secret.internal.example");
       expect(historyMessages[0]).not.toHaveProperty("errorCode");

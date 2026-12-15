@@ -1086,11 +1086,11 @@ it("retains safe failure guidance alongside partial output", () => {
   expect(projected).toMatchObject({
     content: [
       text(
-        "⚠️ The AI service needs a short break. Please try again in a few minutes.\n\nThe first step completed.",
+        "⚠️ The AI service needs a short break. Please try again in a few minutes.\n\nError details: PRIVATE_CANARY\n\nThe first step completed.",
       ),
     ],
   });
-  expect(JSON.stringify(projected)).not.toContain("PRIVATE_");
+  expect(JSON.stringify(projected)).not.toContain("PRIVATE_BODY");
   expect(projected).not.toHaveProperty("errorBody");
   expect(projectChatDisplayMessage(projected)).toEqual(projected);
 });

@@ -23,6 +23,7 @@ import {
   isNonProviderRuntimeCoordinationError,
 } from "../../agents/failover-error.js";
 import {
+  appendFailoverErrorDetail,
   renderAssistantRequestFailureCopy,
   renderRuntimeCoordinationFailureCopy,
   renderSandboxMountTimeoutCopy,
@@ -588,7 +589,9 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     facts: failoverFacts,
   });
   if (sharedText) {
-    return markAgentRunFailureReplyPayload({ text: sharedText });
+    return markAgentRunFailureReplyPayload({
+      text: appendFailoverErrorDetail(sharedText, params.err),
+    });
   }
   const failureSummary = resolveReplyFailureSummary({
     error: params.err,
@@ -617,7 +620,9 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     return undefined;
   }
   return markAgentRunFailureReplyPayload({
-    text: externalRunFailureReply.text,
+    text: externalRunFailureReply.summaryAsTitle
+      ? externalRunFailureReply.text
+      : appendFailoverErrorDetail(externalRunFailureReply.text, params.err),
     ...(externalRunFailureReply.presentation
       ? { presentation: externalRunFailureReply.presentation }
       : {}),

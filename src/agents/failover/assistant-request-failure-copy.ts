@@ -19,6 +19,7 @@ import {
   API_KEY_EXPIRED_USER_TEXT,
   ASSISTANT_REQUEST_FAILURE_COPY,
   ERROR_DETAILS_HINT,
+  ERROR_DETAILS_SEPARATOR,
   ITEM_CONFLICT_USER_TEXT,
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderClassifiedAssistantRequestFailureCopy,
@@ -27,6 +28,7 @@ import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
+import { isFailoverError } from "./error.js";
 import {
   isModelLoadMemoryErrorMessage,
   isRejectedApiKeyMessage,
@@ -281,10 +283,11 @@ type FailureCopyOptions = {
   includeRawFormatDetails?: boolean;
 };
 
-export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
+function readProviderErrorMessage(raw: string, stripErrorPrefix = true): string {
   const trimmed = raw.trim();
   const normalized =
-    extractErrorHttpStatus(trimmed)?.rest ?? trimmed.replace(ERROR_PREFIX_RE, "").trim();
+    extractErrorHttpStatus(trimmed)?.rest ??
+    (stripErrorPrefix ? trimmed.replace(ERROR_PREFIX_RE, "").trim() : trimmed);
   let candidate = extractErrorHttpStatus(normalized)?.rest ?? normalized;
   for (let depth = 0; depth < 4; depth++) {
     candidate = (extractErrorHttpStatus(candidate)?.rest ?? candidate).replace(
@@ -297,6 +300,64 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     }
     candidate = parsedMessage;
   }
+  return candidate;
+}
+
+function sanitizeProviderErrorMessage(message: string): string {
+  const detail = redactSensitiveText(message, { mode: "tools" })
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+    .trim();
+  return detail.length > 600 ? `${truncateUtf16Safe(detail, 600)}…` : detail;
+}
+
+const PROVIDER_DETAIL_REASONS = new Set<FailoverReason | undefined>([
+  undefined,
+  "unknown",
+  "unclassified",
+  "auth",
+  "auth_permanent",
+  "billing",
+  "rate_limit",
+  "overloaded",
+  "server_error",
+  "route_unavailable",
+]);
+
+export function appendProviderErrorDetail(
+  copy: string,
+  raw: unknown,
+  reason?: FailoverReason | null,
+  code?: string,
+): string {
+  if (
+    typeof raw !== "string" ||
+    !PROVIDER_DETAIL_REASONS.has(reason ?? undefined) ||
+    renderAssistantRequestFailureCopy({ code }) ||
+    classifySpecificProviderAccessFailure({
+      message: raw,
+      code,
+      status: extractErrorHttpStatus(raw)?.code,
+    }) ||
+    copy.includes(ERROR_DETAILS_SEPARATOR) ||
+    formatTransportErrorCopy(raw)
+  ) {
+    return copy;
+  }
+  const message = readProviderErrorMessage(raw, false);
+  const detail = /^[{[<]/u.test(message) ? "" : sanitizeProviderErrorMessage(message);
+  return !detail || copy.includes(detail) || copy.includes(escapeMarkdownText(detail))
+    ? copy
+    : `${copy}${ERROR_DETAILS_SEPARATOR}${detail}`;
+}
+
+export function appendFailoverErrorDetail(text: string, error: unknown): string {
+  return isFailoverError(error) && !error.providerAuthoredUserMessage
+    ? appendProviderErrorDetail(text, error.rawError, error.reason, error.code)
+    : text;
+}
+
+export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
+  const candidate = readProviderErrorMessage(raw);
   if (isSessionTranscriptValidationErrorMessage(candidate)) {
     return "OpenClaw couldn't read this conversation's history. Ask the Gateway operator to try `openclaw doctor --fix`. If it still fails, preserve the history and contact support with the Gateway logs.";
   }
@@ -328,14 +389,8 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     if (options?.includeRawFormatDetails === false) {
       return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
     }
-    const detail = redactSensitiveText(candidate, { mode: "tools" })
-      .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
-      .trim();
-    if (!detail) {
-      return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-    }
-    const bounded = detail.length > 600 ? `${truncateUtf16Safe(detail, 600)}…` : detail;
-    return formatProviderRejectionMarkdown(bounded);
+    const detail = sanitizeProviderErrorMessage(candidate);
+    return detail ? formatProviderRejectionMarkdown(detail) : PROVIDER_SCHEMA_REJECTION_USER_TEXT;
   }
   return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
 }
@@ -515,28 +570,34 @@ export function renderRecordedAssistantFailureCopy(
   if (formatCopy) {
     return formatCopy;
   }
+  const withDetail = (copy: string | undefined, reason: FailoverReason | undefined) =>
+    copy && !storageFailure && options?.includeRawFormatDetails !== false
+      ? appendProviderErrorDetail(copy, raw, reason, code)
+      : copy;
   const observed = message.observedFailure;
+  const observedReason = FAILOVER_REASONS.find((reason) => reason === observed?.reason);
   const observedCopy = observed
     ? renderAssistantRequestFailureCopy({
         storageFailure,
         code: typeof observed.code === "string" ? observed.code : undefined,
-        reason: FAILOVER_REASONS.find((reason) => reason === observed.reason),
+        reason: observedReason,
       })
     : undefined;
   if (observedCopy) {
-    return observedCopy;
+    return withDetail(observedCopy, observedReason);
   }
+  const classifiedReason =
+    classification?.reason === "timeout" && isServerErrorMessage(raw)
+      ? "server_error"
+      : classification?.reason;
   const classifiedCopy = renderAssistantRequestFailureCopy({
     storageFailure,
     code,
     status,
-    reason:
-      classification?.reason === "timeout" && isServerErrorMessage(raw)
-        ? "server_error"
-        : classification?.reason,
+    reason: classifiedReason,
   });
   if (status !== undefined || (classification && classification.reason !== "timeout")) {
-    return classifiedCopy;
+    return withDetail(classifiedCopy, classifiedReason);
   }
   return formatTransportErrorCopy([raw, code].filter(Boolean).join(" ")) ?? classifiedCopy;
 }

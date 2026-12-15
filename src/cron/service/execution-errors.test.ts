@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { FailoverError } from "../../agents/failover-error.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { normalizeCronRunErrorText } from "./execution-errors.js";
 
@@ -20,3 +21,16 @@ it.each([false, true])(
     expect(text).not.toContain("PRIVATE_");
   },
 );
+
+it("keeps the provider's reason in cron run errors", () => {
+  const error = new FailoverError(
+    "The AI service is temporarily overloaded. Please try again in a moment.",
+    {
+      reason: "overloaded",
+      rawError: '529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
+    },
+  );
+  expect(normalizeCronRunErrorText(error)).toBe(
+    "The AI service is temporarily overloaded. Please try again in a moment.\n\nError details: Overloaded",
+  );
+});

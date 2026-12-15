@@ -208,7 +208,7 @@ describe("executeAgentTurn: authentication failures", () => {
     expect(result.kind).toBe("final");
     if (result.kind === "final") {
       expect(result.payload.text).toBe(
-        "⚠️ Your model provider needs a new login. Send /login from a private chat or the OpenClaw app.",
+        "⚠️ Your model provider needs a new login. Send /login from a private chat or the OpenClaw app.\n\nError details: Failed to authenticate: OAuth session expired and could not be refreshed",
       );
       expect(result.payload.presentation).toEqual(providerLoginPresentation("/login"));
     }

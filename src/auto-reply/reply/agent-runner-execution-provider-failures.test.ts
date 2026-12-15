@@ -379,11 +379,9 @@ describe("executeAgentTurn: provider failures", () => {
     );
     expect(payload).toMatchObject({
       isError: true,
-      text: PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE,
+      text: `${PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE}\n\nError details: Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses`,
       failure: { provider: "openai", model: "gpt-5.5", failoverReason: "auth" },
     });
-    expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
-    expect(payload.text).not.toContain(rawError);
   });
 
   it.each(["channel", "control UI"] as const)(
@@ -1117,5 +1115,35 @@ describe("executeAgentTurn: provider failures", () => {
 
     expect(payload.text).toBe("⚠️ The AI service is having trouble. Please try again in a moment.");
     expect(payload.text).not.toContain("Something exploded");
+  });
+
+  it("tells direct and group chats the provider's reason for a failed reply", async () => {
+    const rawError =
+      '502 {"error":{"message":"Upstream provider openai returned 429: Rate limit reached","type":"upstream_error"}}';
+    const error = () =>
+      new FailoverError("LLM request failed.", {
+        reason: "server_error",
+        provider: "openai",
+        model: "gpt-5.4",
+        status: 502,
+        rawError,
+      });
+    const detail = "\n\nError details: Upstream provider openai returned 429: Rate limit reached";
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
+    expect(finalPayload(await executeTestTurn()).text).toBe(
+      `⚠️ The AI service is having trouble. Please try again in a moment.${detail}`,
+    );
+    const followupRun = createFollowupRun({});
+    followupRun.providerFailureAudience = "member";
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
+    const group = finalPayload(
+      await executeTestTurn({
+        sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
+        followupRun,
+      }),
+    );
+    expect(group.text).toBe(
+      `⚠️ This assistant’s AI service couldn’t complete the request. Try again later.${detail}`,
+    );
   });
 });

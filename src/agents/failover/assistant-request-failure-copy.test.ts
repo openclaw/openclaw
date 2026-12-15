@@ -74,7 +74,10 @@ describe("renderAssistantRequestFailureCopy", () => {
       { errorCode: "incomplete_tool_call", errorMessage: "PRIVATE_PROVIDER_DETAIL" },
       "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.",
     ],
-    [{ errorMessage: '{"error":{"message":"database is locked PRIVATE_CANARY"}}' }, runFailure],
+    [
+      { errorMessage: '{"error":{"message":"database is locked PRIVATE_CANARY"}}' },
+      `${runFailure}\n\nError details: database is locked PRIVATE_CANARY`,
+    ],
   ])("renders safe live guidance for %j", (fields, expected) => {
     expect(live(fields)).toBe(expected);
   });
@@ -119,7 +122,8 @@ describe("renderAssistantRequestFailureCopy", () => {
   });
 
   it("keeps provider-owned 57014 errors out of storage cancellation handling", () => {
-    expectBoth("⚠️ The AI service needs a short break. Please try again in a few minutes.", {
+    const copy = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
+    expectBoth(`${copy}\n\nError details: Rate limit reached PRIVATE_PROVIDER_DETAIL`, {
       errorCode: "57014",
       errorType: "rate_limit_error",
       errorMessage: "Rate limit reached PRIVATE_PROVIDER_DETAIL",
@@ -174,11 +178,13 @@ describe("renderAssistantRequestFailureCopy", () => {
     expect(copy.length).toBeLessThan(500);
   });
 
-  it("keeps malformed loading facts private", () => {
+  it("keeps malformed loading facts out of the copy", () => {
     const assistant = loading({
       errorBody: JSON.stringify({ requestedContextLength: Number.MAX_SAFE_INTEGER + 1 }),
     });
-    expect(formatUserFacingAssistantErrorText(assistant)).toBe(runFailure);
+    expect(formatUserFacingAssistantErrorText(assistant)).toBe(
+      `${runFailure}\n\nError details: PRIVATE_DETAIL`,
+    );
     expect(renderRecordedAssistantFailureCopy(assistant)).toBeUndefined();
   });
 
@@ -300,4 +306,51 @@ it("gives compacted-history recovery guidance for structured and terminal item c
     ).toBe(expected);
   }
   expect(renderRecordedAssistantFailureCopy({ errorMessage: expected })).toBe(expected);
+});
+
+it("appends the provider's reason to classified and generic failure copy", () => {
+  const detailed = (copy: string | undefined, detail: string) =>
+    `${copy}\n\nError details: ${detail}`;
+  const cases = [
+    [
+      '502 {"error":{"message":"Upstream provider openai returned 429: Rate limit reached","type":"upstream_error"}}',
+      "Upstream provider openai returned 429: Rate limit reached",
+    ],
+    [
+      '529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
+      "Overloaded",
+    ],
+    [
+      '402 {"error":{"message":"Your credit balance is too low."}}',
+      "Your credit balance is too low.",
+    ],
+    ["Provider stream ended without a reason", "Provider stream ended without a reason"],
+  ] as const;
+  for (const [raw, detail] of cases) {
+    const assistant = makeAssistant({ errorMessage: raw });
+    const live = formatUserFacingAssistantErrorText(assistant);
+    expect(live.endsWith(`\n\nError details: ${detail}`)).toBe(true);
+    expect(live.split(detail)).toHaveLength(2);
+    const recorded = renderRecordedAssistantFailureCopy(assistant);
+    if (recorded !== undefined) {
+      expect(recorded).toBe(
+        detailed(
+          renderRecordedAssistantFailureCopy(assistant, { includeRawFormatDetails: false }),
+          detail,
+        ),
+      );
+    }
+  }
+  expect(renderRecordedAssistantFailureCopy(makeAssistant({ errorMessage: cases[0][0] }))).toBe(
+    detailed("⚠️ The AI service is having trouble. Please try again in a moment.", cases[0][1]),
+  );
+  for (const raw of [
+    "Request timed out.",
+    "connect ECONNREFUSED 10.0.0.5:11434",
+    '400 {"error":{"type":"invalid_request_error","message":"Bad tool schema"}}',
+    '429 {"error":{"type":"rate_limit_error","message":"Rate limit reached: try again in 20s"}}',
+  ]) {
+    const text = formatUserFacingAssistantErrorText(makeAssistant({ errorMessage: raw }));
+    expect(text).not.toContain("Error details:");
+  }
 });
