@@ -101,10 +101,16 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
                 >
                   {low() && (
                     <div>
-                      {t(disk() === "critical" ? "chat.diskSpace.criticalTitle" : "chat.diskSpace.warningTitle")}
+                      {t(
+                        disk() === "critical"
+                          ? "chat.diskSpace.criticalTitle"
+                          : "chat.diskSpace.warningTitle",
+                      )}
                     </div>
                   )}
-                  {props.workerRuntimeInstall && <div>{t("chat.workerRuntimeInstall.installingTitle")}</div>}
+                  {props.workerRuntimeInstall && (
+                    <div>{t("chat.workerRuntimeInstall.installingTitle")}</div>
+                  )}
                 </InlineAlert>
               </Show>
               <Show when={props.error}>
