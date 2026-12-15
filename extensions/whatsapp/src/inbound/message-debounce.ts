@@ -40,7 +40,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       count: number;
       senderKey: string;
       replayId?: string;
-      expected?: number;
+      members?: Set<string>;
     }
   >();
   const activeFlushes = new Set<Promise<void>>();
@@ -227,7 +227,8 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       const first = lifecycles[0];
       const owner = lifecycles.at(-1)?.groupHistory;
       let groupHistory = owner;
-      if (first && owner && lifecycles.length > 1) {
+      const firstHistory = first?.groupHistory;
+      if (first && firstHistory && owner && lifecycles.length > 1) {
         lifecycles[0] = {
           ...first,
           onAdopted: async () => {
@@ -238,12 +239,9 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         groupHistory = {
           ...owner,
           capture: (sessionKey, snapshot) => {
-            const members = lifecycles.flatMap((item) => item?.groupHistory ?? []);
-            const ids = members.map((member) => member.ingressId);
-            const links = members
-              .slice(0, -1)
-              .map((member) => member.capture(sessionKey, snapshot, ids));
-            return owner.capture(sessionKey, snapshot, ids, links);
+            const ids = lifecycles.flatMap((item) => item?.groupHistory?.ingressId ?? []);
+            const membership = firstHistory.capture(sessionKey, snapshot, ids);
+            return owner.capture(sessionKey, snapshot, ids, membership);
           },
         };
       }
@@ -361,7 +359,8 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     const key = buildKey(input);
     let pending = pendingKeys.get(key);
     const replayId =
-      ids?.at(-1) ?? (pending?.replayId === history?.ingressId ? pending?.replayId : undefined);
+      ids?.at(-1) ??
+      (history && pending?.members?.has(history.ingressId) ? pending.replayId : undefined);
     const message: BufferedMessage = {
       ...input,
       debounceKey: key,
@@ -380,8 +379,8 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       message.debounceKeyTracked = true;
       const batch = pending ?? { count: 0, senderKey: senderKey(message), replayId };
       batch.count++;
-      if (history && history.ingressId === replayId) {
-        batch.expected = ids?.length;
+      if (ids) {
+        batch.members ??= new Set(ids);
       }
       pendingKeys.set(key, batch);
       options.onPendingWorkChanged();
@@ -389,7 +388,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     }
     await debouncer.enqueue(message);
     const batch = replayId && pendingKeys.get(key);
-    if (batch && batch.count === batch.expected) {
+    if (batch && batch.count === batch.members?.size) {
       await debouncer.flushKey(key);
     }
   };

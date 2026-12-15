@@ -55,7 +55,7 @@ export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "adm
       sessionKey: string,
       snapshot: GroupHistorySnapshot,
       ingressIds?: readonly string[],
-      links?: readonly Promise<void>[],
+      membership?: Promise<void>,
     ) => Promise<void>;
     settled: () => Promise<void>;
   };
@@ -170,36 +170,27 @@ export function createWhatsAppIngressMonitor(params: {
           restoredIngressIds: claim.metadata?.groupHistoryIngressIds,
           replayPollMs: Math.max(1, params.pollIntervalMs),
           read: (sessionKey) => claim.metadata?.groupHistory?.[sessionKey],
-          capture: (sessionKey, snapshot, batchIds, links) => {
+          capture: (sessionKey, snapshot, batchIds, membership) => {
             if (adopted || !refreshClaim) {
               return pending;
             }
             const ingressIds = batchIds ?? [claim.id];
-            const ownerId = ingressIds.at(-1) ?? claim.id;
-            const next =
-              ownerId === claim.id
-                ? {
-                    ...metadata,
-                    groupHistory: {
-                      ...metadata.groupHistory,
-                      [sessionKey]: structuredClone(snapshot),
-                    },
-                    groupHistoryIngressIds: [...ingressIds],
-                  }
-                : { ...metadata, groupHistoryIngressIds: [ownerId] };
+            const next = { ...metadata, groupHistoryIngressIds: ingressIds };
+            if (ingressIds.at(-1) === claim.id) {
+              next.groupHistory = {
+                ...metadata.groupHistory,
+                [sessionKey]: structuredClone(snapshot),
+              };
+            }
             metadata = next;
-            const previous = pending.catch(() => {});
-            pending = (links ? Promise.allSettled([previous, ...links]) : previous).then(
-              async (results) => {
-                const failed = results?.find((result) => result.status === "rejected");
-                if (failed) {
-                  throw failed.reason;
-                }
-                if (!(await refreshClaim(claim, { metadata: next }))) {
-                  throw new Error("WhatsApp group history lost its ingress claim");
-                }
-              },
-            );
+            pending = Promise.allSettled([pending, membership]).then(async ([, link]) => {
+              if (link.status === "rejected") {
+                throw link.reason;
+              }
+              if (!(await refreshClaim(claim, { metadata: next }))) {
+                throw new Error("WhatsApp group history lost its ingress claim");
+              }
+            });
             return pending;
           },
           settled: () => pending,

@@ -377,6 +377,12 @@ describe("WhatsApp durable receive", () => {
       live: ["earlier\nlater"],
     },
     {
+      scenario: "a failed middle member link",
+      failMember: "A2",
+      batches: [["A1", "A2", "A3"]],
+      live: ["A1\nA2\nA3"],
+    },
+    {
       scenario: "a saved member in retry backoff",
       batches: [["A1", "A2"]],
       retryBefore: "A2",
@@ -452,11 +458,15 @@ describe("WhatsApp durable receive", () => {
     },
   ])("replays only the queued turns after $scenario", async (scenario) => {
     const { batches, tied = true, checkpoint = true, live, replay = live } = scenario;
-    const failure = new Error("initial owner write failed");
-    if (scenario.failOwner) {
+    const failure = new Error("initial checkpoint write failed");
+    const failingMember = scenario.failMember && eventId(scenario.failMember);
+    if (scenario.failOwner || failingMember) {
       const refresh = queue.refreshClaim!.bind(queue);
       vi.spyOn(queue, "refreshClaim").mockImplementation((claim, options) =>
-        options?.metadata?.groupHistory ? Promise.reject(failure) : refresh(claim, options),
+        options?.metadata &&
+        (failingMember ? claim.id === failingMember : options.metadata.groupHistory)
+          ? Promise.reject(failure)
+          : refresh(claim, options),
       );
     }
     const bodies: string[] = [];
@@ -530,6 +540,8 @@ describe("WhatsApp durable receive", () => {
             const capture = lifecycle.groupHistory!.capture("group", snapshot);
             if (scenario.failOwner) {
               await expect(capture).rejects.toBe(failure);
+            } else if (failingMember) {
+              await capture.catch((error: unknown) => expect(error).toBe(failure));
             } else {
               await capture;
             }
@@ -744,7 +756,7 @@ describe("WhatsApp durable receive", () => {
     if (tied && !scenario.longBackoff) {
       expect(recoveredIds).toEqual(batches.flat());
     }
-    if (scenario.uncheckpointed) {
+    if (scenario.uncheckpointed || failingMember) {
       expect(recoveredTurns).toEqual(savedTurns);
     }
     await completed(
