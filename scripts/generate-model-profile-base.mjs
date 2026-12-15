@@ -28,6 +28,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "azure-speech", task: "speech-synthesis" },
   ],
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
+  [
+    "GOOGLE_SPEECH",
+    "extensions/google/model-profiles/speech.yml",
+    { provider: "google", task: "speech-synthesis" },
+  ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   [
     "OPENAI_REALTIME_TRANSCRIPTION",
@@ -63,7 +68,13 @@ const profileSources = /** @type {const} */ ([
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
+  [
+    "INWORLD_SPEECH",
+    "extensions/inworld/model-profiles/speech.yml",
+    { provider: "inworld", task: "speech-synthesis" },
+  ],
   ["QWEN_TOKEN_PLAN_GLM_5", "extensions/qwen/model-profiles/token-plan-glm-5.yml"],
+  ["QWEN_TOKEN_PLAN_QWEN_38_FLASH", "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml"],
   ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
 ]);
 
