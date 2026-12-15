@@ -8,7 +8,7 @@ const enChatToolLabels = {
       workingDetails: "Agent is working. View details",
       runInBackground: "Run in background",
       workflowResultUnavailable:
-        "The workflow ended, but its result couldn’t be saved here. Check the original chat.",
+        "Couldn’t confirm the workflow result here. Check the original chat.",
     },
     progressLabels: {
       shelling: "Shelling",

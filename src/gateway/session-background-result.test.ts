@@ -184,7 +184,7 @@ it.each(["done", "stopped", "transcript-only", "long", "repaired", "ellipsis", "
           await projection.ensureMaterialized();
           expect(
             prepareProjectedSessionPresentation(projection).snapshot({ key, agentId }).row
-              .workflowResultUnavailable,
+              ?.workflowResultUnavailable,
           ).toBe(true);
         } finally {
           append.mockRestore();
@@ -192,7 +192,20 @@ it.each(["done", "stopped", "transcript-only", "long", "repaired", "ellipsis", "
       }
       if (late) {
         await settle(runId, answer, 150);
-        expect(hasBackgroundTurnOwner(read()!)).toBe(true);
+        const pending = read();
+        if (!pending?.$backgroundTurn) {
+          throw new Error("Missing pending destination");
+        }
+        expect(hasBackgroundTurnOwner(pending)).toBe(true);
+        expect(
+          hasBackgroundTurnOwner({
+            ...pending,
+            $backgroundTurn: {
+              ...pending.$backgroundTurn,
+              delivery: { pendingGeneration: "previous-gateway" },
+            },
+          }),
+        ).toBe(false);
         expect(await messages()).toEqual([]);
         using projection = await createTestProjection({ cfg, modelCatalog: [] });
         await projection.ensureMaterialized();

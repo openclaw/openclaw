@@ -18,6 +18,7 @@ import {
 import { readRunWorkflowSkill } from "../skills/runtime/run-usage.js";
 import type { ChatRunState } from "./server-chat-state.js";
 import type { CreatedGatewaySession } from "./session-create-service.types.js";
+import { workflowDeliveryState } from "./session-lifecycle-projection.js";
 import { resolveSessionStoreKey } from "./session-store-key.js";
 
 export type BackgroundTurn = {
@@ -29,7 +30,8 @@ export type BackgroundTurn = {
 
 export function hasBackgroundTurnOwner(entry: SessionEntry) {
   const route = entry.$backgroundTurn;
-  const running = route && (route.endedAt === undefined || route.delivery === "pending");
+  const running =
+    route && (route.endedAt === undefined || workflowDeliveryState(route) === "pending");
   return Boolean(entry.spawnedBy || running || entry.completionOwnerSessionKey);
 }
 
@@ -240,7 +242,7 @@ export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkf
     if (saved.ok || saved.code === "session-rebound") {
       delivery = undefined;
     } else if (saved.code === "pending") {
-      delivery = "pending";
+      delivery = destination.delivery;
     }
   } finally {
     if (delivery !== destination.delivery) {
@@ -253,7 +255,7 @@ export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkf
             !matchesPersistedClientRunId(route.runId, destination.runId) ||
             route.key !== destination.key ||
             !isSameSessionOccurrence(route, destination) ||
-            route.delivery !== destination.delivery ||
+            workflowDeliveryState(route) !== workflowDeliveryState(destination) ||
             !isSameSessionOccurrence(
               { sessionId: entry.sessionId },
               { sessionId: destination.sourceId },

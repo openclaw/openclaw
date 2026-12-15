@@ -20,6 +20,7 @@ import {
   projectSessionParticipant,
   projectSessionProfileInvolvements,
 } from "./session-identity-projection.js";
+import { workflowDeliveryState } from "./session-lifecycle-projection.js";
 import { retainSessionListBaseMiss } from "./session-list-diagnostics.js";
 import type { SessionEntrySelection } from "./session-list-filters.js";
 import {
@@ -692,13 +693,13 @@ export function prepareProjectedSessionPresentation(
         { sessionId: attached.sourceId },
         { sessionId: record.entry.sessionId },
       ) &&
-      (attached.endedAt === undefined || attached.delivery === "pending")
+      (attached.endedAt === undefined || workflowDeliveryState(attached) === "pending")
         ? attached.runId
         : undefined;
     const destination =
       parent &&
       route &&
-      (route.endedAt === undefined || route.delivery === "failed") &&
+      (route.endedAt === undefined || workflowDeliveryState(route) === "failed") &&
       isSameSessionOccurrence(
         { sessionId: route.sourceId },
         { sessionId: parent.entry.sessionId },
@@ -709,7 +710,7 @@ export function prepareProjectedSessionPresentation(
         ? route
         : undefined;
     const movedRunId = destination?.endedAt === undefined ? destination?.runId : undefined;
-    const unavailable = destination?.delivery === "failed";
+    const unavailable = workflowDeliveryState(destination) === "failed";
     recipientFacts[12] = movedRunId;
     recipientFacts[13] = backgroundRunId;
     recipientFacts[14] = unavailable;

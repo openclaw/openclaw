@@ -4,9 +4,19 @@ import {
   derivePersistedSessionLifecyclePatch,
   type LifecycleEventLike,
 } from "../config/sessions/session-run-lifecycle-projection.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { isAgentEventLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry-state.js";
 import { resolveSessionRunError } from "../sessions/session-run-error-format.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
+
+export function workflowDeliveryState(route: InternalSessionEntry["$backgroundTurn"]) {
+  const delivery = route?.delivery;
+  if (!delivery || delivery === "failed") {
+    return delivery;
+  }
+  return isAgentEventLifecycleGenerationCurrent(delivery.pendingGeneration) ? "pending" : "failed";
+}
 
 export function resolveLifecycleFailureSummary(event: LifecycleEventLike): string | undefined {
   const { terminal, status } = resolveSessionLifecycleTerminal(event);

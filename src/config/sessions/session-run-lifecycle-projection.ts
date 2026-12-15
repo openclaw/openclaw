@@ -446,7 +446,7 @@ export function projectSessionLifecyclePatch(
       patch.status === "done" &&
       (reply === undefined || asOptionalRecord(reply)?.disposition === "visible")
     ) {
-      patch.$backgroundTurn.delivery = "pending";
+      patch.$backgroundTurn.delivery = { pendingGeneration: params.currentLifecycleGeneration };
     }
     effects.workflowDestination = patch.$backgroundTurn;
   }

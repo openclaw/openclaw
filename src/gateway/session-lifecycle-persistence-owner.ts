@@ -145,7 +145,7 @@ export function createSessionLifecyclePersistenceOwner() {
         const entry = projection.capture(query)?.entry;
         const route = entry?.$backgroundTurn;
         return entry &&
-          route?.delivery === "pending" &&
+          typeof route?.delivery === "object" &&
           matchesPersistedClientRunId(route.executionRunId ?? route.runId, runId) &&
           isSameSessionOccurrence(
             { sessionId: entry.sessionId },
