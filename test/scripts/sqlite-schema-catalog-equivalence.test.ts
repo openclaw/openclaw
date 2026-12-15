@@ -12,6 +12,7 @@ import { fingerprintSqliteSchemaCatalog } from "../../src/infra/sqlite-schema-fi
 import { extractSqliteTableSchema } from "../../src/infra/sqlite-schema-sql.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../src/state/openclaw-agent-db-contract.js";
 import {
+  AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS,
   AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
   getOpenClawAgentMigrationSchema,
 } from "../../src/state/openclaw-agent-schema-history.js";
@@ -120,6 +121,16 @@ describe("generated SQLite schema catalogs", () => {
   ])("serves the pre-session-inbox %s catalog after a build swap", (_layout, hash) => {
     expect(readSqliteStateFingerprint(hash)).toBeDefined();
     expect(readSqliteStateCatalog(hash)).toBeDefined();
+  });
+
+  it("keeps the pre-cleanup-marks agent catalog readable after a build swap", () => {
+    const hash = "17c181664b539d35b50016dc2b1ffd8ec42a163ca32de3e58728dc7b5f6ca6ff";
+    const preMarks = readGeneratedSqliteFingerprint(AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS);
+    expect(preMarks).toBeDefined();
+    expect(readSqliteAgentFingerprint(hash)?.fingerprint).toBe(preMarks?.fingerprint);
+    expect(readSqliteAgentCatalog(hash)).toEqual(
+      readGeneratedSqliteCatalog(AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS),
+    );
   });
 
   it("keeps the pre-cleanup agent catalog readable after a build swap", () => {

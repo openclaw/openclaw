@@ -299,7 +299,11 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
             </button>
           </Show>
           <Show when={props.onboarding}>
-            <button class="btn btn--ghost" type="button" onClick={() => props.store.exitSetup()}>
+            <button
+              class="btn btn--ghost"
+              type="button"
+              onClick={() => void props.store.exitSetup()}
+            >
               {t("custodian.exitSetup")}
             </button>
           </Show>

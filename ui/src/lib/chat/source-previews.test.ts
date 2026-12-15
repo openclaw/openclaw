@@ -157,21 +157,13 @@ it("reads standalone JSON result text and completed inline tool results", () => 
 });
 
 it("keeps inline and display math in source titles and search excerpts", () => {
-  const math = {
-    url: pageUrl,
-    title: wrap("Solve \\(x^2\\)"),
-    snippet: wrap("Area is \\(\\pi r^2\\) here."),
-  };
-  expect(previews([tool(search([math]))])[0]).toMatchObject({
+  const preview = (title: string, snippet: string) =>
+    previews([searchTool([{ url: pageUrl, title: wrap(title), snippet: wrap(snippet) }])])[0];
+  expect(preview("Solve \\(x^2\\)", "Area is \\(\\pi r^2\\) here.")).toMatchObject({
     title: "Solve x^2",
     excerpt: "Area is \\pi r^2 here.",
   });
-  const display = {
-    url: pageUrl,
-    title: wrap("$$x^2$$"),
-    snippet: wrap("$$\n\\int_0^1 x\\,dx\n$$"),
-  };
-  expect(previews([tool(search([display]))])[0]).toMatchObject({
+  expect(preview("$$x^2$$", "$$\n\\int_0^1 x\\,dx\n$$")).toMatchObject({
     title: "x^2",
     excerpt: "\\int_0^1 x\\,dx",
   });
