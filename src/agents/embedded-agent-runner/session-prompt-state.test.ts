@@ -1272,7 +1272,7 @@ describe("session tool surface", () => {
     expect(current.limit).toBe(8);
     expect(current.policy).not.toBe(preLimitToolPolicy);
     await expectSearchBatchLimit(current.search, 8);
-    const prepare = () => {
+    const commitPinnedPrompt = () => {
       const prompt = fixture.prepare(stored.data.prefix, entries, searchRoute);
       expect(prompt).toMatchObject({
         restart: false,
@@ -1287,7 +1287,7 @@ describe("session tool surface", () => {
         checkpointWriter(entries)(type, data);
         await sessionManager.appendCustomEntryAsync(type, data);
       });
-    prepare();
+    commitPinnedPrompt();
     await persistBoth();
     expect(entries).toHaveLength(2);
     expect(JSON.stringify(entries[0])).toBe(serialized);
@@ -1307,7 +1307,7 @@ describe("session tool surface", () => {
 
     fixture.reload();
     expect(searchTurn(false, entries).policy).toBe(current.policy);
-    prepare();
+    commitPinnedPrompt();
     await persistBoth();
     expect(entries).toHaveLength(2);
     expect(JSON.stringify(entries[0])).toBe(serialized);
