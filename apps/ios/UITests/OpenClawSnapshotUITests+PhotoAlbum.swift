@@ -1,6 +1,67 @@
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testRetryLoadsTheSelectedAlbumPageWithoutLeavingTheViewer() throws {
+        let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "album-page-retry")
+        self.launchApp(for: target, appearance: "light", additionalArguments: [
+            "--openclaw-photo-album-fixture", "5", "--openclaw-photo-album-assistant",
+            "--openclaw-photo-album-fail-original-once",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let album = app.buttons["5 images"]
+        XCTAssertTrue(album.waitForExistence(timeout: 5))
+        album.tap()
+        let third = app.buttons["chat-image-viewer-thumbnail-2"]
+        let fourth = app.buttons["chat-image-viewer-thumbnail-3"]
+        let share = app.buttons["chat-image-viewer-share"]
+        XCTAssertTrue(third.waitForExistence(timeout: 5))
+        third.tap()
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        XCTAssertTrue(third.isSelected)
+        XCTAssertGreaterThan(third.frame.width, fourth.frame.width)
+        self.attachScreenshot(named: "viewer-album")
+
+        fourth.tap()
+        let retry = app.buttons["Try again"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 4))
+        self.attachScreenshot(named: "viewer-failed")
+        XCTAssertTrue(fourth.isSelected)
+        XCTAssertTrue(app.buttons["chat-image-viewer-close"].isHittable)
+        XCTAssertFalse(share.exists)
+        XCTAssertTrue(app.staticTexts["Couldn’t load image."].exists)
+        retry.tap()
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        XCTAssertFalse(retry.exists)
+        XCTAssertTrue(fourth.isSelected)
+        XCTAssertGreaterThan(fourth.frame.width, third.frame.width)
+        self.attachScreenshot(named: "viewer-recovered")
+    }
+
+    func testFailedPageRestoresHiddenViewerControls() throws {
+        let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "album-page-controls")
+        self.launchApp(for: target, appearance: "dark", additionalArguments: [
+            "--openclaw-photo-album-fixture", "5", "--openclaw-photo-album-assistant",
+            "--openclaw-photo-album-fail-original-once",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let album = app.buttons["5 images"]
+        XCTAssertTrue(album.waitForExistence(timeout: 5))
+        album.tap()
+        let third = app.buttons["chat-image-viewer-thumbnail-2"]
+        XCTAssertTrue(third.waitForExistence(timeout: 5))
+        third.tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(third.waitForNonExistence(timeout: 4))
+        app.swipeLeft()
+        let retry = app.buttons["Try again"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertTrue(retry.isHittable)
+        XCTAssertTrue(app.buttons["chat-image-viewer-close"].isHittable)
+        XCTAssertTrue(app.buttons["chat-image-viewer-thumbnail-3"].isSelected)
+        self.attachScreenshot(named: "viewer-failed-dark-large")
+    }
+
     func testCommentSendsOnlyTheSelectedPhotoAndPreservesTheComposer() throws {
         let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "image-comment")
         self.launchApp(for: target, appearance: "light", additionalArguments: [
