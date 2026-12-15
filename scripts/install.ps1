@@ -888,8 +888,7 @@ function Install-Node {
 
 # Check for existing OpenClaw installation
 function Check-ExistingOpenClaw {
-    if ((Get-OpenClawCommandPath) -or
-        ($InstallMethod -eq "git" -and (Test-Path -LiteralPath (Join-Path $env:USERPROFILE ".local/bin/openclaw.cmd")))) {
+    if (Get-OpenClawCommandPath) {
         Write-Host "[*] Existing OpenClaw installation detected" -ForegroundColor Yellow
         return $true
     }
@@ -937,21 +936,22 @@ function Add-InstalledNodeToProcessPath {
     return $false
 }
 
-function Get-SavedWindowsPath {
-    return @(
-        [Environment]::GetEnvironmentVariable("Path", "Machine"),
-        [Environment]::GetEnvironmentVariable("Path", "User")
-    ) -join ";"
-}
-
 function Refresh-ProcessPath {
     $entries = New-Object System.Collections.Generic.List[string]
-    foreach ($entry in ("$(Get-SavedWindowsPath);$env:Path" -split ";")) {
-        if (
-            -not [string]::IsNullOrWhiteSpace($entry) -and
-            -not ($entries | Where-Object { $_ -ieq $entry })
-        ) {
-            $entries.Add($entry)
+    $pathValues = @(
+        [Environment]::GetEnvironmentVariable("Path", "Machine"),
+        [Environment]::GetEnvironmentVariable("Path", "User"),
+        $env:Path
+    )
+
+    foreach ($pathValue in $pathValues) {
+        foreach ($entry in @($pathValue -split ";")) {
+            if (
+                -not [string]::IsNullOrWhiteSpace($entry) -and
+                -not ($entries | Where-Object { $_ -ieq $entry })
+            ) {
+                $entries.Add($entry)
+            }
         }
     }
     $env:Path = $entries -join ";"
@@ -1165,17 +1165,26 @@ function Test-GitFilterSupport {
 }
 
 function Get-OpenClawCommandPath {
-    return (Resolve-CommandPath -Candidates @("openclaw.cmd", "openclaw"))
+    $openclawCmd = Get-Command openclaw.cmd -ErrorAction SilentlyContinue
+    if ($openclawCmd -and $openclawCmd.Source) {
+        return $openclawCmd.Source
+    }
+
+    $openclaw = Get-Command openclaw -ErrorAction SilentlyContinue
+    if ($openclaw -and $openclaw.Source) {
+        return $openclaw.Source
+    }
+
+    return $null
 }
 
 function Invoke-OpenClawCommand {
-    [CmdletBinding(PositionalBinding = $false)]
     param(
         [Parameter(ValueFromRemainingArguments = $true)]
-        [string[]]$Arguments,
-        [string]$CommandPath = (Get-OpenClawCommandPath)
+        [string[]]$Arguments
     )
 
+    $commandPath = Get-OpenClawCommandPath
     if (-not $commandPath) {
         throw "openclaw command not found on PATH."
     }
@@ -1849,13 +1858,13 @@ function Format-OpenClawGitWrapper {
 function Publish-TextFileAtomically {
     param(
         [string]$Path,
-        $Contents
+        [string]$Contents
     )
     $directory = Split-Path -Parent $Path
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
     $temporaryPath = Join-Path $directory (".openclaw-wrapper-" + [guid]::NewGuid().ToString("N") + ".cmd")
-    if ($Contents -is [string]) { $Contents = [Text.Encoding]::UTF8.GetBytes($Contents) }
-    [System.IO.File]::WriteAllBytes($temporaryPath, $Contents)
+    $encoding = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($temporaryPath, $Contents, $encoding)
     try {
         if (Test-Path -LiteralPath $Path) {
             # PowerShell passes $null to a .NET string parameter as "", which File.Replace rejects as a backup path.
@@ -2313,87 +2322,7 @@ function Run-Doctor {
     }
 }
 
-function Get-GatewayTaskEnabled {
-    param([string]$Checkout)
-    $taskName = $env:OPENCLAW_WINDOWS_TASK_NAME
-    $profile = $env:OPENCLAW_PROFILE
-    if ($Checkout) {
-        $probe = @'
-import path from "node:path";
-import { pathToFileURL } from "node:url";
-const root = path.resolve(process.argv[2]);
-process.argv = [process.execPath, path.join(root, "openclaw.mjs"), "config", "file", "--json"];
-const { runCli } = await import(pathToFileURL(path.join(root, "dist", "cli", "run-main.js")).href);
-await runCli(process.argv);
-const { OPENCLAW_WINDOWS_TASK_NAME: task, OPENCLAW_PROFILE: profile } = process.env;
-console.log("OPENCLAW_TASK=" + Buffer.from(JSON.stringify({ task, profile })).toString("base64"));
-'@
-        $result = @($probe | & node --input-type=module - $Checkout)
-        if ($LASTEXITCODE -ne 0 -or !$result.Count -or $result[-1] -notmatch '^OPENCLAW_TASK=([A-Za-z0-9+/]+=*)$') {
-            throw "Could not determine the Gateway task used by this checkout."
-        }
-        $selection = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Matches[1])) | ConvertFrom-Json
-        $taskName = $selection.task
-        $profile = $selection.profile
-    }
-    $taskName = ([string]$taskName).Trim()
-    if (-not $taskName) {
-        $taskName = "OpenClaw Gateway"
-        $profile = ([string]$profile).Trim()
-        if ($profile -and $profile -ine "default") {
-            $taskName += " ($profile)"
-        }
-    }
-    $scheduler = New-Object -ComObject 'Schedule.Service'
-    $scheduler.Connect()
-    $folder = $scheduler.GetFolder('\')
-    try {
-        $task = $folder.GetTask($taskName)
-    } catch {
-        if ($_.Exception.GetBaseException().HResult -in @(-2147024894, -2147024893)) { return $null }
-        throw
-    }
-    $enabled = $task.Enabled
-    if ($enabled -isnot [bool]) { throw "Scheduled Task enabled policy is unavailable." }
-    return $enabled
-}
-
-function Refresh-DisabledGatewayTask {
-    param([string]$PreviousNpmRoot)
-    $installRoot = Resolve-PhysicalDirectoryPath -Path $GitDir
-    $refresh = @'
-const path = require("node:path");
-const { pathToFileURL } = require("node:url");
-const root = path.resolve(process.argv[2]);
-const previousRoot = process.argv[3];
-process.argv = [process.execPath, path.join(root, "openclaw.mjs"), "gateway", "install", "--force"];
-import(pathToFileURL(path.join(root, "dist", "cli", "daemon-cli.js")).href)
-  .then(async ({ runInstallerDisabledGatewayRefresh }) => {
-    if (typeof runInstallerDisabledGatewayRefresh !== "function") {
-      process.exitCode = 3;
-      return;
-    }
-    if (previousRoot && await runInstallerDisabledGatewayRefresh(previousRoot) !== true) process.exitCode = 2;
-  })
-  .catch((error) => { console.error(error); process.exitCode = 1; });
-'@
-    $refresh | & node - $installRoot $PreviousNpmRoot | Out-Host
-    if ($LASTEXITCODE -eq 3) {
-        try { $enabled = Get-GatewayTaskEnabled -Checkout $installRoot } catch {
-            throw "Cannot verify the Gateway task with this checkout. Update the checkout and retry."
-        }
-        if ($enabled -eq $false) {
-            throw "This checkout cannot safely update a disabled Gateway. Leave the task disabled, update the checkout and retry."
-        }
-        return $null
-    }
-    if ($LASTEXITCODE -eq 2) { return $false }
-    if ($LASTEXITCODE -ne 0) { throw "Candidate Doctor or saved Gateway inspection failed." }
-    if ($PreviousNpmRoot) { return $true }
-}
-
 function Refresh-GatewayServiceIfLoaded {
-    param([string]$PreviousNpmRoot)
     if (-not (Get-OpenClawCommandPath)) {
         return
     }
@@ -2406,16 +2335,25 @@ function Refresh-GatewayServiceIfLoaded {
         return
     }
 
-    if ($status.service.command.startupEntryPaths) {
-        if ($PreviousNpmRoot -and $status.service.layout.packageRootReal -ine $PreviousNpmRoot) {
-            return
+    if (-not $status.service.command.startupEntryPaths) {
+        $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
+        if (-not $taskName) {
+            $taskName = "OpenClaw Gateway"
+            $profile = ([string]$env:OPENCLAW_PROFILE).Trim()
+            if ($profile -and $profile -ine "default") {
+                $taskName += " ($profile)"
+            }
         }
-    } else {
         try {
-            $checkout = if ($InstallMethod -eq "git") { $GitDir }
-            $taskEnabled = Get-GatewayTaskEnabled -Checkout $checkout
-            if ($null -eq $taskEnabled) { throw "Scheduled Task is missing." }
-            if (-not $taskEnabled) { return }
+            $scheduler = New-Object -ComObject 'Schedule.Service'
+            $scheduler.Connect()
+            $taskEnabled = $scheduler.GetFolder('\').GetTask($taskName).Enabled
+            if ($taskEnabled -isnot [bool]) {
+                throw "Scheduled Task enabled policy is unavailable."
+            }
+            if (-not $taskEnabled) {
+                return
+            }
         } catch {
             Write-Host "[!] Could not check whether the Gateway task is enabled; leaving it unchanged. $($_.Exception.Message)" -ForegroundColor Yellow
             return
@@ -2444,22 +2382,10 @@ function Refresh-GatewayServiceIfLoaded {
 }
 
 function Test-PreviousGitWrapper {
-    param([string]$Checkout)
     $wrapper = Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd"
     if (-not (Test-Path -LiteralPath $wrapper -PathType Leaf)) { return $false }
     # `openclaw update` points a Git install's wrapper at the release launcher (padded so a running cmd.exe exits cleanly).
-    if ([System.IO.File]::ReadAllText($wrapper) -notmatch '^(@echo off\r?\nnode|@goto run\r?\n@rem x*\r?\n@exit /b %errorlevel%\r?\n:run\r?\n@node) "(?<entry>[^"]+([\\/]dist[\\/]+entry\.js|[\\/]git-install[\\/]openclaw-launcher\.mjs))" %\*\r?\n?$') { return $false }
-    if (!$Checkout) { return $true }
-    $entry = $Matches.entry
-    if ($entry -ieq (Join-Path $Checkout "dist/entry.js")) { return $true }
-    if ((Split-Path -Leaf $entry) -ine "openclaw-launcher.mjs") { return $false }
-    foreach ($relative in @(".openclaw-launcher", ".git/openclaw-launcher")) {
-        $marker = Join-Path $Checkout $relative
-        if (!(Test-Path -LiteralPath $marker -PathType Leaf)) { continue }
-        $launcher = [IO.File]::ReadAllText($marker).Trim()
-        if ($launcher -and (Test-Path -LiteralPath $launcher -PathType Leaf)) { return $entry -ieq $launcher }
-    }
-    return $false
+    return ([System.IO.File]::ReadAllText($wrapper) -match '^(@echo off\r?\nnode|@goto run\r?\n@rem x*\r?\n@exit /b %errorlevel%\r?\n:run\r?\n@node) ".+([\\/]dist[\\/]+entry\.js|[\\/]git-install[\\/]openclaw-launcher\.mjs)" %\*\r?\n?$')
 }
 
 function Remove-PreviousGitWrapper {
@@ -2470,86 +2396,25 @@ function Remove-PreviousGitWrapper {
     }
 }
 
-function Get-OpenClawNpmPrefix {
-    param([string]$NpmCommand)
-    $rootOutput = @(Invoke-NpmCommand -CommandPath $NpmCommand -Arguments @("root", "-g") 2>$null)
-    if ($LASTEXITCODE -eq 0 -and $rootOutput.Count) {
-        $root = $rootOutput[-1].ToString().Trim()
-        if ((Split-Path -Leaf $root) -ieq "node_modules") { return Split-Path -Parent $root }
-    }
-}
-
-function Test-PreviousNpmBackup {
-    param([string]$Prefix)
-    $launcher = Join-Path $Prefix "node_modules/openclaw/openclaw.mjs"
-    if (!(Test-Path -LiteralPath (Split-Path -Parent $launcher) -PathType Container -ErrorAction SilentlyContinue)) { return $false }
-    foreach ($backup in Get-ChildItem -LiteralPath $Prefix -Filter ".openclaw-shim-backup-*.cmd" -File -Force -ErrorAction SilentlyContinue) {
-        if (Test-NpmOpenClawCmdShim -Path $backup.FullName -ExpectedLauncher $launcher) { return $true }
-    }
-    return $false
-}
-
-function Test-IncompleteNpmPrefix {
-    param([string]$Prefix)
-    if (-not (Test-Path -LiteralPath (Join-Path $prefix "node_modules/openclaw/package.json") -PathType Leaf)) { return $false }
-    $commands = @("openclaw", "openclaw.cmd", "openclaw.ps1")
-    $remaining = @($commands | ForEach-Object { Join-Path $prefix $_ } | Where-Object { Test-Path -LiteralPath $_ })
-    if ($remaining.Count -eq $commands.Count) { return $false }
-    if ($remaining.Count) {
-        Write-Host "[!] Git switch incomplete. Some npm command files are missing. If Git is selected and the installer saved a batch launcher here, move the listed files somewhere safe. Otherwise, restore the missing npm command files first. Retry with the same Git directory." -ForegroundColor Yellow
-        foreach ($file in $remaining) { Write-Host "  $file" }
-        Fail-Install
-        return $false
-    }
-    return Test-PreviousNpmBackup -Prefix $Prefix
-}
-
-function Assert-GitCheckoutOutsideNpm {
-    param([string]$PackageRoot, [string]$Checkout)
-    $separator = [IO.Path]::DirectorySeparatorChar
-    if ("$checkout$separator".StartsWith("$PackageRoot$separator", [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Choose a Git directory outside the npm package at $PackageRoot and retry."
-    }
-}
-
-function Resolve-PreviousNpmPrefix {
-    param([string]$NpmCommand, [string]$PackageRoot, [string]$ExpectedPrefix)
-    Assert-GitCheckoutOutsideNpm -PackageRoot $PackageRoot -Checkout (Resolve-PhysicalDirectoryPath -Path $GitDir)
+function Remove-PreviousNpmOwner {
+    param([string]$GitWrapper)
+    $npmCommand = Get-NpmCommandPath
+    $rootOutput = @(Invoke-NpmCommand -CommandPath $npmCommand -Arguments @("root", "-g") 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $rootOutput.Count -eq 0) { throw "Could not resolve the previous npm owner." }
+    $packageRoot = Join-Path $rootOutput[-1].ToString().Trim() "openclaw"
     $packageJson = Join-Path $packageRoot "package.json"
+    if (-not (Test-Path -LiteralPath $packageJson)) { return }
     $package = Get-Content -LiteralPath $packageJson -Raw | ConvertFrom-Json
     if ($package.name -ne "openclaw") { throw "Refusing to retire a package whose identity is not openclaw." }
-    $prefix = Get-OpenClawNpmPrefix -NpmCommand $NpmCommand
-    if (-not $prefix -or (Resolve-PhysicalDirectoryPath -Path $prefix) -ine $ExpectedPrefix -or
-        (Resolve-PhysicalDirectoryPath -Path (Join-Path $prefix "node_modules/openclaw")) -ine $PackageRoot) {
-        throw "The npm prefix changed before retirement; keeping the previous package."
-    }
-    return $prefix
-}
-
-function Remove-PreviousNpmOwner {
-    param([string]$GitWrapper, [string]$PackageRoot, [string]$ExpectedPrefix, [System.Collections.Generic.List[object]]$Backups)
-    $npmCommand = Get-NpmCommandPath
-    $prefix = Resolve-PreviousNpmPrefix -NpmCommand $npmCommand -PackageRoot $PackageRoot -ExpectedPrefix $ExpectedPrefix
-    $gitShimBackup = $null
-    if ((Resolve-PhysicalDirectoryPath -Path $prefix) -ieq (Resolve-PhysicalDirectoryPath -Path (Split-Path -Parent $GitWrapper))) {
-        $gitShimBackup = Start-NpmShimBackup -Path $GitWrapper -ExpectedLauncher (Join-Path $PackageRoot "openclaw.mjs")
-    }
-    try {
-        $npmBase = Join-Path $prefix "openclaw"
-        foreach ($file in @($npmBase, "$npmBase.ps1")) {
-            if (-not (Test-Path -LiteralPath $file)) { continue }
-            if (-not (Test-NpmOpenClawCompanion -Path $file -NpmBase $npmBase)) {
-                throw "Move the unrecognized command file $file aside before retrying."
-            }
-            $Backups.Add((Start-NpmShimBackup -Path $file))
-        }
-        Invoke-NpmCommand -CommandPath $npmCommand -Arguments @("uninstall", "-g", "openclaw", "--prefix", $prefix) | Out-Null
+    & $GitWrapper gateway install --force --stage-only $packageRoot | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not check or update the disabled Gateway. Keeping the npm install." }
+    $prefixOutput = @(Invoke-NpmCommand -CommandPath $npmCommand -Arguments @("config", "get", "prefix") 2>$null)
+    $npmShim = if ($prefixOutput.Count -gt 0) { Join-Path $prefixOutput[-1].ToString().Trim() "openclaw.cmd" } else { $null }
+    if ($npmShim -and [System.IO.Path]::GetFullPath($npmShim) -eq [System.IO.Path]::GetFullPath($GitWrapper)) {
+        Remove-Item -LiteralPath $packageRoot -Recurse -Force
+    } else {
+        Invoke-NpmCommand -CommandPath $npmCommand -Arguments @("uninstall", "-g", "openclaw") | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "npm could not retire the previous OpenClaw package." }
-        if (Test-Path -LiteralPath (Join-Path $prefix "node_modules/openclaw/package.json")) {
-            throw "npm left OpenClaw installed in $prefix. Check npm settings and retry."
-        }
-    } finally {
-        Restore-NpmShimBackup -Backup $gitShimBackup
     }
     Write-Host "[OK] Previous npm install retired" -ForegroundColor Green
 }
@@ -2557,16 +2422,10 @@ function Remove-PreviousNpmOwner {
 function Start-NpmShimBackup {
     param(
         [string]$Path,
-        [string]$ExpectedLauncher,
-        [switch]$KeepOriginal
+        [string]$ExpectedLauncher
     )
     $backupPath = Join-Path (Split-Path -Parent $Path) (".openclaw-shim-backup-" + [guid]::NewGuid().ToString("N"))
-    if ($Path -like "*.cmd") { $backupPath += ".cmd" }
-    if ($KeepOriginal) {
-        [System.IO.File]::Copy($Path, $backupPath)
-    } else {
-        [System.IO.File]::Move($Path, $backupPath)
-    }
+    [System.IO.File]::Move($Path, $backupPath)
     return [pscustomobject]@{ Path = $Path; BackupPath = $backupPath; ExpectedLauncher = $ExpectedLauncher }
 }
 
@@ -2586,30 +2445,6 @@ function Test-NpmOpenClawCmdShim {
     return [string]::Equals($resolvedTarget, [System.IO.Path]::GetFullPath($ExpectedLauncher), [System.StringComparison]::OrdinalIgnoreCase)
 }
 
-function Test-NpmOpenClawCompanion {
-    param([string]$Path, [string]$NpmBase)
-    if ($Path -notin @($NpmBase, "$NpmBase.ps1") -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
-    $file = Get-Item -LiteralPath $Path -Force
-    if ($file.Length -gt 16384 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
-    $text = [IO.File]::ReadAllText($Path)
-    if ($Path -ieq $NpmBase) {
-        return $text.StartsWith('#!/bin/sh') -and $text -match '(?m)^\s*exec node\s+"\$basedir/node_modules/openclaw/openclaw\.mjs" "\$@"\s*$'
-    }
-    return $text.StartsWith('#!/usr/bin/env pwsh') -and $text -match '(?m)^\s*& "node\$exe"\s+"\$basedir/node_modules/openclaw/openclaw\.mjs" \$args\s*$'
-}
-
-function Test-GitCommandAfterNpmRemoval {
-    param([string]$GitWrapper, [string]$NpmShim, [bool]$Shared)
-    $npmBase = Join-Path (Split-Path -Parent $NpmShim) "openclaw"
-    foreach ($command in (Get-Command openclaw -All -ErrorAction SilentlyContinue)) {
-        $path = $command.Source
-        if ($path -ieq $GitWrapper -or ($Shared -and $path -ieq $NpmShim)) { return $true }
-        if ($path -ieq $NpmShim) { continue }
-        if (-not (Test-NpmOpenClawCompanion -Path $path -NpmBase $npmBase)) { return $false }
-    }
-    return $false
-}
-
 function Restore-NpmShimBackup {
     param([object]$Backup)
     if (-not $Backup -or -not (Test-Path -LiteralPath $Backup.BackupPath -PathType Leaf)) { return }
@@ -2627,230 +2462,6 @@ function Complete-NpmShimBackup {
     if ($Backup -and (Test-Path -LiteralPath $Backup.BackupPath -PathType Leaf)) {
         Remove-Item -LiteralPath $Backup.BackupPath -Force
     }
-}
-
-function Switch-OpenClawToGit {
-    param([string]$CheckoutAncestor)
-    $npmShimBackup = $null
-    $shared = $false
-    $packageRoot = $null
-    $npmLookupFailed = $false
-    $switchingFromNpm = $false
-    $retry = $false
-    $previousNpmRoot = $null
-    $installedVersion = $null
-    $restoreNpm = $true
-    $gitBin = [IO.Path]::Combine($env:USERPROFILE, ".local", "bin")
-    $gitWrapper = Join-Path $gitBin "openclaw.cmd"
-    $previousGitBytes = $null
-    $newWrapper = -not (Test-Path -LiteralPath $gitWrapper)
-    try {
-        try {
-            $previousCommand = Get-OpenClawCommandPath
-            if (!$previousCommand -and (Test-PreviousGitWrapper)) { $previousCommand = $gitWrapper }
-            if ($previousCommand -and (Test-Path -LiteralPath $previousCommand -PathType Leaf)) {
-                $bin = Split-Path -Parent $previousCommand
-                $packageRoot = Join-Path $bin "node_modules/openclaw"
-            }
-            if ($packageRoot -and $previousCommand -like "*.cmd") {
-                $shared = -not $newWrapper -and (Resolve-PhysicalDirectoryPath -Path $bin) -ieq (Resolve-PhysicalDirectoryPath -Path $gitBin)
-                $npmSelected = Test-NpmOpenClawCmdShim -Path $previousCommand -ExpectedLauncher (Join-Path $packageRoot "openclaw.mjs")
-                if ($shared -and -not $npmSelected) {
-                    if (Test-Path -LiteralPath $GitDir -PathType Container) {
-                        $retry = Test-PreviousGitWrapper -Checkout (Resolve-PhysicalDirectoryPath -Path $GitDir)
-                    }
-                    if (-not (Test-Path -LiteralPath (Join-Path $packageRoot "package.json") -PathType Leaf)) {
-                        $bin = Get-OpenClawNpmPrefix -NpmCommand (Get-NpmCommandPath)
-                        if ($retry -and !$bin) { throw "npm root -g did not return a global package directory." }
-                        $packageRoot = if ($bin) { Join-Path $bin "node_modules/openclaw" }
-                        $shared = $false
-                        $retry = $retry -and (Test-IncompleteNpmPrefix -Prefix $bin)
-                        if ($script:InstallExitCode -ne 0) { return }
-                        if ($retry) { $previousCommand = Join-Path $bin "openclaw.cmd" }
-                    }
-                }
-                $switchingFromNpm = $npmSelected -or $retry
-            }
-        } catch {
-            $npmLookupFailed = $retry
-            Write-Host "[!] Could not verify an npm-to-Git switch; leaving any previous npm install untouched. $($_.Exception.Message)" -ForegroundColor Yellow
-        }
-        if ($packageRoot -and (Test-Path -LiteralPath $packageRoot -PathType Container)) {
-            try {
-                $packageRoot = Resolve-PhysicalDirectoryPath -Path $packageRoot
-                Assert-GitCheckoutOutsideNpm -PackageRoot $packageRoot -Checkout $CheckoutAncestor
-                if ($npmSelected -or $previousCommand -notlike "*.cmd") {
-                    $null = Test-IncompleteNpmPrefix -Prefix $bin
-                    if ($script:InstallExitCode -ne 0) { return }
-                }
-                if ($switchingFromNpm) {
-                    $previousNpmRoot = $packageRoot
-                    $expectedPrefix = Resolve-PhysicalDirectoryPath -Path $bin
-                    $expectedLauncher = Join-Path $bin "node_modules/openclaw/openclaw.mjs"
-                }
-            } catch {
-                Write-Host "[!] $($_.Exception.Message) Keeping the previous npm install." -ForegroundColor Red
-                Fail-Install
-                return
-            }
-        }
-        if ($previousNpmRoot -and $shared -and $npmSelected) {
-            $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher $expectedLauncher -KeepOriginal
-        } elseif (-not $newWrapper -and -not (Test-PreviousGitWrapper)) {
-            Write-Host "[!] Move the unrecognized command file $gitWrapper aside before retrying." -ForegroundColor Yellow
-            Fail-Install
-            return
-        } elseif (!$newWrapper) {
-            $previousGitBytes = [IO.File]::ReadAllBytes($gitWrapper)
-        }
-        $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
-        if (-not (Test-BooleanSuccessResult -Results $gitInstallResults)) {
-            Fail-Install
-            return
-        }
-        $env:Path = (@($gitBin) + @($env:Path -split ";" | Where-Object { $_ -ine $gitBin })) -join ";"
-
-        $mayRetireNpm = $null
-        try {
-            if ((Get-OpenClawCommandPath) -ine $gitWrapper -or -not (Invoke-OpenClawCommand --version).Trim()) {
-                throw "Git replacement failed CLI verification."
-            }
-            $processPath = $env:Path
-            try {
-                $env:Path = Get-SavedWindowsPath
-                if ($previousNpmRoot -and -not (Test-GitCommandAfterNpmRemoval -GitWrapper $gitWrapper -NpmShim $previousCommand -Shared $shared)) {
-                    throw "New terminals would not use the Git command. Check PATH before retrying."
-                }
-                if (-not (Invoke-OpenClawCommand -CommandPath $gitWrapper --version).Trim()) {
-                    throw "Git replacement failed CLI verification."
-                }
-            } finally {
-                $env:Path = $processPath
-            }
-            $previousGitBytes = $null
-            if ($npmLookupFailed) {
-                try { $prefix = Get-OpenClawNpmPrefix -NpmCommand (Get-NpmCommandPath) } catch { $prefix = $null }
-                $candidates = if ($prefix) { $prefix } else {
-                    Write-Host "[!] Could not check npm. Continuing the Git repair without removing npm." -ForegroundColor Yellow
-                    Get-NpmGlobalBinCandidates -NpmPrefix $env:npm_config_prefix
-                    foreach ($directory in ("$(Get-SavedWindowsPath);$env:Path" -split ";" | Select-Object -Unique)) {
-                        if (!$directory -or ![IO.Path]::IsPathRooted($directory)) { continue }
-                        if (Test-PreviousNpmBackup -Prefix $directory) { $directory }
-                    }
-                }
-                foreach ($candidate in $candidates) {
-                    if (!$candidate -or ![IO.Path]::IsPathRooted($candidate)) { continue }
-                    if (Test-IncompleteNpmPrefix -Prefix $candidate) {
-                        throw "Git was rebuilt, but npm cleanup is incomplete. Check that npm root -g shows $candidate, then retry with the same Git directory."
-                    }
-                    if ($script:InstallExitCode -ne 0) { return }
-                }
-            }
-            if ($previousNpmRoot) {
-                $null = Resolve-PreviousNpmPrefix -NpmCommand (Get-NpmCommandPath) -PackageRoot $previousNpmRoot -ExpectedPrefix $expectedPrefix
-            }
-            Refresh-GatewayServiceIfLoaded -PreviousNpmRoot $previousNpmRoot
-            if ($packageRoot -and (Test-Path -LiteralPath $packageRoot -PathType Container)) {
-                $mayRetireNpm = Refresh-DisabledGatewayTask -PreviousNpmRoot $previousNpmRoot
-            }
-        } catch {
-            if ($previousGitBytes -and (Test-PreviousGitWrapper -Checkout (Resolve-PhysicalDirectoryPath -Path $GitDir))) {
-                Publish-TextFileAtomically -Path $gitWrapper -Contents $previousGitBytes
-            }
-            $recovery = if ($previousNpmRoot) { " Keeping the previous npm install." } else { "" }
-            Write-Host "[!] $($_.Exception.Message)$recovery" -ForegroundColor Red
-            Fail-Install
-            return
-        }
-        if ($null -eq $mayRetireNpm) {
-            $doctorResults = @(Run-Doctor)
-            if (-not (Test-BooleanSuccessResult -Results $doctorResults)) {
-                Fail-Install
-                return
-            }
-            if ($previousNpmRoot) {
-                Write-Host "[!] This checkout cannot check Windows services. Keeping npm. Update the checkout and retry with the same npm command selected." -ForegroundColor Yellow
-                $restoreNpm = $shared -or -not $npmSelected
-            }
-        }
-
-        if ($mayRetireNpm) {
-            $backups = [System.Collections.Generic.List[object]]::new()
-            try {
-                if (-not $shared -and $npmSelected) {
-                    $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher $expectedLauncher
-                }
-                Remove-PreviousNpmOwner -PackageRoot $previousNpmRoot -ExpectedPrefix $expectedPrefix -GitWrapper $gitWrapper -Backups $backups
-                $restoreNpm = $false
-            } catch {
-                Write-Host "[!] Could not retire the previous npm install: $($_.Exception.Message)" -ForegroundColor Red
-                Fail-Install
-                $npmLauncher = Join-Path $previousNpmRoot "openclaw.mjs"
-                $oldShim = if ($npmShimBackup) { $npmShimBackup.BackupPath } else { $previousCommand }
-                $restoreNpm = $false
-                $hasLauncher = Test-Path -LiteralPath $npmLauncher -PathType Leaf
-                $hasShim = Test-NpmOpenClawCmdShim -Path $oldShim -ExpectedLauncher $expectedLauncher
-                if ($hasLauncher -and $hasShim) {
-                    try {
-                        $version = Invoke-CommandFromWindowsSafeDirectory -CommandPath $oldShim -Arguments @("--version")
-                        $restoreNpm = $LASTEXITCODE -eq 0 -and ![string]::IsNullOrWhiteSpace($version)
-                    } catch { }
-                }
-                if ($restoreNpm) {
-                    foreach ($backup in $backups) { Restore-NpmShimBackup -Backup $backup }
-                } else {
-                    Write-Host "[!] The Git wrapper is still available at $gitWrapper. Check the previous npm package and shims before retrying retirement." -ForegroundColor Yellow
-                }
-                return
-            } finally {
-                if ($npmShimBackup -and -not $restoreNpm) { $backups.Add($npmShimBackup) }
-                foreach ($backup in $backups) {
-                    if (Test-Path -LiteralPath $backup.BackupPath) {
-                        Write-Host "[i] Saved $($backup.Path) at $($backup.BackupPath). Check it for any custom settings." -ForegroundColor Cyan
-                    }
-                }
-            }
-        }
-    } finally {
-        if ($previousNpmRoot) {
-            if ($restoreNpm) {
-                if ($newWrapper -or ($shared -and $npmShimBackup)) {
-                    Remove-PreviousGitWrapper
-                }
-                Restore-NpmShimBackup -Backup $npmShimBackup
-                $npmBin = Split-Path -Parent $previousCommand
-                $env:Path = (@($npmBin) + @($env:Path -split ";" | Where-Object { $_ -ine $npmBin })) -join ";"
-            }
-        }
-    }
-
-    try {
-        $installedVersion = (Invoke-OpenClawCommand --version).Trim()
-    } catch { }
-    $selected = Get-OpenClawCommandPath
-    if (($previousNpmRoot -and -not $mayRetireNpm) -or $selected -ine $gitWrapper -or -not $installedVersion) {
-        Write-Host "Git switch incomplete. Selected command: $selected" -ForegroundColor Red
-        Write-Host "Selected version: $installedVersion" -ForegroundColor Cyan
-        Write-Host "Git checkout: $GitDir" -ForegroundColor Cyan
-        Fail-Install
-        return
-    }
-    $processPath = $env:Path
-    try {
-        $env:Path = Get-SavedWindowsPath
-        $savedCommand = Resolve-CommandPath -Candidates @("openclaw")
-    } finally {
-        $env:Path = $processPath
-    }
-    $sharedWrapper = $shared -and $savedCommand -ieq $previousCommand
-    if ($savedCommand -ine $gitWrapper -and -not $sharedWrapper) {
-        Write-Host "[!] Git switch incomplete. Check PATH so new terminals use the Git command below." -ForegroundColor Red
-        if ($savedCommand) { Write-Host "New terminals use: $savedCommand" -ForegroundColor Cyan }
-        Write-Host "Git wrapper: $gitWrapper" -ForegroundColor Cyan
-        Fail-Install
-        return
-    }
-    return $installedVersion
 }
 
 # Main installation flow
@@ -2914,33 +2525,28 @@ function Main {
     if ($InstallMethod -eq 'npm') {
         Resolve-NodePackageEngine
         if (-not (Ensure-Node)) { Fail-Install; return }
-    } else {
-        try {
-            $existing = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($GitDir)
-            while (-not (Test-Path -LiteralPath $existing -PathType Container)) {
-                $existing = Split-Path -Parent $existing
-                if (-not $existing) { throw "Cannot resolve the Git directory $GitDir." }
-            }
-            $checkoutAncestor = Resolve-PhysicalDirectoryPath -Path $existing
-            if ($checkoutAncestor -match '[\\/]node_modules[\\/]openclaw(?:[\\/]|$)') {
-                throw "Choose a Git directory outside the npm package and retry."
-            }
-        } catch {
-            Write-Host "[!] $($_.Exception.Message)" -ForegroundColor Red
-            Fail-Install
-            return
-        }
     }
 
-    $gitSwitch = $InstallMethod -eq "git" -and $isUpgrade
-    if ($gitSwitch) {
-        $installedVersion = Switch-OpenClawToGit -CheckoutAncestor $checkoutAncestor
-        if ($script:InstallExitCode -ne 0 -or -not $installedVersion) { return }
-    } elseif ($InstallMethod -eq "git") {
+    $finalGitDir = $null
+
+    # Step 2: OpenClaw
+    if ($InstallMethod -eq "git") {
+        $finalGitDir = $GitDir
         $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
         if (-not (Test-BooleanSuccessResult -Results $gitInstallResults)) {
             Fail-Install
             return
+        }
+        $hadNpmOwner = $false
+        try {
+            $npmCommand = Get-NpmCommandPath
+            if ($npmCommand) {
+                Invoke-NpmCommand -CommandPath $npmCommand -Arguments @("list", "-g", "openclaw") 2>$null | Out-Null
+                $hadNpmOwner = ($LASTEXITCODE -eq 0)
+            }
+        } catch { }
+        if ($hadNpmOwner) {
+            Remove-PreviousNpmOwner -GitWrapper (Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd")
         }
     } else {
         $hadGitWrapper = Test-PreviousGitWrapper
@@ -3001,30 +2607,29 @@ function Main {
         }
     }
 
-    if (-not $gitSwitch) {
-        if (-not (Ensure-OpenClawOnPath)) {
-            Write-Host "OpenClaw was installed, but its command is not on PATH." -ForegroundColor Yellow
-            Write-Host "Open a new terminal, then run: openclaw doctor" -ForegroundColor Cyan
+    if (-not (Ensure-OpenClawOnPath)) {
+        Write-Host "OpenClaw was installed, but its command is not on PATH." -ForegroundColor Yellow
+        Write-Host "Open a new terminal, then run: openclaw doctor" -ForegroundColor Cyan
+        Fail-Install
+        return
+    }
+
+    Refresh-GatewayServiceIfLoaded
+
+    # Step 3: Run doctor for migrations if upgrading or git install
+    if ($isUpgrade -or $InstallMethod -eq "git") {
+        $doctorResults = @(Run-Doctor)
+        if (-not (Test-BooleanSuccessResult -Results $doctorResults)) {
             Fail-Install
             return
         }
+    }
 
-        Refresh-GatewayServiceIfLoaded
-
-        if ($isUpgrade -or $InstallMethod -eq "git") {
-            $doctorResults = @(Run-Doctor)
-            if (-not (Test-BooleanSuccessResult -Results $doctorResults)) {
-                Fail-Install
-                return
-            }
-        }
-
+    $installedVersion = $null
+    try {
+        $installedVersion = (Invoke-OpenClawCommand --version 2>$null).Trim()
+    } catch {
         $installedVersion = $null
-        try {
-            $installedVersion = (Invoke-OpenClawCommand --version 2>$null).Trim()
-        } catch {
-            $installedVersion = $null
-        }
     }
     if (-not $installedVersion) {
         try {
@@ -3087,7 +2692,7 @@ function Main {
     }
 
     if ($InstallMethod -eq "git") {
-        Write-Host "Source checkout: $GitDir" -ForegroundColor Cyan
+        Write-Host "Source checkout: $finalGitDir" -ForegroundColor Cyan
         Write-Host "Wrapper: $env:USERPROFILE\\.local\\bin\\openclaw.cmd" -ForegroundColor Cyan
         Write-Host ""
     }

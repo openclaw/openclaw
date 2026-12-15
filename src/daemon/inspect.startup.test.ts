@@ -17,7 +17,6 @@ import { encodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.
 import * as probeHosts from "./gateway-service-probe-hosts.js";
 import {
   findExtraGatewayServices,
-  hasOtherWindowsServiceBindings,
   listManagedOpenClawGatewayServices,
   renderGatewayServiceCleanupHints,
 } from "./inspect.js";
@@ -665,7 +664,6 @@ it.each(["launcher", "missing launcher metadata"])(
 );
 
 describe("inventory projections", () => {
-  const npmRoot = "C:/npm/node_modules/openclaw";
   let nativeEnv: { APPDATA: string };
   beforeEach(() => {
     nativeEnv = { APPDATA: tempDirs.make("openclaw-windows-inventory-") };
@@ -679,77 +677,6 @@ describe("inventory projections", () => {
   ) => ({ ...taskSnapshot(name, executable, args), state: null });
   const expectedService = (label: string, legacy = false) =>
     expect.objectContaining({ label, marker: legacy ? "clawdbot" : "openclaw", legacy });
-
-  const blocked = (pkg = npmRoot) =>
-    hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", pkg);
-
-  it.each<[string, string, string, string?]>([
-    ["PowerShell shim", "powershell.exe", '-File ".\\openclaw.ps1" status', "C:/npm"],
-    ["PATH lookup", "cmd.exe", "/d /c openclaw status", "C:/ops"],
-    [
-      "quoted runtime",
-      "cmd.exe",
-      '/c "C:/Program Files/node.exe" C:/npm/node_modules/openclaw/dist/entry.js status',
-    ],
-    [
-      "compound command",
-      "cmd.exe",
-      "/c echo Ready && node.exe C:/npm/node_modules/openclaw/dist/entry.js status",
-    ],
-    ["CLI script", "node.exe", '"C:/npm/node_modules/openclaw/openclaw.mjs" status'],
-    [
-      "relative input",
-      "node.exe",
-      "--env-file ../npm/node_modules/openclaw/worker.env report.mjs",
-      "C:/ops",
-    ],
-    [
-      "preload",
-      "node.exe",
-      "--require C:/npm/node_modules/openclaw/package.json C:/ops/report.mjs",
-    ],
-    ["task directory", "node.exe", "C:/ops/report.mjs", npmRoot],
-  ])("keeps npm for a separate task using a %s", async (_, exe, args, workingDirectory = "") => {
-    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
-      task("Nightly", [{ ...action(exe, args), workingDirectory }]),
-    ]);
-    await expect(blocked()).resolves.toBe(true);
-    await expect(
-      discoverManagedGatewayBindings(environment(), { requireComplete: true }),
-    ).resolves.toEqual([]);
-  });
-
-  it.each([
-    'start "/d" /min "C:/npm/openclaw.cmd" status',
-    '@echo Checking & call "C:/npm/openclaw.cmd" status',
-    'cd /d "C:/npm/node_modules/openclaw"\r\nbun .\\dist\\entry.js --version',
-  ])("keeps npm without managing the Startup batch file %s", async (command) => {
-    const file = path.join(path.dirname(resolveStartupEntryPath(environment())), "check.bat");
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, command);
-    await expect(blocked()).resolves.toBe(true);
-    await expect(
-      discoverManagedGatewayBindings(environment(), { requireComplete: true }),
-    ).resolves.toEqual([]);
-    await expect(fs.readFile(file, "utf8")).resolves.toBe(command);
-  });
-
-  it("distinguishes a junction to npm from an unrelated Startup command", async () => {
-    const file = path.join(path.dirname(resolveStartupEntryPath(environment())), "check.bat");
-    const alias = path.resolve(root, "alias");
-    const pkg = path.resolve(root, "npm", "node_modules", "openclaw");
-    await fs.mkdir(pkg, { recursive: true });
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.symlink(pkg, alias, "junction");
-    const physical = await fs.realpath(pkg);
-    await fs.writeFile(
-      file,
-      'echo OpenClaw ^& tools\r\n@rem call "C:/npm/openclaw.cmd"\r\ncall "C:/git/openclaw.cmd" status',
-    );
-    await expect(blocked(physical)).resolves.toBe(false);
-    await fs.writeFile(file, 'cd /d "' + alias + '"\r\nnode .\\dist\\entry.js --version');
-    await expect(blocked(physical)).resolves.toBe(true);
-  });
 
   it("skips Scheduled Task queries unless deep mode is enabled", async () => {
     await expect(findExtraGatewayServices({})).resolves.toEqual({ services: [], errors: [] });

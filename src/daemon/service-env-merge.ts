@@ -47,7 +47,7 @@ export function resolveWindowsServiceCommandProfile(
   };
 }
 
-export function projectWindowsServiceEnv(
+function projectWindowsServiceEnv(
   ...sources: Array<GatewayServiceEnv | undefined>
 ): GatewayServiceEnv {
   return Object.fromEntries(

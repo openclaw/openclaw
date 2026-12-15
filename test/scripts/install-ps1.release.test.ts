@@ -193,18 +193,49 @@ describe("install.ps1 failure handling", () => {
   const installerFixture = (...lines: string[]) =>
     [scriptWithoutEntryPoint, "", ...lines, ""].join("\n");
   const cases: Record<string, string> = {
+    "disabled-gateway-npm-retirement": installerFixture(
+      String.raw`
+$modules = Join-Path $script:InstallerTempDirectory ([guid]::NewGuid().ToString('N'))
+$fixtureRoot = Join-Path $modules 'openclaw'
+$script:Removed = $false
+function Get-NpmCommandPath { return 'npm' }
+function Invoke-NpmCommand {
+    param($CommandPath, $Arguments)
+    $global:LASTEXITCODE = 0
+    switch ($Arguments[0]) {
+        'root' { return $modules }
+        'config' { return $modules }
+        'uninstall' { $script:Removed = $true }
+    }
+}
+function Invoke-GitCli {
+    if ($script:Removed -or ($args -join ' ') -ne "gateway install --force --stage-only $fixtureRoot") { throw 'Unexpected Gateway activation or late refresh' }
+    $global:LASTEXITCODE = $script:StageExit
+}
+try {
+    [IO.Directory]::CreateDirectory($fixtureRoot) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $fixtureRoot 'package.json'), '{"name":"openclaw"}')
+    $script:StageExit = 1
+    try { Remove-PreviousNpmOwner 'Invoke-GitCli' } catch { if ($_.Exception.Message -notlike '*Keeping the npm install*') { throw } }
+    if ($script:Removed) { throw 'Removed npm despite a failed disabled Gateway refresh' }
+    $script:StageExit = 0
+    Remove-PreviousNpmOwner 'Invoke-GitCli'
+    if (!$script:Removed) { throw 'Did not retire npm after staging' }
+} finally { Remove-Item $modules -Recurse -Force }
+`,
+    ),
     "disabled-scheduled-task-policy": installerFixture(
       String.raw`
 $InstallMethod = 'git'
-$GitDir = Join-Path $script:InstallerTempDirectory ([guid]::NewGuid().ToString('N'))
+$GitDir = $script:InstallerTempDirectory
 $NoOnboard = $true
 function Check-ExistingOpenClaw { return $true }
 function Install-OpenClawFromGit { $script:Installed = $true; return $true }
 function Get-NpmCommandPath { throw 'no previous npm owner' }
 function Ensure-OpenClawOnPath { return $true }
-function Resolve-CommandPath { return $gitWrapper }
+function Get-OpenClawCommandPath { return 'openclaw' }
 function Invoke-OpenClawCommand {
-    $command = if ($args[0] -eq '-CommandPath') { $args[2] } else { $args -join ' ' }
+    $command = $args -join ' '
     switch ($command) {
         'daemon status --json' { return (@{ service = @{ loaded = $true; runtime = @{ state = $script:State }; command = @{ startupEntryPaths = $script:StartupEntryPaths } }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
         'gateway install --force --port 19437' { $script:Enabled = $true }
@@ -254,204 +285,26 @@ $scenarios = @(
 $previousProfile = $env:OPENCLAW_PROFILE
 $previousTaskName = $env:OPENCLAW_WINDOWS_TASK_NAME
 try {
-    $cli = Join-Path $GitDir 'dist/cli'
-    [IO.Directory]::CreateDirectory($cli) | Out-Null
-    [IO.File]::WriteAllText((Join-Path $GitDir 'package.json'), '{"type":"module"}')
-    [IO.File]::WriteAllText((Join-Path $cli 'daemon-cli.js'), 'export {}')
-    [IO.File]::WriteAllText((Join-Path $cli 'run-main.js'), 'export function runCli() { process.loadEnvFile(new URL("../../.env", import.meta.url)) }')
-    [IO.File]::WriteAllText((Join-Path $GitDir '.env'), '')
     foreach ($scenario in $scenarios) {
-        $script:InstallExitCode = 0
         $env:OPENCLAW_PROFILE = $scenario.profile
         $env:OPENCLAW_WINDOWS_TASK_NAME = $scenario.taskName
         $script:ExpectedTask = $scenario.expectedTask
         $script:SelectedTask = $null
         $script:ProbeError = $scenario.probeError
-        $script:StartupEntryPaths = @(if ($scenario.startup) { 'C:\Users\fixture\Startup\gateway.cmd' })
+        $script:StartupEntryPaths = if ($scenario.startup) { @('C:\Users\fixture\Startup\gateway.cmd') } else { @() }
         $script:Enabled = $scenario.enabled
         $script:State = $scenario.state
         $script:Installed = $script:Migrated = $script:Ready = $false
         $output = Main 6>&1 | Out-String
         if (-not $scenario.activate -and ($script:Enabled -ne $scenario.enabled -or $script:State -ne $scenario.state)) { throw 'Installer changed the disabled task policy or activity' }
         if ($script:SelectedTask -cne $scenario.expectedTask) { throw 'Installer did not inspect the selected task' }
-        if ($script:InstallExitCode -ne 0) { throw 'Best-effort service refresh failed the installation' }
         if (-not $script:Installed -or -not $script:Migrated) { throw 'Installer skipped the upgrade or Doctor' }
         if ($script:Ready -ne [bool]$scenario.activate) { throw 'Installer skipped enabled-task readiness or activated a disabled task' }
         if (($scenario.probeError -or $null -eq $scenario.enabled) -and $output -notmatch 'leaving it unchanged') { throw 'Installer hid the task inspection failure' }
     }
-    $script:ExpectedTask = 'Gateway from dotenv'
-    $script:Enabled = $false
-    $env:OPENCLAW_WINDOWS_TASK_NAME = $null
-    [IO.File]::WriteAllText((Join-Path $GitDir '.env'), "OPENCLAW_WINDOWS_TASK_NAME=$script:ExpectedTask")
-    $script:StartupEntryPaths = @()
-    $null = Main
-    if ($script:SelectedTask -cne $script:ExpectedTask -or $script:Enabled) { throw 'Git refresh missed the dotenv task' }
-    $script:SelectedTask = $null
-    $blocked = $false
-    try { $null = Refresh-DisabledGatewayTask -PreviousNpmRoot $GitDir } catch { $blocked = $_ -match 'disabled Gateway' }
-    if (!$blocked -or $script:SelectedTask -cne $script:ExpectedTask) { throw 'Legacy Doctor missed the dotenv task' }
 } finally {
-    Remove-Item -LiteralPath $GitDir -Recurse -Force
     $env:OPENCLAW_PROFILE = $previousProfile
     $env:OPENCLAW_WINDOWS_TASK_NAME = $previousTaskName
-}
-
-`,
-    ),
-    "retained-npm-same-terminal-retry": installerFixture(
-      String.raw`
-$InstallMethod = 'git'
-$NoGitUpdate = $NoOnboard = $true
-$root = Join-Path $script:InstallerTempDirectory ('npm-retry-' + [guid]::NewGuid().ToString('N'))
-$oldProfile = $env:USERPROFILE
-$oldPath = $env:Path
-function Get-SavedWindowsPath { return "$gitBin;$prefix" }
-function Get-NpmCommandPath { return 'npm' }
-function Install-OpenClawFromGit {
-    [IO.File]::WriteAllText($gitWrapper, (Format-OpenClawGitWrapper -EntryPath $entry))
-    return $true
-}
-function Invoke-OpenClawCommand {
-    if ($args[-1] -eq '--version') {
-        if ($layout -eq 'verification' -and $args[0] -eq '-CommandPath' -and $env:Path -eq (Get-SavedWindowsPath)) { throw 'Cannot run Git in a new terminal' }
-        return 'fixture-version'
-    }
-    switch ($args -join ' ') {
-        'daemon status --json' { return '{"service":{"loaded":false}}' }
-        'doctor --fix --non-interactive' { $script:DoctorRan = $true }
-        default { throw "Unexpected CLI command $args" }
-    }
-}
-function Get-GatewayTaskEnabled { return $null }
-function node {
-    $input | Out-Null
-    $global:LASTEXITCODE = 0
-    if ($script:Legacy) { $global:LASTEXITCODE = 3; return }
-    if ($args[2]) { $script:Checked = $args[2] }
-    if ($script:Refuse) { $global:LASTEXITCODE = 2 }
-}
-function Invoke-NpmCommand {
-    param([string]$CommandPath, [string[]]$Arguments)
-    $global:LASTEXITCODE = 0
-    if (($Arguments -join ' ') -eq 'root -g') { return Join-Path $owner node_modules }
-    if ($script:FailRemoval -and $Arguments[0] -eq 'uninstall') {
-        if ($layout -eq 'separate' -and (Test-Path $cmd)) { Remove-Item -LiteralPath $cmd }
-        $script:RemovalAttempted = $true
-        $global:LASTEXITCODE = 17
-        return
-    }
-    if (($Arguments -join ' ') -ne "uninstall -g openclaw --prefix $prefix" -or $script:Checked -ne $package) {
-        throw 'Uninstall without service inspection of the selected npm package'
-    }
-    Remove-Item -LiteralPath $package -Recurse -Force
-}
-if ($env:OS -ne 'Windows_NT') {
-    function Get-Command {
-        param([string]$Name, [switch]$All)
-        if ($Name -eq 'openclaw') { $Name = 'openclaw.cmd' }
-        $original = $env:PATH
-        try {
-            $env:PATH = $env:Path.Replace(';', ':')
-            foreach ($bin in $env:Path.Split(';')) {
-                $file = Join-Path $bin $Name
-                if (Test-Path -LiteralPath $file -PathType Leaf) { [IO.File]::SetUnixFileMode($file, [IO.UnixFileMode]493) }
-            }
-            Microsoft.PowerShell.Core\Get-Command $Name -All:$All -ErrorAction SilentlyContinue
-        } finally { $env:PATH = $original }
-    }
-    function Invoke-CommandFromWindowsSafeDirectory { $global:LASTEXITCODE = 42 }
-}
-try {
-    foreach ($layout in @('legacy', 'linked-package', 'verification', 'coexisting', 'shared', 'separate')) {
-        $env:Path = $oldPath
-        $env:USERPROFILE = Join-Path $root $layout
-        $gitBin = Join-Path $env:USERPROFILE '.local/bin'
-        $gitWrapper = Join-Path $gitBin 'openclaw.cmd'
-        $prefix = if ($layout -eq 'shared') { $gitBin } else { Join-Path $env:USERPROFILE 'npm' }
-        $package = Join-Path $prefix 'node_modules/openclaw'
-        $owner = $prefix
-        $GitDir = Join-Path $env:USERPROFILE 'checkout'
-        $entry = Join-Path $GitDir 'dist/entry.js'
-        New-Item -ItemType Directory -Force -Path $package, $gitBin, (Split-Path $entry) | Out-Null
-        [IO.File]::WriteAllText($entry, 'candidate')
-        [IO.File]::WriteAllText((Join-Path $package 'package.json'), '{"name":"openclaw"}')
-        [IO.File]::WriteAllText((Join-Path $package 'openclaw.mjs'), 'process.exit(42)')
-        $cmd = Join-Path $prefix 'openclaw.cmd'
-        $ps1 = Join-Path $prefix 'openclaw.ps1'
-        $sh = Join-Path $prefix 'openclaw'
-        $crlf = [string][char]13 + [char]10
-        $batch = @('@ECHO off','GOTO start',':start','"%~dp0node.exe" "%~dp0\node_modules\openclaw\openclaw.mjs" %*','') -join $crlf
-        [IO.File]::WriteAllText($cmd, $batch)
-        [IO.File]::WriteAllText($ps1, (@('#!/usr/bin/env pwsh', '$env:OPENCLAW_PROFILE = "work"', '& "node$exe" "$basedir/node_modules/openclaw/openclaw.mjs" $args') -join $crlf))
-        [IO.File]::WriteAllText($sh, '#!/bin/sh' + $crlf + 'exec node "$basedir/node_modules/openclaw/openclaw.mjs" "$@"')
-        if ($env:OS -eq 'Windows_NT') { Copy-Item (Microsoft.PowerShell.Core\Get-Command node.exe).Source (Join-Path $prefix 'node.exe') }
-        $env:Path = $prefix
-        $script:InstallExitCode = 0
-        $script:Checked = $null
-        $script:RemovalAttempted = $script:DoctorRan = $false
-        $script:Legacy = $layout -eq 'legacy'
-        $script:FailRemoval = $layout -in @('shared','separate')
-        if ($layout -eq 'linked-package') {
-            $owner = Join-Path $env:USERPROFILE 'other'
-            $type = if ($env:OS -eq 'Windows_NT') { 'Junction' } else { 'SymbolicLink' }
-            New-Item -ItemType Directory -Path $owner | Out-Null
-            New-Item -ItemType $type -Path (Join-Path $owner node_modules) -Target (Split-Path $package) | Out-Null
-        }
-        if ($layout -eq 'verification') {
-            $previous = Format-OpenClawGitWrapper -EntryPath (Join-Path $root 'original/dist/entry.js')
-            [IO.File]::WriteAllText($gitWrapper, $previous)
-        }
-        if ($layout -eq 'coexisting') {
-            Install-OpenClawFromGit | Out-Null
-            Remove-Item -LiteralPath $ps1, $sh, $cmd
-            $env:Path = Get-SavedWindowsPath
-            $null = Main
-            if ($script:InstallExitCode -or $script:Checked -or !(Test-Path $package)) { throw 'Git repair attempted to retire an independent npm installation' }
-            continue
-        }
-        $originalHashes = @(Get-FileHash -LiteralPath $cmd, $ps1, $sh | ForEach-Object Hash)
-        if ($layout -eq 'shared') {
-            $script:Refuse = $true
-            $null = Main
-            $retained = @(Get-FileHash -LiteralPath $cmd, $ps1, $sh | ForEach-Object Hash)
-            if ($script:InstallExitCode -ne 1 -or !$script:Checked -or $script:RemovalAttempted -or (Compare-Object $originalHashes $retained)) { throw 'Service refusal lost the npm launchers or attempted removal' }
-            $script:Refuse = $false
-            $script:InstallExitCode = 0
-        }
-        $output = Main 6>&1 | Out-String -Width 4096
-        if ($layout -in @('linked-package', 'verification') -and $script:Checked) { throw 'Refusal happened after service migration' }
-        if ($layout -eq 'verification' -and ($output -notmatch 'Cannot run Git in a new terminal' -or [IO.File]::ReadAllText($gitWrapper) -cne $previous)) { throw 'Failed verification displaced the working Git wrapper' }
-        if ($script:InstallExitCode -ne 1 -or $output -match 'installed successfully|Upgrade complete' -or !(Test-Path $package)) { throw "Incomplete $layout switch reported success or removed npm" }
-        if ($layout -in @('linked-package','verification')) {
-            if ([IO.File]::ReadAllText($cmd) -cne $batch) { throw 'Refusal changed npm' }
-            continue
-        }
-        if ($script:Legacy) {
-            if (!$script:DoctorRan -or $output -notmatch 'Update the checkout and retry') { throw 'Missing legacy fallback or retry advice' }
-            $env:Path = $prefix
-        } else {
-            if (!$script:RemovalAttempted) { throw 'Fixture did not reach npm uninstall' }
-            $env:Path = Get-SavedWindowsPath
-            if ((Get-Command openclaw).Source -ne $gitWrapper -or (Test-Path $ps1)) { throw 'Failed npm removal left a broken command ahead of Git' }
-            $backups = @(Get-ChildItem -LiteralPath $prefix -Force -Filter '.openclaw-shim-backup-*')
-            foreach ($backup in $backups) {
-                if (!$output.Contains($backup.FullName)) { throw 'Missing launcher backup path' }
-            }
-        }
-        $script:Legacy = $script:FailRemoval = $false
-        $script:Checked = $null
-        $script:InstallExitCode = 0
-        $null = Main
-        if ($script:InstallExitCode -or $script:Checked -ne $package -or (Test-Path $package) -or (Get-OpenClawCommandPath) -ne $gitWrapper) { throw "Retry did not finish $layout switch" }
-        if ($layout -ne 'legacy') {
-            $savedHashes = @(Get-FileHash -LiteralPath $backups.FullName | ForEach-Object Hash)
-            if ($savedHashes.Count -ne 3 -or (Compare-Object $originalHashes $savedHashes)) { throw 'Retry lost original launcher bytes' }
-        }
-    }
-} finally {
-    $env:USERPROFILE = $oldProfile
-    $env:Path = $oldPath
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 `,

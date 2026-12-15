@@ -16,14 +16,9 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
-import {
-  POSIX_SHELL_WRAPPERS,
-  extractShellWrapperInlineCommand,
-} from "../infra/shell-wrapper-resolution.js";
+import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
-import { splitArgsPreservingQuotes } from "./arg-split.js";
-import { parseCmdScriptCommandLine, stripTrailingCmdRedirections } from "./cmd-argv.js";
 import { parseCmdSetAssignment } from "./cmd-set.js";
 import {
   GATEWAY_SERVICE_KIND,
@@ -236,7 +231,7 @@ export type WindowsRecoveryTaskInspection =
   | { status: "deadline" }
   | { status: "none" };
 
-export function isLocalAbsolutePath(executable: string): boolean {
+function isLocalAbsolutePath(executable: string): boolean {
   if (/[%\r\n"]/.test(executable) || executable.startsWith("\\\\") || executable.startsWith("//")) {
     return false;
   }
@@ -287,136 +282,7 @@ export async function classifyWindowsRecoveryTask(
   return { status: "missing", path: missingPath };
 }
 
-function isOpenClawWindowsShim(file: string): boolean {
-  const { base, root } = path.win32.parse(file);
-  return /^openclaw(?:\.(?:cmd|ps1))?$/iu.test(base) && !/[":]/u.test(file.slice(root.length));
-}
-
-function hasUnverifiedCmdReference(text: string): boolean {
-  if (!/openclaw/iu.test(text)) {
-    return false;
-  }
-  const unescaped = text.replace(/"[^"]*"|\^./gu, (part) => (part.startsWith("^") ? "_" : part));
-  return stripTrailingCmdRedirections(unescaped) === null;
-}
-
-export function detectWindowsServiceExecutionMarker(
-  args: string[],
-  cwd?: string,
-  npmCommands?: Set<string>,
-  rawCommand?: string,
-): Marker | null {
-  let commandArgs = args;
-  if (npmCommands) {
-    let argv = args[0]?.toLowerCase() === "call" ? args.slice(1) : args;
-    let startDirectory: string | undefined;
-    const unwrapStart = (raw?: string) => {
-      if (!/^@?start$/iu.test(argv[0] ?? "")) {
-        return;
-      }
-      const words = raw?.replace(/^@?call\s+/iu, "").match(/"[^"]*"|\S+/gu);
-      let title = false;
-      let index = 1;
-      for (; index < argv.length; index++) {
-        const option = words?.[index] ?? argv[index]!;
-        if (!title && (!option || option.startsWith('"'))) {
-          title = true;
-        } else if (!option.startsWith("/")) {
-          break;
-        } else if (/^\/d$/iu.test(option)) {
-          startDirectory = argv[++index];
-        } else if (/^\/(?:node|affinity|machine)$/iu.test(option)) {
-          index++;
-        }
-      }
-      argv = argv.slice(index);
-      commandArgs = argv;
-    };
-    unwrapStart(rawCommand);
-    const file = argv[0];
-    const cmd = file && /^cmd(?:\.exe)?$/iu.test(path.win32.basename(file));
-    const inline = extractShellWrapperInlineCommand(
-      cmd && file && rawCommand ? [file, ...rawCommand.trim().split(/[ \t]/u)] : argv,
-    );
-    if (inline) {
-      const invocation = /^@?(?:call|&)\s+/iu;
-      let command = inline;
-      if (cmd && command.startsWith('"')) {
-        const end = command.lastIndexOf('"');
-        const options = argv.slice(
-          1,
-          argv.findIndex((arg) => /^[/-][ck]$/iu.test(arg)),
-        );
-        const strip = options.some((arg) => /^\/s$/iu.test(arg));
-        const inner = command.slice(1, end);
-        const quotedPath =
-          isOpenClawWindowsShim(inner) ||
-          (/\.(?:exe|com|cmd|bat)$/iu.test(inner) &&
-            !/[":]/u.test(inner.slice(path.win32.parse(inner).root.length)));
-        if (end > 0 && (strip || invocation.test(inner) || !quotedPath)) {
-          command = inner + command.slice(end + 1);
-        }
-      }
-      if (cmd && hasUnverifiedCmdReference(command)) {
-        return "openclaw";
-      }
-      command = command.replace(invocation, "");
-      argv =
-        path.win32.isAbsolute(command) && isOpenClawWindowsShim(command)
-          ? [command]
-          : splitArgsPreservingQuotes(command, { quoteChars: ['"', "'"] });
-      if (cmd) {
-        unwrapStart(command);
-      }
-    }
-    const { position, runtimeCwd, operands, inputFiles } = resolveRuntimeScriptPosition(argv);
-    const resolveFrom = (value: string, base?: string | null) =>
-      base && isLocalAbsolutePath(base) && !path.win32.isAbsolute(value)
-        ? path.win32.resolve(base, value)
-        : value;
-    const workingDirectory = startDirectory ? resolveFrom(startDirectory, cwd) : cwd;
-    const directory =
-      runtimeCwd === undefined
-        ? workingDirectory
-        : runtimeCwd && resolveFrom(runtimeCwd, workingDirectory);
-    const collect = (value?: string | null) => {
-      if (value && (isLocalAbsolutePath(value) || /openclaw/iu.test(value))) {
-        npmCommands.add(value);
-      }
-    };
-    collect(cwd);
-    collect(workingDirectory);
-    if (runtimeCwd) {
-      collect(directory);
-    }
-    for (const executable of [file, argv[0]]) {
-      if (executable && /[\\/]/u.test(executable)) {
-        collect(resolveFrom(executable, workingDirectory));
-      }
-    }
-    if (commandArgs !== args && /^echo$/iu.test(argv[0] ?? "")) {
-      return null;
-    }
-    for (const value of inputFiles) {
-      collect(resolveFrom(value, directory));
-    }
-    for (const { value } of operands) {
-      collect(resolveFrom(value, directory));
-    }
-    if (typeof position === "number") {
-      commandArgs = argv.slice(position + 1);
-      if (inline || !hasGatewaySubcommandArg(argv)) {
-        collect(resolveFrom(argv[position]!, directory));
-      }
-    } else if (argv[0] && isOpenClawWindowsShim(argv[0])) {
-      const entry = /[\\/]/u.test(argv[0]) ? resolveFrom(argv[0], directory) : argv[0];
-      npmCommands.add(
-        isLocalAbsolutePath(entry)
-          ? path.join(path.win32.dirname(entry), "node_modules", "openclaw")
-          : entry,
-      );
-    }
-  }
+export function detectWindowsServiceExecutionMarker(args: string[], cwd?: string): Marker | null {
   if (
     classifyOpenClawArgv(args, { command: "gateway", cwd }).kind === "openclaw" ||
     classifyOpenClawArgv(args, { command: "node", cwd }).kind === "openclaw"
@@ -428,62 +294,23 @@ export function detectWindowsServiceExecutionMarker(
     return "clawdbot";
   }
   return command.includes("openclaw") &&
-    commandArgs.some((arg) => /^(?:gateway|node)$/.test(normalizeLowercaseStringOrEmpty(arg)))
+    args.some((arg) => /^(?:gateway|node)$/.test(normalizeLowercaseStringOrEmpty(arg)))
     ? "openclaw"
     : null;
 }
 
-export function detectLauncherGatewayMarker(
-  contents: string,
-  npmCommands?: Set<string>,
-): Marker | null {
+export function detectLauncherGatewayMarker(contents: string): Marker | null {
   const environment: Record<string, string> = {};
-  let cwd: string | undefined;
   for (const line of contents.split(/\r?\n/)) {
-    const text = npmCommands ? line.trimStart().replace(/^@+\s*/u, "") : line.trimStart();
-    const command = normalizeLowercaseStringOrEmpty(text);
-    if (npmCommands && hasUnverifiedCmdReference(text)) {
-      return "openclaw";
-    }
+    const command = normalizeLowercaseStringOrEmpty(line);
     if (command.startsWith("set ")) {
-      const assignment = parseCmdSetAssignment(text.slice(4), true);
+      const assignment = parseCmdSetAssignment(line.trimStart().slice(4), true);
       if (assignment) {
         environment[assignment.key] = assignment.value;
       }
       continue;
     }
-    if (/^(?:#|;|'|rem\s)/.test(command) || (npmCommands && /^(?:::|echo\s)/.test(command))) {
-      continue;
-    }
-    if (npmCommands && /^(?:cd|chdir)\s/u.test(command)) {
-      const directoryCommand = text.trimEnd();
-      const args = parseCmdScriptCommandLine(directoryCommand);
-      const changeDrive = args[1]?.toLowerCase() === "/d";
-      const index = changeDrive ? 2 : 1;
-      const target = args[index];
-      if (
-        target &&
-        args.length === index + 1 &&
-        stripTrailingCmdRedirections(directoryCommand) === directoryCommand
-      ) {
-        const next = cwd && isLocalAbsolutePath(cwd) ? path.win32.resolve(cwd, target) : target;
-        if (changeDrive || !cwd || !path.win32.isAbsolute(path.win32.relative(cwd, next))) {
-          cwd = next;
-        }
-        continue;
-      }
-    }
-    if (npmCommands) {
-      const args = splitArgsPreservingQuotes(text, { escapeMode: "backslash-quote-only" });
-      const marker = detectWindowsServiceExecutionMarker(args, cwd, npmCommands, text);
-      if (marker && (command.includes("node") || command.includes("openclaw"))) {
-        return marker;
-      }
-      if (args[0]?.toLowerCase() === "start") {
-        continue;
-      }
-    }
-    if (!command.includes("gateway")) {
+    if (/^(?:#|;|'|rem\s)/.test(command) || !command.includes("gateway")) {
       continue;
     }
     const marker = EXTRA_MARKERS.find((candidate) => command.includes(candidate));

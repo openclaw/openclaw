@@ -62,7 +62,6 @@ const RUNTIME_BOOLEAN_OPTIONS = new Set([
 export function resolveRuntimeScriptPosition(args: readonly string[]): {
   position: number | { kind: "not-runtime" | "other" } | { kind: "unclassified"; reason: string };
   operands: Array<{ value: string; module: boolean }>;
-  inputFiles: string[];
   sourceIndices: number[];
   runtimeCwd?: string | null;
 } {
@@ -74,10 +73,9 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
   let runtimeCwd: string | null | undefined;
   let pendingSubcommand: "run" | "watch" | undefined = bun ? "run" : tsx ? "watch" : undefined;
   let unresolved: { kind: "unclassified"; reason: string } | undefined;
-  const inputFiles: string[] = [];
   const sourceIndices: number[] = [];
   if (!isNodeRuntime(executable) && !bun && !tsx) {
-    return { position: { kind: "not-runtime" }, operands, inputFiles, sourceIndices };
+    return { position: { kind: "not-runtime" }, operands, sourceIndices };
   }
   for (let index = 1; index < args.length; index++) {
     const arg = args[index]!;
@@ -86,7 +84,6 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
         return {
           position: sourceIndices.length === 0 && args[index + 1] ? index + 1 : { kind: "other" },
           operands,
-          inputFiles,
           sourceIndices,
           runtimeCwd,
         };
@@ -107,17 +104,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
       operands.push({ value: arg.slice(2), module: true });
     } else if (RUNTIME_VALUE_OPTIONS.has(option)) {
       const value = equals < 0 ? (args[++index] ?? "") : arg.slice(equals + 1);
-      if (
-        [
-          "--env-file",
-          "--env-file-if-exists",
-          "--tsconfig",
-          "--icu-data-dir",
-          "--openssl-config",
-        ].includes(option)
-      ) {
-        inputFiles.push(value);
-      } else if (option === "--cwd") {
+      if (option === "--cwd") {
         runtimeCwd = bun && runtimeCwd === undefined ? value : null;
       }
       const builtinReporter =
@@ -146,7 +133,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
       pendingSubcommand = undefined;
     } else if (sourceIndices.length === 0) {
       if (!unresolved) {
-        return { position: index, operands, inputFiles, sourceIndices, runtimeCwd };
+        return { position: index, operands, sourceIndices, runtimeCwd };
       }
       pendingSubcommand = undefined;
       operands.push({ value: arg, module: false });
@@ -157,7 +144,6 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
   return {
     position: unresolved ?? { kind: "other" },
     operands,
-    inputFiles,
     sourceIndices: unresolved ? [] : sourceIndices,
   };
 }

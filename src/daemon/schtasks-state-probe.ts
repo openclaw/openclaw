@@ -168,7 +168,6 @@ function queryTaskScheduler(
 export function probeScheduledTaskUpdateAccess(
   taskName: string,
   timeoutMs?: number,
-  options?: { requireCallerPrincipal: boolean },
 ):
   | { status: "allowed" | "elevation-required" }
   | Exclude<ScheduledTaskStateProbe, { status: "found" }> {
@@ -189,13 +188,6 @@ export function probeScheduledTaskUpdateAccess(
     return {
       status: "unknown",
       detail: "Scheduled Task access check returned invalid facts.",
-      diagnostic: { kind: "invalid-response" },
-    };
-  }
-  if (options?.requireCallerPrincipal && taskUserSid !== callerSid) {
-    return {
-      status: "unknown",
-      detail: "Scheduled Task principal does not match the current user.",
       diagnostic: { kind: "invalid-response" },
     };
   }

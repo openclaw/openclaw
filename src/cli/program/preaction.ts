@@ -133,7 +133,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
     const refreshService =
       (primary === "gateway" || primary === "daemon") &&
       secondary === "install" &&
-      options.stageOnly !== true &&
+      !options.stageOnly &&
       (options.force === true || inheritOptionFromParent<boolean>(actionCommand, "force") === true);
     await runStateStoreGuard(commandPath);
     if (startupPolicy.skipConfigGuard) {
