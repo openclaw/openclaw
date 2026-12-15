@@ -99,7 +99,9 @@ export function startSessionsSendReplyFlow(
                 idempotencyKey,
                 inputProvenance,
                 deliver: false,
-                sourceReplyDeliveryMode: "message_tool_only",
+                sourceReplyDeliveryMode: params.requester?.orchestratorWorker
+                  ? "automatic"
+                  : "message_tool_only",
                 channel: params.requesterOrigin?.channel ?? INTERNAL_MESSAGE_CHANNEL,
                 accountId: params.requesterOrigin?.accountId,
                 to: params.requesterOrigin?.to,

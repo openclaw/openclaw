@@ -244,6 +244,31 @@ describe("child followup requester continuation", () => {
     });
   });
 
+  it("uses normal final text for a worker review without sending the notice to the channel", async () => {
+    const { completion, runId, released } = await inRun("original", () => prepareCompletion());
+    fixture.callGateway.mockImplementation(async (rpc) => ({
+      runId: rpc.params.idempotencyKey,
+      status: "ok",
+      inputProcessingCompleted: true,
+    }));
+    await startSessionsSendReplyFlow({
+      ...replyDefaults,
+      completion,
+      runId,
+      callGateway: callAgentToolGatewayRequest,
+      requester: {
+        ...requester,
+        orchestratorWorker: { agentId: "main", sessionKey: CHILD, sessionId: "worker" },
+      },
+      reply: visibleReply("Worker result"),
+    });
+    await released.promise;
+    expect(fixture.callGateway.mock.calls[0]?.[0].params).toMatchObject({
+      deliver: false,
+      sourceReplyDeliveryMode: "automatic",
+    });
+  });
+
   it("retains one timed-out inline result through busy parent admission and execution", async () => {
     vi.useFakeTimers();
     const { completion, runId, released } = await inRun("original", () => prepareCompletion());

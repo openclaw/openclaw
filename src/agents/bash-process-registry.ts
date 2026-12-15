@@ -321,7 +321,8 @@ export function waitForExecYieldWake(
     pending.clear();
     wake.resolve(outcome);
   };
-  let allAdopted = true;
+  let allDelivered = true;
+  let terminal: boolean | "silent" = false;
   const observe = (session: ProcessSession) => {
     if (pending.has(session)) {
       return;
@@ -334,7 +335,7 @@ export function waitForExecYieldWake(
         }
         return;
       }
-      allAdopted &&= adopted;
+      allDelivered &&= hasDeliveredExit(session);
       const next = session.execWake?.yieldedRunId;
       if (next) {
         const successors = yieldWaiters.get(next);
@@ -346,11 +347,13 @@ export function waitForExecYieldWake(
             observe(successor);
           }
         } else {
-          allAdopted = false;
+          allDelivered = false;
         }
+      } else if (adopted && terminal !== true) {
+        terminal = session.execWake?.silent ? "silent" : true;
       }
       if (!pending.size) {
-        finish(allAdopted && session.execWake?.silent ? "silent" : allAdopted);
+        finish(allDelivered && terminal);
       }
     };
     pending.set(session, listener);
