@@ -83,7 +83,8 @@ extension OpenClawChatViewModel {
         if let row, let update = ChatSessionSidebarModel.applying(
             sessionChange: change, to: [row], activeAgentId: self.currentSessionSnapshot().deliveryAgentID)?.first
         {
-            self.activityChildren.observe(page: [update], parentKey: self.activityParentKey, advertised: [key])
+            self.activityChildren.observe(
+                page: [update], parentKey: self.activityParentKey, advertised: [key], retainingDerivedTitles: false)
         }
         // A status receipt can omit the registry state; the parent-scoped read also sees off-window children.
         if change.reason == "subagent-status" || change.reason == "patch" || change.phase == "end" ||

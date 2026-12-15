@@ -180,7 +180,7 @@ extension ChatPeerAuthorship {
         #if os(iOS)
         return self.placements(
             in: rows,
-            viewerProfileID: model.sessionPresence.viewerProfileID,
+            viewerProfileID: model.transcriptViewerProfileID,
             isLocalSend: { model.isLocalChatSend($0) })
         #else
         [:]

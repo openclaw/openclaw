@@ -328,10 +328,12 @@ extension OpenClawChatView {
             #if !os(iOS)
             if self.showsComposer { self.turnRecapRow.chatColumn(column) }
             #endif
-            self.swarmProgress
-                .chatColumn(column)
-                .padding(.vertical, Layout.swarmPaddingVertical)
-                .padding(.top, Layout.stackSpacing)
+            if !ChatActivityDock.usesSwarmPills || !self.showsComposer {
+                self.swarmProgress
+                    .chatColumn(column)
+                    .padding(.vertical, Layout.swarmPaddingVertical)
+                    .padding(.top, Layout.stackSpacing)
+            }
             if self.showsComposer {
                 ChatActivityDock(self.viewModel, self.composerAccessory, column, self.$dismissedProgressCards)
                 #if os(iOS)
@@ -694,7 +696,6 @@ extension OpenClawChatView {
             guard self.hasPerformedInitialScroll, self.searchMessageID == nil else { return }
             self.scroll.releaseHistory()
             self.scroll.hasNewerContentBelow = false
-            // The sent message rests just above the composer until the reply outgrows the room under it.
             self.scroll.readingPosition.turnSent(
                 in: self.viewModel.transcriptMessages,
                 keyboardUp: self.isKeyboardVisible)
@@ -1227,13 +1228,10 @@ extension OpenClawChatView {
             }
             #endif
             #if os(iOS)
-            if msg.presentationOwnsFooter {
-                if !isUser {
-                    ChatReactionPill(viewModel: self.viewModel, message: msg, alignsWithReply: isAssistant) {
-                        self.reactionPickerMessage = actionMessage
-                    }
+            if msg.presentationOwnsFooter, !isUser {
+                ChatReactionPill(viewModel: self.viewModel, message: msg, alignsWithReply: isAssistant) {
+                    self.reactionPickerMessage = actionMessage
                 }
-                ChatMessageReactionError(viewModel: self.viewModel, message: msg)
             }
             #else
             if msg.presentationOwnsFooter {
@@ -1248,7 +1246,6 @@ extension OpenClawChatView {
                let isPreparing = self.speechChipIsPreparing(speech, messageID: msg.id)
             {
                 ChatSpeechStatusChip(isPreparing: isPreparing) { speech.stop() }
-                    .padding(.leading, 8)
             }
             #if os(macOS)
             if self.isDesktopLayout, showsActions, isUser || self.isListenable(msg) {
