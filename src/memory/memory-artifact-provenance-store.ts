@@ -29,6 +29,7 @@ export type StoredMemoryArtifactProvenance = MemoryArtifactProvenance & {
   workspaceKey: string;
   relativePath: string;
   reservationId: string;
+  quarantineMatchScope?: "hash" | "path";
   inheritedQuarantines?: Array<
     MemoryArtifactProvenance & { pendingBeforeHash?: string; matchesAnyContent?: true }
   >;
@@ -205,17 +206,13 @@ async function mergeResourceProvenance(params: {
         });
         const inherited: NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]> = [
           ...(current?.inheritedQuarantines ?? []),
-          ...(stored.inheritedQuarantines ?? []).map((record) => ({
-            ...record,
-            ...(!isCuratedMemoryArtifactPath(stored.relativePath)
-              ? { matchesAnyContent: true as const }
-              : {}),
-          })),
+          ...(stored.inheritedQuarantines ?? []),
           ...(stored.originClass === "untrusted"
             ? [
                 {
                   ...toPublicProvenance(stored),
-                  ...(!isCuratedMemoryArtifactPath(stored.relativePath)
+                  ...((stored.quarantineMatchScope ??
+                    (isCuratedMemoryArtifactPath(stored.relativePath) ? "hash" : "path")) === "path"
                     ? { matchesAnyContent: true as const }
                     : {}),
                   ...(stored.pendingWrite
@@ -249,6 +246,15 @@ async function mergeResourceProvenance(params: {
               ...stored,
               workspaceKey,
               relativePath,
+              ...(stored.originClass === "untrusted"
+                ? {
+                    quarantineMatchScope:
+                      stored.quarantineMatchScope ??
+                      (isCuratedMemoryArtifactPath(stored.relativePath)
+                        ? ("hash" as const)
+                        : ("path" as const)),
+                  }
+                : {}),
               ...(unique.length ? { inheritedQuarantines: unique } : {}),
             };
         const result = await store.compareAndApply(key, observation.comparison, {
@@ -349,6 +355,9 @@ export function normalizeStoredProvenance(
     !isMemoryArtifactProvenance(value) ||
     typeof value.reservationId !== "string" ||
     value.reservationId.length === 0 ||
+    (value.quarantineMatchScope !== undefined &&
+      value.quarantineMatchScope !== "hash" &&
+      value.quarantineMatchScope !== "path") ||
     (value.inheritedQuarantines !== undefined &&
       (!Array.isArray(value.inheritedQuarantines) ||
         !value.inheritedQuarantines.every(

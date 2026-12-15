@@ -141,6 +141,14 @@ function resolveMemoryResource(key: string, resource?: AgentWorkspaceMemoryResou
   });
 }
 
+function memoryHostRootsOverlap(left: string, right: string): boolean {
+  const inside = (root: string, target: string) => {
+    const relative = path.relative(root, target);
+    return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
+  };
+  return inside(left, right) || inside(right, left);
+}
+
 function createMemoryBinding(
   key: string,
   resource: AgentWorkspaceMemoryResourceV1,
@@ -176,12 +184,6 @@ function createMemoryBinding(
     retained.hostRoot = resource.hostRoot ?? undefined;
   }
   if (retainedRoot !== retained.hostRoot) {
-    const overlaps = (left: string, right: string) => {
-      const relative = path.relative(left, right);
-      return (
-        !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)
-      );
-    };
     for (const candidate of memoryResources.values()) {
       const candidateRoot = candidate.hostRoot;
       if (candidate.id === resource.id || !candidateRoot) {
@@ -189,7 +191,7 @@ function createMemoryBinding(
       }
       if (
         [retainedRoot, retained.hostRoot].some(
-          (root) => root && (overlaps(root, candidateRoot) || overlaps(candidateRoot, root)),
+          (root) => root && memoryHostRootsOverlap(root, candidateRoot),
         )
       ) {
         candidate.revision++;
@@ -218,10 +220,24 @@ function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void>
         });
       }
       if (hostRoot) {
+        const shared = [...memoryResources.values()].filter(
+          (candidate) => candidate.hostRoot && memoryHostRootsOverlap(hostRoot, candidate.hostRoot),
+        );
+        for (const candidate of shared) {
+          if (candidate.id === resource.id) {
+            continue;
+          }
+          for (const sourceWorkspaceKey of candidate.legacyWorkspaceKeys) {
+            await owner.initializeMemoryArtifactResource({
+              sourceWorkspaceKey,
+              resourceId: candidate.id,
+            });
+          }
+        }
         await owner.reconcileMemoryArtifactHostQuarantine({
           hostRoot,
           resourceId: resource.id,
-          sharedHosts: [...memoryResources.values()].flatMap((candidate) =>
+          sharedHosts: shared.flatMap((candidate) =>
             candidate.hostRoot ? [{ hostRoot: candidate.hostRoot, resourceId: candidate.id }] : [],
           ),
         });
@@ -316,6 +332,7 @@ export async function prepareAgentWorkspaceMemoryResourceById(
 }
 
 export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
+  const canonicalHostPath = resolveIdentityPathViaExistingAncestorSync(hostPath);
   const targets: Array<{
     workspaceDir: string;
     hostRoot: string;
@@ -327,7 +344,7 @@ export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
     if (!hostRoot) {
       continue;
     }
-    const relative = path.relative(hostRoot, hostPath);
+    const relative = path.relative(hostRoot, canonicalHostPath);
     if (path.isAbsolute(relative)) {
       continue;
     }
@@ -344,6 +361,15 @@ export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
     targets.push({ workspaceDir: resource.workspaceDir, hostRoot, resourceId: id, relativePath });
   }
   return targets;
+}
+
+export async function prepareAgentWorkspaceMemoryHostResources(hostRoot: string): Promise<void> {
+  const canonicalHostRoot = resolveIdentityPathViaExistingAncestorSync(hostRoot);
+  for (const resource of memoryResources.values()) {
+    if (resource.hostRoot && memoryHostRootsOverlap(canonicalHostRoot, resource.hostRoot)) {
+      await prepareMemoryResource(resource);
+    }
+  }
 }
 
 export function registerAgentWorkspaceAccess(

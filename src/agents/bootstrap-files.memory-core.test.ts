@@ -62,8 +62,9 @@ it("preserves remote quarantine when its physical root becomes locally visible",
     const physical = path.join(parentRoot, "memory", "nested");
     const siblingWorkspace = path.join(tempRoot, "sibling");
     const parentWorkspace = path.join(tempRoot, "parent-workspace");
+    const peerWorkspace = path.join(tempRoot, "legacy-peer");
     await Promise.all(
-      [workspaceDir, physical, siblingWorkspace, parentWorkspace].map((root) =>
+      [workspaceDir, physical, siblingWorkspace, parentWorkspace, peerWorkspace].map((root) =>
         fs.mkdir(root, { recursive: true }),
       ),
     );
@@ -81,10 +82,12 @@ it("preserves remote quarantine when its physical root becomes locally visible",
       memoryResource: { version: 1, id: siblingId, hostRoot: physical },
       bridge,
     });
-    const releaseParent = registerAgentWorkspaceAccess(parentWorkspace, {
+    const parentAccess = {
       memoryResource: { version: 1, id: parentId, hostRoot: parentRoot },
       bridge: createHostSandboxFsBridge(parentRoot),
-    });
+    } as const;
+    let releaseParent = registerAgentWorkspaceAccess(parentWorkspace, parentAccess);
+    let releasePeer: (() => void) | undefined;
     try {
       await admitAgentWorkspaceMemoryResource(siblingId);
       await admitAgentWorkspaceMemoryResource(parentId);
@@ -119,6 +122,29 @@ it("preserves remote quarantine when its physical root becomes locally visible",
         observedAt: 1,
       });
       await fs.writeFile(path.join(physical, "MEMORY.md"), "remote quarantine");
+      await recordMemoryArtifactWriteProvenance({
+        workspaceDir,
+        relativePath: "users/alice/USER.md",
+        contentBefore: "",
+        contentAfter: "hash-scoped quarantine",
+        originClass: "untrusted",
+        observedAt: 2,
+      });
+      await fs.mkdir(path.join(physical, "users/alice"), { recursive: true });
+      await fs.writeFile(path.join(physical, "users/alice/USER.md"), "hash-scoped quarantine");
+      await seedLegacyMemoryArtifactWrite({
+        workspaceDir: peerWorkspace,
+        relativePath: "memory/peer.md",
+        contentBefore: "",
+        contentAfter: "legacy peer quarantine",
+        originClass: "untrusted",
+        observedAt: 3,
+      });
+      await fs.writeFile(path.join(physical, "memory/peer.md"), "legacy peer quarantine");
+      releasePeer = registerAgentWorkspaceAccess(peerWorkspace, {
+        memoryResource: { version: 1, id: "test-node:late-legacy-peer", hostRoot: physical },
+        bridge,
+      });
       release();
       release = bind(physical);
       const load = async (root: string) =>
@@ -129,6 +155,7 @@ it("preserves remote quarantine when its physical root becomes locally visible",
             agentId: "main",
           })
         ).contextFiles.filter((file) => /(?:MEMORY|USER)\.md$/.test(file.path));
+      expect(await load(physical)).toEqual([]);
       expect(await load(siblingWorkspace)).toEqual([]);
       await admitAgentWorkspaceMemoryResource(id);
       expect(await load(workspaceDir)).toEqual([]);
@@ -156,7 +183,24 @@ it("preserves remote quarantine when its physical root becomes locally visible",
       ).toBe("untrusted");
       resetPluginStateStoreForTests();
       expect(await load(physical)).toEqual([]);
+      expect(
+        (
+          await readMemoryArtifactProvenance({
+            workspaceDir: siblingWorkspace,
+            relativePath: "memory/peer.md",
+          })
+        )?.originClass,
+      ).toBe("untrusted");
+      await fs.writeFile(path.join(physical, "users/alice/USER.md"), "owner replacement");
+      releaseParent();
+      releaseParent = registerAgentWorkspaceAccess(parentWorkspace, parentAccess);
+      await admitAgentWorkspaceMemoryResource(parentId);
+      expect(
+        (await readMemoryArtifactProvenance({ workspaceDir, relativePath: "users/alice/USER.md" }))
+          ?.originClass,
+      ).not.toBe("untrusted");
     } finally {
+      releasePeer?.();
       releaseParent();
       releaseSibling();
       release();

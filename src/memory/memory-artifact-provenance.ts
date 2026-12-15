@@ -6,6 +6,8 @@ import {
   getAgentWorkspaceAccess,
   prepareAgentWorkspaceMemoryResource,
   prepareAgentWorkspaceMemoryResourceIdentity,
+  prepareAgentWorkspaceMemoryHostTargets,
+  prepareAgentWorkspaceMemoryHostResources,
   WorkspaceAccessUnavailableError,
 } from "../agents/workspace-access.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
@@ -192,7 +194,6 @@ function provenanceForHash(
     if (
       inherited.pendingBeforeHash !== undefined ||
       inherited.matchesAnyContent === true ||
-      !isCuratedMemoryArtifactPath(stored.relativePath) ||
       currentHash === inherited.fileHash
     ) {
       const {
@@ -210,7 +211,9 @@ function provenanceForHash(
     return { ...toPublicProvenance(stored), fileHash: currentHash };
   }
   if (
-    isCuratedMemoryArtifactPath(stored.relativePath) &&
+    (stored.originClass === "untrusted" && stored.quarantineMatchScope !== undefined
+      ? stored.quarantineMatchScope === "hash"
+      : isCuratedMemoryArtifactPath(stored.relativePath)) &&
     currentHash &&
     currentHash !== stored.fileHash
   ) {
@@ -351,6 +354,11 @@ export async function readMemoryArtifactProvenance(
   if (!address) {
     return undefined;
   }
+  if (address.resourceId === null) {
+    await prepareAgentWorkspaceMemoryHostTargets(
+      path.join(params.workspaceDir, address.relativePath),
+    );
+  }
   const stored = normalizeStoredProvenance(
     await openStore(address.resourceId).lookup(address.storeKey),
     address,
@@ -361,6 +369,7 @@ export async function readMemoryArtifactProvenance(
   if (
     stored.pendingWrite ||
     stored.inheritedQuarantines ||
+    stored.quarantineMatchScope === "hash" ||
     isCuratedMemoryArtifactPath(address.relativePath)
   ) {
     const currentHash =
@@ -382,6 +391,9 @@ export async function listMemoryArtifactProvenance(
   } & MemoryArtifactResource,
 ): Promise<Array<{ relativePath: string; provenance: MemoryArtifactProvenance }>> {
   const resourceId = await resolveResourceId(params);
+  if (resourceId === null) {
+    await prepareAgentWorkspaceMemoryHostResources(params.workspaceDir);
+  }
   const workspaceKey = resourceWorkspaceKey(params.workspaceDir, resourceId);
   const entries = await openStore(resourceId).entriesInKeyRange({
     keyStartInclusive: `${workspaceKey}:`,
@@ -399,7 +411,7 @@ export async function listMemoryArtifactProvenance(
       continue;
     }
     const provenance =
-      stored.pendingWrite || stored.inheritedQuarantines
+      stored.pendingWrite || stored.inheritedQuarantines || stored.quarantineMatchScope === "hash"
         ? provenanceForHash(
             stored,
             await readResourceFileHash(params.workspaceDir, stored.relativePath, resourceId),
