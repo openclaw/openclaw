@@ -46,6 +46,11 @@ const profileSources = /** @type {const} */ ([
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
   [
+    "DEEPINFRA_SPEECH",
+    "extensions/deepinfra/model-profiles/speech.yml",
+    { provider: "deepinfra", task: "speech-synthesis" },
+  ],
+  [
     "DEEPSEEK_V4_FLASH",
     "extensions/deepseek/model-profiles/v4-flash.yml",
     { provider: "deepseek", model: "deepseek-v4-flash" },
