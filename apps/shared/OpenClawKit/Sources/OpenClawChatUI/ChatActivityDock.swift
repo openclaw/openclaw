@@ -19,6 +19,7 @@ struct ChatActivityDock: View {
     @Environment(\.openClawOpenChildChat) private var openChildChat
     @State private var pendingChild: (key: String, name: String)?
     @State private var sheet: ChatActivitySheet?
+    @State private var failedGoal: ChatGoalPillTarget?
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
     @AppStorage(OpenClawPullRequestPillFilter.defaultsKey)
     private var pullRequestPills = OpenClawPullRequestPillFilter.all
@@ -115,11 +116,16 @@ struct ChatActivityDock: View {
             .onChange(of: Self.pullRequestStates(allPills), initial: true) { _, states in
                 self.knownPullRequestStates.merge(states) { _, new in new }
             }
+            .alert(Text(verbatim: self.viewModel.goalChangeFailure), isPresented: Binding(
+                get: { self.failedGoal?.matchesGoal(in: self.viewModel) == true },
+                set: { if !$0 { self.failedGoal = nil } })) {}
             .task(id: childRequest) {
                 if let childRequest { await self.viewModel.loadActivityChildren(childRequest) }
             }
         if !pills.isEmpty {
             ChatActivityPillRow(
+                viewModel: self.viewModel,
+                failedGoal: self.$failedGoal,
                 pills: pills,
                 sheetIsOpen: self.sheet != nil,
                 pullRequests: self.viewModel.linkedPullRequests,

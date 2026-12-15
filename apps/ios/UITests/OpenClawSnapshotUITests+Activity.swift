@@ -683,6 +683,61 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(self.activityPill("goal", in: app).exists)
     }
 
+    func testGoalPillMenuChangesOnlyConfirmedGoals() throws {
+        self.continueAfterFailure = false
+        self.launchApp(for: Self.activityTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-goal-only", "--openclaw-goal-controls-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let pill = self.activityPill("goal", in: app)
+        XCTAssertTrue(pill.waitForExistence(timeout: 8))
+        pill.press(forDuration: 1)
+        self.attachScreenshot(named: "goal-pill-menu")
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["Resume"].exists)
+        app.buttons["Pause"].tap()
+        XCTAssertTrue(self.waitForLabelPrefix("Goal paused:", on: pill))
+        pill.press(forDuration: 1)
+        XCTAssertFalse(app.buttons["Pause"].exists)
+        self.attachScreenshot(named: "goal-pill-resume")
+        app.buttons["Resume"].tap()
+        XCTAssertTrue(self.waitForLabelPrefix("Goal active:", on: pill))
+        pill.tap()
+        XCTAssertTrue(app.staticTexts["chat-activity-goal-objective"].waitForExistence(timeout: 3))
+        app.buttons["chat-activity-sheet-close"].tap()
+        let question = app.staticTexts["Delete this goal?"]
+        pill.press(forDuration: 1)
+        app.buttons["Clear Goal"].tap()
+        XCTAssertTrue(question.waitForExistence(timeout: 3))
+        if app.buttons["Cancel"].exists {
+            app.buttons["Cancel"].tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        }
+        XCTAssertTrue(question.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(pill.exists)
+        pill.press(forDuration: 1)
+        app.buttons["Clear Goal"].tap()
+        app.buttons["Delete goal"].tap()
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
+    }
+
+    func testFailedGoalPillActionKeepsConfirmedStatus() throws {
+        self.launchApp(for: Self.activityTarget, appearance: "light", additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-goal-only", "--openclaw-goal-controls-fixture",
+            "--openclaw-activity-fixture-failures",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let pill = self.activityPill("goal", in: app)
+        pill.press(forDuration: 1)
+        app.buttons["Pause"].tap()
+        XCTAssertTrue(app.alerts.staticTexts["Couldn’t change the goal. Review its status and try again."]
+            .waitForExistence(timeout: 5))
+        self.attachScreenshot(named: "goal-pill-error")
+        app.alerts.buttons["OK"].tap()
+        XCTAssertTrue(self.waitForLabelPrefix("Goal active:", on: pill))
+    }
+
     func testGoalControlsReflectConfirmedChanges() throws {
         let flags = [
             "--openclaw-activity-fixture",
