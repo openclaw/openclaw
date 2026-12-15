@@ -40,7 +40,7 @@ import {
 } from "./domain/speech.js";
 import { createVerdict, type Verdict, type VerdictDecision } from "./domain/verdict.js";
 import { DocReviewError } from "./errors.js";
-import { applyDocxAnnotations, extractDocxText } from "./formats/docx.js";
+import { applyDocxAnnotations, DOCX_DOCUMENT_PART, extractDocxText } from "./formats/docx.js";
 import { annotatePdf } from "./formats/pdf.js";
 import { applyTextEdits, unifiedDiff, type TextEdit } from "./formats/text.js";
 import { sha256Hex } from "./hash.js";
@@ -385,11 +385,7 @@ export class DocReviewService {
             quadPoints: request.quadPoints,
           };
     }
-    if (request.quote !== undefined) {
-      return request.range === undefined
-        ? { kind: "text-quote", quote: request.quote, fileSha256: sha256 }
-        : { kind: "text-quote", quote: request.quote, fileSha256: sha256, range: request.range };
-    }
+    // A Word selection names its occurrence by offset; the quote alone would be ambiguous.
     if (request.part !== undefined && request.start !== undefined && request.end !== undefined) {
       return {
         kind: "office-range",
@@ -399,6 +395,11 @@ export class DocReviewService {
         fileSha256: sha256,
         ...(request.quote === undefined ? {} : { quote: request.quote }),
       };
+    }
+    if (request.quote !== undefined) {
+      return request.range === undefined
+        ? { kind: "text-quote", quote: request.quote, fileSha256: sha256 }
+        : { kind: "text-quote", quote: request.quote, fileSha256: sha256, range: request.range };
     }
     throw new DocReviewError(
       "invalid-input",
@@ -480,6 +481,20 @@ export class DocReviewService {
     const revision = await this.currentRevision(document);
     const payload = await this.store.readRevisionPayload(document.id, revision);
     const sha256 = sha256Hex(payload);
+    // Write-back places a Word range by these offsets, so they must hold the quoted text.
+    if (
+      document.format === "docx" &&
+      request.part === DOCX_DOCUMENT_PART &&
+      request.start !== undefined &&
+      request.end !== undefined &&
+      request.quote !== undefined &&
+      (await extractDocxText(payload)).text.slice(request.start, request.end) !== request.quote
+    ) {
+      throw new DocReviewError(
+        "anchor-missing",
+        "the selected passage is not at that place in the current Word text; reload the review and select it again",
+      );
+    }
     const at = this.timestamp(request.at);
     await this.store.setSessionStartedAt(document.id, at);
     const snapshot = await this.store.readSnapshot(document.id, at);

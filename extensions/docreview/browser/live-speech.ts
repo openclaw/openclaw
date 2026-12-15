@@ -16,7 +16,11 @@ const IDLE_SAMPLES = SAMPLE_RATE_HZ * 8;
 const MAX_QUEUED_BYTES = SAMPLE_RATE_HZ * 120;
 // The Gateway admits two transcription relays per connection.
 const MAX_SESSIONS = 2;
+// After talk.session.close answers, the relay's terminal `close` event follows within its
+// own provider drain (5 s); a local request deadline means buffered transcription is
+// still finishing, so that wait is longer.
 const CLOSE_WAIT_MS = 20_000;
+const SLOW_CLOSE_WAIT_MS = 120_000;
 
 export type LiveSpeechPhase = "idle" | "starting" | "listening" | "saving";
 export type LiveSpeechSegment = { id: string; capturedAt: string };
@@ -32,7 +36,11 @@ export type LiveSpeechCallbacks<T> = {
   onPause: () => void;
   /** No speech since the microphone opened or the last pause. */
   onIdle: () => void;
-  onError: (message: string) => void;
+  /**
+   * `stopped` is true when the failure ended the running capture; a late failure of an
+   * earlier recording leaves the current one running. `target` names speech that was lost.
+   */
+  onError: (message: string, stopped: boolean, target?: T) => void;
 };
 
 export type LiveSpeech<T> = {
@@ -105,12 +113,14 @@ class TranscriptionSession {
   private pending: Uint8Array[] = [];
   private pendingBytes = 0;
   private sending: Promise<void> = Promise.resolve();
-  private failed = false;
+  private failure: string | null = null;
   private readonly closed = Promise.withResolvers<void>();
   private readonly opened: Promise<boolean>;
 
   constructor(
     private readonly owner: SessionOwner,
+    /** The capture this session belongs to. */
+    readonly generation: number,
     private readonly onText: (text: string) => void,
   ) {
     this.opened = this.open();
@@ -192,7 +202,7 @@ class TranscriptionSession {
     this.pendingBytes = 0;
     this.sending = this.sending.then(async () => {
       try {
-        if (!(await this.opened) || this.failed) {
+        if (!(await this.opened) || this.failure) {
           return;
         }
         let binary = "";
@@ -211,33 +221,55 @@ class TranscriptionSession {
     });
   }
 
-  /** Sends the rest, lets the provider finalize, and returns everything it heard. */
-  async finish(): Promise<string> {
+  /**
+   * Sends the rest and waits for the relay's terminal `close` event. Only provider finals
+   * become text; a partial the provider never confirmed comes back as `unconfirmed` and is
+   * never saved as if it were final.
+   */
+  async finish(): Promise<{ text: string; unconfirmed: string; failure: string | null }> {
     this.flush();
     await this.sending;
-    if ((await this.opened) && !this.failed) {
-      const request = this.owner.host
-        .request("talk.session.close", { sessionId: this.sessionId })
-        .catch((error: unknown) => this.fail(gatewayMessage(error)));
-      await request;
+    if ((await this.opened) && !this.failure) {
+      let wait = CLOSE_WAIT_MS;
+      try {
+        await this.owner.host.request("talk.session.close", { sessionId: this.sessionId });
+      } catch (error) {
+        if (
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          error.code === "CLIENT_TIMEOUT"
+        ) {
+          wait = SLOW_CLOSE_WAIT_MS;
+        } else {
+          this.fail(gatewayMessage(error));
+        }
+      }
       let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        this.closed.promise,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, this.failed ? 0 : CLOSE_WAIT_MS);
+      const closed = await Promise.race([
+        this.closed.promise.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), wait);
         }),
       ]);
       clearTimeout(timer);
+      if (!closed) {
+        this.fail("The Gateway didn't finish transcribing in time.");
+      }
     }
     this.owner.release(this);
-    return this.text;
+    return {
+      text: this.finals.join(" ").trim(),
+      unconfirmed: this.partial,
+      failure: this.failure,
+    };
   }
 
   private fail(message: string): void {
-    if (!this.failed) {
-      this.failed = true;
+    if (!this.failure) {
+      this.failure = message;
       this.closed.resolve();
-      this.owner.fail(message);
+      this.owner.fail(message, this);
     }
   }
 }
@@ -248,7 +280,7 @@ type SessionOwner = {
   acquire: () => Promise<void>;
   release: (session: TranscriptionSession) => void;
   route: (id: string, session: TranscriptionSession) => void;
-  fail: (message: string) => void;
+  fail: (message: string, session?: TranscriptionSession) => void;
 };
 
 type Segment<T> = {
@@ -320,9 +352,13 @@ export function createLiveSpeech<T>(
       });
       routes.set(id, session);
     },
-    fail(message) {
-      callbacks.onError(message);
-      release();
+    fail(message, session) {
+      // Only a failure of the running capture stops it.
+      const stopped = capturing && (!session || session.generation === attempt);
+      if (stopped) {
+        release();
+      }
+      callbacks.onError(message, stopped);
     },
   };
 
@@ -357,13 +393,23 @@ export function createLiveSpeech<T>(
       return;
     }
     pending += 1;
-    const text = session.finish();
+    const result = session.finish();
     const meta = { id: closing.id, capturedAt: closing.capturedAt };
     delivery = delivery
       .then(async () => {
-        const spoken = await text;
-        if (spoken) {
-          await callbacks.onFinal(closing.target, spoken, meta);
+        const { text, unconfirmed, failure } = await result;
+        if (text) {
+          await callbacks.onFinal(closing.target, text, meta);
+        }
+        if (unconfirmed) {
+          const cause = failure
+            ? failure.replace(/\.?$/u, ".")
+            : "The transcription never confirmed this part.";
+          callbacks.onError(
+            `${cause} It wasn't saved: \u201c${unconfirmed}\u201d`,
+            false,
+            closing.target,
+          );
         }
       })
       .catch(() => undefined)
@@ -389,7 +435,7 @@ export function createLiveSpeech<T>(
       idleReported = false;
       if (!active.session) {
         const target = active.target;
-        active.session = new TranscriptionSession(owner, (text) =>
+        active.session = new TranscriptionSession(owner, attempt, (text) =>
           callbacks.onPartial(target, text),
         );
         for (const chunk of active.preRoll) {
@@ -474,31 +520,31 @@ export function createLiveSpeech<T>(
     const window = document.defaultView;
     const devices = window?.navigator.mediaDevices;
     if (!window || !devices?.getUserMedia) {
-      callbacks.onError(
-        "Live speech needs a secure page (HTTPS or localhost) to use the microphone.",
-      );
-      release();
+      owner.fail("Live speech needs a secure page (HTTPS or localhost) to use the microphone.");
       return false;
     }
     let context: AudioContext | null = null;
+    let stream: MediaStream | null = null;
     try {
       // Create the audio graph inside the click that started it, before the permission prompt.
       context = new window.AudioContext({ sampleRate: SAMPLE_RATE_HZ });
-      const stream = await devices.getUserMedia({
+      stream = await devices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
       });
       if (!capturing || started !== attempt) {
-        for (const track of stream.getTracks()) {
-          track.stop();
-        }
-        void context.close().catch(() => undefined);
-        return false;
+        throw new Error("superseded");
       }
       if (context.sampleRate !== SAMPLE_RATE_HZ) {
-        for (const track of stream.getTracks()) {
-          track.stop();
-        }
         throw new Error("This browser can't record audio for transcription.");
+      }
+      const opened = stream;
+      for (const track of opened.getTracks()) {
+        // Unplugged, revoked or taken by the system: end this capture, keep what was said.
+        track.addEventListener("ended", () => {
+          if (capture?.stream === opened) {
+            owner.fail("The microphone stopped. Start again when it's available.");
+          }
+        });
       }
       const source = context.createMediaStreamSource(stream);
       const processor = context.createScriptProcessor(FRAME_SAMPLES, 1, 1);
@@ -509,15 +555,17 @@ export function createLiveSpeech<T>(
       // Keep the processor rendered without playing the microphone back.
       processor.connect(sink);
       sink.connect(context.destination);
-      capture = { stream, context, nodes: [source, processor, sink] };
+      capture = { stream: opened, context, nodes: [source, processor, sink] };
       void context.resume().catch(() => undefined);
       syncPhase();
       return true;
     } catch (error) {
+      for (const track of stream?.getTracks() ?? []) {
+        track.stop();
+      }
       void context?.close().catch(() => undefined);
       if (capturing && started === attempt) {
-        callbacks.onError(describeMicrophoneError(error));
-        release();
+        owner.fail(describeMicrophoneError(error));
       }
       return false;
     }

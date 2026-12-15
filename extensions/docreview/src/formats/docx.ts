@@ -51,6 +51,7 @@ type Piece = {
   kind: "delete" | "format" | "comment";
   tool: AnnotationTool;
   replacement?: string;
+  first: boolean;
   last: boolean;
   commentId?: number;
 };
@@ -417,6 +418,7 @@ export async function applyDocxAnnotations(
         to,
         kind,
         tool: annotation.tool,
+        first: order === 0,
         last: order === covered.length - 1,
       };
       if (replacement !== undefined) {
@@ -476,6 +478,10 @@ function rebuildDocumentXml(
         parts.push(plainRun(run.rPr, before));
       }
       const coveredText = segmentText.slice(piece.from, piece.to);
+      // The comment range opens right before its own text, also in the middle of a run.
+      if (piece.commentId !== undefined && piece.first) {
+        parts.push(`<w:commentRangeStart w:id="${piece.commentId}"/>`);
+      }
       if (piece.kind === "delete") {
         parts.push(deletedRun(run.rPr, coveredText, nextChangeId, opts));
         if (piece.last && piece.replacement !== undefined) {
@@ -487,13 +493,8 @@ function rebuildDocumentXml(
       } else {
         parts.push(plainRun(run.rPr, coveredText));
       }
-      if (piece.commentId !== undefined) {
-        if (piece.from === 0 && piece === sorted[0]) {
-          parts.unshift(`<w:commentRangeStart w:id="${piece.commentId}"/>`);
-        }
-        if (piece.last) {
-          parts.push(commentReferenceRun(piece.commentId));
-        }
+      if (piece.commentId !== undefined && piece.last) {
+        parts.push(commentReferenceRun(piece.commentId));
       }
       cursor = piece.to;
     }

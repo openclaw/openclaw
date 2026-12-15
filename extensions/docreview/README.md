@@ -125,12 +125,24 @@ after the next selection, and segments save in the order they were spoken. While
 works, its interim text shows at the quoted passage and in the bar. Each segment appends to its
 remark through `docreview.annotations.dictate`: a highlight that receives speech becomes a
 comment, a retried segment is recorded once, and a remark from another document is refused. An
-edit that started before speech arrived keeps that speech after the edited text.
+edit that started before speech arrived keeps that speech after the edited text, and a refresh
+after another remark's change keeps an open edit and its unsaved text.
 
-Stop, a document switch, lost write access, or leaving the page releases the microphone at once;
-speech already captured still saves to its own document. The bar names a blocked microphone, a
-refused transcription, and a failed save; a failed save keeps its text for **Retry saving**. The
-standalone page has no Gateway connection for transcription, so it offers manual review and says
+Only text the provider finalized is saved. The relay's `close` event ends a segment; when a
+`talk.session.close` request only hits the browser's request deadline, OpenReview keeps waiting
+for that event. If the Gateway never confirms the end, the bar names the part that wasn't saved
+instead of saving an unconfirmed partial.
+
+Stop, a document switch, lost write access, leaving the page, or a microphone that ends on its
+own (unplugged or revoked) releases the microphone at once; speech already captured still saves
+to its own document. A late failure of an earlier recording is reported but doesn't stop the one
+that is running. The bar names a blocked microphone, a refused transcription, and a failed save. A
+failed save holds the later segments of that remark until **Retry saving**, so a retry keeps the
+spoken order.
+
+In a Word document a selection is kept as a range of the Word text (`office-range`), checked
+against the current revision, so a repeated sentence keeps its occurrence through write-back,
+where the Word comment spans that occurrence. The standalone page has no Gateway connection for transcription, so it offers manual review and says
 that live speech runs in the OpenReview tab of the Control UI.
 
 General notes are remarks with a `document` anchor. You edit and triage them like other remarks,

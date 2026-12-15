@@ -80,7 +80,8 @@ export function mountReviewEditor(
     // Targets whose provider text is still arriving, current or not.
     captions: new Set(),
     error: "",
-    unsaved: [],
+    // Targets whose save failed; their later segments wait behind it until Retry.
+    blocked: new Set(),
   };
   const speech = createSpeech
     ? createSpeech({
@@ -101,9 +102,15 @@ export function mountReviewEditor(
             void finishMarkCapture();
           }
         },
-        onError(reason) {
+        onError(reason, stopped, target) {
           live.error = reason;
-          if (live.mode !== "manual") {
+          if (target) {
+            target.interim = "";
+            live.captions.delete(target);
+            decorateLive();
+          }
+          // A late failure of an earlier recording leaves the running one alone.
+          if (stopped && live.mode !== "manual") {
             stopSpeech();
           }
           renderLive();
@@ -171,6 +178,19 @@ export function mountReviewEditor(
       return "";
     }
     return at.toLocaleDateString("en", { day: "numeric", month: "short" });
+  }
+  // Where a remark sits in the previewed text: a text range, or a range of the Word text
+  // the preview shows (the same extraction write-back uses).
+  function spanOf(anchor) {
+    if (!anchor) {
+      return null;
+    }
+    if (anchor.kind === "text-quote") {
+      return anchor.range || null;
+    }
+    return anchor.kind === "office-range" && anchor.part === "word/document.xml"
+      ? { start: anchor.start, end: anchor.end }
+      : null;
   }
   function occurrenceOf(quote, range) {
     const text = state.review && typeof state.review.text === "string" ? state.review.text : "";
@@ -390,7 +410,10 @@ export function mountReviewEditor(
         }
       }
       review.annotations = [...fresh.values()];
-      state.editingId = null;
+      // A refresh after another remark's write keeps an open edit and its unsaved text.
+      if (!refresh || !fresh.has(state.editingId)) {
+        state.editingId = null;
+      }
       state.review = review;
       renderReview();
       setRegion("review", "ready");
@@ -452,8 +475,7 @@ export function mountReviewEditor(
   function buildTextNodes(text, annotations) {
     const ranges = [];
     annotations.forEach(function (annotation) {
-      const anchor = annotation.anchor || {};
-      const range = anchor.kind === "text-quote" ? anchor.range : null;
+      const range = spanOf(annotation.anchor);
       if (!range || typeof range.start !== "number" || typeof range.end !== "number") {
         return;
       }
@@ -561,7 +583,7 @@ export function mountReviewEditor(
       line.textContent = "\u201c" + clip(quote.replace(/\s+/gu, " ").trim(), 140) + "\u201d";
       line.title = quote;
       // A repeated passage names which occurrence the remark belongs to.
-      const occurrence = occurrenceOf(quote, annotation.anchor.range);
+      const occurrence = occurrenceOf(quote, spanOf(annotation.anchor));
       if (occurrence) {
         line.textContent += " (" + occurrence.index + " of " + occurrence.count + ")";
       }
@@ -734,6 +756,9 @@ export function mountReviewEditor(
     void write(
       () => client.triage(input),
       () => {
+        if (state.editingId === annotationId) {
+          state.editingId = null;
+        }
         status(
           target === "edited"
             ? "Remark edited."
@@ -1037,14 +1062,10 @@ export function mountReviewEditor(
   // from an explicit click, never from a restored or reloaded page.
 
   function passageTarget(anchor) {
-    const known = (state.review.annotations || []).find(
-      (entry) =>
-        isSpoken(entry) &&
-        entry.anchor &&
-        entry.anchor.range &&
-        entry.anchor.range.start === anchor.start &&
-        entry.anchor.range.end === anchor.end,
-    );
+    const known = (state.review.annotations || []).find((entry) => {
+      const span = isSpoken(entry) && spanOf(entry.anchor);
+      return span && span.start === anchor.start && span.end === anchor.end;
+    });
     const target = {
       documentId: state.documentId,
       kind: "passage",
@@ -1053,6 +1074,8 @@ export function mountReviewEditor(
       via: SPEECH_VIA[live.mode],
       annotationId: known ? known.id : null,
       interim: "",
+      queue: [],
+      saving: Promise.resolve(),
     };
     // The highlight is saved at once; what is said fills it in.
     target.ready = known
@@ -1089,39 +1112,53 @@ export function mountReviewEditor(
         annotationId: null,
         ready: Promise.resolve(null),
         interim: "",
+        queue: [],
+        saving: Promise.resolve(),
       };
     }
     return live.general;
   }
 
-  // Segments arrive here one at a time, in the order they were spoken.
-  async function saveSpoken(target, text, segment) {
-    const annotationId = target.annotationId || (await target.ready);
-    const input = {
-      documentId: target.documentId,
-      segmentId: segment.id,
-      capturedAt: segment.capturedAt,
-      text,
-      via: target.via,
-    };
-    if (annotationId) {
-      input.annotationId = annotationId;
-    } else if (target.kind === "general") {
-      input.general = true;
-    } else {
-      Object.assign(input, target.payload);
-    }
-    try {
-      const annotation = await client.dictate(input);
-      target.annotationId = annotation.id;
-      target.ready = Promise.resolve(annotation.id);
-      target.interim = "";
-      live.captions.delete(target);
-      live.interim = "";
-      applyAnnotation(annotation);
-    } catch (error) {
-      live.unsaved.push({ target, text, segment });
-      live.error = "Couldn't save what you said: " + message(error);
+  // Segments arrive in the order they were spoken. Each target saves its own segments one
+  // after another; a failed save holds the later segments of that remark until Retry, so
+  // a retry never lands after speech that followed it. Segment ids make a retry idempotent.
+  function saveSpoken(target, text, segment) {
+    target.queue.push({ text, segment });
+    target.saving = target.saving.then(() => drainSpoken(target));
+    return target.saving;
+  }
+
+  async function drainSpoken(target) {
+    while (target.queue.length && !live.blocked.has(target)) {
+      const { text, segment } = target.queue[0];
+      const annotationId = target.annotationId || (await target.ready);
+      const input = {
+        documentId: target.documentId,
+        segmentId: segment.id,
+        capturedAt: segment.capturedAt,
+        text,
+        via: target.via,
+      };
+      if (annotationId) {
+        input.annotationId = annotationId;
+      } else if (target.kind === "general") {
+        input.general = true;
+      } else {
+        Object.assign(input, target.payload);
+      }
+      try {
+        const annotation = await client.dictate(input);
+        target.queue.shift();
+        target.annotationId = annotation.id;
+        target.ready = Promise.resolve(annotation.id);
+        target.interim = "";
+        live.captions.delete(target);
+        live.interim = "";
+        applyAnnotation(annotation);
+      } catch (error) {
+        live.blocked.add(target);
+        live.error = "Couldn't save what you said: " + message(error);
+      }
     }
     if (active()) {
       renderLive();
@@ -1129,11 +1166,13 @@ export function mountReviewEditor(
   }
 
   async function retryUnsaved() {
-    const pending = live.unsaved.splice(0);
+    const targets = [...live.blocked];
+    live.blocked.clear();
     live.error = "";
     renderLive();
-    for (const entry of pending) {
-      await saveSpoken(entry.target, entry.text, entry.segment);
+    for (const target of targets) {
+      target.saving = target.saving.then(() => drainSpoken(target));
+      await target.saving;
     }
   }
 
@@ -1275,7 +1314,7 @@ export function mountReviewEditor(
     const failure = slot("live-error");
     failure.querySelector(".error-text").textContent = live.error;
     show(failure, Boolean(live.error));
-    show(el("live-retry"), live.unsaved.length > 0);
+    show(el("live-retry"), live.blocked.size > 0);
   }
 
   async function startLive() {

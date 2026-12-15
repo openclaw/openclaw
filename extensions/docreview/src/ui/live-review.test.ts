@@ -2,10 +2,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { JSDOM } from "jsdom";
+import JSZip from "jszip";
 import type { ControlUiHost, ControlUiPage } from "openclaw/plugin-sdk/control-ui";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { afterEach, expect, it, vi } from "vitest";
 import plugin from "../../browser/index.js";
+import { readDocxPart } from "../formats/docx.js";
 import { registerDocReviewMethods } from "../rpc.js";
 import { DocReviewService } from "../service.js";
 
@@ -22,6 +24,29 @@ type Respond = (ok: boolean, payload?: unknown, error?: { message?: string }) =>
 type Handler = (request: { params: unknown; respond: Respond }) => Promise<void> | void;
 type AudioProcess = (event: { inputBuffer: { getChannelData: () => Float32Array } }) => void;
 
+const W_DOCUMENT =
+  '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+  '<w:p><w:r><w:t xml:space="preserve">The term ends. The term ends.</w:t></w:r></w:p>' +
+  "</w:body></w:document>";
+
+async function wordDocument(): Promise<Uint8Array> {
+  const zip = new JSZip();
+  zip.file(
+    "[Content_Types].xml",
+    '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+  );
+  zip.file(
+    "_rels/.rels",
+    '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+  );
+  zip.file("word/document.xml", W_DOCUMENT);
+  zip.file(
+    "word/_rels/document.xml.rels",
+    '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>',
+  );
+  return zip.generateAsync({ type: "uint8array" });
+}
+
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) {
@@ -33,7 +58,8 @@ function installMicrophone(window: JSDOM["window"]) {
   const mic = {
     requests: 0,
     refuse: "",
-    tracks: [] as { stop: ReturnType<typeof vi.fn> }[],
+    breakGraph: false,
+    tracks: [] as (EventTarget & { stop: ReturnType<typeof vi.fn> })[],
     contexts: [] as { closed: boolean }[],
     process: null as AudioProcess | null,
   };
@@ -49,6 +75,10 @@ function installMicrophone(window: JSDOM["window"]) {
     createMediaStreamSource = node;
     createGain = () => ({ ...node(), gain: { value: 1 } });
     createScriptProcessor() {
+      if (mic.breakGraph) {
+        mic.breakGraph = false;
+        throw new Error("The audio graph could not be built.");
+      }
       const processor = {
         ...node(),
         set onaudioprocess(run: AudioProcess | null) {
@@ -71,7 +101,7 @@ function installMicrophone(window: JSDOM["window"]) {
         if (mic.refuse) {
           throw Object.assign(new Error("denied"), { name: mic.refuse });
         }
-        const track = { stop: vi.fn() };
+        const track = Object.assign(new EventTarget(), { stop: vi.fn() });
         mic.tracks.push(track);
         return { getTracks: () => [track] };
       },
@@ -88,10 +118,12 @@ function installMicrophone(window: JSDOM["window"]) {
     speak: (frames = 5) => feed(frames, 0.2),
     pause: () => feed(PAUSE_FRAMES, 0),
     released: () => mic.tracks.every((track) => track.stop.mock.calls.length > 0),
+    /** The device went away: the browser ends the track without a stop() call. */
+    endTrack: () => mic.tracks.at(-1)!.dispatchEvent(new Event("ended")),
   };
 }
 
-async function setup() {
+async function setup(options: { word?: boolean } = {}) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "docreview-live-"));
   const root = path.join(base, "root");
   await fs.mkdir(root, { recursive: true });
@@ -103,6 +135,9 @@ async function setup() {
     .id;
   const otherId = (await service.ingestFromPath({ path: path.join(root, "other.txt") })).document
     .id;
+  const wordId = options.word
+    ? (await service.ingestBytes({ name: "terms.docx", bytes: await wordDocument() })).document.id
+    : undefined;
   const handlers = new Map<string, Handler>();
   registerDocReviewMethods(
     createTestPluginApi({
@@ -127,12 +162,18 @@ async function setup() {
     heard: [] as string[],
     hold: new Set<number>(),
     held: new Map<string, () => void>(),
+    // Sessions whose close request hits the client's local deadline (the relay still finishes).
+    deadline: new Set<number>(),
     refuse: "",
   };
+  const failing = new Set<string>();
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   const request = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
     calls.push({ method, params });
     const handler = handlers.get(method);
+    if (failing.delete(method)) {
+      throw new Error("The Gateway connection dropped.");
+    }
     if (handler) {
       return await new Promise((resolve, reject) => {
         void handler({
@@ -174,6 +215,11 @@ async function setup() {
           relay.held.set(id, finish);
         } else {
           queueMicrotask(finish);
+        }
+        if (relay.deadline.has(index)) {
+          throw Object.assign(new Error("gateway request timed out: talk.session.close"), {
+            code: "CLIENT_TIMEOUT",
+          });
         }
         return {};
       }
@@ -217,7 +263,7 @@ async function setup() {
       value: () => (range ? { rangeCount: 1, getRangeAt: () => range } : { rangeCount: 0 }),
     });
   };
-  mount(documentId);
+  mount(wordId ?? documentId);
   const shadow = () => container.firstElementChild!.shadowRoot!;
   const query = (selector: string) => {
     const node = shadow().querySelector<HTMLElement>(selector);
@@ -262,8 +308,10 @@ async function setup() {
   return {
     ...microphone,
     service,
-    documentId,
+    base,
+    documentId: wordId ?? documentId,
     otherId,
+    failNext: (method: string) => failing.add(method),
     relay,
     emit,
     query,
@@ -517,4 +565,197 @@ it("keeps an open edit while speech arrives and never reopens the microphone aft
   expect(ui.query("#live-toggle").getAttribute("aria-pressed")).toBe("false");
   expect(ui.state()).toBe("Microphone off");
   expect(ui.mic.requests).toBe(requests);
+});
+
+it("holds a remark's later speech behind a failed save so a retry keeps the spoken order", async () => {
+  const ui = await setup();
+  await ui.ready();
+  ui.select(FIRST);
+  ui.click("#live-toggle");
+  await vi.waitFor(async () => expect(await annotationAt(ui, FIRST.start)).toBeDefined());
+  const mark = (await annotationAt(ui, FIRST.start))!;
+  ui.relay.heard.push("First thought.", "Second thought.");
+  ui.failNext("docreview.annotations.dictate");
+  ui.speak();
+  ui.pause();
+  await vi.waitFor(() =>
+    expect(ui.query('[data-slot="live-error"] .error-text').textContent).toBe(
+      "Couldn't save what you said: The Gateway connection dropped.",
+    ),
+  );
+  ui.speak();
+  ui.pause();
+  // The later segment is final and shown at its quote, but it is not sent ahead of the first.
+  await vi.waitFor(() =>
+    expect(ui.query(`mark[data-annotation-id="${mark.id}"]`).dataset.live).toBe("Second thought."),
+  );
+  expect(ui.dictated()).toHaveLength(1);
+  ui.click("#live-toggle");
+  ui.click("#live-retry");
+  await vi.waitFor(async () =>
+    expect((await annotationAt(ui, FIRST.start))?.body).toBe("First thought. Second thought."),
+  );
+  expect(ui.query("#live-retry").hidden).toBe(true);
+  expect(ui.query('[data-slot="live-error"]').hidden).toBe(true);
+});
+
+it("releases the microphone on a failed audio graph or an ended device, but not for an earlier recording's late failure", async () => {
+  const ui = await setup();
+  await ui.ready();
+  const error = () => ui.query('[data-slot="live-error"] .error-text').textContent;
+  ui.mic.breakGraph = true;
+  ui.click("#live-toggle");
+  await vi.waitFor(() => expect(error()).toBe("The audio graph could not be built."));
+  expect(ui.released()).toBe(true);
+  expect(ui.query("#live-toggle").getAttribute("aria-pressed")).toBe("false");
+
+  ui.click("#live-toggle");
+  await vi.waitFor(() => expect(ui.state()).toBe("Listening"));
+  ui.endTrack();
+  await vi.waitFor(() =>
+    expect(error()).toBe("The microphone stopped. Start again when it's available."),
+  );
+  expect(ui.state()).toBe("Microphone off");
+  expect(ui.query("#live-toggle").getAttribute("aria-pressed")).toBe("false");
+
+  ui.click("#live-toggle");
+  await vi.waitFor(() => expect(ui.state()).toBe("Listening"));
+  ui.relay.hold.add(0);
+  ui.speak();
+  await vi.waitFor(() => expect(ui.relay.created).toHaveLength(1));
+  ui.click("#live-toggle");
+  ui.click("#live-toggle");
+  await vi.waitFor(() => expect(ui.state()).toBe("Listening"));
+  // The first recording's provider fails while the second one is running.
+  ui.emit({ transcriptionSessionId: "talk-0", type: "error", message: "provider dropped" });
+  await vi.waitFor(() => expect(error()).toBe("Transcription failed: provider dropped"));
+  expect(ui.state()).toBe("Listening");
+  expect(ui.query("#live-toggle").getAttribute("aria-pressed")).toBe("true");
+  expect(ui.mic.tracks.at(-1)!.stop).not.toHaveBeenCalled();
+  ui.click("#live-toggle");
+  expect(ui.released()).toBe(true);
+});
+
+it("keeps speech whose close outlives the request deadline and never saves an unconfirmed partial", async () => {
+  const ui = await setup();
+  await ui.ready();
+  ui.click("#live-toggle");
+  await vi.waitFor(() => expect(ui.state()).toBe("Listening"));
+  // The client's request deadline passes, but the relay still finalizes and closes.
+  ui.relay.heard.push("Slow but complete.");
+  ui.relay.hold.add(0);
+  ui.relay.deadline.add(0);
+  ui.speak();
+  ui.pause();
+  await vi.waitFor(() => expect(ui.relay.held.has("talk-0")).toBe(true));
+  ui.relay.held.get("talk-0")!();
+  await vi.waitFor(() => expect(ui.cards()).toEqual([["General note", "Slow but complete."]]));
+
+  // The relay never confirms the end: the partial stays unsaved and is named.
+  ui.relay.hold.add(1);
+  ui.speak();
+  await vi.waitFor(() => expect(ui.relay.audio.get("talk-1")).toBeGreaterThan(0));
+  ui.emit({ transcriptionSessionId: "talk-1", type: "partial", text: "Half a sent" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    ui.click("#live-toggle");
+    await vi.waitFor(() => expect(ui.relay.held.has("talk-1")).toBe(true));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+  } finally {
+    vi.useRealTimers();
+  }
+  await vi.waitFor(() =>
+    expect(ui.query('[data-slot="live-error"] .error-text').textContent).toBe(
+      "The Gateway didn't finish transcribing in time. It wasn't saved: “Half a sent”",
+    ),
+  );
+  expect(ui.dictated()).toHaveLength(1);
+  expect(ui.state()).toBe("Microphone off");
+});
+
+it("keeps a spoken remark on the second of two identical Word sentences through write-back", async () => {
+  const ui = await setup({ word: true });
+  await ui.ready();
+  const quote = "The term ends.";
+  const second = ui.query("#doc").textContent!.lastIndexOf(quote);
+  ui.click("#mark-toggle");
+  ui.select({ start: second, end: second + quote.length });
+  await vi.waitFor(() => expect(ui.state()).toBe("Listening"));
+  ui.relay.heard.push("Drop the repeat.");
+  ui.speak();
+  ui.pause();
+  await vi.waitFor(() => expect(ui.state()).toBe("Armed: select text, then speak"));
+  const [remark] = await ui.service.listAnnotations(ui.documentId);
+  expect(remark).toMatchObject({
+    tool: "comment",
+    body: "Drop the repeat.",
+    anchor: { kind: "office-range", part: "word/document.xml", start: second, quote },
+  });
+  expect(ui.markOffset(remark!.id)).toBe(second);
+  expect(ui.quotes()).toEqual(["“The term ends.” (2 of 2)"]);
+
+  await ui.service.triage({ annotationId: remark!.id, state: "accepted" });
+  const revision = await ui.service.prepareRevision({ documentId: ui.documentId });
+  expect(revision.appliedAnnotationIds).toEqual([remark!.id]);
+  const written = await fs.readFile(
+    path.join(
+      ui.base,
+      "store/documents",
+      ui.documentId,
+      "revisions",
+      revision.id,
+      "payload/terms.docx",
+    ),
+  );
+  const xml = await readDocxPart(new Uint8Array(written), "word/document.xml");
+  const before = xml.slice(0, xml.indexOf("<w:commentRangeStart")).replace(/<[^>]+>/gu, "");
+  expect(before).toBe("The term ends. ");
+  // Offsets that do not hold the quoted Word text are refused, not misplaced.
+  await expect(
+    ui.service.createAnnotation({
+      documentId: ui.documentId,
+      tool: "highlight",
+      part: "word/document.xml",
+      start: second - 1,
+      end: second - 1 + quote.length,
+      quote,
+    }),
+  ).rejects.toThrow(/not at that place in the current Word text/);
+});
+
+it("keeps an open edit and its unsaved text when another remark is triaged", async () => {
+  const ui = await setup();
+  const remark = (range: { start: number; end: number }, body: string) =>
+    ui.service.createAnnotation({
+      documentId: ui.documentId,
+      tool: "comment",
+      body,
+      quote: "The term ends.",
+      range,
+    });
+  const first = await remark(FIRST, "Remark A");
+  const second = await remark(SECOND, "Remark B");
+  ui.dispose();
+  ui.mount(ui.documentId);
+  await ui.ready();
+  const card = (id: string) => `.remark[data-annotation-id="${id}"]`;
+  ui.click(`${card(first.id)} [data-triage="edited"]`);
+  const editor = ui.query(`${card(first.id)} .edit-form textarea`) as HTMLTextAreaElement;
+  editor.value = "Remark A, not saved yet";
+  ui.click(`${card(second.id)} [data-triage="accepted"]`);
+  await vi.waitFor(() =>
+    expect(
+      ui.query(`${card(second.id)} [data-triage="accepted"]`).getAttribute("aria-pressed"),
+    ).toBe("true"),
+  );
+  expect(ui.query(`${card(first.id)} .edit-form textarea`)).toBe(editor);
+  expect(editor.value).toBe("Remark A, not saved yet");
+  ui.click(`${card(first.id)} .edit-form button[type="submit"]`);
+  await vi.waitFor(() =>
+    expect(ui.query(`${card(first.id)} .remark-body`).textContent).toBe("Remark A, not saved yet"),
+  );
+  expect(ui.query(`${card(first.id)} .edit-form`).hidden).toBe(true);
 });
