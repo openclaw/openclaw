@@ -18,8 +18,10 @@ openclaw message <subcommand> [flags]
 
 ## Channel selection
 
-- `--channel <name>` is required if more than one channel is configured; with
-  exactly one channel configured, that channel is the default.
+- If exactly one configured channel is enabled, it becomes the default. If more
+  than one is enabled, specify `--channel <name>`.
+- Setting `channels.<id>.enabled` to `false` excludes that channel from selection.
+  A send that names a disabled channel fails without switching destinations.
 - Values: `discord|googlechat|imessage|matrix|mattermost|msteams|signal|slack|telegram|whatsapp`
   (Mattermost requires the plugin).
 - Channel-prefixed targets (for example `discord:channel:123`) resolve the

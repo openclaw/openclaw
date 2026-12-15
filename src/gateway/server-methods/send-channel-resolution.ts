@@ -3,6 +3,7 @@ import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/i
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import { resolveOutboundTarget } from "../../infra/outbound/targets.js";
+import { isAccountEnabled } from "../../shared/account-enabled.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -36,6 +37,9 @@ export async function resolveRequestedChannel(params: {
     } catch (err) {
       return { error: errorShape(ErrorCodes.INVALID_REQUEST, String(err)) };
     }
+  }
+  if (!isAccountEnabled(cfg.channels?.[channel])) {
+    return { error: errorShape(ErrorCodes.INVALID_REQUEST, `Channel ${channel} is disabled.`) };
   }
   return { cfg, channel };
 }

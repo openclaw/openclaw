@@ -2,6 +2,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/gateway-error-codes.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { assertChannelEnabled } from "../../channels/account-config-enabled.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { deriveDurableFinalDeliveryRequirementsForBatch } from "../../channels/message/capabilities.js";
@@ -267,12 +268,22 @@ async function resolveDirectMessageTarget(
   return target;
 }
 
+async function resolveSendChannel(
+  params: Pick<MessageSendParams, "channel" | "preparedPlugin">,
+  cfg: OpenClawConfig,
+) {
+  if (!params.preparedPlugin) {
+    return resolveMessageChannelSelection({ cfg, channel: params.channel });
+  }
+  const plugin = params.preparedPlugin;
+  assertChannelEnabled(cfg, plugin.id);
+  return { channel: plugin.id, plugin };
+}
+
 export async function sendMessage(params: MessageSendParams): Promise<MessageSendResult> {
   const cfg = await resolveMessageConfig(params.cfg);
   const reply = normalizeOutboundReplyFacts({ reply: params.reply, replyToId: params.replyToId });
-  const { channel, plugin } = params.preparedPlugin
-    ? { channel: params.preparedPlugin.id, plugin: params.preparedPlugin }
-    : await resolveMessageChannelSelection({ cfg, channel: params.channel });
+  const { channel, plugin } = await resolveSendChannel(params, cfg);
   const deliveryMode = plugin.outbound?.deliveryMode ?? "direct";
   const mediaSources = [params.mediaUrl, ...(params.mediaUrls ?? [])].filter(
     (source): source is string => Boolean(source),
@@ -494,9 +505,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
 
 export async function sendPoll(params: MessagePollParams): Promise<MessagePollResult> {
   const cfg = await resolveMessageConfig(params.cfg);
-  const { channel, plugin } = params.preparedPlugin
-    ? { channel: params.preparedPlugin.id, plugin: params.preparedPlugin }
-    : await resolveMessageChannelSelection({ cfg, channel: params.channel });
+  const { channel, plugin } = await resolveSendChannel(params, cfg);
 
   const outbound = plugin.outbound;
   if (!outbound?.sendPoll) {

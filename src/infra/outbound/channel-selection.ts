@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { assertChannelEnabled } from "../../channels/account-config-enabled.js";
 import { resolveChannelAccount } from "../../channels/account-resolution.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import { formatUnknownChannelMessage } from "../../cli/error-format.js";
@@ -125,6 +126,7 @@ async function listConfiguredMessageChannelPlugins(
   const plugins: ChannelPlugin[] = [];
   for (const plugin of listRuntimeVisibleChannelPlugins()) {
     if (
+      isAccountEnabled(cfg.channels?.[plugin.id]) &&
       resolveOutboundChannelPlugin({ channel: plugin.id, cfg }) &&
       (await isPluginConfigured(plugin, cfg, accountResolution))
     ) {
@@ -157,6 +159,7 @@ export async function resolveMessageChannelSelection(params: {
     if (!channel) {
       continue;
     }
+    assertChannelEnabled(cfg, channel);
     const selectedPlugin = resolveOutboundChannelPlugin({
       channel,
       cfg,

@@ -2,6 +2,12 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 
+export function assertChannelEnabled(cfg: OpenClawConfig, channel: string): void {
+  if (asOptionalRecord(cfg.channels?.[channel])?.enabled === false) {
+    throw new Error(`Channel ${channel} is disabled.`);
+  }
+}
+
 export function isChannelAccountExplicitlyDisabled(params: {
   cfg: OpenClawConfig;
   channel: string;

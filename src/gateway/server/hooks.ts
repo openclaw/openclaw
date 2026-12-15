@@ -10,6 +10,7 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../../auto-reply/reply/session-event-handoff.js";
+import { assertChannelEnabled } from "../../channels/account-config-enabled.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import { getRuntimeConfig } from "../../config/io.js";
@@ -153,6 +154,7 @@ async function validateHookAgentDeliveryAccount(params: {
   ) {
     return params.value;
   }
+  assertChannelEnabled(params.cfg, params.value.delivery.channel);
   const accountId = params.value.delivery.accountId
     ? await validateExplicitMessageAccountSelection({
         cfg: params.cfg,

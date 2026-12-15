@@ -339,6 +339,24 @@ it("preserves unrelated Gateway send failures", async () => {
 });
 
 describe("sendPoll channel normalization", () => {
+  it("checks the prepared poll channel before dispatching through the Gateway", async () => {
+    const preparedPlugin = {
+      ...createChannelTestPluginBase({ id: "demo-alias-channel" }),
+      outbound: createDemoAliasOutbound({ deliveryMode: "gateway" }),
+    };
+    const cfg = { channels: { "demo-alias-channel": { enabled: false } } };
+    await expect(sendDemoPoll({ cfg, preparedPlugin })).rejects.toThrow(
+      "Channel demo-alias-channel is disabled",
+    );
+    expect(callGatewayMock).not.toHaveBeenCalled();
+
+    callGatewayMock.mockResolvedValueOnce({ messageId: "poll-1" });
+    await expect(sendDemoPoll({ preparedPlugin })).resolves.toMatchObject({
+      result: { messageId: "poll-1" },
+    });
+    expect(callGatewayMock).toHaveBeenCalledOnce();
+  });
+
   it.each(["send", "poll"] as const)(
     "keeps hosted %s delivery on its bound Gateway",
     async (method) => {
