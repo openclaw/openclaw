@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { sendUpdateResultTelemetry } from "../infra/update-result-telemetry.js";
 import { persistInterruptedUpdateObservationAsync } from "../infra/update-run-interruption-worker.js";
@@ -19,19 +19,16 @@ import {
 import { resolvePrefix } from "./store.js";
 
 async function readLegacyTrial(prefix: string) {
+  const text = await fs
+    .readFile(path.join(prefix, "releases", ".trial"), "utf8")
+    .catch(ignoreMissingPath);
+  if (text === undefined) {
+    return null;
+  }
   try {
-    const raw: unknown = JSON.parse(
-      await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8"),
-    );
-    return legacyTrialSchema.safeParse(raw).data;
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return null;
-    }
-    if (error instanceof SyntaxError) {
-      return undefined;
-    }
-    throw error;
+    return legacyTrialSchema.safeParse(JSON.parse(text)).data;
+  } catch {
+    return undefined; // Malformed JSON: JSON.parse throws only SyntaxError.
   }
 }
 
