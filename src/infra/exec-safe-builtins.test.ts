@@ -576,6 +576,9 @@ describe.skipIf(process.platform === "win32")(
       ["glob", null],
       ["pinned glob", "command ls -d *.txt && /bin/pwd"],
       ["wrapped glob", "sh -c 'command ls -d *.txt && pwd'"],
+      ["pinned glob", "command env ls -d *.txt && /bin/pwd"],
+      ["wrapped glob", "sh -c 'command env ls -d *.txt && pwd'"],
+      ["pinned glob", "command -- env -- ls -d *.txt && /bin/pwd"],
       ["pinned glob", "command -- ls -d *.txt && /bin/pwd"],
       ["wrapped glob", "sh -c 'command -- ls -d *.txt && pwd'"],
     ] as const)("enforces only required node steps: %s (%s)", async (kind, source) => {

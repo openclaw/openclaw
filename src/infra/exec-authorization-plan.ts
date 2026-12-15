@@ -576,12 +576,17 @@ function directoryEffect(
     if ((pinned || explicit) && target && path.posix.isAbsolute(target)) {
       if (pinned && context.nodeDirectory === "execution" && !explicit) {
         candidate.pinExecutable = true;
-        if (
-          carried &&
-          operand &&
-          operand === candidate.sourceSegment.resolution?.effectiveArgv?.[0]
-        ) {
-          candidate.commandOperandIndex = step.argv.length - carried.length;
+        // The first carrier can lead to another transparent wrapper. Pin the
+        // final operand only when its entire argv is an exact source suffix.
+        const effective = candidate.sourceSegment.resolution.effectiveArgv;
+        if (effective?.length) {
+          const index = step.argv.length - effective.length;
+          if (
+            index > 0 &&
+            effective.every((token, offset) => step.argv[index + offset] === token)
+          ) {
+            candidate.commandOperandIndex = index;
+          }
         }
       }
       return "unchanged";
