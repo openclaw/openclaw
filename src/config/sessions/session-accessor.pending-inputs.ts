@@ -207,6 +207,7 @@ export function bindSessionPendingInputSources(
   const aggregateInputId = randomUUID();
   const aggregateOwner: SessionPendingInputOwner = {
     ...first,
+    redeliveredMedia: undefined,
     assertCurrent: assertSessionPendingInputLifetimeCurrent.bind(undefined, first),
     assertMentionInvitationCurrent: undefined,
     authority: undefined,

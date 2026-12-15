@@ -3,9 +3,12 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
+import { createCollectUserTurnTranscriptRecorder } from "../../auto-reply/reply/queue/envelope.js";
 import { buildChannelSourceTurnId } from "../../auto-reply/reply/source-turn-id.js";
 import { stageSandboxMedia } from "../../auto-reply/reply/stage-sandbox-media.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
+import { readChatPendingInputs } from "../../gateway/server-methods/chat-pending-inputs.js";
 import type { MediaFact } from "../../media/media-facts.js";
 import { getMediaDir } from "../../media/store-path.js";
 import { saveMediaBuffer } from "../../media/store.js";
@@ -109,6 +112,7 @@ const attempt = (
   media?: MediaFact[],
   text = "what is in this photo?",
   reclaimCancelledSourceTurn = true,
+  messageId = "42",
 ) => {
   const recorder = createUserTurnTranscriptRecorder({
     reclaimCancelledSourceTurn,
@@ -122,7 +126,7 @@ const attempt = (
       idempotencyKey: buildChannelSourceTurnId({
         provider,
         conversationId: "111",
-        messageId: "42",
+        messageId,
       }),
       media,
     },
@@ -273,4 +277,60 @@ it("does not reclaim media consumed by a collected turn", async () => {
     "idempotency key conflicts",
   );
   expect(storedRow()).toEqual(receipt);
+});
+
+it("shows verified fresh locations while the retry is waiting in chat history", async () => {
+  const original = await download();
+  const receipt = await failFirstAppend([original.fact]);
+  await original.remove();
+  const retry = await download();
+  const pending = await answer([retry.fact]);
+  try {
+    const page = await readChatPendingInputs(scope(), { limit: 10, maxChars: 10000 });
+    expect(JSON.stringify(page.items)).not.toContain(retry.fact.path);
+    expect(page.items).toMatchObject([
+      {
+        state: "queued",
+        message: { __openclaw: { media: [{ url: retry.fact.url }] } },
+      },
+    ]);
+    expect(storedRow()).toEqual({ ...receipt, run_id: "ingress-attempt-2", state: "queued" });
+  } finally {
+    await pending.recorder.persistApproved();
+    await settleUserTurnPendingInput(pending.recorder);
+  }
+});
+
+it("collects a reclaimed first photo and a second queued attachment in source order", async () => {
+  const original = await download();
+  await failFirstAppend([original.fact]);
+  await original.remove();
+  const first = await download();
+  const second = await download("abcd");
+  const a = await answer([first.fact]);
+  const b = attempt("second", [second.fact], "next", true, "43");
+  expect(await b.stage()).toBe(true);
+  const aggregate = createCollectUserTurnTranscriptRecorder(
+    [a, b].map(({ recorder }, index) =>
+      createQueueTestRun(
+        { prompt: "photo", messageId: String(42 + index), userTurnTranscriptRecorder: recorder },
+        {
+          agentId: "main",
+          sessionId,
+          sessionKey: scope().sessionKey,
+          config: { session: { store: fixture.storePath() } },
+        },
+      ),
+    ),
+  )!;
+  try {
+    const result = await aggregate.persistApproved();
+    expect(result).toMatchObject({
+      appended: true,
+      message: { __openclaw: { media: [{ path: first.fact.path }, { path: second.fact.path }] } },
+    });
+    expect((await listSessionPendingInputs(scope())).items).toEqual([]);
+  } finally {
+    await settleUserTurnPendingInput(aggregate);
+  }
 });
