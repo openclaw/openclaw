@@ -10,7 +10,7 @@ import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { resolveGatewayService } from "../daemon/service.js";
-import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
@@ -91,12 +91,9 @@ export async function resolveUpdateInstallationIdentity(
     return { gitCommonDir: await fs.realpath(dir) };
   }
   const canonicalRoot = await fs.realpath(root);
-  const prefix = await fs.realpath(resolvePrefix(env)).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return path.resolve(resolvePrefix(env));
-  });
+  const prefix =
+    (await fs.realpath(resolvePrefix(env)).catch(ignoreMissingPath)) ??
+    path.resolve(resolvePrefix(env));
   // Package releases and their original forwarding installation share the launcher's slot.
   const launcher = await readPackageForwardingLauncher(root);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
@@ -273,10 +270,8 @@ export async function checkUpdateInstallationSlot(
     try {
       observed = store.read(key);
     } catch (error) {
-      if (hasErrnoCode(error, "ENOENT")) {
-        continue;
-      }
-      throw error;
+      ignoreMissingPath(error); // A missing lease database holds no lease.
+      continue;
     }
     if (observed.kind === "absent") {
       continue;
