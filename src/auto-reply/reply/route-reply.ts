@@ -15,6 +15,7 @@ import { findPlatformMessageRejectedError } from "../../infra/delivery-recovery.
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   isOutboundDeliveryError,
+  type OutboundPayloadDeliveryOutcome,
   isPlatformMessageNotDispatchedError,
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
@@ -365,10 +366,24 @@ async function routeReplyOperation(
     replyToId: implicitReplyMode ? undefined : resolvedReplyToId,
   });
 
+  const deliveryEvidence = (
+    outcome: OutboundPayloadDeliveryOutcome,
+  ): RoutedDeliveryEvidence | undefined =>
+    mediaResultsByOutcome.get(outcome) ??
+    (outcome.status === "sent" && outcome.reportedPlacement
+      ? { placement: outcome.reportedPlacement }
+      : undefined);
   let evidence: RoutedDeliveryEvidence | undefined;
   const intended = { channel: channelId, to, accountId, threadId: resolvedThreadId ?? undefined };
   const placed = (placement: DeliveryPlacementEvidence) =>
     resolveDeliveryPlacementEvidence(placement, intended) ? intended : undefined;
+  const fileRoutes = (outcome: RoutedDeliveryEvidence) =>
+    outcome.media?.map((part) => {
+      if (!part || part === "rejected") {
+        return part;
+      }
+      return hasConflictingMediaPlacement(part, channelId) ? ("rejected" as const) : placed(part);
+    });
   const receiptRoute = (receipt?: MessageReceipt) => {
     const recipients = listMessageReceiptSourceTargets(receipt);
     const thread = receipt?.threadId ?? resolvedThreadId ?? undefined;
@@ -417,13 +432,8 @@ async function routeReplyOperation(
     if (!params.onFinalDelivery) {
       return;
     }
-    if (evidence?.media && evidence.files && (evidence.media.length || evidence.captionPages)) {
-      const physical = evidence.media.map((part) => {
-        if (!part || part === "rejected") {
-          return part;
-        }
-        return hasConflictingMediaPlacement(part, channelId) ? ("rejected" as const) : placed(part);
-      });
+    const physical = evidence && fileRoutes(evidence);
+    if (physical && evidence?.files && (physical.length || evidence.captionPages)) {
       const files = evidence.files.map(normalizeMediaReferenceForComparison);
       const original = operation.kind === "prepared" ? operation.plan.parts.mediaUrls : mediaUrls;
       const mediaRoutes = original.map((url) => {
@@ -583,10 +593,7 @@ async function routeReplyOperation(
         : {}),
       onPayloadDeliveryOutcome: params.onFinalDelivery
         ? (outcome) => {
-            evidence = mediaResultsByOutcome.get(outcome);
-            if (!evidence && outcome.status === "sent" && outcome.reportedPlacement) {
-              evidence = { placement: outcome.reportedPlacement };
-            }
+            evidence = deliveryEvidence(outcome);
           }
         : undefined,
       onDeliveredPayload: deliveredPayloads
@@ -634,14 +641,12 @@ async function routeReplyOperation(
       const { createUnmodifiedPreparedOutboundBatch } =
         await import("../../infra/outbound/prepared-batch.js");
       const payloads = [remaining];
-      let retryRoute: typeof intended | undefined;
+      let retryEvidence: RoutedDeliveryEvidence | undefined;
       const retry = await sendDurableMessageBatchCore(
         {
           ...sendParams,
           onPayloadDeliveryOutcome: (outcome) => {
-            if (outcome.status === "sent" && outcome.reportedPlacement) {
-              retryRoute = placed(outcome.reportedPlacement);
-            }
+            retryEvidence = deliveryEvidence(outcome);
           },
           payloads,
           preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
@@ -650,15 +655,19 @@ async function routeReplyOperation(
         undefined,
         params.sessionGeneration,
       );
+      const retryRoute = retryEvidence && placed(retryEvidence.placement);
+      const retryFiles = retryEvidence && fileRoutes(retryEvidence);
       if (
         retry.status === "sent" &&
         summarizeVisibleRouteReplyDelivery(retry.results).delivered &&
-        !retry.payloadOutcomes?.some((item) => item.status !== "sent" || item.incompleteReason)
+        !retry.payloadOutcomes?.some((item) => item.status !== "sent" || item.incompleteReason) &&
+        retryRoute &&
+        (!retryFiles ||
+          (retryFiles.length === remaining.mediaUrls?.length &&
+            retryFiles.every((route) => route === intended)))
       ) {
-        if (retryRoute) {
-          params.onFinalDelivery?.({ status: "confirmed", route: retryRoute });
-          return { ok: true, delivered: true };
-        }
+        params.onFinalDelivery?.({ status: "confirmed", route: retryRoute });
+        return { ok: true, delivered: true };
       }
       if (retry.status === "failed" || retry.status === "partial_failed") {
         return {

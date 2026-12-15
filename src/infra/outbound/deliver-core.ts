@@ -370,13 +370,7 @@ export async function deliverOutboundPayloadsCore(
     let payloadSummary = buildPayloadSummary(payload);
     const originalMediaCount = preparedEntry.preparedMediaCount;
     let mediaResults: MediaSendResult[] | undefined;
-    let textOnly: RoutedDeliveryEvidence["textOnly"];
-    let caption: "missing" | "rejected" | undefined;
-    let captionRemainder: string | undefined;
-    let pendingCaptionData: RoutedDeliveryEvidence["pendingCaptionData"];
-    let captionPlan: RoutedDeliveryEvidence["captionPlan"];
-    let embeddedCaption: RoutedDeliveryEvidence["embeddedCaption"];
-    let captionPages: RoutedDeliveryEvidence["captionPages"];
+    const facts: Omit<RoutedDeliveryEvidence, "placement"> = {};
     let effectiveDeliveryKind: OutboundPayloadDeliveryKind | undefined;
     const recordPayloadOutcome = (outcome: OutboundPayloadDeliveryOutcome): void => {
       const recordedOutcome =
@@ -385,7 +379,7 @@ export async function deliverOutboundPayloadsCore(
           : outcome;
       if (
         mediaResults ||
-        textOnly ||
+        facts.textOnly ||
         outcome.status === "failed" ||
         (outcome.status === "suppressed" && outcome.reason === "adapter_returned_no_identity")
       ) {
@@ -394,13 +388,7 @@ export async function deliverOutboundPayloadsCore(
           media: mediaResults,
           files: payloadSummary.mediaUrls,
           approvedText: payloadSummary.text,
-          textOnly,
-          caption,
-          captionRemainder,
-          pendingCaptionData,
-          captionPlan,
-          captionPages,
-          embeddedCaption,
+          ...facts,
         });
       }
       payloadOutcomes.push(recordedOutcome);
@@ -543,8 +531,8 @@ export async function deliverOutboundPayloadsCore(
             caption: payloadSummary.text,
           });
           mediaResults = resolved?.media;
-          captionPages = resolved?.captionPages;
-          embeddedCaption = resolved?.embeddedCaption;
+          facts.captionPages = resolved?.captionPages;
+          facts.embeddedCaption = resolved?.embeddedCaption;
         }
         if (results.length <= beforeCount) {
           finishDeliveryDiagnostics(0);
@@ -581,7 +569,7 @@ export async function deliverOutboundPayloadsCore(
           );
         }
         const pages: NonNullable<RoutedDeliveryEvidence["textOnly"]>["pages"] = [];
-        textOnly = { text: fallbackText, pages };
+        facts.textOnly = { text: fallbackText, pages };
         await sendTextChunks(deliveryHandler, fallbackText, sendOverrides, (chunk, accepted) => {
           pages.push({
             text: chunk,
@@ -589,7 +577,7 @@ export async function deliverOutboundPayloadsCore(
           });
         });
         if (payloadEvidence.suppressionReason === "adapter_returned_no_send") {
-          caption = "missing";
+          facts.caption = "missing";
         }
         deliveredPayload = { text: fallbackText };
         deliveredSummary = { ...payloadSummary, text: fallbackText, mediaUrls: [] };
@@ -654,10 +642,11 @@ export async function deliverOutboundPayloadsCore(
                     caption: unit.caption,
                   })
                 : undefined;
-            captionPages ??= resolved?.captionPages;
-            embeddedCaption ??= resolved?.embeddedCaption;
+            facts.captionPages ??= resolved?.captionPages;
+            facts.embeddedCaption ??= resolved?.embeddedCaption;
             mediaResults.push(
-              !recorded && delivery.outcome === "not_sent" && results.length === resultIndex
+              !isConcreteDeliveryMessageId(resolveReceiptSourceId(delivery)) &&
+                (recorded || results.length === resultIndex)
                 ? "rejected"
                 : (resolved?.media[0] ?? placement),
             );
@@ -728,8 +717,8 @@ export async function deliverOutboundPayloadsCore(
       }
       const stage = err instanceof OutboundDeliveryQueueStartError ? "queue" : "platform_send";
       const failedPayloadResults = results.slice(payloadResultStartIndex);
-      if (textOnly?.pages.length && isRetryableDeliveryNotSentError(err)) {
-        caption = "missing";
+      if (facts.textOnly?.pages.length && isRetryableDeliveryNotSentError(err)) {
+        facts.caption = "missing";
       }
       let acceptedByReceipt = false;
       adoptSuccessfulResultsSince(payloadResultStartIndex);
@@ -743,7 +732,7 @@ export async function deliverOutboundPayloadsCore(
         if (permanent || isRetryableDeliveryNotSentError(failure)) {
           const { receipt, mediaProgress, content } = err.deliveryResult;
           if (content === "") {
-            caption = permanent ? "rejected" : "missing";
+            facts.caption = permanent ? "rejected" : "missing";
           }
           if (
             !permanent &&
@@ -778,16 +767,16 @@ export async function deliverOutboundPayloadsCore(
                   .map((part) => part.text)
                   .join("") === content
               ) {
-                captionPlan = plan;
+                facts.captionPlan = plan;
               }
             }
             if (
-              captionPlan ||
+              facts.captionPlan ||
               mediaProgress.accepted + (mediaProgress.replaced ?? 0) === mediaProgress.attempted
             ) {
-              caption = "missing";
-              if (content && !captionPlan && source.startsWith(content)) {
-                captionRemainder = source.slice(content.length);
+              facts.caption = "missing";
+              if (content && !facts.captionPlan && source.startsWith(content)) {
+                facts.captionRemainder = source.slice(content.length);
               }
             }
           }
@@ -802,28 +791,28 @@ export async function deliverOutboundPayloadsCore(
               mediaProgress,
               fileCount: payloadSummary.mediaUrls.length,
               priorMedia: mediaResults,
-              caption: captionPlan || captionRemainder ? content : payloadSummary.text,
+              caption: facts.captionPlan || facts.captionRemainder ? content : payloadSummary.text,
             });
             if (resolved) {
               if (permanent && accepted + replaced === attempted) {
-                caption = "rejected";
+                facts.caption = "rejected";
               } else if (content === "") {
-                caption = "missing";
+                facts.caption = "missing";
               }
               if (
                 !permanent &&
-                caption === "missing" &&
+                facts.caption === "missing" &&
                 mediaProgress.captionPages?.at(-1)?.accepted === false
               ) {
-                pendingCaptionData = mediaProgress.pendingCaptionData;
+                facts.pendingCaptionData = mediaProgress.pendingCaptionData;
               }
               acceptedByReceipt = true;
               mediaResults = resolved.media;
               if (replaced) {
                 mediaResults.unshift(...Array<MediaSendResult>(replaced).fill("rejected"));
               }
-              captionPages = resolved.captionPages;
-              embeddedCaption = resolved.embeddedCaption;
+              facts.captionPages = resolved.captionPages;
+              facts.embeddedCaption = resolved.embeddedCaption;
               if (permanent) {
                 while (mediaResults.length < attempted) {
                   mediaResults.push("rejected");

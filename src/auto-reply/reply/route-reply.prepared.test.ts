@@ -1,5 +1,5 @@
 import path from "node:path";
-import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
@@ -214,163 +214,148 @@ describe("prepared reply routing", () => {
   });
 
   type ExpectedRoute = typeof room | "rejected" | undefined;
-  it.each<[string, ExpectedRoute, ExpectedRoute[]?]>([
+  type Progress = { attempted?: number; permanent?: boolean; page?: boolean };
+  it.each<[string, ExpectedRoute, ExpectedRoute[]?, Progress?]>([
     ["reorder", room, [undefined, room]],
     ["group", room, [room, undefined]],
     ["split-caption", undefined, [room]],
     ["text-progress", undefined],
     ["fallback", room, []],
-    ["permanent-group", room, [room, "rejected", undefined]],
-    ["deferred-caption", undefined, [room, "rejected", undefined]],
-    ["opaque-group", "rejected"],
-    ["unknown-scope", "rejected"],
-    ["refused-album", room, [room, "rejected", "rejected"]],
-    ["refused-caption", "rejected", [room, undefined, undefined]],
+    ["permanent-group", room, [room, "rejected", undefined], { permanent: true }],
+    ["deferred-caption", undefined, [room, "rejected", undefined], { permanent: true }],
+    ["opaque-group", "rejected", undefined, { permanent: true }],
+    ["unknown-scope", "rejected", undefined, { permanent: true }],
+    [
+      "refused-album",
+      room,
+      [room, "rejected", "rejected"],
+      { attempted: 3, permanent: true, page: true },
+    ],
+    [
+      "refused-caption",
+      "rejected",
+      [room, undefined, undefined],
+      { attempted: 1, permanent: true, page: true },
+    ],
     ["receipt-other-room", undefined, [undefined, undefined]],
     ["gallery", room],
     ["single-other-room", undefined, [undefined, undefined]],
-    ["accepted-caption", room, [room, undefined, undefined]],
+    ["accepted-caption", room, [room, undefined, undefined], { attempted: 3, page: true }],
     ["album-caption", undefined, [room, room]],
-    ["no-caption-proof", undefined, [room, room]],
-    ["partial-caption", undefined, [room, undefined]],
-    ["mixed-group", room, [room, undefined, undefined]],
-    ["interleaved-caption", room, [room, undefined, undefined]],
+    ["no-caption-proof", undefined, [room, room], { page: true }],
+    ["partial-caption", undefined, [room, undefined], { attempted: 1, page: true }],
+    ["mixed-group", room, [room, undefined, undefined], { attempted: 3 }],
+    ["interleaved-caption", room, [room, undefined, undefined], { attempted: 3, page: true }],
     ["no-id-other", undefined],
     ["no-id-matching", room],
-  ])("retains physical evidence after %s", async (mode, route, mediaRoutes) => {
-    const permanent = [
-      "permanent-group",
-      "deferred-caption",
-      "opaque-group",
-      "unknown-scope",
-      "refused-album",
-      "refused-caption",
-    ].includes(mode);
-    const album = mode === "album-caption" || mode === "no-caption-proof";
-    const mixed = mode === "mixed-group" || mode === "interleaved-caption";
-    const noId = mode.startsWith("no-id");
-    const threeFiles = permanent || mode === "accepted-caption" || mixed;
-    const files = threeFiles ? [one, two, three] : [one, two];
-    const caption = album ? "x".repeat(1200) : "Results";
-    const accepted = { channel: "matrix", messageId: "first" };
-    const partial = async (
-      onDeliveryResult?: Parameters<
-        NonNullable<ChannelOutboundAdapter["sendMedia"]>
-      >[0]["onDeliveryResult"],
-    ) => {
-      const results = mixed
-        ? [message("first"), message("second", otherRoom)]
-        : album
-          ? [accepted, { ...accepted, messageId: "second" }]
-          : [accepted];
-      for (const result of results) {
-        await onDeliveryResult?.(result);
-      }
-      const receipt = createMessageReceiptFromOutboundResults({
-        results: mode.endsWith("other-room") ? [message("first", otherRoom)] : results,
-        kind: "media",
-      });
-      if (
-        [
-          "accepted-caption",
-          "partial-caption",
-          "no-caption-proof",
-          "refused-album",
-          "refused-caption",
-          "interleaved-caption",
-        ].includes(mode)
-      ) {
-        const interleaved = mode === "interleaved-caption";
-        const index = interleaved ? 1 : receipt.parts.length;
-        if (interleaved) {
-          receipt.parts[1]!.index = 2;
+  ])(
+    "retains physical evidence after %s",
+    async (mode, route, mediaRoutes, { attempted = 2, permanent = false, page = false } = {}) => {
+      const accepted = { channel: "matrix", messageId: "first" };
+      const album = mode === "album-caption" || mode === "no-caption-proof";
+      const mixed = mode === "mixed-group" || mode === "interleaved-caption";
+      const noId = mode.startsWith("no-id");
+      const files = permanent || attempted === 3 ? [one, two, three] : [one, two];
+      const caption = album ? "x".repeat(1200) : "Results";
+      const partial = async (onDeliveryResult?: Report) => {
+        const results = mixed
+          ? [message("first"), message("second", otherRoom)]
+          : album
+            ? [accepted, { ...accepted, messageId: "second" }]
+            : [accepted];
+        for (const result of results) {
+          await onDeliveryResult?.(result);
         }
-        receipt.parts.splice(index, 0, {
-          kind: "text",
-          platformMessageId: "caption",
-          index,
-          ...(interleaved ? { raw: { messageId: "caption", roomId: room.to } } : {}),
+        const receipt = createMessageReceiptFromOutboundResults({
+          results: mode.endsWith("other-room") ? [message("first", otherRoom)] : results,
+          kind: "media",
         });
-        receipt.platformMessageIds.splice(index, 0, "caption");
+        if (page) {
+          const interleaved = mode === "interleaved-caption";
+          const index = interleaved ? 1 : receipt.parts.length;
+          if (interleaved) {
+            receipt.parts[1]!.index = 2;
+          }
+          receipt.parts.splice(index, 0, {
+            kind: "text",
+            platformMessageId: "caption",
+            index,
+            ...(interleaved ? { raw: { messageId: "caption", roomId: room.to } } : {}),
+          });
+          receipt.platformMessageIds.splice(index, 0, "caption");
+        }
+        throw createChannelPartialDeliveryError(refused(!permanent), {
+          messageIds: receipt.platformMessageIds,
+          visibleReplySent: true,
+          content:
+            mode === "no-caption-proof"
+              ? undefined
+              : mode === "split-caption" || mode === "deferred-caption" || album
+                ? ""
+                : mode === "partial-caption"
+                  ? "Res"
+                  : caption,
+          mediaProgress:
+            mode === "unknown-scope" || mode === "gallery"
+              ? undefined
+              : { accepted: results.length, attempted },
+          receipt: mode === "opaque-group" ? undefined : receipt,
+        });
+      };
+      const sent: string[] = [];
+      const single = mode === "split-caption" || mode === "single-other-room";
+      const textOnly = noId || mode === "text-progress";
+      fixtures.register({
+        deliveryMode: "direct",
+        sendPayloadGroupsMedia: true,
+        deliveryCapabilities: { durableFinal: { payload: true } },
+        sendText: async ({ onDeliveryResult }) => {
+          if (noId) {
+            return {
+              channel: "matrix",
+              messageId: "",
+              target: { kind: "room", id: mode === "no-id-other" ? otherRoom : room.to },
+            };
+          }
+          if (mode === "fallback") {
+            await onDeliveryResult?.(accepted);
+            throw refused();
+          }
+          const progress = { ...accepted, raw: [{ roomId: otherRoom }] };
+          await onDeliveryResult?.(progress);
+          return accepted;
+        },
+        sendPayload:
+          single || textOnly || mode === "reorder" || mode === "fallback"
+            ? undefined
+            : async ({ onDeliveryResult }) => partial(onDeliveryResult),
+        sendMedia:
+          mode === "fallback"
+            ? undefined
+            : async ({ mediaUrl, onDeliveryResult }) => {
+                sent.push(mediaUrl!);
+                if (single) {
+                  return partial(onDeliveryResult);
+                }
+                if (sent.length === 2) {
+                  throw refused();
+                }
+                return accepted;
+              },
+      });
+      const reordered = mode === "reorder";
+      if (reordered) {
+        const registry = getActivePluginRegistry();
+        assert(registry, "Missing channel fixture");
+        addTestHook({
+          registry,
+          pluginId: "control",
+          hookName: "reply_payload_sending",
+          handler: () => ({ payload: { text: caption, mediaUrls: files.toReversed() } }),
+        });
+        initializeGlobalHookRunner(registry);
+        onTestFinished(resetGlobalHookRunner);
       }
-      const attempted =
-        mode === "refused-caption" || mode === "partial-caption"
-          ? 1
-          : mode === "refused-album" || mode === "accepted-caption" || mixed
-            ? 3
-            : 2;
-      throw createChannelPartialDeliveryError(refused(!permanent), {
-        messageIds: receipt.platformMessageIds,
-        visibleReplySent: true,
-        content:
-          mode === "no-caption-proof"
-            ? undefined
-            : mode === "split-caption" || mode === "deferred-caption" || album
-              ? ""
-              : mode === "partial-caption"
-                ? "Res"
-                : caption,
-        mediaProgress:
-          mode === "unknown-scope" || mode === "gallery"
-            ? undefined
-            : { accepted: results.length, attempted },
-        receipt: mode === "opaque-group" ? undefined : receipt,
-      });
-    };
-    const sent: string[] = [];
-    const single = mode === "split-caption" || mode === "single-other-room";
-    const textOnly = noId || mode === "text-progress";
-    fixtures.register({
-      deliveryMode: "direct",
-      sendPayloadGroupsMedia: true,
-      deliveryCapabilities: { durableFinal: { payload: true } },
-      sendText: async ({ onDeliveryResult }) => {
-        if (noId) {
-          return {
-            channel: "matrix",
-            messageId: "",
-            target: { kind: "room", id: mode === "no-id-other" ? otherRoom : room.to },
-          };
-        }
-        if (mode === "fallback") {
-          await onDeliveryResult?.(accepted);
-          throw refused();
-        }
-        const progress = { ...accepted, raw: [{ roomId: otherRoom }] };
-        await onDeliveryResult?.(progress);
-        return accepted;
-      },
-      sendPayload:
-        single || textOnly || mode === "reorder" || mode === "fallback"
-          ? undefined
-          : async ({ onDeliveryResult }) => partial(onDeliveryResult),
-      sendMedia:
-        mode === "fallback"
-          ? undefined
-          : async ({ mediaUrl, onDeliveryResult }) => {
-              sent.push(mediaUrl!);
-              if (single) {
-                return partial(onDeliveryResult);
-              }
-              if (sent.length === 2) {
-                throw refused();
-              }
-              return accepted;
-            },
-    });
-    const reordered = mode === "reorder";
-    if (reordered) {
-      const registry = getActivePluginRegistry();
-      assert(registry, "Missing channel fixture");
-      addTestHook({
-        registry,
-        pluginId: "control",
-        hookName: "reply_payload_sending",
-        handler: () => ({ payload: { text: caption, mediaUrls: files.toReversed() } }),
-      });
-      initializeGlobalHookRunner(registry);
-    }
-    try {
       const { result, delivery } = await routeFiles(
         caption,
         textOnly ? [] : mode === "split-caption" ? [one] : files,
@@ -400,12 +385,8 @@ describe("prepared reply routing", () => {
           ...(mode === "partial-caption" ? { captionRemainder: "ults" } : {}),
         });
       }
-    } finally {
-      if (reordered) {
-        resetGlobalHookRunner();
-      }
-    }
-  });
+    },
+  );
 
   it.each<[string, string | undefined, string | undefined, ExpectedRoute, ExpectedRoute, string?]>([
     ["receipt only", room.to, undefined, room, room],
@@ -580,6 +561,8 @@ describe("prepared reply routing", () => {
   );
 
   function sessionDelivery() {
+    setRuntimeConfigSnapshot({});
+    onTestFinished(clearRuntimeConfigSnapshot);
     const scope = { sessionKey: "agent:main:matrix:direct:report", agentId: "main" };
     return createSessionEventReplyDelivery({
       ...scope,
@@ -593,29 +576,20 @@ describe("prepared reply routing", () => {
       sourceReplyDelivered: () => false,
     });
   }
-  it.each([
-    "refused",
-    "leading space",
-    "elsewhere",
-    "declined",
-    "middle",
-    "mixed",
-    "gap",
-    "split success",
-    "all declined",
-  ])("resumes fallback text (%s)", async (mode) => {
+  const words = ["alpha", "beta"];
+  const threeWords = [...words, "gamma"];
+  it.each<[string, string[], string, string]>([
+    ["refused", words, "alpha beta", "beta"],
+    ["leading space", ["alpha", " beta", " gamma"], "alpha beta gamma", "gamma"],
+    ["elsewhere", words, "alpha beta", "alpha beta"],
+    ["declined", words, "alpha beta", "beta"],
+    ["middle", threeWords, "alpha beta gamma", "beta"],
+    ["mixed", threeWords, "alpha beta gamma", "beta gamma"],
+    ["gap", ["alpha", " beta ", "gamma"], "alpha beta gamma", "alpha gamma"],
+    ["split success", words, "alpha beta", "beta"],
+    ["all declined", ["alpha"], "alpha", "alpha"],
+  ])("resumes fallback text (%s)", async (mode, chunks, text, remainder) => {
     const middle = mode === "middle" || mode === "mixed";
-    const chunks =
-      mode === "all declined"
-        ? ["alpha"]
-        : mode === "gap"
-          ? ["alpha", " beta ", "gamma"]
-          : middle
-            ? ["alpha", "beta", "gamma"]
-            : mode === "leading space"
-              ? ["alpha", " beta", " gamma"]
-              : ["alpha", "beta"];
-    const text = chunks.join(mode === "leading space" || mode === "gap" ? "" : " ");
     const sent: string[] = [];
     fixtures.register({
       deliveryMode: "direct",
@@ -646,13 +620,8 @@ describe("prepared reply routing", () => {
       },
     });
     if (mode === "split success" || mode === "all declined") {
-      setRuntimeConfigSnapshot({});
-      try {
-        await sessionDelivery().deliver({ text, mediaUrls: [one] }, "final");
-        expect(sent).toEqual([...chunks, mode === "split success" ? "beta" : "alpha"]);
-      } finally {
-        clearRuntimeConfigSnapshot();
-      }
+      await sessionDelivery().deliver({ text, mediaUrls: [one] }, "final");
+      expect(sent).toEqual([...chunks, remainder]);
       return;
     }
     const { delivery } = await routeFiles(text, ["https://example.invalid/report.pdf"]);
@@ -661,179 +630,186 @@ describe("prepared reply routing", () => {
       status: "pending",
       route: room,
       mediaRoutes: [],
-      captionRemainder:
-        mode === "gap"
-          ? "alpha gamma"
-          : mode === "mixed"
-            ? "beta gamma"
-            : mode === "elsewhere"
-              ? text
-              : middle
-                ? "beta"
-                : chunks.at(-1)?.trim(),
+      captionRemainder: remainder,
     });
   });
 
-  it.each([
-    "block",
-    "final",
-    "returned success",
-    "misplaced file",
-    "only file misplaced",
-    "wrong twice",
-    "wrong thread",
-    "missing group",
-    "group",
-    "declined file",
-    "ambiguous",
-    "refused",
-  ] as const)("recovers missing parts through the session-event caller (%s)", async (mode) => {
-    const misplaced = mode === "misplaced file";
-    const wrong = mode === "wrong twice" || mode === "wrong thread";
-    const lone = mode === "only file misplaced" || wrong;
-    const group = mode === "group" || misplaced || mode === "missing group";
+  type Report = Parameters<NonNullable<ChannelOutboundAdapter["sendMedia"]>>[0]["onDeliveryResult"];
+  function recordSends(
+    send: (
+      n: number,
+      report: Report,
+      file?: string,
+    ) => ReturnType<NonNullable<ChannelOutboundAdapter["sendMedia"]>>,
+    grouped = true,
+  ) {
+    const calls: { to: string; text: string; files: string[]; controls?: unknown }[] = [];
+    fixtures.register(
+      {
+        deliveryMode: "direct",
+        sendPayloadGroupsMedia: true,
+        deliveryCapabilities: { durableFinal: { payload: true } },
+        sendText: async ({ text, to }) => {
+          calls.push({ to, text, files: [] });
+          return message("retry");
+        },
+        sendMedia: ({ text, to, mediaUrl, onDeliveryResult }) =>
+          send(
+            calls.push({ to, text, files: mediaUrl ? [mediaUrl] : [] }),
+            onDeliveryResult,
+            mediaUrl,
+          ),
+        sendPayload: grouped
+          ? ({ payload, to, onDeliveryResult }) =>
+              send(
+                calls.push({
+                  to,
+                  text: payload.text ?? "",
+                  files: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
+                  controls: payload.channelData,
+                }),
+                onDeliveryResult,
+              )
+          : undefined,
+      },
+      {
+        messaging: {
+          hasStructuredReplyPayload: ({ payload }) => Boolean(payload.channelData?.matrix),
+        },
+      },
+    );
+    return calls;
+  }
+  it.each(["declined file", "unknown identity"])("respects a per-file %s", async (mode) => {
     const declined = mode === "declined file";
-    const calls: { to: string; text: string; files: string[] }[] = [];
-    const finish = async (
-      onDeliveryResult: Parameters<
-        NonNullable<ChannelOutboundAdapter["sendMedia"]>
-      >[0]["onDeliveryResult"],
-    ) => {
-      if (calls.length > 1) {
-        if (mode === "wrong twice") {
-          return message("again", otherRoom);
+    const calls = recordSends(async (n, _, url) => {
+      if (url === two) {
+        return declined
+          ? { channel: "matrix", messageId: "", outcome: "not_sent" }
+          : message("unknown");
+      }
+      if (n === 3) {
+        throw refused();
+      }
+      return message(String(n));
+    }, false);
+    await sessionDelivery().deliver(
+      { text: "ABC", mediaUrls: declined ? [one, two, three] : [one, two] },
+      "final",
+    );
+    expect(calls.flatMap((call) => call.files)).toEqual(
+      declined ? [one, two, three, three] : [one, two],
+    );
+  });
+  it.each<[string, string[], string?, string[]?, boolean?]>([
+    ["block", [one], "B"],
+    ["final", [one], "B"],
+    ["returned success", [one], "B"],
+    ["misplaced file", [one, two], "", [two]],
+    ["only file misplaced", [one], "ABC", [one]],
+    ["wrong twice", [one], "ABC", [one], true],
+    ["wrong thread", [one], "ABC", [one], true],
+    ["missing group", [one, two], "ABC", [one, two]],
+    ["group", [one, two], "B", [two]],
+    ["unplaced retry", [one, two], "ABC", [one, two], true],
+    ["ambiguous", [one]],
+    ["refused", [one]],
+  ])(
+    "recovers missing parts through the session-event caller (%s)",
+    async (mode, mediaUrls, text, files = [], unconfirmed = false) => {
+      const misplaced = mode === "misplaced file";
+      const lone = mode === "only file misplaced" || mode.startsWith("wrong");
+      const missing = mode === "missing group" || mode === "unplaced retry";
+      const calls = recordSends(async (n, onDeliveryResult) => {
+        if (n > 1) {
+          if (missing) {
+            const first = message("retry-one");
+            const second =
+              mode === "unplaced retry"
+                ? { channel: "matrix", messageId: "retry-two" }
+                : message("retry-two");
+            return {
+              ...first,
+              receipt: createMessageReceiptFromOutboundResults({
+                results: [first, second],
+                kind: "media",
+              }),
+            };
+          }
+          if (mode === "wrong twice") {
+            return message("again", otherRoom);
+          }
+          if (mode === "wrong thread") {
+            return { ...message("again"), threadId: "777" };
+          }
+          return message("retry");
         }
-        if (mode === "wrong thread") {
-          return { ...message("again"), threadId: "777" };
+        if (missing) {
+          const first = message("first", otherRoom);
+          await onDeliveryResult?.(first);
+          throw createChannelPartialDeliveryError(refused(), {
+            visibleReplySent: true,
+            content: "ABC",
+            receipt: createMessageReceiptFromOutboundResults({ results: [first], kind: "media" }),
+            mediaProgress: { accepted: 1, attempted: 2 },
+          });
         }
-        return message("retry");
-      }
-      if (mode === "missing group") {
-        const first = message("first", otherRoom);
-        await onDeliveryResult?.(first);
-        throw createChannelPartialDeliveryError(refused(), {
-          visibleReplySent: true,
-          content: "ABC",
-          receipt: createMessageReceiptFromOutboundResults({ results: [first], kind: "media" }),
-          mediaProgress: { accepted: 1, attempted: 2 },
-        });
-      }
-      if (lone) {
-        return message("elsewhere", otherRoom);
-      }
-      if (mode === "returned success" || misplaced) {
-        const sent = misplaced
+        if (lone) {
+          return message("elsewhere", otherRoom);
+        }
+        const success = mode === "returned success" || misplaced;
+        const results = misplaced
           ? [{ ...message("first"), content: "ABC" }, message("second", otherRoom)]
           : [
-              message("photo"),
-              { ...message("1"), content: "A" },
-              { ...message("2", otherRoom), content: "B" },
-              { ...message("3"), content: "C" },
+              message("file"),
+              { ...message("first"), content: "A" },
+              ...(success ? [{ ...message("middle", otherRoom), content: "B" }] : []),
+              { ...message("last"), content: "C" },
             ];
-        for (const item of sent) {
+        for (const item of results) {
           await onDeliveryResult?.(item);
         }
-        const receipt = createMessageReceiptFromOutboundResults({ results: sent, kind: "text" });
+        const receipt = createMessageReceiptFromOutboundResults({
+          results,
+          kind: misplaced ? "media" : "text",
+        });
         receipt.parts[0]!.kind = "media";
-        if (misplaced) {
-          receipt.parts[1]!.kind = "media";
+        if (success) {
+          return { ...results[0]!, receipt };
         }
-        return { ...sent[0]!, receipt };
-      }
-      const results = [
-        message("file"),
-        { ...message("first"), content: "A" },
-        { ...message("last"), content: "C" },
-      ];
-      const receipt = createMessageReceiptFromOutboundResults({ results, kind: "text" });
-      receipt.parts[0]!.kind = "media";
-      for (const r of results) {
-        await onDeliveryResult?.(r);
-      }
-      throw createChannelPartialDeliveryError(
-        mode === "ambiguous" ? new Error("outcome unknown") : refused(mode !== "refused"),
-        {
-          visibleReplySent: true,
-          receipt,
-          content: "AC",
-          mediaProgress: {
-            accepted: 1,
-            attempted: group ? 2 : 1,
-            captionPages: [true, false, true].map((sent) => ({ length: 1, accepted: sent })),
+        throw createChannelPartialDeliveryError(
+          mode === "ambiguous" ? new Error("outcome unknown") : refused(mode !== "refused"),
+          {
+            visibleReplySent: true,
+            receipt,
+            content: "AC",
+            mediaProgress: {
+              accepted: 1,
+              attempted: mediaUrls.length,
+              captionPages: [true, false, true].map((sent) => ({ length: 1, accepted: sent })),
+            },
           },
-        },
-      );
-    };
-    fixtures.register({
-      deliveryMode: "direct",
-      sendPayloadGroupsMedia: true,
-      deliveryCapabilities: { durableFinal: { payload: true } },
-      sendText: async ({ text, to }) => {
-        calls.push({ to, text, files: [] });
-        return message("retry");
-      },
-      sendMedia: async ({ text, to, mediaUrl, onDeliveryResult }) => {
-        calls.push({ to, text, files: mediaUrl ? [mediaUrl] : [] });
-        if (declined) {
-          if (mediaUrl === two) {
-            return { channel: "matrix", messageId: "", outcome: "not_sent" };
-          }
-          if (calls.length === 3) {
-            throw refused();
-          }
-          return message(String(calls.length));
-        }
-        return finish(onDeliveryResult);
-      },
-      sendPayload: declined
-        ? undefined
-        : async ({ payload, to, onDeliveryResult }) => {
-            calls.push({
-              to,
-              text: payload.text ?? "",
-              files: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
-            });
-            return finish(onDeliveryResult);
-          },
-    });
-    setRuntimeConfigSnapshot({});
-    try {
+        );
+      });
       const delivery = sessionDelivery();
-      const mediaUrls = declined ? [one, two, three] : group ? [one, two] : [one];
       const sent = delivery.deliver(
         { text: "ABC", mediaUrls },
         mode === "block" ? "block" : "final",
       );
-      const retry = mode !== "ambiguous" && mode !== "refused";
-      const failed = await sent.then(
-        () => false,
-        () => true,
-      );
-      if (declined) {
-        expect(calls.flatMap((call) => call.files)).toEqual([one, two, three, three]);
-        expect(failed).toBe(false);
-        return;
+      if (unconfirmed || text === undefined) {
+        await expect(sent).rejects.toThrow();
+      } else {
+        await sent;
       }
       expect(calls).toEqual([
         { to: room.to, text: "ABC", files: mediaUrls },
-        ...(retry
-          ? [
-              {
-                to: room.to,
-                text: lone || mode === "missing group" ? "ABC" : misplaced ? "" : "B",
-                files: mode === "missing group" ? [one, two] : lone ? [one] : group ? [two] : [],
-              },
-            ]
-          : []),
+        ...(text === undefined ? [] : [{ to: room.to, text, files }]),
       ]);
-      expect(failed).toBe(wrong || !retry);
-      if (wrong) {
+      if (unconfirmed) {
         expect(delivery.delivered).toBe(false);
       }
-    } finally {
-      clearRuntimeConfigSnapshot();
-    }
-  });
+    },
+  );
 
   it("does not reapply the sending hook to a recovered footer", async () => {
     const calls: string[] = [];
@@ -864,14 +840,12 @@ describe("prepared reply routing", () => {
     }));
     addTestHook({ registry, pluginId: "review", hookName: "message_sending", handler });
     initializeGlobalHookRunner(registry);
-    setRuntimeConfigSnapshot({});
     try {
       await sessionDelivery().deliver({ text: "ABC", mediaUrls: [one] }, "final");
       expect(calls).toEqual(["ABC Reviewed", "Reviewed"]);
       expect(handler).toHaveBeenCalledTimes(1);
     } finally {
       resetGlobalHookRunner();
-      clearRuntimeConfigSnapshot();
     }
   });
   it("delivers admitted final reasoning through the prepared transport", async () => {
