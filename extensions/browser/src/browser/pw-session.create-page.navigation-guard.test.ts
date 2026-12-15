@@ -566,7 +566,9 @@ describe("pw-session guarded browser navigation interception cleanup", () => {
       throw new Error("download save stub");
     });
     f.pageGoto.mockImplementationOnce(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 700));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 700);
+      });
       f.emitPage("download", {
         url: () => "https://93.184.216.34/export.csv",
         suggestedFilename: () => "export.csv",
