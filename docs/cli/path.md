@@ -285,6 +285,14 @@ as a focused before/after patch instead of the full rendered file.
 The patch records line-ending changes and missing final newlines, so applying
 it produces the same bytes as the write.
 
+`set` overwrites the target file in place, so the file keeps its inode, mode,
+owner, ACLs, and hard links. When a write fails partway (for example, because
+the volume is full), `set` tries to restore the original bytes and exits `2`
+with `OC_PATH_WRITE_FAILED`. If it cannot confirm that the original bytes were
+restored, the error says the file may be partially written and gives the path
+to a private copy of the original content in the system temp directory. If
+saving that copy also fails, the error says so.
+
 ## Examples
 
 ```bash
