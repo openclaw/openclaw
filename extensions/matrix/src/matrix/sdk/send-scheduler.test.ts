@@ -1,7 +1,7 @@
 import { EventType } from "matrix-js-sdk/lib/@types/event.js";
-import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
+import { MatrixEvent, MatrixScheduler } from "matrix-js-sdk/lib/matrix.js";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MatrixSendScheduler } from "./send-scheduler.js";
 
 function makeMessageEvent(id: string, roomId: string): MatrixEvent {
@@ -71,5 +71,32 @@ describe("MatrixSendScheduler", () => {
     expect(scheduler.getQueueForEvent(event)).toHaveLength(1);
     expect(scheduler.removeEventFromQueue(event)).toBe(true);
     expect(scheduler.getQueueForEvent(event)).toBeNull();
+  });
+
+  it("checks room idleness in O(1) without calling getQueueForEvent during settlement or removal", async () => {
+    const scheduler = new MatrixSendScheduler(() => false);
+    const gate = createDeferred<{ event_id: string }>();
+    scheduler.setProcessFunction(async (event) => {
+      if (event.getId() === "b0") {
+        return await gate.promise;
+      }
+      return { event_id: `$${event.getId() ?? "unknown"}` };
+    });
+
+    const getQueueSpy = vi.spyOn(MatrixScheduler.prototype, "getQueueForEvent");
+    try {
+      const promises = Array.from({ length: 200 }, (_, index) =>
+        scheduler.queueEvent(makeMessageEvent(`b${index}`, "!burst:example.test")),
+      );
+      const removed = makeMessageEvent("b199", "!burst:example.test");
+      expect(scheduler.removeEventFromQueue(removed)).toBe(true);
+
+      gate.resolve({ event_id: "$b0" });
+      await Promise.all(promises.slice(0, 199));
+      expect(getQueueSpy).not.toHaveBeenCalled();
+    } finally {
+      getQueueSpy.mockRestore();
+    }
+    expect(scheduler.getQueueForEvent(makeMessageEvent("probe", "!burst:example.test"))).toBeNull();
   });
 });
