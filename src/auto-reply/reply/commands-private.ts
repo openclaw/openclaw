@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { ok } from "@openclaw/normalization-core/result";
 import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import type {
   ConversationRef,
-  SessionBindingCapabilities,
   SessionBindingRecord,
 } from "../../infra/outbound/session-binding.types.js";
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
@@ -29,6 +27,8 @@ const RETURN_SESSION_KEY = "privateReturnSessionKey";
 const RETURN_BINDING = "privateReturnBinding";
 const NOT_PRIVATE_REPLY =
   "This session is not private. Send /private on to start a private session.";
+const NOT_DURABLE_REPLY =
+  "/private isn't available here: this channel can't keep a private conversation separate after the Gateway restarts. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";
 const SHARED_MAIN_REPLY =
   "/private needs a separate DM session. Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.";
 
@@ -66,12 +66,18 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
       ctx: params.ctx,
       commandTo: params.command.to,
     });
-    const bindings = getSessionBindingService();
+    const capabilities = conversation
+      ? getSessionBindingService().getCapabilities(conversation)
+      : undefined;
     if (
       !conversation ||
-      (mode === "on" && !canKeepPrivateRoute(bindings.getCapabilities(conversation)))
+      (mode === "on" &&
+        !(capabilities?.bindSupported && capabilities.placements.includes("current")))
     ) {
       return commandReply("/private is unavailable in this conversation.");
+    }
+    if (mode === "on" && capabilities?.durable !== true) {
+      return commandReply(NOT_DURABLE_REPLY);
     }
     return mode === "on"
       ? await startPrivateSession(params, conversation)
@@ -139,7 +145,7 @@ async function closePrivateSession(
       });
     }
   };
-  if (!returnBinding && typeof returnSessionKey === "string") {
+  if (bound && !returnBinding && typeof returnSessionKey === "string") {
     return await resetAndLeave(params, conversation, returnSessionKey, bound, removeRoute);
   }
   try {
@@ -159,11 +165,15 @@ async function resetAndLeave(
   params: HandleCommandsParams,
   conversation: ConversationRef,
   returnSessionKey: string,
-  bound: SessionBindingRecord | null,
+  bound: SessionBindingRecord,
   removeRoute: () => Promise<void>,
 ): Promise<CommandHandlerResult> {
+  try {
+    await removeRoute();
+  } catch (error) {
+    return failedSwitch("off", formatErrorMessage(error), "This session is still private.");
+  }
   const { performGatewaySessionReset } = await import("../../gateway/session-reset-service.js");
-  let routeRemoved = false;
   let committed = false;
   let reason: string;
   try {
@@ -173,14 +183,6 @@ async function resetAndLeave(
       operatorRoleActor: { kind: "system" },
       reason: "new",
       commandSource: `${conversation.channel}:private-off`,
-      prepareLifecycle: async () =>
-        ok({
-          withCommit: async (commit) => {
-            await removeRoute();
-            routeRemoved = true;
-            return await commit(() => {});
-          },
-        }),
       onCommitted: () => {
         committed = true;
       },
@@ -195,16 +197,14 @@ async function resetAndLeave(
   if (committed) {
     return commandReply(PRIVATE_OFF_FRESH_REPLY);
   }
-  if (routeRemoved && bound) {
-    try {
-      await restoreBinding(conversation, returnBindingOf(bound));
-    } catch {
-      return failedSwitch(
-        "off",
-        reason,
-        "This conversation is back on its normal session, which was not reset.",
-      );
-    }
+  try {
+    await restoreBinding(conversation, returnBindingOf(bound));
+  } catch {
+    return failedSwitch(
+      "off",
+      reason,
+      "This conversation is back on its normal session, which was not reset.",
+    );
   }
   return failedSwitch("off", reason, "This session is still private.");
 }
@@ -258,10 +258,6 @@ function withRemainingMaxAge(binding: ReturnBinding, now: number): ReturnBinding
 async function restoreBinding(conversation: ConversationRef, binding: ReturnBinding) {
   const { boundAt: _boundAt, ...input } = binding;
   await getSessionBindingService().bind({ ...input, placement: "current", conversation });
-}
-
-function canKeepPrivateRoute(capabilities: SessionBindingCapabilities): boolean {
-  return capabilities.durable === true && capabilities.placements.includes("current");
 }
 
 function failedSwitch(mode: "on" | "off", reason: string, state: string): CommandHandlerResult {

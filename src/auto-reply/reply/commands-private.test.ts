@@ -34,22 +34,10 @@ import { resolveSessionResetCommand } from "./session-reset-command.js";
 const resetCommit = vi.hoisted(() => ({ failure: undefined as string | undefined, count: 0 }));
 const resetMock = vi.hoisted(() =>
   vi.fn(async (request: GatewaySessionResetParams) => {
-    const prepared = await request.prepareLifecycle?.({
-      agentId: "main",
-      key: request.key,
-      storePath: "sessions.sqlite",
-    });
-    const commit = async () => {
-      if (resetCommit.failure) {
-        throw new Error(resetCommit.failure);
-      }
-      resetCommit.count += 1;
-    };
-    if (prepared?.ok && prepared.value.withCommit) {
-      await prepared.value.withCommit(commit);
-    } else {
-      await commit();
+    if (resetCommit.failure) {
+      throw new Error(resetCommit.failure);
     }
+    resetCommit.count += 1;
     request.onCommitted?.({ key: request.key, sessionId: "fresh" });
     return { ok: true as const, key: request.key };
   }),
@@ -267,7 +255,9 @@ it("returns a DM that was bound to another session to that session on /private o
 it("refuses /private on where the DM's binding would not survive a restart", async () => {
   bindingsDurable = false;
   const result = await handlePrivateCommand(params("/private on", isolatedDms), true);
-  expect(result?.reply?.text).toBe("/private is unavailable in this conversation.");
+  expect(result?.reply?.text).toBe(
+    "/private isn't available here: this channel can't keep a private conversation separate after the Gateway restarts. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.",
+  );
   expect(records).toEqual([]);
 });
 
@@ -287,7 +277,12 @@ it("stays private when the normal session cannot be reset on /private off", asyn
     expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
       "Could not complete /private off: the session is locked. This session is still private.",
     );
-    expect(records.map((record) => record.targetSessionKey)).toEqual([privateKey]);
+    expect(records).toEqual([
+      expect.objectContaining({
+        targetSessionKey: privateKey,
+        metadata: expect.objectContaining({ idleTimeoutMs: 0, maxAgeMs: 0 }),
+      }),
+    ]);
   });
 });
 
@@ -304,7 +299,7 @@ it("keeps the normal session when the private route cannot be removed on /privat
     expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
       "Could not complete /private off: binding store unavailable. This session is still private.",
     );
-    expect(resetCommit.count).toBe(0);
+    expect(resetMock).not.toHaveBeenCalled();
     expect(records.map((record) => record.targetSessionKey)).toEqual([privateKey]);
   });
 });
