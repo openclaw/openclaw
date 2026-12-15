@@ -1043,7 +1043,7 @@ An orphan retired without a snapshot no longer appears in `worktrees list` and c
 
 Run-end cleanup records its outcome on the worktree record: lossless removal, retention because the checkout is busy, dirty, unpushed, or has provisioned-file drift, or failure with an error reason. Inspect the recorded outcome with `openclaw worktrees list --json` or `worktrees.list`.
 
-Ordinary forced checkout removal first renames the captured file tree, then lets Git remove the original registration. File deletion runs serially in the background, so cleanup can release the checkout name without waiting for every file to be unlinked. A deletion failure logs the retained directory. In the default state-owned worktree root, the Gateway’s startup and periodic garbage collection can resume deletion after a restart. If the retired directory still has a `.git` marker, GC resumes only when its name identifies an already-removed registry record in the same parent, the marker is a plain linked-worktree pointer to missing metadata in that record's verified repository, and Git lists neither path. GC preserves legacy retired directories that still have a marker and leaves unregistered directories in custom roots alone. Non-force lossless removal and explicit interrupted-removal recovery keep Git's final check and joined file deletion.
+Ordinary forced checkout removal first renames the captured file tree, then lets Git remove the original registration. File deletion runs serially in the background, so cleanup can release the checkout name without waiting for every file to be unlinked. A deletion failure logs the retained directory. The Gateway can resume interrupted deletion at startup or during periodic cleanup. In a custom location, OpenClaw keeps the linked checkout’s `.git` marker until the last deletion batch so cleanup can verify the directory even after `worktreeRoot` changes. Cleanup needs the removed worktree record and the marker. It leaves custom directories without that evidence alone, including older interrupted deletions whose marker is already gone. If the retired directory still has a `.git` marker, GC resumes only when its name identifies an already-removed registry record in the same parent, the marker is a plain linked-worktree pointer to missing metadata in that record's verified repository, and Git lists neither path. GC preserves legacy retired directories that still have a marker and leaves unregistered directories in custom roots alone. Non-force lossless removal and explicit interrupted-removal recovery keep Git's final check and joined file deletion.
 
 On Linux, the cleanup worker uses `btrfs subvolume delete` for a retired checkout
 that is a Btrfs subvolume when the command and filesystem permissions allow it.
@@ -1090,13 +1090,17 @@ unrelated checkout doesn't stop the sweep.
 In the default root, a retired directory with a worktree ID needs a matching
 removed record in the same parent, even when the worker already removed `.git`.
 Cleanup verifies the repository and checks that Git lists neither the original
-nor the retired path. It preserves the directory if the record is missing,
-protected, or pending restore. Ordinary snapshot expiry waits while the matching
-directory remains. GC reports the path in `retiredCheckoutPaths` and retries
-expiry after cleanup without delaying unrelated snapshots.
+nor the retired path. Cleanup preserves the directory when the record is protected,
+a restore is pending, or the repository is unavailable. If the record already
+expired, GC reports the preserved path in `retiredCheckoutPaths` for inspection,
+even on an explicit retry. Ordinary snapshot expiry waits while the matching
+directory remains. GC reports its path and retries expiry after cleanup without
+delaying unrelated snapshots.
 
-If a process is using the directory, cleanup defers it to the next sweep. An
-unavailable spawn broker pauses the sweep until the next attempt. On permission
+In a custom location, retries require the Git marker and stop when the removed
+record expires. If a process is using the directory or adds files during deletion,
+cleanup defers it to the next sweep. An unavailable spawn broker pauses the
+sweep until the next attempt. On permission
 denial, the worker retries once after restoring owner write permission on
 directories owned by the Gateway user. It never changes file permissions or
 follows symlink targets. Other deletion failures, including worker interruptions,
