@@ -780,13 +780,15 @@ extension OpenClawChatViewModel {
 
     private func appendInterruptedReply(run: String, event: OpenClawChatEventPayload? = nil) {
         let received = event?.message.flatMap { try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self) }
-        let live = self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil
-        let words = event.flatMap(OpenClawChatEventText.assistantText(from:)) ?? live
+        let words = event.flatMap(OpenClawChatEventText.assistantText(from:)) ??
+            (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
         // The Gateway leaves out text the run already saved in its own rows. Older Gateways send the whole
-        // buffer, but their live words are already that display tail.
-        let content = event?.message.flatMap(Self.gatewayDisplayContent(in:)) ??
-            received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil }
-            .map { Self.anchoringText(in: $0, at: live) } ??
+        // buffer, which starts with exactly that saved text when it is the reply's opening.
+        let displayed = event?.message.flatMap(Self.gatewayDisplayContent(in:))
+        let receivedContent = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil }
+        let saved = displayed == nil ? self.savedText(of: run) : nil
+        let trimmed = receivedContent.flatMap { Self.removingSavedText(saved, from: $0) }
+        let content = displayed ?? trimmed ?? receivedContent ??
             words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
         // A queued input withdrawn before it ran is also aborted, but there is no reply to mark.
         guard !content.isEmpty || self.runStarted(run) else { return }
@@ -797,6 +799,7 @@ extension OpenClawChatViewModel {
             transcriptRunID: run,
             stopReason: "aborted")
         message.isOwnerAborted = true
+        message.removedSavedText = trimmed == nil ? nil : saved
         if let index = self.messages.lastIndex(where: { $0.isInterruptedReply && $0.workRunID == run }) {
             let existing = self.messages[index]
             if self.provisionalFinalMessagesByID[existing.id] != nil, !content.isEmpty,
@@ -829,23 +832,37 @@ extension OpenClawChatViewModel {
             self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
     }
 
-    static func anchoringText(
-        in content: [OpenClawChatMessageContent],
-        at shown: String?) -> [OpenClawChatMessageContent]
+    private func savedText(of run: String) -> String? {
+        let rows = self.messages.filter {
+            Self.isAssistantMessage($0) && $0.workRunID == run && !$0.isInterruptedReply && !$0.rawText.isEmpty
+        }
+        return rows.isEmpty ? nil : rows.map(\.rawText).joined(separator: "\n\n")
+    }
+
+    /// Content without `saved` when its text starts with exactly those words; nil when it does not.
+    static func removingSavedText(
+        _ saved: String?,
+        from content: [OpenClawChatMessageContent]) -> [OpenClawChatMessageContent]?
     {
         let isText = { (block: OpenClawChatMessageContent) in
             ChatMessageVisibleText.isVisibleContentType(block.type, role: "assistant")
         }
         let text = content.filter(isText).compactMap(\.text).joined(separator: "\n")
-        guard let shown = ChatPayloadDecoding.trimmedNonEmptyString(shown),
-              let start = text.range(of: shown, options: .backwards)?.lowerBound,
-              start != text.startIndex
-        else { return content }
+        let savedWords = (saved ?? "").split(whereSeparator: \.isWhitespace)
+        guard !savedWords.isEmpty else { return nil }
+        var rest = Substring(text)
+        for word in savedWords {
+            rest = rest.drop(while: \.isWhitespace)
+            guard rest.hasPrefix(word) else { return nil }
+            rest = rest.dropFirst(word.count)
+        }
+        guard rest.isEmpty || rest.first?.isWhitespace == true else { return nil }
+        let tail = rest.drop(while: \.isWhitespace)
         var placed = false
         return content.compactMap { block in
             guard isText(block) else { return block }
             defer { placed = true }
-            return placed ? nil : OpenClawChatMessageContent(type: "text", text: String(text[start...]))
+            return placed || tail.isEmpty ? nil : OpenClawChatMessageContent(type: "text", text: String(tail))
         }
     }
 
