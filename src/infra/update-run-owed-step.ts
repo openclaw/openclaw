@@ -104,7 +104,14 @@ export function pendingPluginActivation(runs: readonly UpdateRunRecord[]): strin
     const plugins = run.steps.find((step) => step.step === "plugins");
     if (
       run.after.version &&
-      (plugins?.status === "pending" || plugins?.status === "failed") &&
+      (plugins?.status === "pending" ||
+        (plugins?.status === "failed" &&
+          (plugins.pluginActivationIds !== undefined ||
+            plugins.failureFacts?.some(
+              (fact) =>
+                fact.code === "plugin-maintenance-retry" &&
+                fact.message?.startsWith("Run `openclaw plugins reload "),
+            )))) &&
       (run.status === "succeeded" || run.reason === "already-current")
     ) {
       if (!plugins.pluginActivationIds?.length) {

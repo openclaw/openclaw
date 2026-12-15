@@ -158,11 +158,8 @@ export function schedulePluginMaintenance(): void {
         return (
           pending === undefined ||
           run.after.version ||
-          !(
-            run.status === "skipped" &&
-            run.reason === "already-current" &&
-            run.steps.some((entry) => entry.step === "plugins" && entry.status === "completed")
-          )
+          run.status !== "skipped" ||
+          run.reason !== "already-current"
         );
       });
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");

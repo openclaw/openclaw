@@ -389,6 +389,7 @@ it.each([
   { outcome: "registration failed", loaded: false },
   { outcome: "unrelated failure", loaded: true },
   { outcome: "different reload", reloadId: "other", loaded: false },
+  { outcome: "failed plugin retry", loaded: true },
   { outcome: "deferred retry", loaded: true },
   { outcome: "dry-run", loaded: true },
   { outcome: "failed attempt", loaded: true },
@@ -441,11 +442,19 @@ it.each([
       outcome === "failed trial" || outcome === "rolled-back" || outcome === "failed same version";
     if (
       trial ||
+      outcome === "failed plugin retry" ||
       outcome === "deferred retry" ||
       outcome === "dry-run" ||
       outcome === "failed attempt"
     ) {
       const retry = await writes.createUpdateRunAsync({ trigger: "cli" });
+      if (outcome === "failed plugin retry") {
+        await writes.recordUpdateRunStepAsync(retry.runId, {
+          step: "plugins",
+          status: "failed",
+          detail: "registry refused download",
+        });
+      }
       if (outcome === "deferred retry") {
         await writes.recordUpdateRunStepAsync(retry.runId, {
           step: "plugins",

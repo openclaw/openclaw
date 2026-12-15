@@ -2,7 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
-import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
+import {
+  createPluginMaintenanceRetry,
+  renderUpdateRunSummary,
+} from "../infra/update-run-notice.js";
 import { selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import * as writes from "../infra/update-run-write.async.js";
@@ -100,15 +103,20 @@ export function registerAlreadyCurrentUpdateTests() {
         settles: false,
         exitCode: 0,
       },
-      {
-        name: "an unchanged retry after a failed core-update reload",
+      ...[
+        { name: "a failed download without publication", failedReload: undefined, changed: false },
+        { name: "a failed core-update reload", failedReload: ["example"], changed: true },
+        { name: "an explicit boot-wide repair", failedReload: [], changed: true },
+        { name: "a legacy failed reload", failedReload: undefined, changed: true },
+      ].map(({ name, failedReload, changed }) => ({
+        name: "an unchanged retry after " + name,
         result: pluginResult({ reloadTargets: [] }),
-        changed: true,
+        changed,
         detail: undefined,
-        settles: false,
-        failedReload: true,
+        settles: !changed,
+        failedReload,
         exitCode: 0,
-      },
+      })),
       ...[false, true].map((activated) => ({
         name: activated
           ? "an unchanged retry after activation"
@@ -243,7 +251,20 @@ export function registerAlreadyCurrentUpdateTests() {
           ...("failedReload" in expected ? { after: { version: "2026.11.21" } } : {}),
         });
         if (!("partial" in expected) && !("clean" in expected)) {
-          await recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
+          await recordUpdateRunStepAsync(prior.runId, {
+            step: "plugins",
+            status: "failed",
+            ...("failedReload" in expected
+              ? {
+                  pluginActivationIds: expected.failedReload,
+                  failureFacts: [
+                    createPluginMaintenanceRetry(expected.changed ? "reload" : "update", [
+                      "example",
+                    ]).fact,
+                  ],
+                }
+              : {}),
+          });
         }
         if ("activated" in expected) {
           const repair = await createUpdateRunAsync({ trigger: "cli" });
