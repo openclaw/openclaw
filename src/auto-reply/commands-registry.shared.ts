@@ -7,7 +7,7 @@ import type {
   CommandTier,
 } from "./commands-registry.types.js";
 import { parseActivationCommand } from "./group-activation.js";
-import { parseSendPolicyCommandBody, splitCommandAction } from "./reply/commands-slash-parse.js";
+import { SEND_POLICY_COMMAND_PATTERN, splitCommandAction } from "./reply/commands-slash-parse.js";
 import { BASE_THINKING_LEVELS, type ThinkLevel } from "./thinking.shared.js";
 
 type ListThinkingLevels = (
@@ -498,7 +498,7 @@ export function buildBuiltinChatCommands(
       "management",
       "power",
       {
-        modelIndependent: (args) => parseSendPolicyCommandBody(`/send ${args}`).hasCommand,
+        modelIndependent: (args) => SEND_POLICY_COMMAND_PATTERN.test(`/send ${args}`),
         ...choiceMenu("mode", "on, off, or inherit", ["on", "off", "inherit"]),
       },
     ),
