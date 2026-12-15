@@ -1,46 +1,74 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { applyProviderPayloadHook, buildOpenAICompletionsParams } from "@openclaw/ai/transports";
+import { assert, beforeAll, describe, expect, it } from "vitest";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
-import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
+import {
+  resolveProviderThinkingLevel,
+  resolveThinkingSelectionForModel,
+} from "../auto-reply/thinking.js";
+import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
 import type { ProviderThinkingRegistry } from "../plugins/provider-thinking.types.js";
-import { registerProviderPlugin } from "../test-utils/plugin-registration.js";
+import type { ProviderPlugin } from "../plugins/types.js";
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+} from "../test-utils/plugin-registration.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
 import type { PreparedCandidateModelProfile } from "./model-profile.types.js";
+import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const provider = "qwen-token-plan";
-const modelId = "glm-5";
-const route = { provider, modelId, wireModelId: modelId, runtime: "openclaw" };
-const row = { provider, id: modelId, api: "openai-completions", reasoning: true };
-const fallback = { requestedLevel: "high", level: "high", supported: true };
+const runtime = "openclaw";
 const byProfile = { requestedProfileDefault: true } as const;
 let providerPolicySource: ProviderThinkingRegistry;
+let tokenPlan: ProviderPlugin;
 
 beforeAll(async () => {
   const plugin = await loadBundledProviderPlugin("qwen");
   const { providers } = await registerProviderPlugin({ plugin, id: "qwen", name: "Qwen" });
+  tokenPlan = requireRegisteredProvider(providers, provider);
   providerPolicySource = { providers: providers.map((entry) => ({ provider: entry })) };
 });
 
-function select(
-  preparedModelProfile: PreparedCandidateModelProfile | undefined,
-  options: Parameters<typeof resolveThinkingSelectionForModel>[0] = {},
-) {
-  return resolveThinkingSelectionForModel({
-    provider,
-    model: modelId,
-    agentRuntime: route.runtime,
-    catalog: [row],
-    providerPolicySource,
-    preparedModelProfile,
-    ...options,
-  });
-}
+describe.each([
+  {
+    modelId: "glm-5",
+    profileId: "openclaw/qwen-token-plan-glm-5",
+    defaultLevel: "high",
+    wireAlias: "proxy/selected-glm",
+    sibling: "glm-5.2",
+  },
+  {
+    modelId: "qwen3.8-flash",
+    profileId: "openclaw/qwen-token-plan-qwen-3-8-flash",
+    defaultLevel: "xhigh",
+    wireAlias: "proxy/selected-flash",
+    sibling: "qwen3.8-max",
+  },
+] as const)("Qwen Token Plan $modelId thinking", (fixture) => {
+  const { modelId, profileId, defaultLevel } = fixture;
+  const route = { provider, modelId, wireModelId: modelId, runtime };
+  const row = { provider, id: modelId, api: "openai-completions", reasoning: true };
+  const fallback = { requestedLevel: defaultLevel, level: defaultLevel, supported: true };
 
-describe("Qwen Token Plan GLM-5 thinking", () => {
-  it("attributes the ordinary high default to the exact embedded chat leaf", () => {
+  function select(
+    preparedModelProfile: PreparedCandidateModelProfile | undefined,
+    options: Parameters<typeof resolveThinkingSelectionForModel>[0] = {},
+  ) {
+    return resolveThinkingSelectionForModel({
+      provider,
+      model: modelId,
+      agentRuntime: runtime,
+      catalog: [row],
+      providerPolicySource,
+      preparedModelProfile,
+      ...options,
+    });
+  }
+
+  it("attributes the ordinary default to the exact embedded chat leaf", () => {
     const prepared = prepareCandidateModelProfile(route);
     const { resolved, toolSearch } = prepared.modelProfile;
-    const profileId = "openclaw/qwen-token-plan-glm-5";
     expect(resolved.profileId).toBe(profileId);
     expect(resolved.selection.source).toBe("model");
     expect(resolved.ancestry.map((entry) => entry.profileId)).toStrictEqual([
@@ -60,7 +88,7 @@ describe("Qwen Token Plan GLM-5 thinking", () => {
     expect(select(undefined)).toStrictEqual(fallback);
   });
 
-  it.each(["low", "off", "high"] as const)("respects an explicit %s over the leaf", (level) => {
+  it.each(["low", "off", defaultLevel] as const)("respects an explicit %s", (level) => {
     expect(select(prepareCandidateModelProfile(route), { level })).toStrictEqual({
       requestedLevel: level,
       level,
@@ -68,52 +96,86 @@ describe("Qwen Token Plan GLM-5 thinking", () => {
     });
   });
 
-  it("keeps the requested default when the row excludes high", () => {
-    const catalog = [{ ...row, thinkingLevelMap: { high: null } }];
+  it("keeps the requested default when the row excludes that level", () => {
+    const catalog = [{ ...row, thinkingLevelMap: { [defaultLevel]: null } }];
     expect(select(prepareCandidateModelProfile(route), { catalog })).toStrictEqual({
-      requestedLevel: "high",
+      requestedLevel: defaultLevel,
       level: "medium",
       supported: false,
       requestedProfileDefault: true,
     });
   });
 
-  it("accepts a matching physical alias and drops the request if the candidate changes", () => {
-    const alias = { ...row, id: "proxy/selected-glm" };
-    const prepared = prepareCandidateModelProfile({ ...route, wireModelId: alias.id });
+  it("sends both selected profile levels through the registered wrapper on an alias", async () => {
+    const alias = { ...row, id: fixture.wireAlias };
     const catalogResolver = () => alias;
-    expect(select(prepared, { catalogResolver })).toStrictEqual({
-      ...fallback,
-      requestedProfileDefault: true,
-    });
+    const prepared = prepareCandidateModelProfile({ ...route, wireModelId: alias.id });
+    const ordinary = select(prepared, { catalogResolver });
+    expect(ordinary).toStrictEqual({ ...fallback, requestedProfileDefault: true });
     const alternate = prepareThinkingProfileFixture({
       provider,
       modelId,
       wireModelId: alias.id,
       level: "low",
     });
-    expect(select(alternate, { catalogResolver })).toStrictEqual({
+    const selected = select(alternate, { catalogResolver });
+    expect(selected).toStrictEqual({
       requestedLevel: "low",
       level: "low",
       supported: true,
       requestedProfileDefault: true,
     });
+
+    const model = makeProviderModelFixture<"openai-completions">({
+      ...alias,
+      baseUrl: "https://example.test/v1",
+    });
+    const requests: unknown[] = [];
+    for (const { level } of [ordinary, selected]) {
+      const wrapped = tokenPlan.wrapStreamFn?.({
+        provider,
+        modelId,
+        model,
+        thinkingLevel: resolveProviderThinkingLevel({ provider, model: modelId, level }),
+        streamFn: async (wireModel, context, options) => {
+          const payload = buildOpenAICompletionsParams(wireModel, context, undefined);
+          requests.push(await applyProviderPayloadHook(options, payload, wireModel));
+          return createAssistantMessageEventStream();
+        },
+      });
+      assert(wrapped);
+      await wrapped(model, { messages: [{ role: "user", content: "hello", timestamp: 0 }] });
+    }
+    expect(requests).toMatchObject([
+      { model: alias.id, enable_thinking: true, reasoning_effort: defaultLevel },
+      { model: alias.id, enable_thinking: true, reasoning_effort: "low" },
+    ]);
+  });
+
+  it("drops the profile request if the aliased candidate changes", () => {
+    const alias = { ...row, id: fixture.wireAlias };
+    const alternate = prepareThinkingProfileFixture({
+      provider,
+      modelId,
+      wireModelId: alias.id,
+      level: "low",
+    });
     expect(select(alternate)).toStrictEqual(fallback);
     expect(select(alternate, { catalog: [] })).toStrictEqual(fallback);
     expect(
       select(alternate, {
-        catalogResolver: () => ({ ...alias, params: { canonicalModelId: "glm-5.2" } }),
+        catalogResolver: () => ({ ...alias, params: { canonicalModelId: fixture.sibling } }),
       }),
     ).toStrictEqual(fallback);
   });
 
   it("defers to the runtime, API and catalog when they preclude the profile default", () => {
     const prepared = prepareCandidateModelProfile(route);
-    const runtime = "claude-cli";
-    const native = prepareCandidateModelProfile({ ...route, runtime });
+    const nativeRuntime = "claude-cli";
+    const native = prepareCandidateModelProfile({ ...route, runtime: nativeRuntime });
     expect(native.modelProfile.resolved.profileId).toBe("openclaw/base");
-    expect(select(native, { agentRuntime: runtime })).toStrictEqual(fallback);
-    expect(select(prepared, { agentRuntime: runtime })).toStrictEqual(fallback);
+    expect(select(native, { agentRuntime: nativeRuntime })).toStrictEqual(fallback);
+    expect(select(prepared, { agentRuntime: nativeRuntime })).toStrictEqual(fallback);
     expect(select(prepared, { catalog: [{ ...row, api: "anthropic-messages" }] })).toStrictEqual(
       fallback,
     );
@@ -129,7 +191,9 @@ describe("Qwen Token Plan GLM-5 thinking", () => {
       supported: true,
     });
   });
+});
 
+describe("Qwen Token Plan route ownership", () => {
   it.each([
     [provider, "glm-5.1", "openclaw/base", "high", {}],
     [provider, "glm-5.2", "openclaw/base", "high", {}],
@@ -141,11 +205,18 @@ describe("Qwen Token Plan GLM-5 thinking", () => {
       provider: owner,
       modelId: model,
       wireModelId: model,
-      runtime: route.runtime,
+      runtime,
     });
     expect(candidate.modelProfile.resolved.profileId).toBe(profileId);
-    const catalog = [{ ...row, provider: owner, id: model }];
-    expect(select(candidate, { provider: owner, model, catalog })).toStrictEqual({
+    const selection = resolveThinkingSelectionForModel({
+      provider: owner,
+      model,
+      agentRuntime: runtime,
+      catalog: [{ provider: owner, id: model, api: "openai-completions", reasoning: true }],
+      providerPolicySource,
+      preparedModelProfile: candidate,
+    });
+    expect(selection).toStrictEqual({
       requestedLevel: level,
       level,
       supported: true,
@@ -154,7 +225,12 @@ describe("Qwen Token Plan GLM-5 thinking", () => {
   });
 
   it.each(["qwen", "zai"])("does not claim %s/glm-5", (owner) => {
-    const prepared = prepareCandidateModelProfile({ ...route, provider: owner });
+    const prepared = prepareCandidateModelProfile({
+      provider: owner,
+      modelId: "glm-5",
+      wireModelId: "glm-5",
+      runtime,
+    });
     expect(prepared.modelProfile.resolved.profileId).toBe("openclaw/base");
   });
 });

@@ -1,16 +1,21 @@
 import { isDeepStrictEqual } from "node:util";
+import { areGatewayAuthGrantsEquivalent } from "../../gateway/auth-policy.js";
 import { prepareKeyedStoreOptions } from "../../plugin-state/plugin-state-store.validation.js";
+import { resolveMissingOperatorScope } from "../../shared/operator-scope-compat.js";
 import {
   noteActiveCronJobMessageSourceAuthorityMutation,
+  noteActiveCronJobNonTimingEdit,
   noteActiveCronJobScheduleMutation,
   noteActiveCronJobTriggerMutation,
   requestActiveCronJobCancellation,
+  type WatcherMatch,
 } from "../active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronJobMutation, CronJobMutationSnapshot } from "../store/job-mutations.types.js";
 import { CRON_DEFERRED_NOTICE_OWNER, cronDeferredNoticeKey } from "../store/paths.js";
+import { projectCronJobThroughStorageCodec } from "../store/row-codec.js";
 import {
   resolveCronAuthenticatedCallerOrigin,
   resolveCronAuthenticatedChannelRequester,
@@ -36,6 +41,122 @@ import { persistCronJobMutation, type captureCronJobMutationSource } from "./sto
 import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
 import { rescheduleDeferredNotices } from "./wake.js";
 
+type WatcherSource = NonNullable<CronStoredJob["operatorSource"]>["source"];
+
+function watcherGrantSnapshot(source: WatcherSource, bothDirect: boolean) {
+  const { snapshot } = source;
+  if (snapshot.sourceIngress === "principal") {
+    return snapshot;
+  }
+  const { sourceIngress: _ingress, scopes: _scopes, authPolicy, device, ...grant } = snapshot;
+  const { browserOrigin: _origin, grantGeneration: _generation, ...policy } = authPolicy;
+  const canSwitchDevice = bothDirect && !snapshot.grant && isIndependentOperator(source);
+  return { ...grant, authPolicy: policy, device: canSwitchDevice ? undefined : device };
+}
+
+function watcherGrantGeneration({ snapshot }: WatcherSource) {
+  const policy = snapshot.authPolicy;
+  return policy?.browserOrigin
+    ? policy.grantGeneration.replace(
+        /^\{"browserOriginAllowed":true,/u,
+        '{"browserOriginAllowed":undefined,',
+      )
+    : (policy?.grantGeneration ?? "");
+}
+
+function watcherGrantChanged(previous: CronStoredJob, saved: CronStoredJob) {
+  const before = previous.operatorSource?.source;
+  const after = saved.operatorSource?.source;
+  if (!before || !after || before === after) {
+    return false;
+  }
+  const oldScopes = before.snapshot.scopes;
+  const newScopes = after.snapshot.scopes;
+  return (
+    before.snapshot.sharedGeneration !== after.snapshot.sharedGeneration ||
+    !areGatewayAuthGrantsEquivalent(
+      watcherGrantGeneration(before),
+      watcherGrantGeneration(after),
+    ) ||
+    !isDeepStrictEqual(before.snapshot.modelPolicy, after.snapshot.modelPolicy) ||
+    !isDeepStrictEqual(before.snapshot.rolePolicy, after.snapshot.rolePolicy) ||
+    before.snapshot.assignedRole !== after.snapshot.assignedRole ||
+    resolveMissingOperatorScope(oldScopes, newScopes) !== null ||
+    resolveMissingOperatorScope(newScopes, oldScopes) !== null
+  );
+}
+
+function isIndependentOperator(source: WatcherSource) {
+  const { snapshot } = source;
+  return (
+    source.kind === "gateway" &&
+    snapshot.sourceIngress !== "principal" &&
+    !snapshot.openclawIdPrincipal &&
+    !snapshot.participationCeiling
+  );
+}
+
+function matchesWatcherSource(
+  previous: CronStoredJob,
+  saved: CronStoredJob,
+  change: { cadenceEdit: boolean; deliveryOnly: boolean; metadataOnly: boolean },
+): boolean {
+  const { cadenceEdit, deliveryOnly, metadataOnly } = change;
+  const before = previous.operatorSource;
+  const after = saved.operatorSource;
+  if (
+    isDeepStrictEqual(before?.source, after?.source) &&
+    (!deliveryOnly || before?.directGatewayCapture === after?.directGatewayCapture)
+  ) {
+    return true;
+  }
+  if (
+    after?.source.kind !== "gateway" ||
+    after.directGatewayCapture === false ||
+    before?.directGatewayCapture === false
+  ) {
+    return false;
+  }
+  const intervalEdit = cadenceEdit && previous.schedule.kind === "every";
+  if (!before) {
+    const canAttach = after.source.snapshot.grant
+      ? intervalEdit && after.directGatewayCapture
+      : intervalEdit || (after.directGatewayCapture && (cadenceEdit || metadataOnly));
+    return Boolean(canAttach && isIndependentOperator(after.source));
+  }
+  if (before.source.kind !== "gateway" || before.source.agentId !== after.source.agentId) {
+    return false;
+  }
+  const bothDirect = before.directGatewayCapture === true && after.directGatewayCapture === true;
+  const directRefresh = !cadenceEdit && after.directGatewayCapture === true;
+  const grantChanged = watcherGrantChanged(previous, saved);
+  const sameGrant =
+    bothDirect || directRefresh
+      ? !grantChanged &&
+        isDeepStrictEqual(
+          watcherGrantSnapshot(before.source, bothDirect),
+          watcherGrantSnapshot(after.source, bothDirect),
+        )
+      : isDeepStrictEqual(before.source.snapshot, after.source.snapshot);
+  if (deliveryOnly) {
+    return directRefresh && sameGrant && (bothDirect || isIndependentOperator(before.source));
+  }
+  if (sameGrant && (intervalEdit || after.directGatewayCapture)) {
+    return true;
+  }
+  if (cadenceEdit && grantChanged) {
+    return false;
+  }
+  return (
+    bothDirect &&
+    !before.source.snapshot.grant &&
+    !after.source.snapshot.grant &&
+    isIndependentOperator(before.source) &&
+    isIndependentOperator(after.source) &&
+    before.source.snapshot.profileId === after.source.snapshot.profileId
+  );
+}
+
 function hasRepeatingChecks(job: CronStoredJob) {
   return isJobEnabled(job) && isRecurringTimeSchedule(job.schedule) && job.trigger?.once !== true;
 }
@@ -44,6 +165,7 @@ export async function persistUpdatedJob(params: {
   state: CronServiceState;
   previousJob: CronStoredJob;
   nextJob: CronStoredJob;
+  editorProfileId?: string;
   source: ReturnType<typeof captureCronJobMutationSource>;
   mutationMethod: "cron.add" | "cron.update";
   commitGuard?: () => void;
@@ -53,10 +175,10 @@ export async function persistUpdatedJob(params: {
   >;
   agentId?: string;
   preconditionJob?: CronJob;
-  jobMutation: CronJobMutation;
+  jobMutation: Exclude<CronJobMutation, { kind: "remove" }>;
   jobMutationSnapshot: CronJobMutationSnapshot;
 }) {
-  const { state, previousJob, nextJob } = params;
+  const { state, previousJob, nextJob, jobMutation } = params;
   const defaultAgentId = state.deps.resolveDefaultAgentId
     ? state.deps.resolveDefaultAgentId()
     : state.deps.defaultAgentId;
@@ -73,6 +195,87 @@ export async function persistUpdatedJob(params: {
     (previousJob.trigger?.once === true) !== (nextJob.trigger?.once === true) ||
     !cronSchedulingInputsEqual(previousJob, nextJob) ||
     previousJob.state.scheduleActivatedAtMs !== nextJob.state.scheduleActivatedAtMs;
+  const { runningAtMs, nextRunAtMs } = previousJob.state;
+  const runningOnce =
+    previousJob.trigger?.once === true &&
+    runningAtMs !== undefined &&
+    isRecurringTimeSchedule(previousJob.schedule);
+  const profile =
+    previousJob.operatorSource?.source.snapshot.profileId ?? previousJob.ownerProfileId;
+  const otherEditor = params.editorProfileId && profile && params.editorProfileId !== profile;
+  const edit = jobMutation.kind === "update" ? jobMutation.patch : jobMutation.input;
+  function resolveTaskMatch(saved: CronStoredJob, deliveryChanged: boolean): WatcherMatch {
+    if (ownerChanged || (scheduleChanged && otherEditor)) {
+      return "replacement";
+    }
+    const previous = previousJob.schedule;
+    const requested = edit.schedule;
+    const schedule = saved.schedule;
+    const intervalEdit =
+      previous.kind === "every" &&
+      requested?.kind === "every" &&
+      requested.everyMs !== previous.everyMs &&
+      requested.anchorMs === undefined;
+    const cadenceEdit =
+      scheduleChanged &&
+      edit.state === undefined &&
+      previousJob.state.runningScheduleChangeId === undefined &&
+      (intervalEdit ||
+        (previous.kind === "cron" &&
+          requested?.kind === "cron" &&
+          schedule.kind === "cron" &&
+          schedule.expr !== previous.expr &&
+          schedule.tz === previous.tz &&
+          (requested.staggerMs === undefined || schedule.staggerMs === previous.staggerMs)));
+    const revisedTurn =
+      !scheduleChanged &&
+      previousJob.payload.kind === "agentTurn" &&
+      saved.payload.kind === "agentTurn" &&
+      saved.payload.model === previousJob.payload.model &&
+      isDeepStrictEqual(saved.payload.fallbacks, previousJob.payload.fallbacks) &&
+      (saved.name !== previousJob.name || !isDeepStrictEqual(saved.payload, previousJob.payload));
+    if (
+      (scheduleChanged && !cadenceEdit) ||
+      resolveCronJobRunRevision({
+        ...saved,
+        name: saved.payload.kind === "command" || revisedTurn ? previousJob.name : saved.name,
+        payload: revisedTurn ? previousJob.payload : saved.payload,
+        delivery: previousJob.delivery,
+        failureAlert: previousJob.failureAlert,
+        schedule: previous,
+      }) !== resolveCronJobRunRevision(previousJob)
+    ) {
+      return "replacement";
+    }
+    if (revisedTurn) {
+      return "retry-only";
+    }
+    const deliveryOnly = !scheduleChanged && deliveryChanged;
+    const sameSource = matchesWatcherSource(previousJob, saved, {
+      cadenceEdit,
+      deliveryOnly,
+      metadataOnly:
+        !otherEditor &&
+        !scheduleChanged &&
+        !deliveryChanged &&
+        previousJob.enabled &&
+        edit.state === undefined &&
+        previousJob.state.runningScheduleChangeId === undefined,
+    });
+    if (!sameSource) {
+      return deliveryOnly ? "retry-only" : "replacement";
+    }
+    return "same";
+  }
+  const replacesPendingCheck =
+    runningOnce &&
+    !scheduleChanged &&
+    nextRunAtMs !== undefined &&
+    nextRunAtMs > runningAtMs &&
+    resolveTaskMatch(
+      projectCronJobThroughStorageCodec(nextJob),
+      !isDeepStrictEqual(previousJob.delivery, nextJob.delivery),
+    ) === "replacement";
   const messageSourceAuthorityChanged =
     !isDeepStrictEqual(previousJob.operatorSource, nextJob.operatorSource) ||
     !cronJobMessageActionAuthorityInputsEqual(previousJob, nextJob) ||
@@ -122,7 +325,7 @@ export async function persistUpdatedJob(params: {
     agentId: params.agentId,
     preconditionJob: params.preconditionJob,
     expectedJob: { id: previousJob.id, configRevision: previousRevision },
-    jobMutation: params.jobMutation,
+    jobMutation,
     jobMutationSnapshot: params.jobMutationSnapshot,
     suppressScheduledJobId: nextJob.id,
     receiptMutation: {
@@ -139,39 +342,34 @@ export async function persistUpdatedJob(params: {
             }
           : undefined,
       triggerStateChanged,
-      scheduleChanged: scheduleChanged || ownerChanged,
+      scheduleChanged: scheduleChanged || ownerChanged || replacesPendingCheck,
     },
     afterCommit: () => {
       if (messageSourceAuthorityChanged) {
         noteActiveCronJobMessageSourceAuthorityMutation(nextJob.id);
       }
-      if (scheduleChanged || ownerChanged) {
-        const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
+      if (scheduleChanged || ownerChanged || runningOnce) {
         const committedJob = findJobOrThrow(state, nextJob.id);
-        const oldSource = previousJob.operatorSource?.source;
-        const newSource = committedJob.operatorSource?.source;
-        const intervalOnly =
-          !ownerChanged &&
-          previousJob.trigger?.once &&
-          previousJob.schedule.kind === "every" &&
-          patch?.schedule?.kind === "every" &&
-          patch.schedule.everyMs !== previousJob.schedule.everyMs &&
-          patch.schedule.anchorMs === undefined &&
-          patch.state === undefined &&
-          previousJob.state.runningScheduleChangeId === undefined &&
-          (!oldSource ||
-            isDeepStrictEqual(
-              oldSource,
-              newSource?.kind === "gateway"
-                ? { ...newSource, sourceRunId: oldSource.sourceRunId }
-                : newSource,
-            )) &&
-          resolveCronJobRunRevision({ ...committedJob, schedule: previousJob.schedule }) ===
-            resolveCronJobRunRevision(previousJob);
-        noteActiveCronJobScheduleMutation(
-          nextJob.id,
-          intervalOnly ? committedJob.state.runningScheduleChangeId : undefined,
-        );
+        const deliveryChanged = !isDeepStrictEqual(previousJob.delivery, committedJob.delivery);
+        const match = runningOnce ? resolveTaskMatch(committedJob, deliveryChanged) : "replacement";
+        if (scheduleChanged || ownerChanged || replacesPendingCheck || triggerStateChanged) {
+          noteActiveCronJobScheduleMutation(
+            nextJob.id,
+            match === "same" && !deliveryChanged
+              ? committedJob.state.runningScheduleChangeId
+              : undefined,
+          );
+        } else if (
+          match !== "same" ||
+          deliveryChanged ||
+          (previousJob.schedule.kind === "cron" &&
+            watcherGrantChanged(previousJob, committedJob)) ||
+          (otherEditor &&
+            edit.enabled === true &&
+            previousJob.state.runningScheduleChangeId !== undefined)
+        ) {
+          noteActiveCronJobNonTimingEdit(nextJob.id, match);
+        }
       }
       try {
         if (ownerChanged) {

@@ -276,6 +276,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
       config: cfg,
       expectUrl: url,
       method: "agents.delete",
+      timeoutMs: null,
       params: { agentId, deleteFiles: true },
       mode: GATEWAY_CLIENT_MODES.CLI,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
