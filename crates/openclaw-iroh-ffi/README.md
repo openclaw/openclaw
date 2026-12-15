@@ -1,7 +1,7 @@
 # openclaw-iroh-ffi
 
 OpenClaw-owned Swift and Kotlin bindings for the iroh primitives used by
-`openclaw/tunnel/1`. This standalone Cargo workspace pins **iroh 1.4.2** and
+`openclaw/tunnel/1`. This standalone Cargo workspace pins **iroh 1.7.0** and
 **UniFFI 0.31.2**. It does not depend on or change the Node/N-API crate.
 No application is switched to this transport by this crate alone.
 
@@ -50,6 +50,8 @@ IP paths or `false` for relay-only, and **1,000 ms** keep-alive for tunnel/1.
 Zero keep-alive is rejected. `None` disables relays, useful for local tests.
 `alpns` lists accepted protocols; outbound-only nodes can pass an empty list.
 The only relay map entry is the supplied relay, with iroh's Minimal preset.
+All relay connections require protocol v3. Deploy iroh-relay 1.6.0 or newer
+with its public `relay_urls` configured before upgrading native clients.
 
 | Handle             | Operations                                                                                                                                                 |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |

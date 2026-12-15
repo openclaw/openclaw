@@ -8,7 +8,7 @@ import {
 } from "../../agents/agent-scope.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveModelRefFromString } from "../../agents/model-selection.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
@@ -860,7 +860,10 @@ async function resolveReplyFromConfig(
       runProvider,
       runModel,
     );
-    const preparedModelProfile = prepareCandidateModelProfile({
+    const preparedModelProfile = prepareProvisionalModelProfile({
+      sessionEntry,
+      config: cfg,
+      agentId,
       provider: runProvider,
       modelId: runModel,
       wireModelId: thinkingModel?.id,

@@ -103,7 +103,7 @@ export type QueuedFollowupReplyBatch = {
   originatingChannel: string | undefined;
   payloads: ReplyPayload[];
   completion:
-    | { kind: "progress" }
+    | { kind: "progress"; toolResult?: true }
     | { kind: "completed"; stopReason?: string; allowCanvasOnly?: true }
     | {
         kind: "failed";
@@ -163,6 +163,10 @@ export type GetReplyOptions = {
     key: string;
     limit: number;
     rowCount: number;
+    replyTarget?: {
+      entry: HistoryEntry;
+      readNewerCaption: () => { body: string; historyWithoutCaption: string } | undefined;
+    };
     retainQueuedRows?: (
       pending: () => readonly HistoryEntry[],
       until: AbortSignal,

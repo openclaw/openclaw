@@ -16,6 +16,7 @@ import { claimAgentRunContext } from "../infra/agent-run-registry.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { readReplyOperationAcceptedUserReply } from "./reply-operation-accepted-reply.js";
+import { hasUnansweredSteeredUserInput } from "./reply-operation-steered-input.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import type { ReplyBackendHandle } from "./session-controller.contracts.js";
 import { captureReplyExecutionSelection } from "./session-controller.execution-selection.js";
@@ -39,10 +40,20 @@ type Case = {
   backend?: "embedded" | "cli";
   sameChat?: true;
   thread?: number;
+  settleCwd?: "workspace" | "other";
 };
 
 it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
-  ["requester guides a public settle continuation", "accepted", {}],
+  [
+    "requester guides a public settle continuation from the default directory",
+    "accepted",
+    { settleCwd: "workspace" },
+  ],
+  [
+    "requester in a different working directory keeps a followup",
+    "deferred",
+    { settleCwd: "other" },
+  ],
   ["requester guides a public announce", "accepted", { sourceTool: "subagent_announce" }],
   ["requester guides a CLI settle continuation", "accepted", { backend: "cli" }],
   ["group participant cannot guide it", "deferred", { sender: "bob", collaborative: true }],
@@ -54,6 +65,11 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
   ["requester on another surface keeps a followup", "deferred", { ingress: "discord" }],
   ["requester in another topic keeps a followup", "deferred", { thread: 99 }],
   ["tool-restricted completion keeps a followup", "deferred", { toolsAllow: ["message"] }],
+  [
+    "requester in the same topic waits for a tool-restricted CLI completion",
+    "deferred",
+    { backend: "cli", sameChat: true, toolsAllow: ["message"] },
+  ],
   ["other inter-session input keeps a followup", "deferred", { sourceTool: "sessions_send" }],
   ["private completion keeps a followup", "rejected", { hidden: true }],
 ])("steers a requester completion turn: %s", async (name, outcome, c) => {
@@ -99,6 +115,10 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
       },
       ...(c.sameChat ? { conversationId: "requester-chat", messageThreadId: 42 } : {}),
     });
+    if (c.settleCwd) {
+      run.run.cwd =
+        c.settleCwd === "workspace" ? state.workspaceDir : `${state.workspaceDir}/other`;
+    }
     run.toolsAllow = c.toolsAllow;
     await withSessionTurn({ ...address, sessionId: entry.sessionId }, async (operation) => {
       if (!operation) {
@@ -170,6 +190,7 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
         toolsAllow: undefined,
         run: {
           ...run.run,
+          cwd: undefined,
           messageProvider: ingress,
           senderId: c.sender ?? "alice",
           conversationId: "requester-chat",
@@ -208,8 +229,6 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
           kind: "continuation",
           caller,
           config: cfg,
-          selectedRoute: { provider: incoming.run.provider, model: incoming.run.model },
-          fallbackAvailability: { kind: "none_configured", source: "inherited" },
           executionSelection: captureReplyExecutionSelection({
             run: incoming.run,
             sessionEntry: entry,
@@ -219,6 +238,9 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
       try {
         if (outcome === "deferred") {
           expect(joined.kind).toBe("deferred");
+          if (c.settleCwd === "other") {
+            expect(joined).toMatchObject({ reason: "execution-settings-changed" });
+          }
           expect(delivered).not.toHaveBeenCalled();
           return;
         }
@@ -253,6 +275,9 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
         expect(readReplyOperationAcceptedUserReply(operation)).toBe(
           outcome === "accepted" ? "required" : undefined,
         );
+        expect(hasUnansweredSteeredUserInput(operation)).toBe(outcome === "accepted");
+        operation.markSourceReplyDelivered();
+        expect(hasUnansweredSteeredUserInput(operation)).toBe(false);
         expect(operation.toolAuthorityFingerprint).toBe(fingerprint);
         expect(cancel).not.toHaveBeenCalled();
         expect(getSessionControllerOperation("agent:main:subagent:child")).toBeUndefined();

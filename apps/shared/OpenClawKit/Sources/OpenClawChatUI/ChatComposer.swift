@@ -26,10 +26,17 @@ private struct OpenClawSendableCameraImage: @unchecked Sendable {
 struct OpenClawChatAttachmentCaptureOwner {
     let viewModel: OpenClawChatViewModel
     let session: OpenClawChatViewModel.SessionSnapshot
+}
 
+extension OpenClawChatAttachmentCaptureOwner {
     init(viewModel: OpenClawChatViewModel) {
-        self.viewModel = viewModel
-        self.session = viewModel.currentSessionSnapshot()
+        self.init(viewModel: viewModel, session: viewModel.currentSessionSnapshot())
+    }
+
+    func setReload(_ id: UUID?, _ load: @escaping @MainActor (Self) async -> Void) {
+        self.viewModel.setAttachmentPreparationReload(id) { [session] model in
+            await load(Self(viewModel: model, session: session))
+        }
     }
 
     func addAttachments(urls: [URL]) {
@@ -71,9 +78,6 @@ struct OpenClawChatComposer: View {
     }
 
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
-    #if os(iOS)
-    @Environment(\.openClawChatNewSessionOptionsPresented) private var newSessionOptionsPresented
-    #endif
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -182,11 +186,6 @@ struct OpenClawChatComposer: View {
                 .accessibilityIdentifier("chat-composer-model-sign-in-notice")
             }
             self.viewModel.composerNotice.map(ChatComposerRestoredNotice.init)
-            #if os(iOS)
-            if let optionsPresented = self.newSessionCommandOptions {
-                ChatNewSessionSlashOption(optionsPresented: optionsPresented) { self.isFocused = false }
-            }
-            #endif
             self.lifecycleComposer
             if self.viewModel.modelCatalogMessage != nil || self.showsModelSignInRow {
                 HStack {
@@ -649,15 +648,6 @@ struct OpenClawChatComposer: View {
             onRemove: { self.viewModel.removeAttachment($0) })
     }
 
-    private var newSessionCommandOptions: Binding<Bool>? {
-        #if os(iOS)
-        if self.isFocused, self.slashQuery?.lowercased() == "new" {
-            return self.newSessionOptionsPresented
-        }
-        #endif
-        return nil
-    }
-
     private var showsAttachmentsStrip: Bool {
         self.style == .standard
             && (!self.viewModel.composerAttachments.isEmpty || !self.viewModel.composerPreparingAttachments.isEmpty)
@@ -666,7 +656,7 @@ struct OpenClawChatComposer: View {
     private var editor: some View {
         ChatComposerSection { self.editorContent }
             .overlay(alignment: .top) {
-                if self.isSlashPopoverPresented, self.newSessionCommandOptions == nil {
+                if self.isSlashPopoverPresented {
                     self.slashCommandPanel
                         .background(
                             GeometryReader { geo in
@@ -1086,14 +1076,7 @@ extension OpenClawChatComposer {
                     }
                 }
             }
-            .background(
-                .regularMaterial,
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.secondary.opacity(0.15), lineWidth: 0.5))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+            .chatComposerSuggestionSurface()
         }
     }
 
@@ -1336,10 +1319,10 @@ extension OpenClawChatComposer {
                         } label: {
                             switch mode {
                             case .steer:
-                                Label("Steer now", systemImage: "arrow.turn.up.right")
+                                Label("Steer Now", systemImage: "arrow.turn.up.right")
                                     .font(OpenClawChatTypography.body)
                             case .followup:
-                                Label("Queue next", systemImage: "clock")
+                                Label("Queue Next", systemImage: "clock")
                                     .font(OpenClawChatTypography.body)
                             }
                         }
@@ -1680,9 +1663,7 @@ extension OpenClawChatComposer {
                 fileName: "\(baseName).\(metadata.fileExtension)",
                 mimeType: metadata.mimeType)
             let pick = OpenClawPhotosPick(item: item, type: type, baseName: baseName, preparation: preparation)
-            viewModel.setAttachmentPreparationReload(preparation) {
-                await pick.load(owner: owner)
-            }
+            owner.setReload(preparation, pick.load)
             return pick
         }
         viewModel.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in

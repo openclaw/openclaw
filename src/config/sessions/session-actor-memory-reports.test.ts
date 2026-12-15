@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createWorkerTranscriptCommitter } from "../../gateway/worker-environments/transcript-commit.js";
@@ -5,7 +6,13 @@ import {
   createRequest,
   createTranscriptCommitIdentity,
 } from "../../gateway/worker-environments/transcript-commit.test-support.js";
+import {
+  createWorkerTurnSteering,
+  type WorkerTurnSteering,
+} from "../../gateway/worker-environments/worker-turn-steering.js";
+import { createSteeringTestRecorder } from "../../gateway/worker-environments/worker-turn-steering.test-support.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { stageSessionPendingInput } from "./session-accessor.pending-inputs.js";
 import {
   appendSessionTranscriptReport,
   readLatestSessionTranscriptReport,
@@ -37,6 +44,14 @@ vi.mock("node:worker_threads", async (importOriginal) => ({
   }),
 }));
 
+const steeringOwner = vi.hoisted(() => ({ current: undefined as WorkerTurnSteering | undefined }));
+vi.mock("../../gateway/worker-environments/worker-turn-run-owner.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../gateway/worker-environments/worker-turn-run-owner.js")
+  >()),
+  captureWorkerTurnSteering: () => steeringOwner.current,
+}));
+
 const authority: SessionActorAuthority = { authorize() {}, assertCurrent() {} };
 const env = { OPENCLAW_STATE_DIR: "/synthetic/reports" };
 const scope = {
@@ -47,6 +62,7 @@ const scope = {
   sessionId: "reports-1",
 };
 afterEach(() => {
+  steeringOwner.current = undefined;
   memorySessionActorOwners.closeDatabase({ agentId: scope.agentId, path: scope.storePath });
 });
 
@@ -482,5 +498,72 @@ describe("memory transcript reports and edits", () => {
       }),
     ).toEqual(stale);
     expect((await hydrate()).eventJson).toEqual(before.eventJson);
+  });
+
+  it("consumes a steered input's pending custody in the same memory write, once on replay", async () => {
+    const { hydrate } = await fixture();
+    const pendingInput = expectDefined(
+      await stageSessionPendingInput(scope, {
+        runId: "steer-input-run",
+        message: {
+          role: "user",
+          content: "Prepared channel turn",
+          timestamp: 1,
+          idempotencyKey: "steer-input:user",
+        },
+        assertCurrent: () => {},
+      }),
+      "Expected pending input custody",
+    );
+    const steering = createWorkerTurnSteering({ runId: "run", runEpoch: 7, isOpen: () => true });
+    steeringOwner.current = steering;
+    steering.attach(() => true, false);
+    const recorder = createSteeringTestRecorder({
+      prepared: pendingInput.message,
+      withPendingInput: <T>(run: () => T) => pendingInput.run(run),
+    });
+    const settled = steering.messageInjection.queueMessage(
+      "Steer the running turn",
+      {
+        queueIdentity: "steer-1",
+        waitForTranscriptCommit: true,
+        userTurnTranscriptRecorder: recorder,
+      },
+      () => {},
+    );
+    await vi.waitFor(() => expect(recorder.resolveMessage).toHaveBeenCalled());
+    const committer = createWorkerTranscriptCommitter();
+    const params = {
+      identity: createTranscriptCommitIdentity(scope.sessionId, 7),
+      sessionTarget: scope,
+      request: createRequest({
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: "Steer the running turn" }],
+            timestamp: 3,
+            steerIdentity: "steer-1",
+          },
+        ],
+      }),
+      assertCurrent: () => undefined,
+    };
+    const first = await committer.commit(params);
+    expect(first).toMatchObject({ ok: true, result: { entryIds: [pendingInput.inputId] } });
+    await expect(settled).resolves.toBeUndefined();
+    expect(pendingInput.state).toBe("consumed");
+    expect(recorder.markBlocked).not.toHaveBeenCalled();
+    const before = await hydrate();
+    expect(await committer.commit(params)).toEqual(first);
+    expect((await hydrate()).eventJson).toEqual(before.eventJson);
+    const users = (before.eventJson ?? [])
+      .map((json) => JSON.parse(json) as { id?: string; message?: Record<string, unknown> })
+      .filter((event) => event.message?.role === "user");
+    expect(users).toEqual([
+      expect.objectContaining({
+        id: pendingInput.inputId,
+        message: expect.objectContaining({ idempotencyKey: "steer-input:user" }),
+      }),
+    ]);
   });
 });

@@ -19,6 +19,8 @@ These projects do not inherit root pnpm overrides. The Vercel project uses appro
 
 The ClawHub and Vercel release-tool locks resolve tar 7.5.24, which falls in the affected range for [CVE-2026-140252](https://github.com/advisories/GHSA-25mm-r35j-6hgm). The pinned Vercel CLI still uses the tar 7 streaming parser and its `sync: true` extract option through `@mapbox/node-pre-gyp`, `@vercel/fun`, and `@vercel/container`. `pnpm deps:vuln:gate` continues to report the December 2026 tar advisories for release-tool lockfiles that resolve affected versions.
 
+Vercel's locked Node File Trace uses Glob 14.0.8, which includes the fix for [GHSA-hp5p-9wvv-f553](https://github.com/isaacs/node-glob/security/advisories/GHSA-hp5p-9wvv-f553). The Vercel dependencies that use the tar 7 APIs still need compatible releases before this lock can adopt tar 8 and pick up fixes available only in that line.
+
 ## Check dependency advisories
 
 Ordinary pull-request, push, and scheduled CI do not run the production dependency audit. The `security-fast` job runs it only for `workflow_dispatch` IDs beginning with `full-release-validation-` or `release-native-android-`. These release checks and the optional production audit pre-commit hook print audit findings and turn every audit failure into a warning with exit code 0, including unavailable or invalid advisory data. Dependency advisories never block CI, local commits, or release verification.

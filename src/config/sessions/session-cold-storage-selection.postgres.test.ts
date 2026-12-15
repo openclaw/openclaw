@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { zstdCompressSync } from "node:zlib";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission as admit } from "../../infra/database-engine/admission-scope.js";
 import {
   mixedAgentConnection,
@@ -119,25 +119,29 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
       maxTranscripts: 1,
       maxBytes: 64 * 1024 * 1024,
     };
+    const protectionRead = expect.objectContaining({
+      engine: "postgres",
+      outcome: "ok",
+      sql: expect.stringMatching(
+        /select .*"last_activity_at".*"last_interaction_at".*from "session_nodes"/,
+      ),
+    });
     for (const { maxTranscripts, beforeMs, needsProtection } of [
       { maxTranscripts: 1, beforeMs: 100, needsProtection: false },
       { maxTranscripts: 2, beforeMs: 1, needsProtection: false },
       { maxTranscripts: 2, beforeMs: 100, needsProtection: true },
     ]) {
       using observation = observeStatementEvents();
-      const selected = admit(() => selectSessionColdBatch({ ...input, maxTranscripts, beforeMs }));
+      const checkProtection = vi.fn();
+      const selected = admit(() =>
+        selectSessionColdBatch({ ...input, maxTranscripts, beforeMs }, checkProtection),
+      );
+      expect(checkProtection).toHaveBeenCalledTimes(needsProtection ? 2 : 0);
       assert(selected.found);
       expect(selected.value.externalizations.map((archive) => archive.session_id)).toEqual([
         coldId,
       ]);
       expect(selected.value.plans).toEqual([]);
-      const protectionRead = expect.objectContaining({
-        engine: "postgres",
-        outcome: "ok",
-        sql: expect.stringMatching(
-          /select .*"last_activity_at".*"last_interaction_at".*from "session_nodes"/,
-        ),
-      });
       if (!needsProtection) {
         expect(observation.events).not.toEqual(expect.arrayContaining([protectionRead]));
       } else {
@@ -167,6 +171,14 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
             .set({ storage: "file", archive_blob: null })
             .where("session_id", "=", coldId),
         );
+        // Keep only the file-backed window below the selection cutoff.
+        executeSqliteQuerySync(
+          writer.db,
+          db
+            .updateTable("session_windows")
+            .set({ updated_at: input.beforeMs })
+            .where("session_id", "!=", coldId),
+        );
         const header = JSON.stringify({ type: "session", id: coldId, version: 3 });
         executeSqliteQuerySync(
           writer.db,
@@ -184,13 +196,41 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
     const cleanup = admit(() => selectSessionColdBatch({ ...input, beforeMs: 0 }));
     assert(cleanup.found);
     expect(cleanup.value.cleanupSessionIds).toEqual([]);
-    const eventReads = observation.events.filter(
-      (event) =>
-        isRecord(event) &&
-        event.engine === "postgres" &&
-        typeof event.sql === "string" &&
-        event.sql.includes('from "transcript_events"'),
+    const eventReads = observation.events.flatMap((event) => {
+      if (
+        !isRecord(event) ||
+        event.engine !== "postgres" ||
+        typeof event.sql !== "string" ||
+        !event.sql.includes('from "transcript_events"')
+      ) {
+        return [];
+      }
+      expect(event.outcome).toBe("ok");
+      return [event.sql];
+    });
+    // Cleanup gets one bounded payload page, even when selection checks event membership first.
+    const cleanupPage = eventReads.pop();
+    expect(cleanupPage).toContain('"event_json", "event_zstd", "event_utf8_bytes"');
+    expect(cleanupPage).toMatch(
+      /from "transcript_events" where "session_id" = \$\d+ and "seq" > \$\d+ order by "seq" limit \$\d+$/,
     );
-    expect(eventReads).toHaveLength(1);
+    expect(eventReads.length).toBeLessThanOrEqual(1);
+    for (const probe of eventReads) {
+      expect(probe).toMatch(/^select "window"\."session_id" from "session_windows" /);
+      expect(probe).toContain('exists (select "event"."seq" from "transcript_events" as "event"');
+      expect(probe).toMatch(/where "event"\."session_id" = "window"\."session_id"\) limit \$\d+$/);
+      expect(probe).not.toMatch(/"event_(?:json|zstd|utf8_bytes)"|\b(?:count|max)\(/);
+    }
+
+    const beforeOldWindow = observation.events.length;
+    const oldArchive = admit(() => selectSessionColdBatch(input));
+    assert(oldArchive.found);
+    expect(oldArchive.value).toMatchObject({
+      plans: [],
+      externalizations: [],
+      cleanupSessionIds: [],
+      freePages: 0,
+    });
+    expect(observation.events.slice(beforeOldWindow)).not.toContainEqual(protectionRead);
   });
 });

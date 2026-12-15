@@ -130,20 +130,27 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
         provider: params.provider,
         runtimeHandle: providerRuntimeHandleForPlugins,
       });
-  const transportProfile =
-    params.preparedModelProfile?.modelProfile ??
-    params.modelProfile ??
-    prepareCandidateModelProfile({
-      provider: params.provider,
-      modelId: params.modelId,
-      wireModelId: params.model?.id,
-      modelParams: params.model?.params,
-      runtime: harness,
-      policy: profilePolicy,
-    }).modelProfile;
+  // An explicit prompt profile can defer selection until native identity is known.
+  // Transport defaults still resolve once when used for the original selected route.
+  let transportProfile: BuildAgentRuntimePlanParams["modelProfile"];
+  const resolveTransportProfile = () =>
+    (transportProfile ??=
+      !params.preparedModelProfile && params.modelProfile
+        ? params.modelProfile
+        : prepareCandidateModelProfile({
+            config,
+            agentId: params.agentId,
+            provider: params.provider,
+            modelId: params.modelId,
+            wireModelId: params.model?.id,
+            modelParams: params.model?.params,
+            runtime: harness,
+            policy: profilePolicy,
+            previous: params.preparedModelProfile,
+          }).modelProfile);
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
-    : transportProfile;
+    : resolveTransportProfile();
   const auth =
     params.preparedAuthPlan ??
     buildAgentRuntimeAuthPlan({
@@ -214,7 +221,7 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       model: asProviderRuntimeModel(overrides.model) ?? model,
       resolvedTransport: overrides.resolvedTransport ?? transport,
       providerRuntimeHandle: providerRuntimeHandleForPlugins,
-      modelProfile: transportProfile,
+      modelProfile: resolveTransportProfile(),
       profilePolicy,
       auth: auth.selectedAuthMode
         ? { mode: auth.selectedAuthMode, authFlow: auth.selectedAuthFlow }
