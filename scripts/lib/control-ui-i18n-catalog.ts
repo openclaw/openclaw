@@ -23,6 +23,7 @@ import { registerChatComposerMenuEnglish } from "../../ui/src/i18n/locales/en-ch
 import { registerChatComposerEnglish } from "../../ui/src/i18n/locales/en-chat-composer.ts";
 import { registerChatDetailsEnglish } from "../../ui/src/i18n/locales/en-chat-details.ts";
 import { registerChatDictationEnglish } from "../../ui/src/i18n/locales/en-chat-dictation.ts";
+import { registerChatDraftActionsEnglish } from "../../ui/src/i18n/locales/en-chat-draft-actions.ts";
 import { registerChatGoalsOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-goals-optional.ts";
 import { registerChatGoalsEnglish } from "../../ui/src/i18n/locales/en-chat-goals.ts";
 import { registerChatMediaEnglish } from "../../ui/src/i18n/locales/en-chat-media.ts";
@@ -179,6 +180,7 @@ const sourceFiles = [
   "en-chat-message-metadata.ts",
   "en-chat-move-to-project.ts",
   "en-chat-media.ts",
+  "en-chat-draft-actions.ts",
   "en-chat-provider-review.ts",
   "en-chat-public-qr.ts",
   "en-chat-question-panel.ts",
@@ -710,7 +712,10 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         imageLightbox: registerChatMediaEnglish.catalog.chat.imageLightbox,
         mediaPlayer: registerChatMediaEnglish.catalog.chat.mediaPlayer,
         attachments: registerChatComposerEnglish.catalog.chat.attachments,
-        privateDraftReload: registerChatComposerEnglish.catalog.chat.privateDraftReload,
+        privateDraftReload: {
+          ...registerChatComposerEnglish.catalog.chat.privateDraftReload,
+          ...registerChatDraftActionsEnglish.catalog.chat.privateDraftReload,
+        },
         pullRequests,
       },
       sessionHovercard: registerGitHubEnglish.catalog.sessionHovercard,
@@ -761,6 +766,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,
           ...registerChatComposerEnglish.catalog.chat.composer,
+          ...registerChatDraftActionsEnglish.catalog.chat.composer,
           ...registerChatTalkRelayEnglish.catalog.chat.composer,
           ...registerChatWorktreeEnglish.catalog.chat.composer,
           menu: registerChatComposerMenuEnglish.catalog.chat.composer.menu,
