@@ -223,7 +223,7 @@ export const matrixOutbound: ChannelOutboundAdapter = {
         try {
           return await sendPart(text, index, mediaUrl);
         } catch (error) {
-          if (!isChannelPartialDeliveryError(error)) {
+          if (!isChannelPartialDeliveryError(error) || !error.deliveryResult.continueDelivery) {
             throw error;
           }
           partialError ??= error;

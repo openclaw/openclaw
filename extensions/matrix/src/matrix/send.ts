@@ -311,6 +311,7 @@ export async function sendMessageMatrix(
         }
         throw createChannelPartialDeliveryError(error, {
           visibleReplySent: true,
+          continueDelivery: true,
           messageIds: receipt.platformMessageIds,
           receipt,
           content,

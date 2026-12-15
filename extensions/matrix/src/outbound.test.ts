@@ -328,6 +328,7 @@ describe("matrixOutbound cfg threading", () => {
       .mockRejectedValueOnce(
         createChannelPartialDeliveryError(new Error("attachment was not delivered"), {
           visibleReplySent: true,
+          continueDelivery: true,
           messageIds: ["$answer", "$notice"],
           receipt: fallback.receipt,
           content: fallback.content,
