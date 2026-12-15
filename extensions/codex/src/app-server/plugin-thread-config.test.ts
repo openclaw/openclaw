@@ -2466,7 +2466,7 @@ describe("Codex plugin thread config", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("settles a missing plugin from one successful metadata snapshot", async () => {
+  it.each(["empty", "fuzzy"])("settles a completed %s search miss", async (search) => {
     const metadataCache = new CodexPluginMetadataCache();
     const appCache = await cacheApps([]);
     const pluginConfig = codexPluginConfig({ plugins: { calendar: curatedPlugin("calendar") } });
@@ -2480,7 +2480,10 @@ describe("Codex plugin thread config", () => {
         return pluginInstalled([], marketplace);
       }
       if (method === "plugin/search") {
-        return pluginSearch([pluginSummary("calendar-tools", { name: "calendar" })], marketplace);
+        return pluginSearch(
+          search === "empty" ? [] : [pluginSummary("calendar-tools", { name: "calendar" })],
+          marketplace,
+        );
       }
       throw new Error(`unexpected request ${method}`);
     });

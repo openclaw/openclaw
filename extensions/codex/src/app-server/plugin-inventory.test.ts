@@ -113,6 +113,25 @@ describe("Codex plugin inventory", () => {
     ]);
   });
 
+  it("does not treat malformed activation flags as permission to read or install", async () => {
+    const request = vi.fn(async () => ({
+      marketplaces: [
+        {
+          name: CODEX_PLUGINS_MARKETPLACE_NAME,
+          plugins: [{ ...activePlugin("calendar"), enabled: "false" }],
+        },
+      ],
+      marketplaceLoadErrors: [],
+    }));
+    await expect(
+      readCodexPluginInventory({
+        policy: pluginPolicy({ calendar: curatedPlugin("calendar") }),
+        request,
+      }),
+    ).rejects.toThrow("incomplete installed plugin inventory");
+    expect(request).toHaveBeenCalledExactlyOnceWith("plugin/installed", {});
+  });
+
   it("searches only for an explicitly requested missing plugin", async () => {
     const calls: Array<{ method: string; params: unknown }> = [];
     const inventory = await readCodexPluginInventory({
@@ -469,6 +488,7 @@ describe("Codex marketplace-qualified plugin inventory", () => {
     ["page limit", 8],
     ["unavailable", 1],
     ["missing remote id", 1],
+    ["malformed policy", 1],
   ] as const)("retries a discarded search on a later inventory read (%s)", async (cause, count) => {
     const metadataCache = new CodexPluginMetadataCache();
     const policy = pluginPolicy({ calendar: curatedPlugin("calendar") });
@@ -490,6 +510,18 @@ describe("Codex marketplace-qualified plugin inventory", () => {
         }
         if (cause === "missing remote id") {
           return pluginSearch([candidate], { path: null });
+        }
+        if (cause === "malformed policy") {
+          return {
+            data: [
+              {
+                marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
+                marketplacePath: "/marketplace.json",
+                plugin: { ...candidate, installPolicy: false },
+              },
+            ],
+            nextCursor: null,
+          };
         }
         if (pages === 1) {
           return pluginSearch([candidate], {}, "first");

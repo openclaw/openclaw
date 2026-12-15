@@ -468,6 +468,11 @@ if the search fails, stops early, or doesn't identify exactly one match in
 the configured marketplace. Other plugins can still load. Plugins from
 `workspace-directory` must appear in `plugin/installed`.
 
+Search stops halfway through the startup budget so OpenClaw can finish
+checking installed plugins. When Codex confirms the marketplace exists,
+OpenClaw caches a completed search with no match for up to one hour.
+An interrupted or ambiguous search stays eligible for retry on the next turn.
+
 Only `plugin/installed` establishes whether a plugin is active. OpenClaw uses
 `plugin/read` to verify app ownership. It can restore curated plugins during
 setup. Other marketplaces require an owner or administrator to install the
@@ -812,7 +817,8 @@ explaining why a tool ran or why no prompt appeared.
 | `app_inventory_unavailable`                       | Strict source app verification was requested but the source Codex app inventory refresh failed.                                      | Fix source Codex app-server access, or retry without `--verify-plugin-apps` to accept the faster account-gated plan.   |
 | `codex_subscription_required`                     | The source app-server positively identified an API-key or other non-ChatGPT account.                                                 | Log in to the Codex app with subscription auth, then rerun migration.                                                  |
 | `codex_account_unavailable`                       | The source account was missing or `account/read` failed without strict app verification.                                             | Restore source account access, or use `--verify-plugin-apps` when authenticated source app inventory can prove access. |
-| `marketplace_missing`, `plugin_missing`           | The exact marketplace or configured plugin is unavailable in the installed snapshot; plugin apps are blocked.                        | Verify the target app-server's `plugin/installed` response and exact configured plugin identity.                       |
+| `marketplace_missing`, `plugin_missing`           | OpenClaw couldn't find the configured plugin in its marketplace.                                                                     | Verify the exact plugin name and marketplace in Codex.                                                                 |
+| `plugin_search_failed`                            | Codex couldn't complete the search or returned ambiguous results.                                                                    | Check that Codex supports `plugin/search` and that the configured identity names one plugin.                           |
 | `plugin_detail_unavailable`                       | OpenClaw could not read the exact configured plugin's ownership details.                                                             | Inspect the target app-server's `plugin/installed` and `plugin/read` responses.                                        |
 | `plugin_disabled`                                 | Codex reports the plugin installed but disabled.                                                                                     | Enable the plugin in Codex, or have the owner explicitly install and authorize it again.                               |
 | `plugin_activation_failed`                        | Plugin activation did not complete.                                                                                                  | Use the attached diagnostic to distinguish marketplace, auth, refresh, or workspace-readiness failures.                |

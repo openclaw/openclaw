@@ -80,6 +80,7 @@ type BuildCodexPluginThreadConfigParams = {
   appCache?: CodexAppInventoryCache;
   appCacheKey: string;
   metadataCache?: CodexPluginMetadataCache;
+  searchDeadlineMs?: number;
   nowMs?: number;
 };
 
@@ -158,6 +159,7 @@ export async function buildCodexPluginThreadConfig(
     readCodexPluginInventory({
       ...inventoryParams,
       startupSearches,
+      searchDeadlineMs: params.searchDeadlineMs,
       policy,
       nowMs: params.nowMs,
       suppressAppInventoryRefresh,
