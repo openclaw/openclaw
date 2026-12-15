@@ -62,7 +62,8 @@ export async function resolveWhatsAppReactionEligibility(params: {
   }
 
   const sender = getSenderIdentity(params.msg);
-  const participant = sender.jid ?? sender.lid ?? undefined;
+  // Direct-chat reaction keys carry no participant; the DM sender identity holds the chat JID.
+  const participant = isGroup ? (sender.jid ?? sender.lid ?? undefined) : undefined;
   return {
     status: "prepared" as const,
     chatId: params.msg.platform.chatJid,

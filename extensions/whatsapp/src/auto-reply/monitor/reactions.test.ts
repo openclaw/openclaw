@@ -51,7 +51,12 @@ type AckReactionParams = Parameters<typeof maybeSendAckReaction>[0];
 const runAckReaction = (overrides: Partial<AckReactionParams> = {}) =>
   maybeSendAckReaction({
     cfg: createConfig("ack"),
-    msg: createTestWebInboundMessage({ platform: { chatJid: "15551234567@s.whatsapp.net" } }),
+    msg: createTestWebInboundMessage({
+      platform: {
+        chatJid: "15551234567@s.whatsapp.net",
+        sender: { jid: "15551234567@s.whatsapp.net", e164: "+15551234567" },
+      },
+    }),
     agentId: "agent",
     sessionKey: "whatsapp:default:15551234567",
     verbose: false,

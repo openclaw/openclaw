@@ -182,32 +182,37 @@ describe("web monitor inbox reply context", () => {
       remoteJid: "123@g.us",
       key: { participant: "999@s.whatsapp.net", participantAlt: "777:3@lid" },
     },
-  ])("keeps a LID toolsBySender deny for a $kind sender addressed by phone JID", async (row) => {
-    const onMessage = vi.fn(async () => {});
-    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
-    const upsert = buildNotifyMessageUpsert({
-      id: nextMessageId("lid-alt"),
-      remoteJid: row.remoteJid,
-      text: "ping",
-      timestamp: 1_700_000_000,
-      pushName: "Tester",
-    });
-    Object.assign(upsert.messages[0]!.key, row.key);
-    sock.ev.emit("messages.upsert", upsert);
-    await waitForMessageCalls(onMessage, 1);
+  ])(
+    "keeps LID and phone-JID toolsBySender denies for a $kind sender addressed by phone JID",
+    async (row) => {
+      const onMessage = vi.fn(async () => {});
+      const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+      const upsert = buildNotifyMessageUpsert({
+        id: nextMessageId("lid-alt"),
+        remoteJid: row.remoteJid,
+        text: "ping",
+        timestamp: 1_700_000_000,
+        pushName: "Tester",
+      });
+      Object.assign(upsert.messages[0]!.key, row.key);
+      sock.ev.emit("messages.upsert", upsert);
+      await waitForMessageCalls(onMessage, 1);
 
-    const sender = getSenderIdentity(inboundMessage(onMessage));
-    expect(getPrimaryIdentityId(sender)).toBe("+999");
-    expect(
-      resolveToolsBySender({
-        toolsBySender: { "id:777@lid": { deny: ["exec"] } },
-        messageProvider: "whatsapp",
-        senderId: getPrimaryIdentityId(sender),
-        senderAliases: getIdentityAliasIds(sender),
-      }),
-    ).toEqual({ deny: ["exec"] });
-    await listener.close();
-  });
+      const sender = getSenderIdentity(inboundMessage(onMessage));
+      expect(getPrimaryIdentityId(sender)).toBe("+999");
+      for (const key of ["id:777@lid", "id:999@s.whatsapp.net"]) {
+        expect(
+          resolveToolsBySender({
+            toolsBySender: { [key]: { deny: ["exec"] } },
+            messageProvider: "whatsapp",
+            senderId: getPrimaryIdentityId(sender),
+            senderAliases: getIdentityAliasIds(sender),
+          }),
+        ).toEqual({ deny: ["exec"] });
+      }
+      await listener.close();
+    },
+  );
 
   it("captures reply context from quoted messages", async () => {
     await expectQuotedReplyContext({ conversation: "original" });
