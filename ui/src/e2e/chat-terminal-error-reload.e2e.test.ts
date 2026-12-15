@@ -170,12 +170,15 @@ suite.define(() => {
       if (reloadActive) {
         const retry = page.getByRole("button", { name: "Try again", exact: true });
         if (nativeGuidance) {
-          await failure.getByText(summary, { exact: true }).waitFor();
+          const title = failure.locator(".chat-run-failure__title");
+          await title.waitFor();
+          expect(await title.textContent()).toBe(summary);
           expect(await retry.count()).toBe(0);
           expect(await draft.inputValue()).toBe("Keep this unsent draft");
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
           await page.reload();
-          await failure.getByText(summary, { exact: true }).waitFor();
+          await title.waitFor();
+          expect(await title.textContent()).toBe(summary);
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
           expect(await gateway.getRequests("sessions.reset")).toHaveLength(0);
           return;
