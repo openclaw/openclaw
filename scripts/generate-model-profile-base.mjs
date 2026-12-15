@@ -79,6 +79,7 @@ const profileSources = /** @type {const} */ ([
     { provider: "inworld", task: "speech-synthesis" },
   ],
   ["QWEN_TOKEN_PLAN_GLM_5", "extensions/qwen/model-profiles/token-plan-glm-5.yml"],
+  ["QWEN_TOKEN_PLAN_GLM_5_2", "extensions/qwen/model-profiles/token-plan-glm-5-2.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_FLASH", "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml"],
   ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
 ]);
