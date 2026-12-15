@@ -42,7 +42,9 @@ jobs:
           cp "$diag/generation.mts" .openclaw/tmp/disposition/generation.mts
           cp "$diag/fixture.mjs" "$p/205701-wal-fixture.mjs"
           cp "$diag/fixture.mjs" "$diag/installed.mjs" "$diag/observe.mjs" "$p/"
-          node_modules/.bin/esbuild .openclaw/tmp/disposition/generation.mts --bundle --platform=node --target=node24 --format=esm --banner:js='import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' --external:@openclaw/fs-safe --outfile="$p/generation.mjs"
+          cp src/state/openclaw-agent-schema.sql src/state/openclaw-state-schema.sql "$p/"
+          node_modules/.bin/esbuild .openclaw/tmp/disposition/generation.mts --bundle --platform=node --target=node24 --format=esm --banner:js='import { createRequire as __diagCreateRequire } from "node:module"; const require = __diagCreateRequire(import.meta.url);' --external:@openclaw/fs-safe --outfile="$p/generation.mjs"
+          node --check "$p/generation.mjs"
           node scripts/package-openclaw-for-docker.mjs --skip-build --allow-unreleased-changelog --output-dir "$p" --output-name candidate.tgz
           archive="$(sha256sum "$p/candidate.tgz" | awk '{print $1}')"
           tar -xOf "$p/candidate.tgz" package/package.json > "$p/manifest.json"

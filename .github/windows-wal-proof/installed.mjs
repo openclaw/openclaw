@@ -23,7 +23,7 @@ const root = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'oc-205701-'));
 const prefix = path.join(root, 'npm');
 const profile = 'wal205701-' + randomUUID().slice(0, 8);
 const task = 'OpenClaw Gateway (profile: ' + profile + ')';
-const state = path.join(root, 'state');
+const state = path.join(os.userInfo().homedir, '.openclaw-'+profile);
 const config = path.join(state, 'openclaw.json');
 const npm = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
 const cli = path.join(prefix, 'node_modules', 'openclaw', 'openclaw.mjs');
@@ -33,7 +33,7 @@ function note(phase, data = {}) { console.log(JSON.stringify({ phase, ...data })
 for (const dir of [prefix, state, ...['tmp', 'cache', 'appdata', 'localappdata'].map((s) => path.join(root,s))]) fs.mkdirSync(dir);
 const env = { ...process.env };
 for (const name of Object.keys(env)) if (/^(OPENCLAW_|NODE_OPTIONS$|NPM_CONFIG_|GITHUB_TOKEN$|GH_TOKEN$)/i.test(name)) delete env[name];
-Object.assign(env, { OPENCLAW_PROFILE: profile, OPENCLAW_STATE_DIR: state, OPENCLAW_CONFIG_PATH: config, OPENCLAW_WINDOWS_TASK_NAME: task, OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER: '1', APPDATA: path.join(root,'appdata'), LOCALAPPDATA: path.join(root,'localappdata'), TEMP: path.join(root,'tmp'), TMP: path.join(root,'tmp'), TMPDIR: path.join(root,'tmp'), npm_config_prefix: prefix, npm_config_cache: path.join(root,'cache'), npm_config_registry: 'https://registry.npmjs.org', npm_config_userconfig: path.join(root,'user-npmrc'), npm_config_globalconfig: path.join(root,'global-npmrc'), PATH: [path.dirname(process.execPath), prefix, process.env.PATH].join(path.delimiter), NO_COLOR: '1' });
+Object.assign(env, { HOME:os.userInfo().homedir, USERPROFILE:os.userInfo().homedir, OPENCLAW_PROFILE: profile, OPENCLAW_STATE_DIR: state, OPENCLAW_CONFIG_PATH: config, OPENCLAW_WINDOWS_TASK_NAME: task, OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER: '1', APPDATA: path.join(root,'appdata'), LOCALAPPDATA: path.join(root,'localappdata'), TEMP: path.join(root,'tmp'), TMP: path.join(root,'tmp'), TMPDIR: path.join(root,'tmp'), npm_config_prefix: prefix, npm_config_cache: path.join(root,'cache'), npm_config_registry: 'https://registry.npmjs.org', npm_config_userconfig: path.join(root,'user-npmrc'), npm_config_globalconfig: path.join(root,'global-npmrc'), PATH: [path.dirname(process.execPath), prefix, process.env.PATH].join(path.delimiter), NO_COLOR: '1' });
 const schtasks = path.join(process.env.SystemRoot, 'System32', 'schtasks.exe');
 const query = () => spawnSync(schtasks, ['/Query', '/TN', task, '/XML'], { env, stdio: ['ignore','pipe','pipe'], encoding:'utf8' });
 const exists = () => query().status === 0;
@@ -48,7 +48,7 @@ const clean = (s) => s.replaceAll(token,'[fixture-token]').replaceAll(os.userInf
 const options = { cwd: root, env, encoding:'utf8', maxBuffer: 8 * 1024 * 1024, windowsHide:true };
 function run(command, args, timeout = 240000) {
   const result = spawnSync(command, args, { ...options, timeout });
-  if (result.status !== 0) throw new Error(args.slice(0,4).join(' ') + ' status=' + result.status + ' ' + clean(String(result.error ?? result.stderr ?? '').slice(-900)));
+  if (result.status !== 0) throw new Error(args.slice(0,6).join(' ') + ' status=' + result.status + ' stdout=' + clean(String(result.stdout??'').slice(-1900)) + ' stderr=' + clean(String(result.error??result.stderr??'').slice(-1200)));
   return result.stdout;
 }
 const invoke = (args, timeout) => run(process.execPath, [cli, '--profile', profile, ...args], timeout);
@@ -134,5 +134,5 @@ try {
     assert.equal(exists(),false);
     note('cleanup',{taskAbsent:true,ephemeralRunner:true});
   } catch(error) { cleanupError=error; note('cleanup-error',{detail:clean(String(error.message)).slice(0,300)}); process.exitCode=1; }
-  if(!cleanupError) fs.rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+  if(!cleanupError) {fs.rmSync(state,{recursive:true,force:true,maxRetries:5,retryDelay:200});fs.rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
 }
