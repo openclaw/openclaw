@@ -92,6 +92,8 @@ export type SessionVisibilityDecision =
   | SessionVisibilityDenied;
 
 type SessionVisibilityDecisionParams = {
+  /** Direct key APIs retain the current alias; selected rows contain literal keys. */
+  allowCurrentAlias?: boolean;
   action: SessionVisibilityDecisionAction;
   defaultAgentId?: string;
   requesterAgentId?: string;
@@ -219,12 +221,12 @@ function createRowCheck(params: SessionVisibilityDecisionParams): {
       if (incognito) {
         return incognito;
       }
-      const isRequesterSession =
-        targetSessionKey === params.requesterSessionKey || targetSessionKey === "current";
+      const isCurrentAlias = params.allowCurrentAlias !== false && targetSessionKey === "current";
+      const isRequesterSession = targetSessionKey === params.requesterSessionKey || isCurrentAlias;
       let targetAgentId = normalizeLowercaseStringOrEmpty(row.agentId);
       if (
         !targetAgentId &&
-        (targetSessionKey === "current" ||
+        (isCurrentAlias ||
           (targetSessionKey === params.requesterSessionKey && !params.defaultAgentId?.trim()))
       ) {
         targetAgentId = requesterAgentId;

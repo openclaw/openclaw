@@ -464,7 +464,13 @@ export function createWorkboardTools(params: {
         store.move(id, record.status, undefined, scope),
       ),
     },
-    ...createWorkboardOrchestrationTools({ store, ownerId, runId, gateway: params.gateway }),
+    ...createWorkboardOrchestrationTools({
+      store,
+      ownerId,
+      runId,
+      gateway: params.gateway,
+      context: params.context,
+    }),
   ];
   for (const tool of tools) {
     const execute = tool.execute;
