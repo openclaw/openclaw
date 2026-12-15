@@ -112,18 +112,17 @@ export function restoreHeldIdleSummary(params: {
     return current;
   }
   const idle: PromptCacheIdleCompaction = { ...stored, row };
+  // A summary of an earlier session generation, or one kept after idle summaries were turned
+  // off, can never apply.
+  if (stored.source.sessionId !== entry.sessionId || isIdleSummaryDisabled(params.config)) {
+    void releaseIdleSummary(idle);
+    return undefined;
+  }
   if (
-    isIdleSummaryDisabled(params.config) ||
-    stored.source.sessionId !== entry.sessionId ||
     stored.source.sessionId !== target.sessionId ||
     stored.source.sessionKey !== target.sessionKey ||
     stored.source.agentId !== target.agentId
   ) {
-    // A summary of an earlier session generation, or one kept after idle summaries were turned
-    // off, can never apply.
-    if (stored.source.sessionId !== entry.sessionId || isIdleSummaryDisabled(params.config)) {
-      void releaseIdleSummary(idle);
-    }
     return undefined;
   }
   {
