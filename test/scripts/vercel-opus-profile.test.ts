@@ -109,7 +109,12 @@ it("carries the registered Opus default into the Vercel Messages request", async
   expect(
     resolveThinkingSelection({ ...selection, preparedModelProfile: canonicalOnly }),
   ).toStrictEqual(fallback);
-  const otherRoutes = [{ api: undefined }, { api: "openai-completions" }, { baseUrl: undefined }];
+  const otherRoutes = [
+    { api: undefined },
+    { api: "openai-completions" },
+    { baseUrl: undefined },
+    { baseUrl: "https://ai-gateway.vercel.sh/proxy/v1" },
+  ];
   for (const change of otherRoutes) {
     expect(
       resolveThinkingSelection({
@@ -148,17 +153,32 @@ it("carries the registered Opus default into the Vercel Messages request", async
       return createAnthropicResponse(anthropicEvents);
     },
   });
-  for (const [preparedModelProfile, level, expectedEffort] of [
-    [undefined, undefined, "high"],
-    [prepared, undefined, "high"],
-    [alternate, undefined, "low"],
-    [prepared, "off", undefined],
+  const versioned = { ...model, baseUrl: "https://ai-gateway.vercel.sh/v1/" };
+  for (const [target, preparedModelProfile, level, expectedEffort] of [
+    [model, undefined, undefined, "high"],
+    [model, prepared, undefined, "high"],
+    [model, alternate, undefined, "low"],
+    [versioned, alternate, undefined, "low"],
+    [model, prepared, "off", undefined],
   ] as const) {
-    const selected = resolveThinkingSelection({ ...selection, preparedModelProfile, level });
-    const thinking = mapThinkingLevelForProvider(selected.level, model);
+    const selected = resolveThinkingSelection({
+      ...selection,
+      catalog: [target],
+      preparedModelProfile,
+      level,
+    });
+    if (preparedModelProfile === alternate) {
+      expect(selected).toStrictEqual({
+        requestedLevel: "low",
+        level: "low",
+        supported: true,
+        requestedProfileDefault: true,
+      });
+    }
+    const thinking = mapThinkingLevelForProvider(selected.level, target);
     const result = await runWithAiTransportHost(host, async () => {
       const agent = {
-        streamFn: expectDefined(createBoundaryAwareStreamFnForModel(model), "Messages stream"),
+        streamFn: expectDefined(createBoundaryAwareStreamFnForModel(target), "Messages stream"),
       };
       applyExtraParamsToAgent(
         agent,
@@ -169,14 +189,14 @@ it("carries the registered Opus default into the Vercel Messages request", async
         thinking,
         undefined,
         undefined,
-        model,
+        target,
       );
       const stream = await agent.streamFn(
-        model,
+        target,
         { messages: [{ role: "user", content: "Hi", timestamp: 1 }] },
         {
           apiKey: "synthetic-key",
-          reasoning: resolveAgentReasoningOption(model, mapThinkingLevel(thinking)),
+          reasoning: resolveAgentReasoningOption(target, mapThinkingLevel(thinking)),
         },
       );
       return stream.result();

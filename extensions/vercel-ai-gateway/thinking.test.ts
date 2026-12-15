@@ -53,10 +53,16 @@ describe("vercel ai gateway thinking profile", () => {
       reasoning: true,
       modelProfileDefaultThinkingLevel: "low",
     } as const;
-    expect(provider.resolveThinkingProfile?.(route)).toMatchObject({
-      defaultLevel: "adaptive",
-      requestedDefaultLevel: "low",
-    });
+    for (const baseUrl of [
+      route.baseUrl,
+      "https://ai-gateway.vercel.sh/v1",
+      " https://ai-gateway.vercel.sh/v1/ ",
+    ]) {
+      expect(provider.resolveThinkingProfile?.({ ...route, baseUrl })).toMatchObject({
+        defaultLevel: "adaptive",
+        requestedDefaultLevel: "low",
+      });
+    }
     for (const change of [
       { provider: "anthropic" },
       { modelId: "anthropic/claude-opus-4-6" },
@@ -65,6 +71,13 @@ describe("vercel ai gateway thinking profile", () => {
       { api: "openai-completions" },
       { api: undefined },
       { baseUrl: "https://ai-gateway.vercel.sh.example/v1" },
+      { baseUrl: "http://ai-gateway.vercel.sh/v1" },
+      { baseUrl: "https://ai-gateway.vercel.sh:8443/v1" },
+      { baseUrl: "https://ai-gateway.vercel.sh/proxy/v1" },
+      { baseUrl: "https://ai-gateway.vercel.sh/v1/messages" },
+      { baseUrl: "https://ai-gateway.vercel.sh/v1/v1" },
+      { baseUrl: "https://ai-gateway.vercel.sh/v1?route=other" },
+      { baseUrl: "https://ai-gateway.vercel.sh/v1#other" },
       { baseUrl: undefined },
       { agentRuntime: "claude-cli" },
       { reasoning: false },
