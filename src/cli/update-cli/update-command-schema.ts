@@ -37,6 +37,8 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
+import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
@@ -133,6 +135,19 @@ export async function previewUpdateCommand(params: {
         });
         preflight.preflightNotes.push(`Would refuse update: ${admission.stderrTail}`);
       }
+    }
+    const env = opts.run?.env ?? process.env;
+    if (!target.packageAlreadyCurrent && (await hasReleaseUpdateOwner(env))) {
+      await assertNoLiveSlotSibling(path.join(resolvePrefix(env), "openclaw"), env).catch(
+        (error: unknown) => {
+          if (!(error instanceof UpdatePreMutationError)) {
+            throw error;
+          }
+          const { reason, message, failureFacts } = error;
+          preflight.preflightFailures.push({ reason, message, failureFacts });
+          preflight.preflightNotes.push(`Would refuse update: ${message}`);
+        },
+      );
     }
     const mode = target.mode;
 
