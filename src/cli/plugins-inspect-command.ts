@@ -287,6 +287,10 @@ export async function runPluginsInspectCommand(
       if (inspect.plugin.version) {
         lines.push(`${theme.muted("Version:")} ${terminalText`${inspect.plugin.version}`}`);
       }
+      const gatewayVersion = gatewayRuntime.get(inspect.plugin.id)?.version;
+      if (gatewayVersion && gatewayVersion !== inspect.plugin.version) {
+        lines.push(`${theme.muted("Gateway version:")} ${terminalText`${gatewayVersion}`}`);
+      }
       lines.push(`${theme.muted("Shape:")} ${terminalText`${inspect.shape}`}`);
       lines.push(`${theme.muted("Capability mode:")} ${terminalText`${inspect.capabilityMode}`}`);
       if (inspect.bundleCapabilities.length > 0) {

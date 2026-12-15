@@ -231,6 +231,8 @@ export const PluginsSessionActionResultSchema = Type.Union([
 
 export const PluginRuntimeStatusSchema = closedObject({
   state: stringLiteralUnion(["unloaded", "disabled", "active", "service-failed"]),
+  /** Version the running Gateway loaded; can differ from the saved install after a rejected replacement. */
+  version: Type.Optional(NonEmptyString),
   error: Type.Optional(Type.String()),
 });
 
