@@ -166,8 +166,10 @@ export function schedulePluginMaintenance(): void {
       ) {
         settlePluginConvergence = false;
       }
-      const unresolved = step.status === "pending" || step.status === "failed";
-      if (unresolved) {
+      const newActivation =
+        step.status === "pending" ||
+        (step.status === "failed" && step.pluginActivationIds !== undefined);
+      if (newActivation) {
         step.pluginActivationIds =
           pending?.length === 0 || !step.pluginActivationIds?.length
             ? []
@@ -193,8 +195,10 @@ export function schedulePluginMaintenance(): void {
           ((preparedBeforeBoot ||
             pluginStep.status === "pending" ||
             pluginStep.status === "failed") &&
-            (unresolved || settlePluginConvergence)) ||
-          (unresolved && pending !== undefined)) &&
+            (newActivation ||
+              settlePluginConvergence ||
+              (preparedBeforeBoot && step.status === "failed"))) ||
+          (newActivation && pending !== undefined)) &&
         (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
       ) {
         await recordUpdateRunStepAsync(lastRun.runId, {
