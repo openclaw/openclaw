@@ -22,6 +22,11 @@ import { OLLAMA_INCOMPLETE_STREAM_ERROR } from "./stream-contract.js";
 import { convertToOllamaMessages } from "./stream-messages.js";
 import { parseNdjsonStream } from "./stream-ndjson.js";
 import {
+  type AssistantResponseMessage,
+  createAssistantResponse,
+  ndjson,
+} from "./stream-runtime.test-support.js";
+import {
   buildOllamaChatRequest,
   createConfiguredOllamaCompatStreamWrapper,
   createConfiguredOllamaStreamFn,
@@ -38,31 +43,6 @@ function convertAssistantContent(
   options?: Parameters<typeof convertToOllamaMessages>[2],
 ) {
   return convertToOllamaMessages([makeAgentAssistantMessage({ content })], undefined, options);
-}
-
-type AssistantResponse = Parameters<typeof buildAssistantMessage>[0];
-type AssistantResponseMessage = AssistantResponse["message"];
-
-function createAssistantResponse(
-  message: Omit<AssistantResponseMessage, "role">,
-  overrides: Partial<Omit<AssistantResponse, "message">> = {},
-): AssistantResponse {
-  return {
-    model: "qwen3:32b",
-    created_at: "2026-01-01T00:00:00Z",
-    message: { role: "assistant", ...message },
-    done: true,
-    ...overrides,
-  };
-}
-
-function ndjson(
-  message: Partial<AssistantResponseMessage> = {},
-  response: Partial<Omit<AssistantResponse, "message">> = {},
-): string {
-  return JSON.stringify(
-    createAssistantResponse({ content: "", ...message }, { done: false, ...response }),
-  );
 }
 
 const hiddenReasoning =
@@ -192,6 +172,16 @@ describe("buildAssistantMessage", () => {
     });
     expect(result.stopReason).toBe("stop");
     expect(result.content).toEqual([{ type: "text", text: emojiAnswer }]);
+  });
+
+  it("strips Kimi inline reasoning on the ollama-cloud provider's bare ids", () => {
+    const leaked = `${"Thinking through the request before answering the user. ".repeat(2)}\uFE0F The answer.`;
+    const result = buildAssistantMessage(createAssistantResponse({ content: leaked }), {
+      ...modelInfo,
+      provider: "ollama-cloud",
+      id: "kimi-k3",
+    });
+    expect(result.content).toEqual([{ type: "text", text: "The answer." }]);
   });
 });
 

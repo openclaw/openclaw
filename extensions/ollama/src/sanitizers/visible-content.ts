@@ -2,8 +2,8 @@ import {
   createKimiInlineReasoningSanitizer,
   isOllamaCloudKimiModelRef,
 } from "./kimi-inline-reasoning.js";
-export function createOllamaVisibleContentSanitizer(modelId: string) {
-  if (isOllamaCloudKimiModelRef(modelId)) {
+export function createOllamaVisibleContentSanitizer(modelId: string, provider?: string) {
+  if (isOllamaCloudKimiModelRef(modelId, provider)) {
     return createKimiInlineReasoningSanitizer();
   }
   return undefined;
@@ -11,11 +11,14 @@ export function createOllamaVisibleContentSanitizer(modelId: string) {
 
 export function sanitizeOllamaFinalVisibleContent(params: {
   modelId: string;
+  provider?: string;
   text: string;
 }): string {
   return (
-    createOllamaVisibleContentSanitizer(params.modelId)?.({ text: params.text, final: true }) ??
-    params.text
+    createOllamaVisibleContentSanitizer(
+      params.modelId,
+      params.provider,
+    )?.({ text: params.text, final: true }) ?? params.text
   );
 }
 
@@ -61,4 +64,10 @@ export function isLikelyGarbledVisibleText(params: { text: string; modelId: stri
     symbolRatio > 0.6 &&
     (dominantCharacterRatio > 0.22 || /[$#%&="'_~`^|\\/*+\-[\]{}()<>:;,.!?]{12,}/u.test(compact))
   );
+}
+
+export function resolveStreamingTextDelta(previousText: string, nextText: string): string {
+  // Sanitizers may rewrite previously accumulated content. Fall back to
+  // re-emitting the latest complete text so downstream partial state converges.
+  return nextText.startsWith(previousText) ? nextText.slice(previousText.length) : nextText;
 }
