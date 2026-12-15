@@ -125,6 +125,7 @@ async function plan(
       codeModeSkills: [],
       computerContextEpoch: { value: 0 },
       spillOwner: { agentId: "main", sessionId: attempt.sessionId },
+      scribeReads: undefined,
       skillInstructionDeliveryCache: new Map<string, Promise<boolean>>(),
       cronCreatorToolAllowlist: [],
       cronCreatorToolAllowlistCaptureRef: {},

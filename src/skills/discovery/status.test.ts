@@ -54,6 +54,24 @@ function expectInvalidLink(skill: SkillStatus | undefined, reason: string, slug?
 }
 
 describe("buildWorkspaceSkillStatus", () => {
+  it("distinguishes untracked ClawHub installs from an incomplete scan", async () => {
+    const skillDir = path.join(workspaceDir, "skills", "notes");
+    await writeClawHubStatusFixture(workspaceDir, skillDir, "notes");
+    const inventory = async () => {
+      const { report } = await prepareWorkspaceSkillStatus(workspaceDir, {
+        managedSkillsDir: path.join(workspaceDir, "managed", "skills"),
+        config: { plugins: { enabled: false }, skills: { load: { watch: false } } },
+      });
+      return report.clawhubInventoryComplete;
+    };
+    expect(await inventory()).not.toBe(true);
+    const { untrackClawHubSkill } = await import("../lifecycle/clawhub-store.js");
+    await untrackClawHubSkill(workspaceDir, "notes");
+    const { refreshSkillsDiscovery } = await import("../runtime/refresh.js");
+    await refreshSkillsDiscovery({ workspaceDir });
+    expect(await inventory()).toBe(true);
+  });
+
   it("refreshes sync/async status and readiness after install, PATH changes and removal", async () => {
     const binDir = path.join(workspaceDir, "bin");
     await fs.mkdir(binDir);

@@ -39,6 +39,7 @@ export type SkillStatusEntry = {
 };
 
 export type SkillStatusReport = {
+  clawhubInventoryComplete?: true;
   workspaceDir: string;
   managedSkillsDir: string;
   agentId?: string;
@@ -47,6 +48,7 @@ export type SkillStatusReport = {
 };
 
 export type WorkspaceSkillStatusFacts = {
+  clawhubInstallCount?: number;
   workspaceDir: string;
   managedSkillsDir: string;
   files: Array<{

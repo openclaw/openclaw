@@ -2,6 +2,7 @@ import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "./page-context.js";
+import { draftId, linkedDraftId } from "./scribe-suggestions.js";
 import {
   AUTOMATION_PREFIX,
   SUPPLIED_DESCRIPTION,
@@ -107,6 +108,7 @@ export type ScribeSnapshot = {
   session?: ScribeSession;
   job?: ScribeJob;
   jobs: ScribeJob[];
+  jobsToPause?: ScribeJob[];
   result?: ScribeResult;
   savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
   runMessage?: RunMessageCheck;
@@ -395,6 +397,7 @@ const DECLARATION_PREFIX = "knowledge:scribe:";
 function unavailableScribes(
   jobs: Map<string, ScribeJob[]>,
   scribes: readonly ScribeDefinition[],
+  retired: Set<string>,
 ): ScribeDefinition[] {
   const known = new Set(scribes.map((scribe) => scribeDeclarationKey(scribe.id)));
   return [...jobs]
@@ -412,7 +415,7 @@ function unavailableScribes(
         icon: "box",
         tone: "teal",
         modes: [],
-        unavailable: plugin ? { plugin } : {},
+        unavailable: { plugin, retired: retired.has(id) },
       };
     });
 }
@@ -623,12 +626,49 @@ export async function loadScribes(
   target?: Pick<Page, "s" | "feature"> | "count",
   previous?: readonly ScribeSnapshot[],
   supplied: readonly ScribeDefinition[] = [],
+  isRetiredDraft?: (id: string, readers: unknown) => boolean,
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
   const view = target === "count" ? undefined : target;
-  const scribes = [...SCRIBES, ...supplied];
+  const retired = new Set<string>();
+  const jobsToPause = new Map<string, ScribeJob[]>();
+  for (const [key, keyed] of jobs) {
+    const id = key.slice(DECLARATION_PREFIX.length);
+    const replaced = keyed.filter((job) => isRetiredDraft?.(id, job.payload?.scribeReaders));
+    if (!replaced.length) {
+      continue;
+    }
+    jobsToPause.set(
+      id,
+      replaced.filter((job) => job.enabled),
+    );
+    if (replaced.length === keyed.length) {
+      retired.add(id);
+    } else {
+      jobs.set(
+        key,
+        keyed.filter((job) => !replaced.includes(job)),
+      );
+      for (const job of replaced) {
+        if (!job.enabled) {
+          const historyId = draftId("retired", job.id);
+          retired.add(historyId);
+          jobs.set(scribeDeclarationKey(historyId), [job]);
+        }
+      }
+    }
+  }
+  const scribes: ScribeDefinition[] = [...SCRIBES];
+  for (const scribe of supplied) {
+    const linked = linkedDraftId(scribe);
+    if (linked && (retired.has(scribe.id) || jobs.has(scribeDeclarationKey(linked)))) {
+      scribes.push({ ...scribe, id: linked });
+    } else if (!retired.has(scribe.id)) {
+      scribes.push(scribe);
+    }
+  }
   return Promise.all(
-    [...scribes, ...unavailableScribes(jobs, scribes)].map(async (scribe) => {
+    [...scribes, ...unavailableScribes(jobs, scribes, retired)].map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
       const unchanged = !keyed.length && previous?.find((row) => row.scribe === scribe && !row.job);
       if (unchanged) {
@@ -679,9 +719,9 @@ export async function loadScribes(
             : manualAt <= outcomeAt;
         current = superseded ? result : answer.result;
       }
-      const snapshot: ScribeSnapshot = {
-        scribe,
-        ...(imported?.state ?? {
+      const snapshot: ScribeSnapshot = Object.assign(
+        { scribe, jobs: keyed, jobsToPause: jobsToPause.get(scribe.id), runs, lastRun: latest },
+        imported?.state ?? {
           status: deriveStatus({
             latest,
             session,
@@ -689,11 +729,8 @@ export async function loadScribes(
             result: current,
             setupSent: sentIndex >= 0,
           }),
-        }),
-        runs,
-        lastRun: latest,
-        jobs: keyed,
-      };
+        },
+      );
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (feature && verifiesSaves(result)) {
         const bounds = dedicated ? { since: latest?.runAtMs, until: latest?.ts } : turn;
@@ -705,7 +742,7 @@ export async function loadScribes(
           job ? bounds?.until : messageTime(answer.reply),
         );
       }
-      if (job?.payload?.message !== undefined && !scribe.unavailable) {
+      if (job?.payload?.message !== undefined && !scribe.unavailable && !scribe.drafted) {
         const check = checkRunMessage(scribe, job.payload.message, job.schedule);
         const tools = scribe.supplied?.tools;
         snapshot.runMessage =

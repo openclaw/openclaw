@@ -26,6 +26,7 @@ function mount(
     actions: Record<string, unknown>;
     page?: { sessions: unknown[]; hasMore: boolean };
     roster?: unknown[];
+    canAdmin?: boolean;
   },
 ) {
   const calls: string[] = [];
@@ -39,6 +40,9 @@ function mount(
       await gates.get(name)?.promise;
       gates.delete(name);
       if (method !== "plugins.sessionAction") {
+        if (fixture && method in fixture.actions) {
+          return fixture.actions[method];
+        }
         return method === "cron.list"
           ? { jobs: [] }
           : method === "sessions.list" && !params?.search && fixture
@@ -55,7 +59,12 @@ function mount(
   const host = {
     pluginId: "knowledge",
     signal: controller.signal,
-    connection: { connected: true, canRead: true, canWrite: false },
+    connection: {
+      connected: true,
+      canRead: true,
+      canWrite: fixture?.canAdmin ?? false,
+      canAdmin: fixture?.canAdmin ?? false,
+    },
     redact: (text: string) => text,
     request,
     onEvent: () => () => {},
@@ -546,4 +555,44 @@ it("points to Recent or Browse when the selected record is unavailable", async (
   expect($(".knowledge-content .knowledge-empty p")?.textContent).toBe(
     "This record isn’t available in the store you’re viewing. Choose Recent or Browse to find another record.",
   );
+});
+
+it.each(["list", "detail"])("keeps a pending %s setup across refresh", async (view) => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { calls, release } = mount(
+    ["scribe_assess"],
+    [],
+    { view: "scribes", scribe: view === "detail" ? "knowledge:p-notes" : "" },
+    {
+      canAdmin: true,
+      roster: [],
+      page: { sessions: [], hasMore: false },
+      actions: {
+        "plugins.recipes": { recipes: [] },
+        "plugins.list": {
+          plugins: [{ id: "notes", origin: "global", name: "Notes", enabled: true }],
+        },
+        "tools.effective": {
+          groups: [
+            { tools: [{ id: "notes__list", source: "mcp", pluginId: "notes", mcpReadOnly: true }] },
+          ],
+        },
+        scribe_assess: { worth: false, reason: "Only formatting rules." },
+      },
+    },
+  );
+  await shows("Learn from Notes");
+  const pane = view === "detail" ? ".scribe-detail" : ".scribes";
+  const initial = $(pane)!;
+  const setup = `${pane} .scribe-actions .knowledge-primary`;
+  $(setup)!.click();
+  await vi.waitFor(() => expect(calls).toContain("scribe_assess"));
+  await vi.advanceTimersByTimeAsync(30000);
+  await vi.waitFor(() => expect($(pane)).not.toBe(initial));
+  expect($(setup)?.hasAttribute("disabled")).toBe(true);
+  release("scribe_assess");
+  await shows("Only formatting rules.");
 });

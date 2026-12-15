@@ -54,7 +54,7 @@ it("packaged skills have discoverable metadata and self-contained readable refer
           frontmatter.description.length > 0 && frontmatter.description.length <= 1024,
         ).toBeTruthy();
       }
-      for (const [, link] of contents.matchAll(/\]\(([^)]+\.md)\)/g)) {
+      for (const [, link] of contents.matchAll(/\]\(([^#)]+\.md)(?:#[^)]*)?\)/g)) {
         const target = path.normalize(path.join(path.dirname(file), link!));
         expect(
           !target.startsWith("..") && !path.isAbsolute(target),

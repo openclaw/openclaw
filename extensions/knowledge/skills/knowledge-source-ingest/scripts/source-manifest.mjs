@@ -8,9 +8,16 @@ import { DatabaseSync } from "node:sqlite";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
+import {
+  FORMAT,
+  compareInstants,
+  fraction,
+  instant,
+  manifestLines,
+  snapshotHeader,
+} from "./source-manifest-format.mjs";
 
 const HASH = /^[a-f0-9]{64}$/;
-const FORMAT = "knowledge-source-manifest-v1";
 const argv = process.argv.slice(2);
 const command = argv.shift();
 const options = new Map();
@@ -50,29 +57,6 @@ const canonical = (value) => {
   return JSON.stringify(value);
 };
 const digest = (value) => createHash("sha256").update(value).digest("hex");
-const fraction = (value) =>
-  (value.match(/\.(\d+)(?:Z|[+-]\d\d:\d\d)$/)?.[1] ?? "").replace(/0+$/, "");
-const instant = (value, name) => {
-  if (
-    typeof value !== "string" ||
-    !/(?:Z|[+-]\d\d:\d\d)$/.test(value) ||
-    !Number.isFinite(Date.parse(value))
-  ) {
-    throw new Error(name + " must be an RFC3339 timestamp with an explicit offset");
-  }
-  return new Date(value)
-    .toISOString()
-    .replace(/\.\d{3}Z$/, "." + fraction(value).padEnd(3, "0") + "Z");
-};
-const compareInstants = (left, right) => {
-  const milliseconds = Date.parse(left) - Date.parse(right);
-  if (milliseconds) {
-    return milliseconds;
-  }
-  const a = fraction(left),
-    b = fraction(right);
-  return a < b ? -1 : a > b ? 1 : 0;
-};
 const later = (a, b) => (compareInstants(a, b) >= 0 ? a : b);
 const earlier = (a, b) => (compareInstants(a, b) <= 0 ? a : b);
 const inputStream = (filename) => {
@@ -115,22 +99,8 @@ async function writeManifest(filename, header, database) {
       callback(null, chunk);
     },
   });
-  function* rows() {
-    yield JSON.stringify(header) + "\n";
-    for (const row of database
-      .prepare("SELECT id,sha256,occurred_at FROM items ORDER BY id")
-      .iterate()) {
-      yield (
-        JSON.stringify({
-          kind: "item",
-          id: row.id,
-          sha256: row.sha256,
-          ...(row.occurred_at ? { occurred_at: row.occurred_at } : {}),
-        }) + "\n"
-      );
-    }
-  }
-  await pipeline(rows(), ...(gzip ? [gzip] : []), meter, destination, {
+  const items = database.prepare("SELECT id,sha256,occurred_at FROM items ORDER BY id").iterate();
+  await pipeline(manifestLines(header, items), ...(gzip ? [gzip] : []), meter, destination, {
     end: destination !== process.stdout,
   });
   return hash.digest("hex");
@@ -140,16 +110,14 @@ async function snapshot() {
   const sourceKey = need("source-key");
   const input = need("input");
   const output = need("output");
-  const start = instant(need("coverage-start"), "coverage-start");
-  const end = instant(need("coverage-end"), "coverage-end");
-  if (compareInstants(start, end) >= 0) {
-    throw new Error("coverage-start must precede coverage-end");
-  }
-  const observedAt = instant(options.get("observed-at") ?? new Date().toISOString(), "observed-at");
-  const completeness = options.get("completeness") ?? "complete";
-  if (!["complete", "partial", "unknown"].includes(completeness)) {
-    throw new Error("completeness must be complete, partial, or unknown");
-  }
+  const metadata = snapshotHeader(
+    provider,
+    sourceKey,
+    need("coverage-start"),
+    need("coverage-end"),
+    options.get("observed-at") ?? new Date().toISOString(),
+    options.get("completeness") ?? "complete",
+  );
   const directory = await mkdtemp(path.join(tmpdir(), "knowledge-source-manifest-"));
   const database = new DatabaseSync(path.join(directory, "items.sqlite"));
   try {
@@ -183,10 +151,7 @@ async function snapshot() {
     }
     database.exec("COMMIT");
     const header = {
-      format: FORMAT,
-      source: { provider, key: sourceKey },
-      coverage: { start, end, completeness },
-      observed_at: observedAt,
+      ...metadata,
       item_count: count,
       ...(options.get("source-revision")
         ? { source_revision: options.get("source-revision") }

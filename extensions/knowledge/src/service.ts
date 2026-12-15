@@ -7,9 +7,12 @@ import type {
 } from "openclaw/plugin-sdk/feature-plugin";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
+import type { NotionRow } from "../skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs";
 import { attachmentWorkspace, featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
+import { ATTACHMENT_CHUNK_BYTES, isScribeAttachment } from "./attachment-contract.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
 import { contract, type FullOutputContract } from "./contract.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
@@ -43,7 +46,8 @@ import {
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import { NOTHING_SAVED } from "./remember-contract.js";
-import { scribeById } from "./scribes-catalog.js";
+import { assessSource } from "./scribe-assess.js";
+import { DRAFTED_TOOLS, scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -68,6 +72,7 @@ type StoreHandlers = Omit<
   | "agent_action"
   | "maintenance_status"
   | "scribe_preflight"
+  | "scribe_assess"
 >;
 const WRITE_TOOLS = new Set([
   "knowledge_remember",
@@ -92,12 +97,44 @@ const operatorOnly = () =>
     "Selecting an agent's store is an operator inspection; it is not available to agent tools.",
   );
 
+function resolveScribeRead(context: FeatureInvocationContext, ref: string) {
+  if (context.source !== "tool") {
+    throw chatOnly();
+  }
+  const lookup = context.tool.toolBindings?.knowledge_attach;
+  if (typeof lookup !== "function") {
+    throw new Error("Read the source again and pass only readRef and attribution.");
+  }
+  const read: unknown = lookup(ref);
+  if (!isRecord(read) || typeof read.filename !== "string" || typeof read.content !== "string") {
+    throw new Error("This read is unavailable. Read the source again.");
+  }
+  return {
+    lookup,
+    read: {
+      filename: read.filename,
+      content: read.content,
+      mcpTool: read.mcpTool,
+      mcpServer: read.mcpServer,
+    },
+  };
+}
+
 export function createKnowledgeService(
   api: OpenClawPluginApi,
   events?: FeatureEventEmitter<typeof contract>,
 ): Handlers {
   if (api.runtimeSource) {
     locatePluginFiles(api.runtimeSource);
+  }
+  const attachedReads = new WeakMap<object, Map<string, string>>();
+  const notionRows = new WeakMap<object, Map<string, Map<string, NotionRow>>>();
+  function notionPages(lookup: object, server: string) {
+    const servers = notionRows.get(lookup) ?? new Map<string, Map<string, NotionRow>>();
+    const pages = servers.get(server) ?? new Map<string, NotionRow>();
+    servers.set(server, pages);
+    notionRows.set(lookup, servers);
+    return pages;
   }
   const instanceId = randomUUID(),
     startedAt = new Date().toISOString();
@@ -263,7 +300,29 @@ export function createKnowledgeService(
               context,
             ),
       verify: call("verify"),
-      source_check: call("sourceCheck"),
+      source_check: async ({ readRef, edited, ...identity }, context) => {
+        const result = await call("sourceCheck")(identity, context);
+        if (readRef === undefined) {
+          return result;
+        }
+        const { lookup, read } = resolveScribeRead(context, readRef);
+        if (read.mcpTool !== "notion-fetch" || typeof read.mcpServer !== "string") {
+          throw new Error("Fetch the Notion page again before checking it.");
+        }
+        const { prepareNotionDocument } =
+          await import("../skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs");
+        const row = prepareNotionDocument(read.content, edited)?.row;
+        if (
+          !row ||
+          identity.provider !== "notion" ||
+          row.id !== identity.key ||
+          row.sha256 !== identity.sha256
+        ) {
+          throw new Error("The Notion page does not match this check. Fetch it again.");
+        }
+        notionPages(lookup, read.mcpServer).set(row.id, row);
+        return result;
+      },
       publish_batch: agentChange("batch"),
       annotate: agentChange("annotate"),
       reconcile_evidence: agentChange("reconcileEvidence"),
@@ -274,7 +333,73 @@ export function createKnowledgeService(
       chronicle_since: call("chronicleSince", false, chronicleSince),
       chronicle_last_seen: call("chronicleLastSeen", false, chronicleLastSeen),
       recent: call("recent", false, () => ({ items: [], upperSequence: 0, nextBefore: null })),
-      attach: call("attach", true),
+      attach: async (input, context) => {
+        if (!("readRef" in input)) {
+          if (context.source === "tool" && isScribeAttachment(context.tool.toolBindings)) {
+            throw new Error("Use only readRef and attribution from a completed read in this run.");
+          }
+          return call("attach", true)(input, context);
+        }
+        const { lookup, read } = resolveScribeRead(context, input.readRef);
+        let filename = read.filename;
+        let content = read.content;
+        let pageRow: NotionRow | undefined;
+        if (input.notionSnapshot) {
+          if (read.mcpTool !== "notion-fetch" || typeof read.mcpServer !== "string") {
+            throw new Error("Use a Notion fetch for this snapshot.");
+          }
+          const { prepareNotionSnapshot } =
+            await import("../skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs");
+          const pages = notionPages(lookup, read.mcpServer);
+          const manifest = prepareNotionSnapshot(input.notionSnapshot, [...pages.values()]);
+          filename = manifest.filename;
+          content = manifest.content;
+        } else if (read.mcpTool === "notion-fetch") {
+          const { prepareNotionDocument } =
+            await import("../skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs");
+          const document = prepareNotionDocument(content);
+          if (!document) {
+            throw new Error("This Notion result has no page to save.");
+          }
+          filename = document.filename;
+          content = document.content;
+          pageRow = document.row;
+        }
+        const metadata = {
+          requestId: publicationRequestId(
+            input.notionSnapshot
+              ? JSON.stringify(["snapshot", input.readRef, input.attribution, content])
+              : JSON.stringify(["read", input.readRef, input.attribution]),
+          ),
+          filename,
+          attribution: input.attribution,
+        };
+        const bytes = Buffer.from(content);
+        return use(context, "write", async (runtime, access) => {
+          for (let offset = 0; ; offset += ATTACHMENT_CHUNK_BYTES) {
+            access.assertCurrent();
+            access.signal?.throwIfAborted();
+            const chunk = bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES);
+            const receipt = await runtime.client.call("attach", access, {
+              ...metadata,
+              offset,
+              data: chunk.toString("base64"),
+              final: offset + chunk.length === bytes.length,
+            });
+            if (receipt.state === "complete") {
+              if (receipt.evidence) {
+                const files = attachedReads.get(lookup) ?? new Map<string, string>();
+                files.set(receipt.evidence.path, receipt.evidence.sha256);
+                attachedReads.set(lookup, files);
+                if (pageRow && typeof read.mcpServer === "string") {
+                  notionPages(lookup, read.mcpServer).set(pageRow.id, pageRow);
+                }
+              }
+              return receipt;
+            }
+          }
+        });
+      },
       attach_file: (input, context) =>
         use(context, "write", async (runtime, access) => {
           const { attachWorkspaceFile } = await import("./attachment-file.js");
@@ -547,6 +672,15 @@ export function createKnowledgeService(
             : call("relink")(input, context)
           : agentChange("relink")(input, context),
       create_claim: (input, context) => {
+        if (context.source === "tool" && context.tool.toolBindings?.scribeReaders !== undefined) {
+          const lookup = context.tool.toolBindings.knowledge_attach;
+          const files = typeof lookup === "function" ? attachedReads.get(lookup) : undefined;
+          if (input.evidence.some(({ path, sha256 }) => files?.get(path) !== sha256)) {
+            throw new Error(
+              "Use evidence returned by knowledge_attach in this run. Pass only readRef and attribution to knowledge_attach.",
+            );
+          }
+        }
         if (input.requestId !== undefined) {
           return authored("createClaim")(input, context);
         }
@@ -806,24 +940,63 @@ export function createKnowledgeService(
       ) {
         throw new Error("Scribe tool checks are unavailable for this agent.");
       }
-      const required = scribeById(input.scribe)?.requiredTools;
+      const required =
+        typeof input.scribe === "string"
+          ? scribeById(input.scribe)?.requiredTools
+          : {
+              core: input.scribe.readsSkills ? ["skills_read"] : [],
+              knowledge: DRAFTED_TOOLS,
+            };
       if (!required) {
         throw new Error("Unknown Scribe preflight.");
       }
-      const target = { agentId: input.agent };
+      const draft = typeof input.scribe !== "string" ? input.scribe : undefined;
+      const target = {
+        agentId: input.agent,
+        ...(draft && context.action.agentId === input.agent && context.action.sessionKey
+          ? { sessionKey: context.action.sessionKey }
+          : {}),
+      };
       const reports = await Promise.all([
-        api.runtime.agent.explainToolAvailability({ ...target, toolNames: required.core }),
+        required.core.length
+          ? api.runtime.agent.explainToolAvailability({ ...target, toolNames: required.core })
+          : { tools: [] },
         api.runtime.agent.explainToolAvailability({
           ...target,
           toolNames: required.knowledge,
           pluginId: "knowledge",
         }),
+        draft?.mcpTools.length
+          ? api.runtime.agent.explainToolAvailability({
+              ...target,
+              toolNames: draft.mcpTools,
+              pluginId: "bundle-mcp",
+            })
+          : { tools: [] },
       ]);
+      const { sandbox } = reports[1];
+      const skillFilesUnavailable =
+        draft?.readsSkills && (sandbox.sandboxed ?? sandbox.mode !== "off");
       return {
         missing: reports.flatMap((report) =>
-          report.tools.filter((tool) => !tool.available).map((tool) => tool.name),
+          report.tools
+            .filter(
+              (tool) => !tool.available || (skillFilesUnavailable && tool.name === "skills_read"),
+            )
+            .map((tool) => tool.name),
         ),
       };
+    },
+    scribe_assess: async (input, context) => {
+      if (context.source !== "session-action") {
+        throw operatorOnly();
+      }
+      const { agentId, client } = context.action;
+      if (!agentId || !client || !stores.agents().includes(agentId)) {
+        throw new Error("Scribe setup is unavailable for this agent.");
+      }
+      client.assertCurrent?.();
+      return assessSource(api.runtime.llm, agentId, input.source, input.skills, input.tools);
     },
   };
 }

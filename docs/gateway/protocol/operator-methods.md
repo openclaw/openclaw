@@ -81,6 +81,9 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
     `mcp-not-yet-listed`, or `mcp-stale-catalog`.
   - Effective tool entries use `source="core"`, `source="plugin"`,
     `source="channel"`, or `source="mcp"`.
+  - An MCP entry includes `mcpReadOnly: true` only when the server declares
+    `readOnlyHint: true`. This hint describes the tool. It grants no access
+    and does not override a session denial.
 - `tools.invoke` (`operator.write`) invokes one available tool through the
   same gateway policy path as `/tools/invoke`.
   - `name` is required. `args`, `sessionKey`, `agentId`, `confirm`, and

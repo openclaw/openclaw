@@ -471,7 +471,44 @@ task scheduling.
 
 ## Attachments
 
-`knowledge_attach` retains original source bytes. Send sequential base64 chunks
+When an approved Scribe reads a skill file and receives a `readRef`, call
+`knowledge_attach` with just that reference and `attribution` to retain the
+bytes from that read. Pass its returned `evidence` as an item in the claim's
+`evidence` array. Reading alone saves nothing. If the reference expires, read
+the file again and review the current contents before attaching it.
+
+A Scribe with approved readers can cite only attachments from those reads
+in the current run. It cannot upload bytes through `knowledge_attach`. Extra
+upload fields are ignored when a valid reference is supplied.
+
+For an independent copy of **Learn from Notion** in Automations, check the
+inputs of `knowledge_attach`. If it requires `data` and `offset`, use the
+programmatic upload below for the sanitized document and the manifest.
+Check the source with its provider, key and hash. Compare both upload
+receipts with the prepared files before publishing.
+
+When `knowledge_attach` requires `readRef`, the Notion fetch reference retains the
+sanitized Markdown that the Notion reader prepares. Knowledge uses the
+completed fetch directly. It does not open a file in the sandbox.
+
+For each page, pass its `readRef` to `knowledge_source_check` with the source
+key and hash. This includes unchanged pages without saving another copy. Use
+`knowledge_attach` with a current fetch reference, attribution, and
+`notionSnapshot: { sourceKey, start, end }` to retain a partial snapshot.
+Knowledge generates the manifest from verified page IDs, hashes and edit
+times for the same connection and run. Compare its hash with the CLI output
+before publishing.
+
+When an approved connector returns structured data without a usable text
+block, its reference retains the JSON representation, even if the result
+includes an image preview. The same size limit applies as for a text block.
+
+**Learn from Slack**, **Learn from Mail** and **Learn from Granola** keep
+their programmatic upload paths. Pass the prepared Slack or Mail transcript
+and manifest to `knowledge_attach`. For Granola, pass the meeting response
+and the transcript joined across pages as two separate originals.
+
+For programmatic uploads, send sequential base64 chunks
 of at most 48 KiB decoded, with a stable request UUID, filename, media type,
 attribution, byte offset, and `final` flag. The chunk size bounds each call, not
 the file. Retry identical chunks after an interruption. The completed receipt

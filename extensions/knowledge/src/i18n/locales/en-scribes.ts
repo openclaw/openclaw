@@ -63,6 +63,7 @@ export default {
       "Scribes keep {store} up to date on their own. Each one uses a session that follows a skill from Knowledge or another plugin, once or on a schedule. Open one any time to see exactly what it did.",
     groups: {
       on: "On · {count}",
+      suggested: "Suggested for what you installed · {count}",
       available: "Available · {count}",
     },
     footnote: "Ongoing scribes also appear on the Automations page.",
@@ -143,6 +144,26 @@ export default {
     recentRunsFailed: "Couldn’t load recent runs. Reopen this scribe to try again.",
     openRun: "Open run",
     noResult: "No result yet. Open the session to follow along.",
+    suggested: {
+      firstConversation:
+        "Send a message in {agent}’s main conversation to check whether Scribes can use {plugins}.",
+      permissions: "Review permissions",
+      edit: "Edit instructions",
+      starts: "Runs now, then daily at {time}.",
+      destination: "Reads new material from {source} and saves facts and decisions to {store}.",
+      skills: "Can read these skills and their files: {skills}",
+      reviewAgain: "This scribe’s access has changed. Review its setup again.",
+      blurb: "Reads what’s new in {source} and saves what’s worth remembering.",
+      reading: "Reading {source}…",
+      nothing: "Nothing to learn from {source}. {reason}",
+      unavailable:
+        "What this scribe read was removed or now comes with its own scribe, so Knowledge paused it. Its past runs stay here until you turn it off.",
+      unavailableShort: "Paused because its source changed",
+      oldScheduleActive:
+        "An older schedule is still on. An administrator can pause it in Automations.",
+      stillEnabled:
+        "The source changed, but this scribe is still on. An administrator can pause it.",
+    },
     supplied: {
       start: "Set up…",
       submit: "Start",

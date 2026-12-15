@@ -44,6 +44,15 @@ export function fixture(world: {
   canAdmin?: boolean;
   granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
   supplied?: unknown[];
+  plugins?: unknown[];
+  skills?: unknown[];
+  skillContent?: string;
+  effective?: unknown[];
+  assess?: (input: {
+    source: string;
+    skills: { name: string; content: string }[];
+    tools: { id: string; description: string }[];
+  }) => unknown;
 }) {
   installScribeDialogStub();
   const calls: Call[] = [];
@@ -102,6 +111,21 @@ export function fixture(world: {
         return { created: true, job: { id: "job-new", enabled: true, ...params, state: {} } };
       case "cron.update":
         return { id: params?.id, enabled: true, ...(params?.patch as object), state: {} };
+      case "plugins.list":
+        return { plugins: world.plugins ?? [] };
+      case "skills.status":
+        return { skills: world.skills ?? [] };
+      case "tools.effective":
+        return { groups: [{ tools: world.effective ?? [] }] };
+      case "skills.files.get":
+        if (typeof params?.path !== "string") {
+          throw new Error("Expected a skill file path");
+        }
+        return {
+          path: params.path,
+          name: "skill",
+          content: world.skillContent ?? `Notes kept in ${params.path}`,
+        };
       case "plugins.inspect": {
         const plugin = world.granola ?? { installed: false, enabled: false };
         return {
@@ -143,7 +167,9 @@ export function fixture(world: {
   const load = vi.fn(async () => true);
   const scribesTab = document.createElement("button");
   const invoke = vi.fn();
-  const preflight = vi.fn(async () => ({ missing: world.missingTools ?? [] }));
+  const preflight = vi.fn(async (operation: string, input: never) =>
+    operation === "scribe_assess" ? world.assess?.(input) : { missing: world.missingTools ?? [] },
+  );
   const ui = {
     feature: { invoke },
     base: { invoke: preflight },

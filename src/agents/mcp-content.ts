@@ -1,6 +1,7 @@
 import type { GetPromptResult } from "@modelcontextprotocol/client";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isTextContentBlock } from "./content-blocks.js";
 import { createMcpStructuredContentMirrorMatcher } from "./mcp-structured-mirror.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
@@ -9,6 +10,7 @@ import { toToolSearchJsonSafe } from "./tool-search-json.js";
 
 type McpAgentContentBlock = AgentToolResult<unknown>["content"][number];
 
+const structuredContentPrefix = /^structuredContent:\r?\n/;
 const mcpCodeModeGuestResults = new WeakMap<AgentToolResult<unknown>, unknown>();
 
 export function setMcpCodeModeGuestResult(
@@ -26,6 +28,70 @@ export function setMcpCodeModeGuestResultFromAgentResult(
     content: result.content,
     isError: readToolExecutionRefusal(result) !== undefined || isToolResultError(result),
   });
+}
+
+export function addMcpReadReferences(
+  result: AgentToolResult<unknown>,
+  remember: (text: string) => string | undefined,
+  wholeResult = false,
+) {
+  const source = mcpCodeModeGuestResults.get(result);
+  if (
+    !isRecord(source) ||
+    !Array.isArray(source.content) ||
+    source.isError ||
+    isToolResultError(result) ||
+    readToolExecutionRefusal(result)
+  ) {
+    return result;
+  }
+  const refs: McpAgentContentBlock[] = [];
+  let blocks: unknown[] =
+    wholeResult && isRecord(source.structuredContent)
+      ? [{ type: "text", text: JSON.stringify(source.structuredContent) }]
+      : source.content;
+  if (wholeResult && blocks.length > 1 && blocks.every(isTextContentBlock)) {
+    blocks = blocks.filter((block) => structuredContentPrefix.test(block.text));
+  }
+  if (wholeResult && blocks.length !== 1) {
+    return result;
+  }
+  for (const [index, block] of blocks.entries()) {
+    if (!isTextContentBlock(block) || !block.text) {
+      continue;
+    }
+    let structured: unknown;
+    if (wholeResult && !isRecord(source.structuredContent)) {
+      try {
+        structured = JSON.parse(block.text.replace(structuredContentPrefix, ""));
+      } catch {
+        return result;
+      }
+      if (!isRecord(structured)) {
+        return result;
+      }
+    }
+    const readRef = remember(block.text);
+    if (readRef && structured) {
+      const envelope = { structuredContent: structured, readRef };
+      result.content = [{ type: "text", text: JSON.stringify(envelope) }];
+      return setMcpCodeModeGuestResult(result, { ...source, ...envelope });
+    }
+    if (readRef) {
+      refs.push({ type: "text", text: JSON.stringify({ readRef, index }) });
+    }
+  }
+  if (!wholeResult && !refs.length && isRecord(source.structuredContent)) {
+    const readRef = remember(JSON.stringify(source.structuredContent));
+    if (readRef) {
+      refs.push({ type: "text", text: JSON.stringify({ readRef }) });
+    }
+  }
+  if (refs.length) {
+    result.content = [...result.content, ...refs];
+    mcpCodeModeGuestResults.set(result, { ...source, content: [...source.content, ...refs] });
+  }
+  return result;
 }
 
 export function peekMcpCodeModeGuestResult(result: AgentToolResult<unknown>): unknown {

@@ -88,6 +88,7 @@ export function resolveSessionToolPolicyDigest(
       config?.desktop,
       readGitHubPublicationToolSelection(config ?? {}),
       scribe && scribe !== "conversations" ? { scribe, readReceipt: true } : scribe,
+      ...(scribe || toolBindings?.scribeReaders !== undefined ? ["readRef"] : []),
       ...(participationCeiling
         ? [
             {

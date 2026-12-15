@@ -85,7 +85,7 @@ it("asks for the Granola plugin before the Granola scribe can start", async () =
   expect(buttonNamed(signInRow, "Set up…").disabled).toBe(true);
 });
 
-it("starts the Granola scribe once the plugin is connected", async () => {
+async function openGranolaSetup() {
   const { render, page, calls, load } = fixture({
     granola: { installed: true, enabled: true, authorized: true },
   });
@@ -101,6 +101,20 @@ it("starts the Granola scribe once the plugin is connected", async () => {
   expect(dialog.textContent).toContain(
     "Granola connected. This scribe reads through the Granola plugin.",
   );
+  return { calls, dialog, load };
+}
+
+it("keeps programmatic uploads available for a one-time Granola run", async () => {
+  const { calls, dialog, load } = await openGranolaSetup();
+  dialog.querySelector<HTMLInputElement>("#scribe-granola-once")!.click();
+  buttonNamed(dialog, "Start").click();
+  await vi.waitFor(() => expect(load).toHaveBeenCalled());
+  const send = calls.find(([method]) => method === "chat.send")![1]!;
+  expect(send.toolBindings).toBeUndefined();
+});
+
+it("starts the Granola scribe once the plugin is connected", async () => {
+  const { calls, dialog, load } = await openGranolaSetup();
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const runMessage = runPrompt(
     scribeSetup("granola", "ongoing", defaultOptions("granola"), timezone),

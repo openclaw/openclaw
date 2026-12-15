@@ -24,6 +24,36 @@ export const AttachInput = Type.Object(
   { additionalProperties: false },
 );
 export type AttachInput = Static<typeof AttachInput>;
+export const ReadAttachmentInput = Type.Object({
+  readRef: Type.String({ minLength: 1, maxLength: 96 }),
+  attribution: AttachInput.properties.attribution,
+});
+
+export const SourceAttachmentInput = Type.Object({
+  ...ReadAttachmentInput.properties,
+  notionSnapshot: Type.Optional(
+    Type.Object(
+      {
+        sourceKey: Type.String({
+          pattern:
+            "^notion:(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$",
+        }),
+        start: text(64),
+        end: text(64),
+      },
+      { additionalProperties: false },
+    ),
+  ),
+});
+
+export function isScribeAttachment(bindings?: Readonly<Record<string, unknown>>) {
+  return (
+    bindings?.scribeReaders !== undefined ||
+    bindings?.knowledge_scribe !== undefined ||
+    typeof bindings?.knowledge_attach === "function"
+  );
+}
+
 export const AttachFileInput = Type.Object(
   {
     ...Type.Omit(AttachInput, ["offset", "data", "final"]).properties,

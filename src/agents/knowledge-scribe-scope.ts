@@ -33,21 +33,31 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
 
 export function isKnowledgeScribeScope(
   value: unknown,
-): value is "conversations" | "memory" | MemoryScribeSelection {
-  return value === "conversations" || value === "memory" || isMemoryScribeSelection(value);
+): value is "conversations" | "memory" | "source" | MemoryScribeSelection {
+  return (
+    value === "conversations" ||
+    value === "memory" ||
+    value === "source" ||
+    isMemoryScribeSelection(value)
+  );
 }
 
 export function scheduledKnowledgeScribeBindings(
   job?: Pick<CronStoredJob, "declarationKey" | "payload">,
 ) {
+  if (job?.payload.kind !== "agentTurn") {
+    return undefined;
+  }
   if (
-    job?.payload.kind === "agentTurn" &&
-    (job.payload.scribeReaders !== undefined ||
-      job.declarationKey?.startsWith("knowledge:scribe:knowledge:"))
+    job.payload.scribeReaders !== undefined ||
+    job.declarationKey?.startsWith("knowledge:scribe:knowledge:")
   ) {
     return { scribeReaders: job.payload.scribeReaders ?? { skills: [] } };
   }
-  return job?.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE && job.payload.kind === "agentTurn"
+  if (job.declarationKey === "knowledge:scribe:notion") {
+    return { knowledge_scribe: "source" as const };
+  }
+  return job.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE
     ? { knowledge_scribe: "conversations" as const }
     : undefined;
 }

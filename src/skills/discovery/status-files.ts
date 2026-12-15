@@ -23,6 +23,17 @@ export function readWorkspaceSkillStatusFacts(params: {
     managedParent === path.resolve(params.workspaceDir)
       ? workspaceLock
       : readClawHubSkillsLockfileStatusSync(managedParent);
+  let clawhubInstallCount: number | undefined;
+  for (const lock of new Set([workspaceLock, managedLock])) {
+    if (lock.kind === "missing") {
+      continue;
+    }
+    if (lock.kind === "malformed" || Array.isArray(lock.lock.skills)) {
+      clawhubInstallCount = undefined;
+      break;
+    }
+    clawhubInstallCount = (clawhubInstallCount ?? 0) + Object.keys(lock.lock.skills).length;
+  }
   const missingFiles = new Map<string, NonNullable<SkillStatusEntry["missingFiles"]>>();
   for (const { file, target, line } of findMissingSkillFiles(
     params.entries.flatMap(({ skill }) => (skill.readContent === undefined ? [skill] : [])),
@@ -34,6 +45,7 @@ export function readWorkspaceSkillStatusFacts(params: {
     missingFiles.set(file, found);
   }
   return {
+    ...(clawhubInstallCount !== undefined && { clawhubInstallCount }),
     workspaceDir: params.workspaceDir,
     managedSkillsDir: params.managedSkillsDir,
     files: params.entries.map((entry) => {

@@ -39,6 +39,7 @@ export type OpenClawSharedToolsOptions = {
   listingClientCaps?: string[];
   scheduledToolPolicy?: import("./scheduled-tool-policy.js").ScheduledToolPolicyContext;
   installedSkills?: readonly InstalledSkill[];
+  scribeReads?: ReturnType<typeof import("./tools/installed-skill-tools.js").createScribeReads>;
   skillsSnapshot?: SkillSnapshot;
   questionPrompt?: QuestionPromptDelivery;
   toolBindings?: Readonly<Record<string, unknown>>;

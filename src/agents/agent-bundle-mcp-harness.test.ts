@@ -806,3 +806,78 @@ describe("materializeRequesterScopedMcpToolsForHarnessRunCore", () => {
     await gated!.dispose();
   });
 });
+
+it("resolves the configured reader's evidence only in the scheduled harness that read it", async () => {
+  const { createAdmittedHostCapabilityTestFixture } =
+    await import("./harness/host-capability.test-support.js");
+  const { scheduledKnowledgeScribeBindings } = await import("./knowledge-scribe-scope.js");
+  const pluginTools = await import("./openclaw-plugin-tools.js");
+  const plugins = vi
+    .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+    .mockResolvedValue([]);
+  onTestFinished(() => plugins.mockRestore());
+  const toolBindings = scheduledKnowledgeScribeBindings({
+    declarationKey: "knowledge:scribe:notion",
+    payload: { kind: "agentTurn", message: "Learn from Notion" },
+  });
+  const sessionId = "scheduled-reader";
+  const start = async (runId: string) => {
+    const options = {
+      config: {},
+      runId,
+      agentId: "main",
+      workspaceDir: process.cwd(),
+      sessionId,
+      toolBindings,
+    };
+    const host = await createAdmittedHostCapabilityTestFixture(options);
+    onTestFinished(() => {
+      host.closeHost();
+      host.closeAdmission();
+    });
+    await host.hostCapabilities.createToolSurfaceAsync!({
+      ...options,
+      toolConstructionPlan: {
+        includeBaseCodingTools: false,
+        includeShellTools: false,
+        includeChannelTools: false,
+        includeOpenClawTools: true,
+        includePluginTools: true,
+      },
+    });
+    const resolve = plugins.mock.lastCall?.[0].options?.toolBindings?.knowledge_attach;
+    if (typeof resolve !== "function") {
+      throw new Error("Knowledge did not receive the evidence lookup");
+    }
+    return { host, resolve };
+  };
+  const { host, resolve } = await start("first");
+  const runtime = makeStaticRuntime(sessionId);
+  const page = { title: "Visit", text: "<page>\nSpring plantings\n</page>" };
+  setCatalog(
+    runtime,
+    fixtureCatalog("notes", [
+      { toolName: "notion-fetch", codexAnnotations: { readOnlyHint: true } },
+    ]),
+  );
+  runtime.callTool = async () => ({ structuredContent: page, content: [], isError: false });
+  const result = await staticTools(sessionId, {
+    storeAdmission: host.hostCapabilities,
+    agentId: "main",
+    toolsAllow: ["notes__notion-fetch"],
+    toolBindings,
+  });
+  onTestFinished(() => result.dispose());
+  const reply = await result.tools[0]!.execute("read", {});
+  expect(reply.content).toHaveLength(2);
+  const block = reply.content.at(-1);
+  const ref = block?.type === "text" && JSON.parse(block.text).readRef;
+  expect(resolve(ref)).toMatchObject({
+    content: JSON.stringify(page),
+    mcpTool: "notion-fetch",
+    mcpServer: "notes",
+  });
+  expect((await start("other")).resolve(ref)).toBeUndefined();
+  host.closeHost();
+  expect(() => resolve(ref)).toThrow();
+});

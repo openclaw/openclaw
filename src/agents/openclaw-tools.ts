@@ -82,7 +82,7 @@ import {
 import { createImageGenerateTool } from "./tools/image-generate-tool.js";
 import { createImageTool } from "./tools/image-tool.js";
 import { callAgentToolGatewayRequest } from "./tools/in-process-gateway.js";
-import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
+import { createInstalledSkillTools, createScribeReads } from "./tools/installed-skill-tools.js";
 import { createMessageTool, createMessageToolAsync } from "./tools/message-tool-execution.js";
 import { createMobileUiTool } from "./tools/mobile-ui-tool.js";
 import { createMusicGenerateTool } from "./tools/music-generate-tool.js";
@@ -486,9 +486,15 @@ function* createOpenClawToolsSteps(
     requesterRunId: options?.runId,
     workspaceDir: spawnWorkspaceDir,
   };
+  const reads =
+    options.scribeReads ??
+    (options.runId
+      ? createScribeReads(options.assertInvocationCurrent, options.toolBindings)
+      : undefined);
   const tools: AnyAgentTool[] = [
     ...createInstalledSkillTools(options?.installedSkills ?? [], {
       scribeReaders: options?.toolBindings?.scribeReaders,
+      reads,
       modelContextWindowTokens: options?.modelContextWindowTokens,
     }),
     createDashboardTool({
@@ -735,6 +741,9 @@ function* createOpenClawToolsSteps(
           options: {
             ...options,
             ...loopbackTurnCapabilityOptions,
+            ...(reads
+              ? { toolBindings: { ...options.toolBindings, knowledge_attach: reads.resolve } }
+              : {}),
             agentThreadId: deliveryThreadId,
             activeProjectKeys,
           },

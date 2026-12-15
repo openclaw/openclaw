@@ -22,7 +22,8 @@ guide.
 
 Open **Knowledge** in the Control UI and select the **Scribes** tab.
 **Available** lists new scribes and completed one-time runs you can start again.
-All other scribes appear under **On**, including **Learn from Memory** imports
+**Suggested for what you installed** lists [suggested scribes](#suggested-scribes)
+for installed plugins and skills. **On** includes **Learn from Memory** imports
 marked **Importing**, **Waiting for a reply**, or **Stopped**.
 
 Before starting Learn from Memory, Learn from chat history, or Knowledge
@@ -405,9 +406,10 @@ Once you edit it by hand, changing a choice no longer regenerates it (the dialog
 says which it is), and **Use generated prompt** discards your edits. Switching
 between once and ongoing also discards them. Start uses the text shown.
 
-1. Knowledge creates a session titled `Scribe · <title>` for the viewed
-   agent, or reuses the scribe's existing session (restoring it if it was
-   archived).
+1. Knowledge creates a conversation for the viewed agent or reuses the
+   scribe's conversation, restoring it if archived. Built-in scribes use
+   `Scribe · <title>`. Supplied and drafted scribes include their qualified
+   recipe ID so that matching titles cannot share a conversation.
 2. A once scribe gets the prompt in that session, does its work, and
    reports back. Nothing is scheduled. No vault content is included.
 3. For an ongoing scribe, the page creates its automation, named
@@ -514,10 +516,53 @@ mixed-source claims and their page State after reviewing the evidence. The
 upgrade does not automatically remove checkpoint entries, claims, or evidence.
 See [Corrections](/plugins/knowledge/corrections) for what withdrawal retains.
 
+## Suggested scribes
+
+Each time the Scribes tab loads, Knowledge looks at what the viewed agent can
+read from what you installed: enabled plugins that don't ship with OpenClaw and
+bring skills this agent can use, and skills installed from ClawHub, in the
+workspace or the shared skills folder. Skills you wrote yourself in the shared
+folder, and skills that are off, blocked, or hidden for this agent, get no
+suggestion. A plugin that [offers its own scribe](#scribes-from-other-plugins)
+uses its own recipe. Built-in scribes keep their existing settings.
+
+Choose **Set up…** to ask the selected agent's model about a source. It gets
+a sample in a separate turn without tools. If it finds nothing to learn, the
+page explains why and saves nothing. Switching agents discards the assessment.
+Otherwise, check the destination and schedule. **Review permissions** shows the
+skills and exact tools. **Edit instructions** opens the proposal for changes.
+Starting runs it now and schedules it daily at 7:00 AM.
+
+- A new draft can check Knowledge, read and record progress, search for facts,
+  inspect the ontology, attach evidence, create claims and verify records.
+  It cannot merge or withdraw existing knowledge. Existing schedules keep
+  their approved tools. Repair and Enable check the saved readers again. If a required tool is missing, the schedule stays unchanged.
+- A draft gets `skills_read` only for approved skills and files inside their
+  folders. Setup skips remote files and blocks a skill draft when its sandbox
+  prevents those reads. A connection-only draft needs no file access.
+- Only connections with a verified plugin owner and a server-declared
+  read-only tool qualify. The server controls what its tools do. A replacement
+  connector or a local skill with the same name cannot take over. Before saving,
+  Knowledge checks the tools in the scheduled conversation. If its server
+  has not connected yet, Knowledge checks the same configured server in the
+  agent's main conversation. The runner checks ownership again before reading.
+- Setup samples the first eight eligible skills and 64 read-only tools in
+  discovery order. Skill names must fit 64 characters and tool IDs 128. Samples
+  allow 65,536 characters per skill and 4,000 per tool description. If the
+  encoded request exceeds 256 KiB, excerpts and descriptions shrink together.
+  The approved names stay unchanged.
+- Each run checks item versions and records progress after verifying saved
+  facts. Incomplete items stay pending. A different ClawHub registry or slug
+  starts fresh. You can set up a replacement with the same name without
+  losing the old schedule or its past runs. Opening Scribes as an administrator pauses a removed or
+  replaced source, or one that now supplies its own scribe. An incomplete inventory alone cannot cause a pause.
+  If a pause fails, the page says the scribe is still on. Past runs remain
+  available.
+
 ## Scribes from other plugins
 
-An enabled plugin can offer its own scribe. Knowledge lists it on the Scribes
-tab with the built-in ones, starts it as an ongoing scribe on the plugin's
+An enabled plugin can offer its own scribe. Knowledge suggests it on the
+Scribes tab next to the built-in ones, starts it as an ongoing scribe on the plugin's
 schedule, and manages its automation the same way: Run now, Disable, Change
 schedule, Change settings, and Turn off. Its detail names the plugin whose
 skill it follows.
@@ -738,7 +783,7 @@ error, and reopening the scribe shows its current state.
   for an ongoing scribe from the last 20 messages of its latest run’s chat history.
 - An ongoing scribe's session is the one its automation belongs to (the
   `current` job's session key, or the session an earlier `session:<key>` job
-  targets), read by session key, so renaming it is safe. A scribe without an automation is found by
+  targets), read by session key, so renaming it is safe. A built-in scribe without an automation is found by
   its `Scribe · <title>` name; renaming that session means the scribe starts a
   new one next time.
 - Notion's search returns at most 50 results and does not say when it left some

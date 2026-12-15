@@ -1,15 +1,22 @@
+import { randomBytes } from "node:crypto";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
+import { LruCache } from "../../infra/lru-cache.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import {
   bindAgentToolAvailability,
   getAgentToolAvailabilityBinding,
   type AgentToolAvailabilityBinding,
 } from "../agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import {
+  MAX_SKILL_INSTRUCTION_BYTES,
   readInstalledSkill,
   searchInstalledSkills,
   type InstalledSkill,
 } from "../installed-skill-catalog.js";
+import { addMcpReadReferences } from "../mcp-content.js";
 import {
   formatSkillInstructions,
   rememberSkillInstructionDelivery,
@@ -67,18 +74,101 @@ export function formatSkillInstructionsForModel(
   return { text: render(low), whole: false };
 }
 
+const MAX_SCRIBE_READS = 16;
+
+export function createScribeReads(
+  assertCurrent: (() => void) | undefined,
+  bindings: Readonly<Record<string, unknown>> | undefined,
+) {
+  if (!bindings?.scribeReaders && bindings?.knowledge_scribe !== "source") {
+    return undefined;
+  }
+  const files = new LruCache<{
+    filename: string;
+    content: string;
+    mcpTool?: string;
+    mcpServer?: string;
+  }>(MAX_SCRIBE_READS, {
+    maxBytes: MAX_SCRIBE_READS * MAX_SKILL_INSTRUCTION_BYTES,
+    sizeOf: (read) => Buffer.byteLength(read.content),
+  });
+  return {
+    source: bindings.knowledge_scribe === "source" && bindings.scribeReaders === undefined,
+    remember(relativePath: string, content: string, mcpTool?: string, mcpServer?: string) {
+      assertCurrent?.();
+      const ref = randomBytes(12).toString("hex");
+      files.set(ref, { filename: path.basename(relativePath), content, mcpTool, mcpServer });
+      return ref;
+    },
+    resolve(this: void, ref: string) {
+      assertCurrent?.();
+      return files.get(ref);
+    },
+    clear() {
+      files.clear();
+    },
+  };
+}
+
+export const harnessScribeReads = new WeakMap<object, ReturnType<typeof createScribeReads>>();
+
+export function bindScribeConnectionRead(
+  tool: AnyAgentTool,
+  reads: ReturnType<typeof createScribeReads>,
+): AnyAgentTool {
+  if (!reads) {
+    return tool;
+  }
+  const mcp = reads.source ? getPluginToolMeta(tool)?.mcp : undefined;
+  if (reads.source && (mcp?.operation !== "tool" || mcp.node || mcp.toolName !== "notion-fetch")) {
+    return tool;
+  }
+  return copyAgentToolMetadata(tool, {
+    ...tool,
+    execute: async (id, args, signal, update) => {
+      const result = await tool.execute(id, args, signal, update);
+      signal?.throwIfAborted();
+      let remaining = MAX_SCRIBE_READS;
+      const limit = (reads.source ? MAX_SCRIBE_READS : 1) * MAX_SKILL_INSTRUCTION_BYTES;
+      return addMcpReadReferences(
+        result,
+        (text) => {
+          if (!remaining || Buffer.byteLength(text) > limit) {
+            return undefined;
+          }
+          remaining--;
+          return reads.remember(tool.name + ".txt", text, mcp?.toolName, mcp?.serverName);
+        },
+        reads.source,
+      );
+    },
+  });
+}
+
 export function createInstalledSkillTools(
   skills: readonly InstalledSkill[],
-  options?: { modelContextWindowTokens?: number; scribeReaders?: unknown },
+  options?: {
+    modelContextWindowTokens?: number;
+    scribeReaders?: unknown;
+    reads?: ReturnType<typeof createScribeReads>;
+  },
 ): AnyAgentTool[] {
   if (skills.length === 0) {
     return [];
   }
   const budget = resolveToolResultBudget(options?.modelContextWindowTokens);
   let readCallable = false;
+  let reads: ReturnType<typeof createScribeReads>;
   const readerBinding: AgentToolAvailabilityBinding = {
     prepare(_tool, callableTools) {
       readCallable = callableTools.has("read");
+      reads =
+        callableTools.has("skills_read") && callableTools.has("knowledge_attach")
+          ? options?.reads
+          : undefined;
+      if (!reads) {
+        options?.reads?.clear();
+      }
     },
   };
   let readAuthority: object | undefined;
@@ -156,6 +246,7 @@ export function createInstalledSkillTools(
               throw new Error("This skill is no longer provided by the approved plugin.");
             }
           }
+          const activeReads = reads;
           const instructions = await readInstalledSkill(skills, name, signal, relativePath);
           const { text, whole } = formatSkillInstructionsForModel(
             instructions,
@@ -166,6 +257,16 @@ export function createInstalledSkillTools(
             content: [{ type: "text" as const, text }],
             details: instructions,
           };
+          if (
+            whole &&
+            activeReads &&
+            activeReads === reads &&
+            (relativePath || !instructions.content.includes("\uFFFD"))
+          ) {
+            signal?.throwIfAborted();
+            const readRef = activeReads.remember(relativePath ?? "SKILL.md", instructions.content);
+            result.content.push({ type: "text", text: JSON.stringify({ readRef }) });
+          }
           if (
             relativePath === undefined &&
             whole &&

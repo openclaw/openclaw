@@ -1,11 +1,14 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   finalizeAgentToolAvailability,
   markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
 import type { InstalledSkill } from "../installed-skill-catalog.js";
+import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
+import { consumeMcpCodeModeGuestResult, projectMcpCallToolResult } from "../mcp-content.js";
 import { fakeTool } from "../test-helpers/fake-tool.js";
 import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
 import {
@@ -14,7 +17,11 @@ import {
   registerHeadlessToolSearchCatalog,
   TOOL_CALL_RAW_TOOL_NAME,
 } from "../tool-search.js";
-import { createInstalledSkillTools } from "./installed-skill-tools.js";
+import {
+  bindScribeConnectionRead,
+  createInstalledSkillTools,
+  createScribeReads,
+} from "./installed-skill-tools.js";
 
 const guideMetadata = {
   name: "guide",
@@ -40,6 +47,144 @@ function skillTools(skills: InstalledSkill[]) {
     load: (id: string, name = "guide") => read.execute(id, { name }),
   };
 }
+it("shares only resolvable source references with direct and Code Mode readers", async () => {
+  const reads = expectDefined(
+    createScribeReads(undefined, { scribeReaders: { skills: [] } }),
+    "reads",
+  );
+  const reader = fakeTool("notes__list", "list");
+  const content = Array.from({ length: 17 }, (_, i) => ({ type: "text", text: `Visit ${i}\n` }));
+  reader.execute = async (id) =>
+    projectMcpCallToolResult({ content: id === "empty" ? [] : content, isError: id === "error" });
+  const tool = bindScribeConnectionRead(reader, reads);
+  expect((await tool.execute("error", {})).content).toHaveLength(content.length);
+  expect((await tool.execute("empty", {})).content).toHaveLength(1);
+  const result = await tool.execute("ok", {});
+  const refs = result.content.slice(content.length);
+  expect(refs).toHaveLength(16);
+  expect(consumeMcpCodeModeGuestResult(result)).toMatchObject({ content: [...content, ...refs] });
+  for (const block of refs) {
+    if (block.type !== "text") {
+      throw new Error("Missing text reference");
+    }
+    const { readRef, index } = JSON.parse(block.text);
+    expect(reads.resolve(readRef)).toEqual({
+      filename: "notes__list.txt",
+      content: content[index]?.text,
+    });
+  }
+  const structuredContent = { notes: ["Garden planning"] };
+  const image = { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" };
+  for (const blocks of [[], [image], [image, { type: "text", text: "Original" }]]) {
+    reader.execute = async () => projectMcpCallToolResult({ content: blocks, structuredContent });
+    const lookup = await tool.execute("lookup", {});
+    const ref = lookup.content.at(-1);
+    expect(consumeMcpCodeModeGuestResult(lookup)).toMatchObject({
+      structuredContent,
+      content: [...blocks, ref],
+    });
+    const id = ref?.type === "text" && JSON.parse(ref.text).readRef;
+    expect(reads.resolve(id)?.content).toBe(
+      blocks.length === 2 ? "Original" : JSON.stringify(structuredContent),
+    );
+  }
+});
+
+it("hands a scheduled source Scribe the original structured fetch in both tool surfaces", async () => {
+  const bindings = scheduledKnowledgeScribeBindings({
+    declarationKey: "knowledge:scribe:notion",
+    payload: { kind: "agentTurn", message: "Learn from Notion" },
+  });
+  expect(bindings).toEqual({ knowledge_scribe: "source" });
+  const reads = expectDefined(createScribeReads(undefined, bindings), "reads");
+  const reader = fakeTool("notes__fetch", "fetch");
+  const mcp = {
+    operation: "tool",
+    toolName: "notion-fetch",
+    serverName: "notes",
+    safeServerName: "notes",
+  } as const;
+  setPluginToolMeta(reader, { pluginId: "mcp", optional: false, mcp });
+  const page = { text: "<page>\nWater 🌱\n</page>", title: "Visit" };
+  reader.execute = async (id) =>
+    projectMcpCallToolResult({ structuredContent: page, content: [], isError: id === "error" });
+  const tool = bindScribeConnectionRead(reader, reads);
+  const result = await tool.execute("ok", {});
+  const ref = result.content[1];
+  expect(ref?.type).toBe("text");
+  const readRef = ref?.type === "text" && JSON.parse(ref.text).readRef;
+  expect(consumeMcpCodeModeGuestResult(result)).toMatchObject({ content: [ref] });
+  expect(reads.resolve(readRef)).toMatchObject({
+    mcpTool: "notion-fetch",
+    content: JSON.stringify(page),
+  });
+  expect((await tool.execute("error", {})).content).toHaveLength(1);
+  const original = JSON.stringify(page);
+  const marked = "structuredContent:\n" + original;
+  const fetchText = (...texts: string[]) => {
+    reader.execute = async () =>
+      projectMcpCallToolResult({ content: texts.map((text) => ({ type: "text", text })) });
+    return tool.execute("text", {});
+  };
+  for (const [text, ...extra] of [[original], [marked, "More details"]] as const) {
+    const fetched = await fetchText(text, ...extra);
+    expect(fetched.content).toHaveLength(1);
+    const block = fetched.content[0];
+    const envelope = block?.type === "text" && JSON.parse(block.text);
+    expect(envelope.structuredContent).toEqual(page);
+    expect(reads.resolve(envelope.readRef)?.content).toBe(text);
+    expect(consumeMcpCodeModeGuestResult(fetched)).toMatchObject(envelope);
+  }
+  expect(await fetchText(marked, marked)).toMatchObject({
+    content: [{ text: marked }, { text: marked }],
+  });
+  setPluginToolMeta(reader, {
+    pluginId: "mcp",
+    optional: false,
+    mcp: { ...mcp, node: { id: "n" } },
+  });
+  expect(bindScribeConnectionRead(reader, reads)).toBe(reader);
+});
+
+it("keeps completed companion reads within the current authorized Scribe run", async () => {
+  const scribeReaders = { pluginId: "notes", skills: ["guide"] };
+  const newRun = () => expectDefined(createScribeReads(undefined, { scribeReaders }), "reads");
+  const reads = newRun();
+  let content = "original\n";
+  const source = { filePath: guideMetadata.location, readContent: "# Notes\n" };
+  const tools = createInstalledSkillTools(
+    [
+      skill({
+        pluginId: "notes",
+        source,
+        resourceRoot: Promise.resolve({ read: async () => ({ buffer: Buffer.from(content) }) }),
+      }),
+    ],
+    { scribeReaders, reads },
+  );
+  finalizeAgentToolAvailability([...tools, fakeTool("knowledge_attach", "attach")]);
+  const read = expectDefined(tools[1], "read");
+  const primary = (await read.execute("primary", { name: "guide" })).content[1];
+  expect(primary?.type === "text" && reads.resolve(JSON.parse(primary.text).readRef)).toEqual({
+    filename: "SKILL.md",
+    content: "# Notes\n",
+  });
+  const result = await read.execute("read", { name: "guide", relativePath: "file.txt" });
+  const ref = JSON.parse(
+    expectDefined(
+      result.content[1]?.type === "text" ? result.content[1].text : undefined,
+      "reference",
+    ),
+  ).readRef;
+  source.readContent = Buffer.from([0xff]).toString("utf8");
+  expect((await read.execute("lossy", { name: "guide" })).content).toHaveLength(1);
+  content = "changed";
+  expect(reads.resolve(ref)).toEqual({ filename: "file.txt", content: "original\n" });
+  expect(newRun().resolve(ref)).toBeUndefined();
+  finalizeAgentToolAvailability(tools);
+  expect(reads.resolve(ref)).toBeUndefined();
+});
+
 it("requires the effective native read tool for body I/O and cached body matches", async () => {
   const reader = vi.fn(async () => "Private canary deployment instructions");
   const { tools, search, read, find } = skillTools([skill({ readSearchContent: reader })]);

@@ -22,6 +22,7 @@ export type PageState = {
   tab: KnowledgeLocation["tab"];
   selectedId: string;
   scribe: string;
+  pendingScribeSessions?: Map<string, string>;
   stoppingImports: Set<string>;
   query: string;
   kind: KnowledgeLocation["kind"];
