@@ -501,7 +501,7 @@ describe("resident update launcher", () => {
         process.stdin.once('data', () => {
           const file = new URL('../../../../openclaw-launcher.mjs', import.meta.url);
           fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\\n', "\\nconsole.log('RELOADED ' + process.pid); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);\\n"));
-          process.exit(0);
+          process.exit(1); // 1 s crash backoff before the reload: counted only if the exit age survives execve.
         });
       `,
       );
@@ -513,7 +513,7 @@ describe("resident update launcher", () => {
       expect(run.stdout()).toContain(`RELOADED ${run.child.pid}`);
       expect(run.stdout()).toContain('ARGV ["gateway","run"]');
       const { outcome } = await readTrial(prefix);
-      expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(450);
+      expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(1450);
       expect(outcome?.downtimeMs).toBeLessThan(60_000);
     },
   );
