@@ -2,6 +2,7 @@ import type { BigIntStats, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { resolveAppRuntimeGitReleasePrefix } from "../infra/git-release-paths.js";
 import { readRootJsonObjectSync } from "../infra/json-files.js";
 import { sameFsObject } from "../infra/path-case.js";
 
@@ -121,10 +122,10 @@ export async function linkOpenClawPeerDependency(params: {
       existing &&
       (!existing.isSymbolicLink() ||
         !previousTarget ||
-        !isReleaseHostPath(
+        !(await isReleaseHostPath(
           (await safeRealpath(previousTarget)) ?? previousTarget,
           params.gitReleasePrefix,
-        ))
+        )))
     ) {
       return "skipped";
     }
@@ -171,11 +172,7 @@ export async function linkOpenClawPeerDependency(params: {
   }
   params.beforePersistentApply?.();
   try {
-    await fs.symlink(
-      params.gitReleasePrefix ? expectedTarget : params.hostRoot,
-      linkPath,
-      "junction",
-    );
+    await fs.symlink(params.hostRoot, linkPath, "junction");
     if (previousTarget) {
       params.logger.warn?.(
         `Repaired OpenClaw host link at ${linkPath}: ${previousTarget} -> ${expectedTarget}`,
@@ -193,15 +190,17 @@ async function readPackageName(packageDir: string): Promise<string | undefined> 
   return typeof manifest?.name === "string" ? manifest.name : undefined;
 }
 
-function isReleaseHostPath(root: string, releasePrefix: string): boolean {
-  const [releasesDir, generation, ...packagePath] = path
-    .relative(releasePrefix, root)
-    .split(path.sep);
-  const relativePackage = packagePath.join(path.sep);
+async function isReleaseHostPath(root: string, releasePrefix: string): Promise<boolean> {
+  const packagePaths = new Set(["openclaw", path.join("lib", "node_modules", "openclaw")]);
+  const relativeRoot = path.relative(releasePrefix, root);
+  if (packagePaths.has(relativeRoot)) {
+    return !(await fs.lstat(root).catch(ignoreMissingPath));
+  }
+  const [releasesDir, generation, ...packagePath] = relativeRoot.split(path.sep);
   return (
-    releasesDir === "releases" &&
-    Boolean(generation && !generation.startsWith(".")) &&
-    (relativePackage === "openclaw" ||
-      relativePackage === path.join("lib", "node_modules", "openclaw"))
+    resolveAppRuntimeGitReleasePrefix(root) === releasePrefix ||
+    (releasesDir === "releases" &&
+      Boolean(generation && !generation.startsWith(".")) &&
+      packagePaths.has(packagePath.join(path.sep)))
   );
 }

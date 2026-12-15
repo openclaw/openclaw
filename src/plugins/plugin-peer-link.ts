@@ -8,7 +8,11 @@ import {
   readStandaloneRuntimeManifestForRoot,
 } from "../../cli-invocation.mjs";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import { resolveServingGitReleasePrefix } from "../infra/git-release-paths.js";
+import {
+  resolveAppRuntimeGitReleasePrefix,
+  resolveServingGitReleasePrefix,
+  servingGitReleaseSlot,
+} from "../infra/git-release-paths.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { sameFsObject } from "../infra/path-case.js";
@@ -259,6 +263,7 @@ export async function reconcileRegisteredOpenClawHostLinks(
     installRecords: Record<string, PluginInstallRecord>;
     extensionsDir: string;
     mode: "audit" | "repair";
+    gatewayStart?: boolean;
     logger?: PluginPeerLinkLogger;
     onPackageReadError?: (error: unknown, packageDir: string) => void;
     beforePersistentApply?: () => void;
@@ -296,13 +301,16 @@ export async function reconcileRegisteredOpenClawHostLinks(
       }
       const host = resolveOpenClawHostRoot();
       const hostRoot = host ? await safeRealpath(host) : null;
-      const gitReleasePrefix = hostRoot ? resolveServingGitReleasePrefix(hostRoot) : null;
+      const servingPrefix = hostRoot ? resolveServingGitReleasePrefix(hostRoot) : null;
+      const gitReleasePrefix =
+        servingPrefix ??
+        (hostRoot && params.gatewayStart ? resolveAppRuntimeGitReleasePrefix(hostRoot) : null);
       if (!hostRoot || !gitReleasePrefix) {
         continue;
       }
       const result = await linkOpenClawPeerDependency({
         installedDir: checkout,
-        hostRoot,
+        hostRoot: servingPrefix ? servingGitReleaseSlot(servingPrefix) : hostRoot,
         gitReleasePrefix,
         logger: params.logger ?? {},
         beforePersistentApply: params.beforePersistentApply,
@@ -394,6 +402,7 @@ export async function repairInstalledOpenClawHostLinks(
     managedNpmRoots: string[];
     installRecords: Record<string, PluginInstallRecord>;
     extensionsDir: string;
+    gatewayStart?: boolean;
     logger: PluginPeerLinkLogger;
     onPackageReadError?: (
       error: unknown,
