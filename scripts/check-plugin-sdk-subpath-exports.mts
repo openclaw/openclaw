@@ -110,7 +110,7 @@ async function collectViolations(): Promise<PluginSdkViolation[]> {
 
   for (const filePath of files) {
     const sourceText = readFileSync(filePath, "utf8");
-    if (!sourceText.includes("plugin-sdk") && !sourceText.includes("\\")) {
+    if (!sourceText.includes("openclaw/plugin-sdk/") && !sourceText.includes("\\")) {
       continue;
     }
     const repoPath = normalizeRepoPath(repoRoot, filePath);
