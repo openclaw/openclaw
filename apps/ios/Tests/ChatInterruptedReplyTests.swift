@@ -373,6 +373,54 @@ final class ChatInterruptedReplyTests: XCTestCase {
         XCTAssertEqual(model.transcriptMessages.filter(\.isInterruptedReply).map(\.rawText), [full])
     }
 
+    func testOlderGatewayStopKeepsTheBufferWhenSavedRowsRepeat() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("r")
+        for (call, text) in [("c1", "A."), ("c2", "B.")] {
+            let saved = try JSONDecoder().decode(OpenClawSessionMessageEventPayload.self, from: Data("""
+            {"sessionKey":"main","message":{"role":"assistant","stopReason":"toolUse","__openclaw":{"runId":"r"},
+             "content":[{"type":"text","text":"\(text)"},{"type":"toolCall","id":"\(call)","name":"exec","arguments":{}}]}}
+            """.utf8))
+            await model.handleTransportEvent(.sessionMessage(saved))?.value
+        }
+        let full = "A.\n\nB.\n\nA.\n\nDraft.\n\nB.\n\nTail."
+        let abort = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","runId":"r","state":"aborted",
+         "message":{"role":"assistant","content":"A.\n\nB.\n\nA.\n\nDraft.\n\nB.\n\nTail."}}
+        """#.utf8))
+        await model.handleTransportEvent(.chat(abort))?.value
+        XCTAssertEqual(model.transcriptMessages.filter(\.isInterruptedReply).map(\.rawText), [full])
+    }
+
+    func testDetailedStopUpdatesTheProvisionalRow() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("r")
+        let saved = try JSONDecoder().decode(OpenClawSessionMessageEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","message":{"role":"assistant","stopReason":"toolUse","__openclaw":{"runId":"r"},
+         "content":[{"type":"text","text":"Saved."},{"type":"toolCall","id":"c1","name":"exec","arguments":{}}]}}
+        """#.utf8))
+        await model.handleTransportEvent(.sessionMessage(saved))?.value
+        let delta = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","runId":"r","state":"delta","message":{"role":"assistant","content":"Tail."}}
+        """#.utf8))
+        model.handleTransportEvent(.chat(delta))
+        let stopped = try JSONDecoder().decode(OpenClawAgentEventPayload.self, from: Data(#"""
+        {"runId":"r","seq":2,"stream":"lifecycle","data":{"phase":"end","aborted":true}}
+        """#.utf8))
+        await model.handleTransportEvent(.agent(stopped))?.value
+        let identity = model.transcriptMessages.first(where: \.isInterruptedReply)?.id
+        let abort = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","runId":"r","state":"aborted",
+         "message":{"role":"assistant","content":[{"type":"text","text":"Tail."},{"type":"canvas","id":"w1"}]}}
+        """#.utf8))
+        await model.handleTransportEvent(.chat(abort))?.value
+        let interrupted = model.transcriptMessages.filter(\.isInterruptedReply)
+        XCTAssertEqual(interrupted.map(\.id), try [XCTUnwrap(identity)])
+        XCTAssertEqual(interrupted.first?.content.compactMap(\.type), ["text", "canvas"])
+    }
+
     private func assertSingleStoppedTail(in model: OpenClawChatViewModel, line: UInt = #line) {
         XCTAssertEqual(model.transcriptMessages.filter { $0.rawText.contains("Saved.") }.count, 1, line: line)
         let interrupted = model.transcriptMessages.filter(\.isInterruptedReply)

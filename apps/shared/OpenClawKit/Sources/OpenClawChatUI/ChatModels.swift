@@ -767,7 +767,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     var presentationCompletedReply: Bool?
     var presentationRecordedToolResults: [OpenClawChatMessageContent] = []
     /// Saved text an older Gateway's stop repeated and this row leaves out.
-    var removedSavedText: String?
+    var removedSavedText: [String]?
     public var id: UUID = .init()
     public var transcriptMessageID: String?
     public var activity: [OpenClawAgentActivityItem]?

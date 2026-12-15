@@ -803,10 +803,11 @@ extension OpenClawChatViewModel {
         if let index = self.messages.lastIndex(where: { $0.isInterruptedReply && $0.workRunID == run }) {
             let existing = self.messages[index]
             if self.provisionalFinalMessagesByID[existing.id] != nil, !content.isEmpty,
-               message.rawText.hasPrefix(existing.rawText), message.rawText != existing.rawText
+               message.rawText.hasPrefix(existing.rawText), message.content != existing.content
             {
                 var updated = self.messages
                 updated[index].content = content
+                updated[index].removedSavedText = message.removedSavedText
                 self.replaceMessages(updated)
                 self.provisionalFinalMessagesByID[existing.id]?.reconciliationKey =
                     Self.finalMessageReconciliationKey(for: updated[index]) ?? "interrupted:\(run)"
@@ -832,23 +833,25 @@ extension OpenClawChatViewModel {
             self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
     }
 
-    private func savedText(of run: String) -> String? {
+    private func savedText(of run: String) -> [String]? {
         let rows = self.messages.filter {
             Self.isAssistantMessage($0) && $0.workRunID == run && !$0.isInterruptedReply && !$0.rawText.isEmpty
         }
-        return rows.isEmpty ? nil : rows.map(\.rawText).joined(separator: "\n\n")
+        return rows.isEmpty ? nil : rows.map(\.rawText)
     }
 
-    /// Content without `saved` when its text starts with exactly those words; nil when it does not.
+    /// Content without the saved rows when its text starts with exactly those words and none of them
+    /// appears again; nil otherwise.
     static func removingSavedText(
-        _ saved: String?,
+        _ saved: [String]?,
         from content: [OpenClawChatMessageContent]) -> [OpenClawChatMessageContent]?
     {
         let isText = { (block: OpenClawChatMessageContent) in
             ChatMessageVisibleText.isVisibleContentType(block.type, role: "assistant")
         }
         let text = content.filter(isText).compactMap(\.text).joined(separator: "\n")
-        let savedWords = (saved ?? "").split(whereSeparator: \.isWhitespace)
+        let rows = (saved ?? []).map { $0.split(whereSeparator: \.isWhitespace) }.filter { !$0.isEmpty }
+        let savedWords = Array(rows.joined())
         guard !savedWords.isEmpty else { return nil }
         var rest = Substring(text).drop(while: \.isWhitespace)
         for (index, word) in savedWords.enumerated() {
@@ -861,15 +864,14 @@ extension OpenClawChatViewModel {
         }
         guard rest.isEmpty || rest.first?.isWhitespace == true else { return nil }
         let tail = rest.drop(while: \.isWhitespace)
-        // A second occurrence leaves which copy was saved unknown; keep the buffer as sent.
+        // A saved row that appears again leaves which copy was saved unknown; keep the buffer as sent.
         let tailWords = tail.split(whereSeparator: \.isWhitespace)
-        if tailWords.count >= savedWords.count,
-           (0...(tailWords.count - savedWords.count)).contains(where: {
-               tailWords[$0..<($0 + savedWords.count)].elementsEqual(savedWords)
-           })
-        {
-            return nil
+        let repeats = rows.contains { row in
+            tailWords.count >= row.count && (0...(tailWords.count - row.count)).contains {
+                tailWords[$0..<($0 + row.count)].elementsEqual(row)
+            }
         }
+        if repeats { return nil }
         var placed = false
         return content.compactMap { block in
             guard isText(block) else { return block }
