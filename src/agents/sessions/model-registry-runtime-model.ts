@@ -29,6 +29,9 @@ export function createRegistryRuntimeModel(
     reasoning: catalog ? (model.reasoning ?? false) : model.reasoning,
     thinkingLevelMap: model.thinkingLevelMap,
     input: catalog ? catalog.input : model.input,
+    ...(catalog && model.input && model.input.length !== catalog.input.length
+      ? { catalogInput: model.input }
+      : {}),
     cost: catalog ? normalizeResolvedPricing(model.cost ?? {}) : model.cost,
     // Missing catalog windows remain unknown on disk; estimates belong to runtime models.
     contextWindow: model.contextWindow ?? Math.max(model.contextTokens ?? 0, 128000),

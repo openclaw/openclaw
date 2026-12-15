@@ -26,9 +26,11 @@ function isCatalogModelApi(
 export function modelCatalogRowToEntry(
   row: Omit<ModelCatalogEntry, "api"> & {
     api?: string;
+    catalogInput?: ModelCatalogEntry["input"];
     servingContextLimit?: ModelServingContextLimit;
   },
 ): ModelCatalogEntry {
+  const input = row.catalogInput ?? row.input;
   const contextWindow = row.contextWindow ?? row.contextTokens;
   const servingWindow = readModelServingContextWindow(row);
   const contextTokens =
@@ -54,7 +56,7 @@ export function modelCatalogRowToEntry(
     ...(row.family ? { family: row.family } : {}),
     reasoning: row.reasoning,
     ...(row.thinkingLevelMap ? { thinkingLevelMap: { ...row.thinkingLevelMap } } : {}),
-    ...(row.input ? { input: [...row.input] } : {}),
+    ...(input ? { input: [...input] } : {}),
     ...(row.params ? { params: { ...row.params } } : {}),
     ...(row.compat ? { compat: row.compat } : {}),
     ...(row.mediaInput ? { mediaInput: row.mediaInput } : {}),
