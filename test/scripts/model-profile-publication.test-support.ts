@@ -70,6 +70,10 @@ export async function expectPublishedProfileDefaults(
     fs.readFileSync(path.join(root, params.profileFile), "utf8"),
   );
   expect(profile.spec.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
+  await using referenceCache = createPluginCache();
+  const reference = withPluginCache(referenceCache, () => loadPluginManifest(root));
+  assert(reference.ok);
+  const before = reference.manifest;
   await using cache = createPluginCache();
   await withPluginCache(cache, async () => {
     const loaded = loadPluginManifest(root);
@@ -77,7 +81,8 @@ export async function expectPublishedProfileDefaults(
       throw new Error(loaded.error);
     }
     const { manifest, manifestPath } = loaded;
-    const before = structuredClone(manifest);
+    expect(manifest).not.toBe(before);
+    expect(manifest.modelCatalog).not.toBe(before.modelCatalog);
     const models = expectDefined(before.modelCatalog?.providers?.[params.provider]?.models, "rows");
     const target = expectDefined(
       models.find(({ id }) => id === params.modelId),
@@ -167,6 +172,7 @@ export async function expectPublishedProfileDefaults(
           : parseRemoteModelCatalogBundleV3(serialized);
       checkRows(parsed.models.filter((row) => row.provider === params.provider));
     }
+    expectNoPrivateMarkers(manifest);
     expect(manifest).toStrictEqual(before);
     expect(packaged).toStrictEqual(packageBefore);
     expect(raw).toStrictEqual(rawBefore);
