@@ -371,6 +371,7 @@ export function createFollowupRunner(
         const { key: sessionKey, storePath } = turn.session;
         await withSessionControllerOwner(turn.operation, () =>
           enqueueTurnSuccessor({
+            admittedGoalId: admittedGoalBudget?.id,
             goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
             base: turn.queued,
             result: completedAccounting.runResult,

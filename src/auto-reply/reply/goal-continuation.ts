@@ -47,7 +47,11 @@ type TurnSource = {
   operation: ReplyOperation;
   runFollowup: (run: FollowupRun) => Promise<void>;
 };
-type SettledTurnSource = TurnSource & { result: EmbeddedAgentRunResult; sourceRunId: string };
+type SettledTurnSource = TurnSource & {
+  result: EmbeddedAgentRunResult;
+  sourceRunId: string;
+  admittedGoalId?: string;
+};
 type SettledCommand = { runId: string; result: EmbeddedAgentRunResult; succeeded: boolean };
 type ParkedGoal = {
   turn: TurnSource;
@@ -564,6 +568,8 @@ async function enqueuePlanFollowup(params: SettledTurnSource): Promise<boolean> 
   if (
     !isSourceCurrent(params) ||
     entry?.goal?.status === "active" ||
+    (entry?.goal?.id === params.admittedGoalId &&
+      (entry?.goal?.status === "budget_limited" || entry?.goal?.status === "usage_limited")) ||
     !isPlanFollowupCurrent(followup, entry)
   ) {
     return false;

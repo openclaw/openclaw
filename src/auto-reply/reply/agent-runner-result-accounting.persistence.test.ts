@@ -160,6 +160,29 @@ it.each([
   ).toBe(status === "active");
 });
 
+it.each([true, false])(
+  "records missing usage after a failed turn only when the provider started (%s)",
+  async (providerStarted) => {
+    const fixture = await createFixture();
+    const { context } = fixture;
+    const goal = await createSessionGoal({
+      storePath: context.storePath,
+      sessionKey: context.sessionKey!,
+      objective: "Index poems",
+      tokenBudget: 100_000,
+    });
+    context.admittedGoalBudget = captureSessionGoalBudget(goal);
+    fixture.setMeta({ agentHarnessId: "openclaw", usage: undefined });
+    context.execution = { ...context.execution, status: "failed" };
+    context.execution.result.meta.providerStarted = providerStarted;
+    await withAccountingProvider(() => finalizeReplyAgentRun(context));
+    expect(fixture.read()?.goal).toMatchObject({
+      status: providerStarted ? "usage_limited" : "active",
+      tokensUsed: 0,
+    });
+  },
+);
+
 it("records why a budgeted Goal stops after an unmetered CLI fallback", async () => {
   const fixture = await createFixture();
   const { context } = fixture;

@@ -457,6 +457,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       const tokens = resolveSettledSessionGoalTokens(usage);
       if (
         tokens !== undefined ||
+        runResult.meta.providerStarted === true ||
         (execution.status === "ok" && (cliRun || runResult.meta.providerStarted !== false))
       ) {
         completion.patch({

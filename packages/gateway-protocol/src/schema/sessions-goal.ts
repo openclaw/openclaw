@@ -22,6 +22,7 @@ export const SessionGoalSchema = closedObject({
   tokenStartFresh: Type.Optional(Type.Boolean()),
   tokensUsed: Type.Number(),
   tokenBudget: Type.Optional(Type.Number()),
+  budgetWindow: Type.Optional(Type.Integer({ minimum: 0 })),
   continuationTurns: Type.Number(),
   lastStatusNote: Type.Optional(Type.String()),
   pausedAt: Type.Optional(Type.Number()),

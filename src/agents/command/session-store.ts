@@ -10,6 +10,7 @@ import {
 } from "../../config/sessions.js";
 import {
   applySettledSessionGoalUsage,
+  resolveSettledSessionGoalTokens,
   type SessionGoalBudgetAdmission,
 } from "../../config/sessions/goals-transitions.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
@@ -48,7 +49,7 @@ export async function updateSessionStoreAfterAgentRun(params: {
   result: RunResult;
   goalUsage?: {
     admitted: SessionGoalBudgetAdmission;
-    tokens: number | undefined;
+    succeeded: boolean;
     writerRunId: string;
   };
   compactionAccounting?: Extract<CompactionAccountingFact, { kind: "durable" }>;
@@ -228,14 +229,23 @@ export async function updateSessionStoreAfterAgentRun(params: {
           activeWriterRunId: params.goalUsage.writerRunId,
         })
       ) {
-        const goal = applySettledSessionGoalUsage(
-          currentEntry.goal,
-          params.goalUsage.admitted,
-          params.goalUsage.tokens,
-          now,
-        );
-        if (goal) {
-          patch.goal = goal;
+        const cliRun = result.meta.executionTrace?.runner === "cli";
+        const tokens = resolveSettledSessionGoalTokens(usage);
+        if (
+          (agentHarnessId === "openclaw" || cliRun) &&
+          (tokens !== undefined ||
+            result.meta.providerStarted === true ||
+            (params.goalUsage.succeeded && (cliRun || result.meta.providerStarted !== false)))
+        ) {
+          const goal = applySettledSessionGoalUsage(
+            currentEntry.goal,
+            params.goalUsage.admitted,
+            tokens,
+            now,
+          );
+          if (goal) {
+            patch.goal = goal;
+          }
         }
       }
       if (touchActivity && !preserveUserFacingRunState && currentEntry.snoozedUntil !== undefined) {

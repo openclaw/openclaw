@@ -76,7 +76,7 @@ function limitSessionGoalBudget(goal: SessionGoal, now: number): SessionGoal {
   return goal;
 }
 
-export type SessionGoalBudgetAdmission = Pick<SessionGoal, "id" | "tokensUsed">;
+export type SessionGoalBudgetAdmission = Pick<SessionGoal, "id" | "tokensUsed" | "budgetWindow">;
 
 /** Aggregate model consumption, not the context observation from the last call. */
 export function resolveSettledSessionGoalTokens(
@@ -93,7 +93,7 @@ export function captureSessionGoalBudget(
   goal?: SessionGoal,
 ): SessionGoalBudgetAdmission | undefined {
   return goal?.status === "active" && goal.tokenBudget !== undefined
-    ? { id: goal.id, tokensUsed: goal.tokensUsed }
+    ? { id: goal.id, tokensUsed: goal.tokensUsed, budgetWindow: goal.budgetWindow ?? 0 }
     : undefined;
 }
 
@@ -106,7 +106,8 @@ export function applySettledSessionGoalUsage(
   if (
     goal?.id !== admitted.id ||
     goal.tokenBudget === undefined ||
-    goal.tokensUsed !== admitted.tokensUsed
+    goal.tokensUsed !== admitted.tokensUsed ||
+    (goal.budgetWindow ?? 0) !== (admitted.budgetWindow ?? 0)
   ) {
     return undefined;
   }
@@ -118,7 +119,7 @@ export function applySettledSessionGoalUsage(
           usageLimitedAt: now,
           updatedAt: now,
           lastStatusNote:
-            "Goal token usage was unavailable. Choose a built-in model that reports usage, then resume the Goal.",
+            "Goal token usage was unavailable. Check the provider or CLI result, then resume the Goal.",
         }
       : undefined;
   }
@@ -197,6 +198,7 @@ export function buildUpdatedSessionGoalStatus(
     next.tokenStart = freshTokenStart ?? 0;
     next.tokenStartFresh = freshTokenStart !== undefined;
     next.tokensUsed = 0;
+    next.budgetWindow = (accounted.budgetWindow ?? 0) + 1;
     delete next.budgetLimitedAt;
     delete next.usageLimitedAt;
     if (accounted.status === "usage_limited" && options.note === undefined) {

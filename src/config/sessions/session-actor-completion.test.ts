@@ -6,7 +6,11 @@ import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   type SessionActivitySummary,
 } from "./activity-summary.js";
-import { buildCreatedSessionGoal } from "./goals-transitions.js";
+import {
+  buildCreatedSessionGoal,
+  buildUpdatedSessionGoalStatus,
+  captureSessionGoalBudget,
+} from "./goals-transitions.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import type {
@@ -283,5 +287,35 @@ it("keeps committed Goal usage across actor restart without recharging a replay"
     await f.prepare(replay);
     expect(f.mutate(replay)).toMatchObject({ kind: "committed" });
     expect(f.read().entry?.goal).toMatchObject({ status: "active", tokensUsed: 60 });
+  });
+});
+
+it("does not recharge a resumed Goal budget when an old settlement is replayed", async () => {
+  await withActor(async (f) => {
+    const entry = f.nativeEntry()!;
+    const goal = buildCreatedSessionGoal(entry, { objective: "Index poems", tokenBudget: 100 }, 1);
+    f.writeEntry({ ...entry, activeWriterRunId: "goal-writer", goal });
+    const admitted = captureSessionGoalBudget(goal)!;
+    const reducers: SessionActorReducer[] = [
+      { kind: "goal-usage", admitted, tokens: 100, updatedAt: 2 },
+    ];
+    const command = completion(f, "first-budget-settlement", { reducers });
+    await f.prepare(command);
+    expect(f.mutate(command)).toMatchObject({ kind: "committed" });
+    expect(f.read().entry?.goal).toMatchObject({ status: "budget_limited", tokensUsed: 100 });
+    const resumed = buildUpdatedSessionGoalStatus(f.nativeEntry()!, { status: "active" }, 3);
+    f.patchEntry({
+      selection: { kind: "entry", sessionKey: f.target.sessionKey, exact: true },
+      sessionKey: f.target.sessionKey,
+      operation: { kind: "fields", patch: { goal: resumed } },
+      operationLabel: "session-entry.patch",
+      validateCanonicalKeys: false,
+      preserveActivity: true,
+    });
+    f.restartActor();
+    const replay = completion(f, "old-budget-settlement-retry", { reducers });
+    await f.prepare(replay);
+    expect(f.mutate(replay)).toMatchObject({ kind: "committed" });
+    expect(f.read().entry?.goal).toMatchObject({ id: goal.id, status: "active", tokensUsed: 0 });
   });
 });

@@ -382,6 +382,7 @@ export async function finalizeReplyAgentRun(
   markReplyRunStep(context.replyOperation, "turn-successor");
   if (context.sessionKey && context.storePath && context.execution.status === "ok") {
     await enqueueTurnSuccessor({
+      admittedGoalId: context.admittedGoalBudget?.id,
       goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
       base: context.followupRun,
       result: completedAccounting.runResult,

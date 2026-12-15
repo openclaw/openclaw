@@ -98,6 +98,7 @@ describe("session goals", () => {
     const resumed = await setStatus("active", 30);
     expect(resumed).toMatchObject({ status: "active", tokenStart: 125, tokensUsed: 0 });
     expect(resumed.budgetLimitedAt).toBeUndefined();
+    expect(resumed.budgetWindow).toBe(1);
     expect((await snapshot(40)).goal).toMatchObject({ status: "active", tokensUsed: 0 });
   });
 

@@ -142,10 +142,11 @@ clear that goal explicitly; completion allows the next goal to start.
 ## Statuses
 
 - `active`: the session is pursuing the goal. A turn that fails, times out, or
-  is stopped does not change the status; it only does not queue the next
-  automatic turn. Your next message runs normally, and when it ends normally the
-  goal continues. When the session is idle, **Resume** (or `/goal resume`) starts
-  the next turn right away.
+  is stopped does not queue the next automatic turn. The goal normally stays
+  active, so your next message runs normally and the goal can continue afterward.
+  A budgeted Goal instead enters `usage_limited` when a provider started but its
+  settled usage is unavailable. When the session is idle, **Resume** (or `/goal
+  resume`) starts the next turn right away.
 - `paused`: you paused the goal with `/goal pause` or the pause button.
   `/goal resume` makes it active again. Sending an ordinary message does not
   automatically resume a paused goal.
@@ -154,8 +155,8 @@ clear that goal explicitly; completion allows the next goal to start.
 - `budget_limited`: the configured token budget was reached. `/goal resume`
   restarts pursuit from the same objective with a fresh budget window.
 - `usage_limited`: settled token usage is unavailable for the Goal, for example
-  after a CLI turn that reports no usage. Choose a built-in model that reports usage before
-  explicitly resuming it.
+  after a CLI turn that reports no usage or a provider failure before usage arrives.
+  Check the provider or CLI result before explicitly resuming it.
 - `complete`: the goal was achieved. It stays complete until you explicitly use
   `/goal resume` or **Resume** in the Control UI to pursue the same objective again.
   Resuming preserves its identity, creation time, and conversation history. Token
@@ -193,7 +194,8 @@ Transports that require every tool argument can pass `null` for no budget.
 When usage reaches the budget, the goal moves to `budget_limited`. This does
 not delete the goal or erase the objective. It tells the operator and the
 agent that the goal is no longer actively being pursued until it is resumed or
-cleared. Resuming a limited Goal starts a new budget window.
+cleared. Resuming a limited Goal starts a new budget window. Replayed settlements
+from an earlier window do not charge the new one.
 
 Token budgets are a session-goal guardrail, not a billing cap. Provider
 quota, cost reporting, and context-window behavior still use the normal

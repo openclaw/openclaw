@@ -167,6 +167,25 @@ describe("Plan follow-up after a delivered answer", () => {
     }
   });
 
+  it.each(["budget_limited", "usage_limited"] as const)(
+    "does not bypass a newly %s Goal with a plan follow-up",
+    async (status) => {
+      const f = planFixture();
+      const current = entry();
+      current.goal = { ...current.goal!, status, tokenBudget: 50 };
+      vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+      expect(
+        await enqueueTurnSuccessor({
+          ...f.params,
+          goalActive: false,
+          admittedGoalId: current.goal.id,
+        }),
+      ).toBe(false);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      expect(await enqueueTurnSuccessor({ ...f.params, goalActive: false })).toBe(true);
+    },
+  );
+
   it("still checks the plan after an acknowledged compaction successor", async () => {
     const f = planFixture();
     vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue({

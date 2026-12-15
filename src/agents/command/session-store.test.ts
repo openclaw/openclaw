@@ -8,6 +8,10 @@ import {
 import type { OpenClawConfig } from "../../config/config.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
 import { contextBudgetStatusFixture } from "../../config/sessions/context-budget.test-support.js";
+import {
+  buildCreatedSessionGoal,
+  captureSessionGoalBudget,
+} from "../../config/sessions/goals-transitions.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { publishEmbeddedRequestContext } from "../embedded-agent-runner/run/attempt-context-accounting.js";
@@ -134,6 +138,91 @@ function accountingState(revision: number): SessionEntry {
 }
 
 describe("updateSessionStoreAfterAgentRun", () => {
+  for (const scenario of [
+    {
+      label: "reported CLI usage",
+      harness: undefined,
+      cli: true,
+      usage: { input: 40_000, output: 5_000 },
+      started: undefined,
+      succeeded: true,
+      status: "budget_limited",
+      tokens: 45_000,
+    },
+    {
+      label: "unreported CLI usage",
+      harness: undefined,
+      cli: true,
+      usage: undefined,
+      started: undefined,
+      succeeded: true,
+      status: "usage_limited",
+      tokens: 0,
+    },
+    {
+      label: "failed started provider",
+      harness: "openclaw",
+      cli: false,
+      usage: undefined,
+      started: true,
+      succeeded: false,
+      status: "usage_limited",
+      tokens: 0,
+    },
+    {
+      label: "failure before provider start",
+      harness: "openclaw",
+      cli: false,
+      usage: undefined,
+      started: false,
+      succeeded: false,
+      status: "active",
+      tokens: 0,
+    },
+    {
+      label: "native harness accounting",
+      harness: "codex",
+      cli: false,
+      usage: { input: 40_000, output: 5_000 },
+      started: true,
+      succeeded: true,
+      status: "active",
+      tokens: 0,
+    },
+  ] as const) {
+    it(`settles the admitted Goal from ${scenario.label}`, async ({ s }) => {
+      const writerRunId = "goal-command-writer";
+      const initial = await s.seed({ activeWriterRunId: writerRunId });
+      const goal = buildCreatedSessionGoal(
+        initial,
+        { objective: "Index poems", tokenBudget: 40_000 },
+        1,
+      );
+      await s.seed({ activeWriterRunId: writerRunId, goal });
+      await s.update({
+        result: runResult(
+          { agentHarnessId: scenario.harness, usage: scenario.usage },
+          {
+            providerStarted: scenario.started,
+            ...(scenario.cli ? { executionTrace: { runner: "cli", fallbackUsed: false } } : {}),
+          },
+        ),
+        goalUsage: {
+          admitted: captureSessionGoalBudget(goal)!,
+          writerRunId,
+          succeeded: scenario.succeeded,
+        },
+      });
+      for (const stored of [s.read(), s.sessionStore[sessionKey]]) {
+        expect(stored?.goal).toMatchObject({
+          id: goal.id,
+          status: scenario.status,
+          tokensUsed: scenario.tokens,
+        });
+      }
+    });
+  }
+
   it("publishes request occupancy during a turn and replaces it with final accounting", async ({
     s,
   }) => {
