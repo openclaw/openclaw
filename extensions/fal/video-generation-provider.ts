@@ -158,16 +158,18 @@ function isFalPromptOnlyVideoModel(model: string): boolean {
 function resolveFalVideoModelCapabilities(
   model: string,
 ): VideoGenerationProviderCapabilities | undefined {
-  const unsupported = isFalPromptOnlyVideoModel(model)
-    ? {
-        supportsAspectRatio: false,
-        supportsResolution: false,
-        supportsSize: false,
-        supportsAudio: false,
-      }
-    : isFalSeedance2Model(model)
-      ? undefined
-      : { supportsAudio: false };
+  if (isFalPromptOnlyVideoModel(model)) {
+    const controls = {
+      supportsAspectRatio: false,
+      supportsResolution: false,
+      supportsSize: false,
+      supportsAudio: false,
+    };
+    return normalizeLowercaseStringOrEmpty(model) === HEYGEN_VIDEO_AGENT_MODEL
+      ? { generate: controls, imageToVideo: { enabled: false }, videoToVideo: { enabled: false } }
+      : { generate: controls, imageToVideo: { enabled: true, ...controls } };
+  }
+  const unsupported = isFalSeedance2Model(model) ? undefined : { supportsAudio: false };
   return unsupported
     ? { generate: unsupported, imageToVideo: { enabled: true, ...unsupported } }
     : undefined;
@@ -271,6 +273,19 @@ function validateFalVideoReferenceInputs(req: VideoGenerationRequest, model: str
   const imageCount = req.inputImages?.length ?? 0;
   const videoCount = req.inputVideos?.length ?? 0;
   const audioCount = req.inputAudios?.length ?? 0;
+  if (
+    normalizeLowercaseStringOrEmpty(model) === HEYGEN_VIDEO_AGENT_MODEL &&
+    (imageCount || videoCount)
+  ) {
+    const references = videoCount
+      ? imageCount
+        ? "images and videos together"
+        : "reference videos"
+      : "reference images";
+    throw new Error(
+      `HeyGen Video Agent does not support ${references}. Remove the reference files or choose a video model that supports them.`,
+    );
+  }
   if (isFalSeedance2ReferenceModel(model)) {
     for (const [count, max, label] of [
       [imageCount, SEEDANCE_REFERENCE_MAX_IMAGES, "reference images"],

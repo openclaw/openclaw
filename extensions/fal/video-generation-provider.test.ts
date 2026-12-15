@@ -45,6 +45,50 @@ async function expectRejected(request: Partial<VideoGenerationRequest>, message:
 }
 
 describe("fal video generation provider", () => {
+  it.each([
+    { inputImages: references("image", 1) },
+    { inputVideos: references("video", 1) },
+    { inputImages: references("image", 1), inputVideos: references("video", 1) },
+  ])("rejects HeyGen visual references before submission: %j", async (inputs) => {
+    mockCompletedFalVideoJob();
+    await expectRejected(
+      { model: "fal-ai/heygen/v2/video-agent", ...inputs },
+      "HeyGen Video Agent does not support",
+    );
+    expect(providerAuth.resolveApiKeyForProvider).not.toHaveBeenCalled();
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["fal-ai/heygen/v2/video-agent", "fal-ai/minimax/video-01-live"])(
+    "honors reference image capabilities for %s",
+    async (model) => {
+      mockCompletedFalVideoJob();
+      const provider = buildFalVideoGenerationProvider();
+      const image = "https://example.com/frame.png";
+      const generation = generateRuntimeVideo(
+        {
+          cfg: {},
+          modelOverride: `fal/${model}`,
+          prompt: "Animate this",
+          inputImages: [{ url: image }],
+        },
+        {
+          getProvider: (id) => (id === provider.id ? provider : undefined),
+          listProviders: () => [provider],
+          getProviderEnvVars: () => [],
+          log: { debug: vi.fn(), warn: vi.fn() },
+        },
+      );
+      if (model === "fal-ai/heygen/v2/video-agent") {
+        await expect(generation).rejects.toThrow("does not support reference image inputs");
+        expect(fetchGuardMock).not.toHaveBeenCalled();
+        return;
+      }
+      await generation;
+      expect(getSubmitBody()).toEqual({ prompt: "Animate this", image_url: image });
+    },
+  );
+
   it("rejects a duration that rounds to zero before submission", async () => {
     mockFalProviderRuntime();
     await expect(
