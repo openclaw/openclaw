@@ -295,6 +295,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       : undefined;
   const hasCommittedSideEffect = canFallback ? () => !canFallback() : undefined;
   let recordedFallbackTarget: string | undefined;
+  let recordedUltrafastFallback: true | undefined;
   try {
     let capturedCyberRefusal:
       | { provider: string; model: string; authProfileId?: string }
@@ -608,16 +609,17 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 }
               }
               if (attempted.ultrafastFallback) {
-                await persistModelFallbackTranscriptNotice(
-                  params,
-                  {
-                    from: actual,
-                    to: actual,
-                    position: ++transition,
-                    ultrafastFallback: attempted.ultrafastFallback,
-                  },
-                  assertCurrent,
-                );
+                recordedUltrafastFallback =
+                  (await persistModelFallbackTranscriptNotice(
+                    params,
+                    {
+                      from: actual,
+                      to: actual,
+                      position: ++transition,
+                      ultrafastFallback: attempted.ultrafastFallback,
+                    },
+                    assertCurrent,
+                  )) || undefined;
               }
               previousModel = actual;
             }
@@ -748,6 +750,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           } as T)
         : fallbackResult.result.result;
     candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTarget;
+    candidateResult.meta.ultrafastFallbackTranscript = recordedUltrafastFallback;
     if (completedCandidates.length > 1 && candidateResult.meta.agentMeta) {
       const usage = createUsageAccumulator();
       const diagnosticUsage = createUsageAccumulator();

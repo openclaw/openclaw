@@ -204,7 +204,9 @@ describe("run entry durable fallback notices", () => {
     "records one speed notice in %s for Ultrafast to %s",
     async (sessionKey, to, text) => {
       using f = await fixture({ sessionKey, ultrafastFallback: to });
-      expect((await f.run()).provider).toBe("openai");
+      const result = await f.run();
+      expect(result.provider).toBe("openai");
+      expect(result.result.meta.ultrafastFallbackTranscript).toBe(true);
       const messages = (await loadTranscriptEvents(f.scope))
         .map((event) => asOptionalRecord(event)?.message)
         .filter(Boolean);

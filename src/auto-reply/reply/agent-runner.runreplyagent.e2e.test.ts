@@ -3865,6 +3865,11 @@ describe("runReplyAgent typing", () => {
       "fast",
       "↪️ Speed switched from Ultrafast to Fast: openai/gpt-5.5 does not support Ultrafast.",
     ],
+    [
+      "direct",
+      "standard",
+      "↪️ Speed switched from Ultrafast to Standard: openai/gpt-5.5 does not support Ultrafast or Fast.",
+    ],
     ["group", "fast", undefined],
     ["direct", undefined, undefined],
   ] as const)(
@@ -3893,7 +3898,7 @@ describe("runReplyAgent typing", () => {
       );
       if (expectedNotice) {
         expect(payloads[0]).toMatchObject({ isFallbackNotice: true });
-        expect(getReplyPayloadMetadata(payloads[0] ?? {})?.modelFallbackNotice).toBe(true);
+        expect(getReplyPayloadMetadata(payloads[0] ?? {})?.modelFallbackNotice).toBeUndefined();
       }
     },
   );

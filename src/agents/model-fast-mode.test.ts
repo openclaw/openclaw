@@ -8,6 +8,7 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import * as extraParams from "./model-extra-params.js";
 import { createModelSpeedPolicyResolver, resolveUltrafastFallback } from "./model-fast-mode.js";
 import * as requestCapabilities from "./provider-attribution.js";
+import { testModel } from "./sessions/agent-session-loop-correctness.test-support.js";
 
 const opus: ModelCatalogEntry = {
   id: "claude-opus-5",
@@ -275,14 +276,14 @@ describe("speed policy context preparation", () => {
 });
 
 describe("Ultrafast fallback", () => {
-  const model = (provider: string, api: string, baseUrl: string, tiers?: string[]) =>
-    ({
-      provider,
-      id: "speed-fixture",
-      api,
-      baseUrl,
-      ...(tiers ? { compat: { supportedServiceTiers: tiers } } : {}),
-    }) as never;
+  const model = (provider: string, api: string, baseUrl: string, tiers?: string[]) => ({
+    ...testModel,
+    provider,
+    id: "speed-fixture",
+    api,
+    baseUrl,
+    ...(tiers ? { compat: { supportedServiceTiers: tiers } } : {}),
+  });
   const platform = (tiers?: string[]) =>
     model("openai", "openai-responses", "https://api.openai.com/v1", tiers);
   it.each([
@@ -317,5 +318,16 @@ describe("Ultrafast fallback", () => {
         authMode,
       }),
     ).toBe(expected);
+  });
+
+  it("keeps an explicitly configured service tier", () => {
+    expect(
+      resolveUltrafastFallback({
+        model: model("google", "google-interactions", "https://generativelanguage.googleapis.com"),
+        runtimeId: "openclaw",
+        params: { serviceTier: "flex" },
+        authMode: "api_key",
+      }),
+    ).toBeUndefined();
   });
 });

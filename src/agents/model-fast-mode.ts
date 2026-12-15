@@ -183,6 +183,9 @@ export function resolveUltrafastFallback(params: {
   authMode?: string;
 }): UltrafastFallback | undefined {
   const { model } = params;
+  if ((params.params.serviceTier ?? params.params.service_tier) !== undefined) {
+    return undefined;
+  }
   const policy = resolveProviderPolicySurface(model.provider, { config: params.config });
   if (!policy?.resolveServiceTiers && !policy?.resolveFastModeSupport) {
     return undefined;

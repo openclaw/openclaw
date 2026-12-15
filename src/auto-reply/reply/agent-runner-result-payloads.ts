@@ -468,26 +468,31 @@ export async function prepareReplyAgentPayloads(state: {
   const ultrafastFallback = privateAudience
     ? runResult.meta.agentMeta?.ultrafastFallback
     : undefined;
-  if (ultrafastFallback) {
-    const speedNotice = `↪️ ${formatUltrafastFallbackNotice(ultrafastFallback, fallbackTransition.activeModelRef)}`;
-    fallbackNoticeText = fallbackNoticeText ? `${fallbackNoticeText}\n${speedNotice}` : speedNotice;
-  }
-  const fallbackNoticePayloads: ReplyPayload[] = fallbackNoticeText
-    ? [
-        setReplyPayloadMetadata(
-          markReplyPayloadForSourceSuppressionDelivery({
+  const fallbackNoticePayloads: ReplyPayload[] = [
+    ...(fallbackNoticeText
+      ? [
+          {
             text: fallbackNoticeText,
-            isFallbackNotice: true,
-          }),
-          !providerPolicyRetrySucceeded &&
-            (fallbackNoticeChanged
-              ? runResult.meta.modelFallbackTranscriptToModel === fallbackTransition.activeModelRef
-              : ultrafastFallback !== undefined)
-            ? { modelFallbackNotice: true }
-            : {},
-        ),
-      ]
-    : [];
+            transcriptNotice:
+              !providerPolicyRetrySucceeded &&
+              runResult.meta.modelFallbackTranscriptToModel === fallbackTransition.activeModelRef,
+          },
+        ]
+      : []),
+    ...(ultrafastFallback
+      ? [
+          {
+            text: `↪️ ${formatUltrafastFallbackNotice(ultrafastFallback, fallbackTransition.activeModelRef)}`,
+            transcriptNotice: runResult.meta.ultrafastFallbackTranscript === true,
+          },
+        ]
+      : []),
+  ].map(({ text, transcriptNotice }) =>
+    setReplyPayloadMetadata(
+      markReplyPayloadForSourceSuppressionDelivery({ text, isFallbackNotice: true }),
+      transcriptNotice ? { modelFallbackNotice: true } : {},
+    ),
+  );
 
   const diagnosticUsage = runResult.meta?.agentMeta?.diagnosticUsage ?? usage;
   if (isDiagnosticsEnabled(cfg) && hasBillableUsage(diagnosticUsage)) {
