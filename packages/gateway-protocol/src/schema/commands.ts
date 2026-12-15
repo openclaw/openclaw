@@ -74,6 +74,7 @@ export const CommandEntrySchema = closedObject({
   source: CommandSourceSchema,
   /** Human-readable skill title used by client display surfaces. */
   skillDisplayName: Type.Optional(BoundedNonEmptyString(COMMAND_NAME_MAX_LENGTH)),
+  skillName: Type.Optional(BoundedNonEmptyString(COMMAND_NAME_MAX_LENGTH)),
   /** Whether a skill command is also present in the model-visible skill catalog. */
   skillModelVisible: Type.Optional(Type.Boolean()),
   /** Whether the command supports explicit $skill references, independently of model visibility. */

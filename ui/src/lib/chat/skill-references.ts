@@ -27,7 +27,7 @@ export type ComposerSkillReference = {
 };
 
 function slashLookup(name: string) {
-  return name.toLowerCase().replaceAll("_", "-");
+  return name.toLowerCase().replace(/[\s_]+/gu, "-");
 }
 
 /** A draft or message invokes a skill only from its first token, mirroring the
@@ -54,7 +54,11 @@ export function readLeadingSkillCommand(
     const name = argument[1]!;
     const lookup = slashLookup(name);
     // The gateway's reserved form matches command names (dash-normalized) only.
-    const command = skills.find((item) => slashLookup(item.name) === lookup);
+    const command = skills.find(
+      (item) =>
+        slashLookup(item.name) === lookup ||
+        (item.skillName && slashLookup(item.skillName) === lookup),
+    );
     const start = argumentStart + argument[0].length - name.length;
     return command
       ? {

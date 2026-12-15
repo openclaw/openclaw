@@ -92,7 +92,7 @@ describe("chat composer steering queue", () => {
     );
     expect(preview.textContent).toBe("@Alex check PR Review, not `$review-pr`, $unknown, or @Alex");
 
-    const { container: slashContainer } = renderQueue({
+    const slashContainer = renderQueue({
       queue: [waiting("b", 2, { text: "  /review-pr fix $review-pr  " })],
     });
     const slashPreview = find(slashContainer, "text")!;
