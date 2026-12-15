@@ -9,7 +9,6 @@ import {
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { writeConfigMachineStateAsync } from "../state/config-machine-state-async.js";
-import { isStagingUpdateChannel } from "../update/channel-write.js";
 import { VERSION } from "../version.js";
 import { getConfigValueAtPath, unsetConfigValueAtPath } from "./config-paths.js";
 import { resolveConfigWriteTouchedVersion } from "./implicit-primary-era.js";
@@ -18,6 +17,7 @@ import { cloneConfigWithResolutionFacts } from "./resolution-facts.js";
 import { materializeSkillLibraryToolSplit } from "./skill-library-tool-split-migration.js";
 import { stampSkillWorkshopPluginMigration } from "./skill-workshop-plugin-migration.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
+import { configWriteSchema } from "./write-authority.js";
 
 export const AUTO_MANAGED_CONFIG_META_PATHS = [
   ["meta", "lastTouchedVersion"],
@@ -75,7 +75,7 @@ export function stampConfigWriteMetadata(
   previousConfig?: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): OpenClawConfig {
-  if (isStagingUpdateChannel()) {
+  if (configWriteSchema.getStore() === "existing") {
     return cfg;
   }
   const migrationStamped =

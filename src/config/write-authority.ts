@@ -1,4 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ConfigWriteOptions } from "./io.types.js";
+
+export const configWriteSchema = resolveGlobalSingleton(
+  Symbol.for("openclaw.configWriteSchema"),
+  () => new AsyncLocalStorage<"existing">(),
+);
 
 type ConfigWriteAssertion = () => void;
 type AssertionRun = (checked: Set<ConfigWriteAssertion>) => void;

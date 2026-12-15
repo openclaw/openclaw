@@ -1,7 +1,7 @@
+import { configWriteSchema } from "../config/write-authority.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
 import { runPluginSharedStateWork } from "../plugins/plugin-shared-state-admission.js";
-import { isStagingUpdateChannel } from "../update/channel-write.js";
 import {
   getOpenClawStateDatabaseTerminalFailureAsync,
   recordOpenClawStateDatabaseOpenFailure,
@@ -94,7 +94,8 @@ export async function runOpenClawStateWorkerOperation<T>(
         context.admission.assertCurrent();
         options?.assertCurrent?.();
         const preserveSchema =
-          isStagingUpdateChannel() && context.admission.identity.key.startsWith("file:");
+          configWriteSchema.getStore() === "existing" &&
+          context.admission.identity.key.startsWith("file:");
         const store = await owner().open(
           context,
           preserveSchema ? { ...options, existingOnly: true } : options,

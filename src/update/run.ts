@@ -15,6 +15,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
+import { configWriteSchema } from "../config/write-authority.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
@@ -51,7 +52,6 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { forecastStateDatabaseCheck } from "../state/state-database-check-advisory.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
-import { withStagedUpdateChannelWrite } from "./channel-write.js";
 import type { checkRelease } from "./check-release.js";
 import {
   checkUpdateInstallationSlot,
@@ -94,7 +94,7 @@ import {
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
 export function writeUpdateChannel(channel: UpdateChannel | undefined) {
-  return withStagedUpdateChannelWrite(() =>
+  return configWriteSchema.run("existing", () =>
     mutateConfigFileWithRetry({
       base: "source",
       afterWrite: { mode: "auto" },
