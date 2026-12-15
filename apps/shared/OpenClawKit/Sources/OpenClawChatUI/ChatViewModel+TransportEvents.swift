@@ -804,8 +804,9 @@ extension OpenClawChatViewModel {
             let existing = self.messages[index]
             // A stop carrying a message is authoritative; a message-less repeat keeps the richer row.
             let detailed = displayed != nil || receivedContent != nil
-            if self.provisionalFinalMessagesByID[existing.id] != nil, !content.isEmpty,
-               detailed || message.rawText.hasPrefix(existing.rawText), message.content != existing.content
+            let changed = message.content != existing.content || message.removedSavedText != existing.removedSavedText
+            if self.provisionalFinalMessagesByID[existing.id] != nil, changed,
+               detailed || (!content.isEmpty && message.rawText.hasPrefix(existing.rawText))
             {
                 var updated = self.messages
                 updated[index].content = content
