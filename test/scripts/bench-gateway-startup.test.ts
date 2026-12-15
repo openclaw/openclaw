@@ -54,22 +54,32 @@ it("counts unique loaded files across repeated module evaluations", async ({ sig
 });
 
 it("attributes source and built extension modules while preserving unique file counts", () => {
+  const root = path.resolve("extensions", "openclaw");
   const urls = [
-    "file:///workspace/extensions/openai/index.ts",
-    "file:///workspace/extensions/openai/index.ts?generation=2",
-    "file:///workspace/dist/extensions/anthropic/index.js",
-    "file:///workspace/dist-runtime/extensions/google/index.js",
-    "file:///workspace/node_modules/.pnpm/dependency/node_modules/@example/plugin/index.js",
-  ];
+    "src/entry.ts",
+    "extensions/openai/index.ts",
+    "extensions/openai/index.ts?generation=2",
+    "dist/extensions/anthropic/index.js",
+    "dist-runtime/extensions/google/index.js",
+    "node_modules/.pnpm/dependency/node_modules/@example/plugin/index.js",
+    "node_modules/constructor/index.js",
+  ].map((name) => {
+    const [file, query] = name.split("?");
+    const url = pathToFileURL(path.join(root, file!));
+    url.search = query ?? "";
+    return url.href;
+  });
   expect(
-    summarizeGatewayModuleLoads(urls.map((url) => JSON.stringify({ url })).join("\n")),
+    summarizeGatewayModuleLoads(urls.map((url) => JSON.stringify({ url })).join("\n"), root),
   ).toEqual({
-    files: 4,
+    files: 6,
     groups: {
+      core: 1,
       "extensions/openai": 1,
       "extensions/anthropic": 1,
       "extensions/google": 1,
       "@example/plugin": 1,
+      constructor: 1,
     },
   });
 });

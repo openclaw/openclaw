@@ -147,7 +147,7 @@ it.skipIf(process.platform === "win32")(
         mainModules: 0,
         mainKiB: 0,
       };
-      const moduleGroups: Record<string, number> = {};
+      const moduleGroups = new Map<string, number>();
       for (const line of (await fs.readFile(ledger, "utf8")).trim().split("\n")) {
         const [at, kind, bytes, ...moduleRecord] = line.split(" ");
         if (Number(at) > firstRequestAt!) {
@@ -163,13 +163,13 @@ it.skipIf(process.platform === "win32")(
           counts.mainModules++;
           counts.mainKiB += Number(bytes) / 1024;
           const group = classifyLoadedModule(moduleRecord.join(" "));
-          moduleGroups[group] = (moduleGroups[group] ?? 0) + 1;
+          moduleGroups.set(group, (moduleGroups.get(group) ?? 0) + 1);
         }
       }
       counts.mainKiB = Math.round(counts.mainKiB);
       const report = JSON.stringify({
         ...counts,
-        moduleGroups,
+        moduleGroups: Object.fromEntries(moduleGroups),
       });
       expect(counts.nodeProcesses, report).toBeLessThanOrEqual(COLD_START_BUDGET.nodeProcesses);
       expect(counts.nodeSpawns, report).toBeLessThanOrEqual(COLD_START_BUDGET.nodeSpawns);
