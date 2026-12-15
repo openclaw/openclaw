@@ -56,7 +56,12 @@ const ref = ({ id }: { id: string }, contentType = "image/png") => ({
   url: `media://inbound/${id}`,
   contentType,
 });
-const attachmentOperation = (command: Command) => (command.input ? undefined : command.argv[5]);
+const attachmentOperation = (command: Command) =>
+  command.argv[4]?.startsWith(WORKER_ATTACHMENT_DIRECTORY_PREFIX) ? command.argv[5] : undefined;
+const stagedName = (index: number, { id }: { id: string }) => {
+  const parsed = path.parse(id);
+  return `${index}-${parsed.name}${parsed.ext}`;
+};
 const users = async () =>
   (await openSessionManager())
     .getBranch()
@@ -158,7 +163,10 @@ describe("remote-exec turn media boundary", () => {
     );
     expect(rig.observed[0]?.transcriptPrompt).toBe("compare these");
     expect([...rig.observed[0]!.files.values()]).toEqual([png, Buffer.from("first document")]);
-    expect([...rig.observed[0]!.files.keys()]).toEqual(["1-photo.png", "2-notes.txt"]);
+    expect([...rig.observed[0]!.files.keys()]).toEqual([
+      stagedName(1, image),
+      stagedName(2, document),
+    ]);
     expect(firstInput.prompt).toBe("compare these");
     expect(Reflect.get(firstInput, "transcriptPrompt")).toBeUndefined();
 
@@ -203,7 +211,9 @@ describe("remote-exec turn media boundary", () => {
     {
       label: "an original outside managed storage",
       fact: { path: "/unmanaged/missing.png", contentType: "image/png" },
-      error: { message: expect.stringContaining("unavailable in managed media storage") },
+      error: expect.objectContaining({
+        message: expect.stringContaining("unavailable in managed media storage"),
+      }),
     },
     {
       label: "a missing managed original",
@@ -278,7 +288,7 @@ describe("remote-exec turn media boundary", () => {
         expect(error).toBeUndefined();
         expect(runLocal).toHaveBeenCalledOnce();
         expect(rig.observed[0]?.files).toEqual(
-          new Map([["1-document.txt", Buffer.from("document")]]),
+          new Map([[stagedName(1, saved), Buffer.from("document")]]),
         );
         await waitForSessionRunEnd(SESSION_ID, null);
         input.preparedRunAdmission.close();
