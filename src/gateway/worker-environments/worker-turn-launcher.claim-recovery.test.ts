@@ -468,15 +468,9 @@ describe("remote-exec pre-execution claim recovery", () => {
         }
         expect(await outcome).toMatchObject({ name: "AbortError" });
         if (fenced) {
-          expect(currentClaim()).toEqual(oldClaim);
-          const pending = (await pendingResults())[0]!;
-          expect(pending).toMatchObject({
-            claimId: oldTurnClaim.claimId,
-            runId: oldTurnClaim.runId,
-            placementGeneration: oldTurnClaim.placementGeneration,
-            recoveryRequestedAtMs: expect.any(Number),
-            workspaceAcceptedAtMs: null,
-          });
+          expect(currentClaim()).toBeNull();
+          expect(await pendingResults()).toEqual([]);
+          expect(placements.get(SESSION_ID)).toMatchObject({ state: "failed", turnClaim: null });
           expect(nativeRun).toHaveBeenCalledOnce();
           return;
         }
