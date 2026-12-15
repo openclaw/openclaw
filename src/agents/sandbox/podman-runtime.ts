@@ -171,31 +171,31 @@ async function isPodmanMachineConnection(params: {
   } catch {
     return undefined;
   }
-  const hostname = uri.hostname.replace(/^\[|\]$/gu, "").toLowerCase();
+  const hostname = uri.hostname.replace(/^\[|\]$/gu, "");
   if (!["ssh:", "tcp:", "http:", "https:"].includes(uri.protocol) || !hostname) {
     return undefined;
   }
-  const sameHost = await isSameHostPodmanEndpoint(hostname);
-  if (sameHost !== true) {
-    if (uri.protocol === "ssh:") {
-      const ssh = await resolveSshConfig(
-        {
-          host: hostname,
-          user: uri.username ? decodeURIComponent(uri.username) : undefined,
-          port: Number(uri.port || 22),
-        },
-        {
-          identity: params.identity,
-          explicitPort: Boolean(uri.port),
-          timeoutMs: SANDBOX_ENGINE_PROBE_TIMEOUT_MS,
-        },
-      );
-      return ssh?.host && (await isSameHostPodmanEndpoint(ssh.host)) === false ? false : undefined;
-    }
-    return sameHost === false ? false : undefined;
-  }
   const machineHost =
     parseHostForAddressChecks(hostname)?.isLocalhost || isLoopbackIpAddress(hostname);
+  if (uri.protocol === "ssh:" && !machineHost) {
+    const ssh = await resolveSshConfig(
+      {
+        host: hostname,
+        user: uri.username ? decodeURIComponent(uri.username) : undefined,
+        port: Number(uri.port || 22),
+      },
+      {
+        identity: params.identity,
+        explicitPort: Boolean(uri.port),
+        timeoutMs: SANDBOX_ENGINE_PROBE_TIMEOUT_MS,
+      },
+    );
+    return ssh?.host && (await isSameHostPodmanEndpoint(ssh.host)) === false ? false : undefined;
+  }
+  const sameHost = await isSameHostPodmanEndpoint(hostname);
+  if (sameHost !== true) {
+    return sameHost === false ? false : undefined;
+  }
   if (uri.protocol !== "ssh:" || !machineHost || !uri.port || !uri.username) {
     return undefined;
   }
