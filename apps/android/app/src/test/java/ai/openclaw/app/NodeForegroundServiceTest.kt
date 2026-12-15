@@ -3,6 +3,7 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.DeviceIdentityStore
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GATEWAY_CONNECT_TIMEOUT_MS
 import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayConnectOptions
@@ -38,6 +39,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -2188,6 +2190,9 @@ class NodeForegroundServiceTest {
     val deviceId = DeviceIdentityStore.withPrefs(app, app.prefs).loadOrCreate().deviceId
     val authStore = DeviceAuthStore(app.prefs)
     authStore.saveToken(endpoint.stableId, deviceId, "operator", "synthetic-initial-token", listOf("operator.read", "operator.write"))
+    if (holdPrimaryWriteUntilNode) {
+      assertTrue(authStore.saveToken(endpoint.stableId, deviceId, "node", "synthetic-node-token"))
+    }
     assertEquals("synthetic-initial-token", fixture.operatorTokenWrites.tryReceive().getOrNull())
 
     try {
@@ -2657,6 +2662,8 @@ class NodeForegroundServiceTest {
       tls: GatewayTlsParams?,
       bootstrapHandoff: GatewayBootstrapHandoff?,
       onReady: (() -> Unit)?,
+      onFailure: ((ErrorShape, Boolean) -> Unit)?,
+      startAfter: Deferred<Unit>?,
     ) {
       connectStarted?.complete(Unit)
       Shadow
@@ -2675,6 +2682,8 @@ class NodeForegroundServiceTest {
         ReflectionHelpers.ClassParameter.from(GatewayTlsParams::class.java, tls),
         ReflectionHelpers.ClassParameter.from(GatewayBootstrapHandoff::class.java, bootstrapHandoff),
         ReflectionHelpers.ClassParameter.from(Function0::class.java, onReady),
+        ReflectionHelpers.ClassParameter.from(Function2::class.java, onFailure),
+        ReflectionHelpers.ClassParameter.from(Deferred::class.java, startAfter),
       )
     }
 

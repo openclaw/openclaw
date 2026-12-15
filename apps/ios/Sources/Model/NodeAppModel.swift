@@ -4341,8 +4341,12 @@ extension NodeAppModel {
         let stored = bindingStore.storedDeviceAuth(
             role: "operator", gatewayID: gatewayID, profile: options.deviceIdentityProfile)
         let canUseStored = bindingStore.allowsStoredDeviceAuth(
-            entry: stored, principal: config.ingressAuthorization?.principal, gatewayID: gatewayID,
-            role: "operator", profile: options.deviceIdentityProfile, fallbackAllowed: options.allowStoredDeviceAuth)
+            entry: stored,
+            principal: config.ingressAuthorization?.principal,
+            gatewayID: gatewayID,
+            role: "operator",
+            profile: options.deviceIdentityProfile,
+            fallbackAllowed: options.allowStoredDeviceAuth)
         return Self.shouldStartOperatorGatewayLoop(
             token: config.operatorCredentials.token,
             bootstrapToken: config.bootstrapToken,
@@ -4697,10 +4701,8 @@ extension NodeAppModel {
                 profileID: access?.userID)),
             to: .operator,
             route: (routeGeneration, stableID))
-        if let problem = self.nodeGatewayProblem {
-            _ = await self.approvePersonalNodePairing(
-                problem, stableID: stableID, routeGeneration: routeGeneration)
-        }
+        _ = await self.approvePersonalNodePairing(
+            self.nodeGatewayProblem, stableID: stableID, routeGeneration: routeGeneration)
         await self.refreshDesktopObserveAvailability(
             stableID: stableID,
             routeGeneration: routeGeneration)
@@ -5235,9 +5237,11 @@ extension NodeAppModel {
                     fallbackAllowed: options.allowStoredDeviceAuth)
                 let hasNodeCredential = options.includeDeviceIdentity && nodeAuthState.allowStoredDeviceAuth &&
                     nodeAuthState.tokenVersion != nil
-                if needsInitialOperator, !self.operatorConnected, self.operatorGatewayProblem == nil, !hasNodeCredential,
+                if needsInitialOperator, !self.operatorConnected, self.operatorGatewayProblem == nil,
+                   !hasNodeCredential,
                    !Self.usesBootstrapCredential(
-                       token: reconnectAuth.token, bootstrapToken: reconnectAuth.bootstrapToken,
+                       token: reconnectAuth.token,
+                       bootstrapToken: reconnectAuth.bootstrapToken,
                        password: reconnectAuth.password)
                 {
                     await self.waitForGatewayReconnectRecheck(owner: .node, wait: .operatorSignIn)
@@ -5338,11 +5342,12 @@ extension NodeAppModel {
     }
 
     private func approvePersonalNodePairing(
-        _ problem: GatewayConnectionProblem,
+        _ problem: GatewayConnectionProblem?,
         stableID: String,
         routeGeneration: UInt64) async -> Bool
     {
-        guard problem.kind == .pairingRequired || problem.kind == .pairingRoleUpgradeRequired,
+        guard let problem,
+              problem.kind == .pairingRequired || problem.kind == .pairingRoleUpgradeRequired,
               let requestID = problem.requestId
         else { return false }
         func isPending() -> Bool {
