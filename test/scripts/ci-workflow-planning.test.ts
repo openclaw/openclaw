@@ -110,6 +110,10 @@ function readJsonOutput(outputs: Record<string, string>, key: string) {
 function installCollectChecks(root: string) {
   mkdirSync(path.join(root, ".ci-harness/scripts"), { recursive: true });
   copyFileSync(
+    "scripts/ci-check-shard.sh",
+    path.join(root, ".ci-harness/scripts/ci-check-shard.sh"),
+  );
+  copyFileSync(
     "scripts/ci-collect-checks.sh",
     path.join(root, ".ci-harness/scripts/ci-collect-checks.sh"),
   );
@@ -4062,6 +4066,7 @@ describe("ci workflow guards", () => {
       steps: {
         dist_build: { outputs: {}, outcome: "success" as const },
         built_artifact_checks: { outputs: {}, outcome: "success" as const },
+        built_verification_ready: { outputs: {}, outcome: "success" as const },
       },
     };
     const evaluateCondition = (expression: string) =>
@@ -4249,6 +4254,7 @@ describe("ci workflow guards", () => {
         steps: {
           dist_build: { outputs: {}, outcome: "success" as const },
           built_artifact_checks: { outputs: {}, outcome: "success" as const },
+          built_verification_ready: { outputs: {}, outcome: "success" as const },
         },
       };
       const steps = workflow.jobs["build-artifacts"].steps as WorkflowStep[];
@@ -6871,10 +6877,12 @@ describe("ci workflow guards", () => {
     for (const [sharing, needsSdk, selection, modes] of [
       ["true", true, "", ["restore-run"]],
       ["true", true, "{}", ["restore-run"]],
+      ["true", false, "{}", []],
       ["true", undefined, "", ["restore-main"]],
       ["true", undefined, "{}", []],
       ["false", true, "", ["restore-main"]],
       ["false", true, "{}", ["restore-main"]],
+      ["false", false, "{}", []],
       ["false", undefined, "", ["restore-main"]],
       ["false", undefined, "{}", ["restore-main"]],
     ] as const) {
@@ -7949,6 +7957,7 @@ describe("ci workflow guards", () => {
 
   it("checks current type graphs without restoring cross-revision compiler state", () => {
     const workflow = readCiWorkflow();
+    expect(readTrackedText("scripts/ci-check-shard.sh")).not.toContain("cache-hit");
     for (const [jobId, runName, tasks] of [
       ["check-shard", "Run check shard", ["prod-types", "test-types"]],
       ["check-test-types-hosted-core-shard", "Run hosted core test-types stripe", ["test-types"]],
@@ -10511,7 +10520,7 @@ describe("ci workflow guards", () => {
     expect(releaseCandidateStep.if).toBe("inputs.release_candidate_ref != ''");
     expect(releaseCandidateStep.run).toContain('[[ "$branch_sha" != "$EXPECTED_SHA" ]]');
     expect(workflow.jobs["qa-smoke-ci-profile"].if).toBe(
-      "needs.preflight.outputs.run_qa_smoke_ci == 'true'",
+      "${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_qa_smoke_ci == 'true' }}",
     );
     expect(workflow.jobs["checks-fast-channel-contracts-shard"].if).toBe(
       "needs.preflight.outputs.run_channel_contracts_shards == 'true'",
@@ -13647,6 +13656,33 @@ describe("ci workflow guards", () => {
     expect(matrix.include.map((row) => Boolean(row.requires_ripgrep))).toEqual([true, false]);
   });
 
+  it("prepares the sandbox image for targeted workspace recovery tests", () => {
+    const target = "test/e2e/qa-lab/runtime/managed-workspace-conflict-recovery.e2e.test.ts";
+    const result = runCiManifestFixture({
+      bundledPlanner: true,
+      nodeTestShards: [
+        { targets: [target] },
+        { groups: [{ shard_name: "workspace", includePatterns: [target] }] },
+        { targets: ["src/agents/run-wait.test.ts"] },
+      ].map((selection, index) =>
+        Object.assign(
+          {
+            checkName: `workspace-${index}`,
+            configs: ["test/vitest/vitest.e2e.config.ts"],
+            requiresDist: false,
+            shardName: "changed",
+          },
+          selection,
+        ),
+      ),
+    });
+    expect(result.status, result.output).toBe(0);
+    const rows = readJsonOutput(result.outputs, "checks_node_core_nondist_matrix").include;
+    expect(
+      rows.map((row: { requires_sandbox_image?: boolean }) => Boolean(row.requires_sandbox_image)),
+    ).toEqual([true, true, false]);
+  });
+
   it("provisions native OAuth binaries for selected Gateway proof rows", () => {
     const target = "test/e2e/qa-lab/runtime/codex-native-command-auth.e2e.test.ts";
     const result = runCiManifestFixture({
@@ -13696,9 +13732,11 @@ describe("ci workflow guards", () => {
     const workflow = readCiWorkflow();
     const gate = workflow.jobs["ci-gate"];
     const requiredJobs = ["preflight", "security-fast"];
+    const transitiveJobs = new Set(["qa-smoke-runtime"]);
     const selectedJobs = [
       "check-plan",
       "build-artifacts",
+      "verify-built-artifacts",
       "control-ui-performance",
       "native-i18n",
       "checks-ui",
@@ -13742,7 +13780,10 @@ describe("ci workflow guards", () => {
     expect(gate.needs).toEqual([...requiredJobs, ...selectedJobs]);
     expect(gate.needs.toSorted()).toEqual(
       Object.keys(workflow.jobs)
-        .filter((job) => job !== "ci-gate" && job !== "seal_release_child_evidence")
+        .filter(
+          (job) =>
+            job !== "ci-gate" && job !== "seal_release_child_evidence" && !transitiveJobs.has(job),
+        )
         .toSorted(),
     );
     expect(gate.permissions).toEqual({ contents: "read" });
@@ -13765,7 +13806,43 @@ describe("ci workflow guards", () => {
           : `${job}=\${{ needs.${job}.result }}|`,
       );
     }
-    expect(resultRows).toHaveLength(gate.needs.length);
+    expect(resultRows).toHaveLength(requiredJobs.length + selectedJobs.length);
+  });
+
+  it("requires the dist verifier only for full FRV with the native lane", () => {
+    const workflow = readCiWorkflow();
+    const select = workflow.jobs.preflight.outputs.split_built_verification;
+    const context = {
+      eventName: "workflow_dispatch" as const,
+      dispatchId: "full-release-validation-example",
+      steps: {
+        manifest: {
+          outputs: {
+            validation_tier: "full",
+            release_scope: "full",
+            run_macos_swift: "true",
+            run_build_artifacts: "true",
+          },
+        },
+      },
+    };
+    expect(evaluateWorkflow(select, context)).toBe(true);
+    expect(evaluateWorkflow(select, { ...context, dispatchId: "ordinary-ci" })).toBe(false);
+    expect(evaluateWorkflow(select, { ...context, releaseGate: true })).toBe(false);
+
+    const verify = workflow.jobs["verify-built-artifacts"];
+    const selected = { preflightOutputs: { split_built_verification: "true" } };
+    const producer = (id: string) => ({
+      "build-artifacts": { outputs: { verification_dist_id: id } },
+    });
+    expect(evaluateWorkflow(verify.if, { ...selected, additionalNeeds: producer("123") })).toBe(
+      true,
+    );
+    expect(evaluateWorkflow(verify.if, { ...selected, additionalNeeds: producer("") })).toBe(false);
+    const results = renderCiGateEnvironment(selected, { "verify-built-artifacts": "skipped" });
+    expect(runCiGateFixture(results).status).toBe(1);
+    expect(verify.needs).toEqual(["preflight", "build-artifacts"]);
+    expect(workflow.jobs["macos-swift"].needs).not.toContain("verify-built-artifacts");
   });
 
   it("ci-gate selection projections match their owning job predicates", () => {
@@ -13806,11 +13883,13 @@ describe("ci workflow guards", () => {
         )
         .replace(/^\((.*)\)$/u, "$1")
         .replace(/!cancelled\(\) && needs\.preflight\.result == 'success' && /u, "")
+        .replace(/needs\.preflight\.result == 'success'\s*&&\s*/gu, "")
         .replace(
           /always\(\)\s*&&\s*|!github.event.pull_request.draft\s*&&\s*|needs.preflight.result == 'success'\s*&&\s*/gu,
           "",
         )
         .replace(/needs\.build-artifacts\.outputs\.published_driver_artifact_id != ''\s*&&\s*/u, "")
+        .replace(/\s*&&\s*needs\.build-artifacts\.outputs\.verification_dist_id != ''$/u, "")
         .replace(
           /\s*&&\s*\(needs\.build-artifacts\.result == 'success' \|\| needs\.build-artifacts\.result == 'skipped'\)$/u,
           "",
@@ -14209,6 +14288,7 @@ describe("ci workflow guards", () => {
             ),
             shared_sdk_declarations: String(selected),
             reuse_browser_extension_build: String(selected),
+            split_built_verification: String(selected),
             validation_tier: "full",
             checkout_revision: qualificationSha,
           },
@@ -14318,7 +14398,7 @@ describe("ci workflow guards", () => {
     expect(smokeRunStep.run).not.toContain("OPENCLAW_CURRENT_PACKAGE_TGZ");
     expect(workflow.jobs["qa-smoke-ci-artifacts"]).toBeUndefined();
     expect(workflow.jobs["qa-smoke-ci"]).toBeUndefined();
-    expect(smokeProfileJob.needs).toEqual(["preflight"]);
+    expect(smokeProfileJob.needs).toEqual(["preflight", "qa-smoke-runtime"]);
     expect(smokeProfileJob.strategy.matrix).toBe(
       "${{ fromJson(needs.preflight.outputs.qa_smoke_ci_matrix) }}",
     );
@@ -14412,7 +14492,11 @@ describe("ci workflow guards", () => {
 });
 
 describe("shared test-source check execution", () => {
-  const runManifest = (changedPaths: string[], ciTypeGraphNames?: string[]) => {
+  const runManifest = (
+    changedPaths: string[],
+    ciTypeGraphNames?: string[],
+    extensionLintFull = false,
+  ) => {
     const owner = pathToFileURL(path.resolve("scripts/lib/ci-extension-lint-plan.mts")).href;
     const lint = pathToFileURL(path.resolve("scripts/run-oxlint-shards.mts")).href;
     return runCiManifestFixture({
@@ -14422,6 +14506,7 @@ describe("shared test-source check execution", () => {
       runnerProfile: "hybrid",
       changedPaths,
       ciTypeGraphNames,
+      scopeEnv: { OPENCLAW_CI_EXTENSION_LINT_FULL: String(extensionLintFull) },
       changedPlannerSource: `
         import { mkdirSync, writeFileSync } from "node:fs";
         mkdirSync(new URL("../../test/tsconfig/", import.meta.url), { recursive: true });
@@ -14437,14 +14522,34 @@ describe("shared test-source check execution", () => {
   };
 
   it.each([
-    [
-      "extensions/codex/src/session-catalog-index.test.ts",
-      "extensions/codex/src/session-catalog-rollouts.test.ts",
-      "extensions/codex/src/session-catalog-index.test-support.ts",
-    ],
-    ["src/shared.test-support.ts", "src/runtime.ts"],
-  ])("keeps full guards and selects compiler consumers for %j", (...changedPaths) => {
-    const graphs = ["core", "extensions-test"];
+    {
+      changedPaths: [
+        "extensions/codex/src/session-catalog-index.test.ts",
+        "extensions/codex/src/session-catalog-rollouts.test.ts",
+        "extensions/codex/src/session-catalog-index.test-support.ts",
+      ],
+      graphs: ["core", "extensions-test"],
+    },
+    {
+      changedPaths: ["src/shared.test-support.ts", "src/runtime.ts"],
+      graphs: ["core", "extensions-test"],
+    },
+    {
+      changedPaths: [
+        "scripts/lib/ci-node-test-inventory.mts",
+        "test/scripts/ci-node-test-volume.test.ts",
+      ],
+      graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
+    },
+    {
+      changedPaths: [
+        "scripts/lib/ci-node-test-capacity.mts",
+        "scripts/lib/ci-node-test-groups-codec.mts",
+        "scripts/lib/ci-node-test-plan.mts",
+      ],
+      graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
+    },
+  ])("selects compiler consumers for $changedPaths", ({ changedPaths, graphs }) => {
     const manifest = runManifest(changedPaths, graphs);
     expect(manifest.status, manifest.output).toBe(0);
     const input = readJsonOutput(manifest.outputs, "check_plan_input_json");
@@ -14484,6 +14589,18 @@ describe("shared test-source check execution", () => {
     ["test/helpers/shared.ts"],
     ["src/shared.test-support.d.ts"],
     ["src/shared.test-support.ts", "tsconfig.json"],
+    ["scripts/lib/planner.d.mts"],
+    ["scripts/lib/planner.mts", "tsconfig.json"],
+    ["scripts/lib/planner.mjs"],
+    ["scripts/lib/planner.mts"],
+    ["scripts/generate-kysely-types.mts"],
+    ["scripts/run-tsgo-core-test-shards.mts"],
+    ["scripts/lib/tsgo-core-test-shards.mts"],
+    ["scripts/ci-check-plan.mts"],
+    ["scripts/check-tsgo-core-boundary.mts"],
+    ["scripts/run-tsgo.mts"],
+    ["scripts/lib/local-check-runtime.mts"],
+    ["scripts/lib/tsgo-sparse-guard.mts"],
   ])("retains full execution for %j", (...changedPaths) => {
     const manifest = runManifest(changedPaths);
     expect(manifest.status, manifest.output).toBe(0);
@@ -14497,6 +14614,26 @@ describe("shared test-source check execution", () => {
         expect.objectContaining({ task: "test-types" }),
       ]),
     );
+    expect(
+      rows.every((row: { type_graph_names_json?: string }) => !row.type_graph_names_json),
+    ).toBe(true);
+  });
+
+  it("preserves full checks when full extension lint is forced", () => {
+    const manifest = runManifest(
+      ["scripts/lib/ci-node-test-inventory.mts", "test/scripts/ci-node-test-volume.test.ts"],
+      undefined,
+      true,
+    );
+    expect(manifest.status, manifest.output).toBe(0);
+    const input = readJsonOutput(manifest.outputs, "check_plan_input_json");
+    expect(input.preserveFullChecks).toBe(true);
+    expect(input.typeGraphBoundaryOwner).toBe("additional-checks");
+    expect(input.extensionLintMode).toBe("full");
+    expect(readJsonOutput(manifest.checkPlanOutputs, "core_type_matrix")).toEqual(
+      input.coreTypeMatrix,
+    );
+    const rows = readJsonOutput(manifest.checkPlanOutputs, "check_matrix").include;
     expect(
       rows.every((row: { type_graph_names_json?: string }) => !row.type_graph_names_json),
     ).toBe(true);

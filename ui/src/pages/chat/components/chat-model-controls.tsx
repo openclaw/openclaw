@@ -500,18 +500,21 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       props.sessionRowCurrent &&
       !props.modelSwitching &&
       props.selectedSession?.thinkingLevels?.length &&
-      thinking.selection.kind === "anchored";
+      (thinking.selection.kind === "anchored" ||
+        thinking.defaultOnly ||
+        thinking.modes.some((mode) => mode.value === thinking.selection.value));
     const busy = props.sending || Boolean(props.activeRunId) || props.stream !== null;
     const modelControlsDisabled =
       !props.connected || props.modelSwitching || !props.gatewayAvailable;
     const commonDisabled = modelControlsDisabled || props.loading;
     const effortMutationDisabled = Boolean(props.effortMutationDisabledReason);
     const modelDisabled = modelControlsDisabled || Boolean(props.modelMutationDisabledReason);
+    const thinkingSelectable =
+      thinking.options.length > 0 ||
+      thinking.modes.length > 0 ||
+      thinking.selection.source === "override";
     const thinkingDisabled =
-      commonDisabled ||
-      effortMutationDisabled ||
-      !catalogState.hasSnapshot ||
-      (thinking.options.length === 0 && thinking.selection.source === "default");
+      commonDisabled || effortMutationDisabled || !catalogState.hasSnapshot || !thinkingSelectable;
     const contextWindowOwner =
       props.contextWindowTarget ?? props.selectedSession ?? props.sessionsResult?.defaults;
     const contextWindows = contextWindowOwner?.contextWindows ?? [];
@@ -545,7 +548,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const effortDisabled =
       commonDisabled ||
       !hasResolvableModel ||
-      ((effortMutationDisabled || (thinking.options.length === 0 && fastMode.disabled)) &&
+      ((effortMutationDisabled || (!thinkingSelectable && fastMode.disabled)) &&
         (!showAccessProgram || accessProgramDisabled));
     const confirmedEmptyCatalog =
       catalogState.hasSnapshot &&

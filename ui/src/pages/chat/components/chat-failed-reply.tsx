@@ -1,5 +1,8 @@
 import { createMemo, Show } from "solid-js";
-import { describeRunFailureRecovery } from "../../../../../src/shared/provider-run-failure-presentation.js";
+import {
+  describeRunFailureRecovery,
+  ERROR_DETAILS_SEPARATOR,
+} from "../../../../../src/shared/provider-run-failure-presentation.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
   requestedFailureRecoveries,
@@ -180,6 +183,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
           feedback={feedback()}
           title={retiredTitle() ?? readChatFailureTitle(failure(), resolvedPresentation())}
           description={description()}
+          details={failure().summary.split(ERROR_DETAILS_SEPARATOR)[1]}
           repeatCount={props.item.repeatCount}
           actions={actions()}
           waiting={waiting()}
