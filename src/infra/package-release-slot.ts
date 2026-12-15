@@ -186,35 +186,10 @@ export async function switchPackageReleaseLink(params: {
     await fs.unlink(temporary).catch(ignoreMissingPath);
     throw error;
   }
-  const previous =
-    process.platform === "win32"
-      ? params.slot + ".previous-" + randomBytes(4).toString("hex")
-      : undefined;
-  try {
-    if (previous) {
-      await fs.rename(params.slot, previous);
-    }
-    try {
-      await fs.rename(temporary, params.slot);
-    } catch (error) {
-      if (previous) {
-        await fs.rename(previous, params.slot).catch((restoreError: unknown) => {
-          throw new AggregateError(
-            [error, restoreError],
-            "Could not replace " + params.slot + "; the original link remains at " + previous + ".",
-            { cause: error },
-          );
-        });
-      }
-      throw error;
-    }
-  } catch (error) {
-    await fs.unlink(temporary).catch(ignoreMissingPath);
-    throw error;
+  if (process.platform === "win32") {
+    await fs.unlink(params.slot).catch(ignoreMissingPath);
   }
-  if (previous) {
-    await fs.unlink(previous).catch(() => undefined);
-  }
+  await fs.rename(temporary, params.slot);
   const published = await fs.lstat(params.slot, { bigint: true });
   if (statIdentity(published) !== identity) {
     throw new Error(`Package link ${params.slot} was replaced during the release switch.`);

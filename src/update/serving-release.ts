@@ -1,9 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { assertManagedGatewayArtifactPublication } from "../cli/update-cli/update-command-service-revalidation.js";
+import {
+  findPinnedGatewayReleaseEntry,
+  gatewayServiceCommandOverlapsPhysicalInstallation,
+} from "../daemon/service-layout.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
-import { gitReleaseSlot } from "../infra/git-release-paths.js";
+import { gitReleaseSlot, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import {
   packageReleaseGlobalRoot,
   readPackageReleaseSlotSync,
@@ -49,14 +54,20 @@ export async function readNestedGitSlot(prefix: string, restart = false) {
   const canonical = gitReleaseSlot(prefix);
   const entry = await fs.lstat(canonical).catch(ignoreMissingPath);
   const selected = readPackageReleaseSlotSync(entry ? canonical : slot);
-  const link = entry && (await fs.readlink(slot).catch(() => ""));
-  if (!selected || (entry && (!link || path.resolve(path.dirname(slot), link) !== canonical))) {
+  if (!selected) {
     return undefined;
+  }
+  if (entry) {
+    const nested = readPackageReleaseSlotSync(slot);
+    const sha = nested && (await readBuiltRuntimeCommit(nested.releaseRoot));
+    if (!sha || sha !== (await readBuiltRuntimeCommit(selected.releaseRoot))) {
+      return undefined;
+    }
   }
   const exists = (file: string) =>
     fs.lstat(path.join(selected.releaseRoot, file)).catch(ignoreMissingPath);
   return (await exists(".git")) && !(restart && (await exists("src/update/check-release.ts")))
-    ? { canonical, nested: entry ? undefined : slot }
+    ? { nested: entry ? undefined : slot }
     : undefined;
 }
 
@@ -127,9 +138,29 @@ export async function captureServingRelease(params: {
   };
 }
 
-export async function verifyServingRelease(release: ServingRelease): Promise<void> {
+export async function assertNoLiveSlotSibling(slot: string, env: NodeJS.ProcessEnv) {
+  const prefix = resolveGitReleasePrefix(env);
+  const releases = path.join(prefix, "releases");
+  const nested = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
+  await assertManagedGatewayArtifactPublication({
+    roots: readPackageReleaseSlotSync(nested) ? [nested, gitReleaseSlot(prefix)] : [slot],
+    env,
+    timeoutMs: 10_000,
+    assertCurrent: () => {},
+    updateInstallKind: "unknown",
+    shouldRestart: false,
+    inspectOverlap: async (root, command) =>
+      Boolean(command && (await findPinnedGatewayReleaseEntry(command, releases))) &&
+      (await gatewayServiceCommandOverlapsPhysicalInstallation(root, command)),
+  });
+}
+
+export async function verifyServingRelease(release: ServingRelease, env?: NodeJS.ProcessEnv) {
   if (!release.selection) {
     return;
+  }
+  if (env) {
+    await assertNoLiveSlotSibling(release.selection.slot, env);
   }
   const actual = await capturePackageReleaseSlot(release.selection.slot);
   if (

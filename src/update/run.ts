@@ -22,10 +22,6 @@ import { gitReleaseSlot } from "../infra/git-release-paths.js";
 import { createGitReleaseDirs } from "../infra/git-release.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
-import {
-  packageReleaseLinkTarget,
-  switchPackageReleaseLink,
-} from "../infra/package-release-slot.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import {
@@ -151,7 +147,6 @@ export async function prepareUpdate(params: {
       await interrupt(id);
     }
   };
-  let serving: ServingRelease | undefined;
   let undoPinChannel: (() => Promise<unknown>) | undefined;
   const pluginOptions = { node, env, channel, acceptCapabilities };
   const maintainPlugins = async (root: string) => {
@@ -266,7 +261,7 @@ export async function prepareUpdate(params: {
       const firstSwitch = params.firstDevSwitch;
       const gitPin = sha && !firstSwitch && resolveTargetKind("git", requestedChannel) === "git";
       const legacyPin = !trial && gitPin && (await readNestedGitSlot(prefix));
-      serving = await captureServingRelease({
+      const serving = await captureServingRelease({
         runningRoot: owner?.root ?? params.runningRoot,
         runningVersion: owner?.version ?? params.runningVersion,
         prefix,
@@ -436,6 +431,7 @@ export async function prepareUpdate(params: {
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
+      await verifyServingRelease(serving, env);
       if (target.kind === "git") {
         const supported = await gitTargetSupportsReleaseUpdates(
           target.checkout,
@@ -625,15 +621,9 @@ export async function prepareUpdate(params: {
         }
       }
       const fallback = rollbackRoot;
-      if (fallback && serving.selection && legacyPin) {
+      if (fallback) {
         await verifyServingRelease(serving);
         await switchLink(fallback, prefix);
-        await switchPackageReleaseLink({
-          ...serving.selection,
-          expected: serving.selection.capture,
-          target: packageReleaseLinkTarget(serving.selection.slot, legacyPin.canonical),
-          assertCurrent: () => {},
-        });
         rollbackRoot = undefined;
       }
       const warnings: string[] = [];
@@ -677,7 +667,7 @@ export async function prepareUpdate(params: {
           ...(buildId ? { buildId } : {}),
         },
       });
-      await (fallback || verifyServingRelease(serving));
+      await verifyServingRelease(serving, env);
       const pending = { runId, previous, version, buildId, acceptCapabilities };
       let syncFailed = false;
       try {
@@ -726,15 +716,10 @@ export async function prepareUpdate(params: {
       if (candidateRoot && !retained) {
         await discardBuild(candidateRoot);
       }
-      if (rollbackRoot && serving) {
-        const slot = gitReleaseSlot(prefix);
+      if (rollbackRoot) {
+        const selected = await fs.realpath(gitReleaseSlot(prefix)).catch(() => null);
         const rebuilt = await fs.realpath(rollbackRoot).catch(() => undefined);
-        const selected = () => fs.realpath(slot).catch(() => null);
-        try {
-          await verifyServingRelease(serving);
-          await (rebuilt === (await selected()) ? fs.unlink(slot) : undefined);
-        } catch {}
-        if (rebuilt !== (await selected())) {
+        if (rebuilt !== selected) {
           await discardBuild(rollbackRoot);
         }
       }

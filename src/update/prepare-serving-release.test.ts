@@ -9,6 +9,7 @@ import * as shared from "../cli/update-cli/shared.js";
 import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
 import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
 import * as configMutation from "../config/mutate.js";
+import { mockSiblingSystemdGateway } from "../daemon/managed-gateway-sibling.test-support.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
@@ -62,7 +63,7 @@ async function selectedRelease({ nested = false, failBuild = false, native = fal
       [
         "",
         "const commit = process.env.GIT_COMMIT;",
-        'fs.writeFileSync("dist/build-info.json", JSON.stringify({commit, buildId: commit}));',
+        'fs.writeFileSync("dist/build-info.json", JSON.stringify({version: require("./package.json").version, commit, buildId: commit}));',
         'fs.writeFileSync("dist/index.js", "console.log(" + JSON.stringify(commit) + ")");',
         'fs.copyFileSync("dist/index.js", "dist/entry.js");',
       ].join("\n"),
@@ -81,7 +82,7 @@ async function selectedRelease({ nested = false, failBuild = false, native = fal
   await fs.mkdir(path.join(serving, "dist"));
   await fs.writeFile(
     path.join(serving, "dist", "build-info.json"),
-    JSON.stringify({ commit: servingSha, buildId: "serving-build" }),
+    JSON.stringify({ version: servingVersion, commit: servingSha, buildId: "serving-build" }),
   );
   const packagePath = path.join(fixture.checkout, "package.json");
   const metadata = JSON.parse(await fs.readFile(packagePath, "utf8"));
@@ -461,6 +462,8 @@ describe("preparing the selected Git release", () => {
       process.execPath = execPath;
       process.exitCode = exitCode;
     }
+    const slot = path.join(fixture.prefix, "lib", "node_modules", "openclaw");
+    expect(await fs.realpath(slot)).toBe(fixture.serving);
     expect(failures).toBe(2);
     expect(restart).not.toHaveBeenCalled();
     const trial = await readTrial();
@@ -1031,28 +1034,26 @@ describe("preparing the selected Git release", () => {
       };
       if (invoker === "nested retry") {
         const rename = fs.rename;
-        for (const slot of [canonicalSlot, legacySlot]) {
-          const failure = vi
-            .spyOn(fs, "rename")
-            .mockImplementation((source, destination) =>
-              destination === slot &&
-              typeof source === "string" &&
-              path.basename(source).startsWith(".openclaw.release-link-")
-                ? Promise.reject(new Error("The release link could not be replaced"))
-                : rename(source, destination),
-            );
-          try {
-            expect((await prepare()).status).toBe("failed");
-          } finally {
-            failure.mockRestore();
-          }
-          expect(await readTrial()).toBeNull();
-          expect(await fs.realpath(legacySlot)).toBe(fixture.serving);
-          expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
-          expect(await fs.readdir(fixture.prefix)).not.toEqual(
-            expect.arrayContaining([expect.stringMatching(/^.openclaw.release-link-/u)]),
+        const failure = vi
+          .spyOn(fs, "rename")
+          .mockImplementation((source, destination) =>
+            destination === canonicalSlot &&
+            typeof source === "string" &&
+            path.basename(source).startsWith(".openclaw.release-link-")
+              ? Promise.reject(new Error("The release link could not be replaced"))
+              : rename(source, destination),
           );
+        try {
+          expect((await prepare()).status).toBe("failed");
+        } finally {
+          failure.mockRestore();
         }
+        expect(await readTrial()).toBeNull();
+        expect(await fs.realpath(legacySlot)).toBe(fixture.serving);
+        expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
+        expect(await fs.readdir(fixture.prefix)).not.toEqual(
+          expect.arrayContaining([expect.stringMatching(/^.openclaw.release-link-/u)]),
+        );
       }
       if (invoker === "nested receipt") {
         const writeReceipt = vi
@@ -1067,6 +1068,15 @@ describe("preparing the selected Git release", () => {
         });
         expect(await readTrial()).toBeNull();
         previousOnRetry = await fs.realpath(canonicalSlot);
+        if (process.platform === "linux") {
+          const sibling = mockSiblingSystemdGateway({
+            prefix: path.dirname(legacySlot),
+            unitDir: path.join(root, ".config/systemd/user"),
+          });
+          await fs.writeFile(path.join(fixture.serving, "dist/index.js"), "");
+          expect(await prepare()).toMatchObject({ reason: "runtime-artifact-publication" });
+          sibling.live = false;
+        }
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
         const sync = durability.syncDirectoryIfSupported;
         writeReceipt.mockImplementationOnce(async (...args) => {
@@ -1138,7 +1148,7 @@ describe("preparing the selected Git release", () => {
           expect.any(String),
           "openclaw",
         ]);
-        expect(await fs.realpath(legacySlot)).toBe(previous);
+        expect(await fs.realpath(legacySlot)).toBe(fixture.serving);
         if (!localPin) {
           expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe(
             invoker === "nested receipt" ? "source-checkout" : fixture.servingSha,
@@ -1272,6 +1282,59 @@ describe("preparing the selected Git release", () => {
         attempts: 0,
         version: targetVersion,
       });
+    },
+  );
+
+  it.skipIf(process.platform !== "linux").each(["before staging", "at publication"] as const)(
+    "refuses a live sibling Gateway on the release slot %s until it stops",
+    async (observed) => {
+      const { prefix, serving, updater, targetSha } = await selectedRelease();
+      const slot = path.join(prefix, "openclaw");
+      await fs.writeFile(path.join(serving, "dist", "index.js"), "");
+      const sibling = mockSiblingSystemdGateway({
+        prefix,
+        unitDir: path.join(root, ".config/systemd/user"),
+      });
+      sibling.live = observed === "before staging";
+      const publish = updateStore.publishStaging;
+      vi.spyOn(updateStore, "publishStaging").mockImplementation(async (staging) => {
+        const published = await publish(staging);
+        sibling.live ||= observed === "at publication";
+        return published;
+      });
+      const releases = path.join(prefix, "releases");
+      const previousReleases = await fs.readdir(releases);
+      const update = async () => {
+        const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+        const result = await prepareUpdate({
+          runId,
+          runningRoot: updater,
+          runningVersion: targetVersion,
+          channel: "dev",
+          sha: targetSha,
+          node,
+        });
+        return { result, record: await getUpdateRunAsync(runId) };
+      };
+
+      const blocked = await update();
+      expect(blocked.result).toMatchObject({
+        status: "failed",
+        reason: "runtime-artifact-publication",
+        message: expect.stringContaining('Gateway "sibling" still uses this installation.'),
+      });
+      if (observed === "before staging") {
+        expect(blocked.record?.steps.filter(({ step }) => step.startsWith("prepare:"))).toEqual([]);
+      }
+      expect(await readTrial()).toBeNull();
+      expect(await fs.readdir(releases)).toEqual(previousReleases);
+      expect(await fs.realpath(slot)).toBe(serving);
+
+      sibling.live = false;
+      vi.mocked(updateStore.publishStaging).mockImplementation(publish);
+      expect((await update()).result).toMatchObject({ status: "pending" });
+      expect(await readTrial()).toMatchObject({ phase: "pending", version: targetVersion });
+      expect(await fs.realpath(slot)).toBe(serving);
     },
   );
 
