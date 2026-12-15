@@ -350,61 +350,37 @@
   display: none;
 }
 
-.sidebar-region--mobile-host .side-panel__header .tabstrip:not(.tabstrip--desktop) .tabstrip-tab {
-  height: 30px;
-  padding-inline: 10px 30px;
-  border-radius: 10px;
-}
+.sidebar-region--mobile-host .side-panel__header .tabstrip:not(.tabstrip--desktop) {
+  .tabstrip-tab {
+    height: 30px;
+    padding-inline: 10px 30px;
+    border-radius: 10px;
+  }
 
-.sidebar-region--mobile-host
-  .side-panel__header
-  .tabstrip:not(.tabstrip--desktop)
   .tabstrip-tab:hover,
-.sidebar-region--mobile-host
-  .side-panel__header
-  .tabstrip:not(.tabstrip--desktop)
   .tabstrip-tab[active] {
-  border-radius: 10px;
-  background: var(--bg-hover);
-}
+    border-radius: 10px;
+    background: var(--bg-hover);
+  }
 
-.sidebar-region--mobile-host
-  .side-panel__header
-  .tabstrip:not(.tabstrip--desktop)
   .tabstrip-tab[active] {
-  box-shadow: inset 0 0 0 1px var(--border-strong);
-}
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
 
-.sidebar-region--mobile-host
-  .side-panel__header
-  .tabstrip:not(.tabstrip--desktop)
   .tabstrip-tab__close {
-  height: 30px;
-  margin-inline-start: -28px;
-  z-index: 1;
-  border-radius: 10px;
-  background: transparent;
-}
+    height: 30px;
+    margin-inline-start: -28px;
+    z-index: 1;
+    border-radius: 10px;
+    background: transparent;
+  }
 
-.sidebar-region--mobile-host
-  .side-panel__header
-  .tabstrip:not(.tabstrip--desktop)
-  .tabstrip-tab:hover
-  + .tabstrip-tab__close,
-.sidebar-region--mobile-host
-  .side-panel__header
-  .tabstrip:not(.tabstrip--desktop)
-  .tabstrip-tab[active]
-  + .tabstrip-tab__close,
-.sidebar-region--mobile-host
-  .side-panel__header
-  .tabstrip:not(.tabstrip--desktop)
+  .tabstrip-tab:hover + .tabstrip-tab__close,
+  .tabstrip-tab[active] + .tabstrip-tab__close,
   .tabstrip-tab__close:hover,
-.sidebar-region--mobile-host
-  .side-panel__header
-  .tabstrip:not(.tabstrip--desktop)
   .tabstrip-tab__close:focus-visible {
-  background: transparent;
+    background: transparent;
+  }
 }
 
 .sidebar-region--mobile-host .chat-mobile-host,
