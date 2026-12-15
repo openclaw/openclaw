@@ -337,3 +337,42 @@ it.each([
     });
   },
 );
+it.each(["paused", "blocked", "complete"] as const)(
+  "retains missing usage when the admitted Goal becomes %s before settlement",
+  async (status) => {
+    await withActor(async (f) => {
+      const entry = f.nativeEntry()!;
+      const goal = buildCreatedSessionGoal(
+        entry,
+        { objective: "Index poems", tokenBudget: 100 },
+        1,
+      );
+      const admitted = captureSessionGoalBudget(goal)!;
+      f.writeEntry({
+        ...entry,
+        activeWriterRunId: "goal-writer",
+        goal: { ...goal, status, lastStatusNote: "Operator note" },
+      });
+      const command = completion(f, "missing-usage-status-change", {
+        reducers: [{ kind: "goal-usage", admitted, tokens: undefined, updatedAt: 2 }],
+      });
+      await f.prepare(command);
+      expect(f.mutate(command)).toMatchObject({ kind: "committed" });
+      f.restartActor();
+      expect(f.read().entry?.goal).toMatchObject({
+        id: goal.id,
+        status,
+        usageLimitedAt: 2,
+        lastStatusNote: "Operator note",
+      });
+      expect(
+        buildUpdatedSessionGoalStatus(f.nativeEntry()!, { status: "active" }, 3),
+      ).toMatchObject({
+        id: goal.id,
+        status: "active",
+        budgetWindow: 1,
+        lastStatusNote: "Operator note",
+      });
+    });
+  },
+);

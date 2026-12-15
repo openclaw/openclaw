@@ -59,6 +59,7 @@ import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-l
 import type { PluginProviderRegistration } from "../plugins/provider-plugin.types.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
+import * as sessionTurnAdmission from "../sessions/session-controller.admission.js";
 import { interruptSessionControllerEffects } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -413,23 +414,34 @@ beforeEach(() => {
 });
 
 describe("agentCommand", () => {
-  it.for(["openclaw", "cli", "internal"] as const)(
+  it.for(["openclaw", "cli", "internal", "queued"] as const)(
     "meters an existing Goal for a visible direct %s command",
     async (kind, { store, cfg: _cfg }) => {
       await useRealCommandSessionPersistence();
+      attemptExecutionMocks.useRealRunAgentAttempt = true;
       const sessionKey = "agent:main:main";
       const entry = { sessionId: "direct-goal", updatedAt: Date.now() };
       const goal = buildCreatedSessionGoal(entry, { objective: "Index poems", tokenBudget: 40 }, 1);
       await seedSession(store, sessionKey, { ...entry, goal });
       const runId = "direct-goal-writer";
-      // Model execution is mocked; retain its real writer-claim contract for settlement.
-      await applySessionEntryOperation(
-        { storePath: store, sessionKey },
-        { kind: "writer-claim", expected: { sessionId: entry.sessionId }, runId },
-        { skipMaintenance: true, preserveActivity: true },
-      );
+      if (kind === "queued") {
+        const withTurn = sessionTurnAdmission.withSessionTurn;
+        vi.spyOn(sessionTurnAdmission, "withSessionTurn").mockImplementationOnce(
+          async (params, run) => {
+            // The previous turn settles after preparation but before this turn owns the session.
+            await replaceSessionEntry(
+              { storePath: store, sessionKey },
+              {
+                ...loadSessionEntry({ storePath: store, sessionKey })!,
+                goal: { ...goal, tokensUsed: 15 },
+              },
+            );
+            return withTurn(params, run);
+          },
+        );
+      }
       const result = createDefaultAgentResult({ sessionId: entry.sessionId });
-      vi.mocked(runEmbeddedAgent).mockResolvedValueOnce({
+      const returned = {
         ...result,
         meta: {
           ...result.meta,
@@ -442,6 +454,38 @@ describe("agentCommand", () => {
             ? { executionTrace: { runner: "cli" as const, fallbackUsed: false } }
             : {}),
         },
+      };
+      vi.mocked(runEmbeddedAgent).mockImplementationOnce(async (params) => {
+        if (kind !== "internal") {
+          const current = loadSessionEntry({ storePath: store, sessionKey })!;
+          const claimed = await applySessionEntryOperation(
+            { storePath: store, sessionKey },
+            {
+              kind: "writer-claim",
+              expected: {
+                sessionId: current.sessionId,
+                lifecycleRevision: current.lifecycleRevision,
+              },
+              runId: params.runId,
+            },
+            { skipMaintenance: true, preserveActivity: true },
+          );
+          expect(claimed?.activeWriterRunId).toBe(params.runId);
+          params.onCompactionAccounting?.({
+            kind: "durable",
+            count: 0,
+            currentContextSnapshot: { tokens: 45 },
+            target: {
+              agentId: "main",
+              sessionId: current.sessionId,
+              sessionKey,
+              storePath: store,
+              lifecycleRevision: current.lifecycleRevision,
+              activeWriterRunId: params.runId,
+            },
+          });
+        }
+        return returned;
       });
       await runCommand({
         sessionKey,
@@ -450,7 +494,7 @@ describe("agentCommand", () => {
       });
       expect(loadSessionEntry({ storePath: store, sessionKey })?.goal).toMatchObject({
         id: goal.id,
-        tokensUsed: kind === "internal" ? 0 : 45,
+        tokensUsed: kind === "internal" ? 0 : kind === "queued" ? 60 : 45,
         status: kind === "internal" ? "active" : "budget_limited",
       });
     },

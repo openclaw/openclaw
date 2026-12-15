@@ -3,6 +3,7 @@ import { addAbortListener } from "node:events";
 import { clearCommittedSessionResetRuntimeState } from "../auto-reply/reply/session-reset-cleanup.js";
 import type { VerboseLevel } from "../auto-reply/thinking.js";
 import type { CliDeps } from "../cli/deps.types.js";
+import { captureSessionGoalBudget } from "../config/sessions/goals-transitions.js";
 import { createSessionWorkStartChangedError } from "../config/sessions/lifecycle.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -485,6 +486,10 @@ async function agentCommandInternalOwned(
         runOwnedSessionId = attemptPrepared.sessionId;
         recordCompactionSessionId(runOwnedSessionId);
       }
+      const admittedGoalBudget =
+        suppressVisibleSessionEffects || opts.bootstrapContextRunKind === "cron"
+          ? undefined
+          : captureSessionGoalBudget(sessionEntry?.goal);
       const embeddedAttempt = await runEmbeddedAgentAttempt({
         prepared: attemptPrepared,
         opts,
@@ -514,6 +519,7 @@ async function agentCommandInternalOwned(
       sessionEntry = embeddedAttempt.sessionEntry;
       lifecycleGeneration = embeddedAttempt.lifecycleGeneration;
       const finalized = await finalizeEmbeddedAgentCommand({
+        admittedGoalBudget,
         admittedDeliverySource: preparedRunAdmission.finalDeliverySource,
         prepared: attemptPrepared,
         opts,

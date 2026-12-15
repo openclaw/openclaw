@@ -8,7 +8,6 @@ import {
 } from "../../auto-reply/thinking.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { assertAgentInitializationCompleteInWorker } from "../../config/sessions/agent-initialization.js";
-import { captureSessionGoalBudget } from "../../config/sessions/goals-transitions.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareSessionDelegatedOperatorAuthority } from "../../gateway/session-delegated-operator-source.js";
@@ -457,10 +456,6 @@ export async function prepareAgentCommandExecution(
         guard: { assertHost: assertAcpPreparationCurrent },
       });
       const runId = opts.runId?.trim() || sessionId;
-      const admittedGoalBudget =
-        opts.sessionEffects === "internal" || opts.bootstrapContextRunKind === "cron"
-          ? undefined
-          : captureSessionGoalBudget(sessionEntryRaw?.goal);
       let promptMessage = message;
       if (!isRawModelRun && (message.includes("$") || message.trimStart().startsWith("/"))) {
         const {
@@ -540,7 +535,6 @@ export async function prepareAgentCommandExecution(
         sessionId,
         sessionKey,
         sessionEntry: sessionEntryRaw,
-        ...(admittedGoalBudget ? { admittedGoalBudget } : {}),
         sessionStore,
         storePath,
         isNewSession,

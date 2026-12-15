@@ -4,6 +4,7 @@ import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { recordGoalCommandSettlement } from "../../auto-reply/reply/goal-continuation.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
+import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
@@ -61,6 +62,7 @@ type EmbeddedAgentAttempt = Awaited<ReturnType<typeof runEmbeddedAgentAttempt>>;
 const log = createSubsystemLogger("agents/agent-command");
 
 export async function finalizeEmbeddedAgentCommand(params: {
+  admittedGoalBudget?: SessionGoalBudgetAdmission;
   admittedDeliverySource?: PendingFinalDeliverySource;
   prepared: PreparedAgentCommandExecution;
   opts: AgentCommandOpts;
@@ -173,7 +175,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
     const effectiveSessionId =
       compactionFact?.target.sessionId ?? internalSessionTarget?.sessionId ?? sessionId;
     if (sessionStore && sessionKey && !params.suppressVisibleSessionEffects) {
-      const admittedGoalBudget = params.prepared.admittedGoalBudget;
+      const admittedGoalBudget = params.admittedGoalBudget;
       const goalUsage = admittedGoalBudget
         ? {
             admitted: admittedGoalBudget,

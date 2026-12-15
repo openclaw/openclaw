@@ -3,6 +3,9 @@ import type { NormalizedUsage } from "../../agents/usage.js";
 import { resolveFreshSessionTotalTokens } from "./types.js";
 import type { SessionEntry, SessionGoal, SessionGoalStatus } from "./types.js";
 
+const GOAL_USAGE_UNAVAILABLE_NOTE =
+  "Goal token usage was unavailable. Check the provider or CLI result, then resume the Goal.";
+
 export class SessionGoalTransitionError extends Error {
   override name = "SessionGoalTransitionError";
 }
@@ -123,16 +126,17 @@ export function applySettledSessionGoalUsage(
     return undefined;
   }
   if (tokens === undefined) {
-    return goal.status === "active"
-      ? {
-          ...goal,
-          status: "usage_limited",
-          usageLimitedAt: now,
-          updatedAt: now,
-          lastStatusNote:
-            "Goal token usage was unavailable. Check the provider or CLI result, then resume the Goal.",
-        }
-      : undefined;
+    if (goal.usageLimitedAt !== undefined) {
+      return undefined;
+    }
+    return {
+      ...goal,
+      usageLimitedAt: now,
+      updatedAt: now,
+      ...(goal.status === "active"
+        ? { status: "usage_limited" as const, lastStatusNote: GOAL_USAGE_UNAVAILABLE_NOTE }
+        : {}),
+    };
   }
   return tokens > 0
     ? limitSessionGoalBudget({ ...goal, tokensUsed: goal.tokensUsed + tokens }, now)
@@ -214,7 +218,7 @@ export function buildUpdatedSessionGoalStatus(
     next.budgetWindow = (accounted.budgetWindow ?? 0) + 1;
     delete next.budgetLimitedAt;
     delete next.usageLimitedAt;
-    if (accounted.usageLimitedAt !== undefined && options.note === undefined) {
+    if (accounted.lastStatusNote === GOAL_USAGE_UNAVAILABLE_NOTE && options.note === undefined) {
       delete next.lastStatusNote;
     }
   }

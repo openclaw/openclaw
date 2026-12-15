@@ -102,6 +102,30 @@ describe("session goals", () => {
     expect((await snapshot(40)).goal).toMatchObject({ status: "active", tokensUsed: 0 });
   });
 
+  it.each(["paused", "blocked"] as const)(
+    "preserves an operator note when resuming an indirectly %s usage limit",
+    async (status) => {
+      await startGoal(100, { tokenBudget: 20 });
+      await patchEntry({
+        goal: {
+          ...readEntry()!.goal!,
+          status: "usage_limited",
+          usageLimitedAt: 20,
+          lastStatusNote:
+            "Goal token usage was unavailable. Check the provider or CLI result, then resume the Goal.",
+        },
+      });
+      await setStatus(status, 30, "Operator: waiting on the data export");
+      const resumed = await setStatus("active", 40);
+      expect(resumed).toMatchObject({
+        status: "active",
+        budgetWindow: 1,
+        tokensUsed: 0,
+        lastStatusNote: "Operator: waiting on the data export",
+      });
+    },
+  );
+
   it("adopts the first fresh token snapshot as the baseline after stale goal creation", async () => {
     await writeEntry({
       ...sessionEntry(100),
