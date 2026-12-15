@@ -301,6 +301,18 @@ next maintenance pass. A pass that fails, finds cleanup work, or leaves a sweep
 unfinished never starts the pause. Archiving, externalization, and
 other maintenance keep running every minute while discovery is paused.
 
+On SQLite, a pass that reads every row of a file archive from the first row and
+finds nothing to clean records a verified mark in
+`session_transcript_cold_cleanup_marks`. Later passes skip that archive's row scan
+and spend none of the 65,536-row budget on it. A pass still examines the archive
+record and its search rows and chunks. It also reads the archive's highest event
+sequence, a single primary-key lookup. The skip applies only while the mark matches
+the archive's digest, archive time and highest sequence. It also requires the
+current cleanup rule version and a verification less than seven days old. Otherwise
+the pass scans the archive again and replaces the mark. Writing transcript rows
+back into a cold session clears its mark. Deleting the archive record removes it.
+PostgreSQL stores scan every archive and keep no marks.
+
 The default archive directory is
 `~/.openclaw/agents/<agentId>/sessions/cold/`, with filenames
 `<sha256>.jsonl.zst`. A database in a directory named `agent` uses its sibling
@@ -918,7 +930,7 @@ A port skips the tables; a SQLite destination rebuilds them on its next refresh.
 usage tables: PostgreSQL admission requires the generated agent catalog, so a new table needs a schema step there,
 and PostgreSQL usage reports keep reading the stored quarter partitions.
 
-With the tables, the usage refresh creates one index on `session_nodes`: `session_nodes_usage_creator` on
+With the tables, the usage refresh creates two indexes. The first is on `session_nodes`: `session_nodes_usage_creator` on
 `session_key` and an expression over `entry_json` that holds the session ID, update time, created actor, delivery,
 model fields and family session IDs the Usage overview reads. The expression is NULL for an entry whose JSON or
 identity is invalid, so every write of `entry_json` succeeds, also from older builds, which keep the index current.
@@ -926,6 +938,14 @@ The overview reads these fields from the index only, never the entry. Before the
 index, the refresh reads the same entries without holding a lock, so appends never wait for a cold build. The index
 adds no column and is not unique, so the schema check of current and older builds accepts it, and `min_reader` is
 unchanged. A port does not copy it; a SQLite destination creates it with the tables.
+
+The second, `idx_agent_session_windows_transcript_updated_at` on
+`session_windows(transcript_updated_at, session_id, session_key)`, lets the overview find the session windows of a
+date range from the index alone instead of scanning `session_windows`. Like the first, it is created lazily with the
+tables, adds no column, is not unique, and leaves the agent schema version and `min_reader` unchanged; older builds
+accept it and keep it current. The overview reads totals, series, cache hit rate, the page's sessions and the viewer's
+visible sessions in one read transaction per agent; each page row's own usage figures come from the
+per-session rollup read that follows it.
 
 ### Usage-ranked tool index
 

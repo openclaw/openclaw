@@ -3,6 +3,7 @@ import type { CommandEntry } from "../../../../packages/gateway-protocol/src/ind
 import type { CommandArgValues } from "../../../../src/auto-reply/commands-args.types.js";
 import {
   buildBuiltinChatCommands,
+  canRunWithoutModel,
   shouldForwardModelCommandToServer,
 } from "../../../../src/auto-reply/commands-registry.shared.js";
 import type { ChatCommandDefinition } from "../../../../src/auto-reply/commands-registry.types.js";
@@ -582,10 +583,5 @@ export function isModelIndependentChatCommand(text: string): boolean {
         isModelIndependentDirectiveCommand(name, parsed.args))
     );
   }
-  return (
-    policy === "always" ||
-    (policy === "no-args"
-      ? parsed.args === ""
-      : typeof policy === "function" && policy(parsed.args))
-  );
+  return canRunWithoutModel(policy, parsed.args);
 }

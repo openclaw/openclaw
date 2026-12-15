@@ -51,6 +51,7 @@ import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
   createSessionPlacementSettlementClosedAbortError,
   isSessionPlacementSettlementClosedError,
   createAgentRunSupersededAbortError,
@@ -566,6 +567,39 @@ describe("terminal fallback diagnostics", () => {
         candidateProvider: "fixture-next",
         candidateModel: "fixture-model",
       });
+    });
+  });
+  it.each([
+    ["rpc", () => createAgentRunDirectAbortError("rpc")],
+    ["user-stop", () => createAgentRunDirectAbortError("user-stop")],
+    ["watchdog", () => createAgentRunDirectAbortError("watchdog")],
+    ["restart", () => createAgentRunRestartAbortError()],
+    ["superseded", () => createAgentRunSupersededAbortError()],
+    ["timeout", () => new DOMException("private cancellation detail", "TimeoutError")],
+    ["external_signal", () => new Error("private cancellation detail")],
+  ] as const)("retains safe caller abort provenance: %s", async (abortCause, makeReason) => {
+    await withStopDiagnostics(async (capture, warn) => {
+      const controller = new AbortController();
+      const error = new Error("private startup failure");
+      error.name = "CodexAppServerStartupError";
+      const run = vi.fn(async () => {
+        controller.abort(makeReason());
+        throw error;
+      });
+      await expectTerminalStop(error, { abortSignal: controller.signal }, run);
+      await capture.flush();
+      const records = capture.records.filter(
+        (record) => record.attributes?.event === "model_fallback_chain_stopped",
+      );
+      expect(records).toHaveLength(1);
+      expect(records[0]?.attributes).toMatchObject({
+        reason: "caller_signal_aborted",
+        abortCause,
+        errorName: "CodexAppServerStartupError",
+      });
+      expect(warn).toHaveBeenCalledOnce();
+      expect(String(warn.mock.calls[0]?.[0])).toContain(`abortCause=${abortCause}`);
+      expect(JSON.stringify([records, warn.mock.calls])).not.toContain("private");
     });
   });
   it("sanitizes compact stop diagnostics without exposing error details", async () => {

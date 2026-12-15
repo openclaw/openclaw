@@ -232,6 +232,9 @@ export function createWebPushNotificationDestination(
                 .slice(0, 32);
               return {
                 start: () => {
+                  if (intent.questionPending?.() === false) {
+                    return [];
+                  }
                   const groups = new Map<
                     string,
                     {
