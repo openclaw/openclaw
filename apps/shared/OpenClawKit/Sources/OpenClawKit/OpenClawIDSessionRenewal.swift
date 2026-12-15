@@ -1,0 +1,157 @@
+import Foundation
+
+/// Where an app keeps its Discovery session and the issuer refresh token that renews it.
+public protocol OpenClawIDSessionStorage: Sendable {
+    /// The saved session with its refresh token, expired or not.
+    func load() -> OpenClawIDDiscoverySession?
+    /// Saves the session and its refresh token together; nil deletes both.
+    func save(_ session: OpenClawIDDiscoverySession?)
+}
+
+/// The Discovery session and the refresh token as two device-only Keychain items of one service.
+public struct OpenClawIDSessionKeychainStore: OpenClawIDSessionStorage {
+    public let service: String
+
+    public init(service: String) {
+        self.service = service
+    }
+
+    public func load() -> OpenClawIDDiscoverySession? {
+        guard let text = GenericPasswordKeychainStore.loadString(service: self.service, account: "discovery"),
+              let fields = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let token = fields["token"] as? String, let account = fields["account_id"] as? String,
+              let expires = (fields["expires_at"] as? NSNumber)?.int64Value
+        else { return nil }
+        return .init(
+            token: token,
+            accountID: account,
+            email: fields["email"] as? String,
+            expiresAt: expires,
+            refreshToken: GenericPasswordKeychainStore.loadString(service: self.service, account: "refresh"))
+    }
+
+    public func save(_ session: OpenClawIDDiscoverySession?) {
+        guard let session else {
+            GenericPasswordKeychainStore.delete(service: self.service, account: "refresh")
+            GenericPasswordKeychainStore.delete(service: self.service, account: "discovery")
+            return
+        }
+        if let refreshToken = session.refreshToken {
+            GenericPasswordKeychainStore.saveString(refreshToken, service: self.service, account: "refresh")
+        } else {
+            GenericPasswordKeychainStore.delete(service: self.service, account: "refresh")
+        }
+        var fields: [String: Any] = [
+            "token": session.token, "account_id": session.accountID, "expires_at": session.expiresAt,
+        ]
+        fields["email"] = session.email
+        guard let data = try? JSONSerialization.data(withJSONObject: fields),
+              let text = String(data: data, encoding: .utf8) else { return }
+        GenericPasswordKeychainStore.saveString(text, service: self.service, account: "discovery")
+    }
+}
+
+/// Keeps one saved Discovery session alive with its issuer refresh token. Renewal, the reaction
+/// to a refused session and sign-out run one at a time, so a refresh token is spent at most once.
+public actor OpenClawIDSessionRenewal {
+    /// A session with less than this many seconds left is renewed.
+    public static let lead: Int64 = 3600
+
+    private let storage: any OpenClawIDSessionStorage
+    private let issuer: OpenClawIDIssuer
+    private let discovery: OpenClawIDDiscoveryAccount
+    private let now: @Sendable () -> Int64
+    private var running: Task<OpenClawIDDiscoverySession?, Never>?
+
+    public init(
+        storage: any OpenClawIDSessionStorage,
+        issuer: OpenClawIDIssuer,
+        discovery: OpenClawIDDiscoveryAccount,
+        now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) })
+    {
+        self.storage = storage
+        self.issuer = issuer
+        self.discovery = discovery
+        self.now = now
+    }
+
+    /// The saved session, renewed first when it is missing or within `lead` of expiry. A failed
+    /// renewal keeps everything for the next call; a refused refresh token deletes the session.
+    public func session() async -> OpenClawIDDiscoverySession? {
+        if let running { return await running.value }
+        return await self.exclusive { await $0.renew(refused: nil) }
+    }
+
+    /// Discovery refused `session`. While it is still the saved one, it is renewed regardless of
+    /// its expiry, or deleted when it has no refresh token.
+    public func refused(_ session: OpenClawIDDiscoverySession) async -> OpenClawIDDiscoverySession? {
+        return await self.exclusive { await $0.renew(refused: session.token) }
+    }
+
+    /// Revokes the refresh token at the issuer, then deletes the session and the token. Deletion
+    /// does not depend on the issuer answering.
+    public func signOut() async {
+        _ = await self.exclusive { renewal in
+            if let token = renewal.storage.load()?.refreshToken { try? await renewal.issuer.revoke(token) }
+            renewal.storage.save(nil)
+            return nil
+        }
+    }
+
+    private func exclusive(
+        _ work: @escaping @Sendable (isolated OpenClawIDSessionRenewal) async -> OpenClawIDDiscoverySession?)
+        async -> OpenClawIDDiscoverySession?
+    {
+        while let running { _ = await running.value }
+        let task = Task {
+            let result = await work(self)
+            self.running = nil
+            return result
+        }
+        self.running = task
+        return await task.value
+    }
+
+    private func renew(refused: String?) async -> OpenClawIDDiscoverySession? {
+        guard let saved = self.storage.load() else { return nil }
+        let usable = self.usable(saved, refused: refused)
+        if usable != nil, saved.expiresAt > self.now() + Self.lead { return saved }
+        guard let spent = saved.refreshToken else {
+            if saved.token == refused { self.storage.save(nil) }
+            return usable
+        }
+        let tokens: OpenClawIDIssuerTokens
+        do {
+            tokens = try await self.issuer.refresh(spent)
+        } catch OpenClawIDIssuerError.invalidGrant {
+            guard self.storage.load()?.refreshToken == spent else { return self.current(refused: refused) }
+            self.storage.save(nil)
+            return nil
+        } catch {
+            return usable
+        }
+        // A sign-in that saved another session while the issuer answered wins.
+        guard let current = self.storage.load(), current.refreshToken == spent else {
+            return self.current(refused: refused)
+        }
+        let rotated = tokens.refreshToken ?? spent
+        self.storage.save(current.with(refreshToken: rotated))
+        let renewed: OpenClawIDDiscoverySession
+        do {
+            renewed = try await self.discovery.createSession(idToken: tokens.idToken, refreshToken: rotated)
+        } catch {
+            return usable
+        }
+        guard self.storage.load()?.refreshToken == rotated else { return self.current(refused: refused) }
+        self.storage.save(renewed)
+        return renewed
+    }
+
+    private func usable(_ session: OpenClawIDDiscoverySession, refused: String?) -> OpenClawIDDiscoverySession? {
+        session.expiresAt > self.now() && session.token != refused ? session : nil
+    }
+
+    private func current(refused: String?) -> OpenClawIDDiscoverySession? {
+        self.storage.load().flatMap { self.usable($0, refused: refused) }
+    }
+}

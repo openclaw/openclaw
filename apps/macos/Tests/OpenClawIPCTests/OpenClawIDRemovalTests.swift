@@ -160,7 +160,7 @@ struct OpenClawIDRemovalTests {
                 peer: peer,
                 admission: .owner,
                 node: nil,
-                session: nil,
+                session: { nil },
                 store: MissingRemovalTrust())
         }
     }
