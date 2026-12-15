@@ -120,18 +120,33 @@ it.each([
   { current: false, phase: "restoring" },
   { current: false, phase: "trial", json: false },
   { current: false, phase: "restoring", json: false },
+  { current: false, phase: "rolled-back", rollback: true, retry: true },
+  { current: false, phase: "rolled-back", rollback: true, retry: true, resolvedSibling: true },
+  { current: false, phase: "rolled-back", rollback: true, retry: true, siblingLive: false },
+  { current: true, phase: "rolled-back", rollback: true },
+  { current: false, unselected: true },
 ] as const)(
-  "previews a managed Git tag with a live sibling (%j)",
+  "previews a managed Git tag or commit with shared consumers (%j)",
   async ({
     current,
     unknownServing = false,
     phase,
     json = true,
+    rollback = false,
+    retry = false,
+    siblingLive = true,
+    resolvedSibling = false,
+    unselected = false,
   }: {
     current: boolean;
     unknownServing?: boolean;
     phase?: updateStore.Trial["phase"];
     json?: boolean;
+    rollback?: boolean;
+    retry?: boolean;
+    siblingLive?: boolean;
+    resolvedSibling?: boolean;
+    unselected?: boolean;
   }) => {
     const home = tempDirs.make("git-sibling-preview-");
     const { checkout, source } = createGitFixture(home);
@@ -144,7 +159,9 @@ it.each([
     vi.stubEnv("OPENCLAW_HOME", home);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
     const prefix = updateStore.resolvePrefix();
-    const serving = path.join(prefix, "releases", "serving", "openclaw");
+    const serving = rollback
+      ? path.join(home, "restored")
+      : path.join(prefix, "releases", "serving", "openclaw");
     fs.mkdirSync(path.dirname(serving), { recursive: true });
     git(checkout, "worktree", "add", "--detach", serving, servingSha);
     fs.mkdirSync(path.join(serving, "dist"));
@@ -153,7 +170,17 @@ it.each([
       JSON.stringify({ commit: servingSha }),
     );
     fs.writeFileSync(path.join(serving, "openclaw.mjs"), "");
-    await updateStore.switchLink(path.relative(prefix, serving), prefix);
+    fs.mkdirSync(path.join(prefix, "releases"), { recursive: true });
+    const launcher = path.join(prefix, "openclaw-launcher.mjs");
+    if (rollback) {
+      fs.writeFileSync(launcher, "existing resident launcher\n");
+      fs.writeFileSync(path.join(serving, ".openclaw-launcher"), `${launcher}\n`);
+      git(checkout, "checkout", "--detach", "v2026.9.2");
+    }
+    const launcherBytes = rollback ? fs.readFileSync(launcher, "utf8") : undefined;
+    if (!unselected) {
+      await updateStore.switchLink(path.relative(prefix, serving), prefix);
+    }
     const slot = path.join(prefix, "openclaw");
     const active = phase === "trial" || phase === "restoring";
     if (phase) {
@@ -189,7 +216,7 @@ it.each([
     const releases = fs.readdirSync(path.join(prefix, "releases"));
     const native = createMockGatewayService();
     vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(native);
-    const selection = fs.readlinkSync(slot);
+    const selection = unselected ? undefined : fs.readlinkSync(slot);
     const refs = git(checkout, "show-ref");
     vi.spyOn(databaseContexts, "inspectUpdateDatabaseContexts").mockResolvedValue({
       service: undefined,
@@ -214,12 +241,16 @@ it.each([
               env: sibling.env,
               installed: true,
               loadState: { status: "loaded" },
-              running: true,
+              running: siblingLive,
               command: {
-                programArguments: [process.execPath, path.join(slot, "openclaw.mjs"), "gateway"],
+                programArguments: [
+                  process.execPath,
+                  path.join(resolvedSibling ? serving : slot, "openclaw.mjs"),
+                  "gateway",
+                ],
                 environment: sibling.env,
               },
-              runtime: { status: "running" },
+              runtime: { status: siblingLive ? "running" : "stopped" },
             }
           : {
               env: binding.env,
@@ -232,7 +263,7 @@ it.each([
     const staging = vi.spyOn(updateStore, "allocateStaging");
     const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
     const selectedVersion = phase === "committed" ? "2026.9.2" : "2026.9.1";
-    const tag = current || unknownServing ? `v${selectedVersion}` : "v2026.9.2";
+    const tag = retry ? "dev" : current || unknownServing ? `v${selectedVersion}` : "v2026.9.2";
     const textOutput = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     if (unknownServing) {
       vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
@@ -242,10 +273,10 @@ it.each([
     }
     await previewUpdateCommand({
       runId: "git-sibling-preview",
-      opts: { dryRun: true, json, tag },
+      opts: { dryRun: true, json, ...(retry ? { sha: servingSha, restart: false } : { tag }) },
       updateStepTimeoutMs: 10_000,
       target: {
-        root: slot,
+        root: rollback || unselected ? checkout : slot,
         mode: "git",
         updateInstallKind: "git",
         switchToGit: false,
@@ -253,7 +284,7 @@ it.each([
         channel: "dev",
         storedChannel: "dev",
         tag,
-        explicitTag: tag,
+        explicitTag: retry ? null : tag,
         currentVersion: "2026.9.1",
         targetVersion: null,
         packageAlreadyCurrent: false,
@@ -278,7 +309,7 @@ it.each([
         devTarget: undefined,
       },
       prepared: {
-        shouldRestart: true,
+        shouldRestart: !retry,
         installKind: "git",
         requestedChannel: null,
         controlPlaneUpdateSentinelMeta: null,
@@ -291,6 +322,9 @@ it.each([
       actions: string[];
       currentVersion: string | null;
     };
+    if (retry) {
+      expect(preview.actions).toContain(`Select Git commit ${servingSha}`);
+    }
     if (active) {
       if (json) {
         expect(preview).toMatchObject({
@@ -317,14 +351,35 @@ it.each([
       );
       expect(preview.actions).toContain("Restart the running Gateway only if plugins change");
       expect(discover).not.toHaveBeenCalled();
+    } else if (unselected || !siblingLive) {
+      expect(preview.failures).toBeUndefined();
+      expect(preview.actions.some((action) => action.includes("already current"))).toBe(false);
+      if (unselected) {
+        expect(discover).not.toHaveBeenCalled();
+      }
     } else {
-      expect(preview).toMatchObject({ failures: [{ reason: "runtime-artifact-publication" }] });
+      expect(preview).toMatchObject({
+        failures: [
+          {
+            reason: "runtime-artifact-publication",
+            message: expect.stringContaining("openclaw-gateway-sibling"),
+          },
+        ],
+      });
       if (unknownServing) {
         expect(preview.currentVersion).toBeNull();
       }
     }
     expect(staging).not.toHaveBeenCalled();
-    expect(fs.readlinkSync(slot)).toBe(selection);
+    if (unselected) {
+      expect(fs.lstatSync(slot, { throwIfNoEntry: false })).toBeUndefined();
+    } else {
+      expect(fs.readlinkSync(slot)).toBe(selection);
+    }
+    if (rollback) {
+      expect(fs.readFileSync(launcher, "utf8")).toBe(launcherBytes);
+      expect(git(checkout, "rev-parse", "HEAD")).not.toBe(servingSha);
+    }
     expect(git(checkout, "show-ref")).toBe(refs);
     expect(fs.readdirSync(path.join(prefix, "releases"))).toEqual(releases);
     if (phase) {

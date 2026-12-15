@@ -11,7 +11,6 @@ import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/regist
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
-import { readPackageReleaseSlotSync } from "../../infra/package-release-slot-path.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
 import {
@@ -37,13 +36,22 @@ import {
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import {
+  gitPinDowngradeRisk,
+  readGitPinInstallation,
+  readNodeOnlyPendingTrial,
+} from "../../update/installation-identity.js";
 import {
   captureServingRelease,
   findLiveSiblingManagedGatewayForSlot,
   hasKnownServingBuild,
 } from "../../update/serving-release.js";
-import { activeTrialUpdateFailure, readTrial, resolvePrefix } from "../../update/store.js";
+import {
+  activeTrialUpdateFailure,
+  hasReleaseUpdateOwner,
+  readTrial,
+  resolvePrefix,
+} from "../../update/store.js";
 import { gitTargetIsCurrent } from "../../update/target.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -149,19 +157,17 @@ export async function previewUpdateCommand(params: {
     if (!target.packageAlreadyCurrent && preflight.preflightFailures.length === 0) {
       const previewEnv = preflight.service?.serviceEnv ?? opts.run?.env ?? process.env;
       const prefix = resolvePrefix(previewEnv);
-      const slot = path.join(prefix, "openclaw");
-      const selectedSlot = readPackageReleaseSlotSync(slot);
-      if (selectedSlot) {
+      if (await hasReleaseUpdateOwner(previewEnv)) {
         const trial = await readTrial(prefix);
         const trialFailure = activeTrialUpdateFailure(trial);
+        const nodeOnlyTrial =
+          target.updateInstallKind === "package" && !target.switchToPackage
+            ? await readNodeOnlyPendingTrial(target.root, previewEnv, trial)
+            : undefined;
         if (trialFailure) {
           preflight.preflightFailures.push(trialFailure);
           preflight.preflightNotes.push(`Would refuse update: ${trialFailure.message}`);
-        } else if (
-          target.updateInstallKind === "git" &&
-          !target.switchToGit &&
-          preflight.gitTargetSha
-        ) {
+        } else if (!nodeOnlyTrial) {
           const serving = await captureServingRelease({
             runningRoot: pinnedServing?.root ?? target.root,
             runningVersion: pinnedServing?.version ?? target.currentVersion ?? VERSION,
@@ -170,49 +176,53 @@ export async function previewUpdateCommand(params: {
             env: previewEnv,
           });
           if (
-            await gitTargetIsCurrent(
+            serving.selection &&
+            target.updateInstallKind === "git" &&
+            !target.switchToGit &&
+            preflight.gitTargetSha &&
+            (await gitTargetIsCurrent(
               { checkout: target.root, sha: preflight.gitTargetSha },
               hasKnownServingBuild(serving, pinnedServing) ? serving.sha : null,
               params.updateStepTimeoutMs,
               {
                 explicitSha: Boolean(preflight.gitPin && opts.sha),
                 pendingTrial: trial?.phase === "pending",
-                sourceRollback: serving.selection?.sourceRollback === true,
+                sourceRollback: serving.selection.sourceRollback,
               },
-            )
+            ))
           ) {
             currentGitVersion = serving.version;
           }
-        }
-        if (preflight.preflightFailures.length === 0 && currentGitVersion === undefined) {
-          const conflict = await findLiveSiblingManagedGatewayForSlot({
-            slot,
-            resolvedRoot: selectedSlot.releaseRoot,
-            prefix,
-            env: previewEnv,
-            timeoutMs: Math.min(10_000, params.updateStepTimeoutMs),
-          });
-          if (conflict) {
-            const conditional =
-              target.updateInstallKind === "git"
-                ? !preflight.gitTargetSha && !target.switchToGit
-                : !target.switchToPackage &&
-                  (!target.targetVersion ||
-                    !canResolveRegistryVersionForPackageTarget(
-                      target.packageInstallSpec ?? target.tag,
-                    ));
-            if (conditional) {
-              preflight.preflightNotes.push(
-                `${conflict.message} If the target changes the serving release, the update will refuse until that Gateway is stopped. Dry-run does not prepare the target to establish its identity.`,
-              );
-            } else {
-              const message = `${conflict.message} ${conflict.nextAction}`;
-              preflight.preflightFailures.push({
-                reason: "runtime-artifact-publication",
-                message,
-                failureFacts: conflict.failureFacts,
-              });
-              preflight.preflightNotes.push(`Would refuse update: ${message}`);
+          if (serving.selection && currentGitVersion === undefined) {
+            const conflict = await findLiveSiblingManagedGatewayForSlot({
+              slot: serving.selection.slot,
+              resolvedRoot: serving.root,
+              prefix,
+              env: previewEnv,
+              timeoutMs: Math.min(10_000, params.updateStepTimeoutMs),
+            });
+            if (conflict) {
+              const conditional =
+                target.updateInstallKind === "git"
+                  ? !preflight.gitTargetSha && !target.switchToGit
+                  : !target.switchToPackage &&
+                    (!target.targetVersion ||
+                      !canResolveRegistryVersionForPackageTarget(
+                        target.packageInstallSpec ?? target.tag,
+                      ));
+              if (conditional) {
+                preflight.preflightNotes.push(
+                  `${conflict.message} If the target changes the serving release, the update will refuse until that Gateway is stopped. Dry-run does not prepare the target to establish its identity.`,
+                );
+              } else {
+                const message = `${conflict.message} ${conflict.nextAction}`;
+                preflight.preflightFailures.push({
+                  reason: "runtime-artifact-publication",
+                  message,
+                  failureFacts: conflict.failureFacts,
+                });
+                preflight.preflightNotes.push(`Would refuse update: ${message}`);
+              }
             }
           }
         }

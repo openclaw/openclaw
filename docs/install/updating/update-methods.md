@@ -105,7 +105,8 @@ Before activating a package or Git update, the updater also checks discoverable
 managed Gateways that share the physical installation. An observed live sibling
 blocks the update before the selected Gateway is stopped; the updater checks again
 at publication. For a prepared release, the final check runs before attaching the
-resident launcher or recording a new trial. An already-current registry version,
+resident launcher or recording a new trial. A slot restored to a source checkout
+after rollback uses the same consumer checks. An already-current registry version,
 Git revision, or identical package build does not require stopping a sibling;
 explicit package artifacts may need private preparation to establish their build identity.
 Dry-run leaves those artifacts and development replays unprepared, so a live sibling

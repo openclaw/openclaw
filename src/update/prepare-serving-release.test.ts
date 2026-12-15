@@ -960,6 +960,62 @@ describe("preparing the selected Git release", () => {
         expect(current.status).toBe("current");
         expect((await getUpdateRunAsync(gateway.runId))?.reason).toBe("already-current");
         expect(await readTrial()).toEqual(previousTrial);
+        const launcher = path.join(fixture.prefix, "openclaw-launcher.mjs");
+        await fs.writeFile(launcher, "existing resident launcher\n");
+        const launcherBytes = await fs.readFile(launcher, "utf8");
+        const siblingEnv = {
+          OPENCLAW_PROFILE: "sibling",
+          OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway-sibling",
+        };
+        let siblingLive = true;
+        vi.spyOn(managedGatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([
+          { env: siblingEnv },
+        ]);
+        vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState").mockImplementation(
+          async (binding) =>
+            binding.env.OPENCLAW_PROFILE === "sibling"
+              ? {
+                  env: siblingEnv,
+                  installed: true,
+                  loadState: { status: "loaded" },
+                  running: siblingLive,
+                  command: {
+                    programArguments: [
+                      node,
+                      path.join(fixture.prefix, "openclaw", "dist", "index.js"),
+                      "gateway",
+                    ],
+                    environment: siblingEnv,
+                  },
+                  runtime: { status: siblingLive ? "running" : "stopped" },
+                }
+              : {
+                  env: binding.env,
+                  installed: false,
+                  loadState: { status: "not-loaded" },
+                  running: false,
+                  command: null,
+                },
+        );
+        const blockedRun = await createUpdateRunAsync({ trigger: "cli" });
+        const blocked = await prepareUpdate({
+          runId: blockedRun.runId,
+          runningRoot: fixture.updater,
+          runningVersion: targetVersion,
+          channel: "dev",
+          sha: fixture.servingSha,
+          gitPin: { ref: fixture.servingSha, yes: true, json: true },
+          node,
+        });
+        expect(blocked).toMatchObject({
+          status: "failed",
+          reason: "runtime-artifact-publication",
+          message: expect.stringContaining("openclaw-gateway-sibling"),
+        });
+        expect(await readTrial()).toEqual(previousTrial);
+        expect(await fs.readFile(launcher, "utf8")).toBe(launcherBytes);
+        expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(restored);
+        siblingLive = false;
       }
       const run = await createUpdateRunAsync({
         trigger: "cli",

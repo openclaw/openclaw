@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { MACOS_APP_INSTALL_OWNER_MARKER } from "../../commands/test-runtime-config-helpers.js";
 import { resolveConfigPath, resolveStateDir } from "../../config/paths.js";
 import * as managedGatewayBindings from "../../daemon/managed-gateway-bindings.js";
+import * as nodeService from "../../daemon/node-service.js";
 import * as runtimePaths from "../../daemon/runtime-paths.js";
 import { resolveStartupEntryPaths } from "../../daemon/schtasks-layout.js";
 import * as service from "../../daemon/service.js";
@@ -232,6 +233,12 @@ it.each([
   { label: "live sibling via resolved release", target: "resolved", running: true, blocked: true },
   { label: "stopped sibling via slot junction", target: "slot", running: false, blocked: false },
   {
+    label: "node-only pending receipt without a selected release",
+    target: "node-only",
+    running: false,
+    blocked: false,
+  },
+  {
     label: "artifact identity requires private preparation",
     target: "artifact",
     running: true,
@@ -255,12 +262,39 @@ it.each([
     withServiceHome(async (home) => {
       mockProcessPlatform("win32");
       const prefix = resolvePrefix();
-      const servingRoot = path.join(prefix, "releases", "serving", "openclaw");
+      const nodeOnly = target === "node-only";
+      const servingRoot = nodeOnly
+        ? path.join(home, "node-only-package")
+        : path.join(prefix, "releases", "serving", "openclaw");
       await writePackageRoot(servingRoot, "2026.11.20");
       await fs.mkdir(path.join(servingRoot, "dist"), { recursive: true });
       await fs.writeFile(path.join(servingRoot, "dist", "index.js"), "");
       const slot = path.join(prefix, "openclaw");
-      await switchLink(path.relative(prefix, servingRoot), prefix);
+      if (nodeOnly) {
+        vi.spyOn(service, "resolveGatewayService").mockReturnValue(
+          createMockGatewayService({ hasInstalledDefinition: async () => false }),
+        );
+        vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(
+          createMockGatewayService({ hasInstalledDefinition: async () => true }),
+        );
+        await fs.mkdir(path.join(prefix, "releases"), { recursive: true });
+        await updateStore.writeTrial(
+          {
+            v: 2,
+            runId: "unstarted-node-only",
+            phase: "pending",
+            attempts: 0,
+            createdAt: 0,
+            previous: path.relative(prefix, servingRoot),
+            target: "releases/unstarted/openclaw",
+            version: "2026.11.21",
+          },
+          prefix,
+        );
+      } else {
+        await switchLink(path.relative(prefix, servingRoot), prefix);
+      }
+      const trialBefore = await updateStore.readTrial(prefix);
       const resolvedServing = await fs.realpath(servingRoot);
 
       const selectedBinding = {
@@ -278,10 +312,9 @@ it.each([
           OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway (sibling)",
         },
       };
-      vi.spyOn(managedGatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([
-        selectedBinding,
-        siblingBinding,
-      ]);
+      const discover = vi
+        .spyOn(managedGatewayBindings, "discoverManagedGatewayBindings")
+        .mockResolvedValue([selectedBinding, siblingBinding]);
       const siblingEntrypoint =
         target === "resolved"
           ? path.join(resolvedServing, "dist", "index.js")
@@ -325,7 +358,7 @@ it.each([
         opts: { dryRun: true, json: true },
         updateStepTimeoutMs: 10_000,
         target: {
-          root: slot,
+          root: nodeOnly ? servingRoot : slot,
           mode: "npm",
           updateInstallKind: "package",
           switchToGit: false,
@@ -338,7 +371,7 @@ it.each([
           targetVersion: target === "artifact" ? null : "2026.11.21",
           packageAlreadyCurrent: false,
           downgradeRisk: false,
-          previewFrontend: path.join(home, "npm", "openclaw"),
+          previewFrontend: nodeOnly ? undefined : path.join(home, "npm", "openclaw"),
         } as unknown as Parameters<typeof previewUpdateCommand>[0]["target"],
         prepared: {
           shouldRestart: true,
@@ -360,6 +393,11 @@ it.each([
 
       expect(writeJson).toHaveBeenCalledOnce();
       expect(staging).not.toHaveBeenCalled();
+      if (nodeOnly) {
+        expect(discover).not.toHaveBeenCalled();
+        expect(await fs.lstat(slot).catch(() => null)).toBeNull();
+        expect(await updateStore.readTrial(prefix)).toEqual(trialBefore);
+      }
       const preview = writeJson.mock.calls[0]?.[0] as {
         failures?: Array<{ reason: string; message: string; failureFacts?: unknown[] }>;
         notes: string[];
