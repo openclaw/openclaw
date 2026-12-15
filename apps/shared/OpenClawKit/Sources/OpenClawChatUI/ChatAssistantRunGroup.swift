@@ -196,6 +196,8 @@ extension ChatTranscriptRow {
         #if os(iOS)
         case let .pluginViews(views): return views.runID
         #endif
+        case let .delegatedActivity(activity):
+            return activity.runID
         case .systemNotice, .historyDivider:
             return nil
         }

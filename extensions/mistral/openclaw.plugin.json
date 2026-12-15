@@ -331,6 +331,14 @@
             "reasoning": true,
             "contextWindow": 1048576,
             "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "low": "low",
+              "high": "high",
+              "max": "max"
+            },
+            "compat": {
+              "thinkingRequired": true
+            },
             "cost": {
               "input": 1.4,
               "output": 4.4,
@@ -401,6 +409,13 @@
             "reasoning": true,
             "contextWindow": 1048576,
             "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "none",
+              "low": "low",
+              "high": "high",
+              "xhigh": "xhigh",
+              "max": "max"
+            },
             "cost": {
               "input": 0.3,
               "output": 1.2,

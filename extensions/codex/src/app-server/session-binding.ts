@@ -414,18 +414,35 @@ export function createCodexAppServerBindingStore(
 
     async hasOtherThreadOwner(threadId, currentIdentity) {
       const currentKey = currentIdentity ? bindingStoreKey(currentIdentity) : undefined;
-      return (await state.asyncReads.entries()).some(({ key, value }) => {
-        const stored = readStoredCodexAppServerBinding(value);
-        if (!stored) {
-          throw new Error(`Invalid Codex app-server binding row: ${key}`);
+      const limit = 2;
+      let after: string | undefined;
+      for (;;) {
+        const matches = await state.asyncReads.entriesInKeyRange({
+          keyStartInclusive: after ?? "conversation:",
+          keyEndExclusive: "session;",
+          exclusiveStart: after !== undefined,
+          limit,
+          valueFilter: { path: "$.binding.threadId", equals: threadId },
+        });
+        for (const { key, value } of matches) {
+          const stored = readStoredCodexAppServerBinding(value);
+          if (!stored) {
+            throw new Error(`Invalid Codex app-server binding row: ${key}`);
+          }
+          if (
+            stored.state === "active" &&
+            (key !== currentKey ||
+              (currentIdentity?.kind === "session" &&
+                stored.sessionId !== currentIdentity.sessionId.trim()))
+          ) {
+            return true;
+          }
         }
-        const isCurrentOwner =
-          currentIdentity !== undefined &&
-          key === currentKey &&
-          (currentIdentity.kind === "conversation" ||
-            stored.sessionId === currentIdentity.sessionId.trim());
-        return stored.state === "active" && stored.binding.threadId === threadId && !isCurrentOwner;
-      });
+        if (matches.length < limit) {
+          return false;
+        }
+        after = matches.at(-1)?.key;
+      }
     },
 
     async prepareSessionGenerationReclaim(identity) {

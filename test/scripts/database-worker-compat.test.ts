@@ -103,6 +103,37 @@ function kernelResult(source: string, consumer?: string, file = secondFile) {
   return inspectKernel({ [file]: source, ...(consumer ? { "src/consumer.ts": consumer } : {}) });
 }
 
+it("batches independent alias resolutions before classifying callers", () => {
+  const observed = new Map<string, number>();
+  const consumers = Array.from({ length: 257 }, (_, index) => `src/consumer-${index}.ts`);
+  const result = inspectDatabaseWorkerBoundaries(
+    process.cwd(),
+    new Map([
+      [legacyFile, legacy],
+      ...consumers.map((file, index): [string, string] => [
+        file,
+        `import { ${first} as renamed${index} } from './plugin-sdk/sqlite-runtime-legacy.js'; renamed${index}();`,
+      ]),
+    ]),
+    undefined,
+    undefined,
+    false,
+    (phase, facts) => {
+      if (typeof facts?.requestCount === "number") {
+        observed.set(phase, facts.requestCount);
+      }
+    },
+  );
+  expect(result.violations).toHaveLength(consumers.length);
+  for (const file of consumers) {
+    expect(result.violations).toContainEqual(expect.stringContaining(`${file}:1:`));
+  }
+  const requests = observed.get("caller-classification")! - observed.get("reference-prefetch")!;
+  console.info("alias classification requests", requests);
+  expect(requests).toBeGreaterThan(0);
+  expect(requests).toBeLessThan(16);
+});
+
 it("retains deprecated-only operations through pure reexports and type-only references", () => {
   const result = inspect({
     [barrelFile]: barrel,

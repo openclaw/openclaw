@@ -360,6 +360,7 @@ struct ChatActivityTests {
         <<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>
         nested
         <<<END_OPENCLAW_INTERNAL_CONTEXT>>>
+        Still inside the outer block.
         <<<END_OPENCLAW_INTERNAL_CONTEXT>>>
 
         Draft the packing list.
@@ -371,9 +372,12 @@ struct ChatActivityTests {
         #expect(ChatMessageVisibleText.visibleText(in: user(wrapped)) == "Draft the packing list.")
         let onlyContext = "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nTask setup\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>"
         #expect(ChatMessageVisibleText.visibleText(in: user(onlyContext)).isEmpty)
-        // Text that only mentions a delimiter mid-line stays as written.
         let quoted = "Why does <<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>> show up?"
         #expect(ChatMessageVisibleText.visibleText(in: user(quoted)) == quoted)
+        for prefix in ["[Transcript] Quoted marker: ", "[Transcript "] {
+            let citation = prefix + "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nKeep this text."
+            #expect(ChatMessageVisibleText.visibleText(in: user(citation)) == citation)
+        }
     }
 
     @Test func `a literal context marker keeps blank lines in displayed and copied code`() {
@@ -390,15 +394,49 @@ struct ChatActivityTests {
         func user(_ text: String) -> OpenClawChatMessage {
             OpenClawChatMessage(role: "user", content: [.init(type: "text", text: text)], timestamp: 1)
         }
-        // Literal first line in the iPhone screenshot, intentionally without a closing delimiter.
         let openingLine = "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>"
         for fragment in [openingLine, openingLine + "\nPrivate task setup"] {
             let truncated = user(fragment)
             #expect(ChatMessageVisibleText.visibleText(in: truncated).isEmpty)
         }
-        // The escaped spelling is not a delimiter: an authored quotation must not erase the rest of a message.
         let literal = "[[OPENCLAW_INTERNAL_CONTEXT_BEGIN]]\nThis is a quoted example."
         #expect(ChatMessageVisibleText.visibleText(in: user(literal)) == literal)
+    }
+
+    @Test(arguments: ["\n", "\r\n"])
+    func `runtime context closers keep the surrounding transcript text`(_ lineEnding: String) {
+        let text = [
+            "Before.",
+            "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+            "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+            "Inside the block.",
+            "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+            "Between.",
+            "OpenClaw runtime context:",
+            "Inside the current format.",
+            "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+            "Still inside the current format.",
+            "End OpenClaw runtime context.",
+            "After.",
+            "OpenClaw runtime context:",
+            "Unfinished current context.",
+        ].joined(separator: lineEnding)
+        let message = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: text)], timestamp: 1)
+
+        #expect(ChatMessageVisibleText.visibleText(in: message) == "Before.\nBetween.\nAfter.")
+
+        let quotation = "Quoted OpenClaw runtime context:"
+        let current = [
+            quotation,
+            "OpenClaw runtime context:",
+            "A quoted footer: End OpenClaw runtime context.",
+            "An internal note.",
+            "End OpenClaw runtime context.",
+            "Visible.",
+        ].joined(separator: lineEnding)
+        let currentMessage = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: current)], timestamp: 1)
+        #expect(ChatMessageVisibleText.visibleText(in: currentMessage) == "\(quotation)\nVisible.")
     }
 
     @Test func `elapsed time reads like the web Goal card`() {

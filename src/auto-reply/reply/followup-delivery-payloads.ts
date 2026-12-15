@@ -137,7 +137,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         ? []
         : (normalizeReplyPayload(payload, {
             applyChannelTransforms: false,
-            providerNotice: { cfg: params.cfg },
+            providerNotice: { cfg: params.cfg, preview: true },
           }) ?? []),
     );
     return sanitizedPayloads.flatMap((incomingPayload) => {

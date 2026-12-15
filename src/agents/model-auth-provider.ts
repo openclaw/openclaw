@@ -3,6 +3,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { ProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { resolveProviderAuthScope } from "../plugins/provider-auth-scope.js";
@@ -199,6 +200,13 @@ export async function resolveApiKeyForProviderCore(input: {
   secretSentinels?: boolean;
 }): Promise<ResolvedProviderAuth> {
   const resolved = await resolveApiKeyForProviderCoreInner(input);
+  if (
+    resolved.apiKey &&
+    !isNonSecretApiKeyMarker(resolved.apiKey) &&
+    !looksLikeSecretSentinel(resolved.apiKey)
+  ) {
+    registerSecretValueForRedaction(resolved.apiKey);
+  }
   recordObservedProviderAuthResolution({
     provider: input.provider,
     source: resolved.source,

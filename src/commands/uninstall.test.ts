@@ -76,6 +76,14 @@ describe("uninstallCommand", () => {
     },
   );
 
+  it("blocks data removal while a legacy service is still running", async () => {
+    gatewayService.uninstall.mockResolvedValue("legacy-running");
+
+    await expectFailure({ all: true });
+    expectDataPreserved();
+    await runUninstall({ service: true });
+  });
+
   it("removes an unloaded service definition before deleting user data", async () => {
     gatewayService.isLoaded.mockResolvedValue(false);
 

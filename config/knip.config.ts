@@ -36,6 +36,8 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/ci-qa-runtime.mts!",
+  "scripts/install.sh!",
   "scripts/bench-control-ui-http-auth.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
@@ -771,6 +773,15 @@ function compileWorkflowConsumers(source: string, filePath: string): string {
 }
 
 function compileShellConsumers(source: string, filePath: string): string {
+  if (path.resolve(filePath) === path.resolve("scripts/install.sh")) {
+    const helper = source.match(
+      /^[ \t]*local owner source_root="\$checkout" entry="(src\/update\/[\w-]+\.ts)"$/mu,
+    )?.[1];
+    const name = source.match(
+      /^[ \t]*const \{ ([\w$]+) \} = await import\("\.\/" \+ helper\);$/mu,
+    )?.[1];
+    return helper && name ? `import { ${name} } from ${JSON.stringify(`../${helper}`)};` : "";
+  }
   if (path.resolve(filePath) === path.resolve("scripts/lib/docker-e2e-container.sh")) {
     const helper = source.match(
       /local helper_source="\$DOCKER_E2E_CONTAINER_LIB_DIR\/([^"\r\n]+\.mjs)"/u,

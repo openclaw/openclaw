@@ -25,7 +25,7 @@ public enum ChatTranscriptExporter {
             case .pluginViews:
                 continue
             #endif
-            case .completedWork:
+            case .completedWork, .delegatedActivity:
                 continue
             case let .systemNotice(notice):
                 let timestamp = self.timestamp(notice.timestamp, formatter: timestampFormatter)

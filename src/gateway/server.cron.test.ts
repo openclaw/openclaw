@@ -1117,8 +1117,8 @@ describe("gateway server cron", () => {
     ).toMatchObject({ ok: true, payload: { id, sessionTarget: ownerTarget, enabled: true } });
   });
 
-  test.for(["success", "error"] as const)(
-    "sends one owner-topic repair, then one alert when the failure repeats (turn %s)",
+  test.for(["success", "error", "help"] as const)(
+    "keeps compaction notices out of owner-topic repairs and alerts once on repeat failure (turn %s)",
     { timeout: 45_000 },
     async (outcome, { signal }) => {
       testState.cronEnabled = true;
@@ -1160,10 +1160,26 @@ describe("gateway server cron", () => {
       await prepareGatewayReplyRuntimeForTest({ force: true });
       const repairTurnStarted = createDeferred();
       const finishRepairTurn = createDeferred();
-      const chatDelivery = vi.spyOn(routedReplies, "routePreparedReply");
-      const repairTurn = installCronRepairTurn(async () => {
+      const help = "Where can I find the meeting sync instructions?";
+      using chatDelivery = vi.spyOn(routedReplies, "routePreparedReply").mockResolvedValue({
+        ok: true,
+        delivered: true,
+      });
+      using blockDelivery = vi.spyOn(routedReplies, "routeReply").mockResolvedValue({
+        ok: true,
+        delivered: true,
+      });
+      const repairTurn = installCronRepairTurn(async (params) => {
+        await params.onAgentEvent?.({
+          stream: "compaction",
+          data: { phase: "end", completed: true, qualityDegraded: true },
+        });
+        await params.onAgentEvent?.({ stream: "compaction", data: { phase: "context_bounded" } });
         repairTurnStarted.resolve();
         await finishRepairTurn.promise;
+        if (outcome === "help") {
+          return help;
+        }
         return outcome === "error" ? { error: "The model provider timed out." } : "NO_REPLY";
       });
       cronIsolatedRun.mockResolvedValue({ status: "error", error: "scripts/sync.md is missing" });
@@ -1199,11 +1215,21 @@ describe("gateway server cron", () => {
         await run(jobId);
         await vi.waitFor(() => expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce());
         expect(cronIsolatedRun).toHaveBeenCalledTimes(2);
+        expect(blockDelivery).not.toHaveBeenCalled();
       } finally {
         finishRepairTurn.resolve();
       }
-      expect(chatDelivery).not.toHaveBeenCalled();
-      chatDelivery.mockRestore();
+      if (outcome === "help") {
+        await vi.waitFor(() => expect(chatDelivery).toHaveBeenCalledOnce());
+        expect(chatDelivery.mock.calls[0]?.[0]).toMatchObject({
+          channel: "telegram",
+          to: group,
+          threadId: 42,
+          plan: { payload: { text: help } },
+        });
+      } else {
+        expect(chatDelivery).not.toHaveBeenCalled();
+      }
       await run(jobId);
       expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
       expect(gatewayReplyMock).toHaveBeenCalledOnce();

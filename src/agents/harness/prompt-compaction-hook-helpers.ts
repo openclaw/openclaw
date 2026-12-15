@@ -12,6 +12,7 @@ import { wrapPluginSystemContextSection } from "../hook-system-context-boundary.
 import { resolvePluginTurnContext } from "../plugin-turn-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./hook-context.js";
+import { settlePromptToolNarrowing } from "./prompt-tool-narrowing.js";
 
 const log = createSubsystemLogger("agents/harness");
 
@@ -99,6 +100,7 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
           .runBeforePromptBuild(promptEvent, hookCtx, projectMemoryBudget)
           .catch(warnHookFailure("before_prompt_build"))
       : undefined;
+  settlePromptToolNarrowing(promptBuildResult?.toolsAllow);
   const developerInstructions = resolveDeveloperInstructions(
     params.developerInstructions,
     promptBuildResult?.toolsAllow,

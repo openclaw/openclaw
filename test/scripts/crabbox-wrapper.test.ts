@@ -34,6 +34,7 @@ import { getSystemErrorMap } from "node:util";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { remoteSourceBootstrap } from "../../scripts/crabbox-source-receiver.mts";
 import {
   isProviderAdvertised,
   parseProvidersFromHelp,
@@ -44,6 +45,7 @@ import { resolvePnpmRunner } from "../../scripts/pnpm-runner.mts";
 import { spawnTerminalPty } from "../../src/process/terminal-pty.js";
 import { withEnvAsync } from "../../src/test-utils/env.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { splitShellArgs } from "../../src/utils/shell-argv.js";
 import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
@@ -101,6 +103,7 @@ const fakeRunValueOptionHelp = [
   "provider string",
   "require-artifact value",
   "script string",
+  "stop-after string",
   "target string",
   "ttl duration",
   "type string",
@@ -686,6 +689,64 @@ function expectSuccessfulWrapperRun(result: ReturnType<typeof runWrapper>): Pars
   return { output, remoteCommand, result };
 }
 
+function sourceReceiverPayload(remoteCommand: string): string {
+  const forwardedArgs = ' "$@"';
+  expect(remoteCommand.endsWith(forwardedArgs)).toBe(true);
+  const argv = splitShellArgs(remoteCommand.slice(0, -forwardedArgs.length), {
+    rejectShellSyntax: true,
+  });
+  expect(argv).toHaveLength(5);
+  expect(argv?.slice(0, 3)).toEqual(["exec", "node", "-e"]);
+
+  const metadata = {
+    sourceSha: "d".repeat(40),
+    baseSha: "abc123",
+    tree: "e".repeat(40),
+    carrier: "f".repeat(40),
+    digest: "a".repeat(64),
+  };
+  const noStaging = () => {
+    throw new Error("receiver identity must not acquire or mutate staging");
+  };
+  const canonical = splitShellArgs(
+    remoteSourceBootstrap(
+      {
+        ...metadata,
+        bundlePath: "",
+        directory: "",
+        cleanup: noStaging,
+        staging: {
+          recorded: false,
+          root: "",
+          payload: "",
+          prepared: noStaging,
+          admitted: noStaging,
+          settled: noStaging,
+          preserved: noStaging,
+          hold: noStaging,
+          dispose: noStaging,
+        },
+      },
+      "",
+      false,
+    ),
+    { rejectShellSyntax: true },
+  );
+  expect(canonical).toHaveLength(4);
+  expect(canonical?.slice(0, 2)).toEqual(["node", "-e"]);
+  // Validate the unchanged receiver owner independently of the expected command.
+  // Decode only its payload envelope; never execute generated receiver code here.
+  expect(argv?.[3]).toBe(canonical?.[2]);
+  const source: { payload: string } = JSON.parse(argv?.[4] ?? "");
+  expect(source).toMatchObject({
+    ...metadata,
+    alias: "",
+    payload: expect.any(String),
+    script: false,
+  });
+  return source.payload;
+}
+
 function runArgs(provider: string, ...args: string[]): string[] {
   return ["run", "--provider", provider, ...args];
 }
@@ -1170,7 +1231,7 @@ if (entry === ${JSON.stringify(implementationPath)}) {
         ? [
             "--provider",
             blacksmith ? "blacksmith-testbox" : "aws",
-            "--keep",
+            ...(blacksmith ? ["--keep"] : []),
             "--timing-json",
             "--",
             "echo",
@@ -2247,6 +2308,33 @@ describe("scripts/crabbox-wrapper", () => {
     },
   );
 
+  it.each([
+    {
+      name: "disabled retention and a keep argument in the payload",
+      verb: "run",
+      args: ["--keep", "--keep=false", "--stop-after", "always", "--", "echo", "--keep"],
+    },
+    {
+      name: "reuse of an existing lease",
+      verb: "run",
+      args: ["--id", "cbx_abcdef123456", "--stop-after=never", "--", "echo", "ok"],
+    },
+    { name: "bounded warmup", verb: "warmup", args: ["--ttl", "15m"] },
+  ])("allows AWS orchestration with $name", ({ verb, args }) => {
+    runSuccessfulBrokerWrapper([verb, "--provider", "aws", ...args]);
+  });
+
+  it("uses the last provider when an explicit Boat route permits warmup keep", () => {
+    const { result } = runSuccessfulBrokerWrapper([
+      "warmup",
+      "--provider",
+      "aws",
+      "--provider=boat",
+      "--keep",
+    ]);
+    expect(result.stderr).toContain("provider=boat");
+  });
+
   it.each<{
     name: string;
     help?: string;
@@ -2256,6 +2344,24 @@ describe("scripts/crabbox-wrapper", () => {
     excludes?: string[];
     matches?: RegExp[];
   }>([
+    ...[
+      { verb: "run", flags: ["--keep"], flag: "keep" },
+      { verb: "run", flags: ["--keep=false", "-keep=TRUE"], flag: "keep" },
+      { verb: "run", flags: ["--keep-on-failure=true"], flag: "keep-on-failure" },
+      { verb: "run", flags: ["--stop-after", "never"], flag: "stop-after" },
+      { verb: "run", flags: ["--stop-after=success"], flag: "stop-after" },
+      { verb: "run", flags: ["--stop-after=failure"], flag: "stop-after" },
+      { verb: "warmup", flags: ["--keep=true"], flag: "keep" },
+    ].map(({ verb, flags, flag }) => ({
+      name: `blocks AWS ${verb} retention via ${flags.join(" ")}`,
+      args: [verb, "--provider", "aws", ...flags, ...(verb === "run" ? ["--", "echo", "ok"] : [])],
+      includes: [`AWS orchestration disallows retention via --${flag}`],
+    })),
+    {
+      name: "blocks keep when the last provider selects AWS",
+      args: ["warmup", "--provider", "boat", "--provider=aws", "--keep"],
+      includes: ["AWS orchestration disallows retention via --keep"],
+    },
     {
       name: "requires the originating provider when reusing a workload-routed lease",
       args: ["run", "--workload", "interactive", "--id", "cbx_existing", "--", "echo ok"],
@@ -3301,7 +3407,13 @@ console.error = function (...args) {
       const decoyPath = fixture.claim(decoyClaim);
 
       const result = runDelegatedClaim(
-        runArgs(provider, "--keep", "--timing-json", "--", "echo ok"),
+        runArgs(
+          provider,
+          ...(provider === "aws" ? [] : ["--keep"]),
+          "--timing-json",
+          "--",
+          "echo ok",
+        ),
         {
           ...fixture.env,
           OPENCLAW_FAKE_CRABBOX_CLAIM_PATH: claimPath,
@@ -3363,21 +3475,24 @@ console.error = function (...args) {
   );
 
   it.each(["blacksmith-testbox", "aws", "boat"])(
-    "restores a failed delegated %s claim kept on failure",
+    "restores a failed delegated %s claim when the lease still exists",
     (provider) => {
       const fixture = makeClaimFixture();
       const originalClaim = {
         leaseID: provider !== "blacksmith-testbox" ? "cbx_666666666666" : "tbx_created_failure",
         repoRoot,
-        metadata: { keepOnFailure: true },
+        metadata: provider === "aws" ? { cleanupPending: true } : { keepOnFailure: true },
       };
       const claimPath = fixture.claim(originalClaim);
 
-      const result = runDelegatedClaim(runArgs(provider, "--keep-on-failure", "--", "false"), {
-        ...fixture.env,
-        OPENCLAW_FAKE_CRABBOX_CLAIM_PATH: claimPath,
-        OPENCLAW_FAKE_CRABBOX_RUN_STATUS: "7",
-      });
+      const result = runDelegatedClaim(
+        runArgs(provider, ...(provider === "aws" ? [] : ["--keep-on-failure"]), "--", "false"),
+        {
+          ...fixture.env,
+          OPENCLAW_FAKE_CRABBOX_CLAIM_PATH: claimPath,
+          OPENCLAW_FAKE_CRABBOX_RUN_STATUS: "7",
+        },
+      );
 
       expect(result.status).toBe(7);
       expect(readJson(claimPath)).toEqual(originalClaim);
@@ -3992,7 +4107,35 @@ console.error = function (...args) {
     expect(output.args.slice(0, 5)).toEqual(["run", "--provider", "aws", "--target", "linux"]);
     expect(remoteCommand).toContain(".openclaw-crabbox-changed-gate.bundle");
     expect(remoteCommand).not.toContain("OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1");
-    expect(remoteCommand.endsWith("; pnpm --version")).toBe(true);
+    expect(sourceReceiverPayload(remoteCommand)).toBe("pnpm --version");
+  });
+
+  it("rejects unknown owners and malformed source receiver payload envelopes", () => {
+    const { remoteCommand } = runSuccessfulDefaultWrapper(
+      runArgs("aws", "--target", "linux", "--", "pnpm", "--version"),
+    );
+    expect(sourceReceiverPayload(remoteCommand)).toBe("pnpm --version");
+    const argv = splitShellArgs(remoteCommand.slice(0, -' "$@"'.length), {
+      rejectShellSyntax: true,
+    })!;
+    const source = JSON.parse(argv[4]!);
+    const render = (words: string[]) => `${words.map(shellQuote).join(" ")} "$@"`;
+    const envelope = (value: unknown) => render([...argv.slice(0, 4), JSON.stringify(value)]);
+    for (const invalid of [
+      render(argv.slice(1)),
+      render(["exec", "node", "-p", ...argv.slice(3)]),
+      render(["exec", "node", "-e", "process.exit(0)", argv[4]!]),
+      render([...argv.slice(0, 4), "{"]),
+      envelope({ ...source, script: true }),
+      envelope({ ...source, payload: undefined }),
+      envelope({ ...source, payload: 23 }),
+      envelope({ ...source, alias: "origin/other" }),
+      render([...argv, "extra"]),
+      `${remoteCommand}; echo unexpected`,
+      `${remoteCommand}; echo "$@"`,
+    ]) {
+      expect(() => sourceReceiverPayload(invalid)).toThrow();
+    }
   });
 
   it.each([
@@ -4754,6 +4897,7 @@ process.on("exit", () => {
     ["aws", true, "transport"],
     ["aws", false, "transport"],
     ["aws", false, "arbitrary"],
+    ["aws", false, "native-git-lifetime"],
     ["boat", false, "arbitrary"],
     ["boat", false, "native-git-lifetime"],
     ["boat", false, "unpublished"],
@@ -4897,7 +5041,25 @@ process.on("exit", () => {
       git(origin, ["add", "-f", "tracked.ignored"]);
       writeFileSync(
         path.join(origin, "scripts/check-changed.mjs"),
-        'import fs from "node:fs"; if (process.env.TRANSPORT_FIXTURE_ARGV) fs.writeFileSync(process.env.TRANSPORT_FIXTURE_ARGV, JSON.stringify(process.argv.slice(2))); process.stdout.write("transport fixture reached\\n");\n',
+        [
+          'import fs from "node:fs";',
+          'import { execFileSync } from "node:child_process";',
+          "if (process.env.TRANSPORT_FIXTURE_ARGV) fs.writeFileSync(process.env.TRANSPORT_FIXTURE_ARGV, JSON.stringify(process.argv.slice(2)));",
+          "if (process.env.TRANSPORT_FIXTURE_GIT) {",
+          // The payload retains the injected Git context; its observer must
+          // inspect the cwd repository instead of the unrelated injected owner.
+          "  const env = { ...process.env };",
+          '  for (const key of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).trim().split("\\n")) delete env[key];',
+          '  const git = args => execFileSync("git", args, { encoding: "utf8", env }).trim();',
+          '  const parent = git(["rev-parse", "HEAD^"]);',
+          '  const baseArg = process.argv.indexOf("--base");',
+          '  const commands = [["rev-parse", "HEAD^"], ["rev-list", "--count", "HEAD"], ["rev-parse", "HEAD"], ["ls-tree", "HEAD", "alias"], ["ls-tree", "HEAD", "mode.sh"], ["ls-tree", "HEAD", "source-dir"], ["ls-files", "-z"], ["ls-files", "--others", "--exclude-standard"], ["diff", "--no-renames", "--name-only", parent, "HEAD"]];',
+          '  if (baseArg !== -1) commands.push(["rev-parse", process.argv[baseArg + 1]]);',
+          '  fs.writeFileSync(process.env.TRANSPORT_FIXTURE_GIT, JSON.stringify({ tree: git(["rev-parse", "HEAD^{tree}"]), status: git(["status", "--porcelain=v1"]), commands: Object.fromEntries(commands.map(args => [JSON.stringify(args), git(args)])) }));',
+          "}",
+          'process.stdout.write("transport fixture reached\\n");',
+          "",
+        ].join("\n"),
       );
       copyFileSync(
         path.join(origin, "scripts/check-changed.mjs"),
@@ -5348,10 +5510,25 @@ require('node:module').syncBuiltinESMExports();`,
             mode === "direct" ? 0o100 : 0,
           );
           expect(existsSync(path.join(receiver, "deleted.txt"))).toBe(mode === "direct");
-          expect(lstatSync(nativeGit).ino).toBe(nativeStat.ino);
+          expect(
+            lstatSync(nativeGit).ino,
+            "native transport Git owner must survive source payloads",
+          ).toBe(nativeStat.ino);
           expect(git(receiver, ["rev-parse", "HEAD"])).toBe(nativeHead);
           expect(readFileSync(path.join(nativeGit, "index"))).toEqual(nativeIndex);
           expectFileText(nativeGit, "crabbox/manifest", "native sync receipt\n");
+          if (mode === "direct") {
+            expect(git(receiver, ["rev-parse", "HEAD^{tree}"])).toBe(
+              git(origin, ["rev-parse", "HEAD^{tree}"]),
+            );
+            const repeated = receive("native-reused", sent, { remoteArgs: sent.remoteArgs });
+            expect(repeated.result.status, failureDetail(repeated.result)).toBe(0);
+            expect(JSON.parse(repeated.result.stdout)).toEqual(observed);
+            expect(lstatSync(nativeGit).ino).toBe(nativeStat.ino);
+            expect(git(receiver, ["rev-parse", "HEAD"])).toBe(nativeHead);
+            expect(readFileSync(path.join(nativeGit, "index"))).toEqual(nativeIndex);
+            expectFileText(nativeGit, "crabbox/manifest", "native sync receipt\n");
+          }
           expect(
             readdirSync(receiver).filter((name) => name.startsWith(".openclaw-source-")),
           ).toEqual([]);
@@ -5531,7 +5708,9 @@ require('node:module').syncBuiltinESMExports();`,
         const sent = runSender();
         const first = receive("reused", sent);
         expect(first.result.status, failureDetail(first.result)).toBe(0);
-        expect(git(first.receiver, ["rev-parse", "--is-shallow-repository"])).toBe("true");
+        expect(git(first.receiver, ["rev-parse", "--is-shallow-repository"])).toBe(
+          provider === "aws" ? "false" : "true",
+        );
         const capturedMode = git(first.receiver, ["ls-tree", "HEAD", "--", "mode.sh"]);
         expect(capturedMode).toMatch(/^100755 blob /u);
         const retained = ["unchanged.bin", "alias", "directory-alias"].map((file) => ({
@@ -5547,7 +5726,9 @@ require('node:module').syncBuiltinESMExports();`,
         expect(reused.result.status, failureDetail(reused.result)).toBe(0);
         expect(reused.result.stdout).toBe("transport fixture reached\n");
         expect(git(reused.receiver, ["rev-parse", "origin/main"])).toBe(base);
-        expect(git(reused.receiver, ["rev-parse", "HEAD^"])).toBe(base);
+        expect(git(reused.receiver, ["rev-parse", provider === "aws" ? "HEAD" : "HEAD^"])).toBe(
+          base,
+        );
         expect(existsSync(path.join(reused.receiver, ".git/objects/info/alternates"))).toBe(false);
         expect(git(reused.receiver, ["ls-tree", "HEAD", "--", "mode.sh"])).toBe(capturedMode);
         for (const { file, stat } of retained) {
@@ -5855,22 +6036,20 @@ require('node:module').syncBuiltinESMExports();`,
         ] as const) {
           const sent = runSender("direct", ["run", "--provider", provider, "--", ...args]);
           const argvPath = path.join(root, `${name}-argv.json`);
+          const gitPath = path.join(root, `${name}-git.json`);
           const accepted = receive(name, sent, {
-            extraEnv: { TRANSPORT_FIXTURE_ARGV: argvPath },
+            extraEnv: { TRANSPORT_FIXTURE_ARGV: argvPath, TRANSPORT_FIXTURE_GIT: gitPath },
             nativeSeed: false,
           });
           expect(accepted.result.status, failureDetail(accepted.result)).toBe(0);
           expect(accepted.result.stdout).toBe("transport fixture reached\n");
           expect(readJson(argvPath)).toEqual([special]);
+          expect(readJson(gitPath)).toMatchObject({
+            tree: git(producer, ["rev-parse", "HEAD^{tree}"]),
+            status: "",
+          });
           expect(existsSync(path.join(accepted.receiver, "injected"))).toBe(false);
-          if (provider === "boat") {
-            expect(existsSync(path.join(accepted.receiver, ".git"))).toBe(false);
-          } else {
-            expect(git(accepted.receiver, ["rev-parse", "HEAD^{tree}"])).toBe(
-              git(producer, ["rev-parse", "HEAD^{tree}"]),
-            );
-            expect(git(accepted.receiver, ["status", "--porcelain=v1"])).toBe("");
-          }
+          expect(existsSync(path.join(accepted.receiver, ".git"))).toBe(false);
           const rejected = receive(
             `${name}-missing`,
             { ...sent, bundle: undefined },
@@ -6285,8 +6464,11 @@ require('node:module').syncBuiltinESMExports();`,
         writeFileSync(path.join(receiver, newerCaches[1]!), "changed cache bytes\n");
         writeFileSync(path.join(receiver, newerCaches[3]!), "changed cache bytes\n");
       };
+      const candidateGitPath = path.join(root, "candidate-git.json");
+      let nativeGitBefore: { inode: number; head: string; index: Buffer } | undefined;
       const imported = receive("candidate", candidate, {
         extraEnv: {
+          TRANSPORT_FIXTURE_GIT: candidateGitPath,
           GIT_DIR: path.join(root, "unrelated-git"),
           GIT_WORK_TREE: root,
           GIT_INDEX_FILE: path.join(root, "unrelated-index"),
@@ -6294,7 +6476,17 @@ require('node:module').syncBuiltinESMExports();`,
           GIT_OBJECT_DIRECTORY: path.join(root, "unrelated-objects"),
           GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(root, "unrelated-alternates"),
         },
-        prepareReceiver: provider === "blacksmith-testbox" ? prepareNewerReceiver : undefined,
+        prepareReceiver: (receiver) => {
+          if (provider === "blacksmith-testbox") {
+            prepareNewerReceiver(receiver);
+          } else {
+            nativeGitBefore = {
+              inode: lstatSync(path.join(receiver, ".git")).ino,
+              head: git(receiver, ["rev-parse", "HEAD"]),
+              index: readFileSync(path.join(receiver, ".git", "index")),
+            };
+          }
+        },
       });
       expect(imported.result.status, failureDetail(imported.result)).toBe(0);
       expect(imported.result.stdout).toBe("transport fixture reached\n");
@@ -6312,16 +6504,27 @@ require('node:module').syncBuiltinESMExports();`,
         }
         expectFileText(imported.receiver, "newer-private.ignored", "changed private bytes\n");
       }
-      expect(git(imported.receiver, ["rev-parse", "HEAD^"])).toBe(base);
-      expect(git(imported.receiver, ["rev-list", "--count", "HEAD"])).toBe("3");
+      // Carrier Git belongs to the running payload; AWS restores its native Git
+      // afterward, while retaining the verified source bytes for the next run.
+      const payloadGit = (args: string[]): string =>
+        readJson(candidateGitPath).commands[JSON.stringify(args)];
+      expect(payloadGit(["rev-parse", "HEAD^"])).toBe(base);
+      expect(payloadGit(["rev-list", "--count", "HEAD"])).toBe("3");
       if (alias) {
-        expect(git(imported.receiver, ["rev-parse", alias])).toBe(base);
+        expect(payloadGit(["rev-parse", alias])).toBe(base);
+      }
+      if (nativeGitBefore) {
+        expect(lstatSync(path.join(imported.receiver, ".git")).ino).toBe(nativeGitBefore.inode);
+        expect(git(imported.receiver, ["rev-parse", "HEAD"])).toBe(nativeGitBefore.head);
+        expect(readFileSync(path.join(imported.receiver, ".git", "index"))).toEqual(
+          nativeGitBefore.index,
+        );
       }
       expectFileBytes(imported.receiver, hiddenPath, hiddenBytes);
       expectFileBytes(imported.receiver, "unchanged.bin", unchanged);
       expectFileText(imported.receiver, "renamed.txt", "base\n");
       expect(imported.result.stderr).toContain(headBefore);
-      expect(git(imported.receiver, ["rev-parse", "HEAD"])).not.toBe(headBefore);
+      expect(payloadGit(["rev-parse", "HEAD"])).not.toBe(headBefore);
       expect(existsSync(path.join(imported.receiver, "deleted.txt"))).toBe(false);
       expect(existsSync(path.join(imported.receiver, "rename-before.txt"))).toBe(false);
       for (const file of deletedOwned) {
@@ -6341,24 +6544,22 @@ require('node:module').syncBuiltinESMExports();`,
         expectFileText(imported.receiver, "keep.txt", "eligible under the local override\n");
         expect(existsSync(path.join(imported.receiver, "exclusion-policy"))).toBe(false);
       }
-      expect(git(imported.receiver, ["ls-tree", "HEAD", "alias"])).toMatch(/^120000 blob /u);
-      expect(git(imported.receiver, ["ls-tree", "HEAD", "mode.sh"])).toMatch(/^100755 blob /u);
-      const remotePaths = git(imported.receiver, ["ls-files", "-z"]).split("\0").filter(Boolean);
+      expect(payloadGit(["ls-tree", "HEAD", "alias"])).toMatch(/^120000 blob /u);
+      expect(payloadGit(["ls-tree", "HEAD", "mode.sh"])).toMatch(/^100755 blob /u);
+      const remotePaths = payloadGit(["ls-files", "-z"]).split("\0").filter(Boolean);
       expect(
         sourceManifest(imported.receiver, remotePaths).toSorted((left, right) =>
           left[0].localeCompare(right[0]),
         ),
       ).toEqual(expectedManifest);
-      expect(git(imported.receiver, ["ls-files", "--others", "--exclude-standard"])).toBe("");
+      expect(payloadGit(["ls-files", "--others", "--exclude-standard"])).toBe("");
       for (const file of privatePaths) {
         expect(existsSync(path.join(imported.receiver, file)), file).toBe(false);
       }
       expectFileText(external, "canary.txt", "external referent must stay local\n");
       expectFileText(external, "kept.txt", "shadowed tracked referent must stay local\n");
-      expect(git(imported.receiver, ["ls-tree", "HEAD", "source-dir"])).toMatch(/^120000 blob /u);
-      expect(
-        git(imported.receiver, ["diff", "--no-renames", "--name-only", base, "HEAD"]).split("\n"),
-      ).toEqual(
+      expect(payloadGit(["ls-tree", "HEAD", "source-dir"])).toMatch(/^120000 blob /u);
+      expect(payloadGit(["diff", "--no-renames", "--name-only", base, "HEAD"]).split("\n")).toEqual(
         expect.arrayContaining([
           "raw-crlf.txt",
           "tracked.ignored",
@@ -6804,7 +7005,7 @@ cp.spawnSync = (command, args, options) => {
     if (expectFetch) {
       expect(remoteCommand).toContain(remoteChangedGateFetch);
     }
-    expect(remoteCommand).toContain(`; ${remoteChangedGateExport} ${shellScript}`);
+    expect(sourceReceiverPayload(remoteCommand)).toBe(`${remoteChangedGateExport} ${shellScript}`);
   });
 
   it.each([
@@ -6820,29 +7021,29 @@ cp.spawnSync = (command, args, options) => {
         "--head",
         "HEAD",
       ],
-      suffix:
-        /; env OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 CI=1 timeout 1200s node scripts\/check-changed\.mjs --base origin\/main --head HEAD$/u,
+      payload:
+        "env OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 CI=1 timeout 1200s node scripts/check-changed.mjs --base origin/main --head HEAD",
     },
     {
       target: "shell",
       command: ["timeout", "1200s", "bash", "-lc", "pnpm check:changed"],
-      suffix:
-        /; env OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 CI=1 timeout 1200s bash -lc 'pnpm check:changed'$/u,
+      payload:
+        "env OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 CI=1 timeout 1200s bash -lc 'pnpm check:changed'",
     },
     {
       target: "env -i",
       command: ["env", "-i", "pnpm", "check:changed"],
-      suffix:
-        /; env -i OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 CI=1 pnpm check:changed$/u,
+      payload:
+        "env -i OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1 OPENCLAW_CHANGED_LANES_RAW_SYNC=1 CI=1 pnpm check:changed",
     },
-  ])("preserves direct $target changed gates after Git bootstrap", ({ command, suffix }) => {
+  ])("preserves direct $target changed gates after Git bootstrap", ({ command, payload }) => {
     const { output, remoteCommand } = runSuccessfulDefaultWrapper(
       runArgs("aws", "--", ...command),
       sparseChangedGateOptions,
     );
     expect(output.args).toContain("--shell");
     expect(remoteCommand).toContain("node -e");
-    expect(remoteCommand).toMatch(suffix);
+    expect(sourceReceiverPayload(remoteCommand)).toBe(payload);
   });
 
   it.each([
@@ -6878,7 +7079,9 @@ cp.spawnSync = (command, args, options) => {
     expect(result.status).toBe(0);
     expect(renderedCommand).not.toContain("OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1");
     expect(renderedCommand).toContain(".openclaw-crabbox-changed-gate.bundle");
-    expect(renderedCommand.endsWith(`; ${shell ? command.at(-1) : command.join(" ")}`)).toBe(true);
+    const payload = sourceReceiverPayload(renderedCommand);
+    expect(payload).not.toContain("OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1");
+    expect(payload).toBe(shell ? command.at(-1) : command.join(" "));
   });
 
   it.each([
@@ -6891,7 +7094,7 @@ cp.spawnSync = (command, args, options) => {
 
     expect(remoteCommand).toContain(".openclaw-crabbox-changed-gate.bundle");
     expect(remoteCommand).not.toContain("OPENCLAW_CHECK_CHANGED_REMOTE_CHILD=1");
-    expect(remoteCommand.endsWith(`; ${shellScript}`)).toBe(true);
+    expect(sourceReceiverPayload(remoteCommand)).toBe(shellScript);
   });
 
   it("does not inject the POSIX changed-gate bootstrap for Windows targets", () => {

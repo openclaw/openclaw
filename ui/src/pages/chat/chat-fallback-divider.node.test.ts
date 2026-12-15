@@ -210,6 +210,27 @@ describe("model fallback transcript dividers", () => {
         item.kind === "notice" || item.kind === "divider" ? [item] : [],
       );
 
+    it("marks a cold return of the same model once, without a model change", () => {
+      const items = transitions([
+        reply("a", 1000),
+        userTurn(2000),
+        // Each round of the returning request records the view.
+        reply("a", 3000, { omitted: 20, idle: true }),
+        reply("a", 3500, { omitted: 20, idle: true }),
+        userTurn(4000),
+        reply("a", 5000),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({
+          kind: "notice",
+          key: expect.stringContaining("notice:context-handoff:"),
+          icon: "arrowLeftRight",
+          label: "Earlier messages omitted: 20 · Full history still saved",
+        }),
+      ]);
+      expect(items[0]).not.toHaveProperty("modelChange");
+    });
+
     it("labels the change into the model whose request was served a recorded view", () => {
       const detail = (omitted: number) =>
         `Earlier messages omitted: ${omitted} · Full history still saved`;

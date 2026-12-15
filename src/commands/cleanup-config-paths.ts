@@ -5,18 +5,7 @@ import { containsEnvVarReference, resolveConfigEnvVars } from "../config/env-sub
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
-
-export function isAnchoredCleanupPath(
-  pathname: string,
-  pathApi: Pick<typeof path, "isAbsolute" | "parse" | "sep"> = path,
-): boolean {
-  const value = pathname.trim();
-  return (
-    pathApi.isAbsolute(value) &&
-    // A Windows root separator still borrows its drive from the caller.
-    (pathApi.sep !== "\\" || pathApi.parse(value).root.length > 1)
-  );
-}
+import { isAnchoredCleanupPath } from "./cleanup-path-shape.js";
 
 function invalidField(field: string, expected: string): never {
   throw new Error(
@@ -163,9 +152,7 @@ export function admitRetainedConfigPaths(config: OpenClawConfig) {
   return { sessionStore: store, secretPaths: listRetainedSecretFileProviderPaths(config) };
 }
 
-export function listRetainedSecretFileProviderPaths(
-  config: Pick<OpenClawConfig, "secrets">,
-): string[] {
+function listRetainedSecretFileProviderPaths(config: Pick<OpenClawConfig, "secrets">): string[] {
   const invalid = (field: string, expected: string): never => {
     throw new Error(
       `Cannot verify retained secret provider field ${field}: expected ${expected}. Fix this configuration field before removing a workspace.`,
