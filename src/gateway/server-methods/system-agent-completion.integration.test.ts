@@ -123,15 +123,20 @@ const cases: ConfigApprovalCase[] = [
     const initial: OpenClawConfig = root === "mcp" ? { mcp } : { nodeHost: { mcp } };
     const hidden = ["synthetic-argv-secret", "synthetic-env-secret"];
     return [
-      ...(["apply", "deny"] as const).map((outcome) =>
-        fixedCase(
-          `${root}: complete command ${outcome}`,
-          configSet(path, reviewedServer, initial, {
-            outcome,
-            visible: ["/usr/bin/true", "COMPLETE_COMMAND_END"],
-            hidden,
-          }),
-        ),
+      fixedCase(
+        `${root}: complete command apply`,
+        configSet(path, reviewedServer, initial, {
+          visible: ["/usr/bin/true", "COMPLETE_COMMAND_END"],
+          hidden,
+        }),
+      ),
+      fixedCase(
+        `${root}: complete command deny`,
+        configSet(path, reviewedServer, initial, {
+          outcome: "deny",
+          visible: ["/usr/bin/true", "COMPLETE_COMMAND_END"],
+          hidden,
+        }),
       ),
       fixedCase(
         `${root}: complete argument replacement`,
