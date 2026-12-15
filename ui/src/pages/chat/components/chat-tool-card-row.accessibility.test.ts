@@ -8,7 +8,6 @@ import { inlineCommandPresentation } from "../chat-inline-command-presentation.t
 import { mountCard } from "./chat-tool-cards.test-support.tsx";
 
 beforeEach(() => {
-  // The accessible-name algorithm uses computed display to separate child text.
   const style = document.head.appendChild(document.createElement("style"));
   style.textContent = readFileSync(
     resolve(import.meta.dirname, "../../../styles/chat/tool-cards.css"),
@@ -22,7 +21,6 @@ const webLabel = "web_search Search the web for “API docs”";
 const rows = [
   ["web_search", webArgs, false, webLabel],
   ["tool_call", { id: "web_search", args: webArgs }, true, webLabel],
-  // jsdom joins the inline verb and target; their flex gap is not a text node.
   ["grep", { pattern: "release" }, true, "grep Searchrelease"],
 ] as const;
 

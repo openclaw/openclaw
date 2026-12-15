@@ -13,7 +13,6 @@ export type GatewayDiscoverOpts = {
 };
 
 export function dedupeBeacons(beacons: GatewayBonjourBeacon[]): GatewayBonjourBeacon[] {
-  // Use display and endpoint fields; Bonjour can surface the same gateway on multiple interfaces.
   return dedupeByKey(beacons, (b) => {
     const host = resolveGatewayDiscoveryEndpoint(b)?.host ?? "";
     return [

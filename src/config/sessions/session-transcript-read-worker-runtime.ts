@@ -53,7 +53,6 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
       new WorkerTaskPool<Input, SessionTranscriptWorkerReply<Input["kind"]>>({
         workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.sessionTranscript),
         prepareWorker: () => {
-          // Bun loads one SQLite library per process; workers inherit the parent's selection.
           ensureSqliteLibrarySelected();
           return {
             options: { workerData: { databaseEngineSelection: getDatabaseEngineSelection() } },
@@ -75,7 +74,6 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
         families?: readonly string[];
       },
     ) {
-      // Register before admission yields; cleanup also owns reads waiting to dispatch.
       const resources = new Set<HistoryDatabaseResource>();
       clearDatabaseWorkerIdleRetirement(lane);
       lane.pending++;
@@ -118,14 +116,12 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
   };
 }
 
-// Callers retain writer admission and validate snapshots before consuming parallel reads.
 const modelContextReads = createSessionTranscriptReadPool<
   | SessionModelContextWorkerInput
   | SessionSqliteTargetWorkerInput
   | SessionContextMessagesWorkerInput
 >(SESSION_TRANSCRIPT_FOREGROUND_WORKERS);
 
-// Background transcript exports cannot occupy the foreground context worker.
 const sessionEntries = createSessionTranscriptReadPool<
   SessionEntriesWorkerInput | SessionResetRecallWorkerInput
 >(resolveWorkerPoolSize("singleton"), true);
@@ -143,7 +139,6 @@ export async function readSessionTranscriptModelContextInWorker(
     await modelContextReads
       .run(
         { kind: "model-context", target, admission, through, limits, expectedIdentity },
-        // Successful reads on slow hosts take 42–44s; allow startup headroom.
         { timeoutMs: 180_000, signal },
         {
           storePaths: [target.storePath],
@@ -214,11 +209,6 @@ export async function readSessionTranscriptContextMessagesInWorker(
 
 type SessionEntriesStreamResult = Extract<SessionEntriesWorkerUpdate, { value: unknown }>["value"];
 
-/**
- * Streams a bounded group of exports through one background worker request. Each delivered page
- * and reset is acknowledged only after `deliver` settles. The final value settles per-entry
- * observers before the worker advances to the next entry.
- */
 export async function streamSessionEntriesInWorker(
   entries: SessionEntriesWorkerInput["entries"],
   deliver: (index: number, update: SessionEntriesWorkerUpdate) => Promise<void>,

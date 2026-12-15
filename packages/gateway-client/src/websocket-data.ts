@@ -1,4 +1,3 @@
-// Gateway Client WebSocket helpers normalize transport payloads without a core dependency.
 import { Buffer } from "node:buffer";
 import type { RawData } from "ws";
 

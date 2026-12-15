@@ -41,7 +41,10 @@ import {
   identitiesOverlap,
 } from "../../identity.js";
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
-import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
+import { groupText, type AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { normalizeWhatsAppIngressPhone } from "../../phone-identity.js";
+import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
 import { jidToE164 } from "../../targets-runtime.js";
 import { whatsappInboundLog } from "../loggers.js";
@@ -51,7 +54,11 @@ import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-pr
 import { resolveGroupActivationFor } from "./group-activation.js";
 import { noteGroupMember } from "./group-members.js";
 import { warnWhatsAppGroupNotRegistered } from "./group-registry-warning.js";
-import { snapshotGroupHistory, type GroupHistoryEntry } from "./inbound-context.js";
+import {
+  editGroupHistory,
+  snapshotGroupHistory,
+  type GroupHistoryEntry,
+} from "./inbound-context.js";
 import { updateLastRouteInBackground } from "./last-route.js";
 import { processMessage } from "./process-message.js";
 import {
@@ -184,8 +191,6 @@ export function createWebOnMessageHandler(params: {
       accountId: routeAccountId,
       conversationId: peerId,
     });
-    // Bound route facts intentionally feed group activation/mention policy.
-    // Side-effectful ACP readiness still waits until the group turn is admitted.
     const route = configuredRoute.route;
     const groupHistoryKey =
       conversationKind === "group"
@@ -197,8 +202,94 @@ export function createWebOnMessageHandler(params: {
           })
         : route.sessionKey;
 
-    // Share one transcript across broadcast agents, after DM or group admission.
-    // Null records a completed attempt; undefined permits a later preflight.
+    const resolveGroupAccess = (config: OpenClawConfig) => {
+      const self = getSelfIdentity(msg, account.authDir);
+      const inboundPolicy = resolveWhatsAppInboundPolicy({
+        cfg: config,
+        accountId: admission.accountId,
+        selfE164: self.e164 ?? null,
+      });
+      const conversationGroupPolicy = inboundPolicy.resolveConversationGroupPolicy(conversationId);
+      if (conversationGroupPolicy.allowlistEnabled && !conversationGroupPolicy.allowed) {
+        warnWhatsAppGroupNotRegistered({
+          cfg: config,
+          accountId: inboundPolicy.account.accountId,
+          conversationId,
+          warn: params.replyLogger.warn.bind(params.replyLogger),
+        });
+        logVerbose(
+          `Dropping message from unregistered WhatsApp group ${conversationId}. Add the group JID to channels.whatsapp.groups, or add "*" there to admit all groups. Sender authorization still applies.`,
+        );
+        return undefined;
+      }
+
+      return { self, inboundPolicy };
+    };
+    const revision = msg.event.revision ?? (msg.event.isEdit ? "edit" : undefined);
+    const revisionId = revision ? msg.event.id : undefined;
+    let groupConfig = cfg;
+    if (revision) {
+      if (
+        !revisionId ||
+        conversationKind !== "group" ||
+        admission.ingress.admission !== "dispatch"
+      ) {
+        return;
+      }
+      const access =
+        (await resolveWhatsAppAdmissionChannelIngress(admission, {
+          agentId: route.agentId,
+          sessionKey: route.sessionKey,
+          messageId: revisionId,
+          inboundEventKind: "user_request",
+        })) ?? admission.channelIngress;
+      if ((access?.ingress ?? admission.ingress).admission !== "dispatch") {
+        return;
+      }
+      groupConfig = params.loadConfig?.() ?? cfg;
+    }
+    const groupAccess = conversationKind === "group" ? resolveGroupAccess(groupConfig) : undefined;
+    if (conversationKind === "group" && !groupAccess) {
+      return;
+    }
+    let edit: ReturnType<typeof editGroupHistory>;
+    if (revisionId) {
+      const revoked = revision === "revoke";
+      edit = editGroupHistory(
+        params.groupHistories,
+        groupHistoryKey,
+        account.authDir,
+        getSenderIdentity(msg, account.authDir),
+        revisionId,
+        revoked ? null : groupText(msg.payload),
+      );
+      if (!edit) {
+        return;
+      }
+      cacheInboundMessageEdit(
+        admission.accountId,
+        msg.platform.chatJid,
+        revisionId,
+        revoked
+          ? null
+          : {
+              body: msg.payload.body,
+              participant: msg.platform.senderJid,
+            },
+      );
+      if (revoked || msg.wasMentioned === false) {
+        return;
+      }
+    }
+    const snapshotHistory = () =>
+      snapshotGroupHistory(
+        params.groupHistories,
+        groupHistoryKey,
+        admission.ingress.admission === "dispatch",
+        edit,
+      );
+    using editHistory = edit ? snapshotHistory() : undefined;
+
     let preflightAudioTranscript: string | null | undefined;
     const hasAudioBody = hasWhatsAppAudioBody(msg);
     const canRunEarlyAudioPreflight =
@@ -231,10 +322,8 @@ export function createWebOnMessageHandler(params: {
         return;
       }
       try {
-        preflightAudioTranscript =
-          (await transcribeWhatsAppAudioMessage(cfg, msg, route.accountId)) ?? null;
+        preflightAudioTranscript = (await transcribeWhatsAppAudioMessage(cfg, msg, route)) ?? null;
       } catch {
-        // Non-fatal: store null so per-agent retries are suppressed.
         preflightAudioTranscript = null;
       }
     };
@@ -272,8 +361,9 @@ export function createWebOnMessageHandler(params: {
       await transcribeAudioOnce();
     };
 
-    if (conversationKind === "group") {
-      const groupSender = getSenderIdentity(msg);
+    if (groupAccess) {
+      const { self, inboundPolicy } = groupAccess;
+      const groupSender = getSenderIdentity(msg, account.authDir);
       const metaCtx = {
         From: conversationId,
         To: msg.platform.recipientJid,
@@ -301,13 +391,14 @@ export function createWebOnMessageHandler(params: {
           ctx: metaCtx,
           warn: params.replyLogger.warn.bind(params.replyLogger),
         });
-      // Last-route state is a dispatch side effect. Group gating must admit the
-      // message first; configured ACP routes also wait for backend readiness.
       recordAcceptedConfiguredGroupRoute = recordGroupRoute;
 
       function skipGroupMessageAndStoreHistory(verboseMessage: string, body?: string) {
         logVerbose(verboseMessage);
-        const senderIdentity = getSenderIdentity(msg);
+        if (revision) {
+          return { shouldProcess: false } as const;
+        }
+        const senderIdentity = groupSender;
         const sender =
           senderIdentity.name && senderIdentity.e164
             ? `${senderIdentity.name} (${senderIdentity.e164})`
@@ -320,10 +411,14 @@ export function createWebOnMessageHandler(params: {
           limit: params.groupHistoryLimit,
           entry: {
             sender,
-            body: body ?? msg.payload.body,
+            ...(msg.group?.batchedMessages ? { batchedMessages: msg.group.batchedMessages } : {}),
+            ...groupText(msg.payload, body),
             timestamp: msg.event.timestamp,
             id: msg.event.id,
             senderJid: senderIdentity.jid ?? msg.platform.senderJid,
+            ...(senderIdentity.lid && senderIdentity.e164
+              ? { senderE164: senderIdentity.e164 }
+              : {}),
             ...(msg.payload.media
               ? {
                   media: [
@@ -343,27 +438,6 @@ export function createWebOnMessageHandler(params: {
 
       const applyGroupGating = async (mentionText?: string, deferMissingMention = false) => {
         const sender = getSenderIdentity(msg);
-        const self = getSelfIdentity(msg, account.authDir);
-        const inboundPolicy = resolveWhatsAppInboundPolicy({
-          cfg,
-          accountId: admission.accountId,
-          selfE164: self.e164 ?? null,
-        });
-        const conversationGroupPolicy =
-          inboundPolicy.resolveConversationGroupPolicy(conversationId);
-        if (conversationGroupPolicy.allowlistEnabled && !conversationGroupPolicy.allowed) {
-          warnWhatsAppGroupNotRegistered({
-            cfg,
-            accountId: inboundPolicy.account.accountId,
-            conversationId,
-            warn: params.replyLogger.warn.bind(params.replyLogger),
-          });
-          logVerbose(
-            `Dropping message from unregistered WhatsApp group ${conversationId}. Add the group JID to channels.whatsapp.groups, or add "*" there to admit all groups. Sender authorization still applies.`,
-          );
-          return { shouldProcess: false };
-        }
-
         noteGroupMember(
           params.groupMemberNames,
           groupHistoryKey,
@@ -387,7 +461,8 @@ export function createWebOnMessageHandler(params: {
           ...msg,
           payload: {
             ...msg.payload,
-            body: mentionText ?? msg.payload.commandBody ?? msg.payload.body,
+            body:
+              mentionText ?? msg.group?.mentionText ?? msg.payload.commandBody ?? msg.payload.body,
           },
         };
         let commandBody = mentionMsg.payload.body;
@@ -397,7 +472,6 @@ export function createWebOnMessageHandler(params: {
           commandBody = commandBody.replace(re, " ");
         }
         if (selfE164) {
-          // `selfE164` is usually like "+1234"; strip down to digits so we can match "+?1234" safely.
           const digits = selfE164.replace(/\D/g, "");
           if (digits) {
             const pattern = new RegExp(`\\+?${digits}`, "g");
@@ -406,13 +480,12 @@ export function createWebOnMessageHandler(params: {
         }
         commandBody = commandBody.replace(/\s+/g, " ").trim();
         const activationCommand = parseActivationCommand(commandBody);
-        const ownerSender = normalizeE164(getSenderIdentity(msg, account.authDir).e164 ?? "");
-        const owner =
-          ownerSender.length > 0 &&
-          resolveOwnerList(
-            ownerMentionConfig,
-            getSelfIdentity(msg, account.authDir).e164 ?? undefined,
-          ).includes(ownerSender);
+        const ownerSender = normalizeWhatsAppIngressPhone(
+          getSenderIdentity(msg, account.authDir).e164 ?? "",
+        );
+        const owner = Boolean(
+          ownerSender && resolveOwnerList(ownerMentionConfig, selfE164).includes(ownerSender),
+        );
         const shouldBypassMention = owner && hasControlCommand(commandBody, cfg);
 
         if (activationCommand.hasCommand && !owner) {
@@ -432,7 +505,6 @@ export function createWebOnMessageHandler(params: {
         const requireMention = activation !== "always";
         const replyContext = getReplyContext(msg, account.authDir);
         const sharedNumberSelfChat = account.selfChatMode === true;
-        // Shared-number replies to self do not imply a bot mention; explicit mentions still apply.
         const implicitReplyToSelf = sharedNumberSelfChat && identitiesOverlap(self, sender);
         const implicitMentionKinds = implicitMentionKindWhen(
           "quoted_bot",
@@ -453,8 +525,6 @@ export function createWebOnMessageHandler(params: {
           },
         });
         const effectiveWasMentioned = mentionDecision.effectiveWasMentioned || shouldBypassMention;
-        // Carry the session activation and mention result together. Dispatch needs
-        // both facts to distinguish an always-on group from a blocked unmentioned turn.
         msg.groupMention = { wasMentioned: effectiveWasMentioned, requireMention };
         if (!shouldBypassMention && requireMention && mentionDecision.shouldSkip) {
           if (deferMissingMention) {
@@ -471,7 +541,6 @@ export function createWebOnMessageHandler(params: {
               `WhatsApp group ${conversationId}: skipping messages without a mention. Mention patterns can be derived from the agent identity name. Use /activation always for this session, or set ${groupsPath}[${JSON.stringify(conversationId)}].requireMention=false for the default. Preserve existing groups entries; when adding the first groups map, include "*": {} to keep other chats admitted.`,
             );
           }
-          // Mention matching needs raw STT text, but deferred history is model-visible later.
           const pendingHistoryBody =
             mentionText === undefined ? undefined : formatAudioTranscriptForAgent(mentionText);
           return skipGroupMessageAndStoreHistory(
@@ -534,20 +603,13 @@ export function createWebOnMessageHandler(params: {
     }
 
     if (broadcastGroup) {
-      // Group ack eligibility belongs to each target agent/session.
       const broadcastAckAlreadySent =
         conversationKind !== "group" && (ackAlreadySent || Boolean(statusReactionController));
       whatsappInboundLog.info(
         `Broadcasting message to ${broadcastGroup.agents.length} agents (${broadcastGroup.strategy})`,
       );
       const isGroupConversation = admission.conversation.kind === "group";
-      using snapshot = isGroupConversation
-        ? snapshotGroupHistory(
-            params.groupHistories,
-            groupHistoryKey,
-            admission.ingress.admission === "dispatch",
-          )
-        : undefined;
+      using snapshot = isGroupConversation && !editHistory ? snapshotHistory() : undefined;
 
       await runGroupThread({
         cfg,
@@ -589,7 +651,7 @@ export function createWebOnMessageHandler(params: {
             : baseAgentRoute;
 
           return processForRoute(cfg, msg, agentRoute, groupHistoryKey, {
-            groupHistory: turn.round === 1 ? (snapshot ?? null) : null,
+            groupHistory: turn.round === 1 ? (editHistory ?? snapshot ?? null) : null,
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
             ...(broadcastAckAlreadySent || turn.round > 1 ? { ackAlreadySent: true } : {}),
             ...(ackReaction && conversationKind !== "group" && turn.round === 1
@@ -605,6 +667,7 @@ export function createWebOnMessageHandler(params: {
     recordAcceptedConfiguredGroupRoute?.();
 
     await processForRoute(cfg, msg, route, groupHistoryKey, {
+      groupHistory: editHistory,
       ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
       ...(ackAlreadySent ? { ackAlreadySent: true } : {}),
       ...(ackReaction ? { ackReaction } : {}),

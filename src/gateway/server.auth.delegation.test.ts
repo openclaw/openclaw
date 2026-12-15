@@ -48,7 +48,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
   await configureBrowserAuth(
     {
       mode: "trusted-proxy",
-      // A conflicting broad static grant must not widen a delegated operator.
       identityScopes: { [`oce:v1:${"a".repeat(64)}`]: ["operator.admin"] },
       trustedProxy: {
         userHeader: "x-occ-identity",
@@ -160,7 +159,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         expect(adminSelf.payload!.profile.id).not.toBe(profileId);
         expect((await rpcReq(admin.ws, "exec.approvals.get", {})).ok).toBe(true);
         expect(await listDevicePairing()).toEqual(before);
-        // The first request for this person is HTTP, so profile creation cannot rely on WS connect.
         const png =
           "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
         expect(
@@ -194,16 +192,39 @@ test("delegated browsers retain profile identity and enforce scopes and current 
           body: expect.stringContaining("missing scope"),
         });
         expect((await readHttp("/v1/models", "c", "operator.admin")).status).toBe(200);
-        // The same eligible tab issues a cookie for static proxy admins, never delegated admins.
+        const staticHeaders = {
+          ...TRUSTED_BROWSER_HEADERS,
+          "x-occ-identity": "external@example.test",
+          "x-openclaw-scopes": "operator.admin",
+        };
+        const ambientBootstrap = await fetch(
+          `http://127.0.0.1:${port}${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`,
+          { headers: staticHeaders },
+        );
+        expect(ambientBootstrap.status).toBe(200);
+        expect(ambientBootstrap.headers.getSetCookie()).toEqual([]);
+        expect(await ambientBootstrap.json()).toMatchObject({ pluginFrameGrants: [] });
+        const staticWs = await openWs(port, staticHeaders);
+        sockets.push(staticWs);
+        const staticConnect = await connectReq(staticWs, {
+          skipDefaultAuth: true,
+          deviceIdentityPath: join(
+            tempDirs.make("static-proxy-admin-"),
+            "client",
+            "credentials.sqlite",
+          ),
+          scopes: ["operator.admin"],
+          client: CONTROL_UI_CLIENT,
+          browserOrigin: BROWSER_ORIGIN,
+        });
+        expect(staticConnect.ok, JSON.stringify(staticConnect.error)).toBe(true);
+        const staticToken = (staticConnect.payload as HelloOk).auth?.deviceToken;
+        if (!staticToken) {
+          throw new Error("expected approved static administrator credential");
+        }
         const staticBootstrap = await fetch(
           `http://127.0.0.1:${port}${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`,
-          {
-            headers: {
-              ...TRUSTED_BROWSER_HEADERS,
-              "x-occ-identity": "external@example.test",
-              "x-openclaw-scopes": "operator.admin",
-            },
-          },
+          { headers: { ...staticHeaders, authorization: `Bearer ${staticToken}` } },
         );
         expect(staticBootstrap.status).toBe(200);
         expect(staticBootstrap.headers.getSetCookie()).toEqual([
@@ -223,7 +244,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         expect(
           (await rpcReq<UsersSelfResult>(reconnect.ws, "users.self", {})).payload?.profile.id,
         ).toBe(profileId);
-        // A previously approved admin device must neither widen nor replace delegation.
         const seeded = await seedApprovedOperatorReadPairing({
           identityPrefix: "delegation-admin-device",
           clientId: CONTROL_UI_CLIENT.id,
@@ -236,8 +256,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         const savedToken = savedDevice?.tokens?.operator?.token;
         expect(savedToken).toBeTruthy();
         const paired = { identityPath: seeded.identityPath, token: savedToken! };
-        // A real competing writer makes first-use profile persistence fail. Even a valid
-        // admin device must not bypass that failure. Keep the production SQLite timeout.
         const blockingWriter = openNodeSqliteDatabase(resolveOpenClawStateSqlitePath());
         blockingWriter.exec("BEGIN IMMEDIATE");
         try {
@@ -269,7 +287,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         expect(bounded.auth?.deviceToken).toBeUndefined();
         const spoof = await connect("a", "operator.admin", randomBytes(32).toString("hex"), paired);
         expect(spoof.connected.ok).toBe(false);
-        // A native administrator can narrow a person's role, which closes existing connections.
         expect((await rpcReq(admin.ws, "users.setRole", { profileId, role: "reader" })).ok).toBe(
           true,
         );
@@ -280,7 +297,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         expect(
           (await rpcReq<UsersSelfResult>(narrowed.ws, "users.self", {})).payload?.profile.id,
         ).toBe(profileId);
-        // Establish a real subscription and positive event before revoking its credential.
         const created = await rpcReq<{ key: string }>(admin.ws, "sessions.create", {
           agentId: "main",
         });
@@ -298,7 +314,6 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         await eventBefore;
         const nextKey = randomBytes(32).toString("hex");
         writeFileSync(credentialFile, nextKey);
-        // Real watcher publication is the synchronization point, not a fixed delay.
         await vi.waitFor(
           async () =>
             expect((await readHttp("/v1/models", "b", "operator.admin", nextKey)).status).toBe(200),

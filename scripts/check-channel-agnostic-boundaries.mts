@@ -40,12 +40,9 @@ const systemMarkLiteralGuardSources = [
   path.join(repoRoot, "src", "channels", "thread-bindings-messages.ts"),
 ];
 
-// Channel conversation ids are opaque outside their codec: core asks the channel plugin.
 const topicGrammarSources = [path.join(repoRoot, "src")];
 const topicGrammarExempt = new Set([
-  // Doctor migration owns rewriting legacy Telegram General-topic rows.
-  "src/commands/doctor-telegram-general-topic-conversations.ts",
-  // Telegram-named session protection; moves to a channel capability next.
+  "src/config/sessions/telegram-general-topic-identity.ts",
   "src/config/sessions/store-maintenance.ts",
 ]);
 const testSupportPathRe =
@@ -126,7 +123,6 @@ function collectChannelModuleViolations(sourceFile: ts.SourceFile) {
   visitModuleSpecifiers(
     sourceFile,
     ({ kind, node, specifier, specifierNode }) => {
-      // The platform AbortSignal utility is unrelated to the Signal channel.
       const channelPath = specifier
         .replaceAll("\\", "/")
         .replace(/(^|\/)infra\/abort-signal\.[cm]?[jt]s$/, "$1");

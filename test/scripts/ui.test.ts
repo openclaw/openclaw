@@ -57,8 +57,6 @@ afterAll(async () => {
 
 let uiFixtureSources: string[] | undefined;
 function copyUiFixture(root: string, extra: string[] = []): void {
-  // Runtime imports plus URL launchers and cache-only inputs own this fixture.
-  // Compiler fixtures retain their separate declaration/source-signature inventory.
   uiFixtureSources ??= [
     ...collectRuntimeImportClosure(
       process.cwd(),
@@ -84,12 +82,10 @@ function copyUiFixture(root: string, extra: string[] = []): void {
   }
   const nativeModules = path.join(root, "node_modules", "@openclaw");
   fs.mkdirSync(nativeModules, { recursive: true });
-  // Resolve native optional dependencies from their installed package owner.
   fs.symlinkSync(procSafeRoot, path.join(nativeModules, "proc-safe"), "junction");
   writeFiles(root, {
     "package.json": '{"type":"module"}\n',
-    "scripts/generate-control-ui-validators.mts":
-      'if (process.argv.at(-1) !== "--check") throw new Error("expected validator freshness check");\n',
+    "scripts/prepare-protocol-validators.mjs": "export {};\n",
   });
   fs.mkdirSync(path.join(root, ".git"));
   for (const name of ["tsx", "@openclaw/fs-safe"]) {
@@ -172,7 +168,6 @@ function prepareBuildFixture(root: string, signal: AbortSignal, extra: string[] 
 }
 
 function processFixture(label: string) {
-  // Outside Vitest's disposable namespace: retain until every process has stopped.
   const root = fs.mkdtempSync(path.join(path.dirname(os.tmpdir()), `openclaw-ui-${label}-`));
   const files = {
     ready: path.join(root, "ready"),
@@ -204,8 +199,6 @@ function startWrapper(env: NodeJS.ProcessEnv) {
   return { wrapper, completion: waitForExit(wrapper) };
 }
 
-// writeFileSync creates the file before its content lands, so an existence
-// poll can observe an empty file on loaded runners; wait for bytes instead.
 function readNonEmpty(file: string): string | null {
   try {
     const content = fs.readFileSync(file, "utf8");
@@ -241,8 +234,6 @@ function fixtureReadyBeforeExit(
   label: string,
   completion: ReturnType<typeof waitForExit>,
 ): Promise<void> {
-  // Socket receipts can trail wrapper exit. The fixture publishes the complete
-  // file before its receipt, so that durable record decides an exit-first race.
   const verifyRecord = () => {
     if (readNonEmpty(file) === null) {
       throw new Error(`timed out waiting for ${label}`);
@@ -444,7 +435,6 @@ process.exitCode = 0;\n`,
   ];
   const cacheRoots = ["default", "explicit"];
   it.for(cacheRoots)("checks source prerequisites with %s cache", async (cacheRoot, { signal }) => {
-    // Preload module URLs must preserve spaces and URL fragment characters.
     const root = fs.realpathSync(fixtureLifetime.createTempDir("openclaw-ui-required-cache #"));
     const build = prepareBuildFixture(root, signal, [
       "scripts/lib/build-artifact-cache.mts",
@@ -467,8 +457,6 @@ process.exitCode = 0;\n`,
       "src/gateway/assets/session-card/InstrumentSerif-Regular.ttf",
     ];
     writeFiles(root, Object.fromEntries(posterFonts.map((font) => [font, "initial font bytes"])));
-    // This fixture owns UI cache behavior; the native presenter builder is
-    // exercised with real source and distribution bytes in its delivery suite.
     writeFiles(root, {
       "scripts/build-plugin-control-ui.mts": "export {};\n",
       ...Object.fromEntries(validatorNames.map((file) => [`scripts/${file}`, "export {};\n"])),
@@ -568,7 +556,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     expect(await run()).toContain("reused content cache");
     const output = path.join(root, "dist/control-ui/index.html");
     const published = fs.readFileSync(output, "utf8");
-    writeFiles(root, { "scripts/generate-control-ui-validators.mts": "process.exitCode = 23;\n" });
+    writeFiles(root, { "scripts/prepare-protocol-validators.mjs": "process.exitCode = 23;\n" });
     const refused = await run(23);
     expect(refused).not.toContain("fixture-bundler-ran");
     expect(refused).not.toContain("reused content cache");
@@ -714,7 +702,6 @@ require("node:module").syncBuiltinESMExports();
           args: ["build", "--mode", "fixture with spaces", "--outDir", staging],
         },
         { tool: "precompressed", out: staging, args: [staging] },
-        { tool: "performance", out: staging, args: ["--report-only", "--dist", staging] },
       ]);
     }
     if (publishDenials) {
@@ -820,7 +807,6 @@ require("node:module").syncBuiltinESMExports();
         root,
         descendant ? [files.runnerPid, files.descendantPid] : [files.runnerPid],
         async () => {
-          // The descendant publishes only after its resistant handler is installed.
           const ready = descendant ? files.descendantPid : files.ready;
           await withinTest(
             fixtureReadyBeforeExit(ready, "UI runner readiness", completion),
@@ -848,7 +834,5 @@ require("node:module").syncBuiltinESMExports();
 });
 
 function pidAlive(pid: number): boolean {
-  // A stopped orphan can remain unreaped after the wrapper exits on Linux.
-  // Require thread extinction, not immediate removal of its PID table entry.
   return !isPidDefinitelyDead(pid);
 }

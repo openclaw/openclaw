@@ -18,7 +18,6 @@ function hasTranscriptSourceMethods(
   );
 }
 
-/** Register one lazy runtime and its optional live-caption source for this plugin instance. */
 export function registerMeetingPluginRuntime<
   Config extends { enabled: boolean },
   Runtime extends MeetingRegistrationRuntime,
@@ -40,7 +39,6 @@ export function registerMeetingPluginRuntime<
     enabled = next;
     const transition = runtime?.reconcileTranscriptPolicy?.(next);
     policy = transition;
-    // Retry a failed transition on the same runtime, unless a newer policy already replaced it.
     void transition?.catch(() => {
       if (policy === transition) {
         policy = undefined;
@@ -50,8 +48,6 @@ export function registerMeetingPluginRuntime<
   };
   const initialize = createLazyPromise(async () => {
     runtime ??= await options.createRuntime({ api, config });
-    // A reload can replace the initial policy while callers wait. Once published,
-    // the runtime stays accessible so a later transcript drain cannot block leave.
     for (;;) {
       const transition = policy ?? reconcile(enabled);
       await transition;

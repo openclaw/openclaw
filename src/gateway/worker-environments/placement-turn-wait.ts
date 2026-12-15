@@ -74,7 +74,6 @@ export function deferTurnClaimRelease(db: EngineConnection, path: string, sessio
   }
 }
 
-/** Register before the worker read so a release cannot be lost while the read is pending. */
 export function waitForPlacementTurnClaimRelease(
   path: string,
   sessionIdInput: string,

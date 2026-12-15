@@ -64,7 +64,6 @@ export default {
       },
       env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined },
       stopTimeoutMs: 10_000,
-      // Signal the Gateway itself before the custody owner cancels its worker tree.
       gracefulShutdownTimeoutMs: GATEWAY_RESTART_TEST_KILL_MS,
     },
     async (client, instance) => {

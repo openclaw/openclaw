@@ -1,4 +1,3 @@
-// A tool turn kept by a mid-turn compaction replays the same way in every later request.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
@@ -14,17 +13,16 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { runEmbeddedAgent } from "./embedded-agent-runner.js";
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
+import { checkpointText } from "./sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 
 type Block = Record<string, unknown>;
 type Payload = { messages: Array<{ role: string; content: unknown }> };
 
-// Fable is a prefix-binding Claude model with signed thinking.
 const PROVIDER = "cliproxy";
 const MODEL = "claude-fable-5-2";
 const CONTEXT_WINDOW = 200_000;
-// A cold first runner turn took over 120s on a loaded host.
 const TEST_TIMEOUT_MS = 240_000;
 
 function reply(id: string, blocks: Block[], inputTokens: number): Response {
@@ -151,7 +149,6 @@ it(
         storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
       };
       await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
-      // Enough older history that compaction summarizes it and keeps the in-flight tool turn.
       const seed = await SessionManager.openAsync(target, state.workspaceDir);
       for (let turn = 0; turn < 6; turn += 1) {
         await seed.appendMessageAsync({
@@ -184,14 +181,13 @@ it(
             requests.push({ label: "summary", payload });
             return reply(
               "msg_summary",
-              [{ type: "text", text: "Earlier turns summarized." }],
+              [{ type: "text", text: checkpointText({ Goal: "Earlier turns summarized." }) }],
               4_000,
             );
           }
           mainRequests += 1;
           requests.push({ label: `main-${mainRequests}`, payload });
           if (mainRequests === 1) {
-            // Reported usage near the window makes the next tool-loop request compact mid-turn.
             return reply(
               "msg_tool",
               [
@@ -253,7 +249,6 @@ it(
           "main-3",
           "main-4",
         ]);
-        // main-2 continues the compacted run; main-3 and main-4 rebuild later runs from the transcript.
         const replayed = requests
           .slice(2)
           .map(({ payload }) =>

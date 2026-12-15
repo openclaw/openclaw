@@ -154,7 +154,6 @@ export function registerOpenClawStateDatabaseLifecycleListener(
   return () => databaseLifecycleListeners.delete(listener);
 }
 
-/** Invalidate path-scoped projections on non-open database lifecycle events. */
 export function registerOpenClawStatePathCacheInvalidation<Key, Value extends { path: string }>(
   cache: Map<Key, Value>,
 ): () => void {
@@ -206,7 +205,6 @@ function closeUnpublishedOpenClawStateDatabaseHandle(database: StateDatabaseHand
   return errors;
 }
 
-/** Retain one exact canonical native owner; only the final reference retires its handle. */
 export const {
   retain: retainOpenClawStateDatabase,
   borrowForRead: borrowOpenClawStateDatabaseForAsyncRead,
@@ -223,7 +221,6 @@ export const {
   touch: touchStateDatabase,
 });
 
-/** Close both physical-handle owners while retaining every cleanup failure. */
 function closeOpenClawStateDatabaseHandle(
   database: StateDatabaseHandle,
   options?: Parameters<OpenClawStateDatabase["walMaintenance"]["close"]>[0],
@@ -236,7 +233,6 @@ function closeOpenClawStateDatabaseHandle(
     const owner = borrowers.get(database.db);
     if (owner) {
       owner.retiring = true;
-      // Deferred native cleanup keeps this exact request, not the last read pin's scope.
       owner.retirement = {
         ordinary: true,
         isCurrent: () => true,
@@ -261,7 +257,6 @@ function closeOpenClawStateDatabaseHandle(
   } else {
     retainedDatabaseHandles.delete(database.db);
   }
-  // A failed native close retains physical custody, never a successful cache hit.
   if (cachedDatabases.get(database.path)?.db === database.db) {
     cachedDatabases.delete(database.path);
   }
@@ -279,18 +274,13 @@ function evictCachedOpenClawStateDatabase(database: OpenClawStateDatabase): bool
   if (cachedDatabases.get(database.path) !== database) {
     return false;
   }
-  // Remove ownership before cleanup. A poisoned native handle can reject close,
-  // but it must never remain discoverable as the process-wide shared handle.
   asyncResources.invalidate(database.path);
   cachedDatabases.delete(database.path);
   notifyOpenClawStateDatabaseClosed(database);
-  // A poisoned cache owner is not the database lifecycle owner. PASSIVE avoids
-  // waiting on readers or resetting recovery frames another connection needs.
   closeOpenClawStateDatabaseHandle(database, { checkpointMode: "PASSIVE" });
   return true;
 }
 
-/** Evict an exact cached shared-state owner after a proven corruption read. */
 function evictOpenClawStateDatabaseAfterCorruption(
   database: OpenClawStateDatabase,
   error: unknown,
@@ -298,14 +288,12 @@ function evictOpenClawStateDatabaseAfterCorruption(
   return isSqliteCorruptionError(error) && evictCachedOpenClawStateDatabase(database);
 }
 
-/** Publish a fully opened handle and bind query corruption to its exact cache owner. */
 function publishOpenClawStateDatabase(
   database: OpenClawStateDatabase,
   env: NodeJS.ProcessEnv,
 ): OpenClawStateDatabase {
   const { db, path: pathname } = database;
   const { identity, admission } = asyncResources.publish(pathname);
-  // Lifecycle settlement retains this projection after native disposal clears its identity.
   databaseIdentities.set(db, readTrackedStateDatabaseIdentity(db) ?? identity);
   cachedDatabases.set(pathname, database);
   registerStateDatabaseWalAdmission(database, identity, admission, env);
@@ -315,7 +303,6 @@ function publishOpenClawStateDatabase(
   notifyOpenClawStateDatabaseLifecycle({ kind: "opened", database, identity });
   if (!isPostgresSqlConnection(db)) {
     registerNodeSqliteKyselyQueryErrorHandler(db, (error) => {
-      // Write transactions own rollback and evict at their outer boundary.
       if (!db.isTransaction && isSqliteCorruptionError(error)) {
         evictCachedOpenClawStateDatabase(database);
       }
@@ -325,7 +312,6 @@ function publishOpenClawStateDatabase(
   return database;
 }
 
-/** Looking up an admitted handle does not consume schema or row facts. */
 function getCachedOpenClawStateDatabase(
   pathname: string,
   options?: { readOnly: true },
@@ -360,11 +346,9 @@ function readCachedOpenClawStateDatabase(
   return database;
 }
 
-/** Fact checks retain admission, not idle handles; native transactions expose staged facts. */
 export function prepareOpenClawStateCachedRead(pathname: string) {
   const resolvedPath = resolveDatabasePath({ path: pathname });
   getCachedOpenClawStateDatabase(resolvedPath, { readOnly: true });
-  // Terminal failures invalidate this admission before closing the native owner.
   const admission = asyncResources.capture(resolvedPath);
   return () => {
     admission.assertCurrent();
@@ -372,7 +356,6 @@ export function prepareOpenClawStateCachedRead(pathname: string) {
   };
 }
 
-/** Keep the admitted revision live while a synchronous reader consumes its row facts. */
 function withCachedOpenClawStateDatabase<T>(
   pathname: string,
   options: { readOnly: true } | undefined,
@@ -388,7 +371,6 @@ function getOpenClawStateDatabaseIfOpenAtPath(pathname: string): OpenClawStateDa
   return cached?.db.isOpen ? cached : undefined;
 }
 
-/** Remove a closed cached owner while fresh-open access is held. */
 function closeStaleCachedOpenClawStateDatabase(database: OpenClawStateDatabase): void {
   if (cachedDatabases.get(database.path) !== database) {
     return;
@@ -402,12 +384,10 @@ function closeStaleCachedOpenClawStateDatabase(database: OpenClawStateDatabase):
   );
 }
 
-/** Latch integrity refusals so later opens fail without rescanning. */
 export function recordOpenClawStateDatabaseOpenFailure(pathname: string, error: Error): void {
   terminalOpenLatch.record(resolveDatabasePath({ path: pathname }), error);
 }
 
-/** Clear a terminal open failure after doctor rewrites the database file. */
 export function clearOpenClawStateDatabaseOpenFailure(pathname: string): void {
   const resolvedPath = resolveDatabasePath({ path: pathname });
   terminalOpenLatch.clear(resolvedPath);
@@ -419,7 +399,6 @@ export function clearOpenClawStateDatabaseOpenFailure(pathname: string): void {
   });
 }
 
-/** Validate the canonical terminal fact before acquiring a domain-operation lease. */
 export async function getOpenClawStateDatabaseTerminalFailureAsync(
   context: OpenClawStateWorkerContext,
   signal?: AbortSignal,
@@ -429,7 +408,6 @@ export async function getOpenClawStateDatabaseTerminalFailureAsync(
   return terminalOpenLatch.get(context.admission.databasePath);
 }
 
-/** Reject shared-state access after a process-local terminal failure. */
 function assertOpenClawStateDatabaseOpenAllowed(
   pathname: string,
   ownership?: "cached-read",
@@ -484,19 +462,16 @@ function assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
     onNativeCleanupFailure?.(quarantineFailure.cause);
   }
   if (quarantineFailure) {
-    // Revoke owners without a process-local latch that could outlive the durable decision.
     cacheAdmission.closeTerminalFailure(pathname, quarantineFailure);
     throw quarantineFailure;
   }
 }
 
-/** SQLite owns checkpoint exclusion; retirement joins the actual native handle. */
 function retireOpenClawStateDatabaseHandle(
   database: StateDatabaseHandle,
   retireAdmission = true,
   options?: OpenClawStateDatabaseCloseOptions,
 ): void {
-  // Retained native custody permits disposal after the caller loses admission.
   assertStateDatabaseBorrowersReleased(borrowers.get(database.db), database.path);
   const borrowedOwner = borrowers.get(database.db);
   try {
@@ -528,7 +503,6 @@ function retireOpenClawStateDatabaseHandle(
   }
 }
 
-/** Cached and disposal-only handles at one path or physical identity; all handles without one. */
 function stateDatabaseHandlesAt(pathname?: string, identity?: DatabasePathIdentity) {
   return [...new Set([...retainedDatabaseHandles.values(), ...cachedDatabases.values()])].filter(
     (database) =>
@@ -538,7 +512,6 @@ function stateDatabaseHandlesAt(pathname?: string, identity?: DatabasePathIdenti
   );
 }
 
-/** Close cached and disposal-only handles, preserving independent cleanup failures. */
 function retireOpenClawStateDatabaseHandles(
   pathname?: string,
   options?: OpenClawStateDatabaseCloseOptions,
@@ -568,7 +541,6 @@ export function closeOpenClawStateDatabaseByPath(
   );
 }
 
-/** Seal after final release unless a read still borrows a handle; the next owner validates. */
 export function sealOpenClawStateDatabaseByPath(pathname: string): boolean {
   const resolvedPath = resolveDatabasePath({ path: pathname });
   const identity = asyncResources.identity(pathname);
@@ -586,10 +558,8 @@ export function closeOpenClawStateDatabase(options?: OpenClawStateDatabaseCloseO
   retireOpenClawStateDatabaseHandles(undefined, options);
 }
 
-/** Register a resource owner before it can admit any shared-state worker opens. */
 export const registerOpenClawStateDatabaseAsyncResource = asyncResources.register;
 
-/** Close the admitted file or its canonical path, retaining first-creation identity getters. */
 export function registerOpenClawStatePathAsyncResource(
   admission: Pick<OpenClawStateDatabaseReadAdmission, "identity">,
   close: () => Promise<void>,
@@ -608,12 +578,10 @@ export function registerOpenClawStatePathAsyncResource(
   });
 }
 
-/** Capture the canonical read generation before any asynchronous worker admission. */
 export const captureOpenClawStateDatabaseReadAdmission = asyncResources.capture;
 
 export const captureOpenClawStateIntegrityAdmission = asyncResources.integrity;
 
-/** Bind worker-created storage to its captured admission without publishing a native handle. */
 export function publishOpenClawStateDatabaseWorkerAdmission(
   admission: OpenClawStateDatabaseReadAdmission,
   preparedIdentity?: DatabasePathIdentity,
@@ -627,7 +595,6 @@ export function publishOpenClawStateDatabaseWorkerAdmission(
   observeSqliteDatabaseAdmissionLocation(admission.databasePath, admission.identity);
 }
 
-/** Drain worker resources before native checkpoint/close at one exact path. */
 export function closeOpenClawStateDatabaseByPathAsync(
   pathname: string,
   options?: OpenClawStateDatabaseCloseOptions,
@@ -639,15 +606,10 @@ export function closeOpenClawStateDatabaseByPathAsync(
   });
 }
 
-/**
- * Drain worker-held connections at one path while its native owner stays open.
- * In WAL mode every idle connection holds a shared lock, so native exclusion needs this.
- */
 export function closeOpenClawStateDatabaseWorkersByPathAsync(pathname: string): Promise<boolean> {
   return asyncResources.close(resolveDatabasePath({ path: pathname }), () => false);
 }
 
-/** Orderly lifecycle close; synchronous close remains native/exit cleanup only. */
 export async function closeOpenClawStateDatabaseAsync(
   options?: OpenClawStateDatabaseCloseOptions,
 ): Promise<void> {
@@ -657,7 +619,6 @@ export async function closeOpenClawStateDatabaseAsync(
   });
 }
 
-/** The Gateway stop owner joins admitted native reads before mandatory custody retirement. */
 export async function joinOpenClawStateDatabaseBorrowers(): Promise<void> {
   await Promise.all(
     stateDatabaseHandlesAt().map((database) =>
@@ -666,7 +627,6 @@ export async function joinOpenClawStateDatabaseBorrowers(): Promise<void> {
   );
 }
 
-/** Join native consumers and identity descriptors before transferring store custody. */
 export async function releaseOpenClawStateDatabaseCustody(): Promise<void> {
   await closeOpenClawStateDatabaseAsync();
   retireSqliteDatabaseDescriptorCustody();
@@ -679,21 +639,11 @@ export function isOpenClawStateDatabaseOpen(pathname?: string): boolean {
   return Array.from(cachedDatabases.values()).some((database) => database.db.isOpen);
 }
 
-/**
- * Close shared state handles and clear terminal failure latches for test isolation.
- * Worker retirement continues after return; await closeOpenClawStateDatabaseAsync()
- * before raw SQLite or file access to a database that workers have used.
- */
 export function closeOpenClawStateDatabaseForTest(): void {
   closeOpenClawStateDatabase();
   terminalOpenLatch.clearAll();
 }
 
-/**
- * Owners that register with this cache must serve only the published lifecycle.
- * Every runtime chunk shares that lifecycle; only a retired module generation
- * (a re-evaluated test graph whose detached work outlived its file) can differ.
- */
 export function assertPublishedOpenClawStateDatabaseLifecycle(): void {
   if (readGlobalSingleton(STATE_DATABASE_LIFECYCLE_KEY) !== stateDatabaseLifecycle) {
     throw new Error(
@@ -702,7 +652,6 @@ export function assertPublishedOpenClawStateDatabaseLifecycle(): void {
   }
 }
 
-/** Process-wide owner for cached shared-state handles and terminal open failures. */
 export const openClawStateDatabaseCache = {
   assertOpenClawStateDatabaseFreshOpenAllowedAtPath,
   assertOpenClawStateDatabaseOpenAllowed,
@@ -717,7 +666,6 @@ export const openClawStateDatabaseCache = {
   evictCachedOpenClawStateDatabase,
   evictOpenClawStateDatabaseAfterCorruption,
   getCachedOpenClawStateDatabase,
-  // Identity only: re-enter retained transaction custody before ordinary access admission.
   peekOpenClawStateDatabaseConnection: (pathname: string): EngineConnection | undefined =>
     cachedDatabases.get(resolveDatabasePath({ path: pathname }))?.db,
   withCachedOpenClawStateDatabase,
@@ -725,7 +673,6 @@ export const openClawStateDatabaseCache = {
   getOpenClawStateDatabaseIfOpenAtPath,
   getKnownOpenClawStateDatabaseIdentity: asyncResources.knownIdentity,
   isOpenClawStateDatabaseOpen,
-  /** Only the exact published, open owner carries canonical schema readiness. */
   isOpenClawStateDatabaseSchemaReady: (database: OpenClawStateDatabase): boolean =>
     cachedDatabases.get(database.path) === database && database.db.isOpen,
   publishOpenClawStateDatabase,
@@ -740,7 +687,6 @@ export const openClawStateDatabaseCache = {
   touchStateDatabase,
 };
 
-/** Offline removal drains local work and refuses an active native SQLite owner. */
 export async function prepareOpenClawStateDatabaseRemoval(
   pathname: string,
   assertOwnerCurrent: () => void,

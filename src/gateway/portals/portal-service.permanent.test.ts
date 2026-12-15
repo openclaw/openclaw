@@ -45,7 +45,6 @@ describe("permanent portals", () => {
     expect(warn).not.toHaveBeenCalled();
     await first.closeAll();
 
-    // A restarted Gateway reopens the same entry with a new bearer link.
     const second = makeService({ permanent }).service;
     startPermanent(second);
     await vi.waitFor(() => expect(second.list()).toHaveLength(1));
@@ -122,11 +121,9 @@ describe("permanent portals", () => {
     await service.close(`p${target.port}`);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(service.list()).toEqual([]);
-    // The Control UI lists it as closed so a person can reopen it without a restart.
     expect(service.listClosedPermanent()).toEqual([
       { name: "app", title: "App", port: target.port, description: "Notes" },
     ]);
-    // The direct listener is gone, so the copied link no longer reaches the app.
     await expect(requestText(url!)).rejects.toThrow("ECONNREFUSED");
     httpBindHosts.pop();
     await expect(service.open({ targetPort: target.port })).rejects.toThrow("listener must start");
@@ -135,6 +132,22 @@ describe("permanent portals", () => {
     const reopened = await service.open({ targetPort: target.port });
     expect(reopened).toMatchObject({ title: "App", permanent: { name: "app" } });
     expect(service.listClosedPermanent()).toEqual([]);
+  });
+
+  it("carries the config icon on open summaries and closed entries", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const icon = "data:image/svg+xml;base64,PHN2Zy8+";
+    const { service } = makeService({
+      permanent: { app: { port: target.port, title: "App", icon } },
+    });
+    startPermanent(service);
+    await vi.waitFor(() => expect(service.list()).toHaveLength(1));
+    expect(service.list()[0]?.permanent).toEqual({ name: "app", icon });
+    await service.close(`p${target.port}`);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(service.listClosedPermanent()).toEqual([
+      { name: "app", title: "App", port: target.port, icon },
+    ]);
   });
 
   it("does not mark agent-opened portals on other ports", async () => {

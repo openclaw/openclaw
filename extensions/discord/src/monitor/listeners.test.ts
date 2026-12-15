@@ -781,7 +781,6 @@ describe("DiscordPresenceListener", () => {
       expectWake();
       ready.resolve(policy);
       if (reset) {
-        // READY runs after policy resolution, before pending updates can resume.
         await ready.promise;
         listener.resetGatewaySession();
       }
@@ -879,7 +878,6 @@ describe("DiscordPresenceListener", () => {
       expectWake();
       expect(info).toHaveBeenCalledTimes(1);
 
-      // Post-window: replayed members stay marked online; a fresh transition emits.
       nowMs += 5 * 60 * 1000;
       await listener.online("replayed-1");
       expect(mocks.enqueueSessionEvent).not.toHaveBeenCalled();

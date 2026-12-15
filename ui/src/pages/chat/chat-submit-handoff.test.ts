@@ -206,7 +206,6 @@ describe("chat submission handoff", () => {
     await submitAcrossBrowserInput(host, async () => {
       history.resolve(idle);
       await loading;
-      // A later failed refresh retains the accepted startup session.
       await loadChatHistory(host, { deferBranches: true });
     });
     expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");

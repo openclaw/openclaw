@@ -9,7 +9,7 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12
 const PARTIAL_SUFFIX = new RegExp(`\\.partial-${UUID}$`, "u");
 const EXTRACT_NAME = new RegExp(`^\\.extract-${UUID}$`, "u");
 const DOWNLOAD_NAME = new RegExp(
-  `^\\.download-${UUID}-llama-b\\d+-bin-(?:(?:macos|ubuntu)-(?:arm64|x64)\\.tar\\.gz|win-(?:cpu-(?:arm64|x64)|cuda-\\d+\\.\\d+-x64)\\.zip)(?:\\.partial-${UUID})?$`,
+  `^\\.download-${UUID}-llama-b\\d+-bin-(?:(?:macos|ubuntu(?:-cuda-\\d+\\.\\d+)?)-(?:arm64|x64)\\.tar\\.gz|win-(?:cpu-(?:arm64|x64)|cuda-\\d+\\.\\d+-x64)\\.zip)(?:\\.partial-${UUID})?$`,
   "u",
 );
 
@@ -18,7 +18,6 @@ async function warnCleanup(file: string, error: unknown, signal?: AbortSignal): 
   if (error instanceof Error && "code" in error && error.code === "ENOENT") {
     return;
   }
-  // Keep logging out of the setup/doctor cold-load closure.
   const { createSubsystemLogger } = await import("openclaw/plugin-sdk/logging-core");
   createSubsystemLogger("llama-cpp").warn(
     `Could not clean up stale download ${file}: ${String(error)}`,
@@ -46,11 +45,6 @@ async function cleanupStaleEntries(
   match: (name: string) => "file" | "directory" | undefined,
   signal?: AbortSignal,
 ): Promise<void> {
-  // Installs are only serialized in-process. Keep anything modified in the last
-  // ten minutes: active downloads update their partial's mtime as they write.
-  // Extraction parents may be old while descendants are still being written,
-  // so require the entire tree to be idle. A >10-minute stalled writer may lose
-  // its staging files and need a retry; this deliberately is not resume support.
   signal?.throwIfAborted();
   const cutoff = Date.now() - STALE_DOWNLOAD_MS;
   try {
@@ -104,10 +98,11 @@ export async function cleanupLlamaCppSetupDownloads(
   cacheDir: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  // The configured cache may be shared. An arbitrary basename does not identify our download.
   const destinations = [
     DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE,
-    ...LLAMA_CPP_MODEL_RECIPES.map(({ artifact }) => artifact.fileName),
+    ...LLAMA_CPP_MODEL_RECIPES.flatMap(({ artifact, draft }) =>
+      draft ? [artifact.fileName, draft.artifact.fileName] : [artifact.fileName],
+    ),
     ...LLAMA_CPP_MEDIA_RECIPES.flatMap(({ model, projector }) => [
       model.fileName,
       projector.fileName,

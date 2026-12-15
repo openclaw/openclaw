@@ -282,9 +282,6 @@ async function openCardDetails(page: Page) {
   await page.getByRole("dialog", { name: card.title, exact: true }).waitFor();
 }
 
-// Production recipes: pages/plugins/{plugin-skills,plugin-overview,plugins-runtime},
-// pages/templates/creator-review, e2e/device-token-reconnect, pages/workboard/workboard.
-// Pairing, Goal, and memory fixtures follow their scoped owner tests and real UI actions.
 export const finalDialogScenes: Scene[] = [
   {
     ...plugin,
@@ -376,8 +373,6 @@ export const finalDialogScenes: Scene[] = [
       },
     },
     prepare: async (page) => {
-      // The creator route hands off to chat. Use the public SPA navigation entry,
-      // so the outer census does not wait for a route that intentionally redirects.
       await page.evaluate(
         (id) =>
           window.openclawControlUi!.navigate("templates", {
@@ -676,8 +671,6 @@ export const finalDialogScenes: Scene[] = [
       await page
         .locator('.chat-inline-approval [data-approval-id="retention-full-approval"]')
         .waitFor();
-      // app-shell-chrome listens on window; this documented event also exercises
-      // its lazy registration/replay path rather than mounting the renderer here.
       await page.evaluate(() => window.dispatchEvent(new CustomEvent("openclaw:approvals-open")));
       const modal = page.locator("openclaw-exec-approval openclaw-modal-dialog");
       await modal.locator(".exec-approval-modal-stack").waitFor();

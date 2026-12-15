@@ -11,22 +11,11 @@ export type MigrateCommonOptions = {
   plugins?: string[];
   verifyPluginApps?: boolean;
   json?: boolean;
-  // Suppress the formatted plan dump that `migrate plan` normally prints
-  // before any interactive selection. Used by onboarding flows that have
-  // already secured user consent and do not want to re-render the plan.
-  // The interactive selection picker and apply confirmation still run.
   suppressPlanLog?: boolean;
-  // Internal embedded migration source of truth. Standalone CLI callers should
-  // omit this so migration uses the current runtime config from disk.
   configOverride?: OpenClawConfig;
-  // Internal embedded mode for config patch items. Default CLI behavior persists
-  // patches when this is omitted; onboarding can request returned patch details.
   configPatchMode?: "return";
-  // Internal embedded target. Standalone CLI migrations use the configured default agent.
   targetAgentId?: string;
-  // Internal embedded scope. Providers may skip unrelated discovery when this is set.
   itemKinds?: string[];
-  // Exact item selection used by reviewed UI plans and the standalone CLI.
   itemIds?: string[];
 };
 
@@ -35,10 +24,8 @@ export type MigrateApplyOptions = MigrateCommonOptions & {
   noBackup?: boolean;
   force?: boolean;
   backupOutput?: string;
-  // Imports from the Gateway or onboarding: the process cwd is incidental.
   preferHomeBackupOutput?: boolean;
   preflightPlan?: MigrationPlan;
-  // Internal RPC mode: return item-level failures with recovery metadata.
   allowPartialResult?: boolean;
 };
 

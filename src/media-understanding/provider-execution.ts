@@ -1,4 +1,3 @@
-// Media provider credentials, availability, and per-attempt execution authority.
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -8,10 +7,12 @@ import {
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../agents/model-auth-markers.js";
 import {
   mergeModelProviderRequestOverrides,
+  mergeProviderRequestHeaders,
   sanitizeConfiguredModelProviderRequest,
   sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { parseSecretRef, type SecretInput } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -32,6 +33,29 @@ import type { AudioTranscriptionRequest, MediaUnderstandingCapability } from "./
 
 type ProviderRegistry = Map<string, MediaUnderstandingProvider>;
 
+export type ResolveModelBearerToken = (
+  token: SecretInput,
+  index: number,
+) => Promise<SecretInput | { localToken: string }>;
+
+export async function resolveAudioModelBearerEntry(
+  entry: MediaUnderstandingModelConfig,
+  index: number | undefined,
+  resolveToken?: ResolveModelBearerToken,
+) {
+  const auth = entry.request?.auth;
+  if (auth?.mode !== "authorization-bearer" || index === undefined || !resolveToken) {
+    return { requestEntry: entry, authEntry: entry };
+  }
+  const resolved = await resolveToken(auth.token, index);
+  const local = typeof resolved === "object" && "localToken" in resolved;
+  const requestEntry = {
+    ...entry,
+    request: { ...entry.request, auth: { ...auth, token: local ? resolved.localToken : resolved } },
+  };
+  return { requestEntry, authEntry: local ? requestEntry : entry };
+}
+
 export function resolveProviderRequestContext(params: {
   cfg: OpenClawConfig;
   entry: MediaUnderstandingModelConfig;
@@ -46,7 +70,6 @@ export function resolveProviderRequestContext(params: {
   const mergedHeaders: Record<string, string> = {};
   for (const headers of [providerConfig?.headers, params.config?.headers, params.entry.headers]) {
     for (const [key, value] of Object.entries(headers ?? {})) {
-      // Literal marker-shaped headers are valid here; discovery sanitizes its own headers.
       if (typeof value === "string") {
         mergedHeaders[key] = value;
       }
@@ -78,8 +101,6 @@ export async function hasProviderAuthAvailable(params: {
   agentDir?: string;
   workspaceDir?: string;
 }): Promise<boolean> {
-  // Literal config keys are cheap to detect; defer loading model-auth until
-  // profile/env discovery is actually needed.
   if (
     normalizeNullableString(
       findNormalizedProviderValue(params.cfg?.models?.providers, params.provider)?.apiKey,
@@ -146,8 +167,9 @@ export function executeProviderRequest<T>(
       });
 }
 
-/** Availability uses the same hooks, secrets, and credential owner as execution. */
 export async function isMediaModelEntryAvailable(params: {
+  configuredModelIndex?: number;
+  resolveModelBearerToken?: ResolveModelBearerToken;
   capability: MediaUnderstandingCapability;
   cfg: OpenClawConfig;
   agentDir?: string;
@@ -202,6 +224,8 @@ export async function isMediaModelEntryAvailable(params: {
 }
 
 export async function resolveProviderExecutionAuth(params: {
+  configuredModelIndex?: number;
+  resolveModelBearerToken?: ResolveModelBearerToken;
   capability: MediaUnderstandingCapability;
   cfg: OpenClawConfig;
   entry: MediaUnderstandingModelConfig;
@@ -225,7 +249,7 @@ export async function resolveProviderExecutionAuth(params: {
   const literalApiKey = normalizeNullableString(
     params.cfg.models?.providers?.[params.providerId]?.apiKey,
   );
-  if (literalApiKey) {
+  if (literalApiKey && !params.entry.profile) {
     return apiKeyAuth(literalApiKey, `models.providers.${params.providerId}.apiKey`);
   }
   const { isProviderAuthError, requireApiKey, resolveApiKeyForProviderCore } =
@@ -233,6 +257,7 @@ export async function resolveProviderExecutionAuth(params: {
   try {
     const auth = await resolveApiKeyForProviderCore({
       provider: params.providerId,
+      capability: params.capability,
       cfg: params.cfg,
       profileId: params.entry.profile,
       preferredProfile: params.entry.preferredProfile,
@@ -250,6 +275,35 @@ export async function resolveProviderExecutionAuth(params: {
       !isProviderAuthError(err, "missing-api-key")
     ) {
       throw err;
+    }
+    if (
+      params.providerId === "deepgram" &&
+      params.capability === "audio" &&
+      !params.entry.profile &&
+      params.entry.baseUrl?.trim() &&
+      params.entry.request?.auth?.mode === "authorization-bearer"
+    ) {
+      const { authEntry } = await resolveAudioModelBearerEntry(
+        params.entry,
+        params.configuredModelIndex,
+        params.resolveModelBearerToken,
+      );
+      const auth = authEntry.request?.auth;
+      const bearer =
+        auth?.mode === "authorization-bearer" ? normalizeNullableString(auth.token) : null;
+      if (bearer && !parseSecretRef(bearer)) {
+        const { headers } = resolveProviderRequestContext({
+          ...params,
+          entry: authEntry,
+          config: params.cfg.tools?.media?.audio,
+        });
+        const authorization = new Headers(mergeProviderRequestHeaders(headers)).get(
+          "authorization",
+        );
+        if (authorization === null || /^Bearer +(.+)$/i.exec(authorization)?.[1] === bearer) {
+          return { kind: "none", source: "request.auth" };
+        }
+      }
     }
     const context = {
       config: params.cfg,

@@ -11,12 +11,6 @@ import type { SessionEntry } from "../sessions/session-manager-types.js";
 export const SYSTEM_PROMPT_UPDATE_HEADER =
   "System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.";
 
-/**
- * A worker turn appends its prompt delta to its own user row (model-only text). A rebuild
- * already contains every delta, so rows before the newest rebuild stop replaying theirs and
- * the rebuilding request drops prompt-update rows. Both runtimes apply this, so a moved
- * session honors rebuilds. Other model-only text on the row stays.
- */
 export function retireUserRowPromptUpdates(
   messages: AgentMessage[],
   entries: readonly SessionEntry[],

@@ -19,10 +19,8 @@ import {
   resolvePrefix,
 } from "./store.js";
 
-// Publication writes no update ledger: a newer build must not write schema or repair rows in a store an older Gateway has open.
 export async function publishAppRelease(
   env: NodeJS.ProcessEnv = process.env,
-  /** The app's stable service executable, which replaces an older per-build one. */
   serviceRuntime?: string,
 ) {
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
@@ -38,7 +36,6 @@ export async function publishAppRelease(
     throw new Error(`Update ${lock.lock.runId} is already running.`);
   }
   try {
-    // Before conversion the service names its release; afterwards the launcher slot does.
     const serving =
       (await fs.realpath(path.join(prefix, "openclaw")).catch(() => null)) ??
       (await summarizeGatewayServiceLayout(await resolveGatewayService().readCommand(env)))
@@ -49,16 +46,14 @@ export async function publishAppRelease(
     let release = path.join(prefix, "releases", buildId, "openclaw");
     const target = path.relative(prefix, release);
     const inFlight = await readTrial(prefix);
-    if (inFlight && ["pending", "trial", "restoring"].includes(inFlight.phase)) {
-      if (inFlight.target !== target) {
-        throw new Error(`Update ${inFlight.runId} is already running.`);
-      }
-      // An interrupted handoff resumes its own trial; the app restarts the service again.
+    if (inFlight?.target === target && ["pending", "trial", "restoring"].includes(inFlight.phase)) {
       return inFlight;
     }
-    // A retry reuses the identical build it already published.
+    if (inFlight?.phase === "trial" || inFlight?.phase === "restoring") {
+      throw new Error(`Update ${inFlight.runId} is already running.`);
+    }
     if (!(await fs.stat(release).catch(() => null))) {
-      const staging = await allocateStaging({ kind: "package", id: buildId }, prefix);
+      const staging = await allocateStaging({ id: buildId }, prefix);
       const mode = fsConstants.COPYFILE_FICLONE;
       await fs.cp(root, staging.releaseRoot, { recursive: true, mode, verbatimSymlinks: true });
       release = await publishStaging(staging);

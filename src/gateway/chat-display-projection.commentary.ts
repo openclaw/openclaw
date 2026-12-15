@@ -70,8 +70,6 @@ export function projectAssistantCommentaryFallbacks(
   }> = [];
   const commentaryContent = new Set<unknown>();
   let projectedUnphasedText = false;
-  // The index joins nonblank display text blocks with a newline. Record the original
-  // line span before grouping, truncation, and stripping display directives.
   let nextLine = 0;
   let group: (typeof groups)[number] | undefined;
   for (const block of entry.content) {

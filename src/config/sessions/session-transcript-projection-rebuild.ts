@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   expressionBuilder,
   sql,
@@ -11,7 +10,6 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
-  iterateSqliteQuerySync,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
@@ -25,6 +23,7 @@ import {
   createSessionTranscriptFtsInserter,
   deleteSessionTranscriptFtsRowsInTransaction,
 } from "./session-transcript-fts.js";
+import { readTranscriptNavigation } from "./session-transcript-navigation.js";
 import {
   extractTranscriptIndexEntry,
   hasTranscriptMessage,
@@ -35,8 +34,10 @@ import {
   type SessionTranscriptProjectionCursor,
   type TranscriptIndexEntry,
 } from "./session-transcript-projection-append.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
-import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
+import {
+  iterateTranscriptPayloadRows,
+  transcriptEventReadBytesSql,
+} from "./session-transcript-read-bytes.js";
 import {
   transcriptEventDependencyNavigationSql,
   transcriptEventJsonSql,
@@ -116,8 +117,6 @@ export function projectionFactsColumns(db: EngineConnection) {
     /* kysely-allow-raw: the projection retains the exact stored byte count and JSONL separator. */ sql<number>`${transcriptEventReadBytesSql()} + 1`.as(
       "serialized_bytes",
     ),
-    // Eligibility is resolved by the existing JS branch owner. Capture the larger
-    // candidate set here, during its existing payload read, then narrow it below.
     /* kysely-allow-raw: malformed and deep legacy rows retain their prior read-time projection. */ sql<
       string | null
     >`CASE WHEN ${transcriptDependencyFactsProjectableSql(db, "transcript_events")}
@@ -153,7 +152,6 @@ function readCanonicalEventId(event: unknown): string | null {
   return event.id.trim() || null;
 }
 
-/** Streams projection payloads; only navigation metadata is retained for branch resolution. */
 export function visitSessionTranscriptProjection(
   db: EngineConnection,
   sessionId: string,
@@ -190,10 +188,15 @@ function readProjectionSource(
   if (!session) {
     return undefined;
   }
+  const payload = [
+    transcriptEventJsonSql(db).as("event_json"),
+    "created_at",
+    ...projectionFactsColumns(db),
+  ] as const;
   const query = kysely
     .selectFrom("transcript_events")
-    .select([transcriptEventJsonSql(db).as("event_json"), "seq", "created_at"])
-    .select(projectionFactsColumns(db))
+    .select("seq")
+    .select(payload)
     .where("session_id", "=", sessionId);
   const read = prepareSqliteQuerySync<number, InferResult<typeof query>[number]>(db, (parameter) =>
     query.where(
@@ -207,33 +210,34 @@ function readProjectionSource(
     transcriptGeneration: session.generation,
     transcriptUpdatedAt: session.transcript_updated_at,
     rows: (navigationOnly) =>
-      iterateSqliteQuerySync(
-        db,
-        (navigationOnly
-          ? query
-              .clearSelect()
-              .select([transcriptEventNavigationSql(db).as("event_json"), "seq", "created_at"])
-          : query
-        ).orderBy("seq", "asc"),
+      iterateTranscriptPayloadRows(db, sessionId, (page) =>
+        navigationOnly
+          ? page.select([transcriptEventNavigationSql(db).as("event_json"), "created_at"])
+          : page.select(payload),
       ),
     row: (seq) => read(seq).rows[0],
   };
 }
 
-function visitProjectionSource(
-  source: SessionTranscriptProjectionSource,
-  visitor: Parameters<typeof visitSessionTranscriptProjection>[2],
-): PreparedSessionTranscriptProjectionMetadata | undefined {
+export function selectSessionTranscriptProjectionReadSelection(
+  navigationRows: Iterable<{ event_json: string; seq: number }>,
+):
+  | {
+      sourceIndexedSeq: number;
+      visibleSeqs: number[] | undefined;
+      leafEventId: string | null;
+      sourceHasInvalidLeafControl: boolean;
+    }
+  | undefined {
   let sourceIndexedSeq = -1;
+  let sourceRowCount = 0;
   const tree = scanSessionTranscriptTree(
     (function* () {
-      for (const row of source.rows(true)) {
+      for (const row of navigationRows) {
         sourceIndexedSeq = row.seq;
-        const event: unknown = JSON.parse(row.event_json);
-        yield {
-          seq: row.seq,
-          ...(isRecord(event) ? projectTranscriptNavigationFields(event) : {}),
-        };
+        sourceRowCount += 1;
+        const navigation = readTranscriptNavigation(row.event_json);
+        yield { seq: row.seq, ...navigation };
       }
     })(),
   );
@@ -241,19 +245,41 @@ function visitProjectionSource(
     return undefined;
   }
   const visiblePath = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
+  return {
+    sourceIndexedSeq,
+    visibleSeqs:
+      visiblePath.length === 0
+        ? tree.hasLeafControl
+          ? []
+          : undefined
+        : visiblePath.length === sourceRowCount
+          ? undefined
+          : visiblePath.map((node) => node.entry.seq),
+    leafEventId: tree.appendParentId,
+    sourceHasInvalidLeafControl: tree.hasInvalidLeafControl,
+  };
+}
+
+function visitProjectionSource(
+  source: SessionTranscriptProjectionSource,
+  visitor: Parameters<typeof visitSessionTranscriptProjection>[2],
+): PreparedSessionTranscriptProjectionMetadata | undefined {
+  const selection = selectSessionTranscriptProjectionReadSelection(source.rows(true));
+  if (!selection) {
+    return undefined;
+  }
+  const visibleSeqs = selection.visibleSeqs;
   const rows =
-    visiblePath.length > 0
-      ? (function* () {
-          for (const node of visiblePath) {
-            const row = source.row(node.entry.seq);
+    visibleSeqs === undefined
+      ? source.rows()
+      : (function* () {
+          for (const seq of visibleSeqs) {
+            const row = source.row(seq);
             if (row) {
               yield row;
             }
           }
-        })()
-      : tree.hasLeafControl
-        ? []
-        : source.rows();
+        })();
   let activeEventCount = 0;
   let activeMessageCount = 0;
   for (const row of rows) {
@@ -278,10 +304,10 @@ function visitProjectionSource(
   return {
     activeEventCount,
     activeMessageCount,
-    leafEventId: tree.appendParentId,
+    leafEventId: selection.leafEventId,
     sessionId: source.sessionId,
-    sourceHasInvalidLeafControl: tree.hasInvalidLeafControl,
-    sourceIndexedSeq,
+    sourceHasInvalidLeafControl: selection.sourceHasInvalidLeafControl,
+    sourceIndexedSeq: selection.sourceIndexedSeq,
     sourceTranscriptGeneration: source.transcriptGeneration,
     sourceTranscriptUpdatedAt: source.transcriptUpdatedAt,
   };
@@ -302,10 +328,6 @@ export function prepareProjectionSource(
   return {
     ...metadata,
     activeRows,
-    // Keep only source positions through planning. Each point read finishes before
-    // yielding, so backpressure retains neither decoded history nor a WAL snapshot.
-    // A rewrite during streaming is rejected by the existing final source guard;
-    // incomplete derived rows remain dirty and are rebuilt on the next attempt.
     ftsRows: (function* () {
       for (const seq of ftsEventSeqs) {
         const row = source.row(seq);
@@ -320,7 +342,6 @@ export function prepareProjectionSource(
   };
 }
 
-/** Reads and resolves one projection on a worker-owned SQLite snapshot. */
 export function prepareSessionTranscriptProjection(
   db: EngineConnection,
   sessionId: string,
@@ -405,7 +426,6 @@ function projectionTailFitsCatchUpBounds(
   );
 }
 
-/** Claims projection work; finalization validates its source before publishing. */
 export function claimPreparedSessionTranscriptProjectionInTransaction(
   db: EngineConnection,
   plan: PreparedSessionTranscriptProjectionMetadata,
@@ -452,7 +472,6 @@ export function claimPreparedSessionTranscriptProjectionInTransaction(
   return Number(result.numAffectedRows ?? 0n) > 0;
 }
 
-// A foreground repoint can retire a rebuild between any two chunk transactions.
 function projectionClaim(db: EngineConnection, sessionId: string, claimId: number) {
   return expressionBuilder().exists(
     getProjectionKysely(db)
@@ -464,13 +483,11 @@ function projectionClaim(db: EngineConnection, sessionId: string, claimId: numbe
   );
 }
 
-/** Deletes old rows in bounded rowid batches for the active rebuild. */
 export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
   db: EngineConnection,
   params: { claimId: number; maxRowsPerTable: number; sessionId: string },
 ): ProjectionDeleteChunkResult {
   const claim = projectionClaim(db, params.sessionId, params.claimId);
-  // Active rows use their session index; FTS deletion uses its indexed identity owner.
   const kysely = getProjectionKysely(db);
   const identity = isPostgresSqlConnection(db) ? "event_seq" : "rowid";
   const active = Number(
@@ -502,7 +519,6 @@ export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
   };
 }
 
-/** Appends one bounded projection chunk for the active rebuild. */
 export function appendPreparedSessionTranscriptProjectionChunkInTransaction(
   db: EngineConnection,
   params: {
@@ -569,7 +585,6 @@ function insertPreparedSessionTranscriptProjectionRows(
     createSessionTranscriptActiveFactsInserter(db, params.sessionId)(activeRows);
   }
   if (params.ftsRows && params.ftsRows.length > 0) {
-    // A successful active-row insert already admitted this transaction.
     const insertFts = createSessionTranscriptFtsInserter(
       db,
       params.sessionId,
@@ -647,7 +662,6 @@ function prepareProjectionTailCatchUp(
   };
 }
 
-/** Publishes one current snapshot, catching up a bounded append-only tail. */
 export function finalizePreparedSessionTranscriptProjectionInTransaction(
   db: EngineConnection,
   plan: PreparedSessionTranscriptProjectionMetadata,

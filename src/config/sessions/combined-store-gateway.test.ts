@@ -3,10 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, vi } from "vitest";
 import { retainSessionListForegroundWork } from "../../gateway/session-projection-work.js";
-import {
-  clearStoredSessionRowTranscriptForTest,
-  observeSessionRowBackfill,
-} from "../../gateway/session-row-backfill.test-support.js";
+import { clearStoredSessionRowTranscriptForTest } from "../../gateway/session-row-backfill.test-support.js";
 import {
   createSessionRowProjection,
   type SessionRowProjection,
@@ -331,15 +328,11 @@ it("projects shared rows under their logical owner while retaining the physical 
     sessionId: "session-global",
   });
 
-  const releaseBackfill = retainSessionListForegroundWork();
   await withResidentRows(cfg, async (projection, list) => {
     const query = { key: "global", agentId: "ops", storePath };
-    expect(
-      projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview,
-    ).toBeUndefined();
-    const backfilled = observeSessionRowBackfill(["global"], projection);
-    releaseBackfill();
-    await backfilled;
+    expect(projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview).toBe(
+      preview,
+    );
     for (const configuredAgentsOnly of [false, true]) {
       const ownerPreserving = loadCombinedStore(cfg, {
         configuredAgentsOnly,
@@ -383,7 +376,7 @@ it("projects shared rows under their logical owner while retaining the physical 
       const combined = loadCombinedStore(cfg, { agentId });
       expect(Object.keys(combined.store).toSorted()).toEqual([...keys].toSorted());
     }
-  }).finally(releaseBackfill);
+  });
 });
 
 it.for([false, true])(
@@ -565,7 +558,6 @@ it.for([false, true])(
     write("main", mainSession, "retired-main");
     write("ops", "global", "ops-global", lineage(mainSession));
 
-    // Repeat the configured-only load to exercise the prepared target snapshot.
     for (const configuredAgentsOnly of [false, true, true]) {
       const combined = loadCombinedStore(cfg, { configuredAgentsOnly });
       if (configuredAgentsOnly) {

@@ -26,7 +26,6 @@ const record: PluginCompatRecord = {
   diagnostics: [],
 };
 
-// Protect the public compatibility window independently of compiler setup and budget accounting.
 describe("shipped Plugin SDK removal authorization", () => {
   it("reports both missing entrypoints and missing named exports", () => {
     expect(evaluatePluginSdkShippedSurface(inventory, new Map(), [], now)).toEqual([

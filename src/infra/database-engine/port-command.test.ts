@@ -272,7 +272,6 @@ it("inspects without writing and refuses changed canonical SQLite data", async (
   await fs.copyFile(sourcePath, targetPath);
   assert(inspected.verification);
   expect(inspected.verification.digest).toBe("typed-v1");
-  // A receipt recorded before typed row digests omits the digest id.
   const { catalog: _catalog, ...legacy } = await (async () => {
     using db = openNodeSqliteDatabase(targetPath, { readOnly: true });
     const descriptor = await loadDatabasePortDescriptor("workboard");
@@ -325,7 +324,6 @@ it("stages a private image against a source proof recorded before typed row dige
     );
   const targetPath = path.join(directory, "staged.sqlite");
   const staged = await stage(targetPath);
-  // The receipt keeps the recorded digest, so later verify steps check it the same way.
   expect(staged.verification).toEqual(legacy);
   await expect(
     runDatabasePortTask(
@@ -340,7 +338,6 @@ it("stages a private image against a source proof recorded before typed row dige
       scope,
     ),
   ).resolves.toBeUndefined();
-  // A resumed stage reuses the verified target with the same legacy proof.
   await expect(stage(targetPath)).resolves.toMatchObject({ verification: legacy });
   {
     using changed = openNodeSqliteDatabase(sourcePath);

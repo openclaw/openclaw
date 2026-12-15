@@ -1,7 +1,6 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-// Source Gateway owners and compiled SDK claims share cleanup custody and error identity.
 export const PluginRuntimeCloseRetainedError = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginRuntimeCloseRetainedError"),
   () =>
@@ -18,7 +17,6 @@ export const PluginRuntimeCloseRetainedError = resolveGlobalSingleton(
 
 export type PluginRuntimeCloseRetainedError = InstanceType<typeof PluginRuntimeCloseRetainedError>;
 
-/** The resource owner finished cleanup and returned callback failures for observation. */
 export const PluginRuntimeCloseCompletedError = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginRuntimeCloseCompletedError"),
   () => class CompletedRuntimeError extends AggregateError {},

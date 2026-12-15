@@ -9,7 +9,10 @@ import type { ProviderDecisionOutcome } from "../../../decisions/provider-outcom
 import type { DecisionProviderV1 } from "../../../decisions/provider-types.js";
 import { registered } from "../../../decisions/runtime.test-support.js";
 import * as operatorInvocation from "../../../gateway/operator-invocation-authority.js";
+import { createHookRunner } from "../../../plugins/hooks.js";
 import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtures.js";
+import { createOwnershipRecord } from "../../../plugins/registry-ownership.test-support.js";
+import { createTestPluginRegistry } from "../../../plugins/registry-runtime.test-helpers.js";
 import { resetPluginRuntimeStateForTest } from "../../../plugins/runtime.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
@@ -166,7 +169,6 @@ async function fixture(
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       toolResultMaxChars: 4000,
       toolResultAggregateMaxChars: 8000,
-      transcriptLeafId: null,
       trajectoryRecorder: null,
       onFinalPromptText: () => {},
       assertHostActive: assembly.assertHostActive,
@@ -177,6 +179,30 @@ async function fixture(
 }
 
 describe("prompt assembly with registered Decision runtime", () => {
+  it.each([true, "after-prefilter"] as const)(
+    "preserves required actions and filters optional recall on a resumed turn (%s)",
+    async (mode) => {
+      const builder = createTestPluginRegistry();
+      const record = createOwnershipRecord("recall", { origin: "bundled" });
+      builder.registry.plugins.push(record);
+      const api = builder.createApi(record, { config: {} });
+      const seen: (boolean | undefined)[] = [];
+      api.on(
+        "before_prompt_build",
+        (_event, ctx) => {
+          seen.push(ctx.toolAuthority?.allows("inspect_file"));
+        },
+        { requiresToolAuthority: mode },
+      );
+      const f = await fixture(config(), "structured", "main", createHookRunner(builder.registry));
+      f.call.mockResolvedValue(result(0.1));
+      captureRequests(() => "Hello.");
+      await f.session.prompt("Hello.");
+      await f.assemble({ prompt: "Thanks.", toolAuthorityFingerprint: "turn-policy" });
+      expect(f.call).toHaveBeenCalledTimes(mode === true ? 0 : 1);
+      expect(seen).toEqual([mode === true]);
+    },
+  );
   it.each([false, true])(
     "evaluates tools after an empty host surface (client-only=%s)",
     async (clientOnly) => {
@@ -266,7 +292,6 @@ describe("prompt assembly with registered Decision runtime", () => {
     if (change === "opt-out") {
       await pending;
       expect(f.policy.current.tools.map((tool) => tool.name)).toEqual(["message"]);
-      // The admitted evaluation survives, but a later turn must not invoke it.
       await f.assemble({ config: config(false) });
       expect(call).toHaveBeenCalledTimes(1);
     } else {

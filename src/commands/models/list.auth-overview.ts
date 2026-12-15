@@ -5,12 +5,12 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { colorize, theme } from "../../../packages/terminal-core/src/theme.js";
 import {
-  formatAutoRefreshExpiry,
+  formatOAuthSignInDeadline,
   formatRemainingShort,
   type AuthHealthSummary,
 } from "../../agents/auth-health.js";
 import { formatAuthProfileOAuthLabel } from "../../agents/auth-profiles/display.js";
-import { resolveAuthStorePathForDisplay } from "../../agents/auth-profiles/paths.js";
+import { resolveAuthStorePathForDisplayAsync } from "../../agents/auth-profiles/paths.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import { listProfilesForProvider } from "../../agents/auth-profiles/profiles.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
@@ -32,28 +32,21 @@ import { maskApiKey } from "../../security/secret-mask.js";
 import { shortenHomePath } from "../../utils.js";
 import type { ProviderAuthOverview } from "./list.types.js";
 
-/**
- * Count-first wording on purpose: `token=1`/`api_key=0` would match the console
- * secret redactor's key=value patterns and get masked into garbled output.
- */
 export function formatProviderAuthProfileCounts(
   profiles: Pick<ProviderAuthOverview["profiles"], "count" | "oauth" | "token" | "apiKey">,
 ): string {
   return `${profiles.count} (${profiles.oauth} oauth, ${profiles.token} token, ${profiles.apiKey} api-key)`;
 }
 
-export async function formatAuthProfileStatus(
+export function formatAuthProfileStatus(
   profile: AuthHealthSummary["profiles"][number],
-  store: AuthProfileStore,
-  cfg: OpenClawConfig,
   rich: boolean,
-): Promise<string> {
+): string {
   if (profile.reasonCode === "refresh_failed") {
     return colorize(rich, theme.error, "OAuth refresh failed. Sign in again.");
   }
-  const refreshExpiry = await formatAutoRefreshExpiry(profile, store, cfg);
-  if (refreshExpiry) {
-    return colorize(rich, theme.warn, refreshExpiry);
+  if (profile.type === "oauth" && profile.status === "expired") {
+    return colorize(rich, theme.error, "Sign-in expired. Sign in again.");
   }
   if (profile.status === "static") {
     return colorize(rich, theme.muted, "static");
@@ -69,10 +62,42 @@ export async function formatAuthProfileStatus(
     tone[profile.status],
     profile.status === "missing" ? "unknown" : profile.status,
   );
-  const expiry = profile.expiresAt
-    ? `expires in ${formatRemainingShort(profile.remainingMs)}`
-    : "expires unknown";
+  const deadline = formatOAuthSignInDeadline(profile);
+  if (deadline) {
+    return `${status} ${deadline}`;
+  }
+  const expiry =
+    profile.type === "oauth" && profile.status === "ok"
+      ? "(auto-refresh configured)"
+      : profile.expiresAt
+        ? `expires in ${formatRemainingShort(profile.remainingMs)}`
+        : "expires unknown";
   return `${status} ${expiry}`;
+}
+
+export async function collectProviderAuthOverviews(
+  providers: readonly string[],
+  params: Omit<Parameters<typeof resolveProviderAuthOverview>[0], "provider" | "syntheticAuth"> & {
+    syntheticAuthByProvider: ReadonlyMap<string, { value: string; source: string }>;
+  },
+): Promise<ProviderAuthOverview[]> {
+  const { syntheticAuthByProvider, ...shared } = params;
+  const overviews = await Promise.all(
+    providers.map((provider) =>
+      resolveProviderAuthOverview({
+        ...shared,
+        provider,
+        syntheticAuth: syntheticAuthByProvider.get(provider),
+      }),
+    ),
+  );
+  return overviews.filter(
+    (entry) =>
+      entry.profiles.count > 0 ||
+      Boolean(entry.env) ||
+      Boolean(entry.modelsJson) ||
+      Boolean(entry.syntheticAuth),
+  );
 }
 
 function formatMarkerOrSecret(value: string): string {
@@ -81,7 +106,7 @@ function formatMarkerOrSecret(value: string): string {
     : maskApiKey(value);
 }
 
-export function resolveProviderAuthOverview(params: {
+export async function resolveProviderAuthOverview(params: {
   provider: string;
   cfg: OpenClawConfig;
   store: AuthProfileStore;
@@ -92,7 +117,7 @@ export function resolveProviderAuthOverview(params: {
   aliasMap?: Readonly<Record<string, string>>;
   envCandidateMap?: Readonly<Record<string, readonly string[]>>;
   authEvidenceMap?: Readonly<Record<string, readonly ProviderAuthEvidence[]>>;
-}): ProviderAuthOverview {
+}): Promise<ProviderAuthOverview> {
   const { provider, cfg, store } = params;
   const now = Date.now();
   const profiles = listProfilesForProvider(store, provider);
@@ -166,7 +191,7 @@ export function resolveProviderAuthOverview(params: {
   const usableCustomKey = resolveUsableCustomProviderApiKey({ cfg, provider });
   const providerApiKeyRef = resolveProviderConfigSecretInput(cfg, provider).ref;
 
-  const effective: ProviderAuthOverview["effective"] = (() => {
+  const effective: ProviderAuthOverview["effective"] = await (async () => {
     if (providerApiKeyRef) {
       if (
         providerApiKeyRef.source !== "env" &&
@@ -181,7 +206,6 @@ export function resolveProviderAuthOverview(params: {
         ? { kind: "env", detail: maskApiKey(usableCustomKey.apiKey) }
         : { kind: "models.json", detail: formatMarkerOrSecret(usableCustomKey.apiKey) };
     }
-    // Inference sends an explicit api-key provider's own key before stored profiles.
     const providerEntryKey = resolveProviderEntryApiKeyProfileReference({ cfg, provider, store });
     if (
       providerEntryKey.kind === "literal" &&
@@ -193,7 +217,7 @@ export function resolveProviderAuthOverview(params: {
       return {
         kind: "profiles",
         detail: shortenHomePath(
-          resolveAuthStorePathForDisplay(
+          await resolveAuthStorePathForDisplayAsync(
             (() => {
               const agentDir = params.agentDir;
               if (!agentDir || profiles.length === 0) {
@@ -249,9 +273,6 @@ export function resolveProviderAuthOverview(params: {
           },
         }
       : {}),
-    // Re-project instead of passing the caller's object through: status callers
-    // hand richer runtime shapes that also carry the raw synthetic credential,
-    // and structural typing would let it leak into `--json` output verbatim.
     ...(params.syntheticAuth
       ? {
           syntheticAuth: {

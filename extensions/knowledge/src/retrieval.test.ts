@@ -58,10 +58,8 @@ async function fixture() {
     await writeFile(target, `---\n${stringify(envelope)}---\n${body}`);
     return target;
   }
-  // What agent tools see: the service behind the lean tool-result adapter.
   const agent: any = leanToolResults(service);
   return {
-    // Total keyword hits and exact-lookup outcome for the current owner audience.
     total: async (input: any) => (await service.grep(input, owner)).total,
     outcome: async (input: any) => (await service.lookup(input, owner)).outcome,
     root,
@@ -170,7 +168,7 @@ it("scope isolates results, counts, exact identity, snippets, corpus statistics 
   await f.put("shared_first", "Comet", "shared text", {}, shared);
   await f.put("shared_second", "Other", "comet tail", {}, shared);
   await f.put("private_record", "PRIVATE SENTINEL", "comet ".repeat(1000));
-  await f.service.grep({ query: "comet" }, f.owner); // private projection exists
+  await f.service.grep({ query: "comet" }, f.owner);
   f.group();
   const before = await f.service.grep({ query: "comet" }, f.owner);
   await f.put("private_second", "PRIVATE SECOND", "comet ".repeat(2000));
@@ -225,7 +223,6 @@ it("observed withdrawals persist across stale-file reappearance, restart and pro
   await f.put("dependent_one", "Derived prose", "secretword", { dependencies: ["withdrawn_one"] });
   expect(await f.total({ query: "secretword" })).toBe(2);
   await writeFile(target, stale.replace("lifecycle: active", "lifecycle: withdrawn"));
-  // Any normal scoped scan records the operational safeguard, not only search.
   await f.service.records_detail({}, f.owner);
   await writeFile(target, stale);
   f.store.withDatabase((db) => {
@@ -288,7 +285,6 @@ it("failed index updates return unavailable, not empty/stale; exact lookup and l
   expect(await f.total({ query: "oldword" })).toBe(0);
 });
 
-// Manifest identity mismatch after a cached index is covered by the restored-generation case below.
 it("revoked authority rejects retrieval without cached fallback", async () => {
   const f = await fixture();
   await f.put("private_record", "PRIVATE SENTINEL", "secretword");
@@ -341,7 +337,6 @@ it("bounded contextual snippets have truthful original Markdown lines", async ()
       .includes(snippet.text),
   ).toBeTruthy();
   expect(Check(contract.operations.grep.output, result)).toBeTruthy();
-  // Agent calls default to compact hits whose short snippet still keeps the match.
   const compact = (await f.agent.grep({ query: "rareword" }, f.owner)).hits[0]!;
   expect(Object.keys(compact).toSorted(defaultOrder)).toStrictEqual([
     "hash",
@@ -352,7 +347,6 @@ it("bounded contextual snippets have truthful original Markdown lines", async ()
     "type",
   ]);
   expect(compact.snippet).toMatch(/rareword/);
-  // The cut never splits the emoji tail's surrogate pairs.
   expect(compact.snippet.length <= COMPACT_SNIPPET_CHARS).toBeTruthy();
   expect(compact.snippet.isWellFormed()).toBe(true);
 });
@@ -382,17 +376,14 @@ it("FTS operators are literal words, malformed/oversized input is rejected, Unic
 
 it("keyword search matches canonically equivalent Unicode spellings without rewriting stored text", async () => {
   const f = await fixture();
-  const composed = "\u03AC\u03BB\u03C6\u03B1"; // άλφα, NFC (U+03AC)
-  const decomposed = "\u03B1\u0301\u03BB\u03C6\u03B1"; // άλφα, NFD (U+03B1 U+0301)
-  const unaccented = "\u03B1\u03BB\u03C6\u03B1"; // αλφα
+  const composed = "\u03AC\u03BB\u03C6\u03B1";
+  const decomposed = "\u03B1\u0301\u03BB\u03C6\u03B1";
+  const unaccented = "\u03B1\u03BB\u03C6\u03B1";
 
   const nfcPath = await f.put("nfc_note", "Greek", `The word ${composed} is saved composed.`);
   const nfdPath = await f.put("nfd_note", "Greek", `The word ${decomposed} is decomposed.`);
   await f.put("plain_note", "Greek", `The word ${unaccented} is unaccented.`);
 
-  // Capture full records (body, hash, revision) through the real service
-  // record_detail API before searching; a query that rewrote stored text would
-  // change these fields.
   const recordOf = async (id: string) => (await f.service.record_detail({ id }, f.owner)).record!;
   const fields = (record: any) => ({
     body: record.body,
@@ -409,25 +400,16 @@ it("keyword search matches canonically equivalent Unicode spellings without rewr
     before[id] = await recordOf(id);
   }
 
-  // The service grep already returns full hits (snippets and citations); the
-  // compact projection is only produced by the agent surface.
   const fullComposed = await f.service.grep({ query: composed }, f.owner);
   const fullDecomposed = await f.service.grep({ query: decomposed }, f.owner);
   const sorted = (result: any) => ids(result).toSorted();
   const byComposed = sorted(fullComposed);
   const byDecomposed = sorted(fullDecomposed);
-  // Red on the base: the composed query found only the composed note. Canonically
-  // equivalent spellings must retrieve the same records, in either direction.
   expect(byComposed).toStrictEqual(byDecomposed);
   expect(byComposed).toContain("nfc_note");
   expect(byComposed).toContain("nfd_note");
-  // No broad accent folding: an unaccented query is a separate feature and must
-  // not reach the composed accented note.
   expect(sorted(await f.service.grep({ query: unaccented }, f.owner))).not.toContain("nfc_note");
 
-  // Every full hit's snippet offsets slice the exact original record body (the
-  // bounded-snippet contract: snippet.text === body.slice(start, end)) and identify
-  // the canonical word each note authored, in its own verbatim normalization.
   for (const result of [fullComposed, fullDecomposed]) {
     for (const hit of result.hits) {
       const { word, otherSpelling } = canonicalWords[hit.record.id]!;
@@ -440,43 +422,30 @@ it("keyword search matches canonically equivalent Unicode spellings without rewr
     }
   }
 
-  // Re-read the authored notes after searching: body, hash and revision of both the
-  // NFC- and NFD-authored records are unchanged by either canonical search.
   expect(fields(await recordOf("nfc_note"))).toStrictEqual(fields(before.nfc_note));
   expect(fields(await recordOf("nfd_note"))).toStrictEqual(fields(before.nfd_note));
 
-  // Stored text stays verbatim, in its authored normalization.
   const nfcRaw = await readFile(nfcPath, "utf8"),
     nfdRaw = await readFile(nfdPath, "utf8");
   expect(nfcRaw).toContain(composed);
   expect(nfdRaw).toContain(decomposed);
   expect(nfdRaw).not.toContain(composed);
 
-  // A partially normalized Hangul token (neither fully NFC nor fully NFD) must
-  // still match through its original literal spelling: the unchanged index holds
-  // exactly the authored term, and replacing it with a canonical spelling would
-  // lose an existing exact match.
-  const mixed = "\uAC00\u1102\u1161"; // 가나: U+AC00 U+1102 U+1161
-  const nfcHangul = mixed.normalize("NFC"); // 가나
-  const nfdHangul = mixed.normalize("NFD"); // 가나
+  const mixed = "\uAC00\u1102\u1161";
+  const nfcHangul = mixed.normalize("NFC");
+  const nfdHangul = mixed.normalize("NFD");
   await f.put("hangul_note", "Hangul", `Saved verbatim: ${mixed}.`);
   await f.put("hangul_nfc_note", "Hangul", `Saved composed: ${nfcHangul}.`);
   const fullHangul = await f.service.grep({ query: mixed }, f.owner);
   expect(sorted(fullHangul)).toStrictEqual(["hangul_nfc_note", "hangul_note"]);
-  // The hit cites the record's own spelling, not a canonical replacement.
   const hangulHit = fullHangul.hits.find((h) => h.record.id === "hangul_note");
   expect(hangulHit!.snippet.text).toContain(mixed);
-  // Canonical query directions of the same word stay equivalent; both reach the
-  // composed note, and only the literal query reaches the mixed stored token.
   expect(sorted(await f.service.grep({ query: nfcHangul }, f.owner))).toStrictEqual(
     sorted(await f.service.grep({ query: nfdHangul }, f.owner)),
   );
   expect(sorted(await f.service.grep({ query: nfcHangul }, f.owner))).toContain("hangul_nfc_note");
 
-  // The reported multi-token regression: a query mixing NFC and NFD across its
-  // words must still match the record storing exactly that mixed spelling; the
-  // whole-query canonical alternatives alone would drop the literal form.
-  const betaDecomposed = "\u03B2\u03B7\u0301\u03C4\u03B1"; // βήτα, NFD (U+03B7 U+0301)
+  const betaDecomposed = "\u03B2\u03B7\u0301\u03C4\u03B1";
   await f.put("mixed_greek_note", "Mixed", `${composed} ${betaDecomposed} reported verbatim.`);
   const mixedGreekQuery = `${composed} ${betaDecomposed}`;
   expect(sorted(await f.service.grep({ query: mixedGreekQuery }, f.owner))).toStrictEqual([
@@ -485,20 +454,10 @@ it("keyword search matches canonically equivalent Unicode spellings without rewr
   expect(
     sorted(await f.service.grep({ query: mixedGreekQuery, mode: "phrase" }, f.owner)),
   ).toStrictEqual(["mixed_greek_note"]);
-  // In any mode the mixed query reaches every row through its own word: each
-  // word's spelling group matches independently. The mixed record and both
-  // uniformly spelled άλφα notes surface; the unaccented note surfaces through
-  // the decomposed alternative (its combining marks fold away, the composed
-  // token does not), which the composed alternative alone would never reach.
   expect(
     sorted(await f.service.grep({ query: mixedGreekQuery, mode: "any" }, f.owner)),
   ).toStrictEqual(["mixed_greek_note", "nfc_note", "nfd_note", "plain_note"]);
 
-  // A uniformly spelled query must reach the mixed record word by word: per-word
-  // spelling alternatives in all/any modes match each word in any canonical form,
-  // so the same row is found from every spelling of the query. Phrase mode stays
-  // whole-phrase (documented accepted gap): a uniformly spelled phrase cannot
-  // match a record mixing NFC and NFD across its words.
   const uniformGreekQuery = `${composed} ${betaDecomposed.normalize("NFC")}`;
   expect(sorted(await f.service.grep({ query: uniformGreekQuery }, f.owner))).toStrictEqual([
     "mixed_greek_note",
@@ -525,7 +484,6 @@ it("ranking preserves pagination and scope without rereading the filtered corpus
   expect(next.nextOffset).toBe(null);
   expect(next.index.snapshot).toBe(first.index.snapshot);
   expect(next.freshness.indexedAt).toBe(first.freshness.indexedAt);
-  // Agent calls that omit limit get the agent page size, not the storage default.
   const agentPage = await f.agent.grep({ query: "haystack" }, f.owner);
   expect(agentPage.hits.length).toBe(10);
   expect(agentPage.nextOffset).toBe(10);
@@ -627,7 +585,6 @@ it("editing a legacy page removes approval metadata through journaled publicatio
     await service.record_detail({ id: previous!.id, view: "raw", includeMetadata: true }, f.owner)
   ).record;
   expect(current!.raw).not.toMatch(/acceptance:/);
-  // Authored metadata keys outside the contract survive the edit.
   const metadata: Record<string, unknown> = current!.metadata!;
   expect(metadata.custom_note).toBe("Preserve me");
   expect(current!.revision).toBe(previous!.revision + 1);
@@ -681,7 +638,6 @@ it("English inflections match, and a store indexed with the old tokenizer rebuil
   const data = await storage.run(plainAccess(), (vault) => vault.scan());
   const suffix = digest("test");
   f.store.withDatabase((db) => {
-    // Unstemmed tables under the earlier names are dropped, not mixed in.
     db.exec(
       `CREATE VIRTUAL TABLE keyword_fts_v1_${suffix} USING fts5(id UNINDEXED, title, aliases, body, tokenize='unicode61 remove_diacritics 2')`,
     );
@@ -712,8 +668,6 @@ it("re-upgrade reconciles both retained indexes after a v1 search advances their
   await f.put("added_note", "Current", "daffodil");
   await f.put("earlier_note", "Superseded", "saffron", superseded("added_note"));
   const after = await scan();
-  // Persist the checkpoint a v1 writer leaves on rollback. Its fingerprint covers
-  // the new records but not the tokenizer, and its writes never touch v2 rows.
   const stamp = (r: (typeof after.records)[number]) => [r.id, r.path, r.hash, r.revision];
   const v1Snapshot = digest(
     JSON.stringify([
@@ -748,7 +702,6 @@ it("an index built before row tracking is repopulated, never left empty and read
   const f = await fixture();
   await f.put("upgrade_note_1", "Upgrade sentinel", "lanternword body");
   expect(await f.total({ query: "lanternword" })).toBe(1);
-  // Simulate the previous version: FTS rows and a matching state row, no tracking table.
   f.store.withDatabase((db) => {
     for (const { name } of db
       .prepare("SELECT name FROM sqlite_master WHERE name LIKE 'keyword_rows_v2_%'")
@@ -761,17 +714,14 @@ it("an index built before row tracking is repopulated, never left empty and read
 
 it("an active search follows superseded wording to the current replacement after direct matches", async () => {
   const f = await fixture();
-  // v1 → v2 → v3: only v1 holds the query's words; v3 is current.
   await f.put("pilot_v1", "Pilot plan", "Pilot starts at the Harbor plot.\n", {
     ...superseded("pilot_v2"),
     revision: 3,
   });
   await f.put("pilot_v2", "Pilot plan", "Pilot pushed back a month.\n", superseded("pilot_v3"));
   await f.put("pilot_v3", "Pilot plan", "Moved to June after the soil test.\n", { tags: ["kept"] });
-  // Already a direct match: listed once, as the direct hit.
   await f.put("venue_v1", "Venue", "Harbor plot boathouse.\n", superseded("venue_v2"));
   await f.put("venue_v2", "Venue", "Harbor plot library annex.\n");
-  // Chains ending in a withdrawn record or looping never surface a record.
   await f.put("gone_old", "Gone", "Harbor plot shed.\n", superseded("gone_new"));
   await f.put("gone_new", "Gone", "Withdrawn.\n", { lifecycle: "withdrawn" });
   await f.put("loop_one", "Loop", "Harbor plot loop.\n", superseded("loop_two"));
@@ -796,11 +746,8 @@ it("an active search follows superseded wording to the current replacement after
   expect(Check(contract.operations.grep.output, compact)).toBeTruthy();
   expect(compact.hits[1]!.via).toStrictEqual({ id: "pilot_v1", revision: 3 });
 
-  // Pagination spans direct and followed hits as one list.
   const second = await f.service.grep({ query: "harbor plot", offset: 1, limit: 1 }, f.owner);
   expect([ids(second), second.total, second.nextOffset]).toStrictEqual([["pilot_v3"], 2, null]);
-  // Filters apply to the current record; explicit history returns the earlier
-  // records themselves, including the eligible dead-end chains above.
   const kept = await f.service.grep({ query: "harbor plot", tag: "kept" }, f.owner);
   expect([kept.queryMode, ids(kept)]).toStrictEqual(["all", ["pilot_v3"]]);
   const history = await f.service.grep({ query: "harbor plot", lifecycle: "superseded" }, f.owner);
@@ -814,7 +761,6 @@ it("superseded wording ranks only among histories whose current records pass the
   await f.put("alpha_now", "Current A", "Current A.\n", { tags: ["kept"] });
   await f.put("bravo_old", "Earlier", "Earlier tulip.\n", superseded("bravo_now"));
   await f.put("bravo_now", "Current B", "Current B.\n", { tags: ["kept"] });
-  // Histories of records outside the tag filter must not change term statistics.
   for (const n of [1, 2, 3]) {
     await f.put(`other_old_${n}`, "Earlier", "Earlier orchid.\n", superseded(`other_now_${n}`));
     await f.put(`other_now_${n}`, `Other ${n}`, "Other.\n");
@@ -830,7 +776,6 @@ it("superseded-record edits update the persistent history index and the search s
   const before = await f.service.grep({ query: "quillword" }, f.owner);
   expect(ids(before)).toStrictEqual(["plan_two"]);
 
-  // Only the superseded record changes; the current-record corpus does not.
   const revised = { ...superseded("plan_two"), revision: 2 };
   await f.put("plan_one", "Plan", "Revised inkword wording.\n", revised);
   const after = await f.service.grep({ query: "inkword" }, f.owner);
@@ -839,8 +784,6 @@ it("superseded-record edits update the persistent history index and the search s
   expect(after.index.snapshot).not.toBe(before.index.snapshot);
   expect(await f.total({ query: "quillword" })).toBe(0);
 
-  // A dropped history index is rebuilt instead of served empty under a matching
-  // snapshot, even when its row tracking survives.
   f.store.withDatabase((db) => {
     const fts = db
       .prepare(
@@ -875,12 +818,14 @@ it("filtered ranking leaves the main writer available and preserves complete res
           expect(verifyKeywordIndex(db, data, "writer-test", "1")?.has("writer_current")).toBe(
             true,
           );
+          expect(keywordSearch(db, data, { query: "orchid" }, "writer-test", "1").total).toBe(3);
           expect(JSON.stringify(keywordSearch(db, data, input, "writer-test", "1"))).toBe(
             JSON.stringify(expected),
           );
         } finally {
           writer.exec("ROLLBACK");
         }
+        verifyKeywordIndex(db, data, "writer-test-cold", "1");
         let attempted = false;
         let writerError: unknown;
         db.setAuthorizer((action, _table, _column, schema) => {
@@ -897,7 +842,7 @@ it("filtered ranking leaves the main writer available and preserves complete res
           return constants.SQLITE_OK;
         });
         try {
-          const actual = keywordSearch(db, data, input, "writer-test", "1");
+          const actual = keywordSearch(db, data, input, "writer-test-cold", "1");
           expect(attempted).toBe(true);
           expect(writerError).toBeUndefined();
           expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
@@ -909,8 +854,6 @@ it("filtered ranking leaves the main writer available and preserves complete res
         } finally {
           db.setAuthorizer(null);
         }
-        // A sibling WAL commit between index inspection and a required update
-        // must not strand reconciliation on an obsolete read snapshot.
         db.exec("PRAGMA journal_mode=WAL");
         let intervened = false;
         db.setAuthorizer((action, table) => {
@@ -935,4 +878,171 @@ it("filtered ranking leaves the main writer available and preserves complete res
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("filtered temp FTS cache reuses across repeated queries, isolates bindings, bounds LRU at 4, and invalidates on edits", async () => {
+  const f = await fixture();
+  const paths: Record<string, string> = {};
+  for (const n of [1, 2, 3, 4, 5]) {
+    paths[`tag_${n}`] = await f.put(`cached_${n}`, `Orchid ${n}`, `orchid petal_${n} sharedword`, {
+      tags: [`tag_${n}`],
+    });
+  }
+  await f.put("untagged_other", "Other", "orchid outside");
+  const storage = new KnowledgeStorage(f.config, f.store);
+  const before = await storage.run(plainAccess(), (vault) => vault.scan());
+  await writeFile(
+    paths.tag_5!,
+    (await readFile(paths.tag_5!, "utf8")).replace("petal_5", "sunflower_5"),
+  );
+  const after = await storage.run(plainAccess(), (vault) => vault.scan());
+
+  f.store.withDatabase((db) => {
+    // Reconcile persistent index first so authorizer counts reflect filtered temp work only.
+    expect(verifyKeywordIndex(db, before, "scope-a", "1")?.size).toBe(6);
+    expect(verifyKeywordIndex(db, before, "scope-b", "1")?.size).toBe(6);
+
+    const measure = (fn: () => ReturnType<typeof keywordSearch>) => {
+      let tempCreates = 0;
+      let tempInserts = 0;
+      let corpusReads = 0;
+      db.setAuthorizer((action, table, _column, schema) => {
+        if (schema === "temp" && action === constants.SQLITE_CREATE_VTABLE) {
+          tempCreates++;
+        }
+        if (
+          schema === "temp" &&
+          action === constants.SQLITE_INSERT &&
+          table?.startsWith("keyword_query_v2_")
+        ) {
+          tempInserts++;
+        }
+        if (action === constants.SQLITE_READ && table?.startsWith("keyword_fts_v2_")) {
+          corpusReads++;
+        }
+        return constants.SQLITE_OK;
+      });
+      try {
+        return { result: fn(), tempCreates, tempInserts, corpusReads };
+      } finally {
+        db.setAuthorizer(null);
+      }
+    };
+
+    const tempVirtualTables = () =>
+      db
+        .prepare(
+          "SELECT name FROM temp.sqlite_master WHERE type='table' AND name LIKE 'keyword_%query_v2_%' AND sql LIKE 'CREATE VIRTUAL TABLE%'",
+        )
+        .all();
+
+    // 1st filtered search builds the temp table; 2nd with same filter reuses it with 0 inserts.
+    const first = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_1" }, "scope-a", "1"),
+    );
+    expect(first.tempCreates).toBe(1);
+    expect(first.tempInserts).toBeGreaterThan(0);
+    expect(first.corpusReads).toBe(0);
+    expect(ids(first.result)).toStrictEqual(["cached_1"]);
+
+    const second = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_1" }, "scope-a", "1"),
+    );
+    expect(second.tempCreates).toBe(0);
+    expect(second.tempInserts).toBe(0);
+    expect(second.corpusReads).toBe(0);
+    expect(stable(second.result)).toStrictEqual(stable(first.result));
+
+    // Interleaving a different binding creates its own temp table without clobbering scope-a.
+    const otherScope = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_1" }, "scope-b", "1"),
+    );
+    expect(otherScope.tempCreates).toBe(1);
+    expect(otherScope.tempInserts).toBeGreaterThan(0);
+
+    const interleavedHit = measure(() =>
+      keywordSearch(db, before, { query: "petal_1", tag: "tag_1" }, "scope-a", "1"),
+    );
+    expect(interleavedHit.tempCreates).toBe(0);
+    expect(interleavedHit.tempInserts).toBe(0);
+    expect(ids(interleavedHit.result)).toStrictEqual(["cached_1"]);
+
+    // Fill past the 4-table LRU bound on scope-a; temp virtual tables stay capped at 4.
+    for (const tag of ["tag_2", "tag_3", "tag_4", "tag_5"]) {
+      const run = measure(() =>
+        keywordSearch(db, before, { query: "orchid", tag }, "scope-a", "1"),
+      );
+      expect(run.tempCreates).toBe(1);
+      expect(run.tempInserts).toBeGreaterThan(0);
+      expect(tempVirtualTables().length).toBeLessThanOrEqual(4);
+    }
+    expect(tempVirtualTables().length).toBe(4);
+
+    // Most recent filter (tag_5) hits cache; oldest evicted filter (tag_1) rebuilds cleanly.
+    const recentHit = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_5" }, "scope-a", "1"),
+    );
+    expect(recentHit.tempCreates).toBe(0);
+    expect(recentHit.tempInserts).toBe(0);
+
+    const evictedMiss = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_1" }, "scope-a", "1"),
+    );
+    expect(evictedMiss.tempCreates).toBe(1);
+    expect(evictedMiss.tempInserts).toBeGreaterThan(0);
+    expect(tempVirtualTables().length).toBe(4);
+
+    // A commit failure after eviction rolls back SQLite and preserves the committed cache map.
+    let createdBeforeRollback = false;
+    let evictedBeforeRollback = false;
+    let commitDenied = false;
+    db.setAuthorizer((action, table, _column, schema) => {
+      if (schema === "temp" && action === constants.SQLITE_CREATE_VTABLE) {
+        createdBeforeRollback = true;
+      }
+      if (
+        createdBeforeRollback &&
+        schema === "temp" &&
+        action === constants.SQLITE_DROP_VTABLE &&
+        table?.startsWith("keyword_query_v2_")
+      ) {
+        evictedBeforeRollback = true;
+      }
+      if (evictedBeforeRollback && action === constants.SQLITE_TRANSACTION && table === "COMMIT") {
+        commitDenied = true;
+        return constants.SQLITE_DENY;
+      }
+      return constants.SQLITE_OK;
+    });
+    let rolledBack: ReturnType<typeof keywordSearch>;
+    try {
+      rolledBack = keywordSearch(db, before, { query: "orchid", tag: "tag_2" }, "scope-a", "1");
+    } finally {
+      db.setAuthorizer(null);
+    }
+    expect(evictedBeforeRollback).toBe(true);
+    expect(commitDenied).toBe(true);
+    expect(rolledBack.index.state).toBe("unavailable");
+    expect(tempVirtualTables().length).toBe(4);
+    // tag_3 was the oldest committed entry before the rollback and must still be cached.
+    const survivingOldest = measure(() =>
+      keywordSearch(db, before, { query: "orchid", tag: "tag_3" }, "scope-a", "1"),
+    );
+    expect(survivingOldest.tempCreates).toBe(0);
+    expect(survivingOldest.tempInserts).toBe(0);
+    // Subsequent distinct searches displace entries without leaking untracked temp tables.
+    for (const tag of ["tag_2", "tag_4", "tag_5", "tag_1"]) {
+      keywordSearch(db, before, { query: "orchid", tag }, "scope-a", "1");
+      expect(tempVirtualTables().length).toBe(4);
+    }
+
+    // Editing a record changes the snapshot and rebuilds the cached temp table with new content.
+    const rebuilt = measure(() =>
+      keywordSearch(db, after, { query: "sunflower_5", tag: "tag_5" }, "scope-a", "1"),
+    );
+    expect(rebuilt.tempCreates).toBe(1);
+    expect(rebuilt.tempInserts).toBeGreaterThan(0);
+    expect(ids(rebuilt.result)).toStrictEqual(["cached_5"]);
+    expect(tempVirtualTables().length).toBe(4);
+  });
 });

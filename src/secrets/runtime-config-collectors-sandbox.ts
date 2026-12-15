@@ -1,4 +1,3 @@
-/** Collects agent-scoped sandbox SSH SecretRefs during runtime preparation. */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentEntriesWithSource, resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import { resolveSandboxScope } from "../agents/sandbox/config.js";
@@ -28,7 +27,6 @@ function sandboxSecretOwner(agentId: string, contract: unknown): SecretAssignmen
   };
 }
 
-/** Collects SSH material once for every agent whose current backend can manage it. */
 export function collectAgentSandboxAssignments(params: {
   config: OpenClawConfig;
   defaults: SecretDefaults | undefined;
@@ -74,9 +72,6 @@ export function collectAgentSandboxAssignments(params: {
             ? (defaultsSandbox.scope as "agent" | "session" | "shared")
             : undefined,
     });
-    // Existing registry entries remain inspectable/removable after an agent or its
-    // sandbox is disabled, so SSH lifecycle credentials stay materialized while
-    // SSH remains the configured backend.
     const active = backend === "ssh";
     const owner = sandboxSecretOwner(agentId, {
       defaults: defaultsSandbox,
@@ -122,8 +117,6 @@ export function collectAgentSandboxAssignments(params: {
     if (!Object.hasOwn(defaultsSsh, key) || activeDefaultKeys.has(key)) {
       continue;
     }
-    // Unlisted agents and stale registry entries still resolve through defaults,
-    // even when every current list entry overrides this credential.
     const active = defaultsBackend === "ssh";
     const fallbackAgentId =
       params.agentId === undefined

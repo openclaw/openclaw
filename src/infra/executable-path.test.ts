@@ -1,4 +1,3 @@
-// Covers executable path detection and PATH lookup helpers.
 import { spawnSync } from "node:child_process";
 import nodeFs from "node:fs";
 import fs from "node:fs/promises";

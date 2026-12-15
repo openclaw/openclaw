@@ -1,15 +1,3 @@
-/**
- * Child-bucket ownership proof, not Gateway/transport latency.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-topology-sharing-measure.ts \
- *   --base-source <pinned-topology.ts> --mode timing [--memory absent|same|distinct]
- * Keep the pinned source beside its original so relative imports remain intact.
- * Repeat with --mode allocation; --snapshots <directory> writes synthetic heap snapshots.
- * Five AB/BA pairs build 19,500 child entries and patch 3,000 rows per arm. Imports,
- * fixtures, warmup, forced GC and heap snapshots are outside measured windows.
- * Acceptance: lower retained heap/build allocation for shared buckets, identical
- * child answers and held snapshots, with no consistent patch CPU/allocation regression.
- * Distinct live owners require their own merged array and are a neutral control.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";

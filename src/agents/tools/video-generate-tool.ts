@@ -112,7 +112,6 @@ function readVideoReferenceInputs(
       `${roleKey} must be a JSON array of role strings, parallel to the reference list.`,
     );
   }
-  // Empty or non-string slots leave a role unset; extra roles cannot align to an asset.
   const roles = rawRoles.map((entry) => (typeof entry === "string" ? entry.trim() : ""));
   if (roles.length > inputs.length) {
     throw new ToolInputError(
@@ -334,7 +333,6 @@ export function createVideoGenerateTool(
       status: createVideoGenerateStatusActionResult,
       generate: (args, signal) => {
         const model = readToolStringParam(args, "model");
-        // Generation may finish in a background task; carry the turn's admitted authority to it.
         const operatorAuthority = readOperatorToolRunAuthority();
         return prepareMediaGenerationTask({
           generationLabel: "video",
@@ -437,6 +435,7 @@ export function createVideoGenerateTool(
                 workspaceDir: options?.workspaceDir,
                 cwd: options?.cwd,
                 fsPolicy: options?.fsPolicy,
+                mediaHostReadAllowed: options?.mediaHostReadAllowed,
                 sandbox: sandboxConfig,
                 ssrfPolicy: remoteMediaSsrfPolicy,
                 signal,
@@ -524,7 +523,6 @@ export function createVideoGenerateTool(
                   type PersistedVideo =
                     | ReturnType<typeof buildSavedMediaAttachment<"video">>
                     | ReturnType<typeof remoteAttachment>;
-                  // Validate the entire batch before any save starts, retaining provider order.
                   const saves = Array.from(result.videos, (video) => {
                     const buffer = video.buffer;
                     if (!buffer) {

@@ -1,42 +1,39 @@
-import { readScheduledToolTargets } from "../../../cron/execution-context-registry.js";
-import {
-  ConversationScribeWork,
-  isKnowledgeConversationScribe,
-} from "../../knowledge-conversation-scribe.js";
+import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
+import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { PrepareEmbeddedAttemptStreamInput } from "./attempt-stream-prepare.types.js";
+import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
 
 type CompletionAction =
   | { failure: string }
   | { message: { customType: string; display: false; content: string } };
 
-/**
- * Scribe's remainder check continues the same turn: its interim status is not an answer.
- * An unfinished saved plan does not continue here; the run reports it and the reply owner
- * queues the follow-up after the answer is delivered.
- */
+export function resolveUncheckedFileChanges(
+  attempt: Parameters<typeof resolveModelCallUrgency>[0] & {
+    oneShotCliRun?: boolean;
+    completionCheck?: EmbeddedRunCompletionCheck;
+  },
+) {
+  return attempt.oneShotCliRun || resolveModelCallUrgency(attempt) !== "foreground"
+    ? attempt.completionCheck?.uncheckedFileChanges
+    : undefined;
+}
+
 export function prepareAttemptCompletionCheck(
   attempt: PrepareEmbeddedAttemptStreamInput["attempt"],
   canRevise: boolean,
 ) {
-  const state =
-    canRevise && !attempt.silentExpected && resolveReplyExpectation(attempt) !== "optional"
-      ? attempt.completionCheck
-      : undefined;
+  const state = canRevise && !attempt.silentExpected ? attempt.completionCheck : undefined;
   if (!state) {
     return undefined;
   }
+  const scribeCheck = resolveReplyExpectation(attempt) !== "optional";
   if (
+    scribeCheck &&
     !state.conversationScribe &&
     attempt.sessionKey &&
     attempt.prompt?.includes("knowledge_plan_conversations") &&
-    isKnowledgeConversationScribe(
-      attempt.runId,
-      attempt.sessionKey,
-      attempt.jobId
-        ? readScheduledToolTargets(attempt.admittedRunContext)?.sessionReadAgentOnly === true
-        : false,
-    )
+    attempt.toolBindings?.knowledge_scribe === "conversations"
   ) {
     state.conversationScribe = ConversationScribeWork.fromPrompt(
       attempt.sessionKey,
@@ -44,27 +41,40 @@ export function prepareAttemptCompletionCheck(
       attempt.config?.agents?.defaults?.userTimezone,
     );
   }
-  const scribe = state.conversationScribe;
-  if (!scribe) {
+  const scribe = scribeCheck ? state.conversationScribe : undefined;
+  const memory = scribeCheck ? state.memoryScribe : undefined;
+  const fileChanges = resolveUncheckedFileChanges(attempt);
+  if (!scribe && !memory?.sources && !fileChanges) {
     return undefined;
   }
   const onAgentToolResult: typeof attempt.onAgentToolResult = (event) => {
-    scribe.observe(event.toolName, event.result, event.isError);
+    scribe?.observe(event.toolName, event.result, event.isError);
     attempt.onAgentToolResult?.(event);
   };
 
   return {
-    deferTerminalDelivery: true,
+    deferTerminalDelivery: Boolean(scribe || memory?.sources),
     onAgentToolResult,
     next(finalText: string): CompletionAction | undefined {
       const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
-      const remaining = /^Scribe status:\s*(?:failed|needs[ -]attention)\b/i.test(finalStatus ?? "")
-        ? undefined
-        : scribe.check();
+      const remaining = memory
+        ? memory.continueIncomplete(finalText)
+        : /^Scribe status:\s*failed\b/i.test(finalStatus ?? "")
+          ? undefined
+          : scribe?.check(/^Scribe status:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
       if (!remaining) {
-        return undefined;
+        const notice = fileChanges?.takeNotice();
+        return notice
+          ? {
+              message: {
+                customType: "openclaw.unchecked-file-changes",
+                display: false,
+                content: notice,
+              },
+            }
+          : undefined;
       }
-      if (scribe.failure) {
+      if (scribe?.failure) {
         return { failure: scribe.failure };
       }
       return {

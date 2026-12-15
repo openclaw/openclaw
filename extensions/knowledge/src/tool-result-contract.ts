@@ -8,10 +8,6 @@ import { RememberOutput, RememberResult } from "./remember-contract.js";
 import { StoreState } from "./stores-contract.js";
 import { PageRow, Ref, Row } from "./tool-rows.js";
 
-// Agent tool outputs; tool-results.ts owns the projection. Operations the
-// Control UI also calls declare the union of this shape and the complete one.
-
-/** Maximum agent search snippet length in UTF-16 code units. */
 export const COMPACT_SNIPPET_CHARS = 200;
 
 const Incomplete = Type.Optional(
@@ -98,7 +94,6 @@ export const LeanRecordOutput = Type.Object(
     mergedInto: Type.Optional(Ref),
     mergedFrom: Type.Optional(Type.Array(Ref, { maxItems: 100 })),
     redirects: recordFields.redirects,
-    // Explicit options add exactly what they name.
     evidence: Type.Optional(Type.Array(LeanEvidence, { maxItems: 100 })),
     evidenceTotal: recordFields.evidenceTotal,
     evidenceSourceTotal: recordFields.evidenceSourceTotal,
@@ -418,7 +413,6 @@ export const LeanConnectionsOutput = Type.Object(
   { additionalProperties: false },
 );
 
-// Agent read inputs: data selection only; *_detail operations keep presentation options.
 export const AgentRecordInput = Type.Object(
   {
     id: RecordInput.properties.id,

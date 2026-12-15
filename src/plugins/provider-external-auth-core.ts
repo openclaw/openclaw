@@ -1,4 +1,3 @@
-/** Resolves external auth overlays through metadata and synchronous provider hooks. */
 import type { WithPreparedExternalAuthProfiles } from "../agents/auth-profiles/external-auth.js";
 import {
   getCurrentPluginMetadataSnapshot,
@@ -45,8 +44,6 @@ export function createProviderExternalAuthResolver(
     });
     const { manifestRegistry } =
       currentMetadataSnapshot ?? resolvePluginMetadataSnapshot({ config, workspaceDir, env });
-    // A lifecycle-owned manifest is authoritative: no external-auth contracts means
-    // no provider registry discovery or runtime activation is needed for this overlay.
     if (
       currentMetadataSnapshot &&
       !manifestRegistry.plugins.some((plugin) => plugin.contracts?.externalAuthProviders?.length)

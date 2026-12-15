@@ -159,9 +159,8 @@ it.skipIf(process.platform === "win32").for(["retained", "staged", "session", "o
         host.stderr.on("data", chunk => { stderr += chunk; });
         const exited = new Promise(resolve => host.once("exit", resolve));
         try {
-          const deadline = Date.now() + 20000;
           while (!fs.existsSync(${JSON.stringify(entered)})) {
-            if (Date.now() > deadline || host.exitCode !== null) throw new Error("copy did not reach publication: " + stderr);
+            if (host.exitCode !== null || host.signalCode !== null) throw new Error("copy did not reach publication: " + stderr);
             await delay(10);
           }
           const { pid, location } = JSON.parse(fs.readFileSync(${JSON.stringify(entered)}, "utf8"));
@@ -200,7 +199,7 @@ it.skipIf(process.platform === "win32").for(["retained", "staged", "session", "o
             TSX_DISABLE_CACHE: "1",
           },
           40_000,
-          { signal, maxBuffer: 1024 * 1024 },
+          { signal, requireProcessTreeExit: true, maxBuffer: 1024 * 1024 },
         ),
       );
       expect(result, result.stderr).toMatchObject({ error: undefined, status: 0 });

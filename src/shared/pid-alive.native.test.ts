@@ -9,7 +9,6 @@ import {
   isPidDefinitelyDead,
 } from "./pid-alive.js";
 
-// The shell timestamp is independent of the native package and is the released lock format.
 it.skipIf(process.platform !== "darwin")(
   "keeps Darwin lock seconds and custody microseconds on the main thread and a real Worker",
   async () => {

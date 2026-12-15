@@ -9,7 +9,6 @@ type TextCompletionTransport = (agentResult?: {
   payloads?: unknown;
 }) => Promise<SubagentAnnounceDeliveryResult | undefined>;
 
-/** Execute only the fallback selected by the completion obligation. */
 export async function executeAnnounceResponseDecision(
   decision: AnnounceResponseDecision,
   sendText: TextCompletionTransport,

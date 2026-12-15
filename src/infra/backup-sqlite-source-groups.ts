@@ -147,7 +147,6 @@ export async function assertBackupSqliteSourceGroup(group: BackupSqliteSourceGro
   ) {
     throw new Error(`SQLite hardlink journal ownership changed during backup: ${group.sourcePath}`);
   }
-  // An alias can checkpoint and truncate its WAL between journal checks.
   if (
     !sameFileMutationFingerprint(
       group.databaseFingerprint,
@@ -160,7 +159,6 @@ export async function assertBackupSqliteSourceGroup(group: BackupSqliteSourceGro
   }
 }
 
-/** Resolve journal ownership after canonical role validation and physical path resolution. */
 export async function planBackupSqliteSourceGroups(
   sources: readonly BackupSqliteSource[],
 ): Promise<Map<string, BackupSqliteSourceGroup>> {
@@ -207,8 +205,6 @@ export async function captureBackupSqliteSourceGroup(
   capture: () => Promise<unknown>,
 ): Promise<void> {
   await assertBackupSqliteSourceGroup(group);
-  // SQLite owns source descriptors: closing a raw fs descriptor can release
-  // another connection's POSIX locks in this process. WAL appends remain valid.
   await capture();
   await assertBackupSqliteSourceGroup(group);
 }

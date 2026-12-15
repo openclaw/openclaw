@@ -29,7 +29,6 @@ type AgentRuntimeModel = {
   api?: string;
   provider?: string;
   baseUrl?: string;
-  /** Runtime model metadata supplied by the selected catalog row. */
   params?: Readonly<Record<string, unknown>>;
   reasoning?: boolean;
   input?: readonly string[];
@@ -89,13 +88,10 @@ type AgentRuntimeAuthModelRoute = {
   api: ModelApi;
   baseUrl: string;
   authRequirement: "api-key" | "subscription";
-  /** Secret-free request behavior that the selected runtime must reproduce. */
   requestTransportOverrides: ProviderRouteOverridePresence;
-  /** Provider-owned native-runtime compatibility for this concrete route. */
   runtimePolicy?: ProviderModelRouteRuntimePolicy;
 };
 
-/** Actual provider/model/source tuple owned by one physical model attempt. */
 export type AgentRuntimeModelAttempt = {
   provider: string;
   model: string;
@@ -104,27 +100,19 @@ export type AgentRuntimeModelAttempt = {
 
 export type AgentRuntimeAuthPlan = {
   providerForAuth: string;
-  /** Model whose order, cooldown, and route facts produced this plan. */
   modelId?: string;
   authProfileProviderForAuth: string;
   harnessAuthProvider?: string;
-  /** Preferred or user-locked profile; automatic selection may not have resolved its secret yet. */
   forwardedAuthProfileId?: string;
   forwardedAuthProfileSource?: "auto" | "user";
-  /** Ordered exhaustive candidates for the selected route; a singleton is terminal. */
   forwardedAuthProfileCandidateIds?: string[];
-  /** Exact selected credential/config mode; secret-free route materialization input. */
   selectedAuthMode?: string;
   selectedAuthFlow?: string;
-  /** Concrete provider-owned route selected before runtime dispatch. */
   modelRoute?: AgentRuntimeAuthModelRoute;
-  /** Secret-free support shared by every route deferred to harness-owned auth. */
-  /** Common native-runtime support proven across every route left to the harness. */
   deferredRouteSupport?: {
     requestTransportOverrides: ProviderRouteOverridePresence;
     runtimePolicy: ProviderModelRouteRuntimePolicy;
   };
-  /** Redacted source selected for this concrete physical attempt. */
   credentialSource?: AgentRuntimeCredentialSource;
 };
 
@@ -140,9 +128,7 @@ export type PreparedAgentRuntimeAuthAttempt =
       kind: "direct";
       plan: AgentRuntimeAuthPlan;
       profileId?: never;
-      /** Direct lookup cannot re-enter automatic profile discovery. */
       allowAuthProfileFallback: false;
-      /** Fail closed when every prepared profile became cooldown-blocked before dispatch. */
       requiresPriorProfileAttempt: boolean;
     }
   | {
@@ -155,11 +141,9 @@ export type PreparedAgentRuntimeAuthAttempt =
 
 export type PreparedAgentRuntimeAuth = {
   plan: AgentRuntimeAuthPlan;
-  /** Ordered physical attempts; every route/profile tuple was selected by this planner. */
   attempts: readonly PreparedAgentRuntimeAuthAttempt[];
 };
 
-/** Prepared plugin metadata snapshot kept opaque to runtime-plan consumers. */
 type AgentRuntimePreparedMetadataSnapshot = object;
 
 type AgentRuntimeModelOverrides = {
@@ -185,7 +169,6 @@ export type AgentRuntimeDeliveryPlan = {
 
 export type AgentRuntimePlan = {
   resolvedRef: AgentRuntimeResolvedRef;
-  /** Selected once for this attempt; native owners may intentionally leave it unresolved. */
   readonly modelProfile?: PreparedModelProfile;
   providerRuntimeHandle?: PreparedAgentRuntimeProviderHandle;
   auth: AgentRuntimeAuthPlan;
@@ -196,7 +179,6 @@ export type AgentRuntimePlan = {
       input?: AgentRuntimeTextReplacement[];
       output?: AgentRuntimeTextReplacement[];
     };
-    /** A supplied profile keeps native model selection separate from this provider hook owner. */
     resolveSystemPromptContribution(
       context: AgentRuntimeSystemPromptContributionContext,
       prepared?: { modelProfile: PreparedModelProfile | undefined },
@@ -208,7 +190,6 @@ export type AgentRuntimePlan = {
     ): string;
   };
   tools: {
-    /** Prepared metadata loader used by tool planning without eager manifest reads. */
     preparedPlanning?: {
       metadataSnapshot?: AgentRuntimePreparedMetadataSnapshot;
     };
@@ -220,9 +201,7 @@ export type AgentRuntimePlan = {
   };
   transcript: {
     policy: TranscriptPolicy;
-    resolvePolicy(
-      params?: AgentRuntimeModelOverrides & { directApiKey?: boolean },
-    ): TranscriptPolicy;
+    resolvePolicy(params?: AgentRuntimeModelOverrides): TranscriptPolicy;
   };
   delivery: AgentRuntimeDeliveryPlan;
   outcome: {
@@ -261,18 +240,14 @@ export type BuildAgentRuntimeDeliveryPlanParams = {
 };
 
 export type BuildAgentRuntimePlanParams = BuildAgentRuntimeDeliveryPlanParams & {
-  /** Selected transport profile, including when native prompt selection remains deferred. */
   preparedModelProfile?: PreparedCandidateModelProfile;
-  /** An existing selection, or explicit undefined when the native owner has not selected yet. */
   modelProfile?: PreparedModelProfile;
-  /** Current transport/auth config; prompt and tool policy retain the admitted config. */
   transportConfig?: unknown;
   model?: AgentRuntimeModel;
   modelApi?: string | null;
   harnessId?: string;
   harnessRuntime?: string;
   allowHarnessAuthProfileForwarding?: boolean;
-  /** Canonical route/auth decision prepared before attempt orchestration. */
   preparedAuthPlan?: AgentRuntimeAuthPlan;
   authProfileProvider?: string;
   authProfileMode?: string;
@@ -284,11 +259,9 @@ export type BuildAgentRuntimePlanParams = BuildAgentRuntimeDeliveryPlanParams & 
   agentId?: string;
   thinkingLevel?: AgentRuntimeThinkLevel;
   extraParamsOverride?: Record<string, unknown>;
-  /** Programs the selected account advertises for this model, route, and runtime; omit when unknown. */
   cyberAccessPrograms?: readonly CyberAccessProgram[];
+  permittedCyberAccessPrograms?: readonly CyberAccessProgram[];
   resolvedTransport?: AgentRuntimeTransport;
-  /** Omit only when a standalone caller intentionally resolves provider hooks lazily. */
   providerRuntimeHandle?: PreparedAgentRuntimeProviderHandle;
-  /** Lifecycle-owned plugin metadata prepared before the attempt starts. */
   metadataSnapshot?: AgentRuntimePreparedMetadataSnapshot;
 };

@@ -1,17 +1,3 @@
-/**
- * Synthetic memory history projection reads over 10,000 small transcript messages.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-anchor-page-measure.ts \
- *   --iterations 2000 --mode timing [--baseline-dir <absolute-source-overlay>]
- * Repeat with --mode allocation in separate alternating baseline/candidate processes.
- * The shared preload substitutes every saved source path, including src/gateway/ and
- * src/sessions/. Save all changed production files at the baseline revision in the overlay.
- * Prepared rows use the canonical memory-state shape; this measures the production projection
- * owner, not actor mutation, transport or a Gateway. Seeding/warmup are excluded; phase timestamps
- * go to stderr. Older/newer/around-id fitting pages share the workload.
- * A 60-second measurement deadline bounds each run. If completedOperations differs, rerun
- * both arms with --iterations set to the smaller count before comparing CPU/allocation per op.
- * Report ordinary-path overhead, not a speedup: oversized-page correctness lives in tests.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";

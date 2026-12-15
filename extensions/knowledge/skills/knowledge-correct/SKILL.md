@@ -65,7 +65,8 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   `title` to rename it and `body` when the combined page should say more than
   the survivor's current prose. The duplicate's ID, title, aliases, claims,
   relationships and links then resolve to the survivor; nothing is corrected one
-  by one. Undo a mistaken merge with `knowledge_unmerge`.
+  by one. To undo a mistaken merge, call `knowledge_merge` with `undo: true`, a
+  new request ID, a reason, and current revision/hash for `survivor` and `absorbed`.
 
 An explicit user correction can supply evidence: retain their exact statement
 with `knowledge_attach`, attribute it to the user, and reference its verified
@@ -83,9 +84,9 @@ Use that person's existing ID for future enrichment. When the handle already has
 its own page, merge it into the established person's page with `knowledge_merge`
 instead of writing a pointer page, withdrawing it, or correcting its claims one by
 one. Merge only on identity evidence (the user's statement, a self-introduction, a
-shared stable account ID), never on name similarity; `knowledge_diagnostics`
-`mergeCandidates` lists pages to check, not pages to merge. Retain the identity
-evidence with `knowledge_attach` and pass it as `evidence`.
+shared stable account ID), never on name similarity. `mergeCandidates` from
+`knowledge_status({view: "diagnostics"})` lists pages to check, not pages to merge.
+Retain the identity evidence with `knowledge_attach` and pass it as `evidence`.
 
 Inspect affected prose, claims and relationships, including source notes, within the correction
 scope. Correct mistaken attribution and unresolved identity where the new evidence

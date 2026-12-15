@@ -1,4 +1,3 @@
-// Synthetic controller + real transcript storage; no Gateway or provider traffic.
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -141,8 +140,6 @@ try {
         (
           await result(`sample-${i}`, (_message, acceptCompletion) => {
             commitMs = performance.now() - began;
-            // Make both sides emit the existing slow-operation diagnostic, even
-            // when queue wait is zero. Excluded from commit latency above.
             acceptCompletion(() => delay(1100));
           })
         ).ok,

@@ -1,4 +1,3 @@
-// Owns Chrome MCP availability, tab listing, ownership, and page creation.
 import { randomUUID } from "node:crypto";
 import {
   appendCdpPath,
@@ -33,7 +32,6 @@ export async function ensureChromeMcpAvailable(
   await withChromeMcpLease(profileName, profileOptions, options, async () => {});
 }
 
-/** List Chrome MCP pages converted to persistent BrowserTab handles. */
 export async function listChromeMcpTabs(
   profileName: string,
   profileOptions?: ChromeMcpProfileOptions,
@@ -157,8 +155,6 @@ export async function openChromeMcpTab(
       url: initialUrl,
       timeout: CHROME_MCP_NEW_PAGE_TIMEOUT_MS,
     });
-    // new_page may return only its created page. Merge that partial response;
-    // only list_pages may prune unrelated live target and ref mappings.
     const createdPages = registerChromeMcpTargets(session, extractStructuredPages(result), {
       authoritative: false,
     });
@@ -168,8 +164,6 @@ export async function openChromeMcpTab(
     }
     let capturedNativeTargetId: string | undefined;
     const closeUntrackedPage = async () => {
-      // Page creation already succeeded, so cleanup must not reuse an aborted
-      // caller signal that would leave the marker page untracked.
       let directCloseError: unknown;
       if (normalizedProfileOptions.browserUrl && markerUrl) {
         try {

@@ -23,22 +23,26 @@ export const DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE =
 export const DEFAULT_LLAMA_CPP_MODEL_SIZE_BYTES = 4_977_171_584;
 export const DEFAULT_LLAMA_CPP_MODEL_SHA256 =
   "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87";
-// The full OpenClaw agent system prompt alone is ~31K tokens, so 8K overflows on
-// the first turn. 64K leaves real headroom for history and tool output; Gemma 4
-// supports far more; the setup catalog budgets memory for this initial context.
 export const DEFAULT_LLAMA_CPP_CONTEXT_SIZE = 65536;
 
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL =
-  "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf";
+  "hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf";
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_REVISION =
-  "66f974f8cd48cc3b9c41c516b95508e75b4bee64";
+  "6ea3e3a309d12a4779cfda98b8c19800d2d5da71";
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID = "embeddinggemma-300m-qat-q8_0";
 export const DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE = 2048;
-export const DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE =
-  "hf_ggml-org_embeddinggemma-300m-qat-Q8_0.gguf";
-export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES = 328_577_056;
+export const DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE = "hf_ggml-org_embeddinggemma-2-Q8_0.gguf";
+export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES = 309_855_456;
 export const DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256 =
-  "6fa0c02a9c302be6f977521d399b4de3a46310a4f2621ee0063747881b673f67";
+  "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135";
+
+export const LEGACY_LLAMA_CPP_EMBEDDING_MODEL = {
+  source: "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf",
+  cacheFile: "hf_ggml-org_embeddinggemma-300m-qat-Q8_0.gguf",
+  revision: "66f974f8cd48cc3b9c41c516b95508e75b4bee64",
+  sizeBytes: 328_577_056,
+  sha256: "6fa0c02a9c302be6f977521d399b4de3a46310a4f2621ee0063747881b673f67",
+} as const;
 
 export function resolveLlamaCppDataDir(): string {
   return path.join(resolveManagedResourceStateDir(), "tools", "llama.cpp");
@@ -55,6 +59,18 @@ export function resolveLegacyLlamaCppModelCacheDir(): string {
   return path.join(os.homedir(), ".node-llama-cpp", "models");
 }
 
+export function resolveLlamaCppPresetPath(
+  service: ModelProviderConfig["localService"],
+): string | undefined {
+  const args = service?.args ?? [];
+  const inline = args.find((arg) => arg.startsWith("--models-preset="));
+  return (
+    inline?.slice("--models-preset=".length) ??
+    args.find((_, index) => args[index - 1] === "--models-preset") ??
+    service?.env?.LLAMA_ARG_MODELS_PRESET
+  );
+}
+
 export function resolveLlamaCppEmbeddingModel(
   local: { modelPath?: string; modelCacheDir?: string } = {},
 ) {
@@ -63,14 +79,24 @@ export function resolveLlamaCppEmbeddingModel(
   const resolvedPath = /^(?:hf:|https?:\/\/)/iu.test(source)
     ? undefined
     : path.resolve(cacheDir, source);
+  const recipe = [
+    {
+      source: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
+      cacheFile: DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE,
+    },
+    LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
+  ].find(
+    (candidate) =>
+      source === candidate.source ||
+      resolvedPath === path.resolve(cacheDir, candidate.cacheFile) ||
+      resolvedPath === path.resolve(resolveLegacyLlamaCppModelCacheDir(), candidate.cacheFile),
+  );
   return {
     source,
     cacheDir,
-    isDefault:
-      source === DEFAULT_LLAMA_CPP_EMBEDDING_MODEL ||
-      resolvedPath === path.resolve(cacheDir, DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE) ||
-      resolvedPath ===
-        path.resolve(resolveLegacyLlamaCppModelCacheDir(), DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE),
+    canonicalSource: recipe?.source ?? source,
+    cacheFile: recipe?.cacheFile,
+    isDefault: recipe?.source === DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   };
 }
 
@@ -183,8 +209,6 @@ export function buildLlamaCppProviderConfig(
           },
         }
       : {}),
-    // Every setup mode can move the managed router. Retain independent endpoints,
-    // but move model rows that explicitly used the previous provider endpoint.
     models:
       managed && existing?.localService
         ? models.map((model) =>

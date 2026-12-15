@@ -1,5 +1,6 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
 import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
@@ -59,6 +60,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     effectiveToolsAllow,
     fixedListing,
     inheritedToolAllowlist,
+    childToolPolicyCapture,
     additionalInheritedToolNamesRef,
     localModelLeanPreserveToolNames,
     runtimeCapabilityProfile,
@@ -103,8 +105,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       true;
   const participationCeiling = readRunOperatorAuthority(params.attempt)?.participationCeiling;
   let clientTools = auxiliaryToolsEnabled ? params.attempt.clientTools : undefined;
-  // Client functions share the attempt's authority; filter before their names
-  // can reserve bundled tools or enter deferred catalogs and provider requests.
   if (clientTools && effectiveToolsAllow) {
     const matchesRuntime = createRuntimeToolMatcher(effectiveToolsAllow);
     clientTools = clientTools.filter((definition) => matchesRuntime(definition.function.name));
@@ -129,11 +129,9 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         ],
       )
     : params.attempt.toolsAllow;
-  // A fixed session listing builds bundle tools whatever this turn's run allowlist says, so a
-  // later turn can call them; the allowlist refuses them below. Participation still narrows.
-  const bundleRuntimeAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
+  const bundleRuntimeAllow = fixedListing ? undefined : bundleToolsAllow;
+  const bundleLspAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();
-  // Scoped registries are partial views; only complete snapshots can bypass bundle discovery.
   const bundleManifestRegistry =
     bundleMetadataSnapshot?.pluginIds === undefined
       ? bundleMetadataSnapshot?.manifestRegistry
@@ -143,7 +141,9 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     cfg: params.attempt.config,
     manifestRegistry: bundleManifestRegistry,
     toolOverrides: params.attempt.toolOverrides,
-    toolDenylist: runtimeCapabilityProfile.policy.explicitToolDenylist,
+    toolDenylist: fixedListing
+      ? runtimeCapabilityProfile.policy.sessionToolDenylist
+      : runtimeCapabilityProfile.policy.explicitToolDenylist,
   };
   let resolvedMcp: ReturnType<typeof loadSessionMcpConfig> | undefined;
   const resolveMcp = () =>
@@ -157,8 +157,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         return [];
       }
       const { loaded, safeServerNamesByServer } = resolveMcp();
-      // Use the complete merged declaration order: bundled peers can own a
-      // collision suffix before a configured server. This does not connect MCP.
       return configuredNames.flatMap((name) => {
         const safeName = Object.hasOwn(loaded.mcpServers, name)
           ? safeServerNamesByServer.get(name)
@@ -171,6 +169,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     bundleMcpAllowed && Object.keys(resolveMcp().loaded.mcpServers).length > 0;
   phases.mark("attempt.bundle-tools.mcp-acquire");
   const webchatRequester = bundleMcpEnabled ? readWebchatMcpRequester(params.attempt) : undefined;
+  const messageChannel = params.attempt.messageChannel ?? params.attempt.messageProvider;
   const bundleMcpAcquisition = bundleMcpEnabled
     ? await acquireSessionMcpRuntime({
         ...mcpConfig,
@@ -184,7 +183,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         agentDir: params.agentDir,
         requesterSenderId: params.attempt.senderId,
         agentAccountId: params.attempt.agentAccountId,
-        messageChannel: params.attempt.messageChannel ?? params.attempt.messageProvider,
+        messageChannel,
         ...(webchatRequester && profileMcpRequesterScope(webchatRequester)),
         assertRequesterCurrent: webchatRequester?.assertCurrent,
       })
@@ -205,6 +204,14 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               toolDenylist: runtimeCapabilityProfile.policy.explicitToolDenylist,
             }
           : undefined,
+        ...(isDeliverableMessageChannel(messageChannel ?? "")
+          ? {
+              questionDelivery: {
+                onBlockReply: params.attempt.onBlockReply,
+                onPartialReply: params.attempt.onPartialReply,
+              },
+            }
+          : {}),
         reservedToolNames: [
           ...tools.map((tool) => tool.name),
           ...(clientTools?.map((tool) => tool.function.name) ?? []),
@@ -216,7 +223,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     phases.mark("attempt.bundle-tools.lsp");
     const bundleLspEnabled = shouldCreateBundleLspRuntimeForAttempt({
       toolsEnabled: auxiliaryToolsEnabled,
-      toolsAllow: bundleRuntimeAllow,
+      toolsAllow: bundleLspAllow,
     });
     bundleLspRuntime = bundleLspEnabled
       ? await createBundleLspToolRuntime({
@@ -236,7 +243,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       applyEmbeddedAttemptToolsAllow(bundleTools, effectiveToolsAllow, {
         toolMeta: (tool) => getPluginToolMeta(tool),
       });
-    const applyBundlePolicy = (bundledTools: typeof toolsRaw) =>
+    const applyBundlePolicy = (bundledTools: typeof toolsRaw, listing = false) =>
       applyFinalEffectiveToolPolicy({
         bundledTools,
         config: params.attempt.config,
@@ -244,20 +251,22 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         metadataSnapshot: bundleMetadataSnapshot,
         conversationCapabilityProfile: runtimeCapabilityProfile,
         warn: (message) => log.warn(message),
+        fixedListing: listing,
       });
-    // A fixed session listing keeps bundled tools the run allowlist omits and refuses them.
     const listRuntimeAllowlist = (bundleTools: typeof toolsRaw) =>
       fixedListing
         ? gateEmbeddedAttemptToolsAllow(bundleTools, effectiveToolsAllow, {
             toolMeta: getPluginToolMeta,
           })
         : applyRuntimeAllowlist(bundleTools);
-    const filteredBundledTools = applyBundlePolicy([
-      ...listRuntimeAllowlist(bundleMcpRuntime?.tools ?? []),
-      ...listRuntimeAllowlist(bundleLspRuntime?.tools ?? []),
-    ]);
+    const filteredBundledTools = applyBundlePolicy(
+      [
+        ...listRuntimeAllowlist(bundleMcpRuntime?.tools ?? []),
+        ...listRuntimeAllowlist(bundleLspRuntime?.tools ?? []),
+      ],
+      fixedListing,
+    );
     if (bundleMcpRuntime?.restrictAppTools) {
-      // The view outlives this attempt; capture policy against the complete MCP catalog now.
       bundleMcpRuntime.restrictAppTools(
         applyBundlePolicy(
           applyRuntimeAllowlist(bundleMcpRuntime.appTools ?? bundleMcpRuntime.tools),
@@ -285,26 +294,26 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         preserveToolNames: localModelLeanPreserveToolNames,
       });
       const schemaProjection = filterRuntimeCompatibleTools(projectedTools);
-      // Listed tools this turn refuses are never delegated or captured as authority.
       const executable = schemaProjection.tools.filter(isAgentToolExecutionAvailable);
-      // Cron is constructed before bundled tools; capture only the executable
-      // surface that survived provider normalization and schema quarantine.
       captureFinalEffectiveCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
         executable,
         (tool) => getPluginToolMeta(tool),
       );
-      if (inheritedToolAllowlist?.length) {
-        // Runtime availability limits this turn; independently approved workspace
-        // capabilities remain delegable under the same final runtime cap.
-        replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, [
+      if (childToolPolicyCapture?.refresh || inheritedToolAllowlist?.length) {
+        const finalTools = [
           ...executable,
           ...applyEmbeddedAttemptToolsAllow(
             toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
             effectiveToolsAllow,
           ),
-        ]);
+        ];
+        if (childToolPolicyCapture?.refresh) {
+          childToolPolicyCapture.refresh(finalTools);
+        } else {
+          replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, finalTools);
+        }
       }
       recordQuarantine({
         diagnostics: schemaProjection.diagnostics,
@@ -314,10 +323,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         sessionKey: params.attempt.sessionKey,
         sessionId: params.attempt.sessionId,
       });
-      // Presentation-only absence must not become a delegated capability denial.
-      // Capture after final policy/quarantine, then omit from the model surface. Availability
-      // comes from session and config facts (source channel, configured routes), so a fixed
-      // listing stays fixed for the session.
       return params.preparedToolBase.messageToolAvailable
         ? schemaProjection.tools
         : schemaProjection.tools.filter((tool) => tool.name !== "message");
@@ -329,6 +334,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     return {
       bundleLspRuntime,
       bundleMcpRuntime,
+      requesterMcpListingKey: bundleMcpAcquisition?.runtime.requesterConnect?.requesterListingKey,
       clientTools,
       tools,
       uncompactedEffectiveTools,

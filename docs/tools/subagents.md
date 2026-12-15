@@ -41,8 +41,10 @@ omits steering it can no longer match. The child receives this history alongside
 the fork keeps the opening request and the most recent messages that fit. A
 stopped prompt and its partial reply take two slots and stay together. Older
 guidance remains in the copied session history.
-Named subagent sessions use their task title without an automatic “Subagent:”
-prefix; their parent relationship and view-only state still identify the run.
+The Control UI shows a subagent's `label` without a “Subagent:” prefix.
+If you omit the label or leave it blank, a new hidden native subagent without
+its own worktree uses a short excerpt from the start of its task as its title.
+Worktree sessions, visible sessions, and ACP runs keep their own naming rules.
 
 A subagent run ends; a session does not. In the Control UI, open **Subagents**
 from the parent conversation to see child runs, including swarm workers, under **Running** and
@@ -71,8 +73,10 @@ helpers still communicate through the announce chain. Configured
 `tools.subagents.tools`, inherited sender, sandbox, and channel restrictions
 continue to apply, and spawn depth and child limits still govern their own spawns.
 
-Use ordinary subagents for internal QA, research, coding, review, and test lanes,
-with results returning to the parent task. Create a persistent visible session
+Use ordinary subagents for work that can run in parallel with the parent or would
+keep its turn busy for long, with results returning to the parent task. The parent
+does sequential work and checks results itself instead of spawning a child to
+repeat or cross-check it. Create a persistent visible session
 only when the user requests a separate session or needs to return to and steer
 that work independently. A PR or report, a long run, or an isolated worktree alone
 does not make a worker a separate user-facing task. Asking for subagents does not

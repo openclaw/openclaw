@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { clearPluginSourceCaptureModuleCache } from "./native-module-require.js";
 
-/** Local acquisition state shares one directory owner's physical custody and cleanup. */
 export function createPluginSourceCaptureState(owner: {
   directory: string;
   outputRoot?: string;
@@ -23,7 +22,6 @@ export function createPluginSourceCaptureState(owner: {
       const value = capture();
       return { value, additions: [...additions] };
     } catch (error) {
-      // Another specifier must not admit files from an incomplete capture transaction.
       for (const filename of additions) {
         captureFailures.set(filename, error);
       }
@@ -40,7 +38,6 @@ export function createPluginSourceCaptureState(owner: {
   };
   const beginDisposal = () => {
     disposed = true;
-    // Revoke cached modules before removal yields, including compiled CJS helpers.
     clearPluginSourceCaptureModuleCache(directory);
     captureFailures.clear();
   };
@@ -53,7 +50,6 @@ export function createPluginSourceCaptureState(owner: {
     linkHost: (hostRoot: string) => {
       const modules = path.join(directory, "node_modules");
       fs.mkdirSync(modules, { recursive: true, mode: 0o700 });
-      // Native ESM follows the selected host's real public exports and identity.
       fs.symlinkSync(hostRoot, path.join(modules, "openclaw"), "junction");
     },
     dispose: () => {

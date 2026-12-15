@@ -42,8 +42,6 @@ vi.mock("./container-engine.js", async (importOriginal) => ({
   execContainer: mocks.execContainer,
 }));
 
-// These fixtures exercise ordinary engine execution; persistent transport ownership
-// has its own protocol and real-container boundary proof.
 // mock-isolation: Ordinary-engine fixtures must not discover or bind a real persistent Docker transport.
 vi.mock("./docker-persistent-target.js", () => ({
   captureDockerPersistentTarget: async () => undefined,
@@ -438,7 +436,6 @@ it("binds Podman provisioning and later execs to the resolved target", async () 
       cfg: resolveSandboxConfigForAgent(createConfig("podman", false)),
     }),
   );
-  // Discovery can become unavailable after admission; the prepared target still works.
   mocks.validateSandboxContainerEngineTarget.mockRejectedValue(new Error("discovery unavailable"));
   mocks.execContainerRaw.mockResolvedValueOnce(rawResult());
   await expect(backend.runShellCommand({ script: "true" })).resolves.toMatchObject({ code: 0 });
@@ -548,12 +545,10 @@ it.skipIf(process.platform === "win32").each([
     const launcher = path.join(hostBin, "container/git");
     fs.writeFileSync(launcher, translate(fs.readFileSync(launcher, "utf8")));
     mocks.execContainerRaw.mockImplementationOnce(async (_engine, args) => {
-      // Translate the read-only resource mount into this transport fixture's host path.
       const resolved = spawnSync("/bin/sh", ["-c", translate(args[5])], {
         encoding: "buffer",
         env: { ...process.env, PATH: requestedPath ?? process.env.PATH },
       });
-      // The prepared script need not be executable (Docker's /tmp is noexec).
       fs.chmodSync(path.join(preparedBin, "git"), 0o644);
       return { code: resolved.status, stdout: resolved.stdout, stderr: resolved.stderr };
     });

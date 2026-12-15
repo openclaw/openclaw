@@ -24,19 +24,11 @@ import type { WriteToolDetails } from "./tool-contracts.js";
 import { wrapToolDefinition } from "./tool-definition-wrapper.js";
 import { writeSchema, WriteToolOutputSchema } from "./tool-schemas.js";
 
-/**
- * Pluggable operations for the write tool.
- * Override these to delegate file writing to remote systems (for example SSH).
- */
 interface WriteOperations {
-  /** Resolve the physical identity used to order this backend's file operations. */
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>;
   writeFile: (absolutePath: string, content: string, signal?: AbortSignal) => Promise<void>;
-  /** Omit when writeFile owns parent-directory creation. */
   mkdir?: (dir: string) => Promise<void>;
-  /** Read persisted content before reporting success */
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer | string>;
-  /** Stat the target for prechecks and persisted-file verification */
   statFile: (absolutePath: string, signal?: AbortSignal) => Promise<PersistedFileStat | null>;
 }
 
@@ -48,7 +40,6 @@ const defaultWriteOperations: WriteOperations = {
 };
 
 export interface WriteToolOptions {
-  /** Custom operations for file writing. Default: local filesystem */
   operations?: WriteOperations;
 }
 
@@ -63,7 +54,6 @@ function isMissingFileError(error: unknown): boolean {
   if (isMissingPathError(error)) {
     return true;
   }
-  // Injected write operations may preserve only their legacy human-readable error.
   return error instanceof Error && error.message.includes("No such file or directory");
 }
 
@@ -104,7 +94,6 @@ async function readOriginalWriteState(
       return { state: "unknown", beforeStat: stat, readAttempted: true };
     }
     return {
-      // No-op receipts need the same encoded bytes as post-write verification.
       state: originalBytes.equals(Buffer.from(content, "utf8")) ? "same" : "different",
       beforeStat: stat,
       beforeText: originalText,
@@ -175,8 +164,6 @@ export function createWriteTool(
         async () => {
           const precheck = await readOriginalWriteState(absolutePath, content, ops, signal);
           assertFileToolNotAborted(signal);
-          // No-op: file already has identical content. Not terminal — the model
-          // may still be mid-task and needs a continuation, not an ended turn.
           if (precheck.state === "same") {
             return textResult(
               `No changes made to ${path}. The file already has identical content.`,
@@ -187,7 +174,6 @@ export function createWriteTool(
           }
           let details: WriteToolDetails;
           if (Buffer.byteLength(content, "utf8") > WRITE_DIFF_MAX_BYTES) {
-            // Keep diff work bounded; a partial patch would misrepresent the write.
             details =
               precheck.beforeStat === null
                 ? { changed: true, created: true }
@@ -217,7 +203,9 @@ export function createWriteTool(
               }
             }
             const created = beforeStat === null ? true : beforeStat ? false : undefined;
-            const receipt = await planFileWriteDiff({ path, content, beforeText, created }, signal);
+            const receipt = created
+              ? undefined
+              : await planFileWriteDiff({ path, content, beforeText }, signal);
             details = { changed: true, ...(created === undefined ? {} : { created }), ...receipt };
           }
           assertFileToolNotAborted(signal);

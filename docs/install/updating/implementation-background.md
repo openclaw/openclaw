@@ -1061,11 +1061,14 @@ up; a tool that keeps the database open for the whole update still stops the
 migration, and the error names the database it could not take over. Close that
 tool, then run `openclaw update repair`.
 
-The 2026.9.9 updater itself keeps its shared state database open while waiting
-for Doctor. If the older updater's fingerprint matches and SQLite admits a
-writer beside the WAL reader, Doctor can migrate shared state under its normal
-maintenance transactions and use fresh migration backups. It does not authorize
-the old updater to restore its snapshot over writes it could not attribute.
+Some shipped updaters keep their shared state database open while waiting for
+Doctor. After the captured inventory matches, SQLite can admit a writer beside
+that WAL reader. Doctor then uses its normal maintenance transactions and fresh
+migration backups for shared state, while captured companion databases retain
+their own exclusion and write-generation checks. This applies to both older
+physical fingerprints and committed fingerprints returned by a newer backup
+worker. It does not authorize the updater to restore its snapshot over writes
+it could not attribute.
 
 The post-plugin Doctor runs for plugin changes, deferred model retirement, and
 pending deferred plugin migrations. Before each Doctor, the updater observes its
@@ -1120,13 +1123,23 @@ verified digest while the file's device, inode, size, and nanosecond birth,
 modification, and change times remain identical. Each family observation still
 checks the database, WAL, and rollback journal; private-copy verification and
 WAL commit checks remain in place. Changed or unavailable identities require
-hashing again. Reuse ends with that observation and does not cross Doctor
-invocations. Reuse also requires nanosecond bigint stat fields and modification
+hashing again. Reuse also requires nanosecond bigint stat fields and modification
 and change times more than two seconds older than the start of hashing. Recent
 writes can share a coarse filesystem timestamp even when nanosecond fields are
 available, so their digests are recomputed. Millisecond-only stats never enable
 reuse. The runtime performing the observation must contain this change;
 a newer candidate cannot change an older installed updater's own reads.
+
+During a shipped updater's migrated-finalize step, one Doctor database write
+capture can also reuse its own verified digest on later paired worker reads.
+This applies only to an unchanged database with **no rollback journal or WAL**;
+even an empty WAL forces fresh hashing. The first observation and each new
+capture start without a digest. Only same-runtime workers exchange these facts
+over stdin and bounded stdout. If the reply would exceed the stdout limit, the
+worker discards the optional digests and returns just the required generations
+through its normal private result file. Nothing is retained for a later Doctor
+invocation. This does not change the release updater, activation snapshots,
+receipt verification, or restore checks.
 
 Update snapshots and database backups accept a database whose only integrity
 findings are `malformed inverted index` reports on canonical, schema-validated
@@ -1484,9 +1497,13 @@ SQLite upgrades default to a whole-database `quick_check`, a full
 existing foreign-key checks. This avoids checking every unrelated index against
 its table during a routine upgrade. An agent database version step checks only the
 schema catalog and the tables it declares, so upgrade downtime does not grow with
-unrelated agent history; the next Gateway start checks the whole database in the
-background. Other structural corruption and corruption in the migration's affected
-tables still refuse the migration; quarantine and rollback behavior are unchanged.
+unrelated agent history. A committed version step keeps an earlier full
+verification of the same file, for example from a clean-close seal, so restarts
+after the update do not rescan it; see
+[version migrations keep full verification](/reference/database-schemas/integrity-and-recovery#version-migrations-keep-full-verification).
+Otherwise the next Gateway start checks the whole database in the background. Other structural
+corruption and corruption in the migration's affected tables still refuse the
+migration; quarantine and rollback behavior are unchanged.
 Historical upgrades use the same default even when recovery requires a full-file
 backup. Automatic original-state captures and disposable update rehearsals also
 honor the requested check, including same-version Doctor repairs. Automatic rollback

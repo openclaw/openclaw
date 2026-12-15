@@ -64,7 +64,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   >(undefined, {
     ownedWrite: true,
   });
-  // Event admission compares against the latest delivery, before Solid's next flush.
   let connectivitySignature = presenceConnectivitySignature([]);
   function updatePresence(entries: PresenceEntry[]) {
     const signature = presenceConnectivitySignature(entries);
@@ -88,7 +87,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   let routeDataInitialized = false;
   let stopGatewayEvents: (() => void) | undefined;
   let publishData = () => {};
-  // Request admission and policy drafts retain their synchronous mutation contract.
   const pageData = projectMutableSource(
     () => dataState,
     (readState) => readState(),
@@ -105,10 +103,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     rotateDevice: (params) =>
       inventoryActions.run(() => runPageTask((pageState) => rotateDeviceToken(pageState, params)))
         .result,
-    setDevicesError: (message) => {
-      dataState.devicesError = message;
-      publishData();
-    },
   });
   const presenceTask = createPageRequest(() => {}, {
     task: async (_args: void, { signal }) =>
@@ -136,7 +130,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
         return;
       }
       setGatewaySystemInfo(result);
-      // Quiet node reloads also fetch stats; a fresh snapshot restarts the periodic deadline.
       systemInfoPolling.stop();
       systemInfoPolling.start();
     },
@@ -172,7 +165,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     }
   });
   const gatewayBinding = useGatewayPage({
-    // Replacement authority must advance while the old save presentation is held.
     getGateway: () => latest(() => context.gateway),
     onIdentityChange: (change) => {
       configGateway = null;
@@ -231,7 +223,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   });
   onSettled(() => {
     syncConfigCustody();
-    // Config receipts record which connection owns the accepted policy draft.
     const stopConfig = configProjection.subscribe(syncConfigCustody);
     const stopRoute = context.router.subscribe(() => {
       inventoryActions.retire();
@@ -502,7 +493,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     if (canManagePairing && !pageState.devicesList && !pageState.devicesLoading) {
       void refreshDeviceInventory();
     }
-    // A shared display read after an offline mount still needs an editable draft.
     void context.runtimeConfig.ensureLoaded().catch(() => undefined);
     if (canAdmin && !pageState.execApprovalsSnapshot && !pageState.execApprovalsLoading) {
       refreshExecApprovals();
@@ -546,7 +536,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     const result = runPageTask((current) =>
       kind === "nodes" ? loadNodes(current, { quiet }) : loadDevices(current, { quiet }),
     );
-    // The first promise includes trailing refreshes; queued callers resolve before that drain.
     if (!queued) {
       const receipt = { gateway, state, epoch, result };
       (kind === "nodes" ? setNodesRead : setDevicesRead)(receipt);
@@ -570,14 +559,11 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   }
 
   function clearInventorySamples() {
-    // Binding disposal also resets request state; only live snapshots publish samples.
     updatePresence([]);
     setGatewaySystemInfo(null);
     setDesktopEnvironments(undefined);
   }
 
-  // Confirm before discarding a target's dirty draft. Cancellation retains the target, form,
-  // scope, and dirty flag; rendering restores the selector to that retained target.
   async function changeExecApprovalsTarget(kind: "gateway" | "node", nodeId: string | null) {
     const devices = dataState;
     if (devices.execApprovalsDirty && !(await dialogs.confirmExecApprovalsDiscard())) {
@@ -637,7 +623,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       loading: devices.nodesLoading,
       initialInventoryReady: routeDataInitialized,
       inventoryRead,
-      inventoryScope: inventoryScope(),
+      inventoryScope: devices,
       onReloadInventory: () => {
         refreshNodeInventory();
         if (canManagePairing) {
@@ -708,7 +694,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   const view = createMemo(viewProps);
   createEffect(
     createMemo(() => props.routeData),
-    // Receipt adoption samples live admission; useGatewayPage owns Gateway observation.
     setRouteData,
   );
   return (

@@ -1,6 +1,3 @@
-// Service-tier pricing has exactly one owner. A transport-local copy of this
-// table previously drifted (flat 2x priority while gpt-5.5 priority is 2.5x),
-// silently understating UI cost for managed-transport turns.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Usage } from "../types.js";
 import { applyResponsesServiceTierPricing } from "./openai-responses-shared.js";

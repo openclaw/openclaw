@@ -1,6 +1,3 @@
-// Frozen reader from refs/tags/v2026.9.4:src/commands/triage-update.ts.
-// Only the writer is omitted; retain released schema and bounds.
-// Preserve one failed update as bounded diagnostics across the updater's fresh CLI handoff.
 import fs from "node:fs/promises";
 import { z } from "zod";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
@@ -116,7 +113,6 @@ const updateFailureSchema = z
       ("result" in failure && classifyUpdateOutcome(failure.result) === "failed"),
   );
 
-/** Full UpdateRunResult values satisfy this diagnostic-only projection. */
 type TriageUpdateFailure = z.infer<typeof updateFailureSchema>;
 
 function sanitizeTriageUpdateFailure(
@@ -149,7 +145,6 @@ function sanitizeTriageUpdateFailure(
     if (Buffer.byteLength(JSON.stringify(redacted)) <= maxBytes) {
       return redacted;
     }
-    // Reserve quotes and the omission marker; escaping also consumes the JSON field budget.
     let budget = maxBytes - 5;
     for (;;) {
       const headBytes = Math.floor(budget / 2);
@@ -219,8 +214,6 @@ function sanitizeTriageUpdateFailure(
           message: text(warning.message, 64, "ends"),
         }))
       : undefined;
-  // Fresh Doctor and config validation append terminal failures. Reserve the latest
-  // warning before earlier errors, and retain it if whole-record pruning is needed.
   const warnings = takePluginErrors(pluginWarnings?.slice(-1));
   const postUpdate = plugins
     ? {
@@ -288,7 +281,6 @@ function sanitizeTriageUpdateFailure(
               : {}),
           }
         : undefined,
-      // Successful steps are not the failure. Keep the latest failures in execution order.
       steps: failedSteps.slice(-3).map((step) => ({
         name: text(step.name, 64),
         exitCode: step.exitCode,
@@ -299,8 +291,6 @@ function sanitizeTriageUpdateFailure(
     },
     omittedDetails,
   };
-  // Fit whole records, retaining the latest failed step and at least one plugin cause.
-  // Field caps reserve room for these plus identity and restart safety even after JSON escaping.
   while (Buffer.byteLength(JSON.stringify(sanitized)) > UPDATE_FAILURE_PROMPT_MAX_BYTES) {
     if (sanitized.result.steps.length > 1) {
       sanitized.result.steps.shift();

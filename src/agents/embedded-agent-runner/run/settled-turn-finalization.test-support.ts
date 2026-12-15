@@ -149,7 +149,6 @@ export function projectSettledProviderFailureAttempt(
     currentAttemptCompletedAssistant: assistant,
   });
   const prompt: Parameters<typeof completeEmbeddedAttemptResult>[2] = {
-    preflightRecovery: undefined,
     contextBudgetStatus: undefined,
     yieldAborted: false,
     ...transcript,

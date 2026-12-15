@@ -71,46 +71,6 @@ describe("qa compaction scenario catalog", () => {
     ).toBe(pass);
   });
 
-  it.each([
-    ["empty-response", "EMPTY", "empty-output-once"],
-    ["reasoning-only", "REASONING", "reasoning-only-output-once"],
-  ])("keeps %s recovery on the OpenClaw compaction owner", (variant, summary, faultMode) => {
-    const id = `compaction-${variant}-recovery`;
-    const coverage = `session-memory.${id}`;
-    const summaryMarker = `QA-COMPACTION-${summary}-RECOVERED-SUMMARY`;
-    const scenario = requireFlowScenario(readQaScenarioById(id));
-    const flow = JSON.stringify(scenario.execution.flow);
-    const serializedScenario = JSON.stringify(scenario);
-
-    expect(scenario.runtimePairLane).toBeUndefined();
-    expect(scenario.coverage?.primary).toEqual([coverage]);
-    expect(scenario.coverage?.secondary ?? []).toEqual([]);
-    expect(scenario.gatewayConfigPatch).toMatchObject({
-      agents: { defaults: { compaction: { mode: "default" } } },
-    });
-    expect(flow).toContain("env.runtimeId === 'openclaw'");
-    expect(flow).toContain("initialRequests[0].errorCode === 'context_length_exceeded'");
-    expect(flow).toContain("initialRequests.length === 2");
-    expect(flow).toContain("compactionSummaryRequests.length === 3");
-    expectContains(
-      flow,
-      `compactionSummaryRequests[0].compactionSummaryFaultMode === config.faultMode`,
-      "compactionSummaryRequests[0].cursor < compactionSummaryRequests[1].cursor",
-      "scenarioRequests.every((request) => request.model === scenarioRequests[0].model)",
-    );
-    expect(flow).toContain("compactionSummaryRequests[1].compactionSummaryFaultMode === 'none'");
-
-    expect(flow).toContain("transcript.compactionSummaries.length === 1");
-    expect(flow).toContain("transcript.compactionSummaries[0].includes(config.summaryMarker)");
-    expect(flow).toContain("String(transcript.finalText ?? '').trim() === config.finalMarker");
-    expect(flow).toContain("sessionEntry?.compactionCount === 1");
-    expect(flow).toContain("request.requestKind === 'tool-continuation'");
-    expect(flow).toContain("finalOutbound.length === 1");
-    expect(serializedScenario).toContain(faultMode);
-    expect(serializedScenario).toContain(summaryMarker);
-    expect(serializedScenario).not.toContain("codex");
-  });
-
   it("assigns compaction retry and pruning to OpenClaw with an early Codex gap", () => {
     const scenario = requireFlowScenario(readQaScenarioById("compaction-retry-mutating-tool"));
     const flow = JSON.stringify(scenario.execution.flow);

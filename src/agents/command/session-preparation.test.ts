@@ -240,7 +240,6 @@ it.each([
     let releaseWait: (() => void) | undefined;
     try {
       if (intake === "private") {
-        // Gateway admission registers private completion intake hidden before the command runs.
         claimAgentRunContext(preparedRunId, {
           sessionKey,
           agentId: "main",
@@ -299,7 +298,6 @@ it.each([
 it.each([
   ["subagent_settle", "persistent"],
   ["sessions_send", "persistent"],
-  ["sessions_send", "turn"],
   ["subagent_announce", "turn"],
   ["sessions_send", "span"],
 ])("keeps %s instructions in their %s scope", async (sourceTool, placement) => {
@@ -312,7 +310,6 @@ it.each([
         extraSystemPrompt: prompt,
         inputProvenance: { kind: "inter_session", sourceTool },
         runContext: { messageChannel: "webchat" },
-        replyExpectation: completion && sourceTool === "sessions_send" ? "optional" : undefined,
         privateCompletion: completion && sourceTool === "subagent_announce" ? true : undefined,
         extraSystemPromptTurnContext:
           placement === "span" ? { start: 0, text: "Turn instructions." } : undefined,
@@ -346,7 +343,7 @@ it.each([
   async (channel, chatType, privateCompletion, returned) => {
     const sessionKey = "agent:main:conversation";
     const shared = chatType === "channel";
-    const sourceTool = returned ? "sessions_send" : "subagent_settle";
+    const sourceTool = returned ? "subagent_announce" : "subagent_settle";
     const guidance = returned ? "Consume this returned result once." : undefined;
     const ctx: TemplateContext = {
       Provider: channel,
@@ -437,7 +434,6 @@ const telegramConversation: SessionEntry = {
 it.each([
   { deliver: true, replyAccountId: "rich", markup: "markdown_telegram_rich" },
   { deliver: true, replyAccountId: "plain", markup: "markdown" },
-  // A private completion keeps the stored conversation's format, like the session's own turns.
   { deliver: false, replyAccountId: undefined, markup: "markdown_telegram_rich" },
 ])("uses the delivering account's format once ($deliver, $replyAccountId)", async (testCase) => {
   registerTelegramFormatPlugin();
@@ -487,7 +483,6 @@ it("describes the session's conversation on internal-channel peer turns", async 
     inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
     runContext: { messageChannel: "telegram", currentChannelId: "1222", accountId: "rich" },
   });
-  // sessions_send runs on the internal channel; its prompt still names the stored chat.
   const peer = await turn({
     channel: "webchat",
     inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },

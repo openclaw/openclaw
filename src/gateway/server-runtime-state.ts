@@ -1,4 +1,3 @@
-// Builds one server runtime with lazy plugin route handlers.
 import type { IncomingMessage, Server as HttpServer, ServerResponse } from "node:http";
 import type { WebSocketServer } from "ws";
 import { WebSocketServer as NpmWebSocketServer } from "../../packages/gateway-client/src/websocket.js";
@@ -79,7 +78,6 @@ function hasMatchingGatewayPluginRoute(
     : matchingRoutes.length > 0;
 }
 
-/** Creates the HTTP/WebSocket transport for one gateway start. */
 export async function createGatewayHttpTransport(params: {
   scheduler: GatewayScheduler;
   cfg: import("../config/config.js").OpenClawConfig;
@@ -87,7 +85,6 @@ export async function createGatewayHttpTransport(params: {
   bindHost: string;
   port: number;
   onListening?: () => void;
-  /** Test-instance listener held since allocation; caller closes it if construction fails. */
   testListener?: HttpServer;
   updateCanary?: boolean;
   controlUiEnabled?: boolean;
@@ -97,7 +94,6 @@ export async function createGatewayHttpTransport(params: {
   openResponsesEnabled?: boolean;
   resolvedAuth: ResolvedGatewayAuth;
   getResolvedAuth: () => ResolvedGatewayAuth;
-  /** Optional rate limiter for auth brute-force protection. */
   rateLimiter?: AuthRateLimiter;
   joinRateLimiter?: AuthRateLimiter;
   gatewayTls?: GatewayTlsRuntime;
@@ -129,7 +125,11 @@ export async function createGatewayHttpTransport(params: {
   nodeDesktopStreamBroker?: NodeDesktopStreamBroker;
   clients: Set<GatewayWsClient>;
   tailscaleMode?: "off" | GatewayTailscaleIngressMode;
-  prepareManagedTailscaleIngress?: (endpoint: GatewayTailscaleIngressEndpoint) => Promise<void>;
+  prepareManagedTailscaleIngress?: (
+    endpoint: GatewayTailscaleIngressEndpoint,
+    sandbox?: () => Promise<{ targetPort: number; httpsPort: number }>,
+    sandboxWanted?: boolean,
+  ) => Promise<void>;
 }): Promise<{
   httpServer: HttpServer;
   httpServers: HttpServer[];
@@ -138,7 +138,6 @@ export async function createGatewayHttpTransport(params: {
   wss: WebSocketServer;
   preauthConnectionBudget: PreauthConnectionBudget;
   portalService: GatewayPortalService;
-  /** Opens config-permanent portals once the listener is up; `onChanged` publishes their arrival. */
   startPermanentPortals: (onChanged: () => void) => void;
   getTailscaleIngressEndpoint: () => GatewayTailscaleIngressEndpoint | undefined;
   getMcpAppSandboxPort: () => number | undefined;
@@ -199,8 +198,6 @@ export async function createGatewayHttpTransport(params: {
     }
     return await runWithGatewayHttpWorkAdmission(res, async () => {
       if (!loadedHooksRequestHandler) {
-        // Hooks are cold for most gateway starts; create the handler only after a request
-        // matches the configured base path so startup avoids importing hook runtime code.
         const { createGatewayHooksRequestHandler } = await import("./server/hooks.js");
         loadedHooksRequestHandler = createGatewayHooksRequestHandler({
           scheduler: params.scheduler,
@@ -243,7 +240,6 @@ export async function createGatewayHttpTransport(params: {
     if (!hasMatchingGatewayPluginRoute(registry, pathContext, false)) {
       return false;
     }
-    // Keep unrelated core HTTP paths cold; the loaded handler still owns dynamic registry lookup.
     const { createGatewayPluginRequestHandler } = await loadGatewayPluginsHttpModule();
     loadedPluginRequestHandler = createGatewayPluginRequestHandler({
       registry: params.pluginRegistry,
@@ -267,7 +263,6 @@ export async function createGatewayHttpTransport(params: {
     if (!hasMatchingGatewayPluginRoute(registry, pathContext, true)) {
       return false;
     }
-    // Keep core WebSocket upgrades cold while plugin upgrades follow the current route registry.
     const { createGatewayPluginUpgradeHandler } = await loadGatewayPluginsHttpModule();
     loadedPluginUpgradeHandler = createGatewayPluginUpgradeHandler({
       registry: params.pluginRegistry,
@@ -290,12 +285,10 @@ export async function createGatewayHttpTransport(params: {
     if (coreCanvasCapability) {
       return coreCanvasCapability;
     }
-    // Plugin capability routes follow the current root registry so auth and dispatch agree.
     return findMatchingPluginNodeCapabilityRoute(resolvePluginRouteRegistry(), pathContext)
       ?.nodeCapability;
   };
 
-  // The live Gateway keeps its Tailscale route while an update candidate validates.
   const managedTailscaleMode =
     !params.updateCanary && params.tailscaleMode && params.tailscaleMode !== "off"
       ? params.tailscaleMode
@@ -313,18 +306,10 @@ export async function createGatewayHttpTransport(params: {
         "Host-header origin fallback weakens origin checks and should only be used as break-glass.",
     );
   }
-  // Create WebSocketServer first (with noServer: true) so we can attach upgrade handlers
-  // before HTTP servers start listening. This prevents a race condition where connections
-  // arrive before the upgrade handler is attached, which causes silent 1006 errors.
   const wss = new NpmWebSocketServer({
     noServer: true,
     maxPayload: MAX_PREAUTH_PAYLOAD_BYTES,
-    // Yield between buffered frames so one RPC burst cannot monopolize the
-    // event loop before other connections and HTTP probes can run.
     allowSynchronousEvents: false,
-    // Browsers compress even tiny requests once this is negotiated. Each
-    // connection installs the inline codec (ws-compression.ts) so bursts are not
-    // serialized behind ws's per-frame threadpool round trips.
     perMessageDeflate: GATEWAY_PER_MESSAGE_DEFLATE,
   });
   const preauthConnectionBudget = createPreauthConnectionBudget();
@@ -335,6 +320,12 @@ export async function createGatewayHttpTransport(params: {
   const portalService = createGatewayPortalService({
     httpBindHosts,
     httpServers,
+    getGatewayIdentityHeaders: () => {
+      const trustedProxy = params.getResolvedAuth().trustedProxy;
+      return [trustedProxy?.userHeader, ...(trustedProxy?.requiredHeaders ?? [])].filter(
+        (name): name is string => Boolean(name),
+      );
+    },
     ingress: params.cfg.gateway?.portals?.ingress,
     permanent: params.cfg.gateway?.portals?.permanent,
     managedTailscale: Boolean(managedTailscaleMode),
@@ -430,7 +421,6 @@ export async function createGatewayHttpTransport(params: {
     ? createGatewayListener({ kind: "managed-tailscale", mode: managedTailscaleMode }, undefined)
     : undefined;
   if (tailscaleHttpServer) {
-    // Register before bind so partial startup failures close the private ingress.
     httpServers.push(tailscaleHttpServer);
   }
   let tailscaleIngressEndpoint: GatewayTailscaleIngressEndpoint | undefined;
@@ -466,8 +456,6 @@ export async function createGatewayHttpTransport(params: {
     if (sandboxHostStartPromise) {
       return await sandboxHostStartPromise;
     }
-    // MCP Apps retain their eager startup path. Board-only gateways defer the
-    // second listener until an admitted HTML widget actually needs isolation.
     sandboxHostStartPromise = (async () => {
       if (httpBindHosts.length === 0) {
         throw new Error("Gateway listener must start before the sandbox host");
@@ -479,8 +467,6 @@ export async function createGatewayHttpTransport(params: {
           { clients: params.clients },
         ),
       );
-      // Register before binding so normal runtime cleanup closes a partially
-      // started multi-host listener after any later bind failure.
       httpServers.push(...sandboxServers);
       try {
         for (const host of httpBindHosts) {
@@ -513,8 +499,6 @@ export async function createGatewayHttpTransport(params: {
     })();
     const startAttempt = sandboxHostStartPromise;
     void startAttempt.catch(() => {
-      // Lazy startup failures are recoverable: the next admitted widget may
-      // retry after an occupied port or other transient bind error clears.
       if (sandboxHostStartPromise === startAttempt) {
         sandboxHostStartPromise = null;
       }
@@ -526,8 +510,6 @@ export async function createGatewayHttpTransport(params: {
       if (!startListeningPromise) {
         throw new Error("Gateway listener must start before the sandbox host");
       }
-      // Gateway sockets begin accepting independently. Wait for every bind
-      // host before freezing the shared sandbox listener set.
       await startListeningPromise;
     }
     return await startSandboxHost();
@@ -537,8 +519,6 @@ export async function createGatewayHttpTransport(params: {
       await startListeningPromise;
       return;
     }
-    // Listening is idempotent for callers racing startup. A failure is terminal for this runtime
-    // state; the startup owner tears down every partially bound HTTP/WS server before retrying.
     startListeningPromise = (async () => {
       if (tailscaleHttpServer) {
         await listenGatewayHttpServer({
@@ -553,15 +533,47 @@ export async function createGatewayHttpTransport(params: {
           throw new Error("Tailscale gateway ingress failed to resolve its loopback port");
         }
         tailscaleIngressEndpoint = { host: "127.0.0.1", port: address.port };
-        // Publish the private target before ordinary ingress can accept requests.
-        await params.prepareManagedTailscaleIngress?.(tailscaleIngressEndpoint);
+        let sandboxTargetPort: number | undefined;
+        const sandbox =
+          managedTailscaleMode === "serve"
+            ? async () => {
+                const httpsPort = resolveSandboxHostPort(
+                  params.port,
+                  params.cfg.mcp?.apps?.sandboxPort,
+                );
+                if (sandboxTargetPort === undefined) {
+                  const server = createSandboxHostHttpServer(undefined, {
+                    clients: params.clients,
+                  });
+                  await listenGatewayHttpServer({
+                    httpServer: server,
+                    bindHost: "127.0.0.1",
+                    port: 0,
+                    retryEaddrinuse: false,
+                    serviceName: "Tailscale sandbox ingress",
+                  });
+                  httpServers.push(server);
+                  const sandboxAddress = server.address();
+                  if (!sandboxAddress || typeof sandboxAddress === "string") {
+                    throw new Error(
+                      "Tailscale sandbox ingress failed to resolve its loopback port",
+                    );
+                  }
+                  sandboxTargetPort = sandboxAddress.port;
+                }
+                return { targetPort: sandboxTargetPort, httpsPort };
+              }
+            : undefined;
+        await params.prepareManagedTailscaleIngress?.(
+          tailscaleIngressEndpoint,
+          sandbox,
+          !params.cfg.mcp?.apps?.sandboxOrigin,
+        );
       }
       const requiredAlias =
         params.bindHost !== "127.0.0.1" && bindHosts.includes("127.0.0.1")
           ? "127.0.0.1"
           : undefined;
-      // Claim the trusted local endpoint before exposing the selected interface. This prevents
-      // another loopback listener from receiving credentials while startup is still resolving.
       const listenOrder = requiredAlias
         ? [requiredAlias, ...bindHosts.filter((host) => host !== requiredAlias)]
         : bindHosts;
@@ -572,8 +584,6 @@ export async function createGatewayHttpTransport(params: {
         if (!server) {
           throw new Error(`Missing gateway HTTP server for bind host ${host}`);
         }
-        // Specific IPv4 modes rely on this canonical local endpoint for authenticated
-        // helpers. A collision must fail startup instead of sending credentials to it.
         const requiredLoopbackAlias = host === requiredAlias;
         try {
           if (server !== params.testListener) {
@@ -602,7 +612,6 @@ export async function createGatewayHttpTransport(params: {
       if (!params.updateCanary) {
         await portalService.startIngress();
       }
-      // Published updaters retain the live sandbox port but already pass --update-canary.
       if (!params.updateCanary && params.cfg.mcp?.apps?.enabled === true) {
         await startSandboxHost();
       }

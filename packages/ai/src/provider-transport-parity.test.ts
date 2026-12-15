@@ -66,7 +66,6 @@ type ParityFixture = {
 
 const openAiModel = makeProviderModel("openai-completions", "openai", "gpt-5.5", {
   name: "GPT-5.5",
-  // Managed official OpenAI reasoning tool turns use Responses; this covers the Chat wire.
   baseUrl: "https://chat-proxy.example/v1",
   maxTokens: 4096,
 });
@@ -438,26 +437,6 @@ describe("provider and transport observable parity fixtures", () => {
       final: undefined,
       billing: { input: 37, output: 11, cacheRead: 11, cacheWrite: 5, totalTokens: 64 },
       contextUsage: { state: "available", promptTokens: 53, totalTokens: 64 },
-    },
-    {
-      name: "omitted usage after compaction iterations",
-      updates: [
-        {
-          iterations: [
-            {
-              type: "compaction",
-              ...usage(10, 3, 2, 1),
-            },
-            {
-              type: "message",
-              ...usage(4, 5, 6, 7),
-            },
-          ],
-        },
-      ],
-      final: undefined,
-      billing: { input: 14, output: 8, cacheRead: 8, cacheWrite: 8, totalTokens: 38 },
-      contextUsage: { state: "available", promptTokens: 17, totalTokens: 22 },
     },
     {
       name: "present empty usage after a reported snapshot",

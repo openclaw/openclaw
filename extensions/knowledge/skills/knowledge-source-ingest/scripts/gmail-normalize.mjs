@@ -19,19 +19,15 @@ const USAGE =
   "          an unchanged message keeps its hash when it is read again. Prints the source key\n" +
   "          gmail:ADDRESS/THREAD_ID and counts to stderr.\n";
 
-/** The rubric a triage row names beside its decision request; change it when the questions change meaning. */
 const RUBRIC = "learn-from-mail-1";
-// How much of each message the decision request shows, and how many of the newest messages.
 const EXCERPT = 300;
 const DECISION_MESSAGES = 3;
 
-// Plain code-unit order, the same on every host.
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 const record = (value) =>
   value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 
-// The messages of one saved thread: Composio's answer, or Gmail's own thread shape.
 function messagesOf(data, file) {
   for (const body of [
     record(data),
@@ -47,7 +43,6 @@ function messagesOf(data, file) {
 
 const headerOf = (message, name) => partHeader(record(message.payload), name);
 
-// One header of a payload or MIME part, which carry their headers themselves.
 function partHeader(part, name) {
   const headers = part?.headers;
   const found = (Array.isArray(headers) ? headers : [])
@@ -56,7 +51,6 @@ function partHeader(part, name) {
   return typeof found?.value === "string" ? found.value.trim() : undefined;
 }
 
-// "Ann <ann@x.com>, bo@y.com" as {name, address} pairs, addresses lower-cased.
 function addresses(text) {
   const found = [];
   const pattern = /(?:"([^"]*)"|([^,<>"]*?))\s*<([^<>\s]+@[^<>\s]+)>|([^\s,<>"]+@[^\s,<>"]+)/g;
@@ -68,15 +62,26 @@ function addresses(text) {
   return found;
 }
 
-const decode = (data) => Buffer.from(String(data), "base64url").toString("utf8");
+const charsetOf = (part) =>
+  /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(partHeader(part, "content-type") ?? "")?.[1];
 
-// Text parts of a Gmail payload of one MIME type, in order.
+class MimeBodyDecodeError extends Error {}
+
+const decode = (data, label = "utf-8") => {
+  const bytes = Buffer.from(String(data), "base64url");
+  try {
+    return new TextDecoder(label, { fatal: true }).decode(bytes);
+  } catch (error) {
+    throw new MimeBodyDecodeError(error.message, { cause: error });
+  }
+};
+
 function partText(part, mime) {
   if (!part) {
     return "";
   }
   if (part.mimeType === mime && typeof record(part.body)?.data === "string" && !part.filename) {
-    return decode(part.body.data);
+    return decode(part.body.data, charsetOf(part));
   }
   return (Array.isArray(part.parts) ? part.parts : [])
     .map((child) => partText(record(child), mime))
@@ -97,7 +102,6 @@ function allParts(part, out = []) {
 const QUOTE_START = "\u0001quote-start\u0001";
 const QUOTE_END = "\u0001quote-end\u0001";
 
-// HTML as text. Quoted replies (<blockquote>) become lines starting with ">", as in plain text.
 function fromHtml(html) {
   const text = flatHtml(
     html
@@ -130,25 +134,80 @@ const flatHtml = (html) =>
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, "&");
 
-// The message body: plain text first, then Composio's text, then HTML, then the preview.
+const isReadableBody = (text) => text.trim() && !text.includes("\uFFFD") && !text.includes("\0");
+
+function fullHtmlAlternative(payload) {
+  const bodyParts = (part) =>
+    (Array.isArray(part?.parts) ? part.parts : [])
+      .map(record)
+      .filter(
+        (child) =>
+          child && !/^attachment(?:\s*;|$)/i.test(partHeader(child, "content-disposition") ?? ""),
+      );
+  let alternative = payload;
+  if (payload?.mimeType === "multipart/mixed") {
+    const parts = bodyParts(payload);
+    if (parts.length !== 1) {
+      return "";
+    }
+    [alternative] = parts;
+  }
+  if (alternative?.mimeType !== "multipart/alternative") {
+    return "";
+  }
+  for (const part of bodyParts(alternative).toReversed()) {
+    if (
+      part.mimeType !== "text/html" ||
+      part.filename ||
+      typeof record(part.body)?.data !== "string"
+    ) {
+      continue;
+    }
+    try {
+      const text = fromHtml(decode(part.body.data, charsetOf(part)));
+      if (isReadableBody(text)) {
+        return text;
+      }
+    } catch (error) {
+      if (!(error instanceof MimeBodyDecodeError)) {
+        throw error;
+      }
+    }
+  }
+  return "";
+}
+
 function bodyOf(message) {
   const payload = record(message.payload);
-  const plain = partText(payload, "text/plain");
-  if (plain.trim()) {
-    return plain;
-  }
-  if (typeof message.messageText === "string" && message.messageText.trim()) {
-    return message.messageText;
-  }
-  const html = partText(payload, "text/html");
-  if (html.trim()) {
-    return fromHtml(html);
+  const supplied = typeof message.messageText === "string" ? message.messageText : "";
+  try {
+    const plain = partText(payload, "text/plain");
+    if (plain.trim()) {
+      return plain;
+    }
+    if (isReadableBody(supplied)) {
+      return supplied;
+    }
+    const html = partText(payload, "text/html");
+    if (html.trim()) {
+      return fromHtml(html);
+    }
+  } catch (error) {
+    if (!(error instanceof MimeBodyDecodeError)) {
+      throw error;
+    }
+    if (isReadableBody(supplied)) {
+      return supplied;
+    }
+    const html = fullHtmlAlternative(payload);
+    if (html) {
+      return html;
+    }
+    throw error;
   }
   return String(record(message.preview)?.body ?? message.snippet ?? "");
 }
 
-// Body text without quoted replies: lines starting with ">" and the "On … wrote:" line
-// (possibly wrapped over two lines) that introduces them.
 function withoutQuotes(text) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const quoted = (index) => {
@@ -203,7 +262,6 @@ const CALENDAR_SUBJECT =
   /^(?:Invitation|Updated invitation|Accepted|Declined|Tentative|Canceled event|Cancelled event|Invitation from Google Calendar)(?: \(.*?\))?:/;
 const BULK = new Set(["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"]);
 
-// One message in the shape both commands read.
 function parse(message, threadId, account) {
   const id = String(message.messageId ?? message.id ?? "");
   if (!id) {
@@ -263,39 +321,47 @@ function parse(message, threadId, account) {
   };
 }
 
-// The threads in the inputs, by thread ID; a message read more than once keeps the later read.
 async function readThreads(inputs, account) {
   const threads = new Map();
+  const failures = [];
   for (const file of inputs) {
-    const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readFile(file)));
-    const { body, messages } = messagesOf(data, file);
-    const threadId = String(body.id ?? body.threadId ?? messages[0]?.threadId ?? "");
-    if (!/^[0-9a-f]{6,32}$/i.test(threadId)) {
-      throw new Error(file + " names no Gmail thread ID");
-    }
-    const thread = threads.get(threadId) ?? {
-      id: threadId,
-      historyId: undefined,
-      messages: new Map(),
-    };
-    if (body.historyId !== undefined) {
-      thread.historyId = String(body.historyId);
-    }
-    for (const raw of messages) {
-      if (raw.threadId !== undefined && String(raw.threadId) !== threadId) {
-        throw new Error(file + " mixes messages of threads " + threadId + " and " + raw.threadId);
+    let threadId = "";
+    try {
+      const data = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(await readFile(file)),
+      );
+      const { body, messages } = messagesOf(data, file);
+      threadId = String(body.id ?? body.threadId ?? messages[0]?.threadId ?? "");
+      if (!/^[0-9a-f]{6,32}$/i.test(threadId)) {
+        throw new Error(file + " names no Gmail thread ID");
       }
-      const message = parse(raw, threadId, account);
-      thread.messages.set(message.id, message);
+      const thread = threads.get(threadId) ?? {
+        id: threadId,
+        historyId: undefined,
+        messages: new Map(),
+      };
+      if (body.historyId !== undefined) {
+        thread.historyId = String(body.historyId);
+      }
+      for (const raw of messages) {
+        if (raw.threadId !== undefined && String(raw.threadId) !== threadId) {
+          throw new Error(file + " mixes messages of threads " + threadId + " and " + raw.threadId);
+        }
+        const message = parse(raw, threadId, account);
+        thread.messages.set(message.id, message);
+      }
+      threads.set(threadId, thread);
+    } catch (error) {
+      failures.push({ thread_id: threadId || file, error: error.message });
     }
-    threads.set(threadId, thread);
   }
-  return [...threads.values()].map((thread) => {
+  const parsed = [...threads.values()].map((thread) => {
     const messages = [...thread.messages.values()]
       .filter((message) => !message.draft)
       .toSorted((a, b) => a.at - b.at || a.id.localeCompare(b.id));
     return { id: thread.id, historyId: thread.historyId, messages };
   });
+  return { threads: parsed, failures };
 }
 
 const link = (account, threadId) =>
@@ -307,7 +373,6 @@ const excerpt = (text) => {
 };
 const named = (entry) => (entry.name ? entry.name + " <" + entry.address + ">" : entry.address);
 
-/** The questions every decision request asks, and how the scribe reads the answers. */
 const QUESTIONS = {
   ingest: {
     type: "boolean",
@@ -363,7 +428,6 @@ function triage(thread, account) {
   const row = {
     thread_id: thread.id,
     ...(thread.historyId ? { history_id: thread.historyId } : {}),
-    // Which messages the thread holds: it changes when one is added or deleted, not with labels.
     messages_digest: createHash("sha256")
       .update(
         messages
@@ -427,7 +491,6 @@ function messageRows(thread, account) {
     const replyTo = message.inReplyTo && byRfcId.get(message.inReplyTo);
     const payload = {
       account,
-      // Not `thread_id`: chat-transcript.mjs reads that as a reply thread within a channel.
       gmail_thread_id: thread.id,
       message_id: message.id,
       author_id: message.from.address || "unknown",
@@ -489,13 +552,29 @@ async function run(argv) {
   if (!inputs.length) {
     throw new Error("--input is required");
   }
-  const threads = await readThreads(inputs, account);
+  const { threads, failures } = await readThreads(inputs, account);
   let lines;
   if (command === "triage") {
-    lines = threads
-      .map((thread) => triage(thread, account))
-      .toSorted((a, b) => a.thread_id.localeCompare(b.thread_id));
+    const failed = new Set(failures.map((failure) => failure.thread_id));
+    lines = [
+      ...threads
+        .filter((thread) => !failed.has(thread.id))
+        .map((thread) => triage(thread, account)),
+      ...failures.map((failure) => ({ thread_id: failure.thread_id, error: failure.error })),
+    ].toSorted((a, b) => a.thread_id.localeCompare(b.thread_id));
+    if (failures.length) {
+      process.exitCode = 1;
+    }
   } else if (command === "messages") {
+    if (failures.length) {
+      if (!threads.length && failures.length === 1) {
+        throw new Error(failures[0].error);
+      }
+      throw new Error(
+        "messages normalizes one thread; the inputs failed: " +
+          failures.map((failure) => failure.thread_id).join(", "),
+      );
+    }
     if (threads.length !== 1) {
       throw new Error("messages normalizes one thread; the inputs hold " + threads.length);
     }

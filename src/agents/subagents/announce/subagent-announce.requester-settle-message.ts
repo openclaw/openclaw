@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import {
   isDeliverableMessageChannel,
@@ -22,13 +23,11 @@ export function buildRequesterSettleWakeMessage(params: {
   findings?: string;
   requireVisibleReply: boolean;
   parentOnly?: boolean;
-  /** A yield handed the conversation back; private results stay input, the final is delivered. */
   yieldedFinalDeliverable?: boolean;
-  /** The bounded descendant-delivery wait expired before every result arrived. */
   descendantsUnsettled?: boolean;
   children: readonly SubagentRunRecord[];
-  /** Members of the same yielded batch that are still working and report later. */
   pendingMembers?: readonly SubagentRunRecord[];
+  requesterIsSubagent?: boolean;
   completionChannel?: string;
   requesterOrigin: DeliveryContext | undefined;
 }): string {
@@ -49,8 +48,6 @@ export function buildRequesterSettleWakeMessage(params: {
     ].join("\n");
   }
   const deliveredChildren = params.children.filter((entry) => !needsRequesterSettleFindings(entry));
-  // The scheduling row need not be the rerouted child. Keep every current
-  // needed child's producer-owned notice, with stable bytes and one batch-wide cap.
   const routeNotices = [
     ...new Set(
       params.children.flatMap((entry) => {
@@ -71,7 +68,6 @@ export function buildRequesterSettleWakeMessage(params: {
       : routeNotices;
   const completionChannel = normalizeMessageChannel(params.completionChannel);
   const pending = params.pendingMembers ?? [];
-  // Name pending siblings by short identifiers only; their task text stays out of the prompt.
   const pendingNames = pending
     .slice(0, PENDING_ROSTER_MAX)
     .map((member) =>
@@ -84,6 +80,11 @@ export function buildRequesterSettleWakeMessage(params: {
     ...(pending.length
       ? [
           `[Subagent Context] These results are ready, but ${pending.length} other subagent(s) from this batch are still working: ${pendingNames.join("; ")}. Each remaining result arrives later as its own completion. If the request needs those results before you answer, call sessions_yield to wait for them; otherwise act on the ready results now without reporting the batch as finished.`,
+          ...(params.requesterIsSubagent
+            ? []
+            : [
+                `[Subagent Context] If nothing needs the user's attention before the remaining results arrive, reply with exactly ${SILENT_REPLY_TOKEN}: this turn ends quietly and each remaining result wakes this session again.`,
+              ]),
         ]
       : [
           params.descendantsUnsettled
@@ -91,7 +92,6 @@ export function buildRequesterSettleWakeMessage(params: {
             : describeSettledBatch(params.children),
           "[Subagent Context] Do not keep waiting or call sessions_yield again for this batch; no further completion events will arrive for it. Other batches may still be running.",
         ]),
-    // Private completion guidance already includes the shared outcome policy.
     ...(params.parentOnly ? [] : [`[Subagent Context] ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION}`]),
     params.parentOnly
       ? `[Subagent Context] ${buildSubagentPrivateCompletionInstruction(params.requesterOrigin)}`
@@ -122,12 +122,10 @@ export function buildRequesterSettleWakeMessage(params: {
   ].join("\n");
 }
 
-/** The one wording for children that were stopped, killed, or deleted before finishing. */
 export function describeChildrenEndedWithoutResult(labels: readonly string[]): string {
   return `ended without a result: ${labels.length} stopped, killed, or deleted before finishing (${labels.join("; ")})`;
 }
 
-// A cohort whose every member was stopped, killed, or deleted resolves with no result to review.
 function describeSettledBatch(children: readonly SubagentRunRecord[]): string {
   if (children.length === 0 || !children.every(isSubagentObligationRetired)) {
     return "[Subagent Context] Every subagent in this batch has now settled, including its descendants.";

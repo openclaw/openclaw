@@ -22,11 +22,16 @@ import {
   copyAgentToolMetadata,
   getAgentToolExecutionLocation,
 } from "../../agents/agent-tool-metadata.js";
-import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { recordGenericToolActionDecision } from "../../agents/agent-tools.before-tool-call.decision.js";
+import {
+  applyEmbeddedAttemptToolsAllow,
+  applyEmbeddedToolEntryCap,
+} from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
 import { consumeMcpCodeModeGuestResult } from "../../agents/mcp-content.js";
 import { projectAgentToolDefinition } from "../../agents/prepared-tool-definition.js";
 import { readToolExecutionRefusal } from "../../agents/tool-effect-receipt.js";
+import { toolPolicyNames } from "../../agents/tool-operation-identity.js";
 import { buildRunGrantedToolDirectory } from "../../agents/tool-search.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../plugins/tool-metadata.js";
@@ -41,7 +46,6 @@ import {
   workerSessionToolErrorResult,
 } from "./worker-session-tool-result.js";
 
-/** Retained by the admitted turn owner; neither IDs nor a prepared catalog grant authority. */
 export function createWorkerGatewayToolRuntime(params: {
   assertCurrent(): void;
   signal: AbortSignal;
@@ -86,21 +90,23 @@ export function createWorkerGatewayToolRuntime(params: {
       if (toolsAllow === undefined) {
         return [...handles.values()].filter(isAgentToolExecutionAvailable).map((tool) => tool.name);
       }
-      const allowed = new Set(
-        applyEmbeddedAttemptToolsAllow([...handles.values()], toolsAllow).map((tool) => tool.name),
+      const admitted = applyEmbeddedToolEntryCap(
+        [...handles],
+        toolsAllow,
+        ([, tool]) => tool,
+        ([id], tool): [string, AnyAgentTool] => [id, tool],
+        { toolMeta: getPluginToolMeta },
       );
       additionalInheritedToolNames = applyEmbeddedAttemptToolsAllow(
         additionalInheritedToolNames.map((name) => ({ name })),
         toolsAllow,
       ).map((tool) => tool.name);
-      // Prompt-hook restrictions gate execution and keep the session's definitions; a
-      // refused tool answers at the Gateway, never at the placement.
-      const callableNames = new Set<string>();
-      const refusedIds = new Set<string>();
+      const allowedById = new Map(admitted);
       for (const [id, tool] of handles) {
-        if (!allowed.has(tool.name)) {
-          refusedIds.add(id);
-          // Refuse whatever the handle was: an unavailable tool can still run part of its work.
+        const allowed = allowedById.get(id);
+        if (allowed) {
+          handles.set(id, allowed);
+        } else {
           const refused = markAgentToolExecutionUnavailable(
             copyAgentToolMetadata(
               tool,
@@ -110,30 +116,60 @@ export function createWorkerGatewayToolRuntime(params: {
               ),
             ),
           );
-          // The refusal answers at the Gateway, whatever the tool's own placement.
           bindAgentToolExecutionLocation(refused, { kind: "gateway" });
           handles.set(id, refused);
-        } else if (isAgentToolExecutionAvailable(tool)) {
-          callableNames.add(tool.name);
         }
       }
       for (const tool of preparedSurface.tools) {
-        if (refusedIds.has(tool.id)) {
+        if (!allowedById.has(tool.id)) {
           tool.execution = "gateway";
         }
       }
       modelTools = undefined;
-      return [...callableNames];
+      return [
+        ...new Set(
+          admitted
+            .filter(([, tool]) => isAgentToolExecutionAvailable(tool))
+            .map(([, tool]) => tool.name),
+        ),
+      ];
     },
-    getAdditionalInheritedToolNames() {
+    getInheritedToolNames(authorized) {
       assertCurrent();
-      return additionalInheritedToolNames;
+      return [
+        ...Array.from(issuedTools?.values() ?? [])
+          .filter((tool) => authorized(tool.name) && isAgentToolExecutionAvailable(tool))
+          .flatMap(toolPolicyNames),
+        ...additionalInheritedToolNames,
+      ];
+    },
+    filterCallableToolNames(names) {
+      assertCurrent();
+      const available = new Set<string>();
+      for (const tool of issuedTools?.values() ?? []) {
+        if (names.has(tool.name) && isAgentToolExecutionAvailable(tool)) {
+          available.add(tool.name);
+        }
+      }
+      const result = new Set<string>();
+      for (const name of names) {
+        if (available.has(name)) {
+          result.add(name);
+        }
+      }
+      return result;
     },
     isToolCallable(name) {
       assertCurrent();
       return [...(issuedTools?.values() ?? [])].some(
         (tool) => tool.name === name && isAgentToolExecutionAvailable(tool),
       );
+    },
+    recordPlacementToolPolicyDenial(toolId, toolCallId) {
+      const tool = issuedTools?.get(toolId);
+      if (tool && getAgentToolExecutionLocation(tool).kind === "placement") {
+        recordGenericToolActionDecision(tool, toolCallId, "denied");
+      }
     },
     async getSurface(identity) {
       assertCurrent();
@@ -156,8 +192,6 @@ export function createWorkerGatewayToolRuntime(params: {
               if (plugin && !supportsRank) {
                 delete plugin.alwaysLoadedRank;
               }
-              // Local MCP handles also cross the node supervisor. Keep them distinct
-              // across turns on a retained worker even when catalog indices repeat.
               const id =
                 location.kind === "placement" && plugin?.mcp?.node
                   ? `${generation}:${index}`
@@ -181,8 +215,7 @@ export function createWorkerGatewayToolRuntime(params: {
                 definition: {
                   ...projectAgentToolDefinition(tool),
                   outputSchema: tool.outputSchema,
-                  // Workers have no on-demand promotion; on-demand tools keep the direct contract.
-                  catalogMode: tool.catalogMode ? "direct-only" : undefined,
+                  catalogMode: tool.catalogMode === "direct-only" ? "direct-only" : undefined,
                 },
               };
             }),
@@ -222,7 +255,6 @@ export function createWorkerGatewayToolRuntime(params: {
             if (plugin) {
               setPluginToolMeta(tool, plugin);
             }
-            // A refused handle stays listed but must not read as granted in the directory.
             const handle = issuedTools?.get(id);
             return handle && !isAgentToolExecutionAvailable(handle)
               ? markAgentToolExecutionUnavailable(tool)
@@ -238,7 +270,6 @@ export function createWorkerGatewayToolRuntime(params: {
               parameters,
             })),
             toolSchemaDirectoryPrompt: projected.toolSchemaDirectoryPrompt,
-            // Render before cleanup disposes the catalog.
             runGrantedToolDirectory: projected.toolSchemaDirectoryPrompt
               ? buildRunGrantedToolDirectory(runtime.toolSearchCatalogRef)
               : undefined,
@@ -250,7 +281,6 @@ export function createWorkerGatewayToolRuntime(params: {
       return modelTools;
     },
     async invoke(identity, request, sink, connectionSignal) {
-      // Admission issues handles; cancellation must see the call before its first yield.
       assertCurrent();
       const tool = issuedTools?.get(request.toolId);
       const location = tool && getAgentToolExecutionLocation(tool);
@@ -261,6 +291,7 @@ export function createWorkerGatewayToolRuntime(params: {
         const errors = formatToolArgumentErrors(
           Value.Errors(tool.parameters, request.arguments),
           request.arguments,
+          tool.parameters,
         );
         throw new Error(`Worker tool arguments are invalid:\n${errors}`);
       }

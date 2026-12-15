@@ -12,7 +12,7 @@ import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-i
 import {
   collectSessionSqliteMigrationFindings,
   formatSessionSqliteMigrationWarnings,
-  readSessionSqliteMigrationWarnings,
+  readSessionSqliteMigrationStatus,
 } from "./doctor-session-sqlite-warnings.js";
 import { useDoctorSessionSqliteTestFixture } from "./doctor-session-sqlite.test-support.js";
 
@@ -81,7 +81,7 @@ it("revalidates completed migration findings without changing recovery evidence"
     Object.assign(manifest.targets[0]!, { issues, validationBeforeArchive: "passed" });
     fs.writeFileSync(manifestPath, JSON.stringify(manifest));
     const original = fs.readFileSync(manifestPath);
-    const warnings = readSessionSqliteMigrationWarnings(state.env);
+    const warnings = readSessionSqliteMigrationStatus(state.env).warnings;
     expect(warnings).toEqual(
       [
         {
@@ -95,12 +95,44 @@ it("revalidates completed migration findings without changing recovery evidence"
 
     await closeOpenClawAgentDatabasesAsync();
     fs.renameSync(sqlitePath, `${sqlitePath}.saved`);
-    const missingStoreWarnings = readSessionSqliteMigrationWarnings(state.env);
+    const missingStoreWarnings = readSessionSqliteMigrationStatus(state.env).warnings;
     expect(missingStoreWarnings).toHaveLength(issues.length);
     expect(missingStoreWarnings.join("\n")).not.toContain("Gateway stopped");
     fs.writeFileSync(sqlitePath, "not a database");
-    expect(readSessionSqliteMigrationWarnings(state.env)).toHaveLength(issues.length);
+    expect(readSessionSqliteMigrationStatus(state.env).warnings).toHaveLength(issues.length);
     expect(fs.readFileSync(manifestPath)).toEqual(original);
+  });
+});
+
+it("retains large diagnostic inventories in both status categories", async () => {
+  await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    const { manifest, manifestPath } = createSessionSqliteMigrationRun(state.env, [
+      { agentId: "main", storePath, sqlitePath: state.path("agent.sqlite") },
+    ]);
+    manifest.completedAt = manifest.startedAt;
+    Object.assign(manifest.targets[0]!, {
+      validationBeforeArchive: "passed",
+      issues: Array.from({ length: 150_000 }, () => ({
+        code: "entry_invalid",
+        message: "Missing sessionId.",
+      })),
+    });
+    const diagnostic = `${storePath}: [entry_invalid] Missing sessionId.`;
+    for (const failed of [false, true]) {
+      if (failed) {
+        manifest.failedAt = manifest.startedAt;
+      }
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+      const original = fs.readFileSync(manifestPath);
+      const { warnings, historicalNotices } = readSessionSqliteMigrationStatus(state.env);
+      const retained = failed ? warnings : historicalNotices;
+      expect(retained).toHaveLength(150_000);
+      expect(retained[0]).toBe(diagnostic);
+      expect(retained.at(-1)).toBe(diagnostic);
+      expect(failed ? historicalNotices : warnings).toEqual([]);
+      expect(fs.readFileSync(manifestPath)).toEqual(original);
+    }
   });
 });
 
@@ -111,7 +143,7 @@ it("keeps cleanup import proof after resolved warnings disappear", async () => {
   const original = fs.readFileSync(manifestPath);
   const before = await inspectSessionSqliteRecovery({ cfg: {}, env: store.env });
   expect(before.totals.candidateBytes).toBeGreaterThan(0);
-  expect(readSessionSqliteMigrationWarnings(store.env)).toEqual([]);
+  expect(readSessionSqliteMigrationStatus(store.env).warnings).toEqual([]);
   expect(await inspectSessionSqliteRecovery({ cfg: {}, env: store.env })).toEqual(before);
   expect(fs.readFileSync(manifestPath)).toEqual(original);
 });

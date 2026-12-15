@@ -42,7 +42,10 @@ function slackDraftSendResult(messageId: string, channelId = "C123") {
 }
 
 function createDraftStreamHarness(
-  params: Pick<DraftStreamParams, "accountId" | "maxChars" | "eventScope" | "identity"> & {
+  params: Pick<
+    DraftStreamParams,
+    "accountId" | "maxChars" | "eventScope" | "identity" | "replyRootSessionKey"
+  > & {
     threadTs?: string;
     send?: DraftSendFn;
     remove?: DraftRemoveFn;
@@ -60,6 +63,7 @@ function createDraftStreamHarness(
     cfg: {},
     token: "xoxb-test",
     accountId: params.accountId,
+    replyRootSessionKey: params.replyRootSessionKey,
     throttleMs: 250,
     maxChars: params.maxChars,
     eventScope: params.eventScope,
@@ -123,6 +127,26 @@ describe("createSlackDraftStream", () => {
     },
   );
 
+  it("routes replies to a settled progress preview as ordinary thread replies", async () => {
+    const accountId = "settled-progress";
+    const { stream } = createDraftStreamHarness({ accountId, replyRootSessionKey: "channel" });
+    await publish(stream, "Working on it.");
+    const reply = () =>
+      noteSlackDraftReply(
+        { accountId, botUserId: "B1" },
+        {
+          type: "message",
+          channel: "C123",
+          user: "U1",
+          ts: "112.000",
+          thread_ts: stream.messageId(),
+        },
+      );
+    expect(reply()).toBe("channel");
+    await stream.stop();
+    expect(reply()).toBeUndefined();
+  });
+
   it("preserves the replied-to preview without overriding its thread session", async () => {
     const accountId = "preview-file";
     const { stream, remove } = createDraftStreamHarness({ accountId, send: rotatingSend() });
@@ -149,8 +173,6 @@ describe("createSlackDraftStream", () => {
     const { stream, send, edit } = createDraftStreamHarness({ threadTs: "100.000" });
     await publish(stream, "_I’ll check the report._");
 
-    // The partial was admitted while a preview existed. A human can retire
-    // that preview before the throttled transport gets to publish the edit.
     humanMessage("112.000", { userId: "U_HUMAN" });
     await publish(stream, { text: "_the_", allowNewMessage: false });
     expect(send).toHaveBeenCalledTimes(1);

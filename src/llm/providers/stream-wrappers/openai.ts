@@ -6,7 +6,6 @@ import {
   resolveOpenAIReasoningEffortForModel,
   supportsOpenAIReasoningEffort,
 } from "@openclaw/ai/internal/openai";
-import { resolveOpenAIResponsesServerCompactionPlan } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
   filterCodeModePayloadTools,
   isCodeModeModelVisibleToolName,
@@ -170,8 +169,6 @@ function resolveOpenAIThinkingPayloadEffort(params: {
   const provider = normalizeOptionalLowercaseString(params.model.provider);
   const defaultEffort = mapThinkingLevelToReasoningEffort(params.thinkingLevel);
   const usesNativeMax = provider === "openai" && supportsOpenAIReasoningEffort(params.model, "max");
-  // Native max-capable models have family-specific lower bounds. Compatible
-  // providers keep literal minimal and max/xhigh until their owners opt in.
   const needsModelAwareEffort =
     provider === "openai" &&
     (params.thinkingLevel === "max" || (params.thinkingLevel === "minimal" && usesNativeMax));
@@ -246,19 +243,15 @@ export function resolveOpenAIFastMode(
 /** @deprecated OpenAI provider-owned stream helper; do not use from third-party plugins. */
 export function createOpenAIResponsesContextManagementWrapper(
   baseStreamFn: StreamFn | undefined,
-  extraParams: Record<string, unknown> | undefined,
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
     const policy = resolveOpenAIResponsesPayloadPolicy(model, {
-      extraParams,
       enablePromptCacheStripping: true,
-      enableServerCompaction: true,
       storeMode: "provider-policy",
     });
     if (
       policy.explicitStore === undefined &&
-      !policy.useServerCompaction &&
       !policy.shouldStripStore &&
       !policy.shouldStripPromptCache &&
       !policy.shouldStripDisabledReasoningPayload
@@ -274,18 +267,9 @@ export function createOpenAIResponsesContextManagementWrapper(
       ...options,
       ...(replayResponsesItemIds === undefined ? {} : { replayResponsesItemIds }),
     };
-    return streamWithPayloadPatch(underlying, model, context, nextOptions, (payload) => {
-      const compactThreshold =
-        policy.useServerCompaction && payload.service_tier !== undefined
-          ? resolveOpenAIResponsesServerCompactionPlan(model, {
-              ...extraParams,
-              serviceTier: payload.service_tier,
-              fastMode: undefined,
-              fast_mode: undefined,
-            }).threshold
-          : policy.compactThreshold;
-      applyOpenAIResponsesPayloadPolicy(payload, { ...policy, compactThreshold });
-    });
+    return streamWithPayloadPatch(underlying, model, context, nextOptions, (payload) =>
+      applyOpenAIResponsesPayloadPolicy(payload, policy),
+    );
   };
 }
 
@@ -488,9 +472,6 @@ export function createCodexNativeWebSearchWrapper(
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
-    // Under `tools.codeMode.enabled: "auto"` the config alone cannot prove the
-    // surface; the run-level wrapper passes it down via stream options so the
-    // provider-family wrapper stays aligned for the same request.
     const codeModeSurfaceFromOptions =
       (options as OpenClawSimpleStreamOptions | undefined)?.openclawCodeModeToolSurface === true;
     const codeModeVisibleToolNames = resolveCodeModeVisibleToolNames(context);
@@ -521,8 +502,6 @@ export function createCodexNativeWebSearchWrapper(
         isCodeModeEnabled(params.config)) &&
       codeModeVisibleToolNames
     ) {
-      // Every spread below must retain this request-scoped Set so the provider policy owner
-      // and final Responses egress agree on the same hosted-tool authorization fact.
       const allowedHostedToolTypes =
         (options as OpenClawSimpleStreamOptions | undefined)
           ?.openclawCodeModeAllowedHostedToolTypes ?? new Set<string>();

@@ -8,7 +8,7 @@ import type { WorkerEnvironmentRecord } from "./store.js";
 export const ORPHANED_LEASE_ERROR = "Worker provider no longer recognizes the lease";
 
 export function createWorkerLeaseInspection(
-  options: Pick<WorkerProviderLifecycleOptions, "store" | "saveError" | "isStopping"> &
+  options: Pick<WorkerProviderLifecycleOptions, "store" | "saveError" | "isStopping" | "withLock"> &
     Pick<
       ReturnType<typeof createWorkerProviderOwnerLifecycle>,
       "lifecycleLease" | "stopOwner" | "beginDrain" | "finishProvenDestroy" | "finishDestroy"
@@ -29,7 +29,6 @@ export function createWorkerLeaseInspection(
     providerFor,
     dedicatedLeases,
   } = options;
-  /** Maintenance and fresh turn admission share the existing loss/cleanup owner. */
   const settleLostLease = async (
     record: WorkerEnvironmentRecord,
     provider: WorkerProvider,
@@ -60,8 +59,6 @@ export function createWorkerLeaseInspection(
       return;
     }
     if (status === "unknown") {
-      // Provider loss fences placement authority before remote cleanup, which may remain
-      // unreachable after node revocation. Preserve its exact attachment until stop is proven.
       const requested = teardownExpected
         ? record
         : await store.requestDestroy({
@@ -99,43 +96,48 @@ export function createWorkerLeaseInspection(
       }
       return current;
     };
-    const record = assertCurrent();
-    const provider = providerFor(record.providerId);
-    const inspection = await dedicatedLeases.inspect(
-      record,
-      provider,
-      lifecycleLease(record, params.leaseId),
-      params.signal,
-    );
-    assertCurrent();
-    if (!inspection) {
-      throw serviceError(
-        "provider_failure",
-        "Worker provider lease observation is unavailable; retry when provider connectivity returns.",
-      );
+    const attached = assertCurrent();
+    if (dedicatedLeases.signal(attached.environmentId, providerFor(attached.providerId))) {
+      return;
     }
-    if (inspection.status === "destroyed" || inspection.status === "unknown") {
-      await settleLostLease(record, provider, inspection.status, assertCurrent);
-      throw serviceError(
-        "invalid_state",
-        "Worker provider lease is no longer usable; recovery must finish before another turn.",
+    await options.withLock(params.environmentId, async () => {
+      const record = assertCurrent();
+      const provider = providerFor(record.providerId);
+      const inspection = await dedicatedLeases.inspect(
+        record,
+        provider,
+        lifecycleLease(record, params.leaseId),
+        params.signal,
       );
-    }
-    if (inspection.status === "active") {
-      if (record.sharedHost !== (inspection.sharedHost === true)) {
-        await dedicatedLeases.reconcileSharedHost(
-          record,
-          provider,
-          params.leaseId,
-          inspection,
-          stopOwner,
+      assertCurrent();
+      if (!inspection) {
+        throw serviceError(
+          "provider_failure",
+          "Worker provider lease observation is unavailable; retry when provider connectivity returns.",
         );
-      } else {
-        dedicatedLeases.note(record, inspection.explicitlyDedicated, provider);
       }
-    }
-    // Dormancy retains the same lease; the existing node admission waits for reconnect.
-    assertCurrent();
+      if (inspection.status === "destroyed" || inspection.status === "unknown") {
+        await settleLostLease(record, provider, inspection.status, assertCurrent);
+        throw serviceError(
+          "invalid_state",
+          "Worker provider lease is no longer usable; recovery must finish before another turn.",
+        );
+      }
+      if (inspection.status === "active") {
+        if (record.sharedHost !== (inspection.sharedHost === true)) {
+          await dedicatedLeases.reconcileSharedHost(
+            record,
+            provider,
+            params.leaseId,
+            inspection,
+            stopOwner,
+          );
+        } else {
+          dedicatedLeases.note(record, inspection.explicitlyDedicated, provider);
+        }
+      }
+      assertCurrent();
+    });
   };
 
   return { settleLostLease, inspectTurnLease };

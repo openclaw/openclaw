@@ -95,15 +95,12 @@ export const computerHandlers: GatewayRequestHandlers = {
       return;
     }
     await respondUnavailableOnThrow(respond, async () => {
-      // Closing can only retire this caller's existing execution; the service
-      // verifies its owner and never grants fresh input authority from cleanup.
       const purpose =
         params.command === "computer.act" && params.params.action === "__close_execution"
           ? "close"
           : "invoke";
       const caller = resolveComputerCaller(options, purpose);
       caller.assertCurrent();
-      // The service composes this guard into its final dispatch after preparing the desktop.
       const payload = await service.invoke({ ...params, ...caller });
       respond(true, { payload });
     });

@@ -22,7 +22,6 @@ vi.mock("openclaw/plugin-sdk/database-engine-runtime", async (importOriginal) =>
   };
 });
 
-// The conformance runner supplies config through worker environment data, never a DSN env var.
 export function workboardTestConfig(): OpenClawConfig {
   const connection = getEnvironmentData("openclaw.test.workboard.connection");
   if (connection === undefined) {

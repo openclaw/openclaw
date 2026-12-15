@@ -57,8 +57,7 @@
               "supportsUsageInStreaming": true,
               "supportsReasoningEffort": true,
               "maxTokensField": "max_tokens",
-              "codeMode": "preferred",
-              "defaultThinkingLevel": "high"
+              "codeMode": "preferred"
             }
           },
           {

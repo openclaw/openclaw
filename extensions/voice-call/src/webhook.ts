@@ -6,10 +6,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { PluginLogger, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveConfiguredCapabilityProviderAsync } from "openclaw/plugin-sdk/provider-selection-runtime";
-import {
-  normalizeOptionalString,
-  normalizeStringEntries,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   createWebhookInFlightLimiter,
   normalizeWebhookPath,
@@ -114,7 +111,6 @@ export class VoiceCallWebhookServer {
 
   private mediaStreamHandler: MediaStreamHandler | null = null;
   private readonly streamDisconnectGrace: StreamDisconnectGrace;
-  // Revoke pending transcript replies before persistence has created a response guard.
   private readonly streamSpeechGenerations = new WeakMap<CallRecord, symbol>();
   private realtimeHandler: RealtimeCallHandler | null = null;
   private replayResponses = new Map<string, CachedWebhookResponse>();
@@ -213,21 +209,17 @@ export class VoiceCallWebhookServer {
   }
 
   private shouldSuppressBargeInForInitialMessage(call: CallRecord | undefined): boolean {
-    // Suppress only while the initial greeting is actively being played.
-    // If playback fails and the call leaves "speaking", do not block auto-response.
     if (!call || call.direction !== "outbound" || call.state !== "speaking") {
       return false;
     }
 
     return (
       (call.metadata?.mode ?? "conversation") === "conversation" &&
-      Boolean(normalizeOptionalString(call.metadata?.initialMessage))
+      this.manager.isInitialMessageInFlight(call.callId)
     );
   }
 
   private getCurrentStream(providerCallId: string, streamSid: string) {
-    // Playback's registration also owns callback admission; an old STT session
-    // must not replace the current stream's reply or call metadata.
     if (this.provider.name !== "twilio") {
       return undefined;
     }
@@ -293,8 +285,6 @@ export class VoiceCallWebhookServer {
       maxConnections: streaming.maxConnections,
       resolveClientIp: (request) => this.resolveMediaStreamClientIp(request),
       shouldAcceptStream: ({ callId, token }) => {
-        // The classic media handler parses Twilio frames and only Twilio issues
-        // its per-call token. Other carriers use their separate realtime path.
         if (this.provider.name !== "twilio") {
           this.logger.warn(
             `Rejecting media stream: provider ${this.provider.name} does not support authenticated classic streaming`,
@@ -381,7 +371,6 @@ export class VoiceCallWebhookServer {
           const twilio = this.provider as TwilioProvider;
           twilio.unregisterCallStream(callId, streamSid);
           const call = this.manager.getCallByProviderCallId(callId);
-          // A late disconnect must not revoke the replacement stream's reply.
           if (call && !twilio.hasRegisteredStream(callId)) {
             this.manager.invalidateAutoResponse(call);
           }
@@ -434,7 +423,6 @@ export class VoiceCallWebhookServer {
           if (path === streamPath && this.mediaStreamHandler) {
             this.mediaStreamHandler.handleUpgrade(request, socket, head);
           } else {
-            // HTTP relinquishes upgraded sockets; own errors while the 404 flushes.
             socket.once("error", () => {});
             rejectWebSocketUpgrade(socket, { status: 404 });
           }
@@ -535,7 +523,6 @@ export class VoiceCallWebhookServer {
     webhookPath: string,
   ): Promise<void> {
     const payload = await this.runWebhookPipeline(req, webhookPath, res);
-    // A body-limit rejection already wrote its answer through the transport owner.
     if (payload) {
       res.statusCode = payload.statusCode;
       for (const [key, value] of Object.entries(payload.headers ?? {})) {
@@ -552,18 +539,6 @@ export class VoiceCallWebhookServer {
   ): Promise<WebhookResponsePayload | null> {
     const url = buildRequestUrl(req.url);
 
-    if (url.pathname === "/voice/hold-music") {
-      return {
-        statusCode: 200,
-        headers: { "Content-Type": "text/xml" },
-        body: `<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-  <Say voice="alice">All agents are currently busy. Please hold.</Say>
-  <Play loop="0">https://s3.amazonaws.com/com.twilio.music.classical/BusyStrings.mp3</Play>
-</Response>`,
-      };
-    }
-
     if (normalizeWebhookPath(url.pathname) !== normalizeWebhookPath(webhookPath)) {
       return { statusCode: 404, body: "Not Found" };
     }
@@ -578,9 +553,6 @@ export class VoiceCallWebhookServer {
       return { statusCode: 401, body: "Unauthorized" };
     }
 
-    // createWebhookInFlightLimiter intentionally treats an empty key as fail-open.
-    // Missing socket metadata must still share one bucket instead of bypassing
-    // the pre-auth limiter entirely.
     const remoteAddress = req.socket.remoteAddress;
     if (!remoteAddress) {
       this.logger.warn(
@@ -596,7 +568,6 @@ export class VoiceCallWebhookServer {
     try {
       let body = "";
       try {
-        // Defer destruction so a limit rejection can be answered before the close.
         body = await readRequestBodyWithLimit(req, {
           maxBytes: MAX_WEBHOOK_BODY_BYTES,
           timeoutMs: WEBHOOK_BODY_TIMEOUT_MS,
@@ -764,11 +735,9 @@ export class VoiceCallWebhookServer {
       releaseReplay?.();
       throw err;
     });
-    // Twilio owners receive the real one-time TwiML; waiters only see token-free XML.
     const response = ownerResponse.then((payload) =>
       this.provider.name === "twilio" ? buildTwilioResponse() : payload,
     );
-    // Preserve rejection for concurrent waiters without creating an orphaned rejection.
     void response.catch(() => {});
     const cachedEntry = { expiresAt: now + WEBHOOK_REPLAY_RESPONSE_TTL_MS, response };
     this.replayResponses.set(key, cachedEntry);
@@ -853,8 +822,6 @@ export class VoiceCallWebhookServer {
       return false;
     }
 
-    // Both media-stream and carrier-webhook transcripts share this handoff.
-    // The manager result excludes replays and turn-token mismatches.
     void this.handleInboundResponse(result.call.callId, result.transcript).catch((err: unknown) => {
       this.logger.warn(`Failed to auto-respond: ${String(err)}`);
     });

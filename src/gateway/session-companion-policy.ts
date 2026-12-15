@@ -29,20 +29,13 @@ import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 export const SESSION_COMPANION_TOOLS = ["read", "sessions_history", "sessions_search"] as const;
 
-/** Reasoning and speed chosen for one Side chat question; omitted fields use model defaults. */
 export type SessionCompanionRunControls = { thinkLevel?: ThinkLevel; fastMode?: FastMode };
 
-/** Operator-chosen model controls for one Side chat question. */
 export type SessionCompanionAskSelection = {
-  /** Validated allowlisted model; omitted uses the utility route or session primary. */
   model?: { provider: string; model: string };
   controls?: SessionCompanionRunControls;
 };
 
-/**
- * A chosen model is the answer route, like a pinned chat model: it answers alone.
- * Utility fallbacks describe only the default route.
- */
 export function resolveSessionCompanionRoute(
   cfg: OpenClawConfig,
   agentId: string,
@@ -53,14 +46,12 @@ export function resolveSessionCompanionRoute(
     return { modelRef: `${selection.model.provider}/${selection.model.model}`, fallbacks: [] };
   }
   const utility = readUtilityModelSetting(cfg, agentId);
-  // A viewer's private Side chat follows the provider, not the session owner's account pin.
   const primary =
     utility.kind === "auto"
       ? resolveSessionUtilityPrimary(cfg, agentId, entry, "agent")
       : undefined;
   const route = resolveUtilityModelSelectionForAgent({ cfg, agentId, ...primary });
   if ("disabled" in route) {
-    // Only a requested question may use the primary alone when Auto offers no route.
     return {
       modelRef: route.disabled === "not-offered" ? primary?.primaryModelRef : undefined,
       fallbacks: [],
@@ -76,11 +67,6 @@ export function resolveSessionCompanionRoute(
   };
 }
 
-/**
- * Validates a question's model controls against the agent's model allowlist, the
- * same catalog check a chat model selection uses. Account pins stay with chat
- * sessions: Side chat has no per-operator account selection to prove ownership.
- */
 export async function resolveSessionCompanionAskSelection(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -126,7 +112,6 @@ export async function resolveSessionCompanionAskSelection(params: {
   return Object.keys(selection).length ? { ok: true, selection } : { ok: true };
 }
 
-/** Side chat uses its utility route when permitted, then the requester's configured default. */
 export function resolveSessionCompanionModel(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -169,10 +154,6 @@ export function resolveSessionCompanionModel(params: {
   return { ...selection, cliPrimary };
 }
 
-/**
- * Use a CLI side question only when the existing direct route lacks provider
- * authentication. Working direct routes retain images and read-only tools.
- */
 export async function resolveSessionCompanionCliRuntime(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -244,11 +225,10 @@ export function buildSessionCompanionSystemPrompt(sessionKey: string): string {
     "Answer only the operator's current question about the session without taking over, continuing, or changing its task.",
     "You have only read-only tools and must not attempt any mutation, write, edit, command execution, message send, or session action.",
     "Answer from evidence in the inherited context, observer notes, and permitted tool reads; say plainly when you cannot know.",
-    "Return a concise plain-text answer in American English with no markdown or JSON wrapper.",
+    "Return a concise plain-text answer with no markdown or JSON wrapper.",
   ].join(" ");
 }
 
-/** Validate the runner’s prepared model without a second route resolution or provider probe. */
 export function assertSessionCompanionImageInput(model: Pick<Model, "input">): void {
   if (!model.input?.includes("image")) {
     throw new SessionCompanionAskError(
