@@ -43,6 +43,8 @@ type PluginSkillCandidate = {
   rankOnly: boolean;
 };
 
+type StagedRoot = { name: string; dir: string };
+
 type SkillDiscoveryBudget = {
   remainingDirectoryScans: number;
   remainingRawEntries: number;
@@ -150,6 +152,7 @@ function containsDiscoverableSkill(
   opts: {
     maxCandidateDirs: number;
     skipTopLevelDirName?: string;
+    stagedRoot?: StagedRoot;
     includeRoot?: boolean;
     symlinkCandidates?: boolean;
   },
@@ -178,11 +181,16 @@ function containsDiscoverableSkill(
       followSymlinks: false,
       maxCandidateDirs: opts.maxCandidateDirs,
     }).dirs;
+    const staged = candidate.depth === 0 ? opts.stagedRoot : undefined;
+    if (staged && !childDirs.includes(staged.name)) {
+      childDirs.push(staged.name);
+    }
     for (const childDir of childDirs.toSorted().slice(0, opts.maxCandidateDirs)) {
       if (candidate.depth === 0 && childDir === opts.skipTopLevelDirName) {
         continue;
       }
-      queue.push({ dir: path.join(candidate.dir, childDir), depth: candidate.depth + 1 });
+      const child = staged?.name === childDir ? staged.dir : path.join(candidate.dir, childDir);
+      queue.push({ dir: child, depth: candidate.depth + 1 });
     }
   }
   return false;
@@ -317,8 +325,9 @@ function resolveContainedSkillPath(params: {
 function resolveNestedSkillsRoot(
   dir: string,
   maxEntriesToScan: number,
-  nested = path.join(dir, "skills"),
+  stagedRoot?: StagedRoot,
 ): string {
+  const nested = stagedRoot?.dir ?? path.join(dir, "skills");
   try {
     if (!fs.statSync(nested).isDirectory()) {
       return dir;
@@ -333,6 +342,7 @@ function resolveNestedSkillsRoot(
     containsDiscoverableSkill(dir, {
       maxCandidateDirs: scanLimit,
       skipTopLevelDirName: "skills",
+      stagedRoot,
       symlinkCandidates: true,
     })
   ) {
@@ -372,7 +382,7 @@ export function discoverSkillCandidates(params: {
   limits: ResolvedSkillDiscoveryLimits;
   allowedSymlinkTargetRealPaths: readonly string[];
   terminal?: true;
-  stagedGroupName?: string;
+  stagedGroup?: { name: string; matchesNestedRoot: boolean };
   acceptDirectChild?: (rootDir: string, skillDir: string) => boolean;
   onDiagnostic?: SkillDiscoveryReporter;
 }): {
@@ -381,7 +391,7 @@ export function discoverSkillCandidates(params: {
   configuredRootCandidate?: CandidateSkillDir;
   truncated?: boolean;
 } {
-  const { acceptDirectChild } = params;
+  const { acceptDirectChild, stagedGroup } = params;
   const rootDir = path.resolve(params.dir);
   let rootRealPath: string;
   try {
@@ -401,7 +411,7 @@ export function discoverSkillCandidates(params: {
     };
   }
   const rootIsContainer =
-    params.source === "openclaw-workshop" || Boolean(acceptDirectChild || params.stagedGroupName);
+    params.source === "openclaw-workshop" || Boolean(acceptDirectChild || stagedGroup);
   const baseDir = rootIsContainer
     ? rootDir
     : resolveNestedSkillsRoot(params.dir, params.limits.maxCandidatesPerRoot);
@@ -521,19 +531,22 @@ export function discoverSkillCandidates(params: {
 
   reportTruncatedScan(childDirScan);
 
+  const useNestedRoot =
+    !stagedGroup ||
+    (stagedGroup.matchesNestedRoot &&
+      (stagedGroup.name !== "skills" || limitedChildren.includes("skills")) &&
+      resolveNestedSkillsRoot(path.dirname(baseDir), maxCandidatesPerRoot, {
+        name: stagedGroup.name,
+        dir: baseDir,
+      }) === baseDir);
   const skillCandidates: CandidateSkillDir[] = [];
   const scanQueue: Array<{ skillDir: string; name: string; depth: number }> = limitedChildren.map(
     (name) => {
       const skillDir = path.join(baseDir, name);
-      if (params.stagedGroupName && params.stagedGroupName !== "skills") {
-        return { skillDir, name, depth: 2 };
+      if (!useNestedRoot) {
+        return { skillDir, name, depth: stagedGroup?.name === "skills" ? 1 : 2 };
       }
-      const nestedRoot =
-        name === "skills" &&
-        !hasSkillFileCandidate(skillDir) &&
-        (!params.stagedGroupName ||
-          resolveNestedSkillsRoot(path.dirname(baseDir), maxCandidatesPerRoot, baseDir) ===
-            baseDir);
+      const nestedRoot = name === "skills" && !hasSkillFileCandidate(skillDir);
       return { skillDir, name, depth: nestedRoot ? 0 : 1 };
     },
   );
@@ -606,7 +619,7 @@ export function discoverSkillCandidates(params: {
     candidates: skillCandidates.toSorted((a, b) => a.name.localeCompare(b.name)),
     rootIsSkill: false,
     configuredRootCandidate,
-    ...(params.stagedGroupName && discoveryBudget.truncated ? { truncated: true } : {}),
+    ...(stagedGroup && discoveryBudget.truncated ? { truncated: true } : {}),
   };
 }
 

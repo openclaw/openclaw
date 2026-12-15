@@ -331,9 +331,10 @@ describe("skill archive install", () => {
   });
 
   it.each([
-    [false, false, ["Parent"]],
-    [true, false, ["Child"]],
-    [true, true, ["Other", "Parent"]],
+    [false, undefined, ["Parent"]],
+    [true, undefined, ["Child"]],
+    [true, "other", ["Other", "Parent"]],
+    [true, "z-other", ["Child"]],
   ] as const)(
     "checks a second skills folder (marker=%s, sibling=%s)",
     async (marker, sibling, expected) => {
@@ -344,10 +345,19 @@ describe("skill archive install", () => {
         await writeSkill(path.join(extractedRoot, "notes"), "# Notes");
       }
       if (sibling) {
-        await writeSkill(path.join(workspaceDir, "skills/other"), skillFileContent("Other"));
+        await writeSkill(path.join(workspaceDir, "skills", sibling), skillFileContent("Other"));
       }
-      expect((await install("skills", { rootMarkers: clawHubMarkers })).ok).toBe(true);
-      const skills = loadWorkspaceSkills(workspaceDir, { workspaceOnly: true });
+      if (sibling === "z-other") {
+        await fs.mkdir(path.join(workspaceDir, "skills/y-assets"));
+      }
+      const config =
+        sibling === "z-other" ? { skills: { limits: { maxCandidatesPerRoot: 2 } } } : {};
+      const result = await install("skills", {
+        rootMarkers: clawHubMarkers,
+        policy: { config, origin: { type: "clawhub", slug: "skills" } },
+      });
+      expect(result.ok).toBe(true);
+      const skills = loadWorkspaceSkills(workspaceDir, { workspaceOnly: true, config });
       expect(
         skills.map((entry) => entry.skill.name).toSorted((a, b) => a.localeCompare(b)),
       ).toEqual(expected);

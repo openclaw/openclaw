@@ -118,19 +118,18 @@ async function needsClawHubNormalization(
     const discovery = resolveSkillDiscoveryLimits({ skills: { limits } });
     const defaults = resolveSkillDiscoveryLimits();
     const maxBytes = Math.max(defaults.maxSkillFileBytes, discovery.maxSkillFileBytes);
+    const matchesNestedRoot =
+      slug === "skills" ||
+      (slug.toLowerCase() === "skills" &&
+        (await pathExists(
+          path.join(path.dirname(sourceDir), path.basename(sourceDir).toUpperCase()),
+        )));
     let maxCandidatesPerRoot = discovery.maxCandidatesPerRoot;
     for (;;) {
       const scan = discoverSkillCandidates({
         dir: sourceDir,
         source,
-        stagedGroupName:
-          slug !== "skills" &&
-          slug.toLowerCase() === "skills" &&
-          (await pathExists(
-            path.join(path.dirname(sourceDir), path.basename(sourceDir).toUpperCase()),
-          ))
-            ? "skills"
-            : slug,
+        stagedGroup: { name: slug, matchesNestedRoot },
         limits: { ...discovery, maxCandidatesPerRoot },
         allowedSymlinkTargetRealPaths: [],
       });
