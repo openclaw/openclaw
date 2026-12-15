@@ -481,7 +481,11 @@ async function claimTailscaleRouteOwned(
   try {
     claim = await start(tailscaleBin);
   } catch (error) {
-    if (authorityDenied || params.signal?.aborted || !isPermissionDeniedError(error)) {
+    if (authorityDenied || params.signal?.aborted) {
+      throw error;
+    }
+    const hint = tailscalePermissionHint(error);
+    if (!hint) {
       throw error;
     }
     try {
@@ -496,8 +500,7 @@ async function claimTailscaleRouteOwned(
         throw sudoError;
       }
       throw new Error(
-        `Tailscale ${mode} needs elevated access and non-interactive sudo failed: ${detail}. ` +
-          "Run `sudo tailscale set --operator=$USER` once so the unprivileged path succeeds.",
+        `Tailscale ${mode} needs elevated access and non-interactive sudo failed: ${detail}. ${hint}`,
         { cause: sudoError },
       );
     }
@@ -566,13 +569,18 @@ function extractExecErrorText(err: unknown) {
   return { stdout, stderr, message, code };
 }
 
-function isPermissionDeniedError(err: unknown): boolean {
+function tailscalePermissionHint(err: unknown): string | undefined {
   const { stdout, stderr, message, code } = extractExecErrorText(err);
-  if (code.toUpperCase() === "EACCES") {
-    return true;
+  if (
+    (stderr.trim() || stdout.trim() || message.trim()).endsWith(
+      "must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket",
+    )
+  ) {
+    return "Check `tailscale serve status --json` for path or Unix socket handlers. Tailscale checks all handlers, even for an operator.";
   }
   const combined = normalizeLowercaseStringOrEmpty(`${stdout}\n${stderr}\n${message}`);
-  return (
+  if (
+    code.toUpperCase() === "EACCES" ||
     combined.includes("permission denied") ||
     combined.includes("access denied") ||
     combined.includes("not permitted") ||
@@ -581,7 +589,10 @@ function isPermissionDeniedError(err: unknown): boolean {
     combined.includes("must be run with sudo") ||
     combined.includes("requires sudo") ||
     combined.includes("need sudo")
-  );
+  ) {
+    return "Run `sudo tailscale set --operator=$USER` once so the unprivileged path succeeds.";
+  }
+  return undefined;
 }
 
 export async function hasTailscaleFunnelRouteForPort(port: number): Promise<boolean> {
