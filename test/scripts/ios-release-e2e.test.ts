@@ -1104,6 +1104,8 @@ it.each([
   "simulator-timing-failure",
   "headroom-timeout",
   "cancel-during-headroom",
+  "capability-headroom-timeout",
+  "capability-headroom-timeout-simslim",
   "gateway-start-failure",
   "setup-status-timeout",
   "setup-status-failure",
@@ -1159,7 +1161,11 @@ it.each([
     }),
   );
   const simulatorTiming = scenario.startsWith("simulator-timing");
-  vi.stubEnv("OPENCLAW_CI_SIMSLIM_BINARY", simulatorTiming ? "/fixture/simslim" : "");
+  const capabilitySuite = scenario.startsWith("capability-");
+  vi.stubEnv(
+    "OPENCLAW_CI_SIMSLIM_BINARY",
+    simulatorTiming || capabilitySuite ? "/fixture/simslim" : "",
+  );
   const instances: { cleanup: ReturnType<typeof vi.fn> }[] = [];
   const lifecycle: string[] = [];
   const setupPlan = setupPlans[scenario];
@@ -1577,6 +1583,11 @@ it.each([
         stderr.write("BUILD FAILED: private setup code and private path\n");
         return 65;
       }
+      if (capabilitySuite) {
+        const products = path.join(args[args.indexOf("-derivedDataPath") + 1]!, "Build/Products");
+        mkdirSync(products, { recursive: true });
+        writeFileSync(path.join(products, "OpenClawTests.xctestrun"), "synthetic test run");
+      }
       lifecycle.push("native-build-complete");
     } else if (args.includes("test-without-building")) {
       const testArgument = args.find((arg) => arg.startsWith("-only-testing:"));
@@ -1762,18 +1773,19 @@ it.each([
       abort.abort();
       throw Object.assign(new Error("cancelled"), { code: "ABORT_ERR" });
     }
-    if (scenario !== "headroom-timeout") {
+    if (scenario !== "headroom-timeout" && !capabilitySuite) {
       lifecycle.push("headroom-ready");
     }
     return {
-      status: scenario === "headroom-timeout" ? "timeout" : "ready",
+      status: scenario === "headroom-timeout" || capabilitySuite ? "timeout" : "ready",
       elapsedMs: scenario === "headroom-timeout" ? 300_000 : 10_000,
       samples: scenario === "headroom-timeout" ? 150 : 5,
       idlePercent: scenario === "headroom-timeout" ? 0 : 80,
     };
   });
   const admission = createNativeDependencies({
-    mode: "stock",
+    mode: capabilitySuite ? "compare" : "stock",
+    ...(capabilitySuite ? { capabilitySuite: true as const } : {}),
     targetSha: (separateCandidate ? "3" : "1").repeat(40),
     ...(separateCandidate ? { candidateRoot, harnessSha: "1".repeat(40) } : {}),
     signal: abort.signal,
@@ -1875,6 +1887,44 @@ it.each([
         : "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
   });
   try {
+    if (capabilitySuite) {
+      const arm = scenario.endsWith("-simslim") ? "simslim" : "stock";
+      const resources = await native.dependencies.create(arm, 1);
+      try {
+        await resources.prepare();
+        expect(nativeMocks.headroom).not.toHaveBeenCalled();
+        expect(nativeMocks.build).not.toHaveBeenCalled();
+        expect(proof.nativeBuildKind).toBe("uncached-capabilities");
+        expect(proof.fixtures).toEqual(
+          containing([
+            matching({
+              simulatorHeadroom: {
+                status: "not-required",
+                reason: "functional-capability-suite",
+              },
+            }),
+          ]),
+        );
+        expect(proof.phases).not.toEqual(
+          containing([matching({ operation: "simulator-headroom" })]),
+        );
+        expectBefore(lifecycle, [["setup-status-ready", "simulator-create"]]);
+        if (arm === "stock") {
+          expectBefore(lifecycle, [["boot-ready", "setup-code"]]);
+        }
+        expect(
+          commandsWith(arm === "stock" ? "bootstatus" : "scripts/ios-simulator-prepare.sh"),
+        ).toHaveLength(1);
+      } finally {
+        await resources.cleanup();
+      }
+      expect(lifecycle.at(-1)).toBe("simulator-delete");
+      expect(created).toBe(1);
+      expect(joinedMocks).toBe(1);
+      expect(instances[0]?.cleanup).toHaveBeenCalledOnce();
+      expectFixtures(proof, { cleanupConfirmed: true });
+      return;
+    }
     if (simulatorTiming) {
       const resources = await native.dependencies.create("simslim", 1);
       try {

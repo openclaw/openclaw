@@ -134,6 +134,8 @@ is provisional, so this does not qualify alerts, sounds, Health, StoreKit, or
 paired Watch behavior. The workflow owns and deletes both simulators; do not run
 the opt-in suite against a daily-use simulator. Its proof is functional evidence,
 not a performance comparison or release UI qualification.
+Simulator boot/readiness and cleanup remain required. CPU-idle admission belongs
+to the timing runs; this functional card can run while the host is busy.
 
 Run `OpenClawWatchTests` through the `OpenClawWatchApp` scheme for configuration,
 call lifecycle, and native codec coverage. These tests and signed simulator

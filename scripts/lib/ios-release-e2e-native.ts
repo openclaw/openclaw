@@ -923,17 +923,24 @@ export async function createNativeDependencies(options: {
                       },
                     );
                   }
-                  await phase("simulator-headroom", async () => {
-                    const readiness = await waitForIOSSimulatorHeadroom(fixtureSignal).catch(
-                      (error: unknown) => {
-                        throw operationError("simulator-headroom", error);
-                      },
-                    );
-                    fixtureEvidence.simulatorHeadroom = readiness;
-                    if (readiness.status !== "ready") {
-                      throw new OperationError("simulator-headroom", "timeout");
-                    }
-                  });
+                  if (options.capabilitySuite) {
+                    fixtureEvidence.simulatorHeadroom = {
+                      status: "not-required",
+                      reason: "functional-capability-suite",
+                    };
+                  } else {
+                    await phase("simulator-headroom", async () => {
+                      const readiness = await waitForIOSSimulatorHeadroom(fixtureSignal).catch(
+                        (error: unknown) => {
+                          throw operationError("simulator-headroom", error);
+                        },
+                      );
+                      fixtureEvidence.simulatorHeadroom = readiness;
+                      if (readiness.status !== "ready") {
+                        throw new OperationError("simulator-headroom", "timeout");
+                      }
+                    });
+                  }
                 }
               } catch (error) {
                 if (!options.signal.aborted) {
