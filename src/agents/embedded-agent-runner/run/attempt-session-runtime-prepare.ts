@@ -35,15 +35,19 @@ import {
   retainEmbeddedSessionPromptState,
   beginSessionSystemPrompt,
   buildSystemPromptRouteKey,
+  hasSessionToolPin,
   prepareSessionSystemPrompt,
   prepareSessionToolUsageRanking,
   prepareSessionToolSurface,
   prepareSessionPublicationToolListing,
-  readSessionPinnedToolNames,
+  readReservedMcpNames,
+  readSessionPinnedTools,
+  readSessionToolReservations,
+  readSessionToolSnapshot,
+  resolveSessionSystemPromptSeries,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
-import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
 import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { SystemPromptUpdatePreparation } from "./attempt-permission-prompt.js";
@@ -64,6 +68,7 @@ import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { resolveAttemptTrajectorySessionFile } from "./attempt-transcript-helpers.js";
 import type { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { selectSessionToolPolicyDigest } from "./participation-tool-series.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
 import { projectTrajectorySessionTarget } from "./shared-run-context.js";
 import type { EmbeddedAttemptExternalAbortController, EmbeddedRunAttemptResult } from "./types.js";
@@ -269,35 +274,46 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   if (usesSystemPromptSeries) {
     beginSessionSystemPrompt(sessionPromptState);
   }
-  const toolPolicyDigest = resolveSessionToolPolicyDigest(
-    attempt.config,
+  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
+  const promptSeriesInput = () => ({
+    state: sessionPromptState,
+    routeKey: promptRouteKey,
+    entries: sessionManager[sessionManagerReadTranscriptBranch](),
+    historyBoundaryCount: sessionManager.getBoundaryCount(),
+    requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
+  });
+  const toolPolicyDigest = selectSessionToolPolicyDigest(
+    attempt,
     sessionAgentId,
     readRunOperatorAuthority(attempt)?.participationCeiling,
-    attempt.toolBindings,
+    (toolPolicy) => {
+      const scope = { ...promptSeriesInput(), toolPolicy };
+      return hasSessionToolPin({
+        ...scope,
+        snapshot: readSessionToolSnapshot(scope),
+        coveredToolNames: effectiveTools.map((tool) => tool.name),
+      });
+    },
   );
+  let snapshot: ReturnType<typeof readSessionToolSnapshot> | undefined;
+  const toolScope = () => {
+    const scope = { ...promptSeriesInput(), toolPolicy: toolPolicyDigest };
+    if (
+      !snapshot ||
+      snapshot.leaf !== scope.entries.at(-1) ||
+      snapshot.boundary !== scope.historyBoundaryCount ||
+      snapshot.requester !== scope.requesterMcpListingKey
+    ) {
+      snapshot = readSessionToolSnapshot(scope);
+    }
+    return { ...scope, snapshot };
+  };
   if (usesSystemPromptSeries) {
     const changed = await input.toolCatalog.installToolListingPin(
-      (tools, refresh) =>
-        prepareSessionPublicationToolListing({
-          state: sessionPromptState,
-          routeKey: promptRouteKey,
-          toolPolicy: toolPolicyDigest,
-          getEntries: () => sessionManager[sessionManagerReadTranscriptBranch](),
-          historyBoundaryCount: sessionManager.getBoundaryCount(),
-          tools,
-          refresh,
-        }),
-      () =>
-        attempt.memoryFlushPin
-          ? new Set(attempt.memoryFlushPin.tools.map((t) => t.name))
-          : readSessionPinnedToolNames({
-              state: sessionPromptState,
-              routeKey: promptRouteKey,
-              toolPolicy: toolPolicyDigest,
-              entries: sessionManager[sessionManagerReadTranscriptBranch](),
-              historyBoundaryCount: sessionManager.getBoundaryCount(),
-              requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
-            }),
+      (tools, refresh) => prepareSessionPublicationToolListing({ ...toolScope(), tools, refresh }),
+      () => (forkPin ? forkPin.tools : readSessionPinnedTools(toolScope())),
+      (tools) => readSessionToolReservations(forkPin ?? toolScope(), tools),
+      forkPin ? undefined : () => toolScope().snapshot,
     );
     if (changed) {
       const prepare = systemPrompt.prepareToolPrompt;
@@ -312,7 +328,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   let freshSystemPrompt = systemPromptText;
   let projectedSystemPrompt: string | undefined;
   const sessionTools: { refresh?: () => void } = {};
-  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
+  const isPromptUpdate = (message: unknown) =>
+    getOpenClawSystemUpdateKind(message) === "prompt-update";
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
     usesSystemPromptSeries
       ? async (nextPrompt: string, freshlyRendered = false) => {
@@ -342,14 +359,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           if (wasFreshlyRendered || preparedPrompt !== projectedSystemPrompt) {
             freshSystemPrompt = preparedPrompt;
           }
-          const entries = sessionManager[sessionManagerReadTranscriptBranch]();
+          const series = promptSeriesInput();
           const prepared = prepareSessionSystemPrompt({
-            state: sessionPromptState,
-            routeKey: promptRouteKey,
+            ...series,
             systemPrompt: freshSystemPrompt,
-            entries,
-            historyBoundaryCount: sessionManager.getBoundaryCount(),
-            requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           });
           if (prepared.restart || state.systemPromptSeries === undefined) {
             state.systemPromptSeries = prepared.seriesStatus;
@@ -361,20 +374,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           if (prepared.restart && resources.session) {
             await retireSystemPromptUpdates();
             restartRecorded = true;
-            const messages = resources.session.messages;
-            const retired = (message: (typeof messages)[number]) =>
-              getOpenClawSystemUpdateKind(message) === "prompt-update";
-            state.prePromptMessageCount -= messages
+            state.prePromptMessageCount -= resources.session.messages
               .slice(0, state.prePromptMessageCount)
-              .filter(retired).length;
-            resources.session.agent.state.messages = messages.filter(
-              (message) => !retired(message),
-            );
+              .filter(isPromptUpdate).length;
           }
           if (resources.session) {
             resources.session.agent.state.messages = retireUserRowPromptUpdates(
               resources.session.agent.state.messages,
-              entries,
+              series.entries,
               prepared.restart,
             );
           }
@@ -392,13 +399,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         }
         const pending = sessionPromptState.pendingToolSurface;
         const pinned = prepareSessionToolSurface({
-          state: sessionPromptState,
-          routeKey: promptRouteKey,
-          toolPolicy: toolPolicyDigest,
-          entries: sessionManager[sessionManagerReadTranscriptBranch](),
-          historyBoundaryCount: sessionManager.getBoundaryCount(),
+          ...toolScope(),
           tools,
-          requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
+          legacyRefusalAliases: input.toolCatalog.legacyRefusalAliases,
+          clientTools,
           sessionId: attempt.sessionId,
         });
         if (sessionPromptState.pendingToolSurface !== pending) {
@@ -435,6 +439,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               deferredDirectoryToolsCallable: input.toolCatalog.deferredDirectoryToolsCallable,
               effectiveTools,
               pinTools,
+              readReservedMcpNames: usesSystemPromptSeries
+                ? () => readReservedMcpNames(forkPin ?? toolScope())
+                : undefined,
               replaySafetyOptions,
               sandboxSessionKey,
               sessionAgentId,
@@ -488,6 +495,18 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       ),
     { config: attempt.config },
   );
+  if (
+    usesSystemPromptSeries &&
+    !forkPin &&
+    (!input.activeContextEngine || input.activeContextEngine.info.id === "legacy") &&
+    activeSession.messages.some(isPromptUpdate) &&
+    resolveSessionSystemPromptSeries({ ...promptSeriesInput(), state: { ...sessionPromptState } })
+      .restart
+  ) {
+    activeSession.agent.state.messages = activeSession.messages.filter(
+      (message) => !isPromptUpdate(message),
+    );
+  }
   state.prePromptMessageCount = activeSession.messages.length;
 
   const toolResultPromptProjectionState = sessionPromptState.toolResults;

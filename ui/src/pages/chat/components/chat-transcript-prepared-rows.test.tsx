@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toSanitizedMarkdownContent } from "../../../components/markdown.ts";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
+import { createFrameClock } from "../../../test-helpers/animation-frame-clock.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { yieldChatTask } from "../yield-chat-task.ts";
@@ -87,16 +88,12 @@ async function transcriptFixture(
   streamingTail = false,
 ) {
   let now = 1;
-  let nextFrame = 0;
-  const frames = new Map<number, FrameRequestCallback>();
+  const { frames, request, cancel } = createFrameClock();
   let nextIdle = 0;
   const idleCallbacks = new Map<number, IdleRequestCallback>();
   vi.spyOn(performance, "now").mockImplementation(() => now);
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    frames.set(++nextFrame, callback);
-    return nextFrame;
-  });
-  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  vi.stubGlobal("requestAnimationFrame", request);
+  vi.stubGlobal("cancelAnimationFrame", cancel);
   if (idlePreparation) {
     vi.stubGlobal(
       "requestIdleCallback",

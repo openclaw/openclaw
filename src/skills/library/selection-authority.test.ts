@@ -40,12 +40,9 @@ import {
 } from "../runtime/resources.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { SkillSnapshot } from "../types.js";
-import {
-  decodeSkillLibraryFile as decodeFile,
-  prepareSkillLibraryBundle,
-  skillLibraryRevisionDir,
-} from "./bundle.js";
+import { decodeSkillLibraryFile as decodeFile, prepareSkillLibraryBundle } from "./bundle.js";
 import * as bundles from "./bundle.js";
+import { skillLibraryRevisionDir } from "./paths.js";
 import { skillLibraryReadOperations } from "./read.kernel.js";
 import * as selectionReads from "./selection-read.js";
 import * as selection from "./selection.js";

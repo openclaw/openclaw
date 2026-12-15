@@ -124,7 +124,7 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
           NO_PROXY: "127.0.0.1,localhost,::1",
         },
         async () => {
-          await import("../agents/btw.js");
+          await import("../agents/session-side-fork.js");
           const baseUrl = `http://127.0.0.1:${claim.port}`;
           const model = makeProviderModelFixture<"anthropic-messages">({
             provider: fixture.providerId,
