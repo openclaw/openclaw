@@ -11,7 +11,7 @@ import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-valida
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
-import { readChatResetTargetAccess } from "./chat-commands.ts";
+import { readChatResetTargetAccess, reserveSteerOrder } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -263,13 +263,16 @@ export async function sendPreparedChatQueueItem(
           : expectedLeafEntryId === undefined && sendingItem.sessionId
             ? null
             : expectedLeafEntryId;
-        if (prepared.queueMode === "steer" && isVisible() && host.chatRunId) {
-          const steerTargetRunId = host.chatRunId;
+        const steering = prepared.queueMode === "steer" && hasDirectSessionRun(host);
+        const steersSessionRun = steering && !host.chatRunId;
+        if (steering && isVisible()) {
+          const steerTargetRunId = host.chatRunId ?? undefined;
           const projectedMessage = buildSubmittedUserMessage(steerTargetRunId);
           if (projectedMessage) {
             steerSubmission = host.chatSubmissions.retain({
               kind: "delivered",
               deliveryKey: chatOutboxDeliveryKey(host, scope, runId),
+              requestOrder: reserveSteerOrder(host),
               owner: host.client!,
               sessionKey,
               agentId: prepared.agentId,
@@ -289,8 +292,6 @@ export async function sendPreparedChatQueueItem(
             );
           }
         }
-        const steersSessionRun =
-          prepared.queueMode === "steer" && !host.chatRunId && hasDirectSessionRun(host);
         const ack = await requestChatSend(host, {
           message,
           workContext: prepared.workContext,
