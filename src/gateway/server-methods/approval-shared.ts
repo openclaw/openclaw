@@ -50,7 +50,6 @@ import { assertValidParams, type Validator } from "./validation.js";
 
 export {
   bindApprovalReviewerDeviceIds,
-  listVisiblePendingApprovalRequests,
   resolvePendingApprovalRecord,
   respondPendingApprovalLookupError,
 } from "./approval-record-lookup.js";
@@ -261,7 +260,7 @@ export function createApprovalReadHandlers<
   };
 }
 
-export async function handleApprovalWaitDecision<TPayload>(params: {
+async function handleApprovalWaitDecision<TPayload>(params: {
   manager: ExecApprovalManager<TPayload>;
   authority?: ApprovalRequestAuthority;
   inputId: unknown;

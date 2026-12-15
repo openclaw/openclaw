@@ -13,6 +13,7 @@ export function registerTelegramMiniAppCommand(
     name: "controlui",
     description: "Open OpenClaw",
     channels: ["telegram"],
+    acceptsArgs: true,
     requireAuth: true,
     exposeSenderIsOwner: true,
     handler: async (ctx) => {
@@ -33,23 +34,29 @@ export function registerTelegramMiniAppCommand(
             "commands.ownerAllowFrom, then retry /controlui. Wildcards and usernames do not grant access to OpenClaw.",
         };
       }
-      let pageUrl: URL;
-      try {
-        pageUrl = new URL((await resolveTelegramMiniAppUrls({ cfg })).pageUrl);
-      } catch {
+      const args = ctx.args?.trim();
+      const portalId = /^portal\s+([a-zA-Z0-9_-]{1,128})$/.exec(args ?? "")?.[1];
+      if (args && !portalId) {
+        return { text: "Use /controlui or /controlui portal <id>." };
+      }
+      const url = await issueTelegramMiniAppUrl({
+        cfg,
+        issue: launchTickets.issue,
+        accountId,
+        userId,
+        portalId,
+      });
+      if (!url) {
         return { text: TELEGRAM_MINIAPP_URL_ERROR };
       }
-      pageUrl.searchParams.set("accountId", accountId);
-      pageUrl.hash = new URLSearchParams({
-        launchTicket: launchTickets.issue({ accountId, userId }),
-      }).toString();
+      const label = portalId ? "Open Portal" : "Open OpenClaw";
       return {
-        text: "Open OpenClaw.",
+        text: `${label}.`,
         presentation: {
           blocks: [
             {
               type: "buttons",
-              buttons: [{ label: "Open OpenClaw", webApp: { url: pageUrl.toString() } }],
+              buttons: [{ label, webApp: { url } }],
             },
           ],
         },
@@ -65,4 +72,24 @@ function isTelegramDirectCommand(ctx: PluginCommandContext): boolean {
     return false;
   }
   return /^telegram:\d+$/.test(from) || sessionKey.includes(":telegram:direct:");
+}
+
+async function issueTelegramMiniAppUrl(params: {
+  cfg: OpenClawConfig;
+  issue: TelegramMiniAppLaunchTickets["issue"];
+  accountId: string;
+  userId: string;
+  portalId?: string;
+}): Promise<string | undefined> {
+  const { cfg, issue, accountId, userId, portalId } = params;
+  const urls = await resolveTelegramMiniAppUrls({ cfg }).catch(() => undefined);
+  if (!urls) {
+    return undefined;
+  }
+  const pageUrl = new URL(portalId === undefined ? "" : "portal", urls.pageUrl);
+  pageUrl.searchParams.set("accountId", accountId);
+  pageUrl.hash = new URLSearchParams({
+    launchTicket: issue({ accountId, userId, portalId }),
+  }).toString();
+  return pageUrl.toString();
 }

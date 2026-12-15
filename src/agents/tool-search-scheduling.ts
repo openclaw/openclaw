@@ -42,6 +42,10 @@ export function waitForInFlightExecWorkIdle(): Promise<void> {
     : Promise.resolve();
 }
 
+export function runOutsideInFlightExecWork<T>(run: () => T): T {
+  return inFlightExec.exit(run);
+}
+
 export async function trackInFlightExecWork<T>(run: () => Promise<T>): Promise<T> {
   const work = inFlightExec.getStore()?.work;
   if (!work) {

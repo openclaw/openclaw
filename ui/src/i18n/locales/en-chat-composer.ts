@@ -49,7 +49,6 @@ const catalog = {
       runDone: "Done",
       runInterrupted: "Interrupted",
       localCancellationCaveat: "Cancellation requested; the local model may still be finishing.",
-      fallbackActive: "Fallback active: {model}",
       modelFallbackEvent: "Model fallback: {from} → {to}",
       modelRestoredEvent: "Returned to selected model: {from} → {to}",
       fallbackCleared: "Fallback cleared: {model}",
@@ -263,7 +262,7 @@ const catalog = {
         "You don’t have access to search for people here. Sign in or ask an admin for help.",
       profileUnavailable:
         "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help.",
-      rejected: "Mention search rejected. Check access or use another session.",
+      rejected: "People search rejected. Remove the @.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
       invite:
@@ -352,11 +351,13 @@ const catalog = {
       compressingVideo: "Compressing video…",
       compressToFit: "Compress to fit",
       retryCompression: "Retry compression",
+      retryCompressionForAttachment: "{action} for attachment {position} of {count}: {name}",
       compressionHint: "Compress a smaller copy on this device. The original is unchanged.",
       compressing: "Compressing · {progress}%",
-      compressionUnsupported: "This browser cannot compress this video.",
+      compressionUnsupported:
+        "This browser can’t compress this video. Attach a smaller video instead.",
       compressionTooLarge: "Video is still too large. Try a smaller file.",
-      compressionFailed: "Could not compress video. Try again.",
+      compressionFailed: "Couldn’t compress this video. Try again.",
       showInTextField: "Show in text field",
       pastedText: "Pasted text",
       outsideAllowedFolders: "Outside allowed folders",
