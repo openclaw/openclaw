@@ -9,6 +9,7 @@ import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.b
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
+import { readMcpEmbeddedBlobResource } from "../agents/mcp-content.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import {
   formatToolExecutionErrorMessage,
@@ -42,6 +43,10 @@ function normalizeToolCallContent(result: unknown): ContentBlock[] {
   const content = (result as { content?: unknown })?.content;
   if (Array.isArray(content)) {
     return content.map((block) => {
+      const embedded = ContentBlockSchema.safeParse(readMcpEmbeddedBlobResource(block));
+      if (embedded.success && embedded.data.type === "resource") {
+        return embedded.data;
+      }
       const parsed = ContentBlockSchema.safeParse(block);
       if (parsed.success && MCP_LOOPBACK_CONTENT_TYPES.has(parsed.data.type)) {
         return parsed.data;

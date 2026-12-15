@@ -10,6 +10,15 @@ import { toToolSearchJsonSafe } from "./tool-search-json.js";
 type McpAgentContentBlock = AgentToolResult<unknown>["content"][number];
 
 const mcpCodeModeGuestResults = new WeakMap<AgentToolResult<unknown>, unknown>();
+const mcpEmbeddedBlobResources = new WeakMap<object, Record<string, unknown>>();
+
+export function readMcpEmbeddedBlobResource(block: unknown): unknown {
+  if (!isRecord(block) || block.type !== "text") {
+    return undefined;
+  }
+  const source = mcpEmbeddedBlobResources.get(block);
+  return isRecord(source?.resource) && block.text === source.resource.uri ? source : undefined;
+}
 
 export function setMcpCodeModeGuestResult(
   result: AgentToolResult<unknown>,
@@ -133,7 +142,11 @@ function mcpContentBlockToAgentContent(block: unknown): McpAgentContentBlock {
         break;
       }
       const text = typeof block.resource.text === "string" ? block.resource.text : undefined;
-      return { type: "text", text: text ?? block.resource.uri };
+      const projected: McpAgentContentBlock = { type: "text", text: text ?? block.resource.uri };
+      if (text === undefined && typeof block.resource.blob === "string") {
+        mcpEmbeddedBlobResources.set(projected, block);
+      }
+      return projected;
     }
   }
   return { type: "text", text: stringifyMcpContent(block) };
