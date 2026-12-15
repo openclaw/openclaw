@@ -47,39 +47,22 @@ struct ChatProTab: View {
         self.areSessionActionsDisabled ? nil : self.appModel.operatorAuthorityGeneration
     }
 
-    private var sideChatOwner: ChatSideChatOwner? {
-        guard let gatewayID = self.appModel.chatTranscriptCacheGatewayID,
-              let info = self.appModel.connection.operator.connectedInfo else { return nil }
-        return ChatSideChatOwner(gatewayID: gatewayID, profileID: info.profileID)
-    }
-
     private var openSideChat: (() -> Void)? {
         guard let supported = self.sideChatRoute, supported.generation == self.sideChatGeneration,
-              let owner = self.sideChatOwner, let model = self.viewModel else { return nil }
+              let drafts = self.appModel.operatorDrafts, let model = self.viewModel else { return nil }
         return {
             guard supported.generation == self.sideChatGeneration, self.viewModel === model,
-                  self.sideChatOwner == owner else { return }
-            self.appModel.sideChatVisits = self.appModel.sideChatVisits
-                .filter { _, visit in visit.owner == owner && visit.isUnfinished }
+                  self.appModel.operatorDrafts === drafts else { return }
             let client = ChatSideChatClient(
                 gateway: self.appModel.operatorSession, route: supported.route, target: model.currentSessionTarget)
-            if let unfinished = self.appModel.sideChatVisits[model.currentSessionTarget] {
-                let visit = unfinished.client.route == supported.route ? unfinished :
-                    ChatSideChatVisit(owner: owner, client: client, transcript: unfinished.transcript)
-                visit.transcript.refreshFailedQuestion()
-                self.appModel.sideChatVisits[client.target] = visit
-                self.sideChat = visit
-                return
-            }
-            let visit = ChatSideChatVisit(owner: owner, client: client, transcript: ChatSideChatTranscript())
-            self.appModel.sideChatVisits[client.target] = visit
-            self.sideChat = visit
+            self.sideChat = ChatSideChatVisit(client: client, transcript: drafts.openSideChat(client.target))
         }
     }
 
     @State private var linkedAutomation: AutomationLinkTarget?
     @State private var linkedSession: OpenClawChatSessionLink?
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
+    var openSessionDashboard: ((OpenClawChatSessionTarget) -> Void)?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
     @State private var changesAvailable: ChatChangesAvailability?
 
@@ -200,7 +183,12 @@ struct ChatProTab: View {
                 self.linkedSession = nil
                 guard self.viewModel === model, model.currentSessionTarget == source else { return }
                 if let entry, !self.isAttachmentOwnerPinned, !self.isGatewayTransitionPending {
-                    self.selectLinkedSession?(entry)
+                    switch link.destination {
+                    case .chat: self.selectLinkedSession?(entry)
+                    case .dashboard: self.openSessionDashboard?(.init(
+                            sessionKey: entry.key,
+                            agentID: entry.agentId ?? link.agentID))
+                    }
                 } else {
                     self.appModel.toasts.post(.failure(String(localized: "Couldn’t open this session.")))
                 }
@@ -215,11 +203,15 @@ struct ChatProTab: View {
                 let catalog = self.appModel.chatPresentation.infoCatalog(
                     for: visit,
                     profileID: self.appModel.sidebarProfileID)
-                ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled)
-                    .environment(catalog)
-                    .id(catalog.id)
-                    .chatEndPullHandoffLift()
-                    .chatEndPullArrival()
+                ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled) { target in
+                    guard !self.isGatewayTransitionPending, let openSessionDashboard else { return }
+                    self.infoVisit = nil
+                    openSessionDashboard(target)
+                }
+                .environment(catalog)
+                .id(catalog.id)
+                .chatEndPullHandoffLift()
+                .chatEndPullArrival()
             }
             .task(id: self.viewModel.map(ObjectIdentifier.init)) {
                 // Screenshots start with text in the composer: `--openclaw-composer-text <text>`.
@@ -264,8 +256,6 @@ struct ChatProTab: View {
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
                 self.sideChat = nil
-                guard let owner = self.sideChatOwner else { return }
-                self.appModel.sideChatVisits = self.appModel.sideChatVisits.filter { _, visit in visit.owner == owner }
             }
             .task(id: self.sideChatGeneration) {
                 self.sideChatRoute = nil
@@ -683,8 +673,14 @@ struct ChatProTab: View {
                         .accessibilityIdentifier("chat-header-subtitle")
                 }
             }
+            .shadow(color: self.titleHalo, radius: 1.5)
+            .shadow(color: self.titleHalo, radius: 4)
         }
         .multilineTextAlignment(.leading)
+    }
+
+    private var titleHalo: Color {
+        self.usesSideToolbar ? .clear : OpenClawBrand.canvas
     }
 
     /// Use the tapped row while the chat's own facts have no title yet.

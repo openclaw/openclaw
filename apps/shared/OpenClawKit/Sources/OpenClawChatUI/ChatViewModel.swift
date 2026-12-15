@@ -195,6 +195,7 @@ public final class OpenClawChatViewModel {
     var activityChildren = ChatActivityChildren()
     var goalActivity = ChatGoalActivity()
     let sessionPresence = ChatSessionPresence()
+    let displayProfileID: @MainActor () -> String?
     @ObservationIgnored var pullRequestWatch = ChatPullRequestWatch()
     var progressCardStoreAvailable: Bool?
     var progressCardRefreshAvailable = false
@@ -706,6 +707,7 @@ public final class OpenClawChatViewModel {
         webConversation: OpenClawWebConversation? = nil,
         activeAgentId: String? = nil,
         sessionRoutingContract: String? = nil,
+        displayProfileID: @escaping @MainActor () -> String? = { nil },
         attachmentOwnerIsActive: @escaping @MainActor () -> Bool = { false },
         haptics: OpenClawChatHaptics = OpenClawChatHaptics(),
         transcriptCache: (any OpenClawChatTranscriptCache)? = nil,
@@ -725,6 +727,7 @@ public final class OpenClawChatViewModel {
         self.sessionKey = sessionKey
         self.webConversation = webConversation
         self.defaultTransport = transport
+        self.displayProfileID = displayProfileID
         self.haptics = haptics
         self.transcriptCache = transcriptCache
         self.loadCachedSessions = loadCachedSessions

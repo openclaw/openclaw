@@ -12,7 +12,6 @@ import { bindPluginRegistryResourceOwner } from "../plugins/registry-lifecycle.j
 import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpers.js";
 import { withPluginRuntimeRegistryScope as withRegistry } from "../plugins/runtime/gateway-request-scope.js";
 import { createTranscriptsAutoStartService } from "./auto-start.js";
-import { createTranscriptsStore } from "./capture-operations.js";
 import { prepareTranscriptCaptureDisable as prepareDisable } from "./capture-startup.js";
 import type {
   TranscriptSourceProvider as Provider,
@@ -22,6 +21,7 @@ import {
   transcriptStatusRoom as room,
   useTranscriptStatusFixture,
 } from "./status.producer.test-harness.js";
+import { createTranscriptsStore } from "./store.js";
 
 const tempDirs = createTempDirTracker();
 const stopSuccessfully: NonNullable<Provider["stop"]> = async ({ sessionId }) => ({
@@ -396,7 +396,7 @@ describe("retained transcript source", () => {
           caller: { kind: "operator", source: "local" },
         }),
       );
-      const store = createTranscriptsStore({ stateDir, logger: console });
+      const store = createTranscriptsStore(stateDir);
       let disabled: ReturnType<typeof prepareDisable> | undefined;
       try {
         await withRegistry(registry, () =>

@@ -3,6 +3,34 @@ import Vision
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testFirstSendStaysBelowHeaderWhileWaitingForReply() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, appearance: "light", additionalArguments: [
+            "--openclaw-empty-chat-fixture", "--openclaw-hold-initial-chat-run",
+        ])
+        let app = try XCTUnwrap(self.app)
+        try self.startNewChatFromSidebar()
+        let input = self.chatMessageInput(in: app)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let prompt = "What should I prepare for the project review next week?"
+        input.typeText(prompt)
+        let send = app.buttons["chat-send-message"]
+        self.waitForEnabled(send)
+        send.tap()
+
+        let sent = app.staticTexts[prompt].firstMatch
+        let working = app.descendants(matching: .any)["chat-working-status"].firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 5))
+        XCTAssertTrue(working.waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        let header = app.buttons["RootTabs.Sidebar.Show"]
+        XCTAssertTrue(header.exists)
+        self.attachScreenshot(named: "first-send-waiting")
+        XCTAssertGreaterThanOrEqual(sent.frame.minY, header.frame.maxY)
+        XCTAssertLessThan(sent.frame.minY, header.frame.maxY + header.frame.height * 2)
+        XCTAssertGreaterThanOrEqual(working.frame.minY, sent.frame.maxY)
+    }
+
     func testPendingSendStaysNearActivityPillsWithKeyboardOpen() throws {
         var gaps: [CGFloat] = []
         for (history, appearance) in [("shared-chat", "dark"), ("empty-chat", "light")] {
@@ -1764,6 +1792,48 @@ extension OpenClawSnapshotUITests {
             XCTAssertTrue(app.buttons[action].exists, action)
         }
         self.attachScreenshot(named: "assistant-message-menu")
+    }
+
+    func testShortMessageTextSelectionStartsAtMediumAndExpands() throws {
+        XCUIDevice.shared.orientation = .portrait
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sheet detents only")
+        self.launchApp(for: Self.chatScreenshotTarget)
+        let app = try XCTUnwrap(self.app)
+        let text = "Ready when you are. I can check a project, coordinate an agent, or prepare the next step."
+        let reply = app.staticTexts[text]
+        XCTAssertTrue(reply.waitForExistence(timeout: 8))
+        reply.press(forDuration: 0.8)
+        app.buttons["Select Text"].tap()
+
+        let title = app.navigationBars["Select Text"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let body = app.textViews["chat-selectable-text"]
+        XCTAssertEqual(body.value as? String, text)
+        self.attachScreenshot(named: "select-text-initial")
+        XCTAssertGreaterThan(title.frame.minY, app.frame.height / 3)
+
+        title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+        XCTAssertLessThan(title.frame.minY, app.frame.height / 4)
+        XCTAssertEqual(body.value as? String, text)
+        self.attachScreenshot(named: "select-text-expanded")
+    }
+
+    func testLongMessageTextSelectionOpensExpanded() throws {
+        XCUIDevice.shared.orientation = .portrait
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sheet detents only")
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-numbered-prompt-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let item = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Review item 3 ")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 8))
+        item.press(forDuration: 0.8)
+        app.buttons["Select Text"].tap()
+
+        let title = app.navigationBars["Select Text"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertLessThan(title.frame.minY, app.frame.height / 4)
+        let text = try XCTUnwrap(app.textViews["chat-selectable-text"].value as? String)
+        XCTAssertTrue(text.hasSuffix("End of review."))
     }
 
     func testCodeBlockCopyButtonCopiesRawCode() throws {

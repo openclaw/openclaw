@@ -248,7 +248,7 @@ suite.define(() => {
       expect(errors).toEqual([]);
     },
   );
-  it("opens from the reachable content edge after a landscape safe-area inset", async () => {
+  it("uses the screen midpoint even with a landscape safe-area inset", async () => {
     const page = await openPage({ hasTouch: true, width: 852, height: 393 });
     await shellHas(page, "shell--mobile-nav");
     await page.evaluate(() => {
@@ -278,13 +278,13 @@ suite.define(() => {
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     };
 
-    await swipeFrom(112);
+    await swipeFrom(427);
     await shellHas(page, "shell--nav-drawer-open", false);
-    await swipeFrom(72);
+    await swipeFrom(426);
     await shellHas(page, "shell--nav-drawer-open");
   });
 
-  it("leaves swipes away from the left edge to chat content", async () => {
+  it("leaves swipes inside the wider start area to interactive chat content", async () => {
     const text = [
       "See https://docs.openclaw.ai/a/long/synthetic/path/for/the/swipe/regression/test now.",
       "",

@@ -156,6 +156,20 @@ struct GatewayConnection: Equatable {
 }
 
 @MainActor
+final class OperatorDrafts {
+    private var sideChats: [OpenClawChatSessionTarget: ChatSideChatTranscript] = [:]
+    var automations: [AutomationFormDraft.Key: (original: AutomationFormDraft, draft: AutomationFormDraft)] = [:]
+
+    func openSideChat(_ target: OpenClawChatSessionTarget) -> ChatSideChatTranscript {
+        self.sideChats = self.sideChats.filter { _, transcript in transcript.isUnfinished }
+        let transcript = self.sideChats[target] ?? ChatSideChatTranscript()
+        transcript.refreshHistory()
+        self.sideChats[target] = transcript
+        return transcript
+    }
+}
+
+@MainActor
 @Observable
 final class NodeAppModel {
     struct AgentDeepLinkPrompt: Identifiable, Equatable {
@@ -178,6 +192,7 @@ final class NodeAppModel {
         fileprivate(set) var agentId: String?
         let expiresAtMs: Int64?
         fileprivate(set) var descriptionText: String?
+        fileprivate(set) var detailText: String?
         fileprivate(set) var pluginId: String?
         fileprivate(set) var toolName: String?
         fileprivate(set) var pluginSeverity: String?
@@ -445,8 +460,21 @@ final class NodeAppModel {
     /// Privileged requests must notice authority loss even if UI observation coalesces a reconnect.
     private(set) var operatorAuthorityGeneration: UInt64 = 0
 
-    /// Side questions without an answer yet, kept per chat while Chat is rebuilt by navigation.
-    @ObservationIgnored var sideChatVisits: [OpenClawChatSessionTarget: ChatSideChatVisit] = [:]
+    @ObservationIgnored private var savedDrafts: (
+        gateway: GatewayStableIdentifier.Key,
+        profile: String?,
+        drafts: OperatorDrafts)?
+
+    var operatorDrafts: OperatorDrafts? {
+        guard let info = self.connection.operator.connectedInfo,
+              let owner = GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID) else { return nil }
+        if let saved = self.savedDrafts, saved.gateway == owner, saved.profile == info.profileID {
+            return saved.drafts
+        }
+        let drafts = OperatorDrafts()
+        self.savedDrafts = (owner, info.profileID, drafts)
+        return drafts
+    }
 
     /// Each session's condition on the focused Gateway. Live transitions go through `apply`; only
     /// resume, connect and disconnect resets, and local fixtures assign it directly.
@@ -1204,6 +1232,7 @@ final class NodeAppModel {
         guard let gatewayKey = GatewayStableIdentifier.key(gatewayID),
               let clientDatabases
         else { return false }
+        if self.savedDrafts?.gateway == gatewayKey { self.savedDrafts = nil }
         defer { self.activeChatOfflineRemovals.withLock { _ = $0.remove(gatewayKey) } }
         do {
             try clientDatabases.commitGatewayRemoval(gatewayID: gatewayID, replacingPairing: replacingPairing) {
@@ -1319,6 +1348,7 @@ final class NodeAppModel {
 
     private func closeClientDatabases() throws {
         defer {
+            self.savedDrafts = nil
             self.clientDatabases = nil
             self.clientDatabasePreparation = nil
             self.hasPreparedClientDatabases = false
@@ -5526,6 +5556,7 @@ extension NodeAppModel {
         self.operatorAuthorityGeneration &+= 1
         if let current {
             if case .probe = self.pendingForegroundRecovery?.step { self.pendingForegroundRecovery = nil }
+            if self.savedDrafts?.profile != current.profileID { self.savedDrafts = nil }
             if let previousProfile = self.sidebarProfileID, previousProfile != current.profileID {
                 self.chatPresentation.viewModel?.resetSessionPullRequests(resubscribe: true)
             }
@@ -8876,6 +8907,7 @@ extension NodeAppModel {
                 agentId: self.approvalPresentationString(presentation.agentid),
                 expiresAtMs: Int64(snapshot.expiresatms),
                 descriptionText: presentation.description,
+                detailText: presentation.detail,
                 pluginId: self.approvalPresentationString(presentation.pluginid),
                 toolName: self.approvalPresentationString(presentation.toolname),
                 pluginSeverity: presentation.severity.rawValue,
