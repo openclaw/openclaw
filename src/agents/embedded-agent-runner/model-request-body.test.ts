@@ -59,6 +59,20 @@ it.each([undefined, 2])(
   },
 );
 
+it.each([
+  '{"service_tier":"ultrafast","service_tier":"default"}',
+  '{"service_tier":"ultrafast","service_\\u0074ier":"default"}',
+])("reads the effective value of repeated root fields: %s", (wire) => {
+  expect(readSerializedModelRequestProperty(wire, "service_tier")).toBe("default");
+});
+
+it.each(['{"input":[{"content":"unterminated}', '{"service_tier":"unterminated}'])(
+  "rejects unterminated encoded strings: %s",
+  (wire) => {
+    expect(() => readSerializedModelRequestProperty(wire, "service_tier")).toThrow(SyntaxError);
+  },
+);
+
 it.each([0, 2])("rejects an encoder that applies its finalizer %i times", async (count) => {
   const options = {};
   const finalize = vi.fn((payload: unknown) => payload);

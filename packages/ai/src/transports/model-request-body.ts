@@ -74,6 +74,9 @@ class ModelRequestJson {
         let escaped: boolean;
         do {
           index = this.json.indexOf('"', index + 1);
+          if (index < 0) {
+            throw new SyntaxError("Unterminated JSON string in model request body");
+          }
           let slash = index - 1;
           while (this.json[slash] === "\\") {
             slash--;
@@ -102,12 +105,13 @@ class ModelRequestJson {
 }
 
 export function readSerializedModelRequestProperty(json: string, property: string): unknown {
+  let encoded: ModelRequestJson | undefined;
   for (const [key, value] of new ModelRequestJson(json.trim()).members()) {
     if (key === property) {
-      return JSON.parse(value.json);
+      encoded = value;
     }
   }
-  return undefined;
+  return encoded === undefined ? undefined : JSON.parse(encoded.json);
 }
 
 type FinalizeModelRequestPayload = (payload: unknown) => unknown;
