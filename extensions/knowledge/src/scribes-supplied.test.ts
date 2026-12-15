@@ -560,7 +560,9 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
     );
     expect(toolsAllow).toContain("knowledge_scribe_checkpoint");
     expect(add.payload).toMatchObject({
-      message: expect.stringContaining("knowledge_scribe_checkpoint"),
+      message: expect.stringMatching(
+        /knowledge_scribe_checkpoint.*knowledge_attach\b.*knowledge_create_claim\b/s,
+      ),
     });
     expect(add.payload).toMatchObject({
       message: expect.stringContaining(`${String(add.declarationKey)}/`),
@@ -958,9 +960,15 @@ it.each([{ slug: "other" }, { registry: "https://other.example" }])(
         },
       },
     };
+    const current = { ...clawhub, ...change };
+    const replacement = {
+      ...job,
+      id: "current",
+      payload: { ...job.payload, scribeReaders: { skills: ["notes"], clawhub: current } },
+    };
     const w = fixture({
-      jobs: [job],
-      skills: [{ ...workspaceNotes, clawhub: { ...clawhub, ...change } }],
+      jobs: [job, replacement],
+      skills: [{ ...workspaceNotes, clawhub: current }],
     });
     await w.render();
     expect(writes(w.calls)).toEqual([["cron.update", { id: job.id, patch: { enabled: false } }]]);

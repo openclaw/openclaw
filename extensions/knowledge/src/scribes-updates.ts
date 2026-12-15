@@ -14,8 +14,8 @@ const tried = new Map<string, Set<string>>();
 
 export async function update(ui: Page, snapshot: ScribeSnapshot, agentId: string) {
   const { job, scribe } = snapshot;
-  const running = snapshot.jobs.filter((entry) => entry.enabled);
-  if (scribe.unavailable?.retired && running.length) {
+  const running = snapshot.jobsToPause;
+  if (running?.length) {
     try {
       await Promise.all(running.map((entry) => setScribePaused(ui.s.context.host, entry, true)));
       ui.announce(t("knowledge.scribes.paused", { scribe: scribe.title }));

@@ -107,6 +107,7 @@ export type ScribeSnapshot = {
   session?: ScribeSession;
   job?: ScribeJob;
   jobs: ScribeJob[];
+  jobsToPause?: ScribeJob[];
   result?: ScribeResult;
   savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
   runMessage?: RunMessageCheck;
@@ -624,15 +625,29 @@ export async function loadScribes(
   target?: Pick<Page, "s" | "feature"> | "count",
   previous?: readonly ScribeSnapshot[],
   supplied: readonly ScribeDefinition[] = [],
-  isRetiredDraft?: (id: string, jobs: readonly ScribeJob[]) => boolean,
+  isRetiredDraft?: (id: string, job: ScribeJob) => boolean,
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
   const view = target === "count" ? undefined : target;
   const retired = new Set<string>();
+  const jobsToPause = new Map<string, ScribeJob[]>();
   for (const [key, keyed] of jobs) {
     const id = key.slice(DECLARATION_PREFIX.length);
-    if (isRetiredDraft?.(id, keyed)) {
+    const replaced = keyed.filter((job) => isRetiredDraft?.(id, job));
+    if (!replaced.length) {
+      continue;
+    }
+    jobsToPause.set(
+      id,
+      replaced.filter((job) => job.enabled),
+    );
+    if (replaced.length === keyed.length) {
       retired.add(id);
+    } else {
+      jobs.set(
+        key,
+        keyed.filter((job) => !replaced.includes(job)),
+      );
     }
   }
   const scribes = [...SCRIBES, ...supplied.filter(({ id }) => !retired.has(id))];
@@ -689,7 +704,7 @@ export async function loadScribes(
         current = superseded ? result : answer.result;
       }
       const snapshot: ScribeSnapshot = Object.assign(
-        { scribe, jobs: keyed, runs, lastRun: latest },
+        { scribe, jobs: keyed, jobsToPause: jobsToPause.get(scribe.id), runs, lastRun: latest },
         imported?.state ?? {
           status: deriveStatus({
             latest,

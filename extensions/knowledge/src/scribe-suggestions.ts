@@ -107,7 +107,7 @@ export function assessedScribe(
     supplied: {
       ...scribe.supplied!,
       blurb: reason,
-      work: `Read what is new in ${source}: ${reads.join(", and ")}. Use only those readers and Knowledge's tools. Do not modify ${source}.\n\n${recipe}\n\nUse only the per-item progress rule from the Scribe runs section of knowledge-source-ingest. Skip the manifest scripts. Before reading, call ${DRAFT_WORKFLOW_TOOLS.checkpoint} with operation "read", scribe "drafted" and prefix "${progress}/". Follow next as after. Use that prefix plus a stable item ID as the key. Skip only items whose saved version still matches. For new or changed items, check ${DRAFT_WORKFLOW_TOOLS.grep} for existing facts, use ${DRAFT_WORKFLOW_TOOLS.ontology} and ${DRAFT_WORKFLOW_TOOLS.createClaim} to save new facts with their evidence, and check the saved records with ${DRAFT_WORKFLOW_TOOLS.verify}. Only after verifying an item, call ${DRAFT_WORKFLOW_TOOLS.checkpoint} with operation "record", the same scribe and an entry containing its key and version in state. Leave incomplete items pending and never infer deletion from a partial read. If ${source} holds nothing new worth remembering, say so in the status line.`,
+      work: `Read what is new in ${source}: ${reads.join(", and ")}. Use only those readers and Knowledge's tools. Do not modify ${source}.\n\n${recipe}\n\nUse only the per-item progress rule from the Scribe runs section of knowledge-source-ingest. Skip the manifest scripts. Before reading, call ${DRAFT_WORKFLOW_TOOLS.checkpoint} with operation "read", scribe "drafted" and prefix "${progress}/". Follow next as after. Use that prefix plus a stable item ID as the key. Skip only items whose saved version still matches. For new or changed items, check ${DRAFT_WORKFLOW_TOOLS.grep} and ${DRAFT_WORKFLOW_TOOLS.ontology}. For each new fact, pass the completed read’s readRef to ${DRAFT_WORKFLOW_TOOLS.attach}, use its returned evidence in ${DRAFT_WORKFLOW_TOOLS.createClaim}, then check the saved record with ${DRAFT_WORKFLOW_TOOLS.verify}. Only after verifying an item, call ${DRAFT_WORKFLOW_TOOLS.checkpoint} with operation "record", the same scribe and an entry containing its key and version in state. Leave incomplete items pending, including failed attachments, and never infer deletion from a partial read. If ${source} holds nothing new worth remembering, say so in the status line.`,
     },
   };
 }
@@ -259,7 +259,7 @@ export async function suggestScribes(
   return {
     needsConversation,
     drafts: [...sources.values(), ...fromClawHub].map(draftScribe),
-    isRetiredDraft: (id: string, jobs: readonly ScribeJob[]): boolean => {
+    isRetiredDraft: (id: string, job: ScribeJob): boolean => {
       if (id.startsWith(`${DRAFTED_PREFIX}p-`)) {
         return (
           installed !== undefined &&
@@ -290,11 +290,9 @@ export async function suggestScribes(
       if (link.valid !== true) {
         return false;
       }
-      return jobs.some(({ payload }) => {
-        const readers = payload?.scribeReaders;
-        const saved = isRecord(readers) && readers.clawhub;
-        return isRecord(saved) && (link.slug !== saved.slug || link.registry !== saved.registry);
-      });
+      const readers = job.payload?.scribeReaders;
+      const saved = isRecord(readers) && readers.clawhub;
+      return isRecord(saved) && (link.slug !== saved.slug || link.registry !== saved.registry);
     },
   };
 }
