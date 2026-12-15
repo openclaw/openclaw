@@ -8,7 +8,7 @@ import {
   passesManifestOwnerBasePolicy,
 } from "../plugins/manifest-owner-policy.js";
 import { isNativeSessionCatalogOptOutOnly } from "../plugins/native-session-catalog-config.js";
-import { defaultSlotIdForKey } from "../plugins/slots.js";
+import { defaultSlotIdForKey, knowledgeMemoryDefaults } from "../plugins/slots.js";
 
 const INITIAL_MEMORY_PLUGINS = ["knowledge", "active-memory"];
 const UNCONFIGURED_CONFIG_IGNORED_KEYS = new Set(["$schema", "meta"]);
@@ -176,13 +176,11 @@ export async function prepareFirstAgentMemory(
       }
     }
     if (eligible) {
+      const defaults = knowledgeMemoryDefaults(agentId);
       next.plugins = {
         ...next.plugins,
-        slots: { ...next.plugins?.slots, memory: "knowledge" },
-        entries: {
-          ...next.plugins?.entries,
-          "active-memory": { enabled: true, config: { agents: [agentId] } },
-        },
+        slots: { ...next.plugins?.slots, ...defaults.slots },
+        entries: { ...next.plugins?.entries, ...defaults.entries },
       };
     }
     return next;

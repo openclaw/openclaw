@@ -67,7 +67,12 @@ function mount(
     },
     agents: { rows: [{ id: "main", name: "Main" }], selectedId: "main" },
     navigation: { openPage: vi.fn() },
-    ui: { registerPage, registerNavigation: () => () => {}, registerPanel: () => () => {} },
+    ui: {
+      registerPage,
+      registerAction: () => () => {},
+      registerNavigation: () => () => {},
+      registerPanel: () => () => {},
+    },
   } as unknown as UI.ControlUiHost;
   void plugin.activate(host);
   const view = registerPage.mock.calls[0]![0].mount(document.body, {

@@ -1,6 +1,7 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
+import type { Page } from "./page-context.js";
 import {
   checkRunMessage,
   defaultOptions,
@@ -109,12 +110,24 @@ async function declareScribe(
 
 export async function startScribe(
   host: ScribeHost,
+  base: Page["base"],
   snapshot: ScribeSnapshot,
   agentId: string,
   setup: ScribeSetup,
   text: string,
   attempt: string,
 ) {
+  if (snapshot.scribe.requiredTools) {
+    const { missing } = await base.invoke("scribe_preflight", {
+      agent: agentId,
+      scribe: snapshot.scribe.id,
+    });
+    if (missing.length) {
+      throw new ScribeActionError(
+        t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
+      );
+    }
+  }
   if (setup.mode === "once") {
     const sessionKey = await conversation(host, snapshot, agentId);
     const scope =

@@ -50,6 +50,13 @@ export function defaultSlotIdForKey(slotKey: PluginSlotKey): string {
   return DEFAULT_SLOT_BY_KEY[slotKey];
 }
 
+export function knowledgeMemoryDefaults(agentId: string) {
+  return {
+    slots: { memory: "knowledge" },
+    entries: { "active-memory": { enabled: true, config: { agents: [agentId] } } },
+  };
+}
+
 export function normalizeSlotValue(value: unknown): string | null | undefined {
   const trimmed = normalizeOptionalString(value);
   if (!trimmed) {

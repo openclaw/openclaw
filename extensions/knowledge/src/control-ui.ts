@@ -14,6 +14,9 @@ import { createPageState, type RecentCursor } from "./page-state.js";
 import { captureReadingState } from "./reading-state.js";
 import { recent } from "./recent-view.js";
 import { showDetail } from "./record-view.js";
+import { startScribe } from "./scribes-actions.js";
+import { defaultOptions, scribeSetup, setupPrompt } from "./scribes-catalog.js";
+import { loadScribes } from "./scribes-state.js";
 import { scribes } from "./scribes-view.js";
 import { temporalFilterForm, type TemporalSelection } from "./search-date-filters.js";
 import { searchForm, searchResults } from "./search-view.js";
@@ -35,6 +38,39 @@ export default defineControlUiPlugin({
       label: t("knowledge.common.knowledge"),
       page: { id: "overview" },
       icon: "knowledge",
+    });
+    const removeImport = host.ui.registerAction({
+      id: "import-memory",
+      placement: "memory",
+      label: t("knowledge.scribes.catalog.memory.start"),
+      async run({ host: actionHost, agentId }) {
+        if (!agentId || !actionHost.connection.canWrite) {
+          throw new Error(t("knowledge.scribes.needsWrite"));
+        }
+        const snapshots = await loadScribes(actionHost, agentId, "count");
+        const memory = snapshots.find((entry) => entry.scribe.id === "memory")!;
+        if (
+          memory.status !== "importing" &&
+          memory.status !== "waiting" &&
+          memory.status !== "starting"
+        ) {
+          const base = createFeatureClient<FullOutputContract>(browserContract, actionHost);
+          const setup = scribeSetup("memory", "once", defaultOptions("memory"));
+          await startScribe(
+            actionHost,
+            base,
+            memory,
+            agentId,
+            setup,
+            setupPrompt(setup),
+            crypto.randomUUID(),
+          );
+        }
+        actionHost.navigation.openPage({
+          id: "overview",
+          params: { agent: agentId, view: "scribes", scribe: "memory" },
+        });
+      },
     });
     const removePage = host.ui.registerPage({
       id: "overview",
@@ -683,6 +719,7 @@ export default defineControlUiPlugin({
       },
     });
     return () => {
+      removeImport();
       removeSessionPanel();
       removePage();
       removeNavigation();

@@ -2485,6 +2485,19 @@ const enSettings = {
   },
   memoryPage: {
     tablistLabel: "Memory sections",
+    upgrade: {
+      title: "Knowledge is available",
+      check: "Check your memory import",
+      enroll:
+        "Switch all agents to Knowledge to see where memories come from. OpenClaw will turn on Active Memory for {agent}, copy saved memories and use your model to read this agent’s notes. Your originals stay in place.",
+      keep: "Switch all agents to Knowledge to see where memories come from. OpenClaw will copy {agent}’s saved memories and use your model to read this agent’s notes. Your originals stay in place.",
+      switch: "Switch to Knowledge",
+      switching: "Switching to Knowledge…",
+      failed:
+        "Couldn’t confirm the switch. Check your memory settings before trying again. Your originals are safe.",
+      importFailed:
+        "Knowledge is on. We couldn’t confirm the import started. Open Knowledge → Scribes → Learn from Memory to check progress or try again. Your originals are safe.",
+    },
     tabs: {
       overview: "Overview",
       memories: "Memories",

@@ -51,7 +51,18 @@ structured vault that your agent reads, updates, and cites automatically:
 
 ## Turn it on in one minute
 
-Select Knowledge for the memory slot in your OpenClaw configuration:
+If you use Memory Core, open **Settings → Memory → Overview** and select
+**Switch to Knowledge**. This changes memory search for all agents. It also
+turns on Active Memory for the selected agent if available and keeps any
+existing enrollment or opt-out.
+
+[Learn from Memory](/plugins/knowledge/scribes) opens for that agent. Your
+model reads the agent's memory notes, including daily and reset notes, to save
+facts with sources. Saved LanceDB memories are copied directly. The original
+files stay in place. Check progress or retry under **Knowledge → Scribes**.
+Run **Learn from Memory** there for other agents or to include the Dreaming diary.
+
+To switch without importing, select Knowledge for the memory slot in your configuration:
 
 ```json5
 {
