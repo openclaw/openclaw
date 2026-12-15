@@ -1635,6 +1635,13 @@ describe("short-term promotion", () => {
 
   baseIt.each([
     {
+      name: "body snippet duplicated in frontmatter at its old position",
+      lines: ["---", "status: active", "---", "status: active"],
+      snippet: "status: active",
+      original: [2, 2] as const,
+      relocated: [4, 4],
+    },
+    {
       name: "moved snippet",
       lines: [
         "intro",
@@ -1687,6 +1694,24 @@ describe("short-term promotion", () => {
       const memoryText = await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf-8");
       expect(memoryText).toContain(`memory/2026-04-01.md:${relocated[0]}-${relocated[1]}`);
     });
+  });
+
+  it("keeps YAML comments out of relocated list item headings", async (workspaceDir) => {
+    const body = "Keep weekly backups on Fridays.";
+    await writeDailyMemoryNote(workspaceDir, "2026-05-28", [
+      "---",
+      "# Internal planning",
+      "---",
+      `- ${body}`,
+    ]);
+    const result = await promoteDailyHeadingSnippet(workspaceDir, {
+      snippet: `Backups: ${body}`,
+      startLine: 2,
+    });
+    expect(result.appliedCandidates[0]).toMatchObject({ startLine: 4, endLine: 4, snippet: body });
+    const memory = await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8");
+    expect(memory).toContain(body);
+    expect(memory).not.toContain("Internal planning");
   });
 
   const longRoutingBody = `Keep Xiaomi Mimo as the low-cost default ${"route ".repeat(80)}`.trim();
