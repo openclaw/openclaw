@@ -352,10 +352,14 @@ it("checks a hidden parent without disclosing its key when archiving a readable 
       client(),
       "sessions.patchMany",
     );
-  await archive(24);
+  const stamp = readSession(key)!.updatedAt;
+  expect(stamp).toEqual(expect.any(Number));
+  const stale = await archive(stamp - 1);
+  expect(stale[0]).toMatchObject([true, { outcomes: [{ ok: false }, { ok: false }] }, undefined]);
   expect(readSession(key)?.archivedAt).toBeUndefined();
   expect(readSession(child)?.archivedAt).toBeUndefined();
-  await archive(25);
+  const fresh = await archive(stamp);
+  expect(fresh[0]).toMatchObject([true, { outcomes: [{ ok: true }, { ok: true }] }, undefined]);
   expect(readSession(key)?.archivedAt).toEqual(expect.any(Number));
   expect(readSession(child)?.archivedAt).toEqual(expect.any(Number));
 });
