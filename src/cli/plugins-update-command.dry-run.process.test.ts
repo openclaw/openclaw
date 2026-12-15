@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
+import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "../../test/vitest/vitest.timeouts.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { runCliProcessChild } from "./cli-process-child.test-helpers.js";
 
@@ -41,6 +42,7 @@ try {
     bin: process.execPath,
     args: child.nodeArgs,
     env: child.env,
+    timeoutMs: DEFAULT_VITEST_TEST_TIMEOUT_MS,
     requireProcessTreeExit: process.platform !== "win32",
   });
   expect(code).toBe(0);
@@ -132,6 +134,8 @@ await withOpenClawTestState(options, async (copied) => {
       expect(result.stderr).toContain(
         "Cannot update plugins or hooks while the config is invalid.",
       );
+      expect(result.stderr).toContain("openclaw.json");
+      expect(result.stderr).toContain("gateway.mode");
       expect(result.stdout + result.stderr).not.toContain("doctor --fix");
     } else {
       expect(result.stdout).toContain("No tracked plugins or hook packs to update.");

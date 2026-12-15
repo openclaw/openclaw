@@ -266,6 +266,13 @@ async function runPluginUpdateCommandUnlocked(
     (await readConfigFileSnapshot({ observe: false, deferredPluginMigrations }));
   if (!snapshot.valid) {
     defaultRuntime.error("Cannot update plugins or hooks while the config is invalid.");
+    if (params.opts.dryRun) {
+      const { renderConfigValidationIssueLines } = await import("../config/issue-location.js");
+      defaultRuntime.error(terminalText`Config: ${snapshot.path}`);
+      for (const issue of renderConfigValidationIssueLines(snapshot)) {
+        defaultRuntime.error(terminalText`  ${issue}`);
+      }
+    }
     return 1;
   }
   const cfg = snapshot.runtimeConfig ?? snapshot.config;
