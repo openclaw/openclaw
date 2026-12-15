@@ -951,6 +951,7 @@ it.each([{ slug: "other" }, { registry: "https://other.example" }])(
   async (change) => {
     const job = {
       ...fieldNotesJob,
+      name: "Knowledge scribe · Learn from notes",
       declarationKey: "knowledge:scribe:knowledge:s-notes",
       payload: {
         ...fieldNotesJob.payload,
@@ -964,6 +965,7 @@ it.each([{ slug: "other" }, { registry: "https://other.example" }])(
     const replacement = {
       ...job,
       id: "current",
+      sessionKey: "s-current",
       payload: { ...job.payload, scribeReaders: { skills: ["notes"], clawhub: current } },
     };
     const w = fixture({
@@ -983,6 +985,16 @@ it.each([{ slug: "other" }, { registry: "https://other.example" }])(
     expect(writes(active.calls)).toEqual([
       ["cron.update", { id: job.id, patch: { enabled: false } }],
     ]);
+    job.enabled = false;
+    const notes = rows(await active.render(), "Learn from notes");
+    expect(notes).toHaveLength(2);
+    const paused = notes.find((row) => row.textContent?.includes("Paused because"));
+    paused!.querySelector<HTMLButtonElement>(".scribe-row-link")!.click();
+    await active.render();
+    expect(active.request).toHaveBeenCalledWith(
+      "cron.runs",
+      expect.objectContaining({ id: job.id }),
+    );
   },
 );
 

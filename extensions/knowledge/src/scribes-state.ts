@@ -2,7 +2,7 @@ import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "./page-context.js";
-import { linkedDraftId } from "./scribe-suggestions.js";
+import { draftId, linkedDraftId } from "./scribe-suggestions.js";
 import {
   AUTOMATION_PREFIX,
   SUPPLIED_DESCRIPTION,
@@ -649,6 +649,13 @@ export async function loadScribes(
         key,
         keyed.filter((job) => !replaced.includes(job)),
       );
+      for (const job of replaced) {
+        if (!job.enabled) {
+          const historyId = draftId("retired", job.id);
+          retired.add(historyId);
+          jobs.set(scribeDeclarationKey(historyId), [job]);
+        }
+      }
     }
   }
   const scribes: ScribeDefinition[] = [...SCRIBES];

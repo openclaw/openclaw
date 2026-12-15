@@ -24,7 +24,7 @@ function sourceHash(identity: string) {
   }
   return hash.toString(16);
 }
-const draftId = (kind: "p" | "s", id: string) => {
+export const draftId = (kind: "p" | "s" | "retired", id: string) => {
   const escaped = id.replace(
     /[^a-z0-9]/gu,
     (c) => ESCAPES[c] ?? `-x${c.codePointAt(0)!.toString(16)}-`,
