@@ -17,6 +17,7 @@ import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { loadTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-read.js";
+import { captureSessionQueuedInputsForRestart } from "../../config/sessions/session-pending-input-history.js";
 import { readSessionPendingInputReceiptsInWorker as listSessionPendingInputReceipts } from "../../config/sessions/session-pending-input-receipts.js";
 import { interceptPendingInputWorker } from "../../config/sessions/session-pending-input.test-support.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
@@ -172,6 +173,32 @@ describe("queued chat input withdrawal", () => {
       expect(fixture.readTranscript()).toEqual(fixture.activeTranscript);
     },
   );
+
+  it("does not confirm Stop for a queued input preserved for restart", async () => {
+    await using fixture = await startInput();
+    const { scope, runId, active, client, context } = fixture;
+    const captured = await captureSessionQueuedInputsForRestart(scope, [scope]);
+    expect(captured.queuedInputIds).toHaveLength(1);
+    captured.preserve();
+    const params = { sessionKey: scope.sessionKey, runId, userInitiated: true };
+    const respond = vi.fn<RespondFn>();
+    const failure: unknown = await handleChatAbortRequest({
+      params,
+      req: { type: "req", id: "stop-preserved", method: "chat.abort", params },
+      client,
+      context,
+      respond,
+      isWebchatConnect: () => true,
+    }).catch((error: unknown) => error);
+    expect(active.input.abortSignal.aborted).toBe(true);
+    expect((await listSessionPendingInputs(scope)).items).toMatchObject([
+      { id: captured.queuedInputIds[0], state: "queued" },
+    ]);
+    expect(respond).not.toHaveBeenCalled();
+    const expected = new Error("Queued input cancellation was not confirmed");
+    expect(collectNestedErrorCandidates(failure)).toContainEqual(expected);
+    await expect(fixture.finishDispatch()).rejects.toThrow(expected);
+  });
 
   it.each(["before commit", "after commit", "cancellation refused"] as const)(
     "settles Stop during fresh input publication (%s)",

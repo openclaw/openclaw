@@ -454,13 +454,15 @@ export function createGatewayChatUserTurnController(params: {
       try {
         await settleUserTurnPendingInput(recorder, signal);
       } catch (error) {
-        if (
-          !publicationFailure ||
-          publicationFailure.error !== error ||
-          owner?.withdrawnInputId() !== pending.inputId
-        ) {
+        if (!publicationFailure || publicationFailure.error !== error) {
           throw error;
         }
+      }
+      if (owner?.withdrawnInputId() !== pending.inputId) {
+        if (publicationFailure) {
+          throw publicationFailure.error;
+        }
+        throw new Error("Queued input cancellation was not confirmed");
       }
     }
   };
