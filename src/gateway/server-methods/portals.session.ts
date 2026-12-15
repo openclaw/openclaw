@@ -7,7 +7,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { assertGatewayToolActionAllowed } from "../../agents/gateway-tool-policy.js";
 import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
-import { OperatorRefusalError } from "../operator-refusal.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import {
   createPortalOperations,
   redactPortalSummary,
@@ -24,10 +24,9 @@ export function assertGatewayPortalOpenPolicy(
     assertGatewayToolActionAllowed("portal", "open", context.getRuntimeConfig());
   } catch (error) {
     if (error instanceof ToolAuthorizationError) {
-      throw new OperatorRefusalError("gateway-tool-policy-denies", {
-        action: "open a portal",
-        cause: error,
-      });
+      throw new ToolAuthorizationError(
+        operatorRefusalText("gateway-tool-policy-denies", "open a portal"),
+      );
     }
     throw error;
   }
@@ -119,9 +118,7 @@ function sessionPortalOwner(
 
 function sessionPortalError(error: unknown) {
   return errorShape(
-    error instanceof OperatorRefusalError || error instanceof ToolAuthorizationError
-      ? ErrorCodes.FORBIDDEN
-      : ErrorCodes.INVALID_REQUEST,
+    error instanceof ToolAuthorizationError ? ErrorCodes.FORBIDDEN : ErrorCodes.INVALID_REQUEST,
     error instanceof Error ? error.message : "Session preview request failed",
   );
 }
