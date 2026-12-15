@@ -270,7 +270,9 @@ export const localWorkspaceReadOperations = {
             .select((eb) =>
               eb
                 .case()
-                .when("pending_target", "=", "canonical")
+                .when(
+                  eb.and([eb("pending_target", "=", "canonical"), eb("journal_json", "is", null)]),
+                )
                 .then(eb.ref("checkpoint_json"))
                 .else(null)
                 .end()
@@ -290,9 +292,17 @@ export const localWorkspaceReadOperations = {
         session_key: row.session_key,
         projection_path: row.projection_path,
         baseline_ref: row.baseline_ref,
-        fileConflict:
-          row.pending_ref && checkpoint?.kind === "scan" && checkpoint.fileConflicts
-            ? { ref: row.pending_ref, paths: checkpoint.fileConflicts }
+        pending:
+          row.pending_ref &&
+          checkpoint?.kind === "scan" &&
+          checkpoint.previousRoot === row.baseline_ref
+            ? {
+                ref: row.pending_ref,
+                fileConflicts: checkpoint.fileConflicts,
+                baseManifestRef: checkpoint.baseManifestRef,
+                currentManifestRef: checkpoint.currentManifestRef,
+                buildCacheInputs: checkpoint.buildCacheInputs,
+              }
             : undefined,
       },
     };

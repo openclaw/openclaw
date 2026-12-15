@@ -309,7 +309,7 @@ export async function withSettledLocalWorkspace<T>(
           } else if (state.current().baseline_ref) {
             // A retained Files edit must check its preview before synchronization.
             // Replaying a guest patch here could overwrite a newly restored base.
-            let pending = params.allowFileConflict ? state.pendingFileConflict() : undefined;
+            let pending = params.allowFileConflict ? await state.pendingFileConflict() : undefined;
             if (!pending) {
               try {
                 await state.synchronize("canonical");
@@ -317,7 +317,7 @@ export async function withSettledLocalWorkspace<T>(
                 if (!params.allowFileConflict || !(error instanceof LocalWorkspaceConflictError)) {
                   throw error;
                 }
-                pending = state.pendingFileConflict();
+                pending = await state.pendingFileConflict();
                 if (!pending) {
                   throw error;
                 }
@@ -327,12 +327,11 @@ export async function withSettledLocalWorkspace<T>(
               const { ref } = pending;
               fileConflict = {
                 ...pending,
-                reserve: state.reserveFileResolution,
                 settle: async (file) => {
                   try {
                     await state.settle();
                   } catch (other) {
-                    const remaining = state.pendingFileConflict();
+                    const remaining = await state.pendingFileConflict();
                     // A different file can still block the next turn after this save.
                     if (
                       !(other instanceof LocalWorkspaceConflictError) ||

@@ -29,6 +29,7 @@ import {
 import { readLocalWorkspacePath } from "./local-workspace-read.js";
 import { withLocalWorkspaceStore } from "./local-workspace-store.js";
 import { readLocalWorkspaceProjection } from "./local-workspace-store.test-support.js";
+import type { LocalWorkspaceManifestCheckpoint } from "./local-workspace-store.types.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
@@ -56,7 +57,7 @@ async function review(filePath: string, fileRoot = canonical) {
     root: canonical,
     fileRoot,
     readRoot: backing.root,
-    fileConflict: backing.fileConflict,
+    readFileConflict: backing.readFileConflict,
     files: [],
     path: filePath,
     assertCurrent: backing.assertCurrent,
@@ -232,13 +233,17 @@ it("keeps a partial merge across restart and requires review of later guest edit
 it("keeps an interrupted save pending even when the selected text equals the old base", async () => {
   const projection = await prepare();
   await conflict(projection, "source.txt");
-  await withLocalWorkspaceProjection(owner, (state) =>
-    state.reserveFileResolution(
+  await withLocalWorkspaceProjection(owner, async (state) => {
+    const pending = await state.pendingFileConflict();
+    if (!pending) {
+      throw new Error("Missing Files conflict");
+    }
+    await pending.reserve(
       "source.txt",
       createHash("sha256").update("original\n").digest("hex"),
       0o644,
-    ),
-  );
+    );
+  });
   await writeText(canonical, "source.txt", "original\n");
   await expect(settleProjection()).rejects.toThrow("conflict");
   await expectText(canonical, "source.txt", "original\n");
@@ -248,16 +253,78 @@ it("keeps an interrupted save pending even when the selected text equals the old
   await expectText(projection, "source.txt", "original\n");
 });
 
-it("does not acknowledge a recreated deletion as a staged file", async () => {
+it("keeps a restored neighbor through a partial save until its deletion is resolved", async () => {
   const projection = await prepare();
-  await fs.unlink(path.join(projection, "source.txt"));
-  await writeText(canonical, "source.txt", "administrator draft\n");
-  await expect(synchronize()).rejects.toThrow("conflict");
-  await writeText(projection, "source.txt", "new guest file\n");
-  await expect(review("source.txt")).rejects.toThrow("Missing Files version");
-  await expectText(canonical, "source.txt", "administrator draft\n");
-  expect((await readProjection())?.pending_ref).toBeTruthy();
+  await fs.unlink(path.join(projection, "other.txt"));
+  await writeText(canonical, "other.txt", "administrator draft\n");
+  await conflict(projection, "source.txt");
+  const pending = (await readProjection())?.pending_ref;
+  const save = await review("source.txt");
+  await writeText(canonical, "other.txt", "original other\n");
+  await expect(save("merged\n")).resolves.toMatchObject({ status: "updated" });
+  await expectText(canonical, "other.txt", "original other\n");
+  await closeOpenClawStateDatabaseAsync();
+  await expect(settleProjection()).rejects.toThrow("conflict");
+  expect((await readProjection())?.pending_ref).toBe(pending);
+  await expectText(canonical, "other.txt", "original other\n");
+  await writeText(projection, "other.txt", "new guest file\n");
+  await expect(review("other.txt")).rejects.toThrow("Missing Files version");
+  await fs.unlink(path.join(projection, "other.txt"));
+  await fs.unlink(path.join(canonical, "other.txt"));
+  await settleProjection();
+  expect((await readProjection())?.pending_ref).toBeNull();
+  await expectText(projection, "source.txt", "merged\n");
 });
+
+it("offers no text merge when the administrator copy is not UTF-8", async () => {
+  const projection = await prepare();
+  const bytes = Buffer.from([0xff, 0xfe]);
+  await fs.writeFile(path.join(canonical, "source.txt"), bytes);
+  await writeText(projection, "source.txt", "guest draft\n");
+  await expect(synchronize()).rejects.toThrow("conflict");
+  await expect(review("source.txt")).rejects.toThrow("Missing Files version");
+  expect(await fs.readFile(path.join(canonical, "source.txt"))).toEqual(bytes);
+  await expectText(projection, "source.txt", "guest draft\n");
+});
+
+it.each(["unchanged", "restored"])(
+  "uses the first preview after reopening a 2026.12.12 pending scan (host %s)",
+  async (host) => {
+    const projection = await prepare();
+    await conflict(projection, "source.txt");
+    const retained = await withLocalWorkspaceStore(
+      { worktreeId: owner.worktree.id },
+      async (store) => {
+        const row = store.get();
+        if (!row?.checkpoint_json) {
+          throw new Error("Missing scan");
+        }
+        // SAFETY: The projection owner just wrote this scan. The tagged writer stored
+        // the same scan and Git result without a conflict index.
+        const scan = JSON.parse(row.checkpoint_json) as LocalWorkspaceManifestCheckpoint;
+        expect(scan.fileConflicts).toEqual(["source.txt"]);
+        delete scan.fileConflicts;
+        return await store.update(row, { checkpoint_json: JSON.stringify(scan) });
+      },
+    );
+    await closeOpenClawStateDatabaseAsync();
+    const first = await review("source.txt");
+    expect((await readProjection())?.checkpoint_json).toBe(retained.checkpoint_json);
+    if (host === "restored") {
+      await writeText(canonical, "source.txt", "original\n");
+      await expect(first("merged\n")).resolves.toMatchObject({ status: "conflict" });
+      await expectText(canonical, "source.txt", "original\n");
+      await expectText(projection, "source.txt", "guest draft\n");
+      expect((await readProjection())?.pending_ref).toBe(retained.pending_ref);
+      return;
+    }
+    await expect(first("merged\n")).resolves.toMatchObject({ status: "updated" });
+    expect((await readProjection())?.pending_ref).toBeNull();
+    await prepare();
+    await expectText(canonical, "source.txt", "merged\n");
+    await expectText(projection, "source.txt", "merged\n");
+  },
+);
 
 it.each(["directory", "symlink", "mode"])(
   "preserves a guest %s change after preview",

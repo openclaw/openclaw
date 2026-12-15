@@ -2,6 +2,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { LocalWorkspaceCustody } from "../worker-environments/local-workspace-types.js";
 import { gitFileMode } from "../worker-environments/workspace-manifest.js";
 import {
+  decodeUtf8Strict,
   readWorkspaceFile,
   updateWorkspaceFile,
   type WorkspaceFileUpdateResult,
@@ -14,7 +15,8 @@ async function localVersion(root: string, path: string, assertCurrent?: () => vo
     file === "too-large" ||
     file.readOnly ||
     file.stat.mode === undefined ||
-    file.canonicalPath !== path
+    file.canonicalPath !== path ||
+    decodeUtf8Strict(file.buffer) === undefined
   ) {
     return undefined;
   }

@@ -16,7 +16,8 @@ export type LocalWorkspaceOwner = {
   env?: NodeJS.ProcessEnv;
 };
 
-export type PendingFileConflict = { ref: string; paths: readonly string[] };
+type PendingFileConflict = { ref: string; paths: readonly string[] };
+export type ReadFileConflict = () => Promise<PendingFileConflict | undefined>;
 
 export type LocalWorkspaceCustody = {
   worktreeId: string;

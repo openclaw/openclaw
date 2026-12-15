@@ -3,13 +3,69 @@ import type { LocalWorkspaceManifestCheckpoint } from "./local-workspace-store.t
 import { sameEntry } from "./workspace-manifest-comparison.js";
 import { applyWorkspaceSourceOverlay } from "./workspace-manifest-overlay.js";
 import {
+  loadStagedWorkspaceManifest,
+  preflightWorkspaceApply,
+} from "./workspace-manifest-worker.js";
+import {
   parseWorkerWorkspaceManifest,
   serializeWorkerWorkspaceManifest,
   type WorkerWorkspaceManifestEntry,
 } from "./workspace-manifest.js";
+import { retainedConflictPaths } from "./workspace-reconcile-core.js";
 import { localWorkspaceNode } from "./workspace-reconcile-fs.js";
+import { isLocalWorkspaceBaseRefreshRef } from "./workspace-result-inventory.js";
+import { hasWorkerWorkspaceResultRef } from "./workspace-result-staging.js";
 
 type FileEntry = Extract<WorkerWorkspaceManifestEntry, { type: "file" }>;
+
+export async function pendingWorkspaceFiles(
+  root: string,
+  ref: string,
+  checkpoint: Pick<
+    LocalWorkspaceManifestCheckpoint,
+    "baseManifestRef" | "currentManifestRef" | "buildCacheInputs" | "fileConflicts"
+  >,
+) {
+  if (isLocalWorkspaceBaseRefreshRef(ref)) {
+    return undefined;
+  }
+  if (checkpoint.fileConflicts) {
+    return { ref, paths: checkpoint.fileConflicts };
+  }
+  // A pending scan can predate conflict indexing (2026.12.12). Inspect the
+  // staged delta without replaying it before Files checks the preview version.
+  if (!(await hasWorkerWorkspaceResultRef({ root, stagedResultRef: ref }))) {
+    return undefined;
+  }
+  const staged = await loadStagedWorkspaceManifest(
+    root,
+    ref,
+    undefined,
+    checkpoint.buildCacheInputs,
+  );
+  if (
+    staged.baseManifestRef !== checkpoint.baseManifestRef ||
+    staged.currentManifestRef !== checkpoint.currentManifestRef
+  ) {
+    throw new Error("Local workspace checkpoint payload changed");
+  }
+  const pending = await preflightWorkspaceApply({ root, ...staged.reconciliation.preflight });
+  return {
+    ref,
+    paths: pendingRegularFiles(staged.current.entries, retainedConflictPaths(pending)),
+  };
+}
+
+export function pendingRegularFiles(
+  entries: readonly WorkerWorkspaceManifestEntry[],
+  paths: readonly string[],
+) {
+  // A recreated deletion or type change has no staged file to replace.
+  const files = new Set(
+    entries.filter((entry) => entry.type === "file").map((entry) => entry.path),
+  );
+  return paths.filter((file) => files.has(file));
+}
 
 /** A resolution is complete only when both files still match the recorded save.
  * The caller holds the guest pause and the projection lease through publication. */

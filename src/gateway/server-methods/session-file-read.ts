@@ -6,7 +6,7 @@ import { resolveAbsolutePathForRead, root as fsSafeRoot } from "../../infra/fs-s
 import { isPathInside } from "../../infra/path-guards.js";
 import type { SessionFileSandboxWorkspace } from "../session-file-workspace.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
-import type { PendingFileConflict } from "../worker-environments/local-workspace-types.js";
+import type { ReadFileConflict } from "../worker-environments/local-workspace-types.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import { literalHomeRelativePath, type WorkspaceRoot } from "./workspace-fs.js";
 
@@ -29,7 +29,7 @@ export async function prepareSessionFileReadPath(
 ): Promise<{
   path: string | null | undefined;
   readRoot?: string;
-  fileConflict?: PendingFileConflict;
+  readFileConflict?: ReadFileConflict;
   assertCurrent?: () => void;
 }> {
   const sandbox = params.sandboxWorkspace;
@@ -55,7 +55,7 @@ export async function prepareSessionFileReadPath(
   let runtimeWorkspaceDir: string | undefined = sandbox?.runtimeWorkspaceDir;
   let backingRoot = sandbox?.hostRoot;
   let readRoot: string | undefined;
-  let fileConflict: PendingFileConflict | undefined;
+  let readFileConflict: ReadFileConflict | undefined;
   if (sandbox && params.worktreeId && params.root && !params.historical) {
     const { readLocalWorkspacePath } =
       await import("../worker-environments/local-workspace-read.js");
@@ -69,12 +69,12 @@ export async function prepareSessionFileReadPath(
     }
     assertWorkspaceCurrent = backing.assertCurrent;
     readRoot = backing.root;
-    fileConflict = backing.fileConflict;
+    readFileConflict = backing.readFileConflict;
     runtimeWorkspaceDir = backingRoot = readRoot;
     assertCurrent();
   }
   if (!mapped || !sandbox || !absolute) {
-    return { path: params.filePath, readRoot, fileConflict, assertCurrent };
+    return { path: params.filePath, readRoot, readFileConflict, assertCurrent };
   }
   if (
     !params.root ||
@@ -96,7 +96,12 @@ export async function prepareSessionFileReadPath(
       assertCurrent,
     });
     assertBackingCurrent();
-    return { path: mapped.hostPath, readRoot, fileConflict, assertCurrent: assertBackingCurrent };
+    return {
+      path: mapped.hostPath,
+      readRoot,
+      readFileConflict,
+      assertCurrent: assertBackingCurrent,
+    };
   } catch {
     params.assertReadCurrent();
     return { path: null };

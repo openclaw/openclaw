@@ -324,7 +324,7 @@ async function handleSessionFilesRead(
                 : await getSessionWorkspaceFile({
                     ...loaded,
                     ...query,
-                    fileConflict: loaded.readPath?.fileConflict,
+                    readFileConflict: loaded.readPath?.readFileConflict,
                     assertCurrent,
                     authorizeHostRead: hostRead.authorizeHostRead,
                   });

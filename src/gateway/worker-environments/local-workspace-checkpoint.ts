@@ -20,6 +20,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
 import {
+  pendingRegularFiles,
   resolvedWorkspaceBaseline,
   verifyWorkspaceResolutions,
 } from "./local-workspace-conflict-resolution.js";
@@ -612,22 +613,6 @@ export function applyLocalWorkspaceCheckpoint(params: {
   const checkpoint =
     params.target === "canonical" && !params.refreshBaseCommit ? params.checkpoint : undefined;
   const resolutions = checkpoint?.fileResolutions;
-  // A partial Files save must not replay any conflicted guest draft over a
-  // restored administrator edit. Only a verified save releases a held path.
-  const heldFiles = resolutions?.length
-    ? new Set([...(checkpoint?.fileConflicts ?? []), ...resolutions.map((item) => item.path)])
-    : undefined;
-  let reconciliation = params.application.reconciliation;
-  if (heldFiles) {
-    const { preflight } = reconciliation;
-    reconciliation = {
-      ...reconciliation,
-      preflight: {
-        ...preflight,
-        changedPaths: preflight.changedPaths.filter((file) => !heldFiles.has(file)),
-      },
-    };
-  }
   const acceptance = {
     journal: {
       load: async () => undefined,
@@ -653,26 +638,20 @@ export function applyLocalWorkspaceCheckpoint(params: {
         }
         try {
           const verified =
-            checkpoint && heldFiles
+            checkpoint && resolutions?.length
               ? await verifyWorkspaceResolutions(
                   checkpoint,
                   params.application.root,
                   params.current().projection_path,
                 )
               : undefined;
-          for (const file of heldFiles ?? []) {
-            if (!verified?.has(file)) {
-              conflictPaths.push(file);
-            }
+          if (verified && resolutions) {
+            // An interrupted write can match the staged result on just one side.
+            // Only a verified pair supersedes the staged guest bytes.
+            const pending = new Set([...conflictPaths, ...resolutions.map((item) => item.path)]);
+            conflictPaths = [...pending].filter((file) => !verified.has(file));
           }
           if (conflictPaths.length) {
-            // Only staged regular files have an entry that can be replaced in the
-            // accepted manifest. Recreated deletions and type changes stay pending.
-            const files = new Set(
-              params.application.current.entries
-                .filter((entry) => entry.type === "file")
-                .map((entry) => entry.path),
-            );
             // Keep the same immutable result through partial saves and restart.
             await params.update({
               journal_json: null,
@@ -681,7 +660,10 @@ export function applyLocalWorkspaceCheckpoint(params: {
                 ? {
                     checkpoint_json: JSON.stringify({
                       ...checkpoint,
-                      fileConflicts: conflictPaths.filter((file) => files.has(file)),
+                      fileConflicts: pendingRegularFiles(
+                        params.application.current.entries,
+                        conflictPaths,
+                      ),
                     }),
                   }
                 : {}),
@@ -722,6 +704,7 @@ export function applyLocalWorkspaceCheckpoint(params: {
     },
     acceptance: {
       kind: "checkpoint",
+      verifyOnly: Boolean(resolutions?.length),
       publish: async (paths) => {
         params.current();
         conflictPaths = paths;
@@ -740,7 +723,6 @@ export function applyLocalWorkspaceCheckpoint(params: {
     (markPhase) =>
       applyStagedWorkerWorkspace({
         ...params.application,
-        reconciliation,
         ...acceptance,
         journal: {
           ...acceptance.journal,

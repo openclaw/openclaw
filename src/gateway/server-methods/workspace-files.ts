@@ -15,7 +15,7 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { BROWSER_IMAGE_MIME_TYPES } from "../../shared/browser-image-mime-types.js";
 import { isWorkspaceScratchPath, SCRATCH_EXPIRED_MESSAGE } from "../../shared/scratch-expiry.js";
 import { foldSearchCase } from "../../shared/search-case.js";
-import type { PendingFileConflict } from "../worker-environments/local-workspace-types.js";
+import type { ReadFileConflict } from "../worker-environments/local-workspace-types.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import { resolveSessionFileReadTarget, type SessionFileReadBoundary } from "./session-file-read.js";
 import {
@@ -174,7 +174,7 @@ async function toSessionFileEntry(
     admitRead?: boolean;
     workspaceRoot?: WorkspaceRoot;
     readRoot?: string;
-    fileConflict?: PendingFileConflict;
+    readFileConflict?: ReadFileConflict;
     assertCurrent?: () => void;
     authorizeHostRead?: () => Promise<boolean>;
     onOutsideBoundary?: () => void;
@@ -247,14 +247,21 @@ async function toSessionFileEntry(
     await populateSessionFilePreview(entry, read.buffer);
     if (read.readOnly || target.outside) {
       delete entry.hash;
-    } else if (entry.hash && root && opts.fileConflict && opts.readRoot && opts.readRoot !== root) {
+    } else if (
+      entry.hash &&
+      root &&
+      opts.readFileConflict &&
+      opts.readRoot &&
+      opts.readRoot !== root
+    ) {
+      const pending = await opts.readFileConflict();
       const { managedFileVersion } = await import("./sessions-file-managed-write.js");
       const version =
-        read.stat.mode !== undefined && opts.fileConflict.paths.includes(read.canonicalPath)
+        read.stat.mode !== undefined && pending?.paths.includes(read.canonicalPath)
           ? await managedFileVersion(
               root,
               read.canonicalPath,
-              opts.fileConflict.ref,
+              pending.ref,
               entry.hash,
               read.stat.mode,
               opts.assertCurrent,
@@ -468,14 +475,14 @@ export async function getSessionWorkspaceFile(
     path: string;
     assertCurrent?: () => void;
     includeContent?: boolean;
-    fileConflict?: PendingFileConflict;
+    readFileConflict?: ReadFileConflict;
     admitRead?: boolean;
   },
 ): Promise<{ root?: string; file?: SessionFileEntry; reason?: "outside_session_boundary" }> {
   let outsideBoundary = false;
   const options = {
     readRoot: params.readRoot,
-    fileConflict: params.fileConflict,
+    readFileConflict: params.readFileConflict,
     includeContent: params.includeContent !== false,
     admitRead: params.admitRead,
     assertCurrent: params.assertCurrent,
