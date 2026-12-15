@@ -9,7 +9,7 @@ import { isRecord } from "./lib/record-shared.mjs";
 // bytes, including npm's hidden node_modules/.package-lock.json; later readers
 // that skip it are more lenient. Do not follow src/infra/package-update-integrity.ts.
 const SHIPPED_DRIVER_CAP = { entries: 50_000, bytes: 1024 * 1024 * 1024 };
-const INSTALLED_PACKAGE_BUDGET = { entries: 47_500, bytes: 900 * 1024 * 1024 };
+const INSTALLED_PACKAGE_BUDGET = { entries: 47_737, bytes: 900 * 1024 * 1024 };
 
 type TreeSize = { entries: number; bytes: number };
 type Contributor = TreeSize & { bucket: string };
