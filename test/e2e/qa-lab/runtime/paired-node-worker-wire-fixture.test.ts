@@ -39,6 +39,7 @@ const transport = vi.hoisted(() => {
     }
     start = () => this.hello();
     stop() {
+      this.connected = false;
       this.options.onClose?.(1000, "fixture stopped");
     }
     stopAndWait = async () => this.stop();
@@ -245,9 +246,10 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
   const finishClose = createDeferred();
   const shutdownEntered = createDeferred();
   const finishShutdownInvoke = createDeferred();
-  first.close.mockImplementation(async () => {
+  first.close.mockImplementationOnce(async () => {
     closeEntered.resolve();
     await finishClose.promise;
+    throw new Error("fixture cleanup failed");
   });
   const afterInvoke = vi.fn(async () => {});
   const host = await createPairedNodeWorkerHost({
@@ -299,7 +301,7 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
   await host.waitForInvokes();
   expect(first.invoke).not.toHaveBeenCalled();
   finishClose.resolve();
-  await stopping;
+  await expect(stopping).rejects.toThrow("fixture cleanup failed");
 
   client.options.onEvent?.({
     type: "event",
@@ -323,6 +325,7 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
   expect(afterInvoke).not.toHaveBeenCalled();
 
   await host.connect();
+  expect(first.close).toHaveBeenCalledTimes(2);
   transport.clients.at(-1)!.options.onEvent?.({
     type: "event",
     event: "node.invoke.request",
@@ -335,6 +338,14 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
 
   const replacementClient = transport.clients.at(-1)!;
   replacementClient.request.mockClear();
+  const delivered = vi.fn();
+  replacementClient.request.mockImplementation(async (method, params) => {
+    if (!replacementClient.connected) {
+      throw new Error("Gateway connection closed");
+    }
+    delivered(method, params);
+    return {};
+  });
   replacementClient.options.onEvent?.({
     type: "event",
     event: "node.invoke.request",
@@ -344,12 +355,8 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
   const shutdown = host.stop();
   finishShutdownInvoke.resolve();
   await shutdown;
-  expect(replacementClient.request).toHaveBeenCalledExactlyOnceWith("node.invoke.result", {
-    id: "shutdown",
-    nodeId: "paired-fixture-node",
-    ok: false,
-    error: { code: "UNAVAILABLE", message: "paired worker plugin runtime is unavailable" },
-  });
+  expect(replacementClient.connected).toBe(false);
+  expect(delivered).not.toHaveBeenCalled();
   expect(replacement.invoke).toHaveBeenCalledTimes(1);
   expect(replacement.close).toHaveBeenCalledOnce();
   expect(host.invokeErrors).toHaveLength(4);

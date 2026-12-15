@@ -508,6 +508,7 @@ export async function createPairedNodeWorkerHost(
   let pluginRuntime:
     | ReturnType<NonNullable<WireWorkerHostOptions["pluginRuntime"]>["start"]>
     | undefined;
+  let pluginRuntimeStopping = false;
   const invokeTasks = new Set<Promise<void>>();
   const invokeErrors: unknown[] = [];
   const commands: string[] = [];
@@ -582,7 +583,12 @@ export async function createPairedNodeWorkerHost(
       .then(async () => await options.beforeInvoke?.(frame, host))
       .then(async () => {
         if (options.pluginRuntime?.manifest.commands.includes(frame.command)) {
-          if (!receiverRuntime || receiverRuntime !== pluginRuntime) {
+          if (
+            closing ||
+            pluginRuntimeStopping ||
+            !receiverRuntime ||
+            receiverRuntime !== pluginRuntime
+          ) {
             const error = new Error("paired worker plugin runtime is unavailable");
             await createNodeInvokeResponder(receiver, frame).error("UNAVAILABLE", error.message);
             throw error;
@@ -667,6 +673,7 @@ export async function createPairedNodeWorkerHost(
       client = await open();
     }
     pluginRuntime = options.pluginRuntime?.start({ client });
+    pluginRuntimeStopping = false;
     await host.publishInventory();
   };
   const drainInvokeTasks = async () => {
@@ -724,8 +731,11 @@ export async function createPairedNodeWorkerHost(
     },
     async stopPluginCommands() {
       const current = pluginRuntime;
-      pluginRuntime = undefined;
+      pluginRuntimeStopping = true;
       await current?.close();
+      if (pluginRuntime === current) {
+        pluginRuntime = undefined;
+      }
     },
     async waitForInvokes() {
       await drainInvokeTasks();
@@ -758,9 +768,8 @@ export async function createPairedNodeWorkerHost(
     },
     async stop() {
       closing = true;
-      const retiringRuntime = pluginRuntime;
-      pluginRuntime = undefined;
-      const cancellation = retiringRuntime?.cancelAll();
+      pluginRuntimeStopping = true;
+      const cancellation = pluginRuntime?.cancelAll();
       const current = client;
       client = undefined;
       retireConnection();
@@ -769,7 +778,7 @@ export async function createPairedNodeWorkerHost(
         current?.stopAndWait({ timeoutMs: 2_000 }) ?? Promise.resolve(),
       ]);
       await drainInvokeTasks();
-      const cleanup = await Promise.allSettled([supervisor.close(), retiringRuntime?.close()]);
+      const cleanup = await Promise.allSettled([supervisor.close(), host.stopPluginCommands()]);
       const failures = [...connectionCleanup, ...cleanup].flatMap((result) =>
         result.status === "rejected" ? [result.reason] : [],
       );
