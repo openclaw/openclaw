@@ -403,12 +403,13 @@ export async function runActiveReplySteer(
         ? {
             prepareQueuedMessage: async (signal: AbortSignal) => {
               const sourceSignal = resolveFollowupAbortSignal(followupRun);
-              const edited = await refreshQueuedFollowupMessage(
+              const refresh = await refreshQueuedFollowupMessage(
                 followupRun,
                 sourceSignal ? AbortSignal.any([signal, sourceSignal]) : signal,
                 () => signal.throwIfAborted(),
               );
-              return edited?.prompt;
+              refresh?.finish(true);
+              return refresh?.edited?.prompt;
             },
           }
         : {}),

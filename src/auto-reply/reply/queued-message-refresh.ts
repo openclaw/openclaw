@@ -4,12 +4,14 @@ import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import { isFollowupRunAborted, type InternalFollowupRun } from "./queue/types.js";
 
+type QueuedEdit = Pick<InternalFollowupRun, "summaryLine" | "prompt" | "transcriptPrompt">;
+
 export async function refreshQueuedFollowupMessage(
   queuedSource: InternalFollowupRun,
   signal: AbortSignal,
   assertCurrent: () => void,
   onAborted?: () => Promise<void>,
-): Promise<Pick<InternalFollowupRun, "summaryLine" | "prompt" | "transcriptPrompt"> | undefined> {
+) {
   const lifecycle = queuedSource.turnAdoptionLifecycle;
   const message = lifecycle?.queuedMessage;
   const outputs = queuedSource.queuedMessageMedia;
@@ -52,6 +54,7 @@ export async function refreshQueuedFollowupMessage(
       await onAborted?.();
     }
     assertCurrent();
+    let edited: QueuedEdit | undefined;
     if (
       latest !== undefined &&
       latest !== message.original &&
@@ -72,7 +75,7 @@ export async function refreshQueuedFollowupMessage(
           original === "" && replacement && suffix && !suffix.startsWith("\n") ? "\n\n" : "";
         return head + before + replacement + after + suffix;
       };
-      const edited = {
+      edited = {
         summaryLine: update(sourceBody, 0),
         prompt: update(queuedSource.prompt, promptOffset),
         transcriptPrompt:
@@ -83,11 +86,22 @@ export async function refreshQueuedFollowupMessage(
       recorder?.replaceTextBeforePersistence?.(
         (edited.transcriptPrompt ?? edited.prompt).slice(promptOffset).trim(),
       );
-      Object.assign(queuedSource, edited);
-      lifecycle.queuedMessage = undefined;
-      return edited;
     }
-    lifecycle.queuedMessage = undefined;
+    return {
+      edited,
+      finish(approved: boolean) {
+        if (approved || recorder?.hasPersisted() || recorder?.getPendingInputMessage?.()) {
+          if (edited) {
+            Object.assign(queuedSource, edited);
+          }
+          lifecycle.queuedMessage = undefined;
+        } else if (edited) {
+          recorder?.replaceTextBeforePersistence?.(
+            (transcript ?? queuedSource.prompt).slice(promptOffset).trim(),
+          );
+        }
+      },
+    };
   }
   return undefined;
 }

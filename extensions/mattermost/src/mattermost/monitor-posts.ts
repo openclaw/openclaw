@@ -571,7 +571,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       queuedMessage:
         kind === "direct" && allMessageIds.length === 1 && !isControlCommand
           ? {
-              original: bodyForAgent,
+              original: bodyForAgent.trim(),
               read: async (signal) => {
                 try {
                   const result = MattermostPostSchema.safeParse(
@@ -600,7 +600,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
                     return undefined;
                   }
                   const text = latest.message.trim();
-                  return formatBodyText(text) || text;
+                  return formatBodyText(text).trim() || text;
                 } catch {
                   return undefined;
                 }

@@ -219,6 +219,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
     let admissionFailed = false;
     let callerOwnsOperation = false;
     let releaseSourceAdmission: (() => Promise<void>) | undefined;
+    let finishQueuedRead: ((approved: boolean) => void) | undefined;
     let principalAuthority: Awaited<ReturnType<typeof prepareReplySystemPrincipalAuthority>>;
     try {
       callerOwnsOperation = params.onOperationOwned?.(operation) === true;
@@ -341,7 +342,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const queuedSource: InternalFollowupRun | undefined =
         sources.length === 1 ? sources[0] : undefined;
       if (kind === "queued_followup" && queuedSource?.turnAdoptionLifecycle?.queuedMessage) {
-        const edited = await refreshQueuedFollowupMessage(
+        const refresh = await refreshQueuedFollowupMessage(
           queuedSource,
           operation.abortSignal,
           assertAdmissionCurrent,
@@ -352,7 +353,8 @@ export async function prepareReplyAgentTurn<TConfigured>(
             }
           },
         );
-        Object.assign(queued, edited);
+        finishQueuedRead = refresh?.finish;
+        Object.assign(queued, refresh?.edited);
       }
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
@@ -441,6 +443,8 @@ export async function prepareReplyAgentTurn<TConfigured>(
         recorder: turn.queued.userTurnTranscriptRecorder,
         runId: turn.runId,
       });
+      finishQueuedRead?.(true);
+      finishQueuedRead = undefined;
       const principal = principalAuthority;
       releaseSourceAdmission = async () => {
         try {
@@ -542,6 +546,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
       return { kind: "admitted", configured, turn } as const;
     } catch (error) {
       admissionFailed = true;
+      finishQueuedRead?.(false);
       const failure = error instanceof Error ? error : new Error(formatErrorMessage(error));
       if (!operation.result) {
         operation.fail("run_failed", failure);

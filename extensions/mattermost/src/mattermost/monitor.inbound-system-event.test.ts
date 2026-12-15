@@ -1062,11 +1062,11 @@ describe("mattermost inbound user posts", () => {
       id: "waiting-dm",
       channel_id: "chan-1",
       user_id: "user-1",
-      message: "OLD",
+      message: "@openclaw\n  OLD",
     };
     const request = vi.fn(async (): Promise<MattermostPost> => ({
       ...original,
-      message: "  NEW  ",
+      message: "@openclaw\n  NEW  ",
     }));
     mockState.createMattermostClient.mockReturnValue({ request });
     mockState.resolveChannelInfo.mockResolvedValue({ ...publicChannel, type: "D" });

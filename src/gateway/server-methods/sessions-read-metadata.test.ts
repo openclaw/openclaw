@@ -35,7 +35,7 @@ afterEach(() => vi.restoreAllMocks());
 const prompt = "saved prompt not needed for search or previews ".repeat(2048);
 const owner = { type: "human", source: "profile", id: "owner@example.com" } as const;
 
-async function seedMetadataReads(prepareProjection = false) {
+async function seedMetadataReads(prepareProjection: boolean) {
   const stateDir = process.env.OPENCLAW_STATE_DIR;
   if (!stateDir) {
     throw new Error("OPENCLAW_STATE_DIR is required");

@@ -17,6 +17,7 @@ import {
   getInternalToolRepeatPolicy,
   getInternalToolTurnCompletion,
   setInternalBeforeRequest,
+  takeInternalSteeringPreparation,
 } from "./internal-hooks.js";
 import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
 import { PendingMessageQueue } from "./pending-message-queue.js";
@@ -569,6 +570,12 @@ export class Agent {
     const signal = this.activeRun?.abortController.signal;
     if (!signal) {
       throw new Error("Agent listener invoked outside active run");
+    }
+    if (event.type === "message_start" && event.message.role === "user") {
+      const prepare = takeInternalSteeringPreparation(event.message);
+      if (prepare) {
+        await prepare(signal);
+      }
     }
     for (const listener of this.listeners) {
       try {

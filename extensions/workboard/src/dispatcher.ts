@@ -87,6 +87,11 @@ type WorkboardDispatchStartParams = {
 };
 
 const pendingWorkboardDispatches = new WeakMap<WorkboardStore, Promise<void>>();
+const startingCardByStore = new WeakMap<WorkboardStore, string>();
+
+export function isWorkboardCardStarting(store: WorkboardStore, cardId: string): boolean {
+  return startingCardByStore.get(store) === cardId;
+}
 
 function cardHasActiveClaim(card: WorkboardCard, now: number): boolean {
   const claim = card.metadata?.claim;
@@ -454,6 +459,7 @@ async function runWorkboardDispatch(
         );
         workspaceMutation = { before: workspaceBase, after: materializedCard };
       }
+      startingCardByStore.set(params.store, card.id);
       const prepared = await params.store.prepareExecutionLaunch(card.id, {
         requestedSessionKey: sessionKey,
         now,
@@ -580,6 +586,8 @@ async function runWorkboardDispatch(
           }).catch(() => undefined);
         }
       }
+    } finally {
+      startingCardByStore.delete(params.store);
     }
   }
 

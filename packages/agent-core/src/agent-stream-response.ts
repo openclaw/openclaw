@@ -19,6 +19,7 @@ import { uuidv7 } from "./harness/session/uuid.js";
 import {
   copyInternalToolResultState,
   type ObservedToolResultContentSource,
+  takeInternalSteeringPreparation,
 } from "./internal-hooks.js";
 import { trailingWhitespaceRun } from "./repetition-guard.js";
 import {
@@ -233,6 +234,12 @@ export async function streamAgentResponse(
     }
   };
   const steering = createStreamSteering(config, executionSignal, async (pending) => {
+    for (const message of pending) {
+      const prepare = takeInternalSteeringPreparation(message);
+      if (prepare) {
+        await prepare(executionSignal);
+      }
+    }
     requestPrefix ??= JSON.stringify(llmMessages);
     const projected = await convertMessages([...sourceMessages, ...pending], executionSignal);
     if (JSON.stringify(projected.slice(0, llmMessages.length)) !== requestPrefix) {

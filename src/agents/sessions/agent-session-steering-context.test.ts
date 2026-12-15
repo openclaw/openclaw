@@ -485,7 +485,8 @@ it.each(["captioned-file", "file-only", "media-only", "contextual-media"] as con
             const refreshed = await refreshQueuedFollowupMessage(source, signal, () =>
               signal.throwIfAborted(),
             );
-            return refreshed?.prompt;
+            refreshed?.finish(true);
+            return refreshed?.edited?.prompt;
           },
         });
         latest = edited;
@@ -534,6 +535,34 @@ it.each(["captioned-file", "file-only", "media-only", "contextual-media"] as con
     });
   },
 );
+
+it("keeps the live provider, continuation and saved steer on the same revision", async () => {
+  const { session, sessionManager } = await createTestSession();
+  const held = holdInitialRequest("Done");
+  const accepted = createDeferredCore<Context["messages"]>();
+  let latest = "South desk";
+  await withHeldPrompt(session, held, async (queue) => {
+    await queue("North desk", { prepareQueuedMessage: async () => latest });
+    const options = streamMocks.streamSimple.mock.calls[0]?.[2];
+    expect(options?.onActiveResponse).toBeDefined();
+    options?.onActiveResponse?.({
+      steer: async (messages) => {
+        accepted.resolve(structuredClone([...messages]));
+        return true;
+      },
+      needsContinuation: () => true,
+    });
+    await accepted.promise;
+    latest = "Later edit";
+  });
+  const submitted = await accepted.promise;
+  expect(submitted).toMatchObject([{ content: [textBlock("South desk")] }]);
+  expect(held.requests[1]?.messages.at(-1)).toEqual(submitted[0]);
+  expect(sessionManager.buildSessionContext().messages.at(-2)).toMatchObject({
+    role: "user",
+    content: [textBlock("South desk")],
+  });
+});
 
 it.each(["/rewrite", "/skill:rewrite"])(
   "keeps an accepted plain-text edit to %s literal",

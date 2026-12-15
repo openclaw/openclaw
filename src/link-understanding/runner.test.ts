@@ -208,7 +208,8 @@ it("keeps only the queued link outputs still requested after an edit", async () 
   });
   expect(links?.suffix).toBe("\n\nold\npage\nkept\npage");
   expect(ctx.agentText?.slice(body.length)).toBe(links?.suffix);
-  expect(ctx.MediaUnderstandingTranscriptText).toBe(ctx.agentText);
+  expect(ctx.LinkUnderstanding).toEqual(["old\r\npage", "kept\rpage"]);
+  expect(ctx.MediaUnderstandingTranscriptText).toBe(body + "\n\nold\r\npage\nkept\rpage");
   expect(links?.render("replace https://example.com/page2 " + keep)).toBe("\n\nkept\npage");
   expect(links?.render("https://new.test https://other.test " + keep)).toBe("\n\nkept\npage");
   expect(links?.render("no links")).toBe("");

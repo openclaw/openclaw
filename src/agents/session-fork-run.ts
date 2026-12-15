@@ -83,6 +83,7 @@ type SessionForkRunParams = {
   config: OpenClawConfig;
   source: TranscriptEntryAnchor;
   prompt: string;
+  readOnly?: boolean;
   tools: readonly string[];
   runId: string;
   owner: string;
@@ -98,7 +99,11 @@ type SessionForkRunParams = {
   abortSignal?: AbortSignal;
   assertCallerCurrent?: () => void;
   onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
-  onSourceAdmitted?: (entry: { sessionId: string; lifecycleRevision?: string | null }) => void;
+  onSourceAdmitted?: (entry: {
+    sessionId: string;
+    lifecycleRevision?: string | null;
+    readOnly: boolean;
+  }) => void;
 };
 
 const FORK_TURN_SEARCH_LIMITS = {
@@ -566,7 +571,9 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       },
       abortSignal,
     );
+  const permissionMode = params.readOnly ? "read-only" : sourceEntry.permissionMode;
   params.onSourceAdmitted?.({
+    readOnly: permissionMode === "read-only",
     sessionId: sourceEntry.sessionId,
     lifecycleRevision: sourceEntry.lifecycleRevision ?? null,
   });
@@ -720,7 +727,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       },
       sessionManager,
       workspaceDir: executionWorkspaceDir,
-      permissionMode: sourceEntry.permissionMode,
+      permissionMode,
       abortSignal,
       prompt: params.prompt,
       provider: params.model.provider,

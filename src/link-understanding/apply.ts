@@ -225,8 +225,7 @@ export async function applyLinkUnderstanding(params: {
     if (params.signal?.aborted) {
       break;
     }
-    const raw = output || fetched.content;
-    const text = byUrl ? normalizeInboundTextNewlines(raw) : raw;
+    const text = output || fetched.content;
     outputs.push(text);
     byUrl?.set(url, text);
   }
@@ -250,12 +249,12 @@ export async function applyLinkUnderstanding(params: {
   }
   finalizeInboundContext(params.ctx, { forceBodyForCommands: true });
   if (byUrl) {
+    const format = (parts: string[]) =>
+      parts.length ? "\n\n" + normalizeInboundTextNewlines(parts.join("\n")) : "";
     params.onPrepared?.({
-      suffix: `\n\n${suffix}`,
-      render: (text) => {
-        const retained = collectLinks(text, byUrl.size, byUrl).map((url) => byUrl.get(url));
-        return retained.length ? `\n\n${retained.join("\n")}` : "";
-      },
+      suffix: format(outputs),
+      render: (text) =>
+        format(collectLinks(text, byUrl.size, byUrl).flatMap((url) => byUrl.get(url) ?? [])),
     });
   }
 }
