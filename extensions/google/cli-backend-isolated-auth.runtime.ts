@@ -47,6 +47,8 @@ export const GEMINI_CLI_EXACT_TOOL_ENV_BARRIERS: Record<string, string> = {
   // Gemini CLI otherwise treats an inherited path as authority to write its
   // built-in system prompt, including outside the isolated workspace.
   GEMINI_WRITE_SYSTEM_MD: "false",
+  // Trust from the environment loads workspace settings, which override user settings.
+  GEMINI_CLI_TRUST_WORKSPACE: "",
 };
 
 export type GeminiCliRestrictedAuthContext = {
