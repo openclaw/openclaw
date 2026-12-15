@@ -518,7 +518,9 @@ function ExecApprovalCardContent(
             {renderPluginBody(active(), props.variant)}
             <Show when={active().kind === "plugin"}>
               <a href={approvalReviewPath(active(), application?.basePath)}>
-                {t("execApproval.details")}
+                {active().pluginDetail?.endsWith("…[truncated]")
+                  ? t("execApproval.showFullArguments")
+                  : t("execApproval.details")}
               </a>
             </Show>
           </>

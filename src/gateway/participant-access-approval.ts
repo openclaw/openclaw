@@ -34,6 +34,7 @@ export async function requestParticipantToolAccess(params: {
   toolName: unknown;
   toolCallId?: string | null;
   detail?: string | null;
+  reviewEvidence?: string;
   timeoutMs: number;
   client: GatewayClient | null;
   context: GatewayRequestContext;
@@ -116,6 +117,7 @@ export async function requestParticipantToolAccess(params: {
   };
   const record = manager.create(request, params.timeoutMs, `plugin:${randomUUID()}`);
   record.participation = participation;
+  record.pluginReviewEvidence = params.reviewEvidence;
   record.agentRuntimeDelegatedAuthority = runtime.delegatedAuthority;
   bindAudit?.(record, {
     kind: "plugin",

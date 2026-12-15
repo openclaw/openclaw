@@ -33,6 +33,7 @@ const enApprovals = {
       "Couldn’t confirm your decision. Refresh to check its status before trying again.",
     deny: "Deny",
     details: "Details",
+    showFullArguments: "Show full arguments",
     requestDetails: "Request details",
     agentRunCommand: "{agent} wants to run a command",
     inSession: "in “{session}”",

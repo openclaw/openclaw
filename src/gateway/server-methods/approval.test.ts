@@ -212,16 +212,22 @@ describe("unified approval handlers", () => {
       sessionKey: "agent:main:child",
     };
     record.approvalReviewerDeviceIds = ["reviewer"];
+    record.pluginReviewEvidence = '{"path":"PARTICIPANT_SECRET.txt","content":"FULL"}';
     await managers.plugin.register(record, 600_000);
-    await managers.plugin.expire(record.id);
     const redacted = { detail: "Only the session creator can see the arguments of this call." };
+    const live = await request("approval.get", { id: record.id, includeReviewEvidence: true });
+    expect(live.result).toMatchObject({ approval: { status: "pending", presentation: redacted } });
+    expect(live.result).not.toHaveProperty("reviewEvidence");
+    await managers.plugin.expire(record.id);
     const read = await request("approval.get", { id: record.id });
     expect(read.result).toMatchObject({ approval: { presentation: redacted } });
     const history = await request("approval.history", {});
     expect(history.result).toMatchObject({
       items: [{ id: record.id, presentation: redacted }],
     });
-    expect(JSON.stringify([read.result, history.result])).not.toContain("PARTICIPANT_SECRET");
+    expect(JSON.stringify([live.result, read.result, history.result])).not.toContain(
+      "PARTICIPANT_SECRET",
+    );
   });
 
   it("publishes a participant access request's settlement only to the session creator", async () => {

@@ -282,15 +282,15 @@ export function createApprovalHandlers(
         return;
       }
       const live = params.pluginApprovalManager.getLiveSnapshot(snapshot.id);
+      const creator = canResolveParticipationExecApproval(live, client);
       const approval =
-        canResolveParticipationExecApproval(live, client) === true
-          ? revealParticipationApprovalDetail(snapshot, live)
-          : snapshot;
+        creator === true ? revealParticipationApprovalDetail(snapshot, live) : snapshot;
       const reviewEvidence =
         rawParams.includeReviewEvidence &&
+        creator !== false &&
         approval.status === "pending" &&
         approval.presentation.kind === "plugin"
-          ? params.pluginApprovalManager.getLiveSnapshot(approval.id)?.pluginReviewEvidence
+          ? live?.pluginReviewEvidence
           : undefined;
       respond(
         true,

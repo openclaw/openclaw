@@ -118,6 +118,7 @@ export function createPluginApprovalHandlers(
             toolName: p.toolName,
             toolCallId: p.toolCallId,
             detail: p.detail,
+            reviewEvidence: p.reviewEvidence,
             timeoutMs,
             client,
             context,

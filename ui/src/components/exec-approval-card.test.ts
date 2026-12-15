@@ -499,6 +499,15 @@ describe("exec approval card", () => {
     expect(card?.querySelector("script")).toBeNull();
   });
 
+  it.each([
+    ["truncated", `{"content":"${"x".repeat(40)}…[truncated]`, "Show full arguments"],
+    ["complete", '{"content":"x"}', "Details"],
+  ])("links a %s plugin preview to its review page", (_label, detail, linkText) => {
+    const card = renderCard(approval({ id: "plugin:long", pluginDetail: detail }), "inline");
+    const link = card?.querySelector<HTMLAnchorElement>("a[href*='plugin%3Along']");
+    expect(link?.textContent).toBe(linkText);
+  });
+
   it("labels an approval projected from a child session", () => {
     const card = renderCard(approval({ sourceSessionKey: "agent:main:cloud-child" }), "inline");
     expect(card?.textContent).toContain("Approval requested by session cloud-child");

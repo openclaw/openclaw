@@ -20,8 +20,7 @@ export type ParticipationAccessOutcome =
 
 function formatArguments(args: unknown): string | undefined {
   try {
-    const text = JSON.stringify(args, null, 2);
-    return text === undefined ? undefined : truncatePluginApprovalDetail(text);
+    return JSON.stringify(args, null, 2);
   } catch {
     return undefined;
   }
@@ -61,7 +60,7 @@ export async function requestParticipationToolAccess(params: {
     },
   });
   try {
-    const detail = formatArguments(params.args);
+    const fullArguments = formatArguments(params.args);
     const result = await callGatewayTool<{
       id?: string;
       decision?: unknown;
@@ -72,7 +71,9 @@ export async function requestParticipationToolAccess(params: {
       {
         title: `Allow participant access to ${tool}?`.slice(0, 80),
         description: `A session participant asked to run ${tool}.`,
-        ...(detail ? { detail } : {}),
+        ...(fullArguments
+          ? { detail: truncatePluginApprovalDetail(fullArguments), reviewEvidence: fullArguments }
+          : {}),
         toolName: tool,
         toolCallId: params.toolCallId,
         timeoutMs,

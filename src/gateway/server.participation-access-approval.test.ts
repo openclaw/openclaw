@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import {
@@ -159,12 +160,27 @@ it("holds a participant's call outside their access for the session creator", as
         }
       }
       await expect(fs.access(fileA)).rejects.toThrow();
-      const pending = await sender.request<{ approval: { presentation: { detail?: string } } }>(
+      type Read = { approval: { presentation: { detail?: string } }; reviewEvidence?: string };
+      const pending = await sender.request<Read>(
         "approval.get",
-        { id: allowCard.id },
+        { id: allowCard.id, includeReviewEvidence: true },
         { signal },
       );
       expect(pending.approval.presentation.detail).toBe(detail);
+      const shown = JSON.parse(expectDefined(pending.reviewEvidence, "full arguments")) as {
+        content: string;
+      };
+      expect(shown).toEqual({ path: fileA, content: longContent });
+      const other = await invited.request<Read>(
+        "approval.get",
+        { id: allowCard.id, includeReviewEvidence: true },
+        { signal },
+      );
+      expect(other.approval.presentation.detail).toBe(
+        "Only the session creator can see the arguments of this call.",
+      );
+      expect(other).not.toHaveProperty("reviewEvidence");
+      expect(JSON.stringify(other)).not.toContain("ALLOWED_ONCE");
       await sender.request(
         "plugin.approval.resolve",
         { id: allowCard.id, decision: "allow-once" },
@@ -172,7 +188,7 @@ it("holds a participant's call outside their access for the session creator", as
       );
       const denyCard = await nextRequest(2, first);
       expect(denyCard.id).not.toBe(allowCard.id);
-      expect(await fs.readFile(fileA, "utf8")).toBe(longContent);
+      expect(await fs.readFile(fileA, "utf8")).toBe(shown.content);
       await sender.request(
         "plugin.approval.resolve",
         { id: denyCard.id, decision: "deny" },
