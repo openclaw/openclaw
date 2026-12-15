@@ -473,7 +473,7 @@ export function createSessionActivitySummaries(deps: {
                 publish(state, "stale");
                 return true;
               }
-              if ((modelBackoffs.get(ref)?.until ?? 0) > now()) {
+              if (available === undefined || (modelBackoffs.get(ref)?.until ?? 0) > now()) {
                 state.dirty = true;
                 return true;
               }
@@ -483,10 +483,6 @@ export function createSessionActivitySummaries(deps: {
               return undefined;
             }
             if (occupied && running.size > MAX_RUNNING) {
-              if (!available) {
-                publish(state, "unavailable");
-                return undefined;
-              }
               clearTimeout(timer);
               if (modelCalls.size === MAX_RUNNING) {
                 const oldest = modelCalls.values().next().value;

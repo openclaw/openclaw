@@ -1213,9 +1213,12 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       await ensureRecap(third.target);
       await advance(1);
       expect(pair.every((signal) => !signal.aborted)).toBe(true);
-      await vi.waitFor(() => expect(view(cooling.scope)?.state).toBe("unavailable"));
-      expect(view(refused.scope)?.state).toBe("unavailable");
+      await vi.waitFor(() =>
+        expect(utilityCompletion.hasAvailableUtilityCompletionAuth).toHaveBeenCalledTimes(4),
+      );
       await advance(13);
+      expect(view(refused.scope)?.state).toBe("unavailable");
+      expect(view(cooling.scope)?.state).toBe("updating");
       const resolveActive = activeRuns.resolveVisibleActiveSessionRunState;
       vi.spyOn(activeRuns, "resolveVisibleActiveSessionRunState").mockImplementation((params) =>
         params.canonicalKey === resumed.target.key ? { active: true } : resolveActive(params),
@@ -1233,8 +1236,10 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       );
       expect(complete.mock.calls.slice(2).map(([call]) => call.sessionKey)).toEqual([
         third.target.key,
+        cooling.target.key,
         target.key,
       ]);
+      expect(view(cooling.scope)?.state).toBe("current");
       expect(read()?.activitySummary).toMatchObject(summary(2));
     } finally {
       vi.useRealTimers();
