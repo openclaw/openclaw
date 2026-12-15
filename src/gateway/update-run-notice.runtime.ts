@@ -28,6 +28,7 @@ import { sendGatewayLifecycleNotice } from "./server-restart-sentinel-notice.js"
 import { resolveUpdateNoticeDetails } from "./update-run-notice-links.js";
 import {
   authorizeUpdateRunNoticeTarget,
+  hasUpdateChatOrigin,
   recordUpdateRunNoticeSkipped,
   resolveUpdateRunNoticeTarget,
 } from "./update-run-notice-target.js";
@@ -71,22 +72,20 @@ export async function createUpdateRunNotifier(
   context: DeliveryQueueStateContext = captureDeliveryQueueStateContext(),
 ) {
   const env = context.workerContext.environment;
-  const noticeTarget =
-    target ??
-    (await resolveUpdateRunNoticeTarget({
-      cfg: getConfig(),
-      sessionKey: initial.origin.sessionKey,
-      explicitDeliveryContext: initial.origin.deliveryContext,
-      threadId: initial.origin.deliveryContext?.threadId,
-      env,
-    }));
+  const noticeTarget = !hasUpdateChatOrigin(initial)
+    ? { kind: "none" as const, reason: "no delivery target" }
+    : (target ??
+      (await resolveUpdateRunNoticeTarget({
+        cfg: getConfig(),
+        sessionKey: initial.origin.sessionKey,
+        explicitDeliveryContext: initial.origin.deliveryContext,
+        threadId: initial.origin.deliveryContext?.threadId,
+        env,
+      })));
   const { sessionKey } = initial.origin;
   // Update delivery belongs to the host and can outlive the requesting attempt.
   return (run: UpdateRunRecord, kind: UpdateRunNoticeKind) =>
     runWithoutOwnedSessionTranscriptWrites(async () => {
-      if (run.origin.noticeSurface === "app") {
-        return { delivered: false, owned: false };
-      }
       // Pre-park and later activation share one durable notice, never a fifth milestone.
       const milestone = kind === "parking" ? "activating" : kind;
       const noticeStep =
