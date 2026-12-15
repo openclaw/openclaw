@@ -8,7 +8,7 @@ export const DEEPSEEK_BASE_URL = DEEPSEEK_MANIFEST_CATALOG.baseUrl;
 export const DEEPSEEK_MODEL_CATALOG: ModelDefinitionConfig[] = buildManifestModelProviderConfig({
   providerId: "deepseek",
   catalog: DEEPSEEK_MANIFEST_CATALOG,
-}).models.map((model) => ({ ...model, api: "openai-completions" as const }));
+}).models.map((model) => Object.assign({}, model, { api: "openai-completions" as const }));
 
 const DEEPSEEK_V4_MODEL_IDS = new Set(DEEPSEEK_MODEL_CATALOG.map((model) => model.id));
 
