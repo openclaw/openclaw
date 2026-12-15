@@ -8,11 +8,7 @@ import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionOrganizationSharedEnglish } from "../i18n/locales/en-session-organization-shared.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import {
-  readSessionMethodAccess,
-  sessionAccessRowForBatch,
-  type SessionMethodAccessRequest,
-} from "../lib/session-method-access.ts";
+import { readSessionMethodAccess, sessionAccessRowForBatch } from "../lib/session-method-access.ts";
 import { setSessionInvolvement as writeSessionInvolvement } from "../lib/sessions/session-involvement-write.runtime.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import type {
@@ -20,10 +16,13 @@ import type {
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
+import { requireSessionMutationAccess } from "./session-organizer-patch.runtime.ts";
 import type { SessionOrganizerDependencies } from "./session-organizer.ts";
 import { formatBatchSessionRemovalError } from "./session-workspace-recovery.runtime.ts";
 
 registerSessionOrganizationSharedEnglish();
+
+export { requireSessionMutationAccess };
 
 export type SessionActionRow = Pick<
   SidebarRecentSession,
@@ -61,19 +60,6 @@ export type SessionActionHost = Pick<
     "isSessionMutationScopeCurrent" | "publishSessionMutationError" | "refreshSidebarSessions"
   >;
 };
-
-export function requireSessionMutationAccess(
-  deps: SessionActionHost,
-  scope: SidebarSessionMutationScope,
-  request: SessionMethodAccessRequest,
-): boolean {
-  const access = readSessionMethodAccess(scope.gateway.snapshot, request);
-  if (access.allowed) {
-    return true;
-  }
-  deps.sessionData.publishSessionMutationError(scope, access.reason);
-  return false;
-}
 
 async function refreshSessionsAfterBatch(
   deps: SessionActionHost,

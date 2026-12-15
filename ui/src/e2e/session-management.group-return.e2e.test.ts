@@ -1,6 +1,8 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import { holdModuleResponse } from "./control-ui-e2e-suite.test-support.ts";
 import * as ui from "./session-management.compact.test-support.ts";
 import * as support from "./session-management.test-support.ts";
 import { chooseSidebarMenuOption, closeSidebarMenu } from "./sidebar-session-menu.test-support.ts";
@@ -18,6 +20,51 @@ async function setThemeMode(page: Page, mode: "dark" | "light"): Promise<void> {
 }
 
 suite.define(() => {
+  it("moves between known groups before loading organizer actions or sending the patch", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      const key = "agent:main:planning";
+      const session = sessionRow(key, "Release checklist", 2, { category: "Planning" });
+      const organizer = await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/components/session-organizer-operations.runtime.ts"),
+      );
+      const mutations = await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest(
+          "ui/src/lib/sessions/session-mutation-operations.runtime.ts",
+        ),
+      );
+      await page.addInitScript(() =>
+        localStorage.setItem("openclaw:sidebar:sessions:grouping", "category"),
+      );
+      const gateway = await support.installMockGateway(page, {
+        sessionKey: key,
+        sessionGroups: ["Planning", "Ready"],
+        sessions: [
+          session,
+          sessionRow("agent:main:ready", "Documentation review", 1, { category: "Ready" }),
+        ],
+      });
+      await page.goto(support.controlUiSessionUrl(suite.server.baseUrl, key));
+      const ready = page.locator('[data-session-section="category:Ready"]');
+      const row = `[data-session-key="${key}"]`;
+      await page
+        .locator(`[data-session-section="category:Planning"] ${row} .sidebar-recent-session__link`)
+        .dragTo(ready.locator(".sidebar-recent-sessions__head"));
+      await ready.locator(row).waitFor();
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      mutations.release();
+      await gateway.waitForRequest("sessions.patch");
+      expect(
+        (await gateway.getRequests("sessions.patch")).map((request) => request.params),
+      ).toEqual([
+        { key, agentId: "main", expectedSessionId: session.sessionId, category: "Ready" },
+      ]);
+      expect(await gateway.getRequests("sessions.groups.create")).toHaveLength(0);
+      expect(organizer.requests()).toBe(0);
+    });
+  });
+
   it("moves sessions between custom groups after switching from Person grouping", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
       const key = "agent:main:planning";

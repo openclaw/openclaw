@@ -9,7 +9,7 @@ import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
 import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
-import { isSubagentSessionKey, resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import {
   formatPreservedWorktreeConfirmation,
   formatPreservedWorktreesNotice,
@@ -34,8 +34,8 @@ import {
   requireSessionMutationAccess,
 } from "./session-organizer-batch-mutations.ts";
 import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
-import { rememberSessionGroup, type SessionGroupActionHost } from "./session-organizer-catalog.ts";
-import { patchSession } from "./session-organizer-patch.runtime.ts";
+import { rememberSessionGroup } from "./session-organizer-catalog.ts";
+import { needsGroupPromotion, patchSession } from "./session-organizer-patch.runtime.ts";
 import type { SessionOrganizerDependencies } from "./session-organizer.ts";
 import {
   formatBatchSessionRemovalError,
@@ -54,7 +54,7 @@ export {
   updateSessionGroupDefaults,
 } from "./session-organizer-catalog.ts";
 
-export { patchSession } from "./session-organizer-patch.runtime.ts";
+export { assignSessionCategory, patchSession } from "./session-organizer-patch.runtime.ts";
 
 export { setSessionInvolvement } from "./session-organizer-batch-mutations.ts";
 export {
@@ -202,14 +202,6 @@ async function acknowledgeUnreadHiddenRuns(
     agentId: scope.selectedAgentId ?? undefined,
     publishErrors: true,
   });
-}
-
-function needsGroupPromotion(session: SessionActionRow): boolean {
-  return (
-    !isSubagentSessionKey(session.key) &&
-    !session.sidebarRoot &&
-    (session.isChild === true || session.pinnable === false)
-  );
 }
 
 async function moveSessionRowsToCategory(
@@ -419,47 +411,6 @@ export async function createSessionGroup(
     return "stale";
   }
   return "completed";
-}
-
-export async function assignSessionCategory(
-  deps: SessionGroupActionHost,
-  session: SessionActionRow,
-  category: string | null,
-  scope: SidebarSessionMutationScope,
-  options: { resolveSession?: () => SessionActionRow | null; unpinOnMove?: boolean } = {},
-): Promise<SidebarSessionMutationResult> {
-  if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
-    return "stale";
-  }
-  const catalogChanged = Boolean(category && !deps.knownSessionGroups().includes(category));
-  if (category) {
-    const result = await rememberSessionGroup(deps, category, scope);
-    if (result !== "completed") {
-      return result;
-    }
-  }
-  const currentSession = options.resolveSession ? options.resolveSession() : session;
-  if (!currentSession) {
-    showToast({
-      severity: catalogChanged ? "error" : undefined,
-      message: t(catalogChanged ? "sessionsView.newGroupMoveSkipped" : "common.refresh"),
-    });
-    return "failed";
-  }
-  const unpin = options.unpinOnMove
-    ? () => deps.pruneSidebarSessionEntry(currentSession.key)
-    : undefined;
-  if ((currentSession.category ?? null) === category && !needsGroupPromotion(currentSession)) {
-    unpin?.();
-    return "completed";
-  }
-  return patchSession(
-    deps,
-    currentSession,
-    { category, ...(needsGroupPromotion(currentSession) ? { sidebarRoot: true } : {}) },
-    scope,
-    { onConfirmed: unpin },
-  );
 }
 
 export async function createChildSession(

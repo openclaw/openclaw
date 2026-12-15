@@ -1,9 +1,10 @@
+import { lazyModule } from "solid-js";
 import {
   parseSidebarEntry,
   serializeSidebarEntry,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
-import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
+import { ignoreOptionalImportFailure, retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import {
   readSessionDragData,
   readSidebarSectionDragData,
@@ -31,6 +32,8 @@ import type { SessionOrganizerDependencies } from "./session-organizer-types.ts"
 export type { SessionOrganizerDependencies } from "./session-organizer-types.ts";
 
 type SessionOrganizerOperations = typeof import("./session-organizer-operations.runtime.ts");
+
+const loadPatch = lazyModule(() => import("./session-organizer-patch.runtime.ts"));
 
 function staysInDropTarget(event: DragEvent): boolean {
   return (
@@ -74,17 +77,6 @@ export class SessionOrganizer {
     readonly notify: () => void,
   ) {}
 
-  private async loadOperations(
-    scope: SidebarSessionMutationScope,
-  ): Promise<SessionOrganizerOperations | null> {
-    try {
-      return await retryControlUiImport(() => import("./session-organizer-operations.runtime.ts"));
-    } catch (error) {
-      this.deps.sessionData.publishSessionMutationError(scope, error);
-      return null;
-    }
-  }
-
   async runOperation(
     run: (
       operations: SessionOrganizerOperations,
@@ -92,34 +84,40 @@ export class SessionOrganizer {
     ) => Promise<unknown>,
     allowDeferred = false,
   ): Promise<void> {
-    const scope = this.deps.sessionData.beginSessionMutation(allowDeferred);
-    if (scope) {
-      try {
-        const operations = await this.loadOperations(scope);
-        if (operations) {
-          await run(operations, scope);
-        }
-      } catch (error) {
-        this.deps.sessionData.publishSessionMutationError(scope, error);
-      }
-    }
+    await this.runMutation(
+      () => import("./session-organizer-operations.runtime.ts"),
+      run,
+      allowDeferred,
+    );
   }
 
-  readonly patchSession = async (
-    session: SidebarRecentSession,
-    patch: SidebarSessionPatch,
-    options: { sessionScope?: boolean } = {},
-  ): Promise<SidebarSessionMutationResult> => {
-    const scope = this.deps.sessionData.beginSessionMutation(isSessionDeferredPatch(patch));
+  private async runMutation<T, R>(
+    load: () => Promise<T>,
+    run: (operations: T, scope: SidebarSessionMutationScope) => Promise<R>,
+    allowDeferred: boolean,
+  ): Promise<R | "stale" | "failed"> {
+    const scope = this.deps.sessionData.beginSessionMutation(allowDeferred);
     if (!scope) {
       return "stale";
     }
-    const operations = await this.loadOperations(scope);
-    if (!operations) {
+    try {
+      return await run(await retryControlUiImport(load), scope);
+    } catch (error) {
+      this.deps.sessionData.publishSessionMutationError(scope, error);
       return this.deps.sessionData.isSessionMutationScopeCurrent(scope) ? "failed" : "stale";
     }
-    return operations.patchSession(this.deps, session, patch, scope, options);
-  };
+  }
+
+  readonly patchSession = (
+    session: SidebarRecentSession,
+    patch: SidebarSessionPatch,
+    options: { sessionScope?: boolean } = {},
+  ): Promise<SidebarSessionMutationResult> =>
+    this.runMutation(
+      loadPatch,
+      (operations, scope) => operations.patchSession(this.deps, session, patch, scope, options),
+      isSessionDeferredPatch(patch),
+    );
 
   archiveSessionWithUndo(session: SidebarRecentSession, exitFrom?: HTMLElement): Promise<void> {
     return this.runOperation(
@@ -192,6 +190,14 @@ export class SessionOrganizer {
   }
 
   startSessionDrag(session: SidebarRecentSession, fromPinned = false): void {
+    if (
+      !session.snapshot &&
+      !session.isChild &&
+      !fromPinned &&
+      this.deps.effectiveSessionsGrouping() === "category"
+    ) {
+      void loadPatch.preload().catch(ignoreOptionalImportFailure);
+    }
     this.draggingSession = session;
     const shortcut = serializeSidebarEntry({
       type: "session",
@@ -376,12 +382,13 @@ export class SessionOrganizer {
     );
   }
 
-  assignSessionCategory(
+  async assignSessionCategory(
     session: SidebarRecentSession,
     category: string | null,
     unpinOnMove = false,
   ): Promise<void> {
-    return this.runOperation(
+    await this.runMutation(
+      loadPatch,
       (operations, scope) =>
         operations.assignSessionCategory(this.deps, session, category, scope, { unpinOnMove }),
       true,

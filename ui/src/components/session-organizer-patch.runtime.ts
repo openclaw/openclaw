@@ -1,18 +1,88 @@
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionOrganizationSharedEnglish } from "../i18n/locales/en-session-organization-shared.ts";
-import "../lib/sessions/session-mutation-operations.runtime.ts";
+import {
+  readSessionMethodAccess,
+  type SessionMethodAccessRequest,
+} from "../lib/session-method-access.ts";
 import { isSessionDeferredPatch, type SessionPatchOptions } from "../lib/sessions/patch.ts";
-import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { isSubagentSessionKey, resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { showToast } from "../lib/toast.ts";
 import type {
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
   SidebarSessionPatch,
 } from "./app-sidebar-session-types.ts";
-import { requireSessionMutationAccess } from "./session-organizer-batch-mutations.ts";
 import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
-import { withSessionWorkspaceRecovery } from "./session-workspace-recovery.runtime.ts";
+import type { SessionGroupActionHost } from "./session-organizer-catalog.ts";
 
 registerSessionOrganizationSharedEnglish();
+
+export function requireSessionMutationAccess(
+  deps: SessionActionHost,
+  scope: SidebarSessionMutationScope,
+  request: SessionMethodAccessRequest,
+): boolean {
+  const access = readSessionMethodAccess(scope.gateway.snapshot, request);
+  if (access.allowed) {
+    return true;
+  }
+  deps.sessionData.publishSessionMutationError(scope, access.reason);
+  return false;
+}
+
+export function needsGroupPromotion(session: SessionActionRow): boolean {
+  return (
+    !isSubagentSessionKey(session.key) &&
+    !session.sidebarRoot &&
+    (session.isChild === true || session.pinnable === false)
+  );
+}
+
+export async function assignSessionCategory(
+  deps: SessionGroupActionHost,
+  session: SessionActionRow,
+  category: string | null,
+  scope: SidebarSessionMutationScope,
+  options: { resolveSession?: () => SessionActionRow | null; unpinOnMove?: boolean } = {},
+): Promise<SidebarSessionMutationResult> {
+  if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
+    return "stale";
+  }
+  const catalogChanged = category && !deps.knownSessionGroups().includes(category);
+  if (catalogChanged) {
+    const { rememberSessionGroup } = await retryControlUiImport(
+      () => import("./session-organizer-catalog.ts"),
+    );
+    const result = await rememberSessionGroup(deps, category, scope);
+    if (result !== "completed") {
+      return result;
+    }
+  }
+  const currentSession = options.resolveSession ? options.resolveSession() : session;
+  if (!currentSession) {
+    showToast({
+      severity: catalogChanged ? "error" : undefined,
+      message: t(catalogChanged ? "sessionsView.newGroupMoveSkipped" : "common.refresh"),
+    });
+    return "failed";
+  }
+  const promote = needsGroupPromotion(currentSession);
+  const unpin = options.unpinOnMove
+    ? () => deps.pruneSidebarSessionEntry(currentSession.key)
+    : undefined;
+  if ((currentSession.category ?? null) === category && !promote) {
+    unpin?.();
+    return "completed";
+  }
+  return patchSession(
+    deps,
+    currentSession,
+    { category, ...(promote ? { sidebarRoot: true } : {}) },
+    scope,
+    { onConfirmed: unpin },
+  );
+}
 
 export async function patchSession(
   host: SessionActionHost,
@@ -86,7 +156,9 @@ export async function patchSession(
       });
     const patched =
       patch.archived === true
-        ? await withSessionWorkspaceRecovery({
+        ? await (
+            await retryControlUiImport(() => import("./session-workspace-recovery.runtime.ts"))
+          ).withSessionWorkspaceRecovery({
             action: "archive",
             session: { ...session, agentId },
             scope,
