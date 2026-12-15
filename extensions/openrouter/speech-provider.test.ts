@@ -79,7 +79,8 @@ describe("openrouter speech provider", () => {
 
   it("uses the generated voice for catalog discovery and synthesis", async () => {
     vi.resetModules();
-    vi.doMock("./model-profiles/speech.generated.js", () => ({
+    vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./model-profiles/speech.generated.js")>()),
       OPENROUTER_SPEECH_DEFAULTS: { voice: "af_bella" },
     }));
     try {
