@@ -169,7 +169,7 @@ it("retains measured storage work after bounding a large changed-test plan", () 
   );
   expect(
     original.find((job) => planFiles(job).includes(target))?.predictedTestSeconds,
-  ).toBeGreaterThan(120);
+  ).toBeGreaterThan(150);
   const bounded = expectDefined(
     createChangedNodeTestShards(targets, { ...options, selectedTestTargets: targets }),
     "bounded changed plan",
