@@ -137,6 +137,24 @@ describe("AgentRuntimePlan", () => {
 
   afterEach(() => resetConfigRuntimeState());
 
+  it("reuses a profile only while the selected model stays in its size class", () => {
+    const preparedModelProfile = prepareCandidateModelProfile({
+      provider: "openai",
+      modelId: "gpt-5.4",
+      wireModelId: gpt54Model.id,
+      selectedModel: { parameterCount: 10_000_000_000 },
+      runtime: "openclaw",
+    });
+    const select = (parameterCount?: number) => {
+      const model = { ...gpt54Model, parameterCount };
+      return buildPlan({ model, preparedModelProfile }).modelProfile;
+    };
+    expect(select(20_000_000_000)).toBe(preparedModelProfile.modelProfile);
+    expect(select(20_000_000_001)?.resolved.context.modelSizeClass).toBe("medium");
+    expect(select()?.resolved.context).not.toHaveProperty("modelSizeClass");
+    expect(preparedModelProfile.modelProfile.resolved.context.modelSizeClass).toBe("small");
+  });
+
   it("consumes the candidate's prepared profile without selecting another", () => {
     const prepared = prepareCandidateModelProfile({
       provider: "openai",

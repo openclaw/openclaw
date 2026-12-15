@@ -486,6 +486,7 @@ export function createSessionActivity(notify: () => void) {
       includeGlobal: true,
       includeUnknown: true,
       includeDerivedTitles: true,
+      includeLastMessage: true,
       limit: 100,
       includePeople: true,
       excludeSubagents: true,
