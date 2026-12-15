@@ -8,11 +8,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
 import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
-import { npmInstallScriptsAllowArgs, resolveNpmLifecyclePolicy } from "../infra/update-global.js";
-import {
-  readPackageManagerProbeValue,
-  resolveNpmGlobalPrefixLayoutFromPrefix,
-} from "../infra/update-npm-prefix.js";
+import { readPackageManagerProbeValue } from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { PrepareResult } from "./prepare-git.js";
 
@@ -165,64 +161,52 @@ export async function preparePackage(params: {
     } else {
       const prefix = path.join(params.staging, "npm-prefix");
       await fs.mkdir(prefix);
-      const npmVersion = readPackageManagerProbeValue(
-        await run([...params.npm, "--version"], prefix),
+      if (process.platform === "win32") {
+        const npmVersion = readPackageManagerProbeValue(
+          await run([...params.npm, "--version"], prefix),
+        );
+        if (satisfies(npmVersion, "12.0.0 - 12.0.2")) {
+          throw new Error(
+            `npm ${npmVersion} on Windows silently skips install scripts for local archives. Upgrade npm to 12.1.0 or later and retry.`,
+          );
+        }
+      }
+      const spec = `file:${path.resolve(archivePath)}`;
+      const dependencies = { openclaw: spec };
+      await fs.writeFile(
+        path.join(prefix, "package.json"),
+        JSON.stringify({ private: true, dependencies, allowScripts: { [spec]: true } }),
       );
-      const policy = resolveNpmLifecyclePolicy(npmVersion);
-      if (!policy) {
-        throw new Error("Unable to determine the npm version for package installation.");
-      }
-      if (process.platform === "win32" && satisfies(npmVersion, "12.0.0 - 12.0.2")) {
-        throw new Error(
-          `npm ${npmVersion} on Windows silently skips install scripts for local archives. Upgrade npm to 12.1.0 or later and retry.`,
-        );
-      }
-      const probePrefix = path.join(
-        path.parse(path.resolve(prefix)).root,
-        "openclaw-npm-config-probe",
+      await fs.writeFile(
+        path.join(prefix, "package-lock.json"),
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            "": { dependencies },
+            "node_modules/openclaw": { ...manifest, resolved: spec },
+          },
+        }),
       );
-      const globalConfigAt = async (location: string) =>
-        readPackageManagerProbeValue(
-          await run(
-            [...params.npm, "config", "get", "globalconfig", "--global", "--prefix", location],
-            prefix,
-          ),
-        );
-      let globalConfig = await globalConfigAt(probePrefix);
-      if (
-        globalConfig === path.join(probePrefix, "etc", "npmrc") &&
-        (await globalConfigAt(path.join(probePrefix, "other"))) !== globalConfig
-      ) {
-        const ownerPrefix = readPackageManagerProbeValue(
-          await run(
-            [...params.npm, "prefix", "--global", "--globalconfig", path.join(prefix, "no-npmrc")],
-            prefix,
-          ),
-        );
-        globalConfig = path.join(ownerPrefix, "etc", "npmrc");
-      }
-      const spec = path.resolve(archivePath);
       await run(
         [
           ...params.npm,
           "install",
-          "--global",
-          "--prefix",
-          prefix,
-          "--globalconfig",
-          globalConfig,
+          "--global=false",
+          "--location=project",
+          "--install-strategy=shallow",
+          "--package-lock",
           "--omit=dev",
           "--no-fund",
           "--no-audit",
           "--ignore-scripts=false",
-          ...npmInstallScriptsAllowArgs(spec, prefix, policy),
-          spec,
         ],
         prefix,
+        Object.fromEntries(
+          Object.entries(env).filter(([key]) => !/^npm_config_allow[-_]scripts$/iu.test(key)),
+        ),
       );
-      const { globalRoot } = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
       await renameStagedNpmPackageRoot(
-        path.join(globalRoot, "openclaw"),
+        path.join(prefix, "node_modules", "openclaw"),
         releaseRoot,
         process.platform,
         deadline,

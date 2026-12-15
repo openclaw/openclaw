@@ -496,6 +496,17 @@ if (args[0] === 'pack') {
       });
       expect(path.dirname(selected.archivePath)).toBe(staging);
       await fs.rm(archive);
+      const archiveOpens = path.join(root, "archive-opens");
+      await fs.writeFile(archiveOpens, "");
+      const countOpens = path.join(root, "count-opens.cjs");
+      await fs.writeFile(
+        countOpens,
+        `const fs = require('node:fs'); const open = fs.open;
+         fs.open = (file, ...rest) => {
+           if (String(file).endsWith('.tgz')) fs.appendFileSync(${JSON.stringify(archiveOpens)}, 'x');
+           return open(file, ...rest);
+         };`,
+      );
       const result = await preparePackage({
         spec: selected.spec,
         archivePath: selected.archivePath,
@@ -506,7 +517,11 @@ if (args[0] === 'pack') {
           PATH: process.env.PATH,
           SystemRoot: process.env.SystemRoot,
           OPENCLAW_UPDATE_IN_PROGRESS: "1",
-          NODE_OPTIONS: "--no-deprecation",
+          NODE_OPTIONS: `--no-deprecation --require=${JSON.stringify(countOpens)}`,
+          NPM_CONFIG_ALLOW_SCRIPTS: "unrelated",
+          npm_config_global: "true",
+          npm_config_location: "global",
+          npm_config_package_lock: "false",
           npm_config_prefix: root,
           npm_config_offline: "true",
           npm_config_cache: path.join(root, "cache"),
@@ -525,6 +540,9 @@ if (args[0] === 'pack') {
         throw new Error(result.stderrTail);
       }
       expect(await fs.readFile(installed, "utf8")).toBe("patched");
+      if (runtime === "node") {
+        expect(await fs.readFile(archiveOpens, "utf8")).toBe("x");
+      }
       expect(result.releaseRoot).toBe(path.join(staging, "openclaw"));
       await expect(fs.stat(selected.archivePath)).rejects.toMatchObject({
         code: "ENOENT",
@@ -564,13 +582,6 @@ describe("Windows staging rename resilience", () => {
     vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       const result = await runCommand(argv, options);
       if (result.code === 0 && argv.includes("install")) {
-        if (process.platform !== "win32") {
-          // Unix npm nests global installs under lib/node_modules; Windows npm already uses node_modules.
-          await realRename(
-            path.join(prefix, "lib", "node_modules"),
-            path.join(prefix, "node_modules"),
-          );
-        }
         vi.stubGlobal("process", { ...process, platform: "win32" });
       }
       return result;
