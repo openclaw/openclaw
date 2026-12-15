@@ -384,13 +384,16 @@ it("delivers a literal sentinel after stripping the leading control line", () =>
     expect(logLines).toContain("NO_REPLY");
   }));
 
-async function setupConfiguredAcpAgent(entry: Record<string, unknown> = {}) {
+async function setupConfiguredAcpAgent(
+  entry: Record<string, unknown> = {},
+  agent: { cwd?: string } = {},
+) {
   const cfg = configIoModule.loadConfig();
   const configured: OpenClawConfig = {
     ...cfg,
     agents: {
       ...cfg.agents,
-      entries: { coder: { runtime: { type: "acp", acp: { agent: "codex" } } } },
+      entries: { coder: { ...agent, runtime: { type: "acp", acp: { agent: "codex" } } } },
     },
   };
   loadConfigSpy.mockReturnValue(configured);
@@ -458,6 +461,19 @@ it("opens a worktree session's configured ACP harness in the session's worktree"
     await runCommand({ sessionKey: "agent:coder:main", configuredAcpTarget });
 
     expect(initializeSession).toHaveBeenCalledWith(expect.objectContaining({ cwd: worktree }));
+  }));
+
+it("opens a configured ACP harness in the agent's reply directory", () =>
+  withAcpSession(async () => {
+    const project = path.join(path.dirname(configIoModule.loadConfig().session!.store!), "project");
+    const { initializeSession, configuredAcpTarget } = await setupConfiguredAcpAgent(
+      {},
+      { cwd: project },
+    );
+
+    await runCommand({ sessionKey: "agent:coder:main", configuredAcpTarget });
+
+    expect(initializeSession).toHaveBeenCalledWith(expect.objectContaining({ cwd: project }));
   }));
 
 it("rejects a disallowed skill reference before placing a configured ACP agent's session", () =>

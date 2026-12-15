@@ -183,9 +183,9 @@ it("places only a configured ACP agent's session that still follows the configur
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
   registerAcpRuntimeBackend({ id: "acp-native-state-test", runtime: {} as AcpRuntime });
-  const parentKey = "agent:coder:dashboard:native-parent";
+  const nativeParentKey = "agent:coder:dashboard:native-parent";
   await replaceSessionEntry(
-    { agentId: "coder", sessionKey: parentKey, env: state.env },
+    { agentId: "coder", sessionKey: nativeParentKey, env: state.env },
     {
       sessionId: "native-parent",
       updatedAt: 1,
@@ -222,7 +222,7 @@ it("places only a configured ACP agent's session that still follows the configur
   };
   try {
     expect(await admitSession("fresh")).toMatchObject({ agentId: "coder", acpAgentId: "codex" });
-    expect(await admitSession("inherited", { parentSessionKey: parentKey })).toBeUndefined();
+    expect(await admitSession("inherited", { parentSessionKey: nativeParentKey })).toBeUndefined();
     expect(
       await admitSession("saved", {
         providerOverride: "anthropic",
@@ -235,6 +235,8 @@ it("places only a configured ACP agent's session that still follows the configur
     ).toBeUndefined();
     expect(await admitSession("explicit", {}, { model: "gpt-5.4" })).toBeUndefined();
     expect(await admitSession("provider-only", {}, { provider: "openai" })).toBeUndefined();
+    expect(await admitSession("read-only", { permissionMode: "read-only" })).toBeUndefined();
+    expect(await admitSession("guarded", { permissionMode: "guarded" })).toBeUndefined();
   } finally {
     unregisterAcpRuntimeBackend("acp-native-state-test");
   }
