@@ -166,6 +166,7 @@ const toolingOnlyUnitFiles = new Set([
   "test/scripts/ci-test-timings.test.ts",
   "test/scripts/ci-ui-e2e-selection.test.ts",
   "test/scripts/database-worker-compat.test.ts",
+  "test/scripts/deepseek-profile-defaults.test.ts",
   "test/scripts/eager-import-closure.test.ts",
   "test/scripts/installed-profile-defaults.test.ts",
   "test/scripts/lint-suppressions.test.ts",
