@@ -46,10 +46,7 @@ async function resolveResourceId(params: { workspaceDir: string } & MemoryArtifa
     return null;
   }
   if (params.resourceId !== undefined) {
-    const resourceId = await prepareAgentWorkspaceMemoryResourceIdentity(
-      params.workspaceDir,
-      params.resourceId,
-    );
+    const resourceId = await prepareAgentWorkspaceMemoryResourceIdentity(params.resourceId);
     if (!resourceId) {
       throw new WorkspaceAccessUnavailableError("Workspace memory resource changed");
     }

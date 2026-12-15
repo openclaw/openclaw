@@ -103,6 +103,40 @@ test("preserves the legacy snapshot when the initial resource is rebound before 
   }
 });
 
+test("retains a physical root's legacy source when its declaring workspace rebinds", async ({
+  tempRoot,
+}) => {
+  const physical = path.join(tempRoot, "physical");
+  const first = path.join(tempRoot, "first");
+  const second = path.join(tempRoot, "second");
+  await Promise.all([physical, first, second].map((root) => mkdir(root)));
+  await write(
+    { workspaceDir: physical, relativePath: "MEMORY.md" },
+    "",
+    "physical quarantine",
+    1,
+    "untrusted",
+  );
+  await writeFile(path.join(physical, "MEMORY.md"), "physical quarantine");
+  const id = "test-node:retained-physical-source";
+  declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: physical });
+  declareAgentWorkspaceAccess(second, { version: 1, id });
+  declareAgentWorkspaceAccess(first, { version: 1, id: "test-node:replacement-source" });
+  const release = registerAgentWorkspaceAccess(second, {
+    memoryResource: { version: 1, id },
+    bridge: {
+      readFile: ({ filePath }) => readFile(path.join(physical, filePath)),
+      writeFile: async () => {},
+      stat: async () => null,
+    },
+  });
+  try {
+    await expectOrigin({ workspaceDir: second, relativePath: "MEMORY.md" }, "untrusted", 1);
+  } finally {
+    release();
+  }
+});
+
 test("inherits quarantine before a declared remote workspace loses its local copy", async ({
   address,
   tempRoot,

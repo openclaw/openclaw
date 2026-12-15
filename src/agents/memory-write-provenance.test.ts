@@ -52,6 +52,17 @@ it("retires a disconnected host mapping when the same resource moves", async () 
     const releaseOld = bind(oldRoot);
     await mutate(oldRoot, "live quarantine");
     releaseOld();
+    await fs.writeFile(path.join(remote, "MEMORY.md"), "other resource");
+    const releaseOther = registerAgentWorkspaceAccess(oldRoot, {
+      memoryResource: { version: 1, id: "test-node:other-selected" },
+      bridge: {
+        readFile: ({ filePath }) => fs.readFile(path.join(remote, filePath)),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+    await mutate(oldRoot, "temporarily unselected quarantine");
+    releaseOther();
     const releaseReconnect = registerAgentWorkspaceAccess(oldRoot, {
       memoryResource: { version: 1, id },
       bridge: {
@@ -60,6 +71,10 @@ it("retires a disconnected host mapping when the same resource moves", async () 
         stat: async () => null,
       },
     });
+    expect(
+      (await readMemoryArtifactProvenance({ workspaceDir: oldRoot, relativePath: "MEMORY.md" }))
+        ?.originClass,
+    ).toBe("untrusted");
     await mutate(oldRoot, "reconnected live quarantine");
     expect(
       (await readMemoryArtifactProvenance({ workspaceDir: oldRoot, relativePath: "MEMORY.md" }))

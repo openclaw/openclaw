@@ -74,11 +74,17 @@ type WorkspaceBinding = {
   active: boolean;
   declaration?: true;
   memoryResource: AgentWorkspaceMemoryResourceV1;
-  legacyWorkspaceKeys: readonly string[];
+};
+type WorkspaceMemoryResource = {
+  id: string;
+  workspaceDir: string;
+  hostRoot?: string;
+  legacyWorkspaceKeys: Set<string>;
+  revision: number;
+  preparation?: { revision: number; promise: Promise<void> };
 };
 const bindings = new Map<string, WorkspaceBinding>();
-const memoryHostRoots = new Map<string, string>();
-const memoryResourcePreparations = new WeakMap<WorkspaceBinding, Promise<void>>();
+const memoryResources = new Map<string, WorkspaceMemoryResource>();
 
 function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
   if (!binding.active || bindings.get(key) !== binding) {
@@ -137,9 +143,7 @@ function resolveMemoryResource(key: string, resource?: AgentWorkspaceMemoryResou
 function createMemoryBinding(
   key: string,
   resource: AgentWorkspaceMemoryResourceV1,
-): Pick<WorkspaceBinding, "memoryResource" | "legacyWorkspaceKeys"> {
-  const memoryResource = resource;
-  const previous = bindings.get(key);
+): Pick<WorkspaceBinding, "memoryResource"> {
   const activeRoots = [...bindings].flatMap(([workspace, binding]) =>
     workspace !== key &&
     binding.active &&
@@ -151,36 +155,41 @@ function createMemoryBinding(
   if (resource.hostRoot !== undefined && activeRoots.some((root) => root !== resource.hostRoot)) {
     throw new Error("Conflicting physical host mappings for workspace memory resource");
   }
-  const legacyWorkspaceKeys = [
-    ...new Set([
-      ...(previous?.memoryResource.id === resource.id ? previous.legacyWorkspaceKeys : []),
-      resourceWorkspaceKey(key, null),
-      ...(memoryResource.hostRoot ? [resourceWorkspaceKey(memoryResource.hostRoot, null)] : []),
-    ]),
+  const keys = [
+    resourceWorkspaceKey(key, null),
+    ...(resource.hostRoot ? [resourceWorkspaceKey(resource.hostRoot, null)] : []),
   ];
-  if (resource.hostRoot) {
-    memoryHostRoots.set(resource.id, resource.hostRoot);
-  } else if (resource.hostRoot === null) memoryHostRoots.delete(resource.id);
-  return { memoryResource, legacyWorkspaceKeys };
+  const retained: WorkspaceMemoryResource = memoryResources.get(resource.id) ?? {
+    id: resource.id,
+    workspaceDir: key,
+    legacyWorkspaceKeys: new Set<string>(),
+    revision: 0,
+  };
+  for (const source of keys) retained.legacyWorkspaceKeys.add(source);
+  if (resource.hostRoot !== undefined) retained.hostRoot = resource.hostRoot ?? undefined;
+  retained.workspaceDir = key;
+  retained.revision++;
+  memoryResources.set(resource.id, retained);
+  return { memoryResource: resource };
 }
 
-function prepareMemoryBinding(binding: WorkspaceBinding): Promise<void> {
-  let preparation = memoryResourcePreparations.get(binding);
-  if (!preparation) {
-    preparation = import("../memory/memory-artifact-provenance-store.js").then(async (owner) => {
-      for (const sourceWorkspaceKey of binding.legacyWorkspaceKeys) {
+function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void> {
+  if (resource.preparation?.revision === resource.revision) return resource.preparation.promise;
+  const revision = resource.revision;
+  const preparation = import("../memory/memory-artifact-provenance-store.js").then(
+    async (owner) => {
+      for (const sourceWorkspaceKey of resource.legacyWorkspaceKeys) {
         await owner.initializeMemoryArtifactResource({
           sourceWorkspaceKey,
-          resourceId: binding.memoryResource.id,
+          resourceId: resource.id,
         });
       }
-    });
-    memoryResourcePreparations.set(binding, preparation);
-    void preparation.catch(() => {
-      if (memoryResourcePreparations.get(binding) === preparation)
-        memoryResourcePreparations.delete(binding);
-    });
-  }
+    },
+  );
+  resource.preparation = { revision, promise: preparation };
+  void preparation.catch(() => {
+    if (resource.preparation?.promise === preparation) resource.preparation = undefined;
+  });
   return preparation;
 }
 
@@ -202,46 +211,41 @@ export function declareAgentWorkspaceAccess(
 
 async function prepareMemoryResources(resourceIds: ReadonlySet<string>): Promise<void> {
   await Promise.all(
-    [...bindings]
-      .filter(([, binding]) => resourceIds.has(binding.memoryResource.id))
-      .map(([, binding]) => prepareMemoryBinding(binding)),
+    [...memoryResources.values()]
+      .filter((resource) => resourceIds.has(resource.id))
+      .map(prepareMemoryResource),
   );
 }
 
 export async function prepareDeclaredAgentWorkspaceMemoryResource(
   workspaceDir: string,
 ): Promise<void> {
-  if (bindings.size === 0) return;
+  if (memoryResources.size === 0) return;
   const workspaceKey = resourceWorkspaceKey(workspaceDir, null);
   const resourceIds = new Set(
-    [...bindings]
-      .filter(([, binding]) => binding.legacyWorkspaceKeys.includes(workspaceKey))
-      .map(([, binding]) => binding.memoryResource.id),
+    [...memoryResources.values()]
+      .filter((resource) => resource.legacyWorkspaceKeys.has(workspaceKey))
+      .map((resource) => resource.id),
   );
   await prepareMemoryResources(resourceIds);
 }
 
 export async function prepareAgentWorkspaceMemoryResourceIdentity(
-  workspaceDir: string,
   expectedResourceId: string,
 ): Promise<string | undefined> {
-  const key = path.resolve(workspaceDir);
-  const binding = bindings.get(key);
-  if (binding?.memoryResource.id !== expectedResourceId) return undefined;
-  await prepareMemoryResources(new Set([expectedResourceId]));
-  if (bindings.get(key) !== binding) {
-    throw new WorkspaceAccessUnavailableError("Workspace memory resource changed");
-  }
+  const resource = memoryResources.get(expectedResourceId);
+  if (!resource) return undefined;
+  await prepareMemoryResource(resource);
   return expectedResourceId;
 }
 
 export async function prepareAgentWorkspaceMemoryResourceById(resourceId: string) {
+  const resource = memoryResources.get(resourceId);
+  if (!resource) return undefined;
   const matches = [...bindings].filter(([, binding]) => binding.memoryResource.id === resourceId);
   const selected = matches.find(([, binding]) => binding.active) ?? matches[0];
-  if (!selected) return undefined;
-  const [workspaceDir] = selected;
-  if (!(await prepareAgentWorkspaceMemoryResourceIdentity(workspaceDir, resourceId)))
-    return undefined;
+  const workspaceDir = selected?.[0] ?? resource.workspaceDir;
+  await prepareMemoryResource(resource);
   return { workspaceDir, resourceId };
 }
 
@@ -253,7 +257,8 @@ export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
     relativePath: string;
   }> = [];
   const seen = new Set<string>();
-  for (const [id, hostRoot] of memoryHostRoots) {
+  for (const { id, hostRoot } of memoryResources.values()) {
+    if (!hostRoot) continue;
     const relative = path.relative(hostRoot, hostPath);
     if (path.isAbsolute(relative)) continue;
     const relativePath = normalizeMemoryArtifactRelativePath(relative.split(path.sep).join("/"));
