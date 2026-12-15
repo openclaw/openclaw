@@ -661,7 +661,7 @@ function createPortalServiceForTransport(
     list: () => service?.list() ?? [],
     listWorkerPortals: (...args) => service?.listWorkerPortals(...args) ?? [],
     async open(input) {
-      if (closed) {
+      if (closed && !service) {
         await input.onClose?.();
         throw new Error("portals unavailable");
       }

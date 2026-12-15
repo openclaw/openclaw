@@ -1,5 +1,6 @@
 import { request } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import * as portals from "./portals/portal-service.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
@@ -72,16 +73,33 @@ describe("Gateway portal ingress startup", () => {
       await service.close("unknown", assertCurrent);
       expect(assertCurrent).toHaveBeenCalledOnce();
       expect(create).not.toHaveBeenCalled();
-      const opened = await service.open({ targetPort: 3000 });
+      const closing = createDeferred();
+      const release = createDeferred();
+      const order: string[] = [];
+      const opened = await service.open({
+        targetPort: 3000,
+        onClose: async () => {
+          closing.resolve();
+          await release.promise;
+          order.push("original");
+        },
+      });
       expect(service.list()).toMatchObject([{ id: opened.id }]);
       expect(create).toHaveBeenCalledOnce();
-      await service.closeAll();
+      const shutdown = service.closeAll();
+      await closing.promise;
+      const lateOpen = expect(
+        service.open({
+          targetPort: 3000,
+          onClose: () => {
+            order.push("late");
+          },
+        }),
+      ).rejects.toThrow("portals unavailable");
+      release.resolve();
+      await Promise.all([shutdown, lateOpen]);
+      expect(order).toEqual(["original", "late"]);
       expect(service.list()).toEqual([]);
-      const onClose = vi.fn();
-      await expect(service.open({ targetPort: 3000, onClose })).rejects.toThrow(
-        "portals unavailable",
-      );
-      expect(onClose).toHaveBeenCalledOnce();
       expect(create).toHaveBeenCalledOnce();
     } finally {
       create.mockRestore();
