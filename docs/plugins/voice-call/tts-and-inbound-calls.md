@@ -209,6 +209,10 @@ call open for another question. Error details are never spoken. An explicit
 
 ### Conversation startup behavior
 
+For inbound Twilio calls with streaming and realtime disabled, the verified,
+admitted initial webhook returns the greeting and speech collection together.
+The greeting does not wait for a later answered status callback.
+
 For outbound `conversation` calls, first-message handling is tied to live
 playback state:
 

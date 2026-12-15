@@ -249,6 +249,7 @@ export type SpeakOptions = {
   listenAfterPlayback?: boolean;
   turnToken?: string;
   isCurrent?: () => boolean;
+  respondWithTwiml?: (twiml: string) => void;
 };
 
 export async function speak(
@@ -308,6 +309,7 @@ export async function speak(
       tts: callConfig.tts,
       ...(options?.listenAfterPlayback ? { listenAfterPlayback: true } : {}),
       ...(options?.turnToken ? { turnToken: options.turnToken } : {}),
+      ...(options?.respondWithTwiml ? { respondWithTwiml: options.respondWithTwiml } : {}),
     });
 
     if (!(await updateCall(ctx, call, (next) => addTranscriptEntry(next, "bot", text)))) {
@@ -370,6 +372,7 @@ export async function sendDtmf(
 export async function speakInitialMessage(
   ctx: CallManagerContext,
   providerCallId: string,
+  respondWithTwiml?: (twiml: string) => void,
 ): Promise<void> {
   const call = getCallByProviderCallId({
     activeCalls: ctx.activeCalls,
@@ -408,6 +411,7 @@ export async function speakInitialMessage(
     console.log(`[voice-call] Speaking initial message for call ${call.callId} (mode: ${mode})`);
     const result = await speak(ctx, call.callId, initialMessage, {
       listenAfterPlayback: mode === "conversation" && ctx.provider?.name === "twilio",
+      ...(respondWithTwiml ? { respondWithTwiml } : {}),
     });
     if (!result.success) {
       console.warn(`[voice-call] Failed to speak initial message: ${result.error}`);
