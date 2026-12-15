@@ -108,6 +108,21 @@ async function joinSharedUsageRead<T>(params: {
       ? current
       : startSharedUsageRead(params);
   read.waiters += 1;
+  let joined = true;
+  const leave = () => {
+    if (!joined) {
+      return;
+    }
+    joined = false;
+    read.waiters -= 1;
+    if (read.waiters === 0 && !read.settled) {
+      if (reads.get(key) === read) {
+        reads.delete(key);
+      }
+      read.controller.abort(signal?.reason);
+    }
+  };
+  signal?.addEventListener("abort", leave, { once: true });
   try {
     return signal
       ? await racePromiseWithAbortSignal(
@@ -117,13 +132,8 @@ async function joinSharedUsageRead<T>(params: {
         )
       : await read.promise;
   } finally {
-    read.waiters -= 1;
-    if (read.waiters === 0 && !read.settled) {
-      if (reads.get(key) === read) {
-        reads.delete(key);
-      }
-      read.controller.abort(signal?.reason);
-    }
+    signal?.removeEventListener("abort", leave);
+    leave();
   }
 }
 
