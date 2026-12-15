@@ -222,6 +222,43 @@ test("keeps an unrelated orphan session window through an automatic version migr
   }, version);
 });
 
+test("preserves and removes an orphan session window its automatic migration validates, without scanning", async () => {
+  await fixture(async (pathname, home) => {
+    {
+      using db = new DatabaseSync(pathname);
+      db.exec(`PRAGMA foreign_keys=OFF;
+        INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+        VALUES ('orphan', 'orphan', 1, 1);`);
+    }
+    const scans = await recordIntegrityScans(home);
+    await bootstrap();
+    const live = [pathname, resolveDatabasePath({ env: process.env })];
+    const liveLocations = new Set([
+      ...live,
+      ...(await Promise.all(live.map((file) => fs.realpath(file)))),
+    ]);
+    expect((await scans()).filter((location) => liveLocations.has(location))).toEqual([]);
+    {
+      using db = new DatabaseSync(pathname, { readOnly: true });
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({
+        user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+      });
+      expect(db.prepare("SELECT session_id FROM session_windows").all()).toEqual([]);
+    }
+    const recovery = (await fs.readdir(path.dirname(pathname))).find((file) =>
+      file.startsWith("openclaw-session-window-recovery-"),
+    );
+    expect(recovery).toBeDefined();
+    using backup = new DatabaseSync(
+      path.join(path.dirname(pathname), recovery!, "database.sqlite"),
+      { readOnly: true },
+    );
+    expect(backup.prepare("SELECT session_id FROM session_windows").all()).toEqual([
+      { session_id: "orphan" },
+    ]);
+  });
+});
+
 test("reads a healthy, cleanly closed agent store in place on activation instead of copying it", async () => {
   await fixture(async (pathname, home) => {
     await bootstrap();

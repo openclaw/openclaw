@@ -330,35 +330,44 @@ export async function backupDoctorMigrationDatabases(params: {
       integrityChecks,
     });
   };
-  // Automatic callers never repair: an orphan window the migration's foreign-key check would reject needs Doctor.
-  for (const target of params.check ? [] : (params.agentDatabaseTargets ?? [])) {
-    const migration = params.pendingMigrations?.find((entry) => entry.path === target.path);
-    if (
-      migration?.kind !== "agent" ||
-      !migrationTables.has(realpathSync.native(target.path)) ||
-      !resolveSchemaMigrationIntegrityTables({
-        ...migration,
-        versionMigrationOnly: params.versionMigrationsOnly,
-      }).includes("session_windows")
-    ) {
-      continue;
-    }
-    using database = openNodeSqliteDatabase(target.path, { readOnly: true });
-    const orphan =
-      /* sqlite-allow-raw -- Read-only orphan probe before doctor maintenance. */ database
-        .prepare(
-          `SELECT 1 FROM session_windows w LEFT JOIN session_nodes n ON n.session_key = w.session_key WHERE n.session_key IS NULL LIMIT 1`,
-        )
-        .get();
-    if (orphan) {
-      throw new Error(
-        `Orphan session windows in ${target.path} block its schema migration. Run openclaw doctor to preserve and remove them.`,
+  // An automatic migration that validates session_windows preserves orphan windows to a backup and
+  // removes them, with targeted foreign-key checks instead of a live scan.
+  const orphanTargets = (params.check ? [] : (params.agentDatabaseTargets ?? [])).filter(
+    (target) => {
+      const migration = params.pendingMigrations?.find((entry) => entry.path === target.path);
+      if (
+        migration?.kind !== "agent" ||
+        !resolveSchemaMigrationIntegrityTables({
+          ...migration,
+          versionMigrationOnly: params.versionMigrationsOnly,
+        }).includes("session_windows")
+      ) {
+        return false;
+      }
+      using database = openNodeSqliteDatabase(target.path, { readOnly: true });
+      return (
+        /* sqlite-allow-raw -- Read-only orphan probe before doctor maintenance. */ database
+          .prepare(
+            `SELECT 1 FROM session_windows w LEFT JOIN session_nodes n ON n.session_key = w.session_key WHERE n.session_key IS NULL LIMIT 1`,
+          )
+          .get() !== undefined
       );
-    }
-  }
+    },
+  );
+  const orphanChanges =
+    orphanTargets.length > 0
+      ? await (
+          await import("../infra/state-migrations.session-window-repair.js")
+        ).repairDoctorSessionWindowsBeforeMigration({
+          env: params.env,
+          targets: orphanTargets,
+          fullCheck: false,
+        })
+      : [];
   let result: MigrationMessages;
   try {
     result = await backup();
+    result.changes = [...orphanChanges, ...result.changes];
   } catch (error) {
     if (
       error instanceof DoctorMaintenanceRefusalError ||
@@ -375,6 +384,7 @@ export async function backupDoctorMigrationDatabases(params: {
     const changes = await repairDoctorSessionWindowsBeforeMigration({
       env: params.env,
       targets: params.agentDatabaseTargets,
+      fullCheck: true,
     });
     if (changes.length === 0) {
       throw error;

@@ -28,10 +28,12 @@ import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import type { AgentDatabaseMigrationTarget } from "./state-migrations.media-persistence-targets.js";
 
+/** `fullCheck: false` (automatic migrations) validates only session_windows and its dependents. */
 export async function repairDoctorSessionWindowOrphans(
   database: DatabaseSync,
   pathname: string,
   assertCurrent: () => void,
+  fullCheck: boolean,
 ): Promise<string[]> {
   assertCurrent();
   const schemaVersion = readSqliteUserVersion(database);
@@ -87,7 +89,9 @@ export async function repairDoctorSessionWindowOrphans(
         nodeKey && keys.filter((key) => key.id === nodeKey.id).length === 1
           ? nodeKey.id
           : undefined;
-      const violations = database.prepare("PRAGMA foreign_key_check;");
+      const violations = database.prepare(
+        fullCheck ? "PRAGMA foreign_key_check;" : "PRAGMA foreign_key_check(session_windows);",
+      );
       violations.setReadBigInts(true);
       for (const violation of violations.iterate()) {
         if (
@@ -95,7 +99,12 @@ export async function repairDoctorSessionWindowOrphans(
           violation.parent !== "session_nodes" ||
           violation.fkid !== nodeKeyId
         ) {
-          assertSqliteIntegrity(database, pathname);
+          if (fullCheck) {
+            assertSqliteIntegrity(database, pathname);
+          }
+          throw new Error(
+            `Unexpected session_windows foreign key violation in ${pathname}; run openclaw doctor.`,
+          );
         }
       }
       invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
@@ -107,7 +116,22 @@ export async function repairDoctorSessionWindowOrphans(
         database,
         db.deleteFrom("session_windows").where("session_id", "in", windows),
       );
-      assertSqliteIntegrity(database, pathname);
+      if (fullCheck) {
+        assertSqliteIntegrity(database, pathname);
+      } else {
+        const dependents = database
+          .prepare(
+            `SELECT DISTINCT m.name AS name FROM sqlite_schema AS m, pragma_foreign_key_list(m.name) AS f WHERE m.type = 'table' AND f."table" = 'session_windows'`,
+          )
+          .all();
+        for (const table of ["session_windows", ...dependents.map(({ name }) => String(name))]) {
+          if (database.prepare(`PRAGMA foreign_key_check("${table}")`).all().length > 0) {
+            throw new Error(
+              `Orphan session window recovery left ${table} foreign key violations in ${pathname}.`,
+            );
+          }
+        }
+      }
       return [
         `Saved pre-repair SQLite backup: ${backupPath}`,
         `Removed ${deleted.numAffectedRows} orphan session window(s) from ${pathname}; their dependent history remains in the backup.`,
@@ -127,6 +151,7 @@ export async function repairDoctorSessionWindowOrphans(
 export async function repairDoctorSessionWindowsBeforeMigration(params: {
   env: NodeJS.ProcessEnv;
   targets: readonly AgentDatabaseMigrationTarget[];
+  fullCheck: boolean;
 }): Promise<string[]> {
   return withAgentDatabaseMaintenanceLease(
     { env: params.env, schemaPolicy: "existing", processBound: true },
@@ -142,7 +167,12 @@ export async function repairDoctorSessionWindowsBeforeMigration(params: {
             assertOpenClawAgentDatabaseOwner(database, { agentId: target.agentId, pathname });
           };
           changes.push(
-            ...(await repairDoctorSessionWindowOrphans(database, pathname, assertCurrent)),
+            ...(await repairDoctorSessionWindowOrphans(
+              database,
+              pathname,
+              assertCurrent,
+              params.fullCheck,
+            )),
           );
         } finally {
           database.close();

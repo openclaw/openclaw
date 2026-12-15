@@ -251,6 +251,7 @@ async function migrateAgentDatabase(params: {
           database,
           params.pathname,
           assertCurrent,
+          true,
         );
       }
       params.changes.push(...integrityChanges);

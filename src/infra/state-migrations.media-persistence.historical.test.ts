@@ -194,6 +194,7 @@ it.each([
                 source: "registry",
               },
             ],
+            fullCheck: true,
           })
         : [];
       const result = await migrateLegacyMediaPersistence({ env, integrityCheck: "quick" });

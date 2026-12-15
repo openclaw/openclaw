@@ -78,6 +78,7 @@ export async function prepareSystemdGatewayActivation(params: {
           options: { repair: true, nonInteractive: true },
           runtime: params.runtime,
           waitForMaintenance: true,
+          noLiveIntegrityCheck: true,
         });
         if (!owner) {
           throw new Error("Systemd activation requires Doctor maintenance ownership.");
