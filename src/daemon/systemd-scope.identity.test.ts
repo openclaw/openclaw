@@ -230,7 +230,15 @@ it("keeps the selected user unit but checks its current system name before write
   await expect(findSystemdGatewayInstallation(env)).resolves.toMatchObject({ kind: "user" });
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
   const systemctl = vi.spyOn(systemdExec, "execSystemctl").mockResolvedValue(nativeExit("loaded"));
-  const check = vi.spyOn(systemdSystem, "assertNoSystemSystemdOwnership").mockResolvedValueOnce();
+  const assertUnowned = systemdSystem.assertNoSystemSystemdOwnership;
+  const check = vi
+    .spyOn(systemdSystem, "assertNoSystemSystemdOwnership")
+    .mockImplementation(async (unit, timeout, options) => {
+      if (!options?.requireLoaded) {
+        await assertUnowned(unit, timeout);
+      }
+    })
+    .mockResolvedValueOnce();
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toMatchObject({
     ownership: { unitName: `${current}.service` },
   });
@@ -321,6 +329,18 @@ it("keeps the selected user unit but checks its current system name before write
       system: { unitPath: systemPath(`${current}@gateway`) },
     });
   }
+  files = [userPath(legacy)];
+  check.mockImplementation(async (unit) => {
+    if (unit === `${current}@gateway.service`) {
+      await assertUnowned(unit);
+    }
+  });
+  await expect(findSystemdGatewayInstallation(env, ownership)).rejects.toThrow(
+    "couldn't find its service file",
+  );
+  await expect(assertNoSystemGatewayOwnership(env)).rejects.toThrow(
+    "couldn't find its service file",
+  );
 });
 
 const skippedUnit: SystemdServiceAccountMismatch = {

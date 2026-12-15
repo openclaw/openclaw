@@ -857,6 +857,32 @@ async function findCompetingSystemGateway(
       break;
     }
   }
+  const now = getServiceInspectionClock();
+  for (const name of names) {
+    const unitName = resolveSystemdTemplateInstanceName(`${name}.service`, env);
+    if (seen.has(unitName)) {
+      continue;
+    }
+    options.checkDeadline?.();
+    const remaining = deadline === undefined ? undefined : deadline - now();
+    if (remaining !== undefined && remaining <= 0) {
+      throw new SystemdInspectionTimeout("system Gateway ownership");
+    }
+    try {
+      await assertNoSystemSystemdOwnership(unitName, remaining, { requireLoaded: true });
+    } catch (error) {
+      if (!isSystemSystemdOwnershipError(error)) {
+        throw error;
+      }
+      if (error.ownership.status === "loaded") {
+        throw new ServiceOwnershipRefusalError(
+          "systemd-competing-managers",
+          `The system still has ${unitName} loaded, but OpenClaw couldn't find its service file. Ask the administrator to restore the file or retire the service before retrying.`,
+        );
+      }
+      throw unverifiedGatewayState();
+    }
+  }
   return null;
 }
 
