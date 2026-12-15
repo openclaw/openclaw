@@ -1091,6 +1091,11 @@ Include refused pages. Report the accepted pages in order as `content`.
 OpenClaw checks the lengths and accepted text against the source caption.
 Omit the page list if rendering changed the text or the outcome is uncertain.
 
+If the final page was refused before dispatch, an adapter can also report
+`mediaProgress.pendingCaptionData`. Include only the approved channel data for
+controls that were never sent. A session event can then retry that caption
+with its controls without attaching another copy to a page that arrived.
+
 Omit `mediaProgress` if either count is unknown. OpenClaw then makes one retry
 decision for the whole grouped reply. For a retryable failure with recorded
 progress, a matching destination can suppress the entire retry. Conflicting

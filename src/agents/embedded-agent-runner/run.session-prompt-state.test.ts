@@ -99,7 +99,7 @@ function persisted(message: ReturnType<typeof makeUserMessage>, messageId: strin
 }
 
 function createRecorder(
-  overrides: Partial<UserTurnTranscriptRecorder> = {},
+  overrides: Partial<UserTurnTranscriptRecorder>,
 ): UserTurnTranscriptRecorder {
   let pendingPersistence: Promise<void> | undefined;
   return {
