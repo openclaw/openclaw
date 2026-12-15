@@ -877,11 +877,17 @@ it("keeps a connection's drafted scribe running while its tools are not listed y
     declarationKey: "knowledge:scribe:knowledge:p-crm",
     payload: { ...fieldNotesJob.payload, toolsAllow: [...DRAFTED_TOOLS, "crm__search"] },
   };
-  const cold = fixture({ jobs: [job], plugins: [crm] });
+  const jobs = [job];
+  const cold = fixture({ jobs, plugins: [crm] });
   cold.ui.s.scribe = "knowledge:p-crm";
   const detail = await cold.render();
   expect(writes(cold.calls)).toEqual([]);
   expect(detail.textContent).not.toContain("so Knowledge paused it");
+
+  jobs.pop();
+  const off = await cold.render();
+  expect(off.textContent).toContain("Learn from CRM");
+  expect(off.textContent).not.toContain("Set up…");
 });
 
 it("skips shadowed readers instead of assigning them to a plugin by name", async () => {

@@ -721,7 +721,7 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
     (scribe.id === "memory" &&
       status === "available" &&
       Boolean(session?.lastRunId || session?.activeRunIds?.length));
-  if (!job && status !== "starting" && !importing) {
+  if (!job && status !== "starting" && !importing && offersReading(scribe)) {
     const again = button(
       status === "failing" || retryImport
         ? t("knowledge.scribes.startAgain")
