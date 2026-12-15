@@ -1002,8 +1002,16 @@ describe("Talk settings page revamp", () => {
     await waitForSolid(() => expect(stt(page)).toBeDefined());
     expect(stt(page)?.params.groupBy).toBeUndefined();
     expect(stt(page)?.params.options).toMatchObject([
-      { value: "acme", local: true, description: t("talkPage.transcription.localSetup") },
-      { value: "deepgram", local: false, description: t("talkPage.status.ready") },
+      {
+        value: "acme",
+        badgeText: t("talkPage.revamp.groupLocal"),
+        description: t("talkPage.transcription.localSetup"),
+      },
+      {
+        value: "deepgram",
+        badgeText: t("talkPage.revamp.groupCloud"),
+        description: t("talkPage.status.ready"),
+      },
       { value: "" },
       { value: "media-understanding", label: t("talkPage.transcription.useVoiceNotes") },
       { value: "other", description: t("talkPage.transcription.untested") },

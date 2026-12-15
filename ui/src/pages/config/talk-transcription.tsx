@@ -68,7 +68,7 @@ type TranscriptionOption = {
   value: string;
   label: string;
   description: string;
-  local?: boolean;
+  badgeText?: string;
   setup?: "plugins" | "models";
   ready?: boolean;
 };
@@ -121,7 +121,10 @@ function transcriptionOptions(
     const option: TranscriptionOption = {
       value: provider.id,
       label: provider.label,
-      local: provider.local,
+      badgeText:
+        provider.local === undefined
+          ? undefined
+          : t(provider.local ? "talkPage.revamp.groupLocal" : "talkPage.revamp.groupCloud"),
       ready: status === "configured" ? undefined : status === "ready",
       description: t(
         status === "ready" ? "talkPage.status.ready" : "talkPage.transcription.untested",
@@ -226,14 +229,6 @@ function TalkProviderPicker(props: {
                 options: options(),
                 disabled: props.disabled,
                 onChange: changeProvider,
-                renderLeading: (option) =>
-                  option.local === undefined ? undefined : (
-                    <span class="chip">
-                      {t(
-                        option.local ? "talkPage.revamp.groupLocal" : "talkPage.revamp.groupCloud",
-                      )}
-                    </span>
-                  ),
               }}
             />
             <Show when={selected().setup}>
