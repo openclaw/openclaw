@@ -243,6 +243,7 @@ it.each([
     blocked: false,
   },
   { label: "already-current idle package", target: "current-idle", running: true, blocked: false },
+  { label: "selected direct-slot task", target: "selected-direct", running: true, blocked: true },
   { label: "live sibling via slot junction", target: "slot", running: true, blocked: true },
   { label: "live sibling via resolved release", target: "resolved", running: true, blocked: true },
   { label: "stopped sibling via slot junction", target: "slot", running: false, blocked: false },
@@ -342,8 +343,8 @@ it.each([
           prefix,
         );
       }
-      const launcher = current ? await writeLauncher(prefix) : undefined;
-      const launcherBefore = launcher ? await fs.readFile(launcher, "utf8") : undefined;
+      const launcher = await writeLauncher(prefix);
+      const launcherBefore = await fs.readFile(launcher, "utf8");
       const trialBytes = phase
         ? await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8")
         : undefined;
@@ -372,7 +373,9 @@ it.each([
       };
       const discover = vi
         .spyOn(managedGatewayBindings, "discoverManagedGatewayBindings")
-        .mockResolvedValue([selectedBinding, siblingBinding]);
+        .mockResolvedValue(
+          target === "selected-direct" ? [selectedBinding] : [selectedBinding, siblingBinding],
+        );
       const siblingEntrypoint =
         target === "resolved"
           ? path.join(resolvedServing, "dist", "index.js")
@@ -390,7 +393,11 @@ it.each([
             command: {
               programArguments: [
                 process.execPath,
-                isSibling ? siblingEntrypoint : path.join(slot, "dist", "index.js"),
+                isSibling
+                  ? siblingEntrypoint
+                  : target === "selected-direct" || current
+                    ? path.join(slot, "dist", "index.js")
+                    : launcher,
                 "gateway",
                 "--port",
                 isSibling && !startupCase ? "18790" : "18789",
@@ -477,6 +484,8 @@ it.each([
           expect(native[method]).not.toHaveBeenCalled();
         }
       }
+      expect(await fs.readFile(launcher, "utf8")).toBe(launcherBefore);
+      expect(await updateStore.readTrial(prefix)).toEqual(trialBefore);
       const preview = writeJson.mock.calls[0]?.[0] as {
         actions: string[];
         failures?: Array<{ reason: string; message: string; failureFacts?: unknown[] }>;
@@ -484,7 +493,9 @@ it.each([
       };
       const description = startupCase
         ? `Startup entry ${JSON.stringify(startup)}`
-        : 'Scheduled Task "OpenClaw Gateway (sibling)"';
+        : target === "selected-direct"
+          ? 'Scheduled Task "OpenClaw Gateway"'
+          : 'Scheduled Task "OpenClaw Gateway (sibling)"';
       if (phase) {
         expect(preview.failures).toEqual([
           expect.objectContaining({

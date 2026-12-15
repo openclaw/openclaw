@@ -8,12 +8,13 @@ import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import * as managedGatewayBindings from "../daemon/managed-gateway-bindings.js";
+import * as runtimePaths from "../daemon/runtime-paths.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as gatewayLockPayload from "../infra/gateway-lock-payload.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
-import { npmBesideNode } from "../infra/npm-command.js";
+import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { pkgQueryResult } from "../infra/update-freebsd-pkg-ownership.test-support.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import {
@@ -22,9 +23,11 @@ import {
   type ManagedHandoffLease,
 } from "../infra/update-managed-service-handoff-lease.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import * as updateWrites from "../infra/update-run-write.async.js";
 import * as processExec from "../process/exec.js";
+import { defaultRuntime } from "../runtime.js";
 import {
   withArtifactPreservingStateReads,
   withOpenClawStateDatabaseReadSnapshot,
@@ -707,6 +710,7 @@ it.each([
       "rebuilt",
       "lookalike",
       "selected",
+      "selected-direct",
     ] as const
   ).map((scenario) => ({ scenario, platform: "win32" as const })),
   { scenario: "live" as const, platform: "linux" as const },
@@ -728,6 +732,7 @@ it.each([
     );
     await fs.writeFile(path.join(separateRoot, "dist", "index.js"), "");
     const current = scenario === "registry-current" || scenario === "artifact-current";
+    let selectedDirect = scenario === "selected-direct" || current;
     const version =
       scenario === "late-plugin"
         ? "2026.11.19"
@@ -765,11 +770,16 @@ it.each([
     );
     const native = createMockGatewayService();
     vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(native);
+    if (scenario === "selected-direct") {
+      const hostRuntime = await runtimePaths.resolveBunRuntimeInfo(process.execPath);
+      expect(hostRuntime.status).toBe("supported");
+      vi.spyOn(runtimePaths, "resolveBunRuntimeInfo").mockResolvedValue(hostRuntime);
+    }
     vi.spyOn(targets, "resolveTarget").mockResolvedValue({
       kind: "package",
       version,
       spec:
-        scenario === "registry-current" || scenario === "live" || scenario === "selected"
+        scenario === "registry-current" || scenario === "live" || scenario.startsWith("selected")
           ? `openclaw@${version}`
           : path.join(root, "target.tgz"),
       engines: {},
@@ -777,7 +787,10 @@ it.each([
     let startDuringPlugins = scenario === "late-plugin";
     const originalRunCommand = processExec.runCommandWithTimeout;
     vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (args, options) => {
-      if (args[0] === npmBesideNode(node)) {
+      if (
+        args[0] === npmBesideNode(node) ||
+        args.join("\0") === resolveNpmCommand(["--version"]).join("\0")
+      ) {
         return createCommandResult({ code: 0, stdout: "10.0.0\n" });
       }
       if ((args[0] === node || args[0] === process.execPath) && args[1] === "--version") {
@@ -870,7 +883,7 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
     };
     let siblingLive = scenario !== "late" && scenario !== "late-plugin";
     vi.spyOn(managedGatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue(
-      scenario === "selected" ? [selectedBinding] : [selectedBinding, siblingBinding],
+      scenario.startsWith("selected") ? [selectedBinding] : [selectedBinding, siblingBinding],
     );
     vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState").mockImplementation(
       async (binding) => {
@@ -884,7 +897,7 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
           command: {
             programArguments: [
               node,
-              !sibling && scenario === "selected"
+              !sibling && !selectedDirect
                 ? launcher
                 : path.join(
                     sibling && scenario === "lookalike" ? separateRoot : slot,
@@ -945,7 +958,35 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
       });
       const pending = await readTrial();
       const pendingBytes = await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8");
+      const jsonOutput = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
       const update = async () => {
+        if (scenario === "selected-direct") {
+          const previousExit = process.exitCode;
+          process.exitCode = 0;
+          jsonOutput.mockClear();
+          try {
+            await withMockedPlatform(platform, () =>
+              runReleaseUpdateCli({
+                runningRoot: slot,
+                storedChannel: "stable",
+                tag: version,
+                restart: false,
+                json: true,
+                yes: true,
+              }),
+            );
+            expect(process.exitCode ?? 0).toBe(selectedDirect ? 1 : 0);
+          } finally {
+            process.exitCode = previousExit;
+          }
+          expect(jsonOutput).toHaveBeenCalledOnce();
+          const record = jsonOutput.mock.calls[0]![0] as UpdateRunRecord;
+          return {
+            status: record.phase === "activating" ? "pending" : record.status,
+            reason: record.reason,
+            message: record.origin.nextAction,
+          };
+        }
         const run = await createUpdateRunAsync({ trigger: "cli" });
         return withMockedPlatform(platform, () =>
           prepareUpdate({
@@ -989,9 +1030,14 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
         return;
       }
       const outcome = await update();
-      if (scenario === "late-plugin") {
-        expect(startDuringPlugins).toBe(false);
-        expect(outcome).toMatchObject({ status: "failed", reason: "runtime-artifact-publication" });
+      if (scenario === "late-plugin" || scenario === "selected-direct") {
+        if (scenario === "late-plugin") {
+          expect(startDuringPlugins).toBe(false);
+        }
+        expect(outcome, String(outcome.message)).toMatchObject({
+          status: "failed",
+          reason: "runtime-artifact-publication",
+        });
         for (const method of [
           "stage",
           "install",
@@ -1036,7 +1082,9 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
           reason: "runtime-artifact-publication",
           message: expect.stringContaining(
             platform === "win32"
-              ? 'Scheduled Task "OpenClaw Gateway (sibling)"'
+              ? scenario === "selected-direct"
+                ? 'Scheduled Task "OpenClaw Gateway"'
+                : 'Scheduled Task "OpenClaw Gateway (sibling)"'
               : 'systemd system unit "openclaw-gateway.service"',
           ),
         });
@@ -1044,14 +1092,15 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
         expect(await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8")).toBe(
           pendingBytes,
         );
-        if (scenario === "live") {
+        if (scenario === "live" || scenario === "selected-direct") {
           expect(prepare).not.toHaveBeenCalled();
         }
         publication.mockImplementation(publish);
         siblingLive = false;
+        selectedDirect = false;
         expect(await update()).toMatchObject({ status: "pending" });
         expect(await readTrial()).toMatchObject({ phase: "pending", buildId: "candidate-build" });
-        if (scenario === "late" || scenario === "late-plugin") {
+        if (scenario === "late" || scenario === "late-plugin" || scenario === "selected-direct") {
           const gateway = spawn(requireNodeTool("node"), [launcher, "gateway", "run"], {
             env: Object.fromEntries(
               Object.entries(process.env).filter(([key]) => !key.startsWith("OPENCLAW_")),

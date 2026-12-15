@@ -14,6 +14,7 @@ import {
 import { resolveTaskName } from "../../daemon/schtasks-layout.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import {
+  findPinnedGatewayReleaseEntry,
   gatewayServiceCommandOverlapsPhysicalInstallation,
   summarizeGatewayServiceLayout,
 } from "../../daemon/service-layout.js";
@@ -296,7 +297,14 @@ async function findLiveManagedGatewayConsumer(params: {
       params.timeoutMs,
       params.assertCurrent,
     );
-    if (selectedState && isGatewayServiceStateLive(selectedState)) {
+    if (
+      selectedState?.command &&
+      isGatewayServiceStateLive(selectedState) &&
+      !(await findPinnedGatewayReleaseEntry(
+        selectedState.command,
+        path.join(params.selection.root, "..", "releases"),
+      ))
+    ) {
       before = {
         serviceEnv: selectedState.env,
         servicePid: selectedState.runtime?.pid,
