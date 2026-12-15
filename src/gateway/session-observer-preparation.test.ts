@@ -193,6 +193,31 @@ it.each(
   expectBroadcast(harness, { runId: "run-1", headline: "Recovered after replacement" });
 });
 
+it("keeps the provider failure budget across a runtime replacement", async () => {
+  const failed = new Error("provider unavailable");
+  const completeModel = vi
+    .fn<typeof defaultCompleteModel>()
+    .mockRejectedValueOnce(failed)
+    .mockRejectedValueOnce(new PreparedModelRuntimePublicationSupersededError("runtime replaced"))
+    .mockRejectedValueOnce(failed)
+    .mockResolvedValue(modelMessage({ headline: "Unexpected retry", health: "on-track" }));
+  const harness = createHarness({ completeModel });
+  await startAndAddToolNotes(harness.observer);
+  for (const attempts of [1, 2, 3]) {
+    await advance(12_000);
+    expect(completeModel).toHaveBeenCalledTimes(attempts);
+  }
+
+  for (const path of ["a.ts", "b.ts", "c.ts", "d.ts"]) {
+    await harness.observer.handleEventAsync(
+      event({ stream: "tool", data: { phase: "start", name: "read", args: { path } } }),
+    );
+  }
+  await advance(24_000);
+  expect(completeModel).toHaveBeenCalledTimes(3);
+  expect(harness.broadcastToConnIds).not.toHaveBeenCalled();
+});
+
 it.each([
   ["claude-cli", "claude-cli", 2],
   [undefined, undefined, 1],
