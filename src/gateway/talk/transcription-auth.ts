@@ -3,11 +3,23 @@ import type { RealtimeTranscriptionProviderConfig } from "../../realtime-transcr
 
 const hostedOrigin = "wss://api.mistral.ai";
 
+function isHostedBaseUrl(value: unknown, streaming = false) {
+  const url = typeof value === "string" ? URL.parse(value) : null;
+  if (!url) {
+    return false;
+  }
+  if (streaming && url.protocol === "https:") {
+    url.protocol = "wss:";
+  }
+  const origin = streaming ? hostedOrigin : "https://api.mistral.ai";
+  return url.href === origin + "/" || url.href === origin + "/v1" || url.href === origin + "/v1/";
+}
+
 export function usesTranscriptionModelKey(cfg: OpenClawConfig) {
   const models = cfg.models?.providers?.mistral;
   return (
     cfg.talk?.transcription?.provider?.trim().toLowerCase() === "mistral" &&
-    Boolean(models?.apiKey && /^https:\/\/api\.mistral\.ai(?:\/v1)?\/?$/.test(models.baseUrl))
+    Boolean(models?.apiKey && isHostedBaseUrl(models.baseUrl))
   );
 }
 
@@ -21,11 +33,7 @@ export function talkTranscriptionAuth(
     return undefined;
   }
   const baseUrl = config.baseUrl ?? process.env.MISTRAL_REALTIME_BASE_URL;
-  if (
-    baseUrl &&
-    (typeof baseUrl !== "string" ||
-      !/^(?:https|wss):\/\/api\.mistral\.ai(?:\/v1)?\/?$/.test(baseUrl.trim()))
-  ) {
+  if (baseUrl && !isHostedBaseUrl(baseUrl, true)) {
     return undefined;
   }
   return {

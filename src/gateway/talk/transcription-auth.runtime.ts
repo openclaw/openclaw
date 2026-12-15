@@ -1,4 +1,4 @@
-import { resolveAgentDir } from "../../agents/agent-scope-config.js";
+import { resolveAgentDir, tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { resolveApiKeyForProfile } from "../../agents/auth-profiles/oauth.js";
 import { resolveAuthProfileOrder } from "../../agents/auth-profiles/order.js";
 import {
@@ -22,7 +22,8 @@ export async function resolveTalkModelApiKey(
   agentId?: string,
 ) {
   const ownerId = agentId ?? resolveTalkSessionAgentId(cfg);
-  const agentDir = resolveAgentDir(cfg, ownerId);
+  const profileOwnerId = tryResolveAmbientOwnerAgentId(cfg) ?? ownerId;
+  const agentDir = resolveAgentDir(cfg, profileOwnerId);
   async function savedKey(store: AuthProfileStore) {
     for (const profileId of resolveAuthProfileOrder({
       cfg,
@@ -42,32 +43,29 @@ export async function resolveTalkModelApiKey(
   }
   const prepared = getPreparedRuntimeAuthProfileStoreSnapshot(agentDir);
   const revision = getRuntimeAuthProfileStoreSnapshotRevision(agentDir);
-  if (prepared) {
-    const key = await savedKey(prepared);
-    if (revision !== getRuntimeAuthProfileStoreSnapshotRevision(agentDir)) {
-      return undefined;
-    }
-    if (key) {
-      return key;
-    }
+  const readOwner = (id: string) =>
+    readPreparedGatewayModelCatalogOwnerSnapshot({ agentId: id, getConfig: () => cfg });
+  const profileOwner = prepared ? undefined : await readOwner(profileOwnerId);
+  const profiles = prepared ?? profileOwner?.authStore;
+  if (!profiles || (profileOwner && profileOwner.agentId !== profileOwnerId)) {
+    return undefined;
   }
-  const owner = await readPreparedGatewayModelCatalogOwnerSnapshot({
-    agentId: ownerId,
-    getConfig: () => cfg,
-  });
-  if (!owner || owner.agentId !== ownerId || !owner.isCurrent()) {
+  const profilesCurrent = () =>
+    revision === getRuntimeAuthProfileStoreSnapshotRevision(agentDir) &&
+    (!profileOwner || profileOwner.isCurrent());
+  const key = await savedKey(profiles);
+  if (!profilesCurrent()) {
+    return undefined;
+  }
+  if (key) {
+    return key;
+  }
+  const owner =
+    profileOwner && profileOwnerId === ownerId ? profileOwner : await readOwner(ownerId);
+  if (!owner || owner.agentId !== ownerId || !owner.isCurrent() || !profilesCurrent()) {
     return undefined;
   }
   const store = owner.authStore;
-  if (!prepared || revision !== getRuntimeAuthProfileStoreSnapshotRevision(agentDir)) {
-    const key = await savedKey(store);
-    if (!owner.isCurrent()) {
-      return undefined;
-    }
-    if (key) {
-      return key;
-    }
-  }
   assertRuntimeProviderSecretOwnerAvailable({ cfg, provider });
   const managed = resolveManagedSecretRefRuntimeProviderAuth({ cfg, provider });
   if (managed) {

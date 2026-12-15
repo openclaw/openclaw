@@ -148,6 +148,25 @@ it("keeps the selected agent's saved profile usable when Models is unavailable",
   }
 });
 
+it("keeps the system agent's saved account in another agent's session while Models is unavailable", async () => {
+  const config = hostedConfig("models-key");
+  const agents = { ...config.agents, defaults: { systemAgent: { agentId: "voice" } } };
+  mocks.warming = true;
+  try {
+    const selection = await selectHosted({ ...config, agents }, "other");
+    await expect(selection.auth?.resolveKey()).resolves.toBe("startup-key");
+  } finally {
+    mocks.warming = false;
+  }
+});
+
+it("keeps the system agent's saved account ahead of the session's Models key", async () => {
+  const config = hostedConfig("models-key");
+  const agents = { ...config.agents, defaults: { systemAgent: { agentId: "other" } } };
+  const selection = await selectHosted({ ...config, agents }, "voice");
+  await expect(selection.auth?.resolveKey()).resolves.toBe("other-key");
+});
+
 it("checks environment overrides before granting access to the Models key", async () => {
   const select = () =>
     resolveConfiguredRealtimeTranscriptionProvider({
@@ -160,6 +179,10 @@ it("checks environment overrides before granting access to the Models key", asyn
     await expect(select()).rejects.toThrow("not configured");
     vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "https://proxy.example/v1");
     await expect(select()).rejects.toThrow("not configured");
+    vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "wss://api.mistral.ai:8443");
+    await expect(select()).rejects.toThrow("not configured");
+    vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "wss://api.mistral.ai:443");
+    await expect((await select()).auth?.resolveKey()).resolves.toBe("model-key");
     vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "");
     await expect((await select()).auth?.resolveKey()).resolves.toBe("model-key");
   } finally {
