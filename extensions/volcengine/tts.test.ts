@@ -98,7 +98,8 @@ describe("Volcengine speech provider", () => {
 
   it("uses the generated voice without rewriting the advertised catalog", async () => {
     vi.resetModules();
-    vi.doMock("./model-profiles/speech.generated.js", () => ({
+    vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./model-profiles/speech.generated.js")>()),
       VOLCENGINE_SPEECH_DEFAULTS: { voice: "en_male_adam_mars_bigtts" },
     }));
     try {
