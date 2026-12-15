@@ -130,6 +130,57 @@ it("validates core parent authority with trusted tooling, never candidate code",
   throw new Error("Core workflow omitted parent approval validation");
 });
 
+it("distinguishes a failed receipt attestation from plugin npm reconciliation", () => {
+  const publish = requireJob("openclaw-release-publish", "publish");
+  const receipt = requireStep(publish, "Report approval attestation failure");
+  expect(receipt.if).toContain("steps.attest_receipt.outcome == 'failure'");
+  const root = tempDirs.make("release-approval-failure-");
+  const summary = join(root, "summary");
+  const env = {
+    PATH: process.env.PATH,
+    GITHUB_STEP_SUMMARY: summary,
+    GITHUB_RUN_ATTEMPT: "17",
+    GITHUB_RUN_ID: "900",
+    RUNNER_TEMP: root,
+  };
+  expect(spawnSync("bash", ["-c", receipt.run!], { env }).status).toBe(0);
+  expect(readFileSync(summary, "utf8")).toContain("receipt written; attestation failed");
+  const diagnostic = requireStep(
+    requireJob(plugin, "publish_plugins_npm"),
+    "Reconcile failed npm publication",
+  );
+  expect(diagnostic.if).toContain("steps.oidc_publish.outcome == 'failure'");
+  expect(diagnostic.if).toContain("steps.bootstrap_publish.outcome == 'failure'");
+  for (const [result, expected] of [
+    ["true", "verified exact bytes"],
+    ["false", "not visible"],
+    ["error", "unresolved"],
+  ]) {
+    const command = `node() {
+      [[ "$1 $2" == "scripts/plugin-npm-prepared-release.mjs registry" ]] || exit 99
+      [[ "$READBACK" != error ]] || return 1
+      echo "already_published=$READBACK" > "\${!#}"
+    }
+    ${diagnostic.run}`;
+    const check = spawnSync("bash", ["-c", command], {
+      env: {
+        ...env,
+        READBACK: result,
+        PACKAGE_NAME: "@openclaw/chutes",
+        PACKAGE_VERSION: "2026.12.12-beta.1",
+        PUBLISH_TAG: "beta",
+        PUBLISH_ROUTE: "npm-oidc",
+        TARBALL_PATH: "fixture.tgz",
+      },
+      encoding: "utf8",
+    });
+    expect(check.status, check.stderr).toBe(0);
+    expect(readFileSync(summary, "utf8")).toContain(
+      `@openclaw/chutes@2026.12.12-beta.1: ${expected}`,
+    );
+  }
+});
+
 it("attests and uploads the gated parent receipt before dispatching children", () => {
   const publish = requireJob("openclaw-release-publish", "publish");
   expect(publish.environment).toBe("npm-release");
