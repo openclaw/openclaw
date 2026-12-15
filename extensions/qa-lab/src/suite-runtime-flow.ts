@@ -380,6 +380,15 @@ export async function runQaSuiteScenarioDefinition(params: {
 
     const api = {
       ...deps,
+      ...(params.scenario.id === "google-ai-ultra-oauth-live"
+        ? {
+            proveGoogleUltraOAuthTurn: async () => {
+              const { proveGoogleUltraOAuthTurn } =
+                await import("./providers/live-frontier/google-ultra.js");
+              return await proveGoogleUltraOAuthTurn(params.env, deadline.signal);
+            },
+          }
+        : {}),
       env: params.env,
       lab: params.env.lab,
       transport,

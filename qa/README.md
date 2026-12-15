@@ -20,6 +20,25 @@ Operator workflows:
 - Use the `openclaw-qa-testing` skill for QA Lab live lanes, Convex credential
   pool operations, and WhatsApp live credential setup/replacement.
 
+### Google AI Ultra live OAuth proof
+
+Run this only on an approved source-backed QA worker, as the OS user that owns
+its dedicated OpenClaw Google AI Ultra sign-in. Point
+`OPENCLAW_QA_GOOGLE_ULTRA_STATE_DIR` at that existing private (0700) state root,
+outside the checkout and QA artifacts. Leave no Gateway running on that state.
+
+```bash
+pnpm openclaw qa suite --provider-mode live-frontier \
+  --scenario google-ai-ultra-oauth-live \
+  --model google/gemini-3.5-flash-lite --alt-model google/gemini-3.5-flash-lite
+```
+
+The live QA worker refreshes and uses the profile in place. It exposes only the
+phase result to the suite, not provider output or credential data. Do not use
+Gemini keys, Gemini CLI auth, copied credentials, or the Crabline mock as live
+proof. Keep this lane out of unattended release automation until its same-host
+runner and account have been authorized and a live run has passed.
+
 Keep this folder in git. Add new scenarios here before wiring them into automation.
 
 QA-channel flows that assert final replies use `waitForCompletedQaReply` with the

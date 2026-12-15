@@ -20,6 +20,7 @@ scenario:
     suiteIsolation: isolated
     isolationReason: The device-bound credential needs a single same-host refresh owner and cannot share ambient provider auth.
     retryCount: 0
+    timeoutMs: 165000
     summary: "Draft; blocked until the canonical live-frontier runner supports an authorized same-host Ultra auth handoff. Do not substitute a Gemini key or a Crabline mock."
     config:
       requiredProviderMode: live-frontier
@@ -34,14 +35,8 @@ flow:
         - assert:
             expr: "env.providerMode === config.requiredProviderMode && env.primaryModel === 'google/gemini-3.5-flash-lite'"
             message: this scenario requires the live Google Gemini 3.5 Flash-Lite lane
-        # Draft capability: the canonical live worker must own the profile and return
-        # only phase outcomes. Until wired, fail before any provider turn.
-        - assert:
-            expr: "typeof env.gateway.proveGoogleUltraOAuthTurn === 'function'"
-            message: blocked until the canonical QA live worker can use authorized same-host Google AI Ultra OAuth state
-        - set: proof
-          value:
-            expr: "await env.gateway.proveGoogleUltraOAuthTurn()"
+        - call: proveGoogleUltraOAuthTurn
+          saveAs: proof
         - assert:
             expr: "proof?.forcedRefreshPersisted === true && proof?.strictSameProfileTextTurn === true"
             message: the live worker did not prove both forced refresh and a plan-only Gemini text turn

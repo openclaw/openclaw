@@ -24,27 +24,31 @@ describe("QA Google AI Ultra live scenario catalog", () => {
     expect(selectQaFlowSuiteScenarios({ ...live, channelDriver: "crabline" })).toEqual([]);
   });
 
-  it("fails closed without a live worker OAuth capability", async () => {
+  it("records fixed evidence only after both worker phases pass", async () => {
+    const env = { providerMode: "live-frontier", primaryModel };
     await expect(
       runLoadedScenarioFlow(scenarioId, {
-        api: { env: { providerMode: "live-frontier", primaryModel, gateway: {} } },
+        api: { env, proveGoogleUltraOAuthTurn: async () => ({ forcedRefreshPersisted: true }) },
       }),
-    ).rejects.toThrow("blocked until the canonical QA live worker");
-  });
-
-  it("does not award a pass for refresh alone", async () => {
+    ).rejects.toThrow("did not prove both forced refresh and a plan-only Gemini text turn");
     await expect(
       runLoadedScenarioFlow(scenarioId, {
         api: {
-          env: {
-            providerMode: "live-frontier",
-            primaryModel,
-            gateway: {
-              proveGoogleUltraOAuthTurn: async () => ({ forcedRefreshPersisted: true }),
-            },
-          },
+          env,
+          proveGoogleUltraOAuthTurn: async () => ({
+            forcedRefreshPersisted: true,
+            strictSameProfileTextTurn: true,
+          }),
         },
       }),
-    ).rejects.toThrow("did not prove both forced refresh and a plan-only Gemini text turn");
+    ).resolves.toMatchObject({
+      status: "pass",
+      steps: [
+        {
+          details:
+            "Google AI Ultra device-bound OAuth refresh and plan-only Gemini text turn passed",
+        },
+      ],
+    });
   });
 });
