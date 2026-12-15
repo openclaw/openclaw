@@ -373,7 +373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         try await ClientCredentialStartup.admitAppRoots(
                             identityRoot: root, executionRoot: executionRoot)
                         break
-                    } catch let busy as OpenClawNativeStateError where busy.code == .busy {
+                    } catch let busy as OpenClawNativeStateError where busy.isStateOwnerBusy {
                         guard Self.shouldPresentCredentialAlert(for: busy, launchPlan: launchPlan) else { throw busy }
                         try Task.checkCancellation()
                         let (title, message) = Self.credentialMaintenanceRetryPrompt
@@ -433,8 +433,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static func shouldPresentCredentialAlert(for error: Error, launchPlan: AppLaunchRuntimePlan) -> Bool {
         // The CLI can pass --background-only without --no-activate. Waiting for a
         // choice there would leave the control socket unavailable indefinitely.
-        let maintenance = (error as? OpenClawNativeStateError)?.code == .busy
-        return launchPlan.allowsActivation && (!maintenance || launchPlan.allowsAutomaticPresentation)
+        let busy = (error as? OpenClawNativeStateError)?.code == .busy
+        return launchPlan.allowsActivation && (!busy || launchPlan.allowsAutomaticPresentation)
     }
 
     /// Interactive launches offer Retry/Quit once the bounded maintenance wait expires.
@@ -455,6 +455,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return (String(localized: "OpenClaw app update required"), mismatch.localizedDescription)
         }
         if let state = error as? OpenClawNativeStateError, state.code == .busy {
+            if !state.isStateOwnerBusy {
+                return (
+                    String(localized: "OpenClaw client credentials are in use"),
+                    String(localized: "Reopen OpenClaw when the other operation finishes."))
+            }
             // Background launches cannot offer Retry, so name the next step instead of implying a wait.
             return (
                 String(localized: "OpenClaw state maintenance is still running"),

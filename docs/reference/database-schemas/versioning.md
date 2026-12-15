@@ -130,11 +130,12 @@ iOS app and extension operations use the same Swift owner for a bounded
 operation and close before suspension. No owner selects an identity or token
 by comparing timestamps with another store. The existing maintenance lock blocks
 new native operations while capture, migration, or restore holds custody.
-During startup, the macOS app retries native credential access every half
-second for up to 120 retries. If maintenance is still running, an interactive
+If state maintenance blocks startup, the macOS app retries native credential
+access every half second, up to 120 times. If it remains blocked, an interactive
 launch offers **Retry** or **Quit**. Quitting the app dismisses the prompt.
 Background, elevation host and `--no-activate` launches print the maintenance
-notice and exit. Reopen the app after maintenance finishes.
+notice and exit. Reopen the app after maintenance finishes. A busy credential
+database keeps its own SQLite timeout without another automatic wait.
 The TypeScript adapter refuses existing macOS ACL entries instead of removing
 them. A directory with custom deny or mixed ACLs requires explicit permission
 repair before that adapter can use it.

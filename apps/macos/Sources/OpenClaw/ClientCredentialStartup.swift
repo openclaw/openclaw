@@ -22,7 +22,7 @@ enum ClientCredentialStartup {
                 try await self.admitAppRootsOnce(identityRoot: identityRoot, executionRoot: executionRoot)
                 return
             } catch let busy as OpenClawNativeStateError
-                where busy.code == .busy && waits < self.maintenanceRetryLimit
+                where busy.isStateOwnerBusy && waits < self.maintenanceRetryLimit
             {
                 if waits == 0 {
                     self.logger.info(

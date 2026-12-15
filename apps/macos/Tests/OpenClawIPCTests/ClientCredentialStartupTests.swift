@@ -6,6 +6,7 @@ import Testing
 @testable import OpenClawKit
 @testable import OpenClawNativeState
 
+@Suite(.testWaitLimit)
 @MainActor
 struct ClientCredentialStartupTests {
     @Test func `settled CLI schema refusal carries its recovery suggestion`() async throws {
@@ -190,6 +191,7 @@ struct ClientCredentialStartupTests {
             Issue.record("Expired maintenance wait was reported as admitted")
         } catch let error as OpenClawNativeStateError {
             #expect(error.code == .busy)
+            #expect(error.isStateOwnerBusy)
             // Background launches print this and exit, so it must name the next step, not a wait.
             let alert = AppDelegate.credentialStartupAlert(for: error, installedService: nil)
             #expect(alert.title == "OpenClaw state maintenance is still running")
@@ -210,7 +212,7 @@ struct ClientCredentialStartupTests {
     }
 
     @Test func `maintenance prompts require an interactive launch that permits activation`() {
-        let busy = OpenClawNativeStateError("Maintenance", code: .busy)
+        let busy = OpenClawNativeStateError(stateOwnerBusy: "Maintenance")
         let failure = OpenClawNativeStateError("Preparation failed")
         let launches: [[String]] = [
             [],
@@ -224,6 +226,25 @@ struct ClientCredentialStartupTests {
             #expect(AppDelegate.shouldPresentCredentialAlert(for: busy, launchPlan: plan) == arguments.isEmpty)
             #expect(AppDelegate.shouldPresentCredentialAlert(for: failure, launchPlan: plan) == plan.allowsActivation)
         }
+    }
+
+    @Test func `a busy credential database does not enter the state maintenance wait`() async throws {
+        let root = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = try OpenClawClientCredentialStore(rootURL: root)
+        defer { owner.close() }
+        let clock = ManualTestClock()
+        do {
+            try await ClientCredentialStartup.admitAppRoots(identityRoot: root, executionRoot: root, clock: clock)
+            Issue.record("A second credential owner was admitted")
+        } catch let error as OpenClawNativeStateError {
+            #expect(error.code == .busy)
+            #expect(!error.isStateOwnerBusy)
+            let alert = AppDelegate.credentialStartupAlert(for: error, installedService: nil)
+            #expect(alert.title == "OpenClaw client credentials are in use")
+        }
+        #expect(clock.sleepRegistrations == 0)
+        #expect(!DeviceCredentialAccess.owns(root: root))
     }
 
     @Test func `unrelated credential failures still report recovery without waiting`() async throws {
