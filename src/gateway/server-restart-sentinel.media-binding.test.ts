@@ -67,7 +67,6 @@ async function createMediaFixture(
       identities: [scope.sessionKey, "original-requester"],
       assertAllowed: () => {},
     });
-  // The tool runs inside the turn that requested it.
   const originatingTurn = options.originatingTurn ? await acquire() : undefined;
   const lifecycle = background.createMediaGenerationTaskLifecycle("image");
   const handle = await lifecycle.createTaskRun({
@@ -213,12 +212,10 @@ describe("original requester media handoff", () => {
         await drain(entry.id);
         expect(await queue.loadPendingSessionDeliveries(queueContext)).toEqual([]);
         if (change === "current") {
-          // Outbound custody carries the requester so a replay cannot outlive it.
           expect(send.mock.calls[0]?.[3]).toEqual(chatRef(fixture.binding));
         }
       }
       const deliveryCount = change === "current" ? 1 : 0;
-      // A retired requester never receives the media.
       expect(send).toHaveBeenCalledTimes(deliveryCount);
       expect(systemWake).not.toHaveBeenCalled();
       expect(await loadTranscriptEvents({ ...scope, sessionId: "replacement-requester" })).toEqual(

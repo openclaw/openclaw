@@ -13,7 +13,6 @@ const checkIcons: Record<ReaderChecks["state"], IconName> = {
   unavailable: "circleQuestionMark",
   neutral: "circleDashed",
 };
-// The ring already draws the circle; its center carries only the mark.
 const ringIcons: Record<ReaderChecks["state"], IconName> = {
   success: "check",
   failure: "x",
@@ -34,7 +33,6 @@ const checksLabels = {
   neutral: "linkReader.checksNeutral",
   unavailable: "linkReader.checksUnavailable",
 } as const;
-// Actionable groups stay open; passed and skipped runs are counted, not listed.
 const checkGroups = [
   {
     state: "failure",
@@ -61,10 +59,7 @@ const checkGroups = [
     open: false,
   },
 ] as const;
-// The collapsed summary names this many failed runs; the open list shows them all.
 const CHECK_FAILING_NAMES = 2;
-// Ring geometry in percent of the circumference: one failure among many must stay visible,
-// and an incomplete list never closes the ring, even when its missing count is unknown.
 const RING_MIN_SHARE = 5;
 const RING_GAP = 2;
 const RING_INCOMPLETE_MAX = 85;
@@ -77,7 +72,7 @@ function CheckRow(props: { item: ReaderCheck; base: string }) {
         <Icon name={checkIcons[props.item.state]} />
       </span>
       <span class="lr-check-name">{props.item.name}</span>
-      {/* The icon and group already name the state; keep only details that add to it. */}
+      {}
       <Show when={props.item.detail !== t(checkLabels[props.item.state]) && props.item.detail}>
         {(detail) => <span class="lr-check-detail">{detail()}</span>}
       </Show>
@@ -129,7 +124,6 @@ export function ChecksContent(props: {
   };
   const total = () => Math.max(props.checks.total, props.checks.items.length);
   const missing = () => total() - props.checks.items.length;
-  // Known runs share the ring; runs the source did not return stay as empty track.
   const ring = createMemo(() => {
     const listed = (props.checks.items.length / total()) * 100;
     const known = props.checks.truncated ? Math.min(listed, RING_INCOMPLETE_MAX) : listed;
@@ -146,7 +140,6 @@ export function ChecksContent(props: {
       return segment;
     });
   });
-  // Known runs with an incomplete list are not "unavailable".
   const title = () =>
     props.checks.state === "unavailable" && props.checks.items.length
       ? t("linkReader.checksIncomplete")
@@ -210,7 +203,6 @@ export function ChecksContent(props: {
                 }
               >
                 {(state) => (
-                  // These are the previous results: say so where their counts would be.
                   <span class="lr-checks-refresh" role="status">
                     {t(
                       state() === "error"
@@ -223,7 +215,7 @@ export function ChecksContent(props: {
               </Show>
             }
           >
-            {/* The source's own wording stays reachable beside the counted states. */}
+            {}
             <span class="lr-checks-legend" title={props.checks.summary}>
               <For each={groups()}>
                 {(group) => (

@@ -56,7 +56,6 @@ type GatewayPendingRequestsOptions = Pick<
   | "onCallbackError"
 >;
 
-/** Owns request deadlines, correlation, settlement, and generation-scoped IDs. */
 export class GatewayPendingRequests {
   settleCursor?: (error?: GatewayProtocolRequestError) => void;
   maxPayloadBytes: number | undefined = MAX_PREAUTH_PAYLOAD_BYTES;
@@ -102,14 +101,11 @@ export class GatewayPendingRequests {
     pause.retryAtMs = Math.max(pause.retryAtMs, nowMs + delayMs);
     clearTimeout(pause.timer);
     pause.timer = undefined;
-    // An announced drain ends through readiness or connection retirement, not a read probe.
     if (pause.announced) {
       return;
     }
     pause.timer = setTimeout(
       () => {
-        // A rolled-back fence may not publish readiness. An expired empty
-        // pause lets the next read probe without imposing another wait.
         pause.timer = undefined;
         this.drainBootstrapRequests();
       },
@@ -306,7 +302,6 @@ export class GatewayPendingRequests {
             if (!isPending()) {
               return;
             }
-            // A synchronous refusal can already have proved non-delivery.
             requestSent = inFlight;
             if (startInitialHistoryWindow && requestSent && timeoutMs !== undefined) {
               clearTimeout(timeout);
@@ -317,12 +312,9 @@ export class GatewayPendingRequests {
             failSend(error);
           }
         };
-        // A startup refusal proves the handler has not run, so later attempts can
-        // share pause/resume. Ordinary writes still send synchronously.
         pending.retryStartup = (retryAfterMs) => {
           pending.resend = send;
           clearTimeout(startupRetry);
-          // Startup can outlast many hints; back off without shortening the server's minimum.
           startupRetryDelayMs = Math.max(
             resolveFiniteTimeoutDelayMs(retryAfterMs, GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS),
             Math.min(8_000, startupRetryDelayMs * 2),
@@ -378,7 +370,6 @@ export class GatewayPendingRequests {
           this.#bootstrapPause?.probe?.pending === pending &&
           this.#bootstrapPause.probe.revision === this.#bootstrapPause.revision
         ) {
-          // Agent-local preparation no longer needs the Gateway-wide recovery fence.
           this.resumeBootstrapRequests();
         }
       }
@@ -396,7 +387,6 @@ export class GatewayPendingRequests {
       if (!pending.prepareRetry()) {
         return;
       }
-      // The admission fence refused execution. Keep the original deadline and cancellation.
       if (this.#bootstrapPause?.probe?.pending === pending) {
         this.#bootstrapPause.probe = undefined;
       }
@@ -439,8 +429,6 @@ export class GatewayPendingRequests {
     this.#bootstrapPause = undefined;
     const retired = this.#pending;
     this.#pending = new Map();
-    // Timing observers can reconnect synchronously, so detach the entire old
-    // generation and reset its sequence before running any caller-owned code.
     this.#requestSequence = 0;
     for (const [id, pending] of retired) {
       pending.cleanup?.();

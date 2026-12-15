@@ -62,7 +62,6 @@ const messagingActions = new Set([
 const reactionsActions = new Set(["react", "reactions"]);
 const pinActions = new Set(["pinMessage", "unpinMessage", "listPins"]);
 const SLACK_REACTION_RESULT_LIMIT = 100;
-// Images above this stay on disk: inline image results load the whole file and its base64 copy.
 const SLACK_INLINE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 
 function readSlackResultLimit(params: Record<string, unknown>) {
@@ -217,7 +216,6 @@ async function assertSlackReadTargetAllowed(params: {
 type SlackActionChannelTarget = {
   channelId: string;
   teamId?: string;
-  /** Workspace for policy when the caller's target is unqualified; identity keeps teamId. */
   policyTeamId?: string;
 };
 
@@ -431,7 +429,6 @@ export async function handleSlackAction(
             }
           : {}),
       });
-      // Injected adapters may expose only their complete delivery result.
       if (replyReference) {
         replyReference.value = true;
       }
@@ -499,8 +496,6 @@ export async function handleSlackAction(
         };
         const sendContentAndBlocks = async () => {
           if (content && content.length > SLACK_TEXT_LIMIT && !hasSlackNativeDataBlock(blocks)) {
-            // Reuse the resolved thread for both sends. Invoking the action twice
-            // could consume replyToMode=first and move the full text off-thread.
             const { replyBroadcast: _replyBroadcast, ...blockSendOpts } = sendOpts;
             await sendSlackMessage(destination, "", {
               ...blockSendOpts,

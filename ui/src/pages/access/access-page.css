@@ -497,7 +497,6 @@
 }
 
 .ocid-access__request-details[open] summary::after {
-  /* Preserve both resting positions without changing the marker's layout. */
   transform: translateY(3px) rotate(225deg);
 }
 
@@ -538,7 +537,6 @@
   transform: translateY(-50%);
 }
 
-/* Keep the role edge fixed, while making room for the revealed action. */
 .ocid-access__row--member:is(:hover, :focus-within) .ocid-access__person {
   padding-inline-end: 76px;
 }

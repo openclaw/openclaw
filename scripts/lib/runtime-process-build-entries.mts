@@ -15,7 +15,6 @@ const pluginBuildEntrypoints = Object.values(pluginRuntimeProcessManifest).flatM
   ];
 });
 
-// The private test graph covers package-owned workers as well as the host runtime.
 export const runtimeProcessBuildEntrypoints = [
   ...runtimeProcessCoreEntrypoints,
   ...pluginBuildEntrypoints,
@@ -24,7 +23,6 @@ export const runtimeProcessBuildEntries = createRuntimeProcessBuildEntries(
   runtimeProcessBuildEntrypoints,
 );
 
-/** Package-owned plugin workers remain in their isolated package build. */
 export function createRootRuntimeProcessBuildEntries(pluginIds: readonly string[]) {
   const selected = new Set(pluginIds);
   return createRuntimeProcessBuildEntries([

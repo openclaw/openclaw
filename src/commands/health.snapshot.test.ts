@@ -212,9 +212,7 @@ describe("collectGatewayHealthSnapshot", () => {
   });
 
   beforeEach(() => {
-    // Snapshot contents must not depend on host scheduling; deadline tests advance time explicitly.
     vi.useFakeTimers({ toFake: ["Date"] });
-    // Session rows are mocked, but the collector still resolves their physical store.
     sessionStorePath = path.join(
       tempDirs.make("openclaw-health-snapshot-sessions-"),
       "sessions.json",

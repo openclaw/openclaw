@@ -36,7 +36,6 @@ it.each([
 ])(
   "decides observation by the session owner's role (initial $initial, allow $allow)",
   async ({ initial, allow, attempts }) => {
-    // The persisted digest reaches every viewer, so the owner's role applies.
     const profile = await ensureCanonicalUserProfileForEmail("observer-owner@example.test");
     const cfg: OpenClawConfig = {
       agents: { defaults: { model: "test/main", utilityModel: "test/utility" } },

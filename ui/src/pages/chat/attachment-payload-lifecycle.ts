@@ -11,7 +11,6 @@ export type AttachmentPayload = {
   };
 };
 
-// Application teardown needs synchronous release without loading media preparation.
 export const payloads = new Map<string, AttachmentPayload>();
 
 export function revokeObjectUrl(url: string | undefined): void {

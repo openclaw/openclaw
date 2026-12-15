@@ -11,6 +11,7 @@
 
 ## Wrapper Rules
 
+- Follow the [source-comment rule](../AGENTS.md#design) in wrapper code. Preserve executable shebangs and directives consumed by tools such as ShellCheck.
 - macOS only: use `#!/bin/bash`, Bash 3.2 syntax and direct or `/bin/bash` invocation, including fixtures. Register in `nativeScripts` in `test/scripts/build-and-run-mac.test.ts`.
 - Portable scripts and sourced helpers: copy that test's Darwin Bash 5.3+ re-exec guard before heredocs/here-strings. Register in `portableScripts`. If stdin/sourced installers can't replay, request `/bin/bash`.
 - Use `scripts/run-vitest.mjs` or `pnpm test ...`. Bare `vitest ...` watches without `run` or `--run`.

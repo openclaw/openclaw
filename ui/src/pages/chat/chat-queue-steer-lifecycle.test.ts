@@ -85,8 +85,6 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         },
       },
     });
-    // Queue actions return after admission. Observe the pane's transport owner
-    // releasing the request so ACK assertions cannot race its async continuation.
     let transport = createDeferred();
     let chatSending = host.chatSending;
     Object.defineProperty(host, "chatSending", {
@@ -281,8 +279,6 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       await loadChatHistory(host);
       expect.soft(snapshot(), "history before persisted copy").toEqual(expected());
       if (ackMode === "remount" || ackMode === "deferred-remount") {
-        // The producer has persisted the prefix; an older page still omits the
-        // submitted steer when the pane is recreated from its actual cache.
         history.messages = [
           original,
           nativeMessage("assistant", "Already visible output.", 5_000, {

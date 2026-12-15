@@ -108,7 +108,6 @@ it.each([false, true])(
     vi.spyOn(lifecycleRuntime, "prepareGatewayLifecycle").mockImplementation(async (params) => {
       const prepared = await prepareLifecycle(params);
       events.push("shutdown prepared");
-      // Queue in the kernel's timer phase; message-port ordering relative to timers varies.
       pendingTask = delay(0).then(async () => {
         events.push("queued task");
         if (cancel) {
@@ -192,7 +191,6 @@ it("refreshes health from the cron partition currently published by the kernel",
     }
     expect(partitions()).toEqual([]);
 
-    // Hot reload uses this same owner publication; retained request contexts must follow it.
     kernel.kernel.swapCronState({
       ...previous,
       storePath: secondPartition,

@@ -40,7 +40,6 @@ describe("confirmed session navigation", () => {
         { id: "chat", path: "/chat", component: () => ({}) },
       ],
     });
-    // The instant-thread handoff already shows Chat before the create is accepted.
     await router.navigate(from, context);
     const animate = vi.fn(() => ({ finished: Promise.resolve() }) as unknown as Animation);
     const routeOutlet = Object.assign(document.createElement("openclaw-router-outlet"), {
@@ -182,8 +181,6 @@ describe("confirmed session navigation", () => {
     async (retire) => {
       const { context, flow } = createDraftFixture();
       created(context);
-      // Selection publishes synchronously; a subscriber may retire the flow
-      // before navigation has claimed the confirmed key.
       vi.mocked(context.gateway.setSessionKey).mockImplementation((key) => {
         context.gateway.snapshot.sessionKey = key;
         if (retire === "handshake") {

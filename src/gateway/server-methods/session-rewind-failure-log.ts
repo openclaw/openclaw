@@ -6,14 +6,6 @@ import { ModelSelectionLockedError } from "../../sessions/model-overrides.js";
 import { sessionLog } from "../session-log.js";
 import { LocalWorkspaceConflictError } from "../worker-environments/local-workspace-conflict-error.js";
 
-/**
- * One owner for history-mutation failure answers.
- *
- * A locked model selection, a workspace conflict and an exceeded read budget
- * each name their own next step, so the client sees them verbatim. Everything
- * else answers with the generic retry message, and the raw cause is logged so
- * an operator can tell a conflict from storage exhaustion.
- */
 export function rejectSessionMessageCutFailure(
   action: string,
   stage: "upstream presence" | "local mutation",

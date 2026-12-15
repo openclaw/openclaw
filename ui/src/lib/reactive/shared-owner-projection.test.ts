@@ -49,7 +49,6 @@ it("shares the fixed projection across independent consumers, owners, and read c
   const countOnly = createSharedOwnerProjection(
     (owner: ValueSignal<{ count: number }>) => owner.value.count,
   );
-  // The first caller can retire before the consumers that observe its shared projection.
   const creator = createRoot((dispose) => ({ projection: shared(first.owner), dispose }));
   onTestFinished(creator.dispose);
   const firstProjection = creator.projection;

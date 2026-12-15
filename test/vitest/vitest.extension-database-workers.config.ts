@@ -17,7 +17,6 @@ export function createExtensionDatabaseWorkersVitestConfig(
       dir: "extensions",
       env,
       name: "extension-database-workers",
-      // The database broker runs in the application main thread and owns its SQLite workers.
       pool: "forks",
       isolate: true,
       passWithNoTests: true,

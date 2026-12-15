@@ -9,15 +9,11 @@ import { resolveTransientContainer } from "./transient-container.ts";
 
 const CARD_GAP = 10;
 const VIEWPORT_PADDING = 12;
-// Travel toward an open card: the corridor apex backs off its exit edge so jitter
-// there stays inside, and a pointer resting on another trigger hands off to it.
 const AIM_APEX_SLACK = 4;
 const AIM_REST_MS = 150;
 
 type PortaledHovercardPlacement = "horizontal" | "vertical";
 type Point = { x: number; y: number };
-// Zag's ray-casting `isPointInPolygon`. Importing it from @zag-js/rect-utils
-// brings that module's unused rect helpers into the boot chunk.
 function isPointInPolygon(polygon: Point[], { x, y }: Point): boolean {
   let inside = false;
   let previous = polygon.at(-1);
@@ -41,7 +37,6 @@ type HovercardAim = {
   restTimer: number | null;
 };
 
-// Hold flags stay synchronous: callers write them and immediately decide whether to open or close.
 export function createPortaledHovercardOwner(
   close: () => void,
   closeDelayMs = 120,
@@ -67,7 +62,6 @@ export function createPortaledHovercardOwner(
     }
   };
   const handleCardFocusIn = (event: FocusEvent) => {
-    // A nested Solid root rewrites currentTarget while dispatching delegated focus events.
     if (portal.card && event.composedPath().includes(portal.card)) {
       portal.cardFocusInside = true;
       portal.clearClose();
@@ -92,8 +86,6 @@ export function createPortaledHovercardOwner(
     aim = null;
   }
 
-  // Leaving the corridor, or resting in it, ends travel: the trigger still under
-  // the pointer takes over, otherwise the card closes.
   function finishAim(): void {
     const pending = aim?.pending;
     const path = aim?.path ?? [];
@@ -105,7 +97,6 @@ export function createPortaledHovercardOwner(
     portal.scheduleClose();
   }
 
-  // Zag's submenu corridor: the apex, then the card's corners from its near edge.
   function aimsAtCard(current: HovercardAim, event: PointerEvent): boolean {
     const card = portal.card;
     if (!card) {
@@ -137,8 +128,6 @@ export function createPortaledHovercardOwner(
   }
 
   const handlePointerMove = (event: PointerEvent) => {
-    // Boundary events fire before the move that crosses the boundary, so a
-    // pointer exit still sees the last point inside its trigger.
     if (aim && portal.pointerInside) {
       stopAim();
     } else if (aim) {
@@ -188,8 +177,6 @@ export function createPortaledHovercardOwner(
     });
     presentationObserver.disconnect();
     triggerAncestors = ancestors;
-    // Only the active trigger's ancestry: retained panes can retire without removal,
-    // and document subtree observers cannot see inside a shadow root.
     for (const node of ancestors) {
       presentationObserver.observe(node, {
         childList: true,
@@ -213,7 +200,6 @@ export function createPortaledHovercardOwner(
       portal.scheduleClose();
     },
 
-    // Document-level Escape: close, and return focus to the trigger when it was in the card.
     handleEscape: (event: KeyboardEvent) => {
       if (event.key !== "Escape") {
         return;
@@ -233,8 +219,6 @@ export function createPortaledHovercardOwner(
         dismiss();
         return;
       }
-      // A portal is outside its trigger's tab sequence. Enter at the first link,
-      // then let native Tab traversal own the links inside the card.
       if (event.key !== "Tab" || event.shiftKey || event.composedPath()[0] !== triggerElement) {
         return;
       }
@@ -265,9 +249,6 @@ export function createPortaledHovercardOwner(
           );
           const trigger = owned.findLast((element) => !tooltip.containsRichContent(element));
           const first = owned.find((element) => tooltip.containsRichContent(element));
-          // WebKit does not reliably cross from a slotted trigger into the
-          // nested top-layer surface. Bridge only that boundary; native Tab
-          // still owns traversal within the inspection and the card.
           const destination = event.shiftKey
             ? focused === first
               ? trigger
@@ -287,8 +268,6 @@ export function createPortaledHovercardOwner(
         return;
       }
       event.preventDefault();
-      // Capture before dismissal retires the trigger; focus must not reopen the
-      // card being dismissed. Scheduled pointer exit may animate, keyboard exit does not.
       const trigger = triggerElement;
       dismiss();
       portal.returnFocus(trigger);
@@ -300,12 +279,10 @@ export function createPortaledHovercardOwner(
       if (!focused) {
         return;
       }
-      // Solid commits roster updates after the caller returns.
       onSettled(() => {
         if (portal.card !== card || document.activeElement !== document.body) {
           return;
         }
-        // Live session links can move between sections or disappear after a roster update.
         const replacement =
           focused instanceof HTMLAnchorElement
             ? portal
@@ -340,13 +317,8 @@ export function createPortaledHovercardOwner(
     schedulePointerExit(event?: PointerEvent): void {
       portal.pointerInside = false;
       stopAim();
-      // A mouse leaving toward an open card keeps it while the pointer stays in
-      // the corridor, even across other triggers. Leaving the window has no
-      // later moves to judge, so it keeps the timed close.
       const anchor = cardAnchor?.getBoundingClientRect();
       if (event && event.pointerType !== "touch" && event.relatedTarget && anchor) {
-        // Aim from the pointer's last point inside the trigger: fast moves land
-        // the exit event well past the edge, off the line toward the card.
         const from = lastPoint ?? { x: event.clientX, y: event.clientY };
         const next: HovercardAim = {
           apex: {
@@ -363,13 +335,9 @@ export function createPortaledHovercardOwner(
           return;
         }
       }
-      // Otherwise keep the grace period: without an exit point the pointer may
-      // still be crossing to a card clamped diagonally from its trigger.
       portal.scheduleClose(220);
     },
 
-    // Another trigger hovered on the way to the open card waits until the
-    // pointer rests on it or leaves the corridor.
     deferPointerSwitch(event: PointerEvent, target: Element, run: () => void): boolean {
       if (!aim || !aimsAtCard(aim, event)) {
         return false;
@@ -407,7 +375,6 @@ export function createPortaledHovercardOwner(
       if (portal.held) {
         return;
       }
-      // A pending open has no portal gap to cross, so it closes immediately.
       if (!portal.card) {
         close();
         return;
@@ -473,8 +440,6 @@ export function createPortaledHovercardOwner(
           schedulePosition();
           return;
         }
-        // Transcript auto-scroll and scrolling inside the card cannot move a
-        // sidebar trigger. Only a scroll in its rendered ancestry needs geometry.
         for (let node: Element | null = anchor; node; node = composedParent(node)) {
           if (node === source) {
             schedulePosition();
@@ -608,7 +573,6 @@ function positionPortaledHovercard(
     const fitsRight = anchorRect.right + CARD_GAP + cardWidth + VIEWPORT_PADDING <= innerWidth;
     const fitsLeft = anchorRect.left - CARD_GAP - cardWidth >= VIEWPORT_PADDING;
     const fitsAbove = anchorRect.top - CARD_GAP - cardHeight >= VIEWPORT_PADDING;
-    // Keep the existing clamp when neither axis has room; switch axes only to clear the trigger.
     if (fitsRight || fitsLeft || (!fitsBelow && !fitsAbove)) {
       const left = fitsRight ? anchorRect.right + CARD_GAP : anchorRect.left - cardWidth - CARD_GAP;
       card.dataset.side = fitsRight ? "right" : "left";

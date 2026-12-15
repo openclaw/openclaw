@@ -26,7 +26,6 @@ import type {
 } from "./worker-environments/placement-store.js";
 import { SessionWorkspaceReservationBusyError } from "./worker-environments/placement-workspace-reservation.kernel.js";
 
-/** On restart, pending rows run again from the start; every publication step is repeatable. */
 export function createRepositoryGitHubPublicationRecovery(params: {
   placements: WorkerSessionPlacementStore;
   getCommittedRuntimeConfig: () => OpenClawConfig;
@@ -117,8 +116,6 @@ export function createRepositoryGitHubPublicationRecovery(params: {
           if (!(error instanceof GitHubPublicationRequesterUnavailableError)) {
             throw error;
           }
-          // The accepted-result processor settles this request under its own
-          // exclusion; a closed requester must not block other checkpoint owners.
         }
       }
     },
@@ -147,7 +144,6 @@ export function createRepositoryGitHubPublicationRecovery(params: {
           if (!operation) {
             continue;
           }
-          // A receipt whose session was archived, reset or moved settles as session_changed.
           const executeOwned = async (assertCurrent: () => void, captureOnly?: boolean) => {
             const preparedOwner = await prepareReceiptOwner(row);
             using _ = { [Symbol.dispose]: () => preparedOwner.release() };
@@ -173,22 +169,18 @@ export function createRepositoryGitHubPublicationRecovery(params: {
                   captured.status === "failed" ||
                   captured.status === "published"
                 ) {
-                  // Execution validates the requester before an ordinary first-checkpoint wait.
                   return undefined;
                 }
                 row = captured;
               }
-              // Release editing admission before private Git integration or worker recovery.
               await placements.withRepositoryWorkspaceReservation(
                 { sessionId: row.session_id, sessionKey: row.session_key, agentId: row.agent_id },
                 async (assertCurrent) => assertCurrent(),
               );
-              // Keep the exclusion through settlement; retirement needs only owner custody.
               return await placements.withWorkspaceExclusion(row.session_id, (assertCurrent) =>
                 executeOwned(assertCurrent),
               );
             } catch (error) {
-              // Busy workspaces have not made a failed recovery attempt.
               if (isWorkspaceReservationBusy(error)) {
                 return null;
               }
@@ -207,8 +199,6 @@ export function createRepositoryGitHubPublicationRecovery(params: {
           );
         }
       }
-      // One temporarily blocked session must not starve unrelated receipts; hard
-      // failures still reach the runtime's warning after every eligible owner runs.
       if (failures.length > 0) {
         throw new AggregateError(failures, failures.map((error) => error.message).join("; "));
       }

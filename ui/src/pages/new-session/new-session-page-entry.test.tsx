@@ -64,7 +64,6 @@ it("does not subscribe a discarded native draft to document visibility", () => {
   }
   mountSolid(() => {
     createRoot((dispose) => {
-      // Exercise the registered renderer without committing its branch.
       Reflect.apply(renderPage, Page, [{ data: routeData("research") }]);
       dispose();
     });
@@ -104,7 +103,6 @@ it("initializes the composer and retains it while loader data updates", async ()
   window.history.replaceState({}, "", "/new?agent=research");
   onTestFinished(() => window.history.replaceState({}, "", previousUrl));
   const initial = routeData("research");
-  // A loader refresh retains this draft; another requested agent owns a new draft.
   const resolved = routeData("research");
   const { container, setData } = mountRoute(initial);
   await waitForSolid(() => expect(pageHost(container)?.data).toBe(initial));

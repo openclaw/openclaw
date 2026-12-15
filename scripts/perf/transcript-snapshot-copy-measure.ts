@@ -1,13 +1,3 @@
-/**
- * Replica seed/read CPU and allocation with eight synthetic 128-message sessions.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-snapshot-copy-measure.ts
- *   --mode complete --iterations 3000 [--owner /absolute/base-owner.ts] [--replica] [--allocations]
- * --replica selects the transcript replica owner instead of the snapshot copier.
- * Repeat for window/exact, alternating base/candidate processes. Allocation sampling
- * includes collected objects; run it separately from timing. Setup and content/isolation
- * checks are outside measurement. Accept identical contents and less CPU/allocation;
- * this owner benchmark makes no whole-Gateway latency claim.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";

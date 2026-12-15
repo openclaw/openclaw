@@ -42,6 +42,40 @@ const loaderEntries = [
 ];
 
 describe("Vitest CLI final outcome ownership", () => {
+  it.for([
+    { prior: undefined, expected: 2 },
+    { prior: 7, expected: 7 },
+  ])(
+    "classifies bootstrap import failure after exit $prior as $expected",
+    ({ prior, expected }, context) => {
+      const lifetime = createFixtureLifetime();
+      context.onTestFinished(() => lifetime.cleanup());
+      return lifetime.run(async () => {
+        const files = scriptFiles(lifetime.createTempDir("oc-vt-bootstrap-"));
+        files.write(
+          "cli.mjs",
+          `${prior === undefined ? "" : `process.exitCode = ${prior};\n`}throw new Error("owned Vitest CLI import failure");\n`,
+        );
+        const result = await lifetime.track(
+          runNodeScript(
+            [
+              path.join(repoRoot, "scripts/lib/vitest-worker-bootstrap.mts"),
+              files.path("."),
+              files.path("cli.mjs"),
+            ],
+            fixtureEnv(),
+            10_000,
+            { signal: context.signal, requireProcessTreeExit: process.platform !== "win32" },
+          ),
+        );
+        expect(result.error, result.stderr).toBeUndefined();
+        expect(result.status, result.stderr).toBe(expected);
+        expect(result.stderr).toContain("owned Vitest CLI import failure");
+        expect(result.stderr.match(/^\[.*\] FAILED \(exit \d+\)$/gmu) ?? []).toEqual([]);
+      });
+    },
+  );
+
   it.for(
     ["missing", "broken"].flatMap((failure) =>
       loaderEntries.map(({ name, args }) => ({
@@ -145,7 +179,6 @@ syncBuiltinESMExports();
           "test/vitest/vitest.ui-e2e.config.ts",
           "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts",
         ],
-        // This preload replaces only I/O; it does not install a TypeScript loader.
         fixtureEnv({ NODE_OPTIONS: `--import=${preload}` }),
       );
       expect(result.error, result.stderr).toBeUndefined();
@@ -155,16 +188,21 @@ syncBuiltinESMExports();
     },
   );
 
-  it.each(["test-failure", "cancel"])(
-    "joins fresh children and preserves %s",
+  it.each([
+    { outcome: "test-failure", code: 1 },
+    { outcome: "cancel", code: 143 },
+    { outcome: "bootstrap-failure", code: 2 },
+  ])(
+    "joins fresh children and preserves $outcome as exit $code",
     { timeout: 60_000 },
-    (outcome) => {
+    ({ outcome, code }) => {
       const root = tempDirs.make("oc-vt-bounded-");
       const files = scriptFiles(root);
       files.linkModules();
       const configPath = path.join(root, "test/vitest/vitest.e2e.config.ts");
       fs.mkdirSync(path.dirname(configPath), { recursive: true });
       const receiptPath = path.join(root, "executed.jsonl");
+      const admissionsPath = path.join(root, "admitted.jsonl");
       files.write(
         "test/vitest/vitest.e2e.config.ts",
         `export default {
@@ -186,21 +224,52 @@ it("case ${index}", () => {
 });`,
         );
       }
+      if (outcome === "bootstrap-failure") {
+        files.write(
+          "preload.mjs",
+          `import fs from "node:fs";
+import { registerHooks } from "node:module";
+registerHooks({load(url, context, nextLoad) {
+  const shard = process.argv.find(arg => arg.startsWith("--shard="));
+  if (url.endsWith("/vitest.mjs") && shard) {
+    fs.appendFileSync(${JSON.stringify(admissionsPath)}, JSON.stringify({ shard, pid: process.pid }) + "\\n");
+    if (shard === "--shard=1/4") throw new Error("owned Vitest CLI import failure");
+  }
+  return nextLoad(url, context);
+}});`,
+        );
+      }
       const result = runSync(
         [path.join(preparedCli.root, "scripts/run-vitest.mjs"), "run", "--config", configPath],
-        preparedCli.env(fixtureEnv({ NO_COLOR: "1", FORCE_COLOR: "0" })),
+        preparedCli.env(
+          fixtureEnv({
+            NO_COLOR: "1",
+            FORCE_COLOR: "0",
+            ...(outcome === "bootstrap-failure"
+              ? { NODE_OPTIONS: `--import=${files.path("preload.mjs")}` }
+              : {}),
+          }),
+        ),
         45_000,
       );
       expect(result.error, result.stderr).toBeUndefined();
-      const trailer = `[test] FAILED (exit ${outcome === "cancel" ? 143 : 1})`;
+      const trailer = `[test] FAILED (exit ${code})`;
       expect(result.stderr.match(/^\[.*\] FAILED \(exit \d+\)$/gmu)).toEqual([trailer]);
       expect(result.stderr.trim().split("\n").at(-1)).toBe(trailer);
+      if (outcome === "bootstrap-failure") {
+        const admissions: Array<{ shard: string; pid: number }> = files.jsonLines("admitted.jsonl");
+        expect(result.status, result.stderr).toBe(2);
+        expect(result.stderr).toContain("owned Vitest CLI import failure");
+        expect(admissions.map(({ shard }) => shard)).toEqual(["--shard=1/4"]);
+        expect(fs.existsSync(receiptPath)).toBe(false);
+        expect(isProcessAlive(admissions[0]!.pid)).toBe(false);
+        return;
+      }
       const receipts: Array<{ index: number; pid: number }> = files.jsonLines("executed.jsonl");
       if (outcome === "cancel") {
         expect(result.signal === "SIGTERM" || result.status === 143, result.stderr).toBe(true);
         expect(receipts).toHaveLength(1);
       } else {
-        // The first shard fails, later shards pass: success must not erase that failure.
         expect(result.status, result.stderr).toBe(1);
         expect(receipts.map(({ index }) => index).toSorted((left, right) => left - right)).toEqual([
           0, 1, 2, 3,

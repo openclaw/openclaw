@@ -25,7 +25,6 @@ registerEnglishCatalog(registerSessionMachineEnglish);
 let nextPlacementId = 0;
 
 export type ChatPanePlacementProps = {
-  /** Native environment catalog label; never the session title. */
   machineName?: string;
   session: GatewaySessionRow | undefined;
   placementStartupStatus?: Pick<ApplicationPlacementStartupStatus, "phase" | "targetKind"> | null;
@@ -188,8 +187,6 @@ export function createChatEnvironmentPlacement(
     () => placementOverride() ?? {},
   );
   const machine = createChatMachinePresentation(placement);
-  // Only a placed environment establishes another executor. execNode/deviceFolder
-  // alone cannot distinguish the Gateway host from a separate computer.
   const host = () =>
     machine()?.showPlacementMenu && machine()?.environmentId ? machine()?.machineName : undefined;
   return { placement, machine, host };

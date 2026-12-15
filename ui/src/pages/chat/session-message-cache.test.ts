@@ -336,7 +336,6 @@ describe("session message cache", () => {
     layout.writeRows(heights);
     expect(publish).toHaveBeenCalledTimes(1);
     expect(read()?.widgetHeights).toEqual(heights);
-    // Newly measured rows belong to the next reload, not this admission.
     expect(layout.readRows()).toBeUndefined();
     const reloaded = createLayout();
     expect(reloaded.readRows()).toEqual(heights);

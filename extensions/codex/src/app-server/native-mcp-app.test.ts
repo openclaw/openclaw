@@ -97,7 +97,6 @@ function createFixture(
     request,
     getInstanceId: () => "client-1",
   } as unknown as CodexAppServerClient;
-  // These transport stubs are already admitted by the native connection owner.
   ownedClients.set(client, vi.fn());
   const prepare = createCodexNativeMcpAppResultDetailsPreparer({
     client,

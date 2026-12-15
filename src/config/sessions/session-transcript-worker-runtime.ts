@@ -102,7 +102,6 @@ export function isSessionHistoryWorkerCold(lane: SessionHistoryWorkerLane = hist
   return lane.pending === 0 && !lane.native;
 }
 
-/** Reuse normal reader custody; repeated warmups never refresh the idle deadline. */
 export async function prewarmSessionHistoryWorker(
   options: OpenClawAgentDatabaseOptions,
   lane: SessionHistoryWorkerLane = historyLane,
@@ -144,7 +143,6 @@ export async function prewarmSessionHistoryWorker(
   }
 }
 
-/** Single and batch reads synchronously retain the same lane-aware database owner. */
 export function retainSessionHistoryWorkerDatabase(
   options: SessionHistoryDatabaseTarget,
   lane: SessionHistoryWorkerLane = historyLane,
@@ -193,7 +191,6 @@ export function retainSessionHistoryWorkerDatabase(
       const preserveSourceArtifacts = isArtifactPreservingStateRead("agent", database.path);
       let inspectionIdentity: DatabaseFileIdentity | undefined;
       const hostEffects = new Set<Promise<WorkerTaskResponse>>();
-      /** Retain schema admission through reply processing without locking the consumer. */
       const readAdmissionOptions = {
         ...options,
         ...database,
@@ -259,7 +256,6 @@ export function retainSessionHistoryWorkerDatabase(
               return await runWithAgentDatabaseReadAdmissionTurn(
                 [readOptions.path],
                 () => {
-                  // The pool owns dispatch and host-response budgets after admission.
                   clearTimeout(timer);
                   return start(admissionSignal);
                 },
@@ -272,7 +268,6 @@ export function retainSessionHistoryWorkerDatabase(
               readRequest.aborters.delete(abort);
             }
           };
-          // First creation shares schema admission; pure reads never reserve the writer.
           return cold ? dispatchCold() : start(readRequest.signal);
         };
         try {
@@ -280,7 +275,6 @@ export function retainSessionHistoryWorkerDatabase(
             return runWithAgentDatabaseReadAdmissionTurn(
               [database.path],
               async () => {
-                // A preceding writer can renew this physical proof while admission waits.
                 const validation = preserveSourceArtifacts
                   ? undefined
                   : await captureOpenClawAgentDatabaseReadValidation(
@@ -439,7 +433,6 @@ export function retainSessionHistoryWorkerDatabase(
             ) {
               throw new Error("Session authority snapshot lost its admitted original source");
             }
-            // Physical revalidation belongs to the worker; this owner retains revocation custody.
           }
           // SAFETY: The pool pairs this reply with the exact prepared request above.
           const paired = received as SessionTranscriptWorkerValues[ReturnType<
@@ -451,7 +444,6 @@ export function retainSessionHistoryWorkerDatabase(
           }
           return value;
         } finally {
-          // Cancellation removes queued effects; accepted writes still retain settlement custody.
           await Promise.allSettled(hostEffects);
         }
       } finally {
@@ -472,7 +464,6 @@ export function retainSessionHistoryWorkerDatabase(
   }
 }
 
-/** Retain each selected reader for the operation. */
 export async function withSessionHistoryWorkerDatabases<T>(
   options: readonly SessionHistoryDatabaseTarget[],
   operation: (owners: readonly SessionHistoryWorkerDatabase[]) => Promise<T>,
@@ -491,7 +482,6 @@ export async function withSessionHistoryWorkerDatabases<T>(
   }
 }
 
-/** Single-target callers retain the same admission and revocation boundary. */
 export async function withSessionHistoryWorkerDatabase<T>(
   options: SessionHistoryDatabaseTarget,
   operation: (owner: SessionHistoryWorkerDatabase) => Promise<T>,
@@ -505,7 +495,6 @@ export async function withSessionHistoryWorkerDatabase<T>(
   }
 }
 
-/** Process-held sources exchange bounded pages without reopening their memory database. */
 export async function runProcessHeldHistoryTask(
   request: import("./session-history-types.js").ChatHistoryDisplayRequest,
   onRequest: NonNullable<WorkerTaskOptions<SessionHistoryWorkerInput>["onRequest"]>,

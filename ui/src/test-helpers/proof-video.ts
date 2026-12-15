@@ -95,7 +95,6 @@ export async function startProofRecording(
   };
   validateProofVideoCues(sidecar);
   const zero = performance.now();
-  // Native Chromium device scale comes from its launch flag; emulation pads recordings.
   const context = await browser.newContext({
     ...contextOptions,
     viewport,

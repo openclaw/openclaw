@@ -38,7 +38,6 @@ function matchesWindowsContext(a: NativeWindowsContext, b: NativeWindowsContext)
     )
   );
 }
-/** Descriptor/receipt are evidence, never permission to skip current OS admission. */
 async function readWindowsNativeGeneration(
   manifestPath: string,
 ): Promise<{ installation: WindowsInstallation; binding: ReturnType<typeof bindingSchema.parse> }> {
@@ -185,7 +184,6 @@ async function executableFor(
       ];
   for (const candidate of candidates) {
     try {
-      // Bind readable image admission to a descriptor as well as ancestry checks.
       const canonical = await ops.realpath(candidate);
       await ops.readFile(canonical, 256 * 1024 * 1024, false);
       return canonical;
@@ -202,8 +200,6 @@ export type WindowsHostProjection = {
   storeInstallRequests: ChromeStoreInstallRequest[];
   issues: string[];
 };
-// Invocation-local facts stay off the serialized status surface. The controller
-// consumes the C# observation, not diagnostic strings or inferred ownership.
 const managementObservations = new WeakMap<
   object,
   {
@@ -325,7 +321,6 @@ export async function installWindowsNativeHost(params: {
   requestStoreInstall?: boolean;
   signal?: AbortSignal;
 }): Promise<WindowsHostProjection> {
-  // No discovery retry or mode fallback after a started mutation, even for an older helper.
   const { response, origins, browserProfile } = await operate({
     ...params,
     action: "install",
@@ -377,7 +372,6 @@ export async function uninstallWindowsNativeHosts(
     manualRequired: false,
   };
 }
-/** Used only by the native CLI, behind frame validation and before config or keys. */
 export async function validateWindowsNativeContext(params: {
   manifestPath: string;
   launcherPath: string;

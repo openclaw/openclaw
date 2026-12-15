@@ -20,7 +20,6 @@ export type SessionNavigationEntry = Pick<SessionEntryBase, "id" | "parentId"> &
 
 type SessionParentEntry = Pick<SessionEntryBase, "id" | "parentId">;
 
-/** Physical replay traversal stops on unknown rows; budget exhaustion retains the current ID. */
 export function* walkSessionCurrentTurn(
   initialParentId: string | null,
   ancestorLimit: number,
@@ -54,7 +53,6 @@ export function resolveSessionCanonicalParentId(
   return currentId;
 }
 
-/** Opaque keep markers retain the same canonical ancestry as session replay. */
 export function resolveOpaqueSessionFirstKeptEntryId(params: {
   firstKeptEntryId: string;
   parentId: string | null;
@@ -101,7 +99,6 @@ export function resolveOpaqueSessionFirstKeptEntryId(params: {
   return params.fallbackParentId ?? undefined;
 }
 
-/** Normalize selected branch boundaries before choosing or hydrating model context. */
 export function normalizeSessionContextEntryBoundaries<T>(
   entries: readonly T[],
   navigation: readonly SessionTranscriptTreeNode<unknown>[],
@@ -148,7 +145,6 @@ export function normalizeSessionContextEntryBoundaries<T>(
   });
 }
 
-/** One navigation owner for runtime sessions and streaming transcript operations. */
 export class SessionEntryNavigation<T extends SessionNavigationEntry> {
   protected byId = new Map<string, T>();
   protected opaqueParentsById = new Map<string, string | null>();
@@ -177,7 +173,6 @@ export class SessionEntryNavigation<T extends SessionNavigationEntry> {
   }
 
   protected finishNavigation(): void {
-    // These are scan-local facts; retained managers only need the finished maps.
     this.latestResetId = undefined;
     this.resetDescendantIds.clear();
   }
@@ -336,7 +331,6 @@ export class SessionEntryNavigation<T extends SessionNavigationEntry> {
   }
 }
 
-/** Traverse the same selected ancestry for full entries and payload-free compaction facts. */
 export function readSessionEntryBranch<T>(
   fromId: string | null,
   read: (id: string) => { entry?: T; parentId: string | null },

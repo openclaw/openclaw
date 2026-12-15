@@ -43,7 +43,6 @@ export type SessionGoalManagementOperations = {
   };
 };
 
-/** Lend the existing executor connection; keep this private command outside the released SDK union. */
 export function bindSqliteWorkerBackend(
   input: { agentId: string },
   bound: SessionWorkerDatabaseBinding,

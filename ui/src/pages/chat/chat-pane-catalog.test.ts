@@ -422,7 +422,6 @@ describe("chat pane catalog", () => {
     pane.presented = true;
     await expect(pane.loadCatalogSession(key, true)).resolves.toBe(true);
     expect(pane.history.catalogCursor).toBe("cursor-2");
-    // A fresh presentation read must not invalidate the in-flight adopted-send owner.
     await pane.loadCatalogSession(key, false);
     continued.resolve({ sessionKey: "agent:main:continued" });
     await continuing;

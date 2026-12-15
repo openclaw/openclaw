@@ -7,7 +7,6 @@ import {
   type SessionMutationOperatorScope,
 } from "./session-method-scopes-base.js";
 
-/** Returns the exact Gateway/CLI scope for params-aware session mutations. */
 export function resolveDynamicSessionMutationRequiredScope(
   method: string,
   params?: unknown,
@@ -16,8 +15,6 @@ export function resolveDynamicSessionMutationRequiredScope(
     if (!validateSessionsDispatchParams(params)) {
       return "operator.write";
     }
-    // The dispatch owner checks explicit profiles against the live role and creator.
-    // Target-less configured defaults still require an administrator.
     return params.profileId !== undefined ||
       params.deviceId !== undefined ||
       params.autoDevice === true

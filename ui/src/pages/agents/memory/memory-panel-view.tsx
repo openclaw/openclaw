@@ -5,7 +5,6 @@ import { renderDreaming as Dreaming } from "./view.tsx";
 
 export function AgentMemoryView(props: { state: AgentMemoryState }) {
   const model = createMemo(() => props.state.view());
-  // Interrupted/confirmed receipts remain visible while a retired action is still pending.
   const diaryOutcome = () => latest(() => props.state.diaryOutcome());
   return (
     <>

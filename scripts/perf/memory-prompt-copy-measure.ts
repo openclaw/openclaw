@@ -1,14 +1,3 @@
-/**
- * Memory prompt owner costs: 40 synthetic plugins with 25 tools each, two memory
- * supplements and two async preparations. No Gateway or external I/O is used.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/memory-prompt-copy-measure.ts \
- *   --mode timing --iterations 3000 --owner-file .local/base-memory-state.ts
- * Omit --owner-file for current source. Alternate five base/candidate timing
- * pairs, then five separate allocation pairs; traced CPU is diagnostic only.
- * Counts mode --expect-copies 1 is the regression (base copies three arrays).
- * Acceptance: identical output, two fewer copying sorts, lower allocation and
- * non-adverse untraced CPU. This measures owner cost, not whole-Gateway latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

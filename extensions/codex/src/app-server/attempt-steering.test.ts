@@ -521,8 +521,6 @@ describe("Codex app-server steering queue", () => {
       expect(onQueueAccepted).toHaveBeenCalledExactlyOnceWith(false);
 
       finished.resolve(prepared);
-      // The queue subscribed before this await, so its resumed dispatch path
-      // runs before the assertion. Early cancellation alone is not this proof.
       await finished.promise;
       expect(request).not.toHaveBeenCalled();
       expect(onQueueAccepted).toHaveBeenCalledExactlyOnceWith(false);

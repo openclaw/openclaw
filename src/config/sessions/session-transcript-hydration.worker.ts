@@ -50,7 +50,6 @@ import {
 } from "./transcript-payload.js";
 export type { SessionTranscriptHydrationConsumer } from "./session-transcript-hydration-stream.js";
 
-/** Read the compaction owner's session facts inside the transcript's own read snapshot. */
 export function readSessionCompactionPreparation(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
   request: Pick<
@@ -76,7 +75,6 @@ export function readSessionCompactionPreparation(
   return { sessionTarget, entry, runtimeEntry, primaryConversation };
 }
 
-/** One task owns its snapshot through every consumed frame and native cleanup. */
 export async function streamSessionTranscriptHydration(
   request: Extract<SessionHistoryWorkerInput, { kind: "transcript-hydration" }>,
   consume: SessionTranscriptHydrationConsumer,
@@ -122,7 +120,6 @@ export async function streamSessionTranscriptHydration(
         beforeEventSeq: fence?.beforeRawSeq,
       });
       if (selected) {
-        // One binding keeps complete compaction windows below the parameter limit.
         source = source.where(
           "seq",
           "in",
@@ -136,7 +133,6 @@ export async function streamSessionTranscriptHydration(
             "Cold transcript preparation requires streamed host hydration",
           );
         }
-        // Some consumers accumulate decoded rows: admit their exact cohort in this snapshot.
         assertSqliteJsonlReadBudget(
           database.db,
           source.select(["event_json", "event_utf8_bytes"]).as("events"),
@@ -178,7 +174,6 @@ export async function streamSessionTranscriptHydration(
           parameter((value) => value.seq),
         ),
       );
-      // Compressed records are bounded; identity TEXT must retain native slicing for giant imports.
       const readCompressed = prepareSqliteQueryTakeFirstSync<number, { data: Uint8Array }>(
         database.db,
         (parameter) =>
@@ -267,12 +262,10 @@ export async function streamSessionTranscriptHydration(
           );
           return;
         }
-        // Budget initial slices before loading payloads; tiny events can share a bridge trip.
         const PAGE_BYTES = 4 * 1024 * 1024;
         const ROW_BYTES = 64;
         const METADATA_ROWS = PAGE_BYTES / ROW_BYTES;
         const initialRows = Math.floor(PAGE_BYTES / (SLICE_BYTES + ROW_BYTES));
-        // Short histories stay one trip; this first page fits even if every slice is full.
         const initial = executeSqliteQuerySync(
           database.db,
           (selected || request.afterSeq === undefined
@@ -303,7 +296,6 @@ export async function streamSessionTranscriptHydration(
                   .as("slice_bytes"),
               )
               .orderBy("seq", "asc")
-              // Empty events still cost bookkeeping and must not create an unbounded row array.
               .limit(METADATA_ROWS),
         );
         const readPage = prepareSqliteQuerySync<
@@ -326,7 +318,6 @@ export async function streamSessionTranscriptHydration(
         for (;;) {
           control.throwIfCancelled();
           const metadata = readMetadata(afterSeq).rows;
-          // Retain this bounded lookahead so large events do not repeatedly scan the same tail.
           for (let start = 0; start < metadata.length;) {
             let end = start + 1;
             let bytes = metadata[start]!.slice_bytes + ROW_BYTES;
@@ -367,7 +358,6 @@ export async function streamSessionTranscriptHydration(
             expectDefined(readCompressed(row.seq), "compressed transcript snapshot row").data;
           for (let offset = 1; ; offset += SLICE_BYTES) {
             control.throwIfCancelled();
-            // A shared subarray would clone the entire event or detach later slices on transfer.
             const owned =
               row.data === null
                 ? Uint8Array.from(initial.subarray(offset - 1, offset - 1 + SLICE_BYTES))

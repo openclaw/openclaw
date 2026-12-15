@@ -62,6 +62,18 @@ type ChannelRuntime = ReturnType<
   (typeof import("../plugins/runtime/runtime-channel.js"))["createRuntimeChannel"]
 >;
 
+const runDefaultSetupWizard: GatewayRequestContext["wizardRunner"] = async (...args) => {
+  const { runSetupWizard } = await import("../wizard/setup.js");
+  return runSetupWizard(...args);
+};
+
+const runDefaultChannelSetupWizard: GatewayRequestContext["channelWizardRunner"] = async (
+  ...args
+) => {
+  const { runChannelsSetupWizard } = await import("../commands/channels/add-wizard.js");
+  return runChannelsSetupWizard(...args);
+};
+
 export async function prepareGatewayKernelState(params: {
   bootstrap: GatewayBootstrap;
   scheduler: GatewayScheduler;
@@ -107,8 +119,6 @@ export async function prepareGatewayKernelState(params: {
   });
   const listGatewayStartupChannelPlugins = (registry = pluginRuntime.registry) =>
     listLoadedChannelPluginsForRegistry(registry);
-  // Policy can enable an already-approved node without restarting the Gateway.
-  // These owners allocate streams only when an authorized observation starts.
   const desktopSessionRegistry = createDesktopSessionRegistry();
   const nodeDesktopStreamBroker = (
     await startupTrace.measure(
@@ -136,9 +146,7 @@ export async function prepareGatewayKernelState(params: {
     hostDesktopService,
   });
   await startupTrace.measure("device-identity", () =>
-    loadOrCreateProcessDeviceIdentityAsync().catch(() => {
-      // Chat fingerprints are optional; admission owns the bounded unavailability warning.
-    }),
+    loadOrCreateProcessDeviceIdentityAsync().catch(() => {}),
   );
   await startupTrace.measure("device-pairing", () => readDevicePairingNodeSnapshot());
   const workerEnvironmentRuntime = workerEnvironmentStartup
@@ -169,7 +177,6 @@ export async function prepareGatewayKernelState(params: {
     handleWorkerBootstrapArtifactTransferRequest,
     handleNodeWorkspaceTransferRequest,
   } = workerEnvironmentRuntime;
-  // Assigned once approval managers exist; placement dispatch must not run before then.
   const workerDispatchAuthority = {
     revoke: (_params: { sessionId: string; sessionKeys: readonly string[] }): void => {
       throw new Error("Worker dispatch authority revocation is not ready");
@@ -214,7 +221,6 @@ export async function prepareGatewayKernelState(params: {
             nodeWorkerBundleRetention,
             getSessionChangeContext: () => pluginGatewayContext.current,
             persistAbandonedPartial: async (request) => {
-              // Placement runtime starts before chat state exists; callers run only after startup.
               const partial = connectionState.chatRunState.resolveBuffer(request.runId, {
                 final: true,
               });
@@ -380,7 +386,6 @@ export async function prepareGatewayKernelState(params: {
     required: null,
   });
   const initialHooksConfig = runtimeConfig.hooksConfig;
-  // Publish before startup prepares plugins and other host exec owners.
   publishHooksTokenEnvKey(initialHooksConfig);
   const initialHookClientIpConfig = resolveHookClientIpConfig(cfgAtStart);
 
@@ -389,7 +394,6 @@ export async function prepareGatewayKernelState(params: {
     scheduler,
     id: "auth/main",
   });
-  // Browser-origin attempts are throttled even when local CLI clients are exempt.
   const browserAuthRateLimiter = createGatewayAuthRateLimiter(
     {
       ...rateLimitConfig,
@@ -413,12 +417,6 @@ export async function prepareGatewayKernelState(params: {
   );
   const terminalLaunchPolicy = createTerminalLaunchPolicy(cfgAtStart);
 
-  const { runDefaultChannelSetupWizard, runDefaultSetupWizard } = await startupTrace.measure(
-    "gateway.wizard-imports",
-    () => import("./server-methods/wizard.js"),
-  );
-  const wizardRunner = opts.wizardRunner ?? runDefaultSetupWizard;
-  const channelWizardRunner = opts.channelWizardRunner ?? runDefaultChannelSetupWizard;
   const { wizardSessions, findRunningWizard, purgeWizardSession } = createWizardSessionTracker();
   const systemAgentSessions: GatewayRequestContext["systemAgentSessions"] = new Map();
 
@@ -446,8 +444,6 @@ export async function prepareGatewayKernelState(params: {
   const gatewayInstanceRuntimeRef: { current: GatewayInstanceRuntime | undefined } = {
     current: undefined,
   };
-  // Internal principals belong to this server generation and become usable only after bind.
-  // Closing flips this first so delayed channel work cannot enter a retired context.
 
   const { createChannelManager } = await startupTrace.measure(
     "gateway.channel-manager-import",
@@ -507,7 +503,6 @@ export async function prepareGatewayKernelState(params: {
   const watchNodeRequestHandler: {
     current?: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
   } = {};
-  // Preserve the operator-visible startup log order even though transport binds later.
   log.info("starting HTTP server...");
   const connectionState = await startupTrace.measure("runtime.state", () =>
     createGatewayConnectionState({
@@ -519,8 +514,6 @@ export async function prepareGatewayKernelState(params: {
     }),
   );
   const transportBridge = createGatewayTransportBridge();
-  // Inert until the Labs switch is on; the switch is reconciled after ready. Saved
-  // device-token bindings are read now, before any listener admits a connection.
   const openclawIdService = createOpenClawIdService({
     memberRolePresets: bootstrap.memberRolePresets,
     getConfig: () => getRuntimeConfig().gateway?.openclawId,
@@ -579,8 +572,6 @@ export async function prepareGatewayKernelState(params: {
     getPluginRouteRegistry: () => pluginRuntime.registry,
     isRequestRuntimeReady: () => startupState.dispatchReady,
     isStartupPluginRuntimeReady: () => startupState.sidecarsReady,
-    // Safe mode holds an account until breaker recovery, or until a manual channels.start
-    // brings it to ready (its routes are registered by then).
     isChannelAutostartSuppressed: () =>
       channelManager.getAutostartSuppression() !== null &&
       Object.values(channelManager.getRuntimeSnapshot().channelAccounts).some((accounts) =>
@@ -649,8 +640,8 @@ export async function prepareGatewayKernelState(params: {
     browserAuthRateLimiter,
     nodeReapprovalCoordinator,
     terminalLaunchPolicy,
-    wizardRunner,
-    channelWizardRunner,
+    wizardRunner: opts.wizardRunner ?? runDefaultSetupWizard,
+    channelWizardRunner: opts.channelWizardRunner ?? runDefaultChannelSetupWizard,
     wizardSessions,
     findRunningWizard,
     purgeWizardSession,

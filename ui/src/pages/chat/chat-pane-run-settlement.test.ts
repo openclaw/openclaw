@@ -103,7 +103,6 @@ describe("mounted pane run settlement", () => {
     expect(pane.state.chatRunId).toBe(runId);
     expect(container.querySelector(".chat-working-indicator")).not.toBeNull();
 
-    // History's terminal-persistence view can be active without an exact run set.
     const observation = sessions.observeRow({ key: running.key, agentId: "main" }, () => {});
     onTestFinished(observation.dispose);
     const reconcileDescriptor = observation.captureReconcile();
@@ -138,7 +137,6 @@ describe("mounted pane run settlement", () => {
     draw();
     expect(container.querySelector('[data-entry-id="managed-media-answer"]')).toBe(bubble);
     expect(container.querySelector(".chat-working-indicator")).toBeNull();
-    // Run duration belongs to the Worked summary; an answer without work shows none.
     expect(container.querySelector(".chat-turn-recap")).toBeNull();
   });
 

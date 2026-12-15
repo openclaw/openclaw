@@ -31,7 +31,6 @@ type ProviderEgressParams = { cfg?: OpenClawConfig; config?: OpenClawConfig; age
 const auth: Array<{ source?: string; apiKey?: string }> = [];
 const provider = "customacct";
 
-// Resolve real saved-account auth at each mocked provider's egress boundary.
 function withEgressAuth<T>(result: T) {
   return vi.fn(async (params: ProviderEgressParams) => {
     const { source, apiKey } = await resolveApiKeyForProviderCore({

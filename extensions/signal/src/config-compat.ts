@@ -1,5 +1,4 @@
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
-// Signal compatibility migration moves shipped flat transport config into account ownership.
 import type { ChannelDoctorConfigMutation } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -296,12 +295,8 @@ function nestedDefaultOwnsEffectiveTransport(entries: Record<string, unknown>[])
 
 function isDiscardedTransportEntry(entries: Record<string, unknown>[], index: number): boolean {
   if (isSignalTransportConfig(entries[0]?.transport)) {
-    // Canonical root transport owns the default account and must reserve its port;
-    // a nested default's retired endpoint fields are cleanup-only.
     return index === resolveNestedDefaultEntryIndex(entries);
   }
-  // Shipped account merging let accounts.default override legacy root transport fields.
-  // Do not probe a shadowed root endpoint while migrating that effective entry.
   return (
     index === 0 && (!hasRootSignalAccount(entries) || nestedDefaultOwnsEffectiveTransport(entries))
   );
@@ -338,8 +333,6 @@ export function clearLegacySignalTransportFieldsForAccount(params: {
       : undefined;
     const nestedDefault = nestedDefaultKey ? accounts?.[nestedDefaultKey] : undefined;
     if (isRecord(nestedDefault)) {
-      // Setup writes the implicit default transport at the channel root.
-      // Remove a nested copy so it cannot shadow the canonical write.
       clearLegacyTransportFields(nestedDefault);
       delete nestedDefault.transport;
     }
@@ -429,7 +422,6 @@ function prepareLegacySignalTransportMigration(cfg: OpenClawConfig):
   }
   const apiMode = signal.apiMode;
   const entries = [signal, ...Object.values(accounts).filter(isRecord)];
-  // A malformed explicit socket opt-in must never become an HTTP daemon during repair.
   if (
     entries.some(
       (entry) =>
@@ -612,12 +604,8 @@ export async function migrateLegacySignalTransportConfig(params: {
         return detected;
       } catch {
         if (resolveLegacyAutoStart(entry, signal)) {
-          // A gateway-owned daemon is normally offline while update has the service stopped.
-          // Preserve that explicit ownership instead of blocking migration on a live probe.
           return buildManagedNativeTransport(entry, signal);
         }
-        // Shipped auto mode could select either protocol at the same URL. Do not guess while the
-        // endpoint is down; the warning points to an explicit account-owned config replacement.
         return undefined;
       }
     }),

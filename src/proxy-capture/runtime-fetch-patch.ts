@@ -42,15 +42,11 @@ export function installDebugProxyGlobalFetchPatch(
     return;
   }
   uninstallDebugProxyGlobalFetchPatch(deps);
-  // Patch only once per target and keep the original fetch for deterministic
-  // teardown in tests and nested capture sessions.
   const fetchImpl = fetchTarget.fetch;
   const originalFetch = resolveDebugProxyFetchTransport(fetchImpl).bind(fetchTarget);
   const patchedFetch: typeof globalThis.fetch = async (input, init) => {
     const url = resolveUrlString(input);
     const normalizedInit = normalizeRequestInitHeadersForFetch(init);
-    // Retain admission before awaiting transport; a late result cannot join a
-    // replacement capture session or reopen a store closed during shutdown.
     const admission = resolveSessionCaptureOwner(sessionAdmission)?.admission;
     const admitted = Boolean(admission?.current);
     const request = typeof Request !== "undefined" && input instanceof Request ? input : undefined;

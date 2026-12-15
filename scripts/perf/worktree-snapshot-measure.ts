@@ -1,22 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-snapshot-measure.ts --iterations 2000
- * Add --base-file <saved-snapshot-inventory.ts> for the pinned base; alternate arms.
- * Real snapshot owner + worker context, synthetic trusted Git/effect host, 60,001 paths.
- * Measures JS CPU/exact V8 allocation, GC, and command counts. Output buffers are copied.
- * Native Git, SQLite admission, fsync, worker IPC and Gateway latency are excluded;
- * the sessions.delete dev-Gateway run supplies that proof. Tiny fixture directories
- * keep the real fsRoot and nested-marker checks; no actual checkout files are scanned.
- * Acceptance: same inventory/publication, fewer Git/capacity requests, no material
- * CPU/allocation regression. Natural GC only; unforced end heap is context.
- * --native-repo <synthetic-checkout> --temporary-root <owned-scratch> exercises
- * native Git against an existing fixture (including partial/APFS clones). It writes
- * refs/openclaw/snapshots/{clean-v1/,}fixture; use only a synthetic checkout.
- * Git maintenance and lazy fetch are disabled. Commit identity/dates are fixed.
- * Native acceptance: identical recoverable tree and HEAD, lower median/p95 owner wall and
- * CPU/allocation, no >20% regression; run A/A then five serial interleaved A/B pairs.
- * Phase timings are inclusive; native mode still excludes hydration, IPC, capacity,
- * registry writes and restoration, which require the service removal/restore proof.
- */
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";

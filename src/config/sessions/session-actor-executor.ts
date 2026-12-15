@@ -24,7 +24,6 @@ export type SessionActorExecutorGuards = {
   assertReadable(): void;
 };
 
-/** A backend settles commands and publishes complete state before returning. */
 export type SessionActorExecutor = {
   storage?: SessionActorStorage;
   snapshot(authority: SessionActorAuthority): SessionActorHotState | undefined;
@@ -48,7 +47,6 @@ type PhaseState = {
   uncertain: Extract<SessionActorOutcome<unknown>, { kind: "unknown" }>["error"] | undefined;
 };
 
-/** Shared admission, accepted-work drainage, and phase batching for every backend. */
 export function createSessionActorWithExecutor(params: {
   target: SessionActorTarget;
   lifetime: SessionActorLifetime;
@@ -93,8 +91,6 @@ export function createSessionActorWithExecutor(params: {
       phase?.pending.delete(promise);
     };
     void promise.then(settled, settled);
-    // Keep dispatch in this try and convert operation() throws to rejections:
-    // adoptRun restores cleanup custody on synchronous throws because no write has started.
     try {
       const work = executor.retain ? executor.retain(operation) : operation();
       void work.then(retained.resolve, retained.reject);

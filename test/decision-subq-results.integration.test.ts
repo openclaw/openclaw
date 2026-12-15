@@ -74,7 +74,6 @@ it.each(
     assert(outcome.status === "ok");
     expect(validateDecisionResult(batch, outcome.result)).toBe(true);
     expect(Object.hasOwn(outcome.result.answers, id)).toBe(true);
-    // JSON serialization must preserve reserved own keys in the returned result.
     const serialized = JSON.stringify(outcome.result);
     expect(validateDecisionResult(batch, JSON.parse(serialized))).toBe(true);
     expect(fetch).toHaveBeenCalledOnce();

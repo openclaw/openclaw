@@ -1,4 +1,3 @@
-// Verifies configured model selection uses manifest policy only in scoped contexts.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -160,7 +159,7 @@ describe("configured model manifest workspace scope", () => {
   it.each([
     ["openai/entry", "middle"],
     ["entry@", "entry@"],
-    ["/", undefined], // unresolvable primary: no implicit default model
+    ["/", undefined],
   ])("normalizes captured selection %s once", (primary, model) => {
     expectConfiguredModelRef({
       cfg: modelConfig({ primary }),

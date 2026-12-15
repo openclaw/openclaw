@@ -1,4 +1,3 @@
-// Withhold this run's terminal observations until Stop recovers from the Gateway's no-active-run answer.
 import { createServer } from "node:http";
 import path from "node:path";
 import { finished } from "node:stream/promises";
@@ -224,7 +223,6 @@ suite.define(() => {
             (payload.sessionId === undefined || payload.sessionId === capturedSessionId) &&
             (frame.event === "sessions.changed" || frame.event === "session.message")
           ) {
-            // Cleanup can trigger history before its terminal snapshot is published.
             return true;
           }
           if (payload.clientRunId === runId && payload.runId) {
@@ -305,7 +303,6 @@ suite.define(() => {
               server.onMessage((message) => {
                 const raw = message.toString();
                 const wireFrame: Frame = JSON.parse(raw);
-                // Withhold logical notifications without dropping wire compression baselines.
                 const projected =
                   wireFrame.type === "event" &&
                   (wireFrame.event === "sessions.changed" || wireFrame.event === "session.message")
@@ -329,7 +326,6 @@ suite.define(() => {
                 }
                 if (shouldWithholdNotification(frame)) {
                   dropped += 1;
-                  // Preserve the sequence so reconnect cannot repair the deliberately missed terminal event.
                   const replacement = JSON.stringify({
                     ...frame,
                     event: "tick",
@@ -371,8 +367,6 @@ suite.define(() => {
                     frame.ok === true &&
                     (hasTerminalDescriptor || hasPreStopTerminalHistory)
                   ) {
-                    // Even compact idle rows retire ownership without status or lastRunId.
-                    // Only history requested after Stop can prove recovery.
                     deferredDescriptors.push(deliver);
                   } else {
                     deliver();
@@ -394,7 +388,6 @@ suite.define(() => {
             await page.goto(url.href);
             await enterControlUiSession(page);
             await waitForControlUiGatewayReady(page);
-            // The dashboard pairs first. Only the durable device connection can own the chat.
             const logins = sent
               .filter((frame) => frame.method === "connect")
               .map(
@@ -431,7 +424,6 @@ suite.define(() => {
               hasActiveRun: true,
               status: "running",
             });
-            // Cursor deltas carry session identity in sessionInfo instead of the full snapshot envelope.
             const activeHistoryResponse = () =>
               received.find((frame) => {
                 const request = sent.find((entry) => entry.id === frame.id);

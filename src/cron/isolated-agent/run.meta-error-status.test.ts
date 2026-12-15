@@ -251,7 +251,6 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
               ],
             ]),
           );
-          // The parent spawns a collector, optionally collects it with the real tool, then ends NO_REPLY.
           harness.runWithModelFallbackMock.mockImplementationOnce(async () => {
             const run = createOperationalRunInstanceRef("cron-parent");
             mergeAcceptedSessionSpawnsForRun(run, [

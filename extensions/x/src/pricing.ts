@@ -1,9 +1,6 @@
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { findXUrls } from "./urls.js";
 
-// X pay-per-use rates, verified 2026-10-04:
-// https://docs.x.com/x-api/getting-started/pricing
-// Count expanded users and repeated resources conservatively, without UTC-day deduplication.
 export const X_POST_READ_MICRO_USD = 5_000;
 export const X_USER_READ_MICRO_USD = 10_000;
 const X_POST_EVENT_MICRO_USD = 5_000;

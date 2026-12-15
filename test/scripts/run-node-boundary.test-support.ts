@@ -40,7 +40,6 @@ afterEach(() => {
 
 export async function runNodeMain(params: RunNodeFixture = {}) {
   const overrides = {
-    // Imported script entry guards still observe the native invocation.
     argv: process.argv,
     env: params.env ?? process.env,
     cwd: () => params.cwd ?? process.cwd(),
@@ -73,8 +72,6 @@ export async function runNodeMain(params: RunNodeFixture = {}) {
     ) =>
       qaAuth.resolveQaCodexApiKeyEnvPatch({ ...options, readCodexApiKey: params.readCodexApiKey }),
   }));
-  // Refresh only the runner: service-publication and artifact-lock tests retain
-  // the real owner module instances they instrumented before calling this boundary.
   const runner = await importFreshModule<typeof import("../../scripts/run-node.mts")>(
     import.meta.url,
     `../../scripts/run-node.mts?boundary=${generation++}`,

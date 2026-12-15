@@ -1,13 +1,3 @@
-/**
- * Synthetic native lifecycle owner, including receipt production; no transport/production claim.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-lifecycle-rehome-measure.ts
- *   --output <fresh-directory> --baseline <commit> [--payload-bytes 524288]
- * Pins only the baseline deletion worker; unchanged dependencies are shared. Reversible samples
- * use the real outer transaction and roll back after receipt construction. A/A controls precede
- * five counterbalanced pairs; allocation is sampled separately, excluding native SQLite memory.
- * Acceptance: identical survivors and retained windows, no survivor CTE inside the candidate
- * writer, lower median/p95 hold, and no >20% CPU/allocation regression beyond A/A spread.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

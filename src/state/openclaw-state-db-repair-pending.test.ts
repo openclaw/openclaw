@@ -23,7 +23,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
-/** A current state database with a second connection standing in for the serving Gateway. */
 async function stateFixture() {
   const env = { OPENCLAW_STATE_DIR: tempDirs.make("state-repair-pending-") };
   const databasePath = openOpenClawStateDatabase({ env }).path;
@@ -33,7 +32,6 @@ async function stateFixture() {
   return { env, databasePath, gateway };
 }
 
-/** Bytes, mtime and inode of the store; the -shm index changes on every read, so only its inode. */
 function snapshotStore(databasePath: string) {
   const directory = path.dirname(databasePath);
   return [
@@ -158,7 +156,6 @@ describe("checkOpenClawStateDatabaseRepairPending", () => {
     reader.prepare("SELECT count(*) FROM sqlite_schema").get();
     const before = snapshotStore(databasePath);
 
-    // quick_check does not compare index keys with rows; neither does the quick repair.
     expect(decide(env)).toBe("none");
     expect(decide(env, "full")).toBe("work");
     expect(snapshotStore(databasePath)).toEqual(before);

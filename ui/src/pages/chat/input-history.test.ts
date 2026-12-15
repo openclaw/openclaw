@@ -123,7 +123,6 @@ it("bounds recall by users and refreshes only after leaving a round", async () =
     expect.objectContaining(pageRequest),
     { signal: expect.any(AbortSignal) },
   );
-  // Loading an older page must not change an active traversal's order.
   expect(press("ArrowUp")).toBe(false);
   expect(press("ArrowDown")).toBe(true);
   expect(state.chatMessage).toBe("Draft to retain");

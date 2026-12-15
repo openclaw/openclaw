@@ -71,8 +71,6 @@ async function detectSetupMigrationSource(
       };
     }
   } catch (error) {
-    // Detection is advisory; one failing provider must not prevent onboarding
-    // from offering other migration sources.
     ctx.logger.debug?.(
       `Migration provider ${provider.id} detection failed: ${formatErrorMessage(error)}`,
     );
@@ -101,8 +99,6 @@ export async function detectSetupMigrationSources(params: {
           `Migration discovery result retained, but plugin cleanup failed: ${formatErrorMessage(error)}`,
         );
       },
-      // Detection is advisory and only feeds the full import, which needs offline ownership.
-      // With a running Gateway, offer no detected sources; the memory step imports through it.
       onForeignOwner: async () => ({ detections: [], providerDescriptors: [] }),
     },
     async (providers) => {
@@ -203,7 +199,6 @@ export async function listSetupMigrationOptions(params: {
   return options;
 }
 
-/** Undefined means cancellation; unknown ids receive the same guidance as `openclaw migrate`. */
 function assertListedMigrationProvider(
   providerId: string | undefined,
   options: readonly SetupMigrationOption[],

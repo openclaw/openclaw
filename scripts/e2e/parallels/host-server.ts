@@ -1,4 +1,3 @@
-// Host Server script supports OpenClaw repository automation.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -58,9 +57,7 @@ function resolveInterfaceHostIp(): string {
         return address;
       }
     }
-  } catch {
-    // The configured network lookup above remains authoritative when interfaces are absent.
-  }
+  } catch {}
   return "";
 }
 

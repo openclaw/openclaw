@@ -239,7 +239,6 @@ describe("probeMediaFile", () => {
       "fd option unrecognized",
       "Unrecognized option 'fd'.\nError splitting the argument list: Option not found",
     ],
-    // ffprobe 4.4 (Ubuntu 22.04) and 5.x report the `-fd` option this way.
     ["fd option value rejected", "Failed to set value '0' for option 'fd': Option not found"],
   ])(
     "falls back to pipe input when older ffprobe lacks fd support (%s)",

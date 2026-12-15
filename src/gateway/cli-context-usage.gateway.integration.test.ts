@@ -81,7 +81,6 @@ it(
               };
               yield claudeStreamEvent({ type: "message_start", message: { id, usage } });
               yield claudeTextDelta("Progress " + index);
-              // Hold the terminal result until an already-connected subscriber has the new row.
               await expect
                 .poll(() => publishedTokens, { timeout: 3_000 })
                 .toBe(14 + cacheRead + turnOffset);
@@ -95,7 +94,6 @@ it(
                 },
               };
             }
-            // Late child and task-progress counters are not the parent’s refined final measurement.
             yield claudeStreamEvent({ type: "message_delta", usage: { output_tokens: 21 } });
             yield {
               type: "assistant",

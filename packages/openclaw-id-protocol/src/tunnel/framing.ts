@@ -1,4 +1,3 @@
-// Length-prefixed framing and HEAD/WebSocket message codecs (pure; no I/O).
 import { concatBytes, type Bytes } from "../bytes.js";
 import {
   FRAME_HEADER_BYTES,
@@ -8,10 +7,8 @@ import {
 } from "./constants.js";
 import type { HeaderPair, TunnelRequestHead, TunnelResponseHead, WsMessage } from "./types.js";
 
-/** Thrown for a framing or HEAD violation; the receiver resets the stream with `bad_request`. */
 export class TunnelProtocolError extends Error {}
 
-/** Prefixes `payload` with its 4-byte big-endian length. */
 export function encodeFrame(payload: Uint8Array, maxBytes = MAX_FRAME_BYTES): Bytes {
   if (payload.length > maxBytes) {
     throw new TunnelProtocolError(`frame of ${payload.length} bytes exceeds ${maxBytes}`);
@@ -22,17 +19,11 @@ export function encodeFrame(payload: Uint8Array, maxBytes = MAX_FRAME_BYTES): By
   return out;
 }
 
-/**
- * Incremental frame decoder for one stream direction. Feed received chunks with
- * `push`; it returns every complete frame. A length above `maxBytes` throws before
- * the payload is buffered.
- */
 export class FrameDecoder {
   private buffered: Bytes = new Uint8Array(0);
 
   constructor(private readonly maxBytes = MAX_FRAME_BYTES) {}
 
-  /** Appends a chunk and returns the frames it completed. */
   push(chunk: Uint8Array): Bytes[] {
     this.buffered = concatBytes(this.buffered, chunk);
     const frames: Bytes[] = [];
@@ -52,7 +43,6 @@ export class FrameDecoder {
     }
   }
 
-  /** True when a partial frame is buffered (a stream that finishes now is truncated). */
   get hasPartialFrame(): boolean {
     return this.buffered.length > 0;
   }
@@ -90,12 +80,10 @@ function parseJsonFrame(frame: Uint8Array): Record<string, unknown> {
 
 const METHOD_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
-/** Encodes a HEAD frame payload (JSON). */
 export function encodeHead(head: TunnelRequestHead | TunnelResponseHead): Bytes {
   return new TextEncoder().encode(JSON.stringify(head));
 }
 
-/** Parses and validates a client HEAD frame. Unknown fields are ignored for forward compatibility. */
 export function parseRequestHead(frame: Uint8Array): TunnelRequestHead {
   const head = parseJsonFrame(frame);
   if (typeof head.path !== "string" || !head.path.startsWith("/") || !isHeaderList(head.headers)) {
@@ -120,7 +108,6 @@ export function parseRequestHead(frame: Uint8Array): TunnelRequestHead {
   throw new TunnelProtocolError("HEAD kind must be http or ws");
 }
 
-/** Parses and validates a server HEAD frame. */
 export function parseResponseHead(frame: Uint8Array): TunnelResponseHead {
   const head = parseJsonFrame(frame);
   if (
@@ -145,7 +132,6 @@ export function parseResponseHead(frame: Uint8Array): TunnelResponseHead {
   return { status: head.status, headers };
 }
 
-/** Encodes a WebSocket message as a frame payload (opcode byte + data). */
 export function encodeWsMessage(message: WsMessage): Bytes {
   if (message.op === "close") {
     const reason = new TextEncoder().encode(message.reason);
@@ -161,7 +147,6 @@ export function encodeWsMessage(message: WsMessage): Bytes {
   return concatBytes(new Uint8Array([WS_OPCODE[message.op]]), message.data);
 }
 
-/** Decodes a WebSocket message frame payload. */
 export function decodeWsMessage(payload: Uint8Array): WsMessage {
   const op = payload[0];
   const data = payload.slice(1);

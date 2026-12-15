@@ -73,7 +73,6 @@ it("takes a ready worktree without paying injected 20-second template latency", 
     await clone(...args);
   });
   try {
-    // Session creation constructs its own service; maintenance owns a different instance.
     const sessionService = new ManagedWorktreeService({ env, getConfig: () => ({}) });
     const cold = await sessionService.create({
       repoRoot: repo,
@@ -88,7 +87,6 @@ it("takes a ready worktree without paying injected 20-second template latency", 
     const before = elapsed;
     const calls = vi.mocked(backend.cloneTemplate).mock.calls.length;
     const warm = await create("pool-warm");
-    // Logical time charges only backend latency; loaded-host Git time is not a latency gate.
     expect(elapsed - before).toBeLessThan(1_000);
     expect(backend.cloneTemplate).toHaveBeenCalledTimes(calls);
     expect(await git(warm.path, "status", "--porcelain")).toBe("");
@@ -97,7 +95,6 @@ it("takes a ready worktree without paying injected 20-second template latency", 
     );
     expect(await read(warm.path, "README.md")).toBe("base\n");
     expect(await git(warm.path, "symbolic-ref", "--short", "HEAD")).toBe(warm.branch);
-    // A slot is single-use. An empty pool immediately uses the existing checkout path.
     await create("pool-empty");
     expect(elapsed - before).toBe(20_000);
     await service.prewarm(requests.at(-1)!, {});

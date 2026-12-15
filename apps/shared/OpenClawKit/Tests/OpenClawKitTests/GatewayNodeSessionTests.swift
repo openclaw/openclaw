@@ -568,7 +568,7 @@ final class FakeGatewayWebSocketSession: WebSocketSessioning, GatewayTLSRouteMet
     private let helloSessionDefaults: [String: Any]?
     private let helloControlUiBasePath: String?
     private let helloDelayNanoseconds: UInt64
-    private let challenge: (delayNanoseconds: UInt64, nonce: String)
+    private var challenge: (delayNanoseconds: UInt64, nonce: String)
     private let challengeCapabilities: [String]
     private let connectError: [String: Any]?
     private let onConnectSent: (@Sendable () -> Void)?
@@ -602,6 +602,10 @@ final class FakeGatewayWebSocketSession: WebSocketSessioning, GatewayTLSRouteMet
         self.connectError = connectError
         self.effectiveTLSFingerprintSHA256 = effectiveTLSFingerprintSHA256
         self.onConnectSent = onConnectSent
+    }
+
+    func delayChallenge(nanoseconds: UInt64) {
+        self.lock.withLock { self.challenge.delayNanoseconds = nanoseconds }
     }
 
     func waitForTasks(count: Int) async {

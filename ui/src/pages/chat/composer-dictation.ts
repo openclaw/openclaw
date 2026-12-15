@@ -52,14 +52,12 @@ type ComposerDictationOwnerOptions = {
   onOpenDictationSettings?: () => void;
 };
 
-// Session admission must remain synchronous across user and media callbacks.
 export class ComposerDictationOwner extends EventTarget {
   private readonly playback = new GatewaySpeechPlayback();
   private phase: DictationPhase = "idle";
   private cancellationListeners: AbortController | null = null;
   private captureStart: object | undefined;
   private session: ComposerDictationSession | null = null;
-  // Created with the lazy capture module, before the first transcript exists.
   private commits: ComposerDictationCommits | undefined;
   private recovery?: RecoveryAttempt;
   private disposed = false;
@@ -84,7 +82,6 @@ export class ComposerDictationOwner extends EventTarget {
     return this.phase === "stopping";
   }
 
-  // Stop releases the microphone and typing lock before the final text arrives.
   get transcribing(): boolean {
     return Boolean(this.commits?.size);
   }
@@ -93,7 +90,6 @@ export class ComposerDictationOwner extends EventTarget {
     return this.phase !== "idle";
   }
 
-  /** Places a transcript in a draft; there is nothing to place before capture loads. */
   placeTranscript(
     ...args: Parameters<typeof placeComposerDictation>
   ): ReturnType<typeof placeComposerDictation> | undefined {
@@ -124,8 +120,6 @@ export class ComposerDictationOwner extends EventTarget {
     this.recovery?.controller?.act("dismiss");
   }
 
-  // Returns the stop promise so the confirming control can remain tied to the
-  // session that actually inserted text into the draft.
   async finishActive(): Promise<boolean> {
     return (await this.stop({ commit: true })) === true;
   }
@@ -149,8 +143,6 @@ export class ComposerDictationOwner extends EventTarget {
     if (this.phase !== "idle" || !this.canStart()) {
       return false;
     }
-    // Enter the session start path directly so capture, errors, partials and
-    // finalization stay canonical.
     this.setPhase("starting");
     void this.start();
     return true;
@@ -189,7 +181,6 @@ export class ComposerDictationOwner extends EventTarget {
       const recovering = Boolean(this.session?.recoveryRecordingId);
       const preservesText = keepFinal ? (this.session?.markGatewayDisconnected() ?? false) : false;
       void this.stop({ commit: keepFinal });
-      // Empty drains report through the session; retained text still needs this notice.
       if (keepFinal && preservesText && !recovering) {
         options.onError(t("chat.composer.dictationDisconnected"), {
           kind: "interrupted",
@@ -242,7 +233,6 @@ export class ComposerDictationOwner extends EventTarget {
     const { client, sessionKey, target, generation } = attempt;
     try {
       const pending = await target.list();
-      // Ordinary chat startup should not fetch the recovery chunk.
       if (!pending.length || this.recovery !== attempt) {
         return;
       }
@@ -275,9 +265,7 @@ export class ComposerDictationOwner extends EventTarget {
         generation,
         pending,
       );
-    } catch {
-      // The pending IDs remain durable for the next connection or page open.
-    }
+    } catch {}
   }
 
   cancel(preserveRecovery = false): void {
@@ -313,7 +301,6 @@ export class ComposerDictationOwner extends EventTarget {
       await this.stop({ commit: false });
       return;
     }
-    // Recording does not depend on window focus or page visibility; explicit controls stop it.
     const captureStart = {};
     this.captureStart = captureStart;
     this.setPhase("connecting");
@@ -325,7 +312,6 @@ export class ComposerDictationOwner extends EventTarget {
       "start",
     ];
     try {
-      // Preserve Safari playback activation before the lazy capture module loads.
       this.playback.prepare(client, () => this.cancel());
       const sessionKey = this.options.prepareSession
         ? await this.options.prepareSession()
@@ -420,8 +406,6 @@ export class ComposerDictationOwner extends EventTarget {
       void session.cancel(options.preserveRecovery).catch(() => undefined);
       return Promise.resolve(false);
     }
-    // Capture and typing unlock immediately. Stopped recordings retain ownership
-    // and commit in capture order, even when a later provider finishes first.
     const committed = this.commits!.add(session, async (lateTranscript) => {
       if (
         !lateTranscript ||

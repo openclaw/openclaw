@@ -276,6 +276,16 @@ describe("runDaemonRestart health checks", () => {
     vi.restoreAllMocks();
   });
 
+  it("refuses an explicit legacy profile name before uninstalling a Gateway", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    process.env.OPENCLAW_PROFILE = "work";
+    process.env.OPENCLAW_SYSTEMD_UNIT = "openclaw-work.service";
+    await expect(runDaemonUninstall({ json: true })).rejects.toMatchObject({
+      humanOutput: expect.stringContaining("cannot override OPENCLAW_SYSTEMD_UNIT"),
+    });
+    expect(runServiceUninstall).not.toHaveBeenCalled();
+  });
+
   it("re-bootstraps an installed LaunchAgent when start finds it not loaded", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     recoverInstalledLaunchAgent.mockResolvedValue({
@@ -526,7 +536,6 @@ describe("runDaemonRestart health checks", () => {
     gatewayProcessChecks.listeners(18789, process.env);
     gatewayProcessChecks.signal(4300, "SIGTERM", 18789, process.env);
     gatewayProcessChecks.signal(4400, "SIGTERM", 18789, process.env);
-    // Verified listeners win over the lock owner (pid 4200) when lsof can see them.
     gatewayProcessChecks.noSignal(4200, "SIGTERM", 18789, process.env);
     expect(appendGatewayLifecycleAuditLog).toHaveBeenCalledWith(expect.anything(), {
       interactive: false,

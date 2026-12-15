@@ -1,4 +1,3 @@
-// Observation only. One listener set per page lifetime; no application scheduling changes.
 export function installSameServiceBrowserProbe() {
   const nativeFrame = window.requestAnimationFrame.bind(window);
   const NativeSocket = window.WebSocket;
@@ -83,9 +82,7 @@ export function installSameServiceBrowserProbe() {
         let packet;
         try {
           packet = JSON.parse(data);
-        } catch {
-          /* Native send retains validation. */
-        }
+        } catch {}
         if (packet?.method === "sessions.messages.subscribe") {
           subscriptions.push({ at: performance.now(), params: packet.params });
         }
@@ -183,8 +180,6 @@ export function installSameServiceBrowserProbe() {
       });
     });
   };
-  // Send replaces its button before EventTiming delivery, so retain the trusted
-  // capture timestamp instead of relying on EventTiming's detached target.
   const onClick = (event) => {
     const pane = document.querySelector('openclaw-chat-pane[aria-hidden="false"]');
     if (!run || !(event.target instanceof Element) || !pane?.contains(event.target)) {
@@ -266,7 +261,6 @@ export function installSameServiceBrowserProbe() {
         }
       }
     }
-    // Compact preview is bounded by product presentation (three lines); no body/history copy.
     const index = preview ? latestMarker(preview.textContent ?? "") : null;
     const below =
       pane?.querySelector(".chat-scroll-to-bottom")?.getAttribute("data-visible") === "true";

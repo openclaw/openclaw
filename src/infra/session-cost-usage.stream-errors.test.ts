@@ -106,7 +106,6 @@ describe("session cost usage stream errors", () => {
     const appendedEntry = `${usageEntry("2026-07-06T12:01:00.000Z", 20)}\n`;
     const { armed, failed, run } = await failUsageStream(tempDir, sessionFile, appendedEntry);
     await run(async () => {
-      // A sub-quarter end needs transcript replay; aligned ranges read committed quarters only.
       const query = {
         config: {},
         agentId: "main",

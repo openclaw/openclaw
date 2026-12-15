@@ -278,7 +278,6 @@ it.each([false, true])(
         .get(initial.sessionId),
     ).toEqual({ session_key: changed ? scope.sessionKey : survivor });
     expect(await read(scope)).toBeUndefined();
-    // Repeating the lifecycle request finds no logical entry and does not scan survivors.
     await expect(deleteSessionEntryLifecycle(plan.deleteParams)).resolves.toMatchObject({
       deleted: false,
     });

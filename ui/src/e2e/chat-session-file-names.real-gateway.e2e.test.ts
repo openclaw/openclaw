@@ -1,4 +1,3 @@
-// Real Gateway uploads, managed reply media, transcript storage, and history; only inference is scripted.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -159,7 +158,6 @@ suite.define(() => {
         await pairControlUiPage(page, (args) => runGatewayCli(instance, args));
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         await waitForControlUiGatewayReady(page);
-        // Two clipboard pastes (browsers name both image.png) and one named file.
         await outboxComposerFor(page).fill(prompt);
         await pasteImage(page, "image.png", png(200, 40, 40));
         await pasteImage(page, "image.png", png(40, 40, 200));
@@ -174,7 +172,6 @@ suite.define(() => {
           .poll(() => outboxPaneFor(page).locator(".chat-attachment-thumb").count())
           .toBe(3);
         await sendOutboxMessage(page);
-        // The transcript live region briefly repeats the reply text; wait on the reply bubble.
         const reply = outboxPaneFor(page)
           .locator(".chat-group.assistant .chat-bubble")
           .filter({ hasText: "Here is the diagram." });
@@ -192,7 +189,6 @@ suite.define(() => {
           )
           .toBe(1);
 
-        // A tool result screenshot and remote/cross-origin media, stored as real transcript rows.
         const append = (message: Record<string, unknown>) =>
           appendTranscriptMessage(
             {
@@ -270,7 +266,6 @@ suite.define(() => {
         ];
         expect(await labels()).toEqual(expected);
         expect(JSON.stringify(await labels())).not.toContain("token=");
-        // Repeated names keep their text; only the muted position tells them apart.
         const duplicate = rows.nth(1);
         expect(await duplicate.locator(".workspace-desktop__stem").textContent()).toBe("image");
         expect(await duplicate.locator(".workspace-desktop__location").textContent()).toBe(
@@ -313,14 +308,25 @@ suite.define(() => {
         await page.getByRole("menuitemradio", { name: "Default" }).click();
         await expect.poll(labels).toEqual(expected);
 
-        // The second paste opens and downloads its own (blue) pixels under its real name.
         const lightbox = page.locator("openclaw-image-lightbox");
         const lightboxPixel = () =>
           lightbox
             .locator("img")
             .first()
             .evaluate(async (image: HTMLImageElement) => {
-              await image.decode();
+              const preview = image.src;
+              try {
+                await image.decode();
+              } catch (error) {
+                if (
+                  image.src === preview ||
+                  !(error instanceof DOMException) ||
+                  error.name !== "EncodingError"
+                ) {
+                  throw error;
+                }
+                await image.decode();
+              }
               const canvas = document.createElement("canvas");
               canvas.width = 1;
               canvas.height = 1;
@@ -371,8 +377,6 @@ suite.define(() => {
         await display.click();
         await page.getByRole("menuitemradio", { name: "List" }).click();
 
-        // Phone, fresh load: rows below the fold wait for their preview without offering
-        // Retry. Holding managed previews makes a tap land before the diagram's pixels arrive.
         let releasePreviews: () => void = () => {};
         const previewsHeld = new Promise<void>((resolve) => {
           releasePreviews = resolve;
@@ -390,7 +394,6 @@ suite.define(() => {
           .locator(":scope > [role=listitem]");
         const mobileRow = (name: string) =>
           mobileRows.filter({ has: page.getByRole("button", { name, exact: true }) });
-        // Only a failed row may offer Retry; loading rows and loadable images never do.
         const misplacedRetries = () =>
           mobileRows.evaluateAll((items) =>
             items
@@ -441,19 +444,16 @@ suite.define(() => {
         await page.unroute("**/api/chat/media/outgoing/**", holdPreview);
         await openMobileRow("Image (1 of 2)", SCREENSHOT);
 
-        // A stored image without bytes keeps its error; Retry asks again and reports the same failure.
         const missing = mobileRow("Image (2 of 2)");
         const missingReason = "Couldn’t load this image. Try again.";
         const missingError = missing.getByRole("button", { name: missingReason, exact: true });
         await missing.scrollIntoViewIfNeeded();
         await missingError.waitFor();
         await page.screenshot({ path: path.join(suite.artifactDir, "mobile-missing.png") });
-        // The reason is readable by tapping the row's error mark.
         await missingError.click();
         await page.getByRole("tooltip").filter({ hasText: missingReason }).waitFor();
         await page.screenshot({ path: path.join(suite.artifactDir, "mobile-missing-reason.png") });
         await page.keyboard.press("Escape");
-        // The failed row keeps a loadable row's height and leaves its name room.
         const rowHeight = async (name: string) =>
           Math.round((await mobileRow(name).boundingBox())!.height);
         const healthyHeight = await rowHeight("Image (1 of 2)");
@@ -463,8 +463,6 @@ suite.define(() => {
             .getByRole("button", { name: "Image (2 of 2)", exact: true })
             .boundingBox())!.width,
         ).toBeGreaterThan(200);
-        // Retry must start another load: the row passes through loading before failing again,
-        // and neither state moves the rows below it.
         const missingButton = missing.getByRole("button", { name: "Image (2 of 2)", exact: true });
         await missingButton.evaluate((button) => {
           const states: string[] = [];
@@ -505,7 +503,6 @@ suite.define(() => {
         await openMobileRow("release-diagram.png", DIAGRAM);
         await openMobileRow("Image (1 of 2)", SCREENSHOT);
 
-        // Wide: the same rows open, and the grid still reports the unavailable image.
         await page.setViewportSize({ width: 1280, height: 900 });
         await openFiles();
         await rows.nth(3).click();

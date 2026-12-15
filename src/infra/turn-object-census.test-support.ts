@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate } from "node:timers/promises";
+import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import {
   enableTurnObjectCensus,
   readTurnObjectCensus,
@@ -145,3 +146,22 @@ assert.deepEqual(
     { harness: undefined, trigger: "chat", outcome: "ok" },
   ],
 );
+
+async function finishReply(signalOwner: "upstream" | "operation") {
+  const upstreamAbortSignal = new AbortController().signal;
+  const operation = createReplyOperation({
+    sessionKey: `agent:main:${signalOwner}`,
+    sessionId: signalOwner,
+    resetTriggered: false,
+    upstreamAbortSignal,
+  });
+  const signal = signalOwner === "upstream" ? upstreamAbortSignal : operation.abortSignal;
+  const witness = new WeakRef(operation);
+  operation.complete();
+  await operation.ownerSettlement;
+  return { signal, witness };
+}
+
+const finishedReplies = await Promise.all([finishReply("upstream"), finishReply("operation")]);
+await collect(() => finishedReplies.every(({ witness }) => witness.deref() === undefined));
+assert.ok(finishedReplies.every(({ signal }) => !signal.aborted));

@@ -168,8 +168,6 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
               path.join(pluginRoot, "index.mjs"),
               `export { default } from ${JSON.stringify(ollamaUrl.href)};`,
             );
-            // A fresh child keeps the real provider and callers in one compiled graph;
-            // the normal request still budgets all preparation and execution at five seconds.
             const script = `
               import assert from "node:assert/strict";
               const { runIsolatedCompletion } = await import(${JSON.stringify(isolatedUrl.href)});
@@ -588,7 +586,6 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           expect(JSON.parse(sourceMessage!.content), name).toEqual({
             conversationLabelSource: source,
           });
-          // Neither a generated title nor a failed attempt moves the session in recents.
           expect(persisted?.updatedAt, name).toBe(entry.updatedAt);
           expect(persisted?.displayName, name).toBe(title ?? undefined);
           if (title === null) {

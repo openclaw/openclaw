@@ -1,6 +1,3 @@
-// A client-selected publisher must reach the outbound ClawHub request unchanged.
-// Search, the Gateway handlers, and the detail client are real.
-
 import { createServer } from "node:http";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
@@ -51,7 +48,6 @@ function searchPayload() {
         source: "clawhub",
         install: { kind: "clawhub", reference: `${ownerHandle}/${SLUG}` },
       })),
-      // An external source that names its own reference instead of a registry publisher.
       {
         score: 6100,
         slug: SLUG,
@@ -103,7 +99,6 @@ function fakeClawHub(input: string): Response {
   if (url.pathname === `/api/v1/skills/${SLUG}`) {
     const ownerHandle = url.searchParams.get("ownerHandle");
     if (!ownerHandle) {
-      // Real ClawHub refuses to guess a publisher instead of returning an arbitrary match.
       return Response.json(
         { code: "AMBIGUOUS_SKILL_SLUG", message: `Found multiple skills with the slug "${SLUG}"` },
         { status: 409 },
@@ -224,7 +219,6 @@ describe("ClawHub publisher identity across skills.search and skills.detail", ()
         `@wangchenyu8/${SLUG}`,
         `skills-sh:acme/tools/${SLUG}`,
       ]);
-      // Only the external row is install-only; the registry rows keep the review flow.
       expect(results.map((r) => r.installOnly)).toEqual([undefined, undefined, true]);
     },
   );
@@ -419,8 +413,6 @@ describe("ClawHub publisher identity across skills.search and skills.detail", ()
   });
 
   it("refuses external-source detail instead of reading a same-slug registry skill", async () => {
-    // Install keeps the external source, so a bare-slug read here would let an operator review
-    // one skill and install another. ClawHub has no source-qualified read endpoint yet.
     const { ok, error } = await callSkillsHandler("skills.detail", {
       slug: `skills-sh:openclaw/skills/${SLUG}`,
     });
@@ -442,7 +434,6 @@ describe("ClawHub publisher identity across skills.search and skills.detail", ()
     );
     try {
       const pending = callSkillsHandler("skills.search", { query: "test" });
-      // Credential lookup can await filesystem I/O before any retry timer exists.
       await awaitGateBeforeSettlement(
         fetchStarted.promise,
         pending,

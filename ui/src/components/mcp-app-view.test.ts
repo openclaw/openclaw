@@ -342,7 +342,6 @@ describe("mcp-app-view localization", () => {
     const first = sendText(bridge, "First request");
     await view.updateComplete;
     const dialog = confirmation(view);
-    // A second app click can refocus its frame while the first prompt is pending.
     frame.focus();
     expect(
       await bridge.messageHandler!({

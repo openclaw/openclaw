@@ -10,6 +10,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { registerAgentEventLifecycleRotationHandler } from "../../infra/agent-events.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { GOAL_CONTINUATION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
 import { shouldWake } from "../../sessions/owed.js";
 import { hasSessionControllerQueuedTurn } from "../../sessions/session-controller.context.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
@@ -146,7 +147,6 @@ function isGoalContinuationCurrent(
   );
 }
 
-/** Revalidates Codex placement at admission; built-in runs have no placement marker. */
 export async function isGoalContinuationPlacementCurrent(params: {
   continuation: GoalContinuation;
   agentId?: string;
@@ -201,7 +201,6 @@ function endedWithNothingPending(result: EmbeddedAgentRunResult): boolean {
 }
 
 function hasIndependentGoalSource(base: FollowupRun): boolean {
-  // A scheduled occurrence can work on the Goal, but the scheduler owns the next occurrence.
   return (
     !base.run.scheduledAutomation &&
     !base.run.internalEventExecution?.scheduledOrigin &&
@@ -218,13 +217,29 @@ function isSourceCurrent(params: TurnSource): boolean {
   );
 }
 
+export function hasQueuedGoalTurn(
+  decision: "complete" | "continue",
+  storePath: string,
+  identities: Iterable<string | undefined>,
+  agentId?: string,
+): boolean {
+  return hasSessionControllerQueuedTurn(
+    storePath,
+    identities,
+    agentId,
+    (input) =>
+      commandInputs.has(input) ||
+      (decision === "complete" && input.resolvingControl === "serialized"),
+  );
+}
+
 async function hasPendingWork(params: TurnSource): Promise<boolean> {
   const queued = () =>
-    hasSessionControllerQueuedTurn(
+    hasQueuedGoalTurn(
+      "continue",
       params.storePath,
       [params.sessionKey, params.expectedSession.sessionId],
       params.base.run.agentId,
-      (input) => commandInputs.has(input),
     );
   if (queued()) {
     return true;
@@ -268,11 +283,8 @@ function enqueueTranscriptSuccessor(
     expiredSkillAuthoringMessage:
       "Skill authoring requires a fresh user request after the previous turn settled.",
   });
-  // A session-event occurrence ends when it settles: the successor keeps only its own
-  // cancellation and the session's routed delivery, and owner authority moves to the live check.
   const sourceEvent = base.run.internalEventExecution;
   const sourceSignal = sourceEvent ? undefined : base.abortSignal;
-  // A plan check follows an answer that was already delivered, so it owes no answer of its own.
   let run: FollowupRun["run"] = successor.planFollowup
     ? { ...transcript.run, terminalReplyExpectation: "optional" }
     : transcript.run;
@@ -311,7 +323,6 @@ function enqueueTranscriptSuccessor(
     { storePath: params.storePath },
   );
   if (enqueued) {
-    // A later terminal handling failure of the source invalidates this queued candidate.
     runAfterReplyOperationClear(params.operation, () => {
       if (params.operation.result?.kind !== "completed") {
         cancellation.abort();
@@ -427,7 +438,7 @@ async function maybeContinueGoal(
     {
       prompt:
         "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete. If no work remains or nothing can advance, call update_goal instead of ending the turn without action.",
-      sourceTool: "session_goal_continue",
+      sourceTool: GOAL_CONTINUATION_SOURCE_TOOL,
       goalContinuation: continuation,
       planFollowup: undefined,
       summaryLine: "goal-continuation",
@@ -474,13 +485,20 @@ export async function deliverGoalCommandResult<T>(
   }
 }
 
-export async function resumeParkedGoal(sessionKey: string, runId: string): Promise<void> {
+export async function resumeParkedGoal(
+  sessionKey: string,
+  runIds: string | readonly string[],
+): Promise<void> {
   const parked = parkedGoals.get(sessionKey);
-  const settled = parked?.settled.get(runId);
+  const candidates = new Set(typeof runIds === "string" ? [runIds] : runIds);
+  const settled =
+    parked && [...parked.settled.values()].findLast((result) => candidates.has(result.runId));
   if (!parked || !settled) {
     return;
   }
-  parked.settled.delete(runId);
+  for (const runId of candidates) {
+    parked.settled.delete(runId);
+  }
   if (!settled.succeeded || !endedNormally(settled.result)) {
     return;
   }
@@ -496,7 +514,6 @@ export async function resumeParkedGoal(sessionKey: string, runId: string): Promi
   }
 }
 
-/** The same session lifecycle (an acknowledged compaction successor counts), not stopped. */
 function isPlanFollowupCurrent(followup: PlanFollowup, entry: SessionEntry | undefined): boolean {
   return Boolean(
     entry &&
@@ -505,7 +522,6 @@ function isPlanFollowupCurrent(followup: PlanFollowup, entry: SessionEntry | und
   );
 }
 
-/** Admission check for a queued automatic successor (Goal or plan); other turns pass. */
 export function isAutomaticSuccessorCurrent(
   queued: Pick<FollowupRun, "goalContinuation" | "planFollowup">,
   entry: SessionEntry | undefined,
@@ -516,16 +532,11 @@ export function isAutomaticSuccessorCurrent(
   return !queued.planFollowup || isPlanFollowupCurrent(queued.planFollowup, entry);
 }
 
-/**
- * The turn's answer is already delivered. When its run left a saved plan unfinished, queue one
- * follow-up turn that checks the remaining steps. The follow-up never queues another.
- */
 async function enqueuePlanFollowup(params: SettledTurnSource): Promise<boolean> {
   if (
     !params.result.unfinishedPlanSaved ||
     params.base.planFollowup ||
     params.result.meta.terminalReplyExpectation === "optional" ||
-    // An authored NO_REPLY ends the turn deliberately; it is not an answer to check after.
     params.result.meta.terminalReply?.disposition === "silent" ||
     !hasIndependentGoalSource(params.base) ||
     !endedNormally(params.result) ||
@@ -565,7 +576,6 @@ async function enqueuePlanFollowup(params: SettledTurnSource): Promise<boolean> 
   );
 }
 
-/** The next automatic turn after a completed one: the active Goal's continuation, else a plan check. */
 export function enqueueTurnSuccessor(
   params: SettledTurnSource & { goalActive: boolean },
 ): Promise<boolean> {

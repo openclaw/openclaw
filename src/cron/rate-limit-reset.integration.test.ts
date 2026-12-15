@@ -26,9 +26,6 @@ import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.j
 import { runCronSessionTurn } from "./session-run.js";
 import type { CronStoredJob } from "./types.js";
 
-// A provider's multi-day limit reaches cron as its reset time on both run paths, so the
-// scheduler can wait for it. Provider HTTP is loopback only.
-
 await Promise.all([
   import("../auto-reply/dispatch.js"),
   import("../auto-reply/reply/get-reply-from-config.runtime.js").then((runtime) =>
@@ -151,7 +148,6 @@ it.each(["session-target", "isolated"] as const)(
             });
           }
           expect(result.status).toBe("error");
-          // One provider request: a long limit is not retried within the run.
           expect(requests, result.error).toBe(1);
           expect(result.rateLimitResetAt).toBeGreaterThanOrEqual(startedAt + RESET_SECONDS * 1000);
           expect(result.rateLimitResetAt).toBeLessThanOrEqual(Date.now() + RESET_SECONDS * 1000);

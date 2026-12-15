@@ -51,9 +51,7 @@ import * as rowScope from "./session-row-scope.js";
 import { presentSessionRowTranscriptFields } from "./session-row-transcript-backfill.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
 
-/** Committed publications own invalidation; each admitted physical store is hydrated once. */
 export async function createSessionRowProjection(params: records.ProjectionOptions) {
-  // Publications may borrow startup admission; projection work retains its own authority.
   const inOwnerContext = AsyncLocalStorage.snapshot();
   const { env, profileCatalogPath, discoveryRead, subagents } =
     await prepareSessionRowTopologySources();
@@ -104,7 +102,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       : undefined,
   );
   let profileSharingRevision: object | undefined;
-  // Fence committed and reconciled membership, not its later copy into a display row.
   membership.onMembershipChange(() => {
     revisions.invalidate();
     revisions.invalidateDisclosure();
@@ -120,7 +117,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     hasWork: () => needsMaterialization(),
     refresh: () => refreshBatch(),
     needsYield: () => dirty.size > 0 || topologyDirty,
-    // Adopt published catalog reads without waiting for an in-flight renewal.
     idle: () => (catalog.isRefreshing ? yieldSessionListWork() : Promise.resolve()),
     runAsOwner: inOwnerContext,
   });
@@ -149,7 +145,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     prepareRegistry: () => registryRead.prepare(),
     invalidateChildren: childRows.invalidate,
   });
-  /** The page's exact facts read owns transcript fields; publish them with the row. */
   function publishTranscriptFacts(
     row: records.MaterializedRow,
     facts: records.RetainedSessionRowDatabaseFacts | undefined,
@@ -218,7 +213,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       childRows.remove(row);
       rowFacts.track(row, undefined);
       revisions.invalidate(true);
-      // A removed session leaves every authorization check behind.
       revisions.invalidateDisclosure();
       invalidateRowMembership(row);
       archive.markRelated(row);
@@ -228,7 +222,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       rows.delete(id);
       revisions.publishFacts(row);
       revisions.publishSelection(row, true);
-      // Cold dependents reselect only after the removed parent is absent from the inventory.
       archive.markRelated(row);
       if (row.entry && !byKey.has(`id:${row.entry.sessionId}`)) {
         placementFacts.forget(row.entry.sessionId);
@@ -262,7 +255,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     placementFacts.update(row, previous, (sessionId) =>
       [...(byKey.get(`id:${sessionId}`) ?? [])].flatMap((id) => rows.get(id) ?? []),
     );
-    // Index updates are synchronous; publish only after the accepted row is installed.
     revisions.replace(previous, row);
   }
   function acquireEntry(row: records.Row, storedEntry: records.Row["storedEntry"]) {
@@ -339,12 +331,10 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     publish(nextScope, read) {
       scope = nextScope;
       revisions.publishSelection();
-      // Topology and config changes during this read are picked up by a subsequent publication.
       topologyDirty = read.rerun;
       for (const change of read.touched.values()) {
         const live = matching({ ...change, key: change.sessionKey });
         if (live.length === 0) {
-          // The publication found no store to place it in; place it against the new stores.
           mark(change);
         }
         for (const row of live) {
@@ -376,7 +366,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     );
     const broad = "all" in change;
     if (change !== original) {
-      // The original broad fence reached compact membership as well as display rows.
       membership.invalidate(change);
     }
     if (broad && (change.scope === "config-presentation" || change.scope === "config-profiles")) {
@@ -387,28 +376,17 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     epoch++;
     const identityRevision = metadata.current.identityProjection?.revision;
     const catalogOnly = broad && change.scope === "catalog" && !change.factsInvalidated;
-    // Catalog adoption invalidates model facts only when its completed policy changes.
     const presentationOnly =
       !(catalogOnly && params.getModelCatalog) &&
       metadata.invalidate(change) &&
       !change.factsInvalidated;
     revisions.publishRuntimeChange(change);
     if (!presentationOnly || metadata.current.identityProjection?.revision !== identityRevision) {
-      // Complete entry publications let the accepted-row owner compare selection facts.
       const entryPublication = !broad && change.scope === "session-entry";
       revisions.invalidate(!catalogOnly && (!entryPublication || Boolean(change.factsInvalidated)));
-      // Recall re-authorizes against membership, visibility and selection facts. Transcript
-      // publications, writer-certified entry publications (decided by the row owner's access
-      // comparison in `replace()`) and turn progress on an existing lifecycle never change who
-      // may read a session. Membership has its own listener; entry writes stay certified. Every
-      // other publication can move authorization and keeps fencing recall.
       const facts = broad ? undefined : change.facts;
       const turnProgress =
         facts?.kind === "replacement" && !facts.lifecycleChanged && !change.factsInvalidated;
-      // Omitting `facts` is a metadata/liveness notification: the producer publishes no stored
-      // row fact, and the durable owner publishes its own certified entry change. `unchanged`
-      // makes the same statement in bound publications. Neither moves who may read a session;
-      // an unreadable `facts` getter still reports `factsInvalidated` and stays conservative.
       const livenessOnly =
         !broad && !change.factsInvalidated && (!("facts" in change) || facts?.kind === "unchanged");
       if (
@@ -430,7 +408,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       if (change.scope === "catalog" || change.scope === "config") {
         catalog.invalidate();
       }
-      // Renewal serves the old catalog until its replacement is adopted.
       if (!presentationOnly && (!catalogOnly || !params.getModelCatalog)) {
         archive.invalidateRows(
           change,
@@ -444,7 +421,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
           continue;
         }
         const id = records.identity(row);
-        // Runtime summary state does not change the entry-derived materialization.
         if (presentationOnly && row.facts) {
           row.facts.refreshActivitySummary(cfg);
         } else {
@@ -461,7 +437,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         },
       });
     }
-    // Dirty keys retain failed background work for the next reader.
     void ensureMaterialized().catch(() => {});
   }
   const { readSourceEntry, readChildLinks, pendingLinkedRows, readPreparedSpawnedBy } =
@@ -578,12 +553,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         return;
       }
       epoch++;
-      // Transcript-only refreshes publish presentation facts without fencing the sharing
-      // revision: disclosure, lifecycle, and owner changes invalidate through
-      // materialized/replace/remove/mark, and destructive transcript rewrites fence
-      // through the transcript owner's fence callback.
       records.invalidateDatabaseFacts(row, retained);
-      // Certified transcript facts refresh summaries and previews without replacing the row.
       if (retained && records.ready(row) && !dirty.has(id) && row.facts) {
         row.facts.refreshActivitySummary(cfg, retained);
         publishTranscriptFacts(row, retained);
@@ -594,7 +564,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       revisions.publishFacts(row);
       void ensureMaterialized().catch(() => {});
     },
-    // A transcript fence retires rows the worker already returned, so it must move disclosure too.
     fence: () => {
       revisions.invalidate();
       revisions.invalidateDisclosure();
@@ -778,7 +747,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         updatedAt: entry.updatedAt,
       });
       const current = currentRow();
-      // Re-adopted checkouts publish through the registry. Retain observations with no record.
       if (
         !observation.record &&
         current.retainedDatabaseFacts?.worktree === null &&
@@ -869,12 +837,10 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     get sharingRevision() {
       return disposed || topologyDirty ? undefined : revisions.sharing();
     },
-    /** Narrower than `sharingRevision`: moves only when who-may-read a session can change. */
     get disclosureRevision() {
       if (disposed || topologyDirty) {
         return undefined;
       }
-      // Display refreshes include renames; only the catalog's sharing facts fence Recall.
       const current = profiles.readUserProfileSharingRevision(profileCatalogPath);
       if (current !== profileSharingRevision) {
         profileSharingRevision = current;
@@ -887,7 +853,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         throw new Error("Session row topology changed; prepare current facts before reading");
       }
       return {
-        // Selection owns metadata; sharing separately fences every row publication.
         revision: revisions.selection(),
         cfg,
         policyConfig: getPolicyConfig(),

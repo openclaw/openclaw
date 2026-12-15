@@ -30,12 +30,10 @@ export type XaiToolAuthContext = {
 
 const XAI_SUBSCRIPTION_AUTH_QUERY: XaiToolAuthQuery = { credentialType: "oauth" };
 
-/** Grok OAuth signs in with the user's SuperGrok/X Premium subscription, not Console API credits. */
 export function hasXaiSubscriptionToolAuth(auth?: XaiToolAuthContext): boolean {
   return auth?.hasAuthForProvider?.(XAI_PROVIDER_ID, XAI_SUBSCRIPTION_AUTH_QUERY) === true;
 }
 
-/** Resolves only a Grok OAuth credential; configured keys, API-key profiles and env never substitute. */
 export async function resolveXaiSubscriptionToolApiKey(
   auth?: XaiToolAuthContext,
 ): Promise<string | undefined> {

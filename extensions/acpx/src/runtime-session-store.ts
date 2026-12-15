@@ -1,4 +1,3 @@
-/** Generation-bound persistence and process-lease metadata for ACPX resets. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
 import type {
@@ -83,9 +82,6 @@ export function captureGenerationRecord(
   generation: AcpxGeneration,
   record: NonNullable<AcpLoadedSessionRecord>,
 ): void {
-  // Closed history remains in the upstream store, not this live-owner cache.
-  // A close can settle before a turn's final checkpoint, so retain its fence
-  // until that physical record's admitted operations have finished.
   if (record.closed || generation.closedRecordIds.has(record.acpxRecordId)) {
     generation.records.delete(record.acpxRecordId);
   } else {
@@ -235,12 +231,9 @@ export function createResetAwareSessionStore(
     },
     async save(record: AcpSessionRecord): Promise<void> {
       const scope = acpxOperationScope.getStore();
-      // Keep the exact old record available for cleanup even when publication is fenced.
       if (scope) {
         captureGenerationRecord(scope.generation, record);
       }
-      // Different oneshot records can share a logical session key. Only writes
-      // to the same physical record conflict, including terminal reset markers.
       const resource = record.acpxRecordId;
       const sessionName = record.name;
       const freshSince = sessionName && freshMark(sessionName);
@@ -253,8 +246,6 @@ export function createResetAwareSessionStore(
           if (!retiredCloseRecord) {
             return;
           }
-          // A completed discard must survive restart, but only while the captured
-          // physical record still owns storage. Successor writes share this fence.
           const persisted = await baseStore.load(record.acpxRecordId);
           if (
             !persisted ||
@@ -303,8 +294,6 @@ export function createResetAwareSessionStore(
             const lifecycleRecord = adoptingLease
               ? {
                   ...record,
-                  // A reused legacy record can carry the previous wrapper PID. Clear
-                  // it before persisting the new lease so reconnect cannot claim it.
                   pid: undefined,
                   processId: undefined,
                   agentStartedAt: undefined,
@@ -313,8 +302,6 @@ export function createResetAwareSessionStore(
             recordToSave = withOpenClawLeaseSessionMetadata(
               {
                 ...lifecycleRecord,
-                // ACPX reconnects from the persisted command, so lease identity must
-                // remain in that reuse key until the session lifecycle is terminal.
                 agentCommand: renderAgentCommand(persistedCommand),
                 agentArgv: Array.isArray(persistedCommand) ? persistedCommand : undefined,
               },
@@ -339,8 +326,6 @@ export function createResetAwareSessionStore(
           freshSessionKeys.delete(sessionName);
         }
       };
-      // Reset successors and terminal old-record writes serialize only conflicting
-      // persistence. Ordinary close overlap retains ACPX's non-blocking semantics.
       const writes = pendingWrites.get(resource) ?? new Set<Promise<void>>();
       const previous = [...writes];
       const write =
@@ -358,7 +343,6 @@ export function createResetAwareSessionStore(
         }
       }
     },
-    // Snapshot cleanup without joining a blocked writer or consulting fresh-name markers.
     loadForClose: (sessionKey) => baseStore.load(sessionKey),
     isFresh: (sessionKey) => Boolean(freshMark(sessionKey.trim())),
     markFresh(sessionKey, invalidatedAcpSessionId) {

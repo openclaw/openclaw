@@ -96,8 +96,6 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
   const instanceId = placements.workspaceResultInstanceId();
   const active = new Map<string, string>();
   const sharedRequests = new Set<string>();
-  // A foreground retry and the recovery sweep can see the same durable request
-  // before either claims its workspace. Only one needs to run it.
   const beginSharedRequest = (id: string): Disposable | undefined => {
     if (active.has(id) || sharedRequests.has(id)) {
       return undefined;
@@ -442,7 +440,6 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
         return prepared;
       }
       row = prepared;
-      // The input is immutable; worker refresh must not retain a placement-admission hold.
       return await placements.withWorkspaceExclusion(
         row.session_id,
         async (assertCustody) =>

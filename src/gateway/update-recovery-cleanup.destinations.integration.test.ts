@@ -25,8 +25,6 @@ vi.mock("../infra/gateway-lock.js", async (original) => {
   };
 });
 
-// Observe a real retirement claim before changing its destination. The production
-// Gateway owner and worker still grant or refuse each following effect.
 vi.mock("../infra/sqlite-worker-operation-admission.js", async (original) => {
   const actual = await original<typeof import("../infra/sqlite-worker-operation-admission.js")>();
   return {
@@ -120,7 +118,6 @@ it.each(["write", "replace"] as const)(
               return;
             }
             if (change === "write") {
-              // A physical write between checks; this does not exercise a Gateway writer API.
               using database = new DatabaseSync(fixture.target.sqlitePath);
               database.exec(
                 "CREATE TABLE live_cleanup_write(value TEXT); INSERT INTO live_cleanup_write VALUES ('current owner')",

@@ -1,19 +1,3 @@
-/**
- * Synthetic trajectory owner lifetime/allocation audit (not Gateway traffic).
- * Run: node --expose-gc --import ./scripts/tsx.mjs
- *   scripts/perf/trajectory-preparation-retention.ts --state-dir <isolated-dir>
- *   --phase pending|flushed --mode survivors|allocation|timing --recorders 64
- * For a baseline overlay, set OPENCLAW_BENCH_BASELINE_DIR and preload
- * ./scripts/perf/worker-retained-heap-preload.ts after the TSX preload. Preserve
- * the changed modules at their repository-relative paths; use an empty overlay
- * for the candidate. Alternate variants for five process samples per mode.
- * Survivor samples follow three forced GCs with recorder handles still live.
- * Allocation mode includes collected objects. Only untraced timing-mode CPU/GC
- * is timing evidence; its window includes fixture work and GC notification drain.
- * A separate --trace-gc-nvp --phase flushed pass marks capture through forced
- * GC for promotion context. Sampling stacks include helper allocations: zero
- * sampled survivors is not exhaustive reachability proof.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -119,8 +103,6 @@ function trackInput(value: unknown) {
 }
 const expected = createHash("sha256");
 function recordPreparations() {
-  // A synchronous frame must return before GC; the module's await frame can
-  // otherwise keep its final loop-local fixture alive independently of the sink.
   for (const [index, recorder] of recorders.entries()) {
     const metadata = metadataFixture(index);
     trackInput(metadata);
@@ -177,7 +159,6 @@ function visit(
   inPayload = false,
   inBranding = false,
 ) {
-  // TSX reports the recordEvent arrow as anonymous; its source URL is stable.
   const owned = inOwner || node.callFrame.url === runtimeUrl;
   const payload = inPayload || (owned && node.callFrame.url === stringifyUrl);
   const branding =

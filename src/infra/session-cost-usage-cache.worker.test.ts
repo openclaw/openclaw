@@ -14,6 +14,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compression.js";
 import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { createWorkerPlacementSessionEvidenceResolver } from "../gateway/server-worker-placement-session-evidence.js";
 import { createWorkerSessionPlacementStore } from "../gateway/worker-environments/placement-store.js";
@@ -26,7 +27,11 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { collectNestedErrorCandidates } from "./error-graph-internal.js";
-import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
+import {
+  refreshCostUsageCacheForAgent,
+  USAGE_COST_REFRESH_BATCH_SIZE,
+} from "./session-cost-usage-aggregation.js";
+import { requestCostUsageCacheRefresh } from "./session-cost-usage-cache-runtime.js";
 import {
   acquireUsageLock,
   createUsageCacheWrite,
@@ -34,10 +39,21 @@ import {
 import * as usageCacheSqlite from "./session-cost-usage-cache.sqlite.js";
 import { readSessionCostUsageRollupRows } from "./session-cost-usage-cache.test-support.js";
 import { sessionCostUsageNotifications } from "./session-cost-usage-events.js";
+import {
+  createUsageCheckpoint,
+  createUsageRollupEntry,
+} from "./session-cost-usage-fixtures.test-support.js";
+import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
-import { openUsageCostRefreshFailures } from "./session-cost-usage-refresh-health.js";
+import * as refreshHealth from "./session-cost-usage-refresh-health.js";
+import {
+  decodeUsageCostRollupEnvelope,
+  USAGE_COST_UNPRICED_FINGERPRINT,
+} from "./session-cost-usage-rollup-codec.js";
+import { createSessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 import {
+  loadCostUsageSummary,
   loadCostUsageSummaryFromCache,
   loadSessionCostSummariesFromCache,
 } from "./session-cost-usage.js";
@@ -306,7 +322,6 @@ it("rebuilds corrupt report bodies only for the exact rejected metadata snapshot
     }
     expect(rejected.invalidRows).toHaveLength(1);
 
-    // A valid newer writer wins before the old report's rebuild request arrives.
     const newer = JSON.stringify({ ...JSON.parse(String(stored.value_json)), scannedAt: 999_999 });
     db.prepare(
       "UPDATE cache_entries SET value_json = ?, blob = ?, updated_at = updated_at + 1 WHERE scope = 'session-cost-usage-rollup-v3' AND key = ?",
@@ -416,7 +431,6 @@ it("leaves an empty usage store absent until a transcript needs a rollup", async
     expect(await refresh(agentId)).toBe("refreshed");
     expectFresh(await readSession(agentId, sessionFile), 10);
   });
-  // A cache-miss worker retains no database; runtime shutdown owns its retirement.
   await closeStateDatabaseForTest();
 });
 
@@ -562,6 +576,239 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
   });
 }, 30_000);
 
+it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doctor"] as const)(
+  "reports the survivor as incomplete when another transcript disappears (%s)",
+  async (mode) => {
+    const prefix = mode === "long" ? "界".repeat(73) : undefined;
+    await withOpenClawTestState({ scenario: "minimal", prefix }, async (state) => {
+      setRuntimeConfigSnapshot(config);
+      const agentId = "main";
+      const dir = state.sessionsDir(agentId);
+      const request = { agentId, config, storePath: path.join(dir, "sessions.json") };
+      const a = path.join(dir, "a.jsonl");
+      const b = path.join(dir, "b.jsonl");
+      await fs.mkdir(dir, { recursive: true });
+      await Promise.all([a, b].map((file) => fs.writeFile(file, usageLine("priced"))));
+      const published = vi.fn();
+      sessionCostUsageNotifications.onUpdated = published;
+      const slow = path.join(dir, "slow.jsonl");
+      const releaseSlow = createDeferred();
+      const slowStarted = createDeferred();
+      const details = mode === "details" || mode === "mixed" || mode === "timeout";
+      const selected = mode === "mixed" ? [path.join(dir, "absent.jsonl"), a, b] : [a, b];
+      if (mode === "timeout") {
+        await refresh(agentId, [b]);
+        selected.push(slow);
+      }
+      const queued = mode === "queued" || details;
+      using failureStore =
+        mode === "doctor" ? vi.spyOn(refreshHealth, "openUsageCostRefreshFailures") : undefined;
+      if (failureStore) {
+        const store = refreshHealth.openUsageCostRefreshFailures(state.env);
+        failureStore.mockReturnValue({
+          ...store,
+          register: async () => {
+            throw new Error("Doctor store unavailable");
+          },
+        });
+      }
+      const extra = queued || mode === "doctor" ? 0 : USAGE_COST_REFRESH_BATCH_SIZE - 1;
+      await Promise.all(
+        Array.from({ length: extra }, (_, i) =>
+          fs.writeFile(path.join(dir, `extra-${i}.jsonl`), usageLine("priced")),
+        ),
+      );
+      const options = { config, agentId, startMs: 0, endMs: Date.now() };
+      const scope = new AsyncWorkScope();
+      const entered = createDeferred();
+      const release = createDeferred();
+      let lost = a;
+      let chooseFromBatch = extra > 0;
+      const run = costRefreshLane.pool.run;
+      using scan = vi
+        .spyOn(costRefreshLane.pool, "run")
+        .mockImplementation((input, taskOptions) => {
+          const onRequest = taskOptions.onRequest;
+          if (!onRequest) {
+            return run(input, taskOptions);
+          }
+          return run(input, {
+            ...taskOptions,
+            onRequest: async (value, context) => {
+              if (isRecord(value) && value.kind === "refresh-session" && isRecord(value.input)) {
+                const file = value.input.sessionFile;
+                if (chooseFromBatch && typeof file === "string" && file !== b) {
+                  lost = file;
+                  chooseFromBatch = false;
+                }
+                if (file === lost) {
+                  entered.resolve();
+                  await release.promise;
+                  await fs.rm(lost);
+                } else if (value.input.sessionFile === slow) {
+                  slowStarted.resolve();
+                  await releaseSlow.promise;
+                }
+              }
+              return onRequest(value, context);
+            },
+          });
+        });
+      let held: Awaited<ReturnType<typeof acquireUsageLock>> | undefined;
+      const prepare = usageCacheSqlite.prepareSessionCostUsageRefreshLock;
+      using lockSpy =
+        mode === "busy"
+          ? vi.spyOn(usageCacheSqlite, "prepareSessionCostUsageRefreshLock")
+          : undefined;
+      if (lockSpy) {
+        lockSpy.mockImplementationOnce(prepare).mockImplementationOnce(async (...args) => {
+          held = await acquireUsageLock(agentId);
+          return prepare(...args);
+        });
+      }
+      try {
+        if (queued) {
+          scope.run(() =>
+            requestCostUsageCacheRefresh(
+              mode === "mixed" ? { ...request, sessionFiles: selected } : request,
+            ),
+          );
+          await entered.promise;
+          if (mode === "timeout") {
+            await fs.writeFile(slow, usageLine("pending"));
+            scope.run(() =>
+              requestCostUsageCacheRefresh({ ...request, sessionFiles: [slow], coalesce: true }),
+            );
+          } else if (mode !== "mixed") {
+            scope.run(() =>
+              requestCostUsageCacheRefresh({ ...request, sessionFiles: [b], coalesce: true }),
+            );
+          }
+        }
+        using timer = vi.spyOn(globalThis, "setTimeout");
+        const readSelected = () =>
+          loadSessionCostSummariesFromCache({
+            ...options,
+            sessions: selected.map((sessionFile) => ({ sessionFile })),
+            maxPublicationWaitMs: 10_000,
+          });
+        const aggregate =
+          mode === "timeout" ? scope.run(() => loadCostUsageSummaryFromCache(options)) : undefined;
+        const reading = details
+          ? mode === "timeout"
+            ? scope.run(readSelected)
+            : readSelected()
+          : queued
+            ? loadCostUsageSummaryFromCache(options)
+            : scope.run(() => loadCostUsageSummary(options));
+        try {
+          if (queued) {
+            await vi.waitFor(() =>
+              expect(
+                timer.mock.calls.filter(([, ms]) => ms !== undefined && ms > 5000 && ms <= 10000)
+                  .length,
+              ).toBeGreaterThanOrEqual(aggregate ? 2 : 1),
+            );
+          } else {
+            await awaitGateBeforeSettlement(entered.promise, reading, "Refresh skipped the file");
+          }
+        } finally {
+          release.resolve();
+        }
+        if (mode === "timeout") {
+          await awaitGateBeforeSettlement(
+            slowStarted.promise,
+            reading,
+            "Read skipped the pending session",
+          );
+        }
+        await expect(reading).resolves.toMatchObject({
+          ...(details
+            ? { summaries: selected.map((file) => (file === b ? { totalCost: 1 } : null)) }
+            : { totals: { totalCost: mode === "busy" ? extra : 1 + extra } }),
+          cacheStatus: { status: "partial" },
+        });
+        if (mode === "doctor") {
+          expect(published).toHaveBeenNthCalledWith(1, {
+            agentId,
+            usageUpdatedAt: expect.any(Number),
+          });
+          expect(published).toHaveBeenLastCalledWith(
+            expect.objectContaining({ usageRefreshFailed: true }),
+          );
+        }
+        if (mode === "busy") {
+          expect(held).toBeDefined();
+          expect(published).toHaveBeenLastCalledWith(
+            expect.objectContaining({ usageRefreshFailed: true }),
+          );
+          await held!.release();
+          held = undefined;
+        }
+        if (aggregate) {
+          await expect(aggregate).resolves.toMatchObject({
+            totals: { totalCost: 1 },
+            cacheStatus: { status: "partial" },
+          });
+        }
+        releaseSlow.resolve();
+        await scope.runWhenIdle(() => undefined);
+        if (mode === "busy") {
+          expect(readSessionCostUsageRollupRows(agentId)).toHaveLength(1 + extra);
+        }
+        await expect(loadCostUsageSummaryFromCache(options)).resolves.toMatchObject({
+          totals: { totalCost: mode === "timeout" ? 2 : 1 + extra },
+          cacheStatus: { status: "fresh" },
+        });
+        if (aggregate) {
+          const reread = await scope.run(readSelected);
+          expect(reread.summaries.map((summary) => summary?.totalCost ?? null)).toEqual([
+            null,
+            1,
+            1,
+          ]);
+          await scope.runWhenIdle(() => undefined);
+        }
+        if (mode === "mixed") {
+          const failures = await refreshHealth.openUsageCostRefreshFailures(state.env).entries();
+          expect(failures.map(({ value }) => value.sessionFile)).toEqual([a]);
+        }
+        if (mode === "direct" || mode === "long") {
+          expect(published).toHaveBeenLastCalledWith(
+            expect.objectContaining({ usageRefreshFailed: true }),
+          );
+          const failures = refreshHealth.openUsageCostRefreshFailures(state.env);
+          expect((await failures.entries()).map(({ value }) => value.sessionFile)).toEqual([lost]);
+          note.mockClear();
+          await maybeRepairLegacyRuntimeFiles(false, state.env);
+          expect(note).toHaveBeenCalledWith(expect.stringContaining(lost), "Usage cost cache");
+          await fs.appendFile(b, usageLine("later"));
+          await refresh(agentId, [b]);
+          expect(await failures.entries()).toHaveLength(1);
+          scan.mockRestore();
+          await fs.writeFile(lost, usageLine("restored"));
+          await refresh(agentId, [lost]);
+          expect(await failures.entries()).toEqual([]);
+          await expect(loadCostUsageSummaryFromCache(options)).resolves.toMatchObject({
+            totals: { totalCost: 3 + extra },
+            cacheStatus: { status: "fresh" },
+          });
+          expect(published).toHaveBeenLastCalledWith({
+            agentId,
+            usageUpdatedAt: expect.any(Number),
+          });
+        }
+      } finally {
+        release.resolve();
+        releaseSlow.resolve();
+        await held?.release();
+        await scope.drain();
+        await closeStateDatabaseForTest();
+      }
+    });
+  },
+);
+
 it.each([false, true])(
   "refreshes surviving queued transcripts and prunes a disappeared transcript (survivor: %s)",
   async (survives) => {
@@ -650,7 +897,153 @@ it("propagates an original host pricing error through exact report replay", asyn
       summaries: [{ totalTokens: 10 }],
     });
   });
-  // Close the pooled runtime before asserting every observed worker retired.
+  await closeStateDatabaseForTest();
+});
+
+it.each([false, true])(
+  "keeps the Doctor record until a lost compressed archive is readable again (sibling failure: %s)",
+  async (failWrite) => {
+    const { zstdCompressSync } = await import("node:zlib");
+    try {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const agentId = "archive-replacement";
+        const file = state.path("a.jsonl.reset.2026-09-18T01-00-00Z.zst");
+        const sibling = state.path("b.jsonl");
+        const publish = () => refresh(agentId, [file]);
+        const failures = refreshHealth.openUsageCostRefreshFailures(state.env);
+        await fs.writeFile(file, zstdCompressSync(usageLine("original")));
+        await publish();
+        await fs.writeFile(file, zstdCompressSync(usageLine("changed") + usageLine("second")));
+        {
+          const run = costRefreshLane.pool.run;
+          using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) =>
+            run(input, {
+              ...options,
+              onRequest: async (value, context) => {
+                if (
+                  isRecord(value) &&
+                  value.kind === "refresh-session" &&
+                  isRecord(value.input) &&
+                  value.input.sessionFile !== sibling
+                ) {
+                  await fs.rm(file);
+                }
+                return options.onRequest!(value, context);
+              },
+            }),
+          );
+          if (failWrite) {
+            await fs.writeFile(sibling, usageLine("sibling").repeat(4));
+            const failure = new Error("sibling write failed");
+            const held = holdRefreshWrites([agentId], { failure });
+            try {
+              held.gate(agentId).release.resolve();
+              await expect(refresh(agentId, [file, sibling])).rejects.toBe(failure);
+            } finally {
+              held.observer.mockRestore();
+            }
+            expect(await failures.entries()).toHaveLength(2);
+          } else {
+            await expect(publish()).rejects.toMatchObject({ sessionFiles: [file] });
+          }
+        }
+        if (failWrite) {
+          await refresh(agentId, [sibling]);
+        }
+        expect(await failures.entries()).toHaveLength(1);
+        for (const replacement of ["", "invalid frame"]) {
+          await fs.writeFile(file, replacement);
+          await publish();
+          expect(await failures.entries()).toHaveLength(1);
+          await expect(readSession(agentId, file)).resolves.toMatchObject({
+            summaries: [{ totalCost: 1 }],
+          });
+        }
+        await fs.writeFile(file, zstdCompressSync(usageLine("recovered") + usageLine("second")));
+        await publish();
+        expect(await failures.entries()).toEqual([]);
+        await expect(readSession(agentId, file)).resolves.toMatchObject({
+          summaries: [{ totalCost: 2 }],
+        });
+      });
+    } finally {
+      await closeStateDatabaseForTest();
+    }
+  },
+);
+
+it("rechecks a projected zero for an empty compressed archive", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "main";
+    const dir = state.sessionsDir(agentId);
+    const file = path.join(dir, "a.jsonl.reset.2026-09-18T01-00-00.000Z.zst");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(file, "");
+    const stat = await fs.stat(file);
+    const key = resolveSessionArchiveReadPath(file, stat);
+    const entry = createUsageRollupEntry(createSessionUsageRollupData(), {
+      pricingFingerprint: USAGE_COST_UNPRICED_FINGERPRINT,
+      checkpoint: { ...createUsageCheckpoint(0, stat.mtimeMs, stat.ino), device: stat.dev },
+      parsedRecords: 0,
+      countedRecords: 0,
+    });
+    const { valueJson, blob } = partitionUsageCostRollup(entry);
+    {
+      await using lock = await acquireUsageLock(agentId);
+      expect(
+        await lock.writeRollup([createUsageCacheWrite(key, valueJson, entry.scannedAt, blob)]),
+      ).toBe(true);
+    }
+    await refresh(agentId);
+    const [row] = readSessionCostUsageRollupRows(agentId);
+    expect(decodeUsageCostRollupEnvelope(row!.valueJson)?.checkpoint).toMatchObject({
+      undecodable: 1,
+    });
+  });
+  await closeStateDatabaseForTest();
+});
+
+it("retires prior archive rollup warnings on retry and readable replacement", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { zstdCompressSync } = await import("node:zlib");
+    const agentId = "archive-retry";
+    const file = state.path("a.jsonl.reset.2026-09-18T01-00-00Z.zst");
+    const publish = () => refresh(agentId, [file]);
+    const failures = refreshHealth.openUsageCostRefreshFailures(state.env);
+    const { databasePath } = prepareUsageCostWorker({ config, agentId }).location;
+    await fs.writeFile(file, zstdCompressSync(usageLine("original")));
+    const sessionFile = resolveSessionArchiveReadPath(
+      file,
+      await fs.stat(file),
+      state.path("prior", "session-archive-read-cache"),
+    );
+    const prior = { agentId, sessionFile, failedAt: 1, reason: "write failed" };
+    const otherKey = JSON.stringify([state.path("other.sqlite"), sessionFile]);
+    await failures.register(otherKey, prior);
+    for (let i = 0; i < 254; i++) {
+      const unrelated =
+        i === 0 ? sessionFile + "-unrelated.jsonl" : state.path(`unrelated-${i}.jsonl`);
+      await failures.register(JSON.stringify([databasePath, unrelated]), {
+        ...prior,
+        sessionFile: unrelated,
+      });
+    }
+    const original = await failures.entries();
+    const priorKey = JSON.stringify([databasePath, sessionFile]);
+    await failures.register(priorKey, prior);
+    {
+      const failure = new Error("retry failed");
+      const held = holdRefreshWrites([agentId], { failure });
+      using _ = held.observer;
+      held.gate(agentId).release.resolve();
+      await expect(publish()).rejects.toBe(failure);
+    }
+    expect(await failures.lookup(priorKey)).toMatchObject({ agentId, sessionFile: file });
+    expect(await failures.entries()).toHaveLength(256);
+    await fs.writeFile(file, zstdCompressSync(usageLine("new") + usageLine("second")));
+    await publish();
+    expect(await failures.entries()).toEqual(original);
+  });
   await closeStateDatabaseForTest();
 });
 
@@ -681,7 +1074,7 @@ it("records failed rollups and clears health after retry", async () => {
         usageRefreshFailed: true,
       });
     }
-    const failures = await openUsageCostRefreshFailures(state.env).entries();
+    const failures = await refreshHealth.openUsageCostRefreshFailures(state.env).entries();
     expect(failures.map(({ value }) => value)).toMatchObject(
       failedFiles.map((sessionFile) => ({ agentId, sessionFile, failedAt: expect.any(Number) })),
     );
@@ -698,12 +1091,11 @@ it("records failed rollups and clears health after retry", async () => {
     await refreshFailed();
     expect(published).toHaveBeenCalledTimes(2);
     expect(published).toHaveBeenLastCalledWith({ agentId, usageUpdatedAt: expect.any(Number) });
-    expect(await openUsageCostRefreshFailures(state.env).entries()).toEqual([]);
+    expect(await refreshHealth.openUsageCostRefreshFailures(state.env).entries()).toEqual([]);
     note.mockClear();
     await maybeRepairLegacyRuntimeFiles(false, state.env);
     expect(note.mock.calls.filter(([, title]) => title === "Usage cost cache")).toEqual([]);
   });
-  // A cache-miss worker retains no database; runtime shutdown owns its retirement.
   await closeStateDatabaseForTest();
 });
 

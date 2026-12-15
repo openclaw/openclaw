@@ -436,7 +436,6 @@ describe.each([
 
   beforeEach(async () => {
     vi.spyOn(control, "runNativeSection");
-    // Each command must start cold, including Vitest's separate mock-module cache.
     vi.resetModules();
     loaded.clear();
     holdImport = false;
