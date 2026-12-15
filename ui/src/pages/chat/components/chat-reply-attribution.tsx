@@ -48,7 +48,10 @@ export function ReplyLineView(props: {
         class={[
           "chat-reply-attribution",
           `chat-reply-attribution--${props.inline ? "inline" : "reply"}`,
-          { "chat-reply-attribution--pending": props.line.state === "reserved" },
+          {
+            "chat-reply-attribution--pending": props.line.state === "reserved",
+            "chat-reply-attribution--external": props.line.state === "external",
+          },
         ]}
         aria-hidden={props.line.state === "reserved" ? "true" : undefined}
       >
