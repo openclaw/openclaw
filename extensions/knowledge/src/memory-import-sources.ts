@@ -109,6 +109,12 @@ export function dailyNoteClaims(
               return validSourceDate(instant) && Date.parse(instant) === Date.parse(value);
             });
           }
+          const midnightBound =
+            (field === "valid_from" || field === "expires_at") &&
+            /T00:00:00(?:\.0+)?Z$/u.test(value);
+          if (!midnightBound && !text.includes(value.slice(11, 16))) {
+            return false;
+          }
         }
         if (statesNoteDay(text, day)) {
           return true;
@@ -116,6 +122,7 @@ export function dailyNoteClaims(
       }
       return (
         field === "occurred_at" &&
+        value === day &&
         learning.excerpt.split(/\r?\n/u).some((line) => {
           const entry = line.trim().replace(/\s+/gu, " ");
           return (

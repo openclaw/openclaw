@@ -273,15 +273,16 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
     { kind: "event", text: "The handover took place.", occurred_at: "2026-11-09" },
     { kind: "event", text: "The courier arrived.", occurred_at: "2026-11-09" },
   ];
-  const excerpt = items
-    .map((item, i) =>
-      i === 2
-        ? "2026-11-09: " + item.text
-        : i === 3
-          ? "The courier arrived on 2026-11-08."
-          : item.text,
-    )
-    .join("\n");
+  const excerpt =
+    items
+      .map((item, i) =>
+        i === 2
+          ? "2026-11-09: " + item.text
+          : i === 3
+            ? "The courier arrived on 2026-11-08."
+            : item.text,
+      )
+      .join("\n") + "\nThe courier arrived on 2026-11-07.";
   await mkdir(path.join(workspace, "memory"), { recursive: true });
   await writeFile(path.join(workspace, note), excerpt);
   const check = { operation: "check", files: [{ path: note }] };
@@ -295,7 +296,7 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
       work.observe({ completed: [], readPage: page }),
     );
   };
-  const submit = async (batch = items) => {
+  const submit = async (batch = items, passage = excerpt) => {
     const read = start();
     const inventory = await f.tool(progress, check);
     expect(inventory.completed).toEqual([]);
@@ -308,24 +309,25 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
       operation: "complete",
       file: inventory.files[0],
       readReceipt,
-      result: { excerpt, items: batch },
+      result: { excerpt: passage, items: batch },
     });
   };
   expect(await submit()).toMatchObject({ saved: 3, completed: [], unresolvedDate: true });
   expect(await submit(items.slice(0, 3))).toMatchObject({ completed: [], unresolvedDate: true });
+  const other = { ...items[3]!, occurred_at: "2026-11-07" };
+  expect(await submit([other], "The courier arrived on 2026-11-07.")).toMatchObject({
+    saved: 1,
+    completed: [],
+    unresolvedDate: true,
+  });
   items[3]!.occurred_at = "2026-11-08";
   expect(await submit()).toMatchObject({ saved: 1, alreadyKnown: 3, completed: [note] });
   const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
-  expect(hits).toHaveLength(4);
+  expect(hits).toHaveLength(5);
   const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
-  expect(
-    Object.fromEntries(details.map(({ body, occurredAt }) => [body.trim(), occurredAt])),
-  ).toEqual({
-    [items[0]!.text]: "2025-04-27",
-    [items[1]!.text]: "2025-09",
-    [items[2]!.text]: "2026-11-09",
-    [items[3]!.text]: "2026-11-08",
-  });
+  expect(details.map((detail) => detail.occurredAt)).toEqual(
+    expect.arrayContaining(["2025-04-27", "2025-09", "2026-11-09", "2026-11-08", "2026-11-07"]),
+  );
 });
 
 it("keeps a completion authored alongside the last page pending until a later response uses its receipt", async () => {

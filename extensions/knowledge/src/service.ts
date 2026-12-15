@@ -484,12 +484,16 @@ export function createKnowledgeService(
                     };
                   }
                 }
-                const prior =
-                  typeof checkpoint === "object" &&
-                  (!sourceHash || !checkpoint.sourceHash || checkpoint.sourceHash === sourceHash)
-                    ? checkpoint.pendingDates
-                    : undefined;
-                const pending = new Set(prior);
+                const pendingKey = key(path + ":pending-dates");
+                const prior = path.startsWith("memory/")
+                  ? await progress.lookup(pendingKey)
+                  : undefined;
+                const pending = new Set(
+                  typeof prior === "object" &&
+                    (!sourceHash || !prior.sourceHash || prior.sourceHash === sourceHash)
+                    ? prior.pendingDates
+                    : [],
+                );
                 let counts;
                 if (learning) {
                   const checked = dailyNoteClaims(path, learning);
@@ -516,7 +520,11 @@ export function createKnowledgeService(
                   if (pending.size || checked.items.length !== learning.items.length) {
                     for (const item of learning.items) {
                       const id = publicationRequestId(
-                        canonical([item.kind, item.text.trim().replace(/\s+/gu, " ")]),
+                        canonical([
+                          learning.excerpt,
+                          item.kind,
+                          item.text.trim().replace(/\s+/gu, " "),
+                        ]),
                       );
                       if (checked.items.includes(item)) {
                         pending.delete(id);
@@ -527,19 +535,19 @@ export function createKnowledgeService(
                   }
                 }
                 if (pending.size) {
-                  await progress.register(sourceKey, { sourceHash, pendingDates: [...pending] });
+                  await progress.register(pendingKey, { sourceHash, pendingDates: [...pending] });
                   return {
                     completed: [],
                     ...counts,
                     unresolvedDate: true as const,
                     nextAction:
-                      "Some items are still pending. Read the file again and resubmit the same claims with corrected dates. Omit dates based only on the filename.",
+                      "Some items are still pending. Read the file again and resubmit the same passages and claims with corrected dates. Omit dates based only on the filename.",
                   };
                 }
+                if (prior) {
+                  await progress.delete(pendingKey);
+                }
                 if (finishing.operation === "save") {
-                  if (prior) {
-                    await progress.delete(sourceKey);
-                  }
                   return { completed: [], ...counts };
                 }
                 await progress.register(sourceKey, finishing.file.sha256);
