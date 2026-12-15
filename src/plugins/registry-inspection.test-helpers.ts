@@ -68,6 +68,7 @@ export function createInspectionFixture(options?: {
   Object.defineProperty(globalThis, key, { value: state, configurable: true });
   const plugin = writePlugin({
     id,
+    activation: { onStartup: true },
     registration: `const { DatabaseSync } = require("node:sqlite");
     const state = globalThis[${JSON.stringify(key)}];
     const database = new DatabaseSync(":memory:");

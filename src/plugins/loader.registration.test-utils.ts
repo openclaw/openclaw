@@ -245,6 +245,7 @@ describe("loadOpenClawPlugins", () => {
     const plugin = writePlugin({
       id: "failing-side-effects",
       filename: "failing-side-effects.cjs",
+      activation: { onStartup: true },
       registration: `api.registerHook(
         "gateway:startup",
         (event) => {

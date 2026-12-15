@@ -181,8 +181,23 @@ describe("standalone plugin file startup intent", () => {
       warns: false,
     },
     { name: "listed in load.paths only", plugins: {}, warns: false },
-  ])("$name: warns $warns", ({ plugins, activation, warns }) => {
-    const file = candidate("config", activation ? { activation } : {}, "tool-policy");
+    {
+      name: "selected memory slot",
+      plugins: { ...enabled, slots: { memory: "tool-policy" } },
+      warns: false,
+    },
+    {
+      name: "owner of the selected context engine slot",
+      plugins: { ...enabled, slots: { contextEngine: "policy-engine" } },
+      contextEngineIds: ["policy-engine"],
+      warns: false,
+    },
+  ])("$name: warns $warns", ({ plugins, activation, contextEngineIds, warns }) => {
+    const manifest = {
+      ...(activation ? { activation } : {}),
+      ...(contextEngineIds ? { kind: "context-engine", contextEngineIds } : {}),
+    };
+    const file = candidate("config", manifest, "tool-policy");
     fs.writeFileSync(file.source, "export default { register() {} };", "utf-8");
 
     const registry = loadPluginManifestRegistryCore({

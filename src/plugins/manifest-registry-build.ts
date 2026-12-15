@@ -13,7 +13,10 @@ import {
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
 import { configuredPackEntryId, normalizePluginsConfigWithResolver } from "./config-policy.js";
-import { resolveEffectivePluginActivationState } from "./config-state.js";
+import {
+  resolveEffectivePluginActivationState,
+  resolveSelectedContextEnginePluginIdFromConfig,
+} from "./config-state.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
 import {
   discoverOpenClawPlugins,
@@ -123,11 +126,12 @@ function pushNonBundledChannelConfigDescriptorDiagnostic(params: {
 
 function pushStandaloneFileStartupDiagnostic(params: {
   record: PluginManifestRecord;
+  records: readonly PluginManifestRecord[];
   diagnostics: PluginDiagnostic[];
   explicitConfiguredFileSources: ReadonlySet<string>;
   normalized: ReturnType<typeof normalizePluginsConfigWithResolver>;
 }): void {
-  const { record } = params;
+  const { record, normalized } = params;
   if (
     record.origin !== "config" ||
     record.activation !== undefined ||
@@ -138,16 +142,27 @@ function pushStandaloneFileStartupDiagnostic(params: {
   const state = resolveEffectivePluginActivationState({
     id: record.id,
     origin: record.origin,
-    config: params.normalized,
+    config: normalized,
   });
   if (!state.enabled || !state.explicitlyEnabled) {
+    return;
+  }
+  // Gateway startup selects slot owners without activation metadata.
+  if (
+    normalized.slots.memory === record.id ||
+    resolveSelectedContextEnginePluginIdFromConfig(
+      normalized,
+      normalized.slots.contextEngine,
+      params.records,
+    ) === record.id
+  ) {
     return;
   }
   params.diagnostics.push({
     level: "warn",
     pluginId: sanitizeForLog(record.id),
     source: sanitizeForLog(record.manifestPath),
-    message: `Plugin file "${sanitizeForLog(record.id)}" has a manifest without activation, so it no longer gets the implicit activation.onStartup: true that a plugin file without a manifest gets; triggers its manifest declares can still start it. Set activation.onStartup to true to start it with the Gateway, or to false to rely on those triggers. See the activation reference: https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference`,
+    message: `Plugin file "${sanitizeForLog(record.id)}" has a manifest without activation, so it does not get the implicit activation.onStartup: true that a plugin file without a manifest gets; other triggers can still start it. Set activation.onStartup to true to start it with the Gateway, or to false to rely on other triggers. See the activation reference: https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference`,
   });
 }
 
@@ -558,6 +573,7 @@ export function buildPluginManifestRegistry(
     pushNonBundledChannelConfigDescriptorDiagnostic({ record, diagnostics, normalized });
     pushStandaloneFileStartupDiagnostic({
       record,
+      records: plugins,
       diagnostics,
       explicitConfiguredFileSources,
       normalized,

@@ -83,6 +83,7 @@ export function writePluginMetadata(params: {
   dir: string;
   id: string;
   configSchema?: Record<string, unknown>;
+  activation?: { onStartup: boolean };
   channels?: string[];
   packageJson?: Record<string, unknown>;
 }): void {
@@ -99,6 +100,7 @@ export function writePluginMetadata(params: {
       {
         id: params.id,
         configSchema: params.configSchema ?? EMPTY_PLUGIN_SCHEMA,
+        ...(params.activation ? { activation: params.activation } : {}),
         ...(params.channels ? { channels: params.channels } : {}),
       },
       null,
@@ -114,6 +116,7 @@ export function writePlugin(
     dir?: string;
     filename?: string;
     configSchema?: Record<string, unknown>;
+    activation?: { onStartup: boolean };
   } & ({ body: string } | { registration: string }),
 ): TempPlugin {
   const dir = params.dir ?? makePluginLoaderTempDir();
@@ -125,7 +128,12 @@ export function writePlugin(
       ? params.body
       : `module.exports = { id: ${JSON.stringify(params.id)}, register(api) {\n${params.registration}\n} };`;
   fs.writeFileSync(file, body, "utf-8");
-  writePluginMetadata({ dir, id: params.id, configSchema: params.configSchema });
+  writePluginMetadata({
+    dir,
+    id: params.id,
+    configSchema: params.configSchema,
+    activation: params.activation,
+  });
   return { dir, file, id: params.id };
 }
 

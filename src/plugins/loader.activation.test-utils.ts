@@ -822,6 +822,7 @@ describe("loadOpenClawPlugins", () => {
     const plugin = writePlugin({
       id: "split-service-owner",
       filename: "split-service-owner.cjs",
+      activation: { onStartup: true },
       registration: `api.registerService({ id: "shared-service", start() {} });
       api.registerGatewayDiscoveryService({ id: "shared-service", advertise() {} });`,
     });
@@ -925,6 +926,7 @@ describe("loadOpenClawPlugins", () => {
           writePlugin({
             id: "http-route-replace-self",
             filename: "http-route-replace-self.cjs",
+            activation: { onStartup: true },
             registration: `api.registerHttpRoute({ path: "/Demo//", auth: "plugin", handler: async () => false });
             api.registerHttpRoute({ path: "/demo", auth: "plugin", handler: async () => true });`,
           }),
@@ -944,6 +946,7 @@ describe("loadOpenClawPlugins", () => {
           writePlugin({
             id: "http-route-replace-prefix",
             filename: "http-route-replace-prefix.cjs",
+            activation: { onStartup: true },
             registration: `api.registerHttpRoute({ path: "/Webhooks//SMS/", auth: "plugin", match: "prefix", handler: async () => false });
             api.registerHttpRoute({ path: "/webhooks/sms", auth: "plugin", match: "prefix", handler: async () => true });`,
           }),
@@ -1014,6 +1017,7 @@ describe("loadOpenClawPlugins", () => {
           writePlugin({
             id: "http-route-overlap-same-auth",
             filename: "http-route-overlap-same-auth.cjs",
+            activation: { onStartup: true },
             registration: `api.registerHttpRoute({ path: "/plugin/public", auth: "plugin", match: "prefix", handler: async () => true });
             api.registerHttpRoute({ path: "/plugin/public/report", auth: "plugin", match: "exact", handler: async () => true });`,
           }),
