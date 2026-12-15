@@ -113,7 +113,7 @@ function authFallbackError(final: FinalAttempt): FailoverError {
   });
   appendFailedCandidateAttempt({ attempts, candidate: last!, error: lastError });
   try {
-    throwFallbackFailureSummary({
+    return throwFallbackFailureSummary({
       attempts,
       candidates,
       lastError,
