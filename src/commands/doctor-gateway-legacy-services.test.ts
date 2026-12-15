@@ -284,6 +284,8 @@ it.each([false, true])(
 const linuxCleanupCases = [
   "recognized",
   "mixed-prefix",
+  "help",
+  "bind-mount",
   "unsupported",
   "external",
   "shadowed",
@@ -347,6 +349,15 @@ it.each(linuxCleanupCases)(
       sourcePath: service.sourcePath,
     };
     read.mockResolvedValue(command);
+    if (kind === "help") {
+      command.programArguments.push("--help");
+    }
+    if (kind === "bind-mount") {
+      read.mockResolvedValue({ ...command, definitionPaths: [service.detail] });
+      vi.spyOn(fs, "readFile").mockResolvedValue(
+        "[Service]\nBindReadOnlyPaths=/srv/current:/opt/clawdbot\n",
+      );
+    }
     if (kind === "offline-incomplete") {
       read.mockImplementation(async (_, options) => {
         options?.onCommandInspection?.({

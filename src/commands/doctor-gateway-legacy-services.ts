@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
+import { isHelpOrVersionInvocation } from "../cli/argv-invocation.js";
 import { allListenersOwnedByRuntimePid } from "../cli/daemon-cli/restart-port-ownership.js";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "../daemon/constants.js";
 import { detectGatewayLauncherMarker, hasGatewayServiceMarker } from "../daemon/inspect-markers.js";
@@ -18,6 +19,7 @@ import { isSystemctlAvailable } from "../daemon/systemd-exec.js";
 import { readSystemdServiceRuntime } from "../daemon/systemd-runtime.js";
 import { readSystemdServiceExecStart } from "../daemon/systemd-service-files.js";
 import { isSystemdNotBooted } from "../daemon/systemd-unavailable.js";
+import { splitSystemdLogicalLines } from "../daemon/systemd-unit.js";
 import { uninstallUserSystemdGatewayUnit } from "../daemon/systemd.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
@@ -104,10 +106,23 @@ async function legacyUnitAction(
     }
     const { programArguments, workingDirectory } = command;
     if (
+      isHelpOrVersionInvocation(programArguments) ||
       (await detectGatewayLauncherMarker("linux", programArguments, workingDirectory)) !==
-      "clawdbot"
+        "clawdbot"
     ) {
       return undefined;
+    }
+    const definitions =
+      command.definitionPaths ?? (command.managedDefinition ? [target.unitPath] : []);
+    for (const file of definitions) {
+      const lines = splitSystemdLogicalLines(await fs.readFile(file, "utf8"));
+      if (
+        lines.some((line) =>
+          /^\s*(?:Bind(?:ReadOnly)?Paths|RootDirectory|RootImage)\s*=\s*\S/u.test(line),
+        )
+      ) {
+        return undefined;
+      }
     }
     const backup = `${target.unitPath}.bak`;
     const hasBackup = await fs.access(backup).then(() => true, ignoreMissingPath);
