@@ -19,8 +19,9 @@ quote parsing.
 Bash commands use `! <cmd>` (with `/bash <cmd>` as an alias). They run on the
 Gateway host, or in the session's sandbox when the session requires one.
 The bang must start the command text, after any required group mention. Bang
-commands still require command authorization and elevated access; text such as
-`hello ! poll` and Markdown images such as `![diagram](image.png)` remain ordinary chat.
+commands still require command authorization and elevated access. A single `!`
+requests help. Messages such as `!?? Really?`, `!!!`, `hello ! poll`, and Markdown
+images such as `![diagram](image.png)` remain ordinary chat.
 
 When a conversation is bound to an ACP session, normal text routes to the ACP
 harness. Gateway management commands remain local: `/acp ...` always reaches
