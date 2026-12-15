@@ -56,33 +56,15 @@ export async function matchesLegacyLaunchAgent({ label, plistPath }: LegacyLaunc
   }
 }
 
-type LinuxCleanup = { target: SystemdServiceReadTarget; action: "service" | string[] };
-
-function isLegacyUnitName(label: string) {
-  return LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => label === `${name}.service`);
-}
-
-export async function isVerifiedLegacyLinuxUnit(svc: ExtraGatewayService): Promise<boolean> {
-  const { platform, scope, label, sourcePath } = svc;
-  if (platform !== "linux" || scope !== "user" || !sourcePath || !isLegacyUnitName(label)) {
-    return false;
-  }
-  const action = await legacyUnitAction({ scope, unitName: label, unitPath: sourcePath });
-  if (action !== "service") {
-    return false;
-  }
-  const mappings = await execSystemctlUser(process.env, [
-    "show",
-    label,
-    "--value",
-    "--property",
-    "RootDirectory,RootImage,BindPaths,BindReadOnlyPaths,TemporaryFileSystem,MountImages,ExtensionImages,ExtensionDirectories",
-  ]);
-  return mappings.termination === "exit" && mappings.code === 0 && !mappings.stdout.trim();
-}
+type LinuxCleanup = {
+  target: SystemdServiceReadTarget;
+  marker: ExtraGatewayService["marker"];
+  action: "service" | string[];
+};
 
 async function legacyUnitAction(
   target: SystemdServiceReadTarget,
+  marker: LinuxCleanup["marker"],
 ): Promise<LinuxCleanup["action"] | undefined> {
   try {
     const available = await isSystemctlAvailable(process.env);
@@ -106,6 +88,7 @@ async function legacyUnitAction(
     }
     if (
       !command ||
+      (marker === "openclaw" && !available) ||
       command.sourcePath !== target.unitPath ||
       ((available || command.definitionPaths?.length) && hasGatewayServiceLauncherOverride(command))
     ) {
@@ -122,6 +105,18 @@ async function legacyUnitAction(
     const hasBackup = await fs.access(backup).then(() => true, ignoreMissingPath);
     if (!available) {
       return hasBackup ? [target.unitPath, backup] : [target.unitPath];
+    }
+    if (marker === "openclaw") {
+      const mappings = await execSystemctlUser(process.env, [
+        "show",
+        target.unitName,
+        "--value",
+        "--property",
+        "RootDirectory,RootImage,BindPaths,BindReadOnlyPaths,TemporaryFileSystem,MountImages,ExtensionImages,ExtensionDirectories",
+      ]);
+      if (mappings.termination !== "exit" || mappings.code !== 0 || mappings.stdout.trim()) {
+        return undefined;
+      }
     }
     const { status, pid } = await readSystemdServiceRuntime(process.env, {
       systemdReadTarget: target,
@@ -188,15 +183,17 @@ export async function classifyLegacyServices(services: ExtraGatewayService[]) {
       } else {
         failed.push(`${svc.label} (could not verify the loaded service)`);
       }
-    } else if (!isLegacyUnitName(svc.label)) {
+    } else if (
+      !LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`)
+    ) {
       failed.push(`${svc.label} (legacy unit name not recognized)`);
     } else if (svc.sourcePath?.endsWith(`/${svc.label}.bak`)) {
       backups.push(svc.sourcePath);
     } else {
       const target = { scope: svc.scope, unitName: svc.label, unitPath: svc.sourcePath ?? "" };
-      const action = target.unitPath && (await legacyUnitAction(target));
+      const action = target.unitPath && (await legacyUnitAction(target, svc.marker));
       if (action) {
-        linuxUserServices.push({ target, action });
+        linuxUserServices.push({ target, marker: svc.marker, action });
       } else {
         failed.push(unverifiedUnit(svc.label));
       }
@@ -222,8 +219,8 @@ export async function cleanupLegacyLinuxUserServices(
   const removed: string[] = [];
   const failed: string[] = [];
 
-  for (const { target, action } of services) {
-    if (!isDeepStrictEqual(await legacyUnitAction(target), action)) {
+  for (const { target, marker, action } of services) {
+    if (!isDeepStrictEqual(await legacyUnitAction(target, marker), action)) {
       failed.push(unverifiedUnit(target.unitName));
       continue;
     }

@@ -74,7 +74,6 @@ import {
   classifyLegacyServices,
   cleanupLegacyLinuxUserServices,
   matchesLegacyLaunchAgent,
-  isVerifiedLegacyLinuxUnit,
 } from "./doctor-gateway-legacy-services.js";
 import { buildExpectedGatewayServicePlan } from "./doctor-gateway-runtime-plan.js";
 import type { DoctorOptions, DoctorPrompter } from "./doctor-prompter.js";
@@ -131,9 +130,13 @@ async function filterInactiveExtraGatewayServices(
       activeOrLegacy.push(svc);
       continue;
     }
-    if (await isVerifiedLegacyLinuxUnit(svc)) {
-      activeOrLegacy.push({ ...svc, marker: "clawdbot", legacy: true });
-      continue;
+    if (svc.marker === "openclaw") {
+      const candidate = { ...svc, legacy: true };
+      const { names } = await classifyLegacyServices([candidate]);
+      if (names.length) {
+        activeOrLegacy.push(candidate);
+        continue;
+      }
     }
     const active = await isSystemdUnitActive(process.env, svc.label, svc.scope);
     if (!active.ok || active.value) {

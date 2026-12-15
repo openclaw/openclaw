@@ -68,6 +68,7 @@ function resolveGatewayCommand(programArguments: string[]) {
   return {
     args,
     entryIndex,
+    argv,
     runtimeCwd,
     runsGateway: subcommand === undefined || subcommand === "run",
   };
@@ -173,7 +174,7 @@ export async function detectGatewayLauncherMarker(
   workingDirectory?: unknown,
 ): Promise<Marker | "unverified" | null> {
   const command = resolveGatewayCommand(programArguments);
-  if (!command?.runsGateway || (platform === "linux" && isHelpOrVersionInvocation(command.args))) {
+  if (!command?.runsGateway || (platform === "linux" && isHelpOrVersionInvocation(command.argv))) {
     return null;
   }
   const raw = command.args[command.entryIndex]!;
