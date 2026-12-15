@@ -488,6 +488,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
   async function acquireSessionOwner(
     binding: NodeWorkerSessionBinding,
     authorize: () => void,
+    access: { deviceFolderOnSharedHost: boolean },
   ): Promise<NodeTunnelEntry> {
     authorize();
     const record = options.getEnvironment(binding.environmentId);
@@ -500,7 +501,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     ) {
       throw new Error("Attached environment node workspace is unavailable");
     }
-    if (record.sharedHost !== false) {
+    if (access.deviceFolderOnSharedHost && record.sharedHost !== false) {
       const workspace = await resolveWorkspaceBinding?.(binding);
       authorize();
       if (
@@ -537,10 +538,14 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       binding: NodeWorkerSessionBinding,
       command: WorkerWorkspaceCommand,
     ): Promise<NodeWorkerWorkspaceExecResult> {
-      const entry = await acquireSessionOwner(binding, () => {
-        command.signal?.throwIfAborted();
-        command.assertCurrent?.();
-      });
+      const entry = await acquireSessionOwner(
+        binding,
+        () => {
+          command.signal?.throwIfAborted();
+          command.assertCurrent?.();
+        },
+        { deviceFolderOnSharedHost: true },
+      );
       return await runWorkspaceCommand(entry, { ...command, sessionKey: binding.sessionKey });
     },
     async openSandboxProcess(
@@ -554,7 +559,9 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         request.signal.throwIfAborted();
         request.assertCurrent();
       };
-      const entry = await acquireSessionOwner(binding, authorize);
+      const entry = await acquireSessionOwner(binding, authorize, {
+        deviceFolderOnSharedHost: false,
+      });
       const signal = AbortSignal.any([entry.abortController.signal, request.signal]);
       const { node, transport } = await findNode(entry, signal);
       authorize();
