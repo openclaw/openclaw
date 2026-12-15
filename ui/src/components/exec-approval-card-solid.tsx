@@ -36,6 +36,7 @@ import {
   MobileExecApprovalBody,
   renderPluginBody,
 } from "./exec-approval-content.tsx";
+import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
 import { inboxDecisionLabel, inboxDecisionOrder } from "./sidebar-approval-decisions.ts";
 import { sidebarAttentionFocusRef } from "./sidebar-attention-focus.ts";
 import { Icon } from "./solid/icon.tsx";
@@ -158,21 +159,15 @@ function decisionClass(decision: ExecApprovalDecision) {
   return decision === "allow-once" ? "btn primary" : decision === "deny" ? "btn danger" : "btn";
 }
 
-function requiresFullArgumentReview(active: ExecApprovalRequest) {
-  return active.pluginHasReviewEvidence === true && active.pluginDetail?.endsWith("…[truncated]");
-}
-
 export function resolveApprovalDecisions(
   active: ExecApprovalRequest,
 ): readonly ExecApprovalDecision[] {
-  const decisions = active.request.allowedDecisions?.length
-    ? active.request.allowedDecisions
-    : active.kind === "exec" && active.request.ask === "always"
-      ? (["allow-once", "deny"] as const)
-      : DEFAULT_EXEC_APPROVAL_DECISIONS;
-  return requiresFullArgumentReview(active)
-    ? decisions.filter((decision) => decision === "deny")
-    : decisions;
+  if (active.request.allowedDecisions?.length) {
+    return active.request.allowedDecisions;
+  }
+  return active.kind === "exec" && active.request.ask === "always"
+    ? ["allow-once", "deny"]
+    : DEFAULT_EXEC_APPROVAL_DECISIONS;
 }
 
 export function approvalTitle(active: ExecApprovalRequest): string {
@@ -262,6 +257,7 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
           </Show>
           <ApprovalTurnLabel actor={approval().request.turnActor} sidebar />
           <Show when={approval().kind === "plugin"}>
+            <PluginApprovalArguments approval={approval()} />
             <a href={approvalReviewPath(approval(), application?.basePath)}>
               {t("execApproval.details")}
             </a>
@@ -524,9 +520,7 @@ function ExecApprovalCardContent(
             {renderPluginBody(active(), props.variant)}
             <Show when={active().kind === "plugin"}>
               <a href={approvalReviewPath(active(), application?.basePath)}>
-                {requiresFullArgumentReview(active())
-                  ? t("execApproval.showFullArguments")
-                  : t("execApproval.details")}
+                {t("execApproval.details")}
               </a>
             </Show>
           </>

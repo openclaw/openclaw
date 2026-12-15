@@ -2217,8 +2217,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(prompt.allowedDecisions == ["allow-once", "deny"])
     }
 
-    @Test @MainActor func `creator-only participant approvals offer only deny on iOS`() throws {
-        func decode(_ canDecide: String) throws -> NodeAppModel.ExecApprovalPrompt? {
+    @Test @MainActor func `participant approvals carry their arguments verbatim with allow once`() throws {
+        let prompt = try #require(
             try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
                 #"""
                 {
@@ -2232,25 +2232,21 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                       "kind": "plugin",
                       "title": "Allow Carol to use write?",
                       "description": "Carol is a participant in this session.",
-                      "detail": "{\"path\":\"notes.txt\"}",
+                      "detail": "{\n  \"content\": \"a  b\"\n}",
                       "severity": "warning",
                       "pluginId": null,
                       "toolName": "write",
                       "agentId": "main",
                       "allowedDecisions": ["allow-once", "deny"]
                     }
-                  }\#(canDecide)
+                  },
+                  "canDecide": true
                 }
                 """#,
-                approvalID: "plugin:participant")
-        }
-        let participant = try #require(try decode(#", "canDecide": true"#))
-        #expect(participant.allowedDecisions == ["deny"])
-        #expect(!participant.allowsAllowOnce)
-        #expect(participant.warningText == "Review this call’s arguments in the Control UI to allow it.")
-        let ordinary = try #require(try decode(""))
-        #expect(ordinary.allowedDecisions == ["allow-once", "deny"])
-        #expect(ordinary.warningText == nil)
+                approvalID: "plugin:participant"))
+        #expect(prompt.detailText == "{\n  \"content\": \"a  b\"\n}")
+        #expect(prompt.allowedDecisions == ["allow-once", "deny"])
+        #expect(prompt.cardDecisions == [.deny, .allowOnce])
     }
 
     @Test @MainActor func `unified approval get accepts matching exec and plugin presentations`() throws {

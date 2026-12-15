@@ -113,37 +113,30 @@ describe("TUI plugin approvals", () => {
   });
 
   it.each([false, true])(
-    "shows a participant call's arguments and allows it only when they are complete (truncated=%s)",
+    "shows a participant call's arguments verbatim and allows it (truncated=%s)",
     async (truncated) => {
       const harness = createHarness();
-      const full = '{"path":"notes.txt","content":"hello"}';
+      const full = '{\n  "path": "notes.txt",\n  "content": "hello  world\u202e\t"\n}';
       harness.request({
         title: "Allow Carol to use write?",
-        detail: truncated ? '{"path":"notes.txt","content":"he…[truncated]' : full,
+        detail: truncated ? '{\n  "path": "notes.txt",\n  "content": "hel…[truncated]' : full,
         ...(truncated ? { hasReviewEvidence: true } : {}),
       });
       const prompt = expectDefined(harness.openOverlay.mock.calls[0]?.[0], "prompt");
-      expect(
-        stripAnsi(harness.render()).includes("Review the full arguments in the Control UI"),
-      ).toBe(truncated);
-      prompt.handleInput?.("\u001b[6~");
-      const rendered = stripAnsi(harness.render());
-      expect(rendered).toContain(
-        truncated
-          ? 'Arguments: {"path":"notes.txt","content":"he…[truncated]'
-          : `Arguments: ${full}`,
-      );
-      expect(harness.selectors[0]?.items.map((item) => item.value)).toEqual(
-        truncated ? ["deny"] : ["allow-once", "deny"],
-      );
-      harness.allow();
-      harness.allow();
-      if (truncated) {
-        await Promise.resolve();
-        expect(harness.resolvePluginApproval).not.toHaveBeenCalled();
-      } else {
-        await harness.expectAllowed();
+      let rendered = stripAnsi(harness.render());
+      for (let page = 0; page < 3; page += 1) {
+        prompt.handleInput?.("\u001b[6~");
+        rendered += stripAnsi(harness.render());
       }
+      expect(rendered).toContain('  "path": "notes.txt",');
+      expect(rendered).toContain(
+        truncated ? '  "content": "hel…[truncated]' : '  "content": "hello  world\\u202e\\u0009"',
+      );
+      expect(rendered.includes("Full arguments in the Control UI.")).toBe(truncated);
+      expect(harness.selectors[0]?.items.map((item) => item.value)).toEqual(["allow-once", "deny"]);
+      harness.allow();
+      harness.allow();
+      await harness.expectAllowed();
     },
   );
 

@@ -5898,7 +5898,6 @@
     {"path":"apps/ios/Sources/Model/NodeAppModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.932eca238faf4895","source":"Couldn’t use the camera."},
     {"path":"apps/ios/Sources/Model/NodeAppModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.cbbbadf8c46d760c","source":"No speech heard. Try again and speak near the microphone."},
     {"path":"apps/ios/Sources/Model/NodeAppModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1e4e17de26ccdd97","source":"Photo taken"},
-    {"path":"apps/ios/Sources/Model/NodeAppModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.fd40e4cae5a1a70c","source":"Review this call’s arguments in the Control UI to allow it."},
     {"path":"apps/ios/Sources/Model/NodeAppModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5d3f8c0d2aa4bd23","source":"Update OpenClaw on iPhone and Apple Watch before sending Watch messages."},
     {"path":"apps/ios/Sources/Model/NodeAppModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.548a3753439d35da","source":"Video recorded"},
     {"path":"apps/ios/Sources/Model/NodeAppModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.856b7d2cfa55557e","source":"Watch delivery storage is unavailable. Try again on iPhone."},
