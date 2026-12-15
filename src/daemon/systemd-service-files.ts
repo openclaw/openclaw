@@ -38,8 +38,10 @@ import {
 } from "./systemd-environment-files.js";
 import { assertSystemdServiceAccount } from "./systemd-service-identity.js";
 import {
+  SYSTEMD_FILESYSTEM_MAPPINGS,
   canResolveSystemdStateFromHost,
   readSystemdAccountHome,
+  usesHostFilesystem,
 } from "./systemd-state-identity.js";
 import {
   parseSystemdEnvAssignments,
@@ -120,11 +122,13 @@ async function isSameRegularFileDirectoryAlias(
   }
 }
 
+type SystemdCommandOptions = GatewayServiceReadOptions & { requireHostLauncher?: boolean };
+
 async function readSystemdManagerCommand(
   env: GatewayServiceEnv,
   localDefinition: GatewayServiceCommandSnapshot | null,
   managedUnsetEnvironment: string[],
-  opts?: GatewayServiceReadOptions,
+  opts?: SystemdCommandOptions,
   locationOnly = false,
   expectedServiceAccount?: string,
 ): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
@@ -236,6 +240,7 @@ async function readSystemdManagerCommand(
       }
       throw unavailable();
     }
+    const mappings = opts?.requireHostLauncher ? SYSTEMD_FILESYSTEM_MAPPINGS : {};
     const properties = await readProperties(
       "Service",
       [
@@ -243,12 +248,14 @@ async function readSystemdManagerCommand(
         "WorkingDirectory",
         ...(locationOnly ? [] : ["Environment", "EnvironmentFiles", "UnsetEnvironment"]),
         ...(systemScope && !locationOnly ? ["User"] : []),
+        ...Object.keys(mappings),
       ],
       [
         "a(sasbttttuii)",
         "s",
         ...(locationOnly ? [] : ["as", "a(sb)", "as"]),
         ...(systemScope && !locationOnly ? ["s"] : []),
+        ...Object.values(mappings),
       ],
     );
     const [executions, workingDirectory, ...details] = properties ?? [];
@@ -257,6 +264,7 @@ async function readSystemdManagerCommand(
     const execution = Array.isArray(executions) && executions.length === 1 ? executions[0] : null;
     const programArguments = Array.isArray(execution) ? execution[1] : null;
     if (
+      (opts?.requireHostLauncher && !usesHostFilesystem(details.slice(systemScope ? 4 : 3))) ||
       !Array.isArray(execution) ||
       execution.length !== 10 ||
       typeof execution[0] !== "string" ||
@@ -419,7 +427,7 @@ async function readSystemdManagerCommand(
 
 export async function readSystemdServiceExecStart(
   env: GatewayServiceEnv,
-  options?: GatewayServiceReadOptions,
+  options?: SystemdCommandOptions,
 ): Promise<GatewayServiceCommandConfig | null> {
   const command = await readSystemdServiceCommand(env, options);
   if (command === "not-loaded") {
@@ -514,7 +522,7 @@ export async function readSystemdServiceCommandLocation(
 
 async function readSystemdServiceCommand(
   env: GatewayServiceEnv,
-  options?: GatewayServiceReadOptions,
+  options?: SystemdCommandOptions,
   locationOnly = false,
   expectedServiceAccount?: string,
 ): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {

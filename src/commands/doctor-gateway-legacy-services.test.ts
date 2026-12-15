@@ -4,7 +4,6 @@ import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtraGatewayService, GatewayServiceInventory } from "../daemon/inspect.js";
 import type { LaunchctlResult } from "../daemon/launchd-exec.js";
-import { nativeExit } from "../daemon/systemd-exec.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import {
@@ -315,10 +314,8 @@ it.each(linuxCleanupCases)(
     const mixed = kind === "mixed-prefix" || kind === "mapping-changed";
     const service = fileService("linux", label, "user", !mixed);
     inventory([{ ...service, marker: mixed ? "openclaw" : "clawdbot" }]);
-    const systemd = await import("../daemon/systemd-exec.js");
-    const mappings = vi.spyOn(systemd, "execSystemctlUser").mockResolvedValue(nativeExit());
     const available = vi
-      .spyOn(systemd, "isSystemctlAvailable")
+      .spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable")
       .mockResolvedValue(!kind.startsWith("offline"));
     if (kind === "manager-appeared") {
       available.mockResolvedValueOnce(false);
@@ -421,7 +418,7 @@ it.each(linuxCleanupCases)(
     const prompts = makeDoctorPrompts();
     if (kind === "mapping-changed") {
       prompts.confirmRuntimeRepair.mockImplementationOnce(async () => {
-        mappings.mockResolvedValue(nativeExit("/srv/current:/opt/openclaw"));
+        read.mockImplementation(async (_, opts) => (opts?.requireHostLauncher ? null : command));
         return true;
       });
     }

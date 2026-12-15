@@ -14,7 +14,7 @@ import {
   type GatewayServiceCommandInspection,
   type SystemdServiceReadTarget,
 } from "../daemon/service-types.js";
-import { execSystemctlUser, isSystemctlAvailable } from "../daemon/systemd-exec.js";
+import { isSystemctlAvailable } from "../daemon/systemd-exec.js";
 import { readSystemdServiceRuntime } from "../daemon/systemd-runtime.js";
 import { readSystemdServiceExecStart } from "../daemon/systemd-service-files.js";
 import { isSystemdNotBooted } from "../daemon/systemd-unavailable.js";
@@ -72,6 +72,7 @@ async function legacyUnitAction(
     const command = await readSystemdServiceExecStart(process.env, {
       systemdReadTarget: target,
       requireEffective: available,
+      requireHostLauncher: marker === "openclaw",
       onCommandInspection: (result) => {
         inspection = result;
       },
@@ -105,18 +106,6 @@ async function legacyUnitAction(
     const hasBackup = await fs.access(backup).then(() => true, ignoreMissingPath);
     if (!available) {
       return hasBackup ? [target.unitPath, backup] : [target.unitPath];
-    }
-    if (marker === "openclaw") {
-      const mappings = await execSystemctlUser(process.env, [
-        "show",
-        target.unitName,
-        "--value",
-        "--property",
-        "RootDirectory,RootImage,BindPaths,BindReadOnlyPaths,TemporaryFileSystem,MountImages,ExtensionImages,ExtensionDirectories",
-      ]);
-      if (mappings.termination !== "exit" || mappings.code !== 0 || mappings.stdout.trim()) {
-        return undefined;
-      }
     }
     const { status, pid } = await readSystemdServiceRuntime(process.env, {
       systemdReadTarget: target,
