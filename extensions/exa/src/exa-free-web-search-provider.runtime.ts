@@ -11,6 +11,7 @@ import {
   resolveSearchCount,
   resolveSearchTimeoutSeconds,
   type SearchConfigRecord,
+  selectMcpEnvelope,
   withTrustedWebSearchEndpoint,
   writeCachedSearchPayload,
 } from "openclaw/plugin-sdk/provider-web-search";
@@ -22,30 +23,18 @@ const CLIENT_NAME = "openclaw-free";
 const TOOL = "web_search_advanced_exa";
 const ENDPOINT = `https://mcp.exa.ai/mcp?tools=${TOOL}`;
 const PROTOCOL_VERSION = "2025-06-18";
+const NETWORK_RESTRICTION_MESSAGE =
+  "Exa Search (Free) requires a direct IPv4 connection. Select Exa Search with an API key if your gateway uses IPv6 or a proxy.";
 const RATE_LIMIT_MESSAGE =
   "Exa Search (Free) has reached its usage limit. Try again later or select Exa Search with an API key.";
 
-function readMcpResult(text: string, contentType: string | null, id: number) {
-  const messages = contentType?.includes("text/event-stream")
-    ? text.split(/\r?\n\r?\n/u).map((event) =>
-        event
-          .split(/\r?\n/u)
-          .filter((line) => line.startsWith("data:"))
-          .map((line) => line.slice(5).trimStart())
-          .join("\n"),
-      )
-    : [text];
-  for (const message of messages) {
-    const envelope = asOptionalRecord(safeParseJson(message));
-    if (envelope?.jsonrpc === "2.0" && envelope.id === id) {
-      const result = asOptionalRecord(envelope.result);
-      if (result && !envelope.error) {
-        return result;
-      }
-      throw new Error("Exa MCP reported a request error.");
-    }
-  }
-  throw new Error("Exa MCP returned an invalid response.");
+function invalidResponse() {
+  return {
+    error: "exa_free_invalid_response",
+    message:
+      "Exa Search (Free) could not complete the search. Try again later or select Exa Search with an API key.",
+    docs: "https://docs.openclaw.ai/tools/exa-search",
+  };
 }
 
 async function searchExaMcp(
@@ -78,7 +67,7 @@ async function searchExaMcp(
         if (!response.ok) {
           const message =
             response.status === 403
-              ? "Exa Search (Free) requires a direct IPv4 connection. Select Exa Search with an API key if your gateway uses IPv6 or a proxy."
+              ? NETWORK_RESTRICTION_MESSAGE
               : response.status === 429
                 ? RATE_LIMIT_MESSAGE
                 : `Exa MCP request failed (HTTP ${response.status}).`;
@@ -92,7 +81,8 @@ async function searchExaMcp(
           return undefined;
         }
         const text = await readProviderTextResponse(response, "Exa MCP");
-        return readMcpResult(text, response.headers.get("content-type"), id);
+        const envelope = selectMcpEnvelope(text, id);
+        return envelope.error ? undefined : asOptionalRecord(envelope.result);
       },
     );
 
@@ -102,7 +92,7 @@ async function searchExaMcp(
     clientInfo: { name: CLIENT_NAME, version: "1" },
   });
   if (typeof initialized?.protocolVersion !== "string") {
-    throw new Error("Exa MCP did not negotiate a protocol version.");
+    return invalidResponse();
   }
   protocolVersion = initialized.protocolVersion;
   await post("notifications/initialized");
@@ -111,7 +101,7 @@ async function searchExaMcp(
     !Array.isArray(listed?.tools) ||
     !listed.tools.some((tool) => isRecord(tool) && tool.name === TOOL)
   ) {
-    throw new Error("Exa MCP did not offer web search.");
+    return invalidResponse();
   }
   const result = await post("tools/call", 3, {
     name: TOOL,
@@ -121,14 +111,14 @@ async function searchExaMcp(
     throw new ProviderHttpError(RATE_LIMIT_MESSAGE, { status: 429 });
   }
   if (result?.isError || !Array.isArray(result?.content)) {
-    throw new Error("Exa MCP could not complete the search.");
+    return invalidResponse();
   }
   const content = result.content.find((entry) => isRecord(entry) && entry.type === "text");
   const data = asOptionalRecord(
     isRecord(content) && typeof content.text === "string" ? safeParseJson(content.text) : null,
   );
   if (!Array.isArray(data?.results)) {
-    throw new Error("Exa MCP returned invalid search results.");
+    return invalidResponse();
   }
   return nativeWebSearchCodecs["exa.search"].results(data, count);
 }
@@ -140,7 +130,9 @@ export async function executeExaFreeSearch(
 ): Promise<Record<string, unknown>> {
   signal?.throwIfAborted();
   if (
-    Object.entries(args).some(([key, value]) => key !== "query" && key !== "count" && value != null)
+    Object.entries(args).some(
+      ([key, value]) => key !== "query" && key !== "count" && key !== "limit" && value != null,
+    )
   ) {
     return {
       error: "unsupported_parameter",
@@ -149,7 +141,10 @@ export async function executeExaFreeSearch(
       docs: "https://docs.openclaw.ai/tools/exa-search",
     };
   }
-  const { query, count } = readWebSearchQueryAndCount(args, searchConfig);
+  const { query, count } = readWebSearchQueryAndCount(
+    { ...args, count: args.count ?? args.limit },
+    searchConfig,
+  );
   const limit = resolveSearchCount(count, DEFAULT_SEARCH_COUNT);
   const cacheKey = buildSearchCacheKey([PROVIDER, sha256Hex(query), limit]);
   const ttl = resolveSearchCacheTtlMs(searchConfig);
@@ -162,8 +157,24 @@ export async function executeExaFreeSearch(
   const timeout = resolveSearchTimeoutSeconds(searchConfig);
   const deadline = AbortSignal.timeout(timeout * 1000);
   const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const results = await searchExaMcp(query, limit, timeout, requestSignal);
+  const results = await searchExaMcp(query, limit, timeout, requestSignal).catch(
+    (error: unknown) => {
+      if (!(error instanceof ProviderHttpError) || (error.status !== 403 && error.status !== 429)) {
+        throw error;
+      }
+      const networkRestricted = error.status === 403;
+      return {
+        error: networkRestricted ? "exa_free_network_restricted" : "exa_free_rate_limited",
+        message: networkRestricted ? NETWORK_RESTRICTION_MESSAGE : RATE_LIMIT_MESSAGE,
+        statusCode: error.status,
+        docs: "https://docs.openclaw.ai/tools/exa-search",
+      };
+    },
+  );
   requestSignal.throwIfAborted();
+  if (!Array.isArray(results)) {
+    return results;
+  }
   const payload = {
     query,
     provider: PROVIDER,
