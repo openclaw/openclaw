@@ -54,7 +54,14 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
       const { input, snapshot } = request;
       const { inspectStateDatabaseSchema } = await (preparedStateSchema ??
         import("./openclaw-state-schema-preflight.js"));
-      const inspect = (database: DatabaseSync) => inspectStateDatabaseSchema(database, input);
+      const inspect = (database: DatabaseSync) =>
+        inspectStateDatabaseSchema(
+          database,
+          input,
+          input.purpose === "runtime" && !snapshot
+            ? () => send({ requestId, stateIntegrityCheck: true })
+            : undefined,
+        );
       let inspection;
       if (snapshot) {
         readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);

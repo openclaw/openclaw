@@ -1,6 +1,6 @@
 import path from "node:path";
 import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
-import { mediaKindFromMime } from "@openclaw/media-core/constants";
+import { MAX_VIDEO_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
 import {
   GATEWAY_CLIENT_IDS,
   isControlUiClient,
@@ -8,6 +8,7 @@ import {
 import type { ConnectParams } from "../../../packages/gateway-protocol/src/schema/frames.js";
 import { parseInboundMediaUri } from "../../media/media-reference.js";
 import { MEDIA_MAX_BYTES, readMediaBuffer } from "../../media/store.js";
+import { resolveChatAttachmentFrameBudgetBytes } from "../../shared/chat-attachment-frame-budget.js";
 import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 
 const EDITOR_MEDIA_REF_LIMIT = 10;
@@ -25,6 +26,7 @@ export async function resolveEditorMediaAttachments(
     isBrowser: boolean;
     acceptsWarnings: boolean;
     envelopeBytes: number;
+    acceptsInlineVideo: boolean;
   },
 ): Promise<{ attachments: EditorAttachment[]; incomplete: boolean }> {
   const { client, acceptsWarnings, envelopeBytes } = recipient;
@@ -41,16 +43,19 @@ export async function resolveEditorMediaAttachments(
       : client?.id === GATEWAY_CLIENT_IDS.ANDROID_APP
         ? ANDROID_EDITOR_FILE_MAX_BYTES
         : maxMediaBytes;
-  let remainingWireBytes = maxFrameBytes - envelopeBytes;
+  const inlineVideo = recipient.acceptsInlineVideo && client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI;
+  let remainingSendBytes = resolveChatAttachmentFrameBudgetBytes(maxFrameBytes);
+  let remainingWireBytes = maxFrameBytes - envelopeBytes + 1;
   const attachments: EditorAttachment[] = [];
   const metadataBytes = (attachment: Omit<EditorAttachment, "data">) =>
-    Buffer.byteLength(JSON.stringify({ ...attachment, data: "" })) + (attachments.length ? 1 : 0);
+    Buffer.byteLength(JSON.stringify({ ...attachment, data: "" })) + 1;
   let incomplete = false;
   for (const attachment of inline) {
     const cost = metadataBytes(attachment) + attachment.data.length;
+    const decodedBytes = estimateBase64DecodedBytes(attachment.data);
     if (
       cost > remainingWireBytes ||
-      estimateBase64DecodedBytes(attachment.data) > maxMediaBytes ||
+      decodedBytes > maxMediaBytes ||
       !isValidBase64(attachment.data)
     ) {
       incomplete = true;
@@ -58,7 +63,9 @@ export async function resolveEditorMediaAttachments(
     }
     attachments.push(attachment);
     remainingWireBytes -= cost;
+    remainingSendBytes -= decodedBytes;
   }
+  const files = [];
   const seen = new Set<string>();
   for (const ref of refs ?? []) {
     let id: string;
@@ -80,9 +87,25 @@ export async function resolveEditorMediaAttachments(
       mimeType: ref.contentType,
       ...(ref.fileName ? { fileName: ref.fileName } : {}),
     };
+    files.push({
+      id,
+      metadata,
+      index: files.length,
+      video: inlineVideo && metadata.mimeType.startsWith("video/"),
+    });
+  }
+  const resolved: EditorAttachment[] = [];
+  for (const { id, metadata, index, video } of files.toSorted(
+    (a, b) => Number(a.video) - Number(b.video),
+  )) {
     const overhead = metadataBytes(metadata);
+
     const limit = Math.min(
-      mediaKindFromMime(ref.contentType) === "document" ? maxDocumentBytes : maxMediaBytes,
+      video
+        ? Math.min(MAX_VIDEO_BYTES, remainingSendBytes)
+        : mediaKindFromMime(metadata.mimeType) === "document"
+          ? maxDocumentBytes
+          : maxMediaBytes,
       Math.floor(Math.max(0, remainingWireBytes - overhead) / 4) * 3,
     );
     if (limit <= 0) {
@@ -92,11 +115,12 @@ export async function resolveEditorMediaAttachments(
     try {
       const media = await readMediaBuffer(id, "inbound", limit);
       const data = media.buffer.toString("base64");
-      attachments.push({ ...metadata, data });
+      resolved[index] = { ...metadata, data };
       remainingWireBytes -= overhead + data.length;
+      remainingSendBytes -= media.buffer.length;
     } catch {
       incomplete = true;
     }
   }
-  return { attachments, incomplete };
+  return { attachments: attachments.concat(resolved.filter(Boolean)), incomplete };
 }

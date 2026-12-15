@@ -328,6 +328,9 @@ A parent Stop also drains ordinary commands retained by its selected native
 children, even after their model execution has completed. Completed child results
 remain completed; command cleanup does not add canceled model runs to the result.
 Commands deliberately started with `background: true` remain independent.
+If a child used `sessions_yield` to wait for a command, Stop cancels that wait.
+Even if the service keeps running, its exit cannot restart the stopped task.
+You can still send a new instruction to the child.
 A live command continuation retains the original request's child ownership when
 it runs in another session. Stop selects only that request's bound native children,
 leaving newer human work and replacement child generations alone.

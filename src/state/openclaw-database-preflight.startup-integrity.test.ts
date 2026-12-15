@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { waitForFixtureFile } from "../../test/helpers/process-wait.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { writeSubagentRunValuesInDatabase } from "../agents/subagents/registry/subagent-registry.store.kernel.js";
 import { readSelectedSessionEntryRows } from "../config/sessions/session-accessor.sqlite-entry-select.js";
 import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import {
@@ -53,6 +54,7 @@ import { sqliteDatabaseSealSchemaFor } from "./openclaw-database-seal-schema.js"
 import {
   closeOpenClawStateDatabase,
   closeOpenClawStateDatabaseAsync,
+  runOpenClawStateWriteTransaction,
 } from "./openclaw-state-db.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -148,6 +150,114 @@ it("cold-loads a compatible storage seal without validation SQL or snapshots", a
   expect(validate).not.toHaveBeenCalled();
   expect(fs.readFileSync(agentPath)).toEqual(before);
   expect(readSqliteDatabaseCleanClose(agentPath)).toBe(true);
+});
+
+it.each([
+  "additive",
+  "unknown schema",
+  "wrong catalog",
+  "quick",
+  "foreign",
+  "damaged",
+  "missing",
+  "written",
+] as const)("checks shared-state integrity when required by the %s receipt", async (mode) => {
+  const fixture = databaseFixture(tempDirs.make("state-startup-additive-"));
+  const { path: pathname } = fixture.state();
+  await closeOpenClawStateDatabaseAsync();
+  const seal = readSqliteCleanCloseSeal(pathname, fs.statSync(pathname, { bigint: true }))!;
+  const previousSchema = "c281e6de1865a9b080106e1b661adfdcab22b2b99c1c2ceacd7fccd9328708fd";
+  const runtime = sqliteDatabaseSealSchemaFor("state")!;
+  {
+    using old = openRawDatabase(pathname);
+    old.exec(`
+        DROP INDEX idx_subagent_runs_maintenance_protected;
+        ALTER TABLE subagent_runs DROP COLUMN maintenance_protected;
+      `);
+    const cookie = old.prepare("PRAGMA schema_version").get()!.schema_version;
+    const oldTable = old
+      .prepare("SELECT sql FROM sqlite_schema WHERE name='subagent_runs'")
+      .get()!.sql;
+    const facts = JSON.parse(String(seal.facts), (_key, value) => {
+      if (value?.tableSql) {
+        value.schemaVersion = mode === "wrong catalog" ? Number(cookie) - 1 : cookie;
+      }
+      if (value?.sealType === "map" && Array.isArray(value.entries)) {
+        value.entries = value.entries.map(([name, sql]: [string, string]) => [
+          name,
+          name === "subagent_runs" ? oldTable : sql,
+        ]);
+      }
+      return value;
+    });
+    seal.facts = JSON.stringify(facts).replace(
+      '"sqlite.full-verification"',
+      mode === "quick" ? '"sqlite.quick-verification"' : '"sqlite.full-verification"',
+    );
+  }
+  const foreignPath = path.join(fixture.dir, "foreign.sqlite");
+  if (mode === "foreign") {
+    fs.copyFileSync(pathname, foreignPath);
+  }
+  expect(
+    writeSqliteCleanCloseSeal(
+      pathname,
+      seal.schemaIdentity,
+      fs.statSync(mode === "foreign" ? foreignPath : pathname, { bigint: true }),
+      {
+        ...seal,
+        identity: {
+          ...runtime.identity,
+          schema: mode === "unknown schema" ? "unknown" : previousSchema,
+        },
+      },
+    ),
+  ).toBe(true);
+  if (mode === "damaged") {
+    fs.appendFileSync(`${pathname}.seal`, "invalid");
+  } else if (mode === "missing") {
+    fs.unlinkSync(`${pathname}.seal`);
+  } else if (mode === "written") {
+    using unclean = openRawDatabase(pathname);
+    unclean.exec("CREATE TABLE unsealed_mutation (id INTEGER)");
+  }
+  retireSqliteDatabaseAdmissionForPath(pathname);
+  const onAgentInspection = vi.fn();
+  await withLiveStateReads(() =>
+    fixture.ready(undefined, "gateway-startup", { onAgentInspection }),
+  );
+  expect(onAgentInspection).toHaveBeenLastCalledWith(
+    expect.objectContaining({ stateIntegrityCheckCount: mode === "additive" ? 0 : 1 }),
+  );
+  if (mode === "additive") {
+    const validate = vi.spyOn(integrity, "assertSqliteIntegrity");
+    const state = fixture.state();
+    runOpenClawStateWriteTransaction(
+      (database) =>
+        writeSubagentRunValuesInDatabase(
+          database,
+          [
+            {
+              run_id: "after-update",
+              child_session_key: "agent:main:child",
+              requester_session_key: "agent:main:main",
+              requester_store_path: null,
+              controller_session_key: null,
+              controller_store_path: null,
+              created_at: 1,
+              payload_json: "{}",
+              maintenance_protected: 1,
+            },
+          ],
+          [],
+        ),
+      { database: state, env: fixture.env },
+    );
+    expect(state.db.prepare("SELECT maintenance_protected FROM subagent_runs").all()).toEqual([
+      { maintenance_protected: 1 },
+    ]);
+    expect(validate).not.toHaveBeenCalled();
+  }
 });
 
 it("checks an unsealed closed WAL agent at live startup without a private copy", async () => {

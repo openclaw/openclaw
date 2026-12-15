@@ -42,6 +42,7 @@ import { MaintenanceStatus } from "./maintenance-contract.js";
 import {
   MemoryImportProgressInput,
   MemoryImportProgressOutput,
+  SavedMemoryImportInput,
 } from "./memory-import-progress-contract.js";
 import { text } from "./model.js";
 import {
@@ -384,10 +385,11 @@ export const contract = defineFeatureContract({
       description:
         "Learn from Memory. Start with check for the selected workspace files. Follow nextAction and nextCursor. Complete saves cited items and checkpoints the source. Use save for partial batches.",
       input: MemoryImportProgressInput,
+      direct: { input: SavedMemoryImportInput, output: MemoryImportProgressOutput },
       output: MemoryImportProgressOutput,
       tool: {
         name: "knowledge_memory_import_progress",
-        label: "Save or check Memory import progress",
+        label: "Check or save memory import progress",
       },
     },
     scribe_checkpoint: {

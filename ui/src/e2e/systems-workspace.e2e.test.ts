@@ -266,7 +266,7 @@ suite.define(() => {
             .getByRole("heading", { name: "No desktop available", exact: true })
             .waitFor();
           await gateway.setOnline(false);
-          const recovery = "Reconnect to refresh devices or open a desktop.";
+          const recovery = "Devices can refresh once the Gateway reconnects.";
           await desktop.getByRole("heading", { name: recovery, exact: true }).waitFor();
           const repeatedMessages = await workspace
             .getByText(recovery, { exact: true })
