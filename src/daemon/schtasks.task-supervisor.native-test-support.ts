@@ -373,7 +373,9 @@ export async function proveStartupFallbackGatewayControl(params: {
   expectGatewayTaskSupervisorProcessAlive(processes.supervisorPid, params.probe.probePath);
   const runtime = await resolveFallbackRuntime(params.env, params.command, "control");
   expect(runtime).toMatchObject({ status: "running", pid: run.pid });
-  await terminateGatewayProcessTree(run.pid);
+  const controllable = await resolveFallbackRuntime(params.env, params.command, "terminate");
+  expect(controllable).toMatchObject({ status: "running", pid: processes.supervisorPid });
+  await terminateGatewayProcessTree(processes.supervisorPid);
   await Promise.all([waitForProcessExit(run.pid), waitForGatewayTaskSupervisorExit(processes)]);
   await params.clearActivePid(params.activePidPath, run.pid);
   await params.waitForLoopbackPortRelease(params.gatewayPort);
