@@ -42,6 +42,8 @@ function suppressedText(text: string) {
   };
 }
 
+type RecordDelivery = (outcome: NonNullable<FollowupReplyPart["delivery"]>) => void;
+
 function createRetainedAnswer() {
   const finalParts: FollowupReplyPart[] = [];
   const streamedParts: FollowupStreamedPart[] = [];
@@ -49,7 +51,7 @@ function createRetainedAnswer() {
     payload: ReplyPayload,
     kind: RouteReplyParams["replyKind"],
     sourceText?: string,
-  ): RouteReplyParams["onFinalDelivery"] {
+  ): RecordDelivery | undefined {
     const metadata = getReplyPayloadMetadata(payload);
     if (
       !isReplyPayloadTerminalContent(payload) ||
@@ -125,14 +127,20 @@ async function prepareSessionEventDelivery(
   return async (params) => {
     const { payload, ...delivery } = params;
     const destination = { channel, to, accountId, threadId, mirror: false };
-    let record: RouteReplyParams["onFinalDelivery"];
+    let record: RecordDelivery | undefined;
     let result: Awaited<ReturnType<typeof routeReply>>;
     const report: NonNullable<RouteReplyParams["onFinalDelivery"]> = (outcome) => {
-      record?.(outcome);
-      if (outcome.status !== "rejected" && outcome.pendingCaptionData) {
-        return params.onFinalDelivery?.(outcome);
+      if (
+        outcome.status !== "rejected" &&
+        outcome.pendingCaptionData &&
+        params.onFinalDelivery?.(outcome) === "recover"
+      ) {
+        record?.({ status: "routed" });
+        return "recover";
       }
+      record?.(outcome);
       record = undefined;
+      return undefined;
     };
     const onFinalDelivery = retained ? report : params.onFinalDelivery;
     if (params.replyKind !== "final") {
@@ -169,6 +177,7 @@ export function createSessionEventReplyDelivery(params: {
   prepareCurrent: () => Promise<void>;
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
+  ownsFollowup?: () => boolean;
   sourceReplyDelivered: () => boolean;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -218,7 +227,7 @@ export function createSessionEventReplyDelivery(params: {
       const deliverReply = await prepareSessionEventDelivery(
         route,
         params.assertCurrent,
-        params.options.followupWake?.withholdAnswer ? undefined : retained,
+        params.ownsFollowup?.() ? retained : undefined,
       );
       state.deliveryAttempted = true;
       if (job?.payload.kind === "agentTurn") {

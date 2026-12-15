@@ -560,13 +560,22 @@ describe("prepared reply routing", () => {
     },
   );
 
-  function sessionDelivery() {
+  function sessionDelivery(
+    followupWake?: Parameters<typeof createSessionEventReplyDelivery>[0]["options"]["followupWake"],
+    ownsFollowup?: () => boolean,
+  ) {
     setRuntimeConfigSnapshot({});
     onTestFinished(clearRuntimeConfigSnapshot);
     const scope = { sessionKey: "agent:main:matrix:direct:report", agentId: "main" };
     return createSessionEventReplyDelivery({
       ...scope,
-      options: { ...scope, source: "session", deliveryContext: room },
+      options: {
+        ...scope,
+        source: followupWake ? "exec" : "session",
+        deliveryContext: room,
+        followupWake,
+      },
+      ownsFollowup,
       signal: new AbortController().signal,
       target: () => undefined,
       route: () => room,
@@ -848,24 +857,18 @@ describe("prepared reply routing", () => {
       resetGlobalHookRunner();
     }
   });
-  it.each(["withheld", "controls"])(
+  it.each(["withheld", "unadopted", "controls", "failed controls"])(
     "keeps partial recovery on the original route (%s)",
     async (mode) => {
-      const calls: { to: string; files: string[]; text: string; controls?: unknown }[] = [];
       const controls = { matrix: { buttons: ["Continue"] } };
       const withheld = mode === "withheld";
-      const send: NonNullable<ChannelOutboundAdapter["sendPayload"]> = async ({
-        payload,
-        to,
-        onDeliveryResult,
-      }) => {
-        calls.push({
-          to,
-          files: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
-          text: payload.text ?? "",
-          controls: payload.channelData,
-        });
-        if (calls.length > 1) {
+      const plain = withheld || mode === "unadopted";
+      const failing = mode === "failed controls";
+      const calls = recordSends(async (n, onDeliveryResult) => {
+        if (n > 1) {
+          if (failing) {
+            throw new Error("retry outcome unknown");
+          }
           return message("delivered");
         }
         const sent = message("file");
@@ -873,84 +876,50 @@ describe("prepared reply routing", () => {
         const receipt = createMessageReceiptFromOutboundResults({ results: [sent], kind: "media" });
         throw createChannelPartialDeliveryError(refused(), {
           visibleReplySent: true,
-          content: withheld ? "ABC" : "",
+          content: plain ? "ABC" : "",
           receipt,
           mediaProgress: {
             accepted: 1,
-            attempted: withheld ? 2 : 1,
-            ...(withheld
+            attempted: plain ? 2 : 1,
+            ...(plain
               ? {}
               : { pendingCaptionData: controls, captionPages: [{ length: 3, accepted: false }] }),
           },
         });
-      };
-      fixtures.register(
-        {
-          deliveryMode: "direct",
-          sendPayloadGroupsMedia: true,
-          deliveryCapabilities: { durableFinal: { payload: true } },
-          sendPayload: send,
-          sendText: async ({ text, to }) => {
-            calls.push({ to, text, files: [] });
-            return message("retry");
-          },
-          sendMedia: async ({ to, mediaUrl, text }) => {
-            calls.push({ to, text, files: mediaUrl ? [mediaUrl] : [] });
-            return message("retry");
-          },
-        },
-        {
-          messaging: {
-            hasStructuredReplyPayload: ({ payload }) => Boolean(payload.channelData?.matrix),
-          },
-        },
-      );
-      const scope = { agentId: "main", sessionKey: "agent:main:matrix:direct:report" };
+      });
       const wake = {
         ready: Promise.resolve(),
-        start: () => undefined,
+        start: () => (mode === "unadopted" ? undefined : async () => {}),
         release: () => {},
         withholdAnswer: withheld,
       };
-      setRuntimeConfigSnapshot({});
-      try {
-        const delivery = createSessionEventReplyDelivery({
-          ...scope,
-          options: { ...scope, source: "exec", deliveryContext: room, followupWake: wake },
-          signal: new AbortController().signal,
-          target: () => undefined,
-          route: () => room,
-          prepareCurrent: async () => {},
-          assertCurrent: () => {},
-          assertEffectCurrent: () => {},
-          sourceReplyDelivered: () => false,
+      const finish = wake.start();
+      const delivery = sessionDelivery(wake, () => Boolean(finish) && !wake.withholdAnswer);
+      const payload = {
+        text: "ABC",
+        mediaUrls: plain || failing ? [one, two] : [one],
+        ...(plain ? {} : { channelData: controls }),
+      };
+      const failed = await delivery.deliver(payload, "final").then(
+        () => false,
+        () => true,
+      );
+      expect(calls.slice(1)).toEqual([
+        {
+          to: room.to,
+          text: plain ? "" : "ABC",
+          files: plain || failing ? [two] : [],
+          controls: plain ? undefined : controls,
+        },
+      ]);
+      expect(failed).toBe(failing);
+      if (failing) {
+        expect(delivery.finalParts?.[0]?.delivery).toEqual({ status: "routed" });
+      } else if (!plain) {
+        expect(delivery.finalParts?.[0]?.delivery).toMatchObject({
+          status: "confirmed",
+          route: room,
         });
-        const payload = {
-          text: "ABC",
-          mediaUrls: withheld ? [one, two] : [one],
-          ...(withheld ? {} : { channelData: controls }),
-        };
-        const failed = await delivery.deliver(payload, "final").then(
-          () => false,
-          () => true,
-        );
-        expect(calls.slice(1)).toEqual([
-          {
-            to: room.to,
-            text: withheld ? "" : "ABC",
-            files: withheld ? [two] : [],
-            controls: withheld ? undefined : controls,
-          },
-        ]);
-        expect(failed).toBe(false);
-        if (!withheld) {
-          expect(delivery.finalParts?.[0]?.delivery).toMatchObject({
-            status: "confirmed",
-            route: room,
-          });
-        }
-      } finally {
-        clearRuntimeConfigSnapshot();
       }
     },
   );

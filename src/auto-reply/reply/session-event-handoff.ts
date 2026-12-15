@@ -533,6 +533,7 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
+    ownsFollowup: () => Boolean(finishFollowup) && !followupWake?.withholdAnswer,
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
   });
   const deliver = delivery.deliver;

@@ -5,13 +5,15 @@ import type { DeliveryContext, FinalDelivery } from "../../../utils/delivery-con
 import type { AgentWaitResult } from "../../run-wait.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
+type FollowupDelivery = FinalDelivery | { status: "routed" };
+
 export type FollowupReplyPart = {
   assistantMessageIndex?: number;
   text: string;
   rejectedTextDigest?: string;
   mediaUrls?: string[];
   audioAsVoice?: boolean;
-  delivery?: FinalDelivery;
+  delivery?: FollowupDelivery;
 };
 
 export type FollowupStreamedPart = {
@@ -22,7 +24,7 @@ export type FollowupStreamedPart = {
   assistantMessageIndex?: number;
   assistantMessageStartIndex?: number;
   mediaUrls: string[];
-  delivery?: FinalDelivery;
+  delivery?: FollowupDelivery;
 };
 
 export type FollowupReply = AgentWaitResult & {

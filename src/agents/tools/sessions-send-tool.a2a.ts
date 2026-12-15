@@ -13,7 +13,7 @@ import { normalizeAgentId } from "../../routing/session-key.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSessionsSendDeliveryFailureNotice } from "../../sessions/sessions-send-failure-notice.js";
-import type { DeliveryContext, FinalDelivery } from "../../utils/delivery-context.types.js";
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
 import type {
@@ -36,12 +36,12 @@ import type { AgentStepSession } from "./sessions-send-tool.types.js";
 const log = createSubsystemLogger("agents/sessions-send");
 
 function replyPartOutcome(
-  delivery: FinalDelivery | undefined,
+  delivery: FollowupReplyPart["delivery"],
   target: SourceDeliveryTarget,
   index?: number,
 ): "covered" | "rejected" | undefined {
-  if (index === undefined && delivery?.status === "pending" && delivery.pendingCaptionData) {
-    return "rejected";
+  if (delivery?.status === "routed") {
+    return "covered";
   }
   if (
     !delivery ||
@@ -147,7 +147,7 @@ function remainingStreamText(
         /[\p{L}\p{N}]$/u.test(candidate) &&
         /^[\p{L}\p{N}]/u.test(chars[end] ?? "")
       ) {
-        if (typeof value !== "string" && from === offset) {
+        if (typeof value !== "string") {
           longerWord = true;
         }
         return undefined;
@@ -171,41 +171,34 @@ function remainingStreamText(
       }
       return end;
     };
-    const matchAt = (from: number) => {
-      const originalEnd = matches(source, from);
-      const approvedEnd = approved ? matches(approved, from) : undefined;
-      return originalEnd === undefined ? approvedEnd : Math.max(originalEnd, approvedEnd ?? 0);
-    };
-    let end: number | undefined;
     const interior =
       stream !== undefined &&
       (!fallback || blocks.every((part) => part.assistantMessageIndex === stream));
-    for (const span of spans) {
-      if (span.end <= offset) {
-        continue;
-      }
-      const first = Math.max(span.from, offset);
-      const limit = interior && span.owner === stream && source.length ? span.end : first + 1;
-      for (let pos = first; pos < limit; pos++) {
-        if (
-          pos !== first &&
-          /[\p{L}\p{N}]$/u.test(chars[pos - 1] ?? "") &&
-          /^[\p{L}\p{N}]/u.test(chars[pos] ?? "")
-        ) {
+    const find = (value: typeof source) => {
+      for (const span of spans) {
+        if (span.end <= offset) {
           continue;
         }
-        const next = matchAt(pos);
-        if (next !== undefined && (pos === first || next <= span.end)) {
-          offset = pos;
-          end = next;
-          break;
+        const first = Math.max(span.from, offset);
+        const limit = interior && span.owner === stream && source.length ? span.end : first + 1;
+        for (let pos = first; pos < limit; pos++) {
+          if (
+            pos !== first &&
+            /[\p{L}\p{N}]$/u.test(chars[pos - 1] ?? "") &&
+            /^[\p{L}\p{N}]/u.test(chars[pos] ?? "")
+          ) {
+            continue;
+          }
+          const next = matches(value, pos);
+          if (next !== undefined && (pos === first || next <= span.end)) {
+            return { pos, end: next };
+          }
         }
       }
-      if (end !== undefined) {
-        break;
-      }
-    }
-    if (end === undefined) {
+      return undefined;
+    };
+    const match = find(source) ?? (approved ? find(approved) : undefined);
+    if (!match) {
       if (
         fallback &&
         !longerWord &&
@@ -215,6 +208,8 @@ function remainingStreamText(
       }
       continue;
     }
+    offset = match.pos;
+    const end = Math.max(match.end, approved ? (matches(approved, offset) ?? 0) : 0);
     if (end > offset) {
       matched.add(block);
     }

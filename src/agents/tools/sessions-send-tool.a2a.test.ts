@@ -326,45 +326,32 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     expect(calls).toMatchObject([{ message: "beta is ready" }]);
     expect(calls[0]).not.toHaveProperty("mediaUrls");
   });
-  it.each(["confirmed", "rewritten"])("keeps a distinct word after a %s block", async (mode) => {
-    const text = "Status: online now";
-    const calls = await retry(
-      text,
-      [
-        mode === "confirmed"
-          ? block("on line", sent, 5)
-          : { ...block("on line", sent, 5), approvedText: "revised" },
-      ],
-      [{ text, assistantMessageIndex: 5 }],
-    );
-    expect(calls).toMatchObject([{ message: text }]);
-  });
-  it.each(["veto", "rewrite", "parenthesized veto", "parenthesized rewrite"] as const)(
-    "respects a %s before punctuation",
-    async (mode) => {
-      const parens = mode.startsWith("parenthesized");
-      const text = parens ? "Download (Hidden). Done" : "Download Hidden. Done";
-      const calls = await retry(
-        text,
-        [
-          mode.endsWith("veto")
-            ? block("Hidden", rejected, 5)
-            : { ...block("Hidden", undefined, 5), approvedText: "Revised" },
-        ],
-        [{ text, assistantMessageIndex: 5 }],
-      );
-      if (parens) {
-        expect(calls).toMatchObject([
-          {
-            message: mode.endsWith("rewrite")
-              ? "Download (Revised). Done"
-              : expect.not.stringContaining("Hidden"),
-          },
-        ]);
-        return;
-      }
-      expect(calls).toMatchObject([
-        { message: mode.endsWith("veto") ? "Download. Done" : "Download Revised. Done" },
+  it.each([undefined, "revised"])(
+    "keeps a distinct word after approval (%s)",
+    async (approvedText) => {
+      const text = "Status: online now";
+      expect(
+        await retry(
+          text,
+          [{ ...block("on line", sent, 5), approvedText }],
+          [{ text, assistantMessageIndex: 5 }],
+        ),
+      ).toMatchObject([{ message: text }]);
+    },
+  );
+  it.each([
+    ["Download Hidden. Done", undefined, "Download. Done"],
+    ["Download Hidden. Done", "Revised", "Download Revised. Done"],
+    ["Download (Hidden). Done", undefined, expect.not.stringContaining("Hidden")],
+    ["Download (Hidden). Done", "Revised", "Download (Revised). Done"],
+  ] as const)(
+    "matches a word before punctuation in %s (%s)",
+    async (text, approvedText, message) => {
+      const part = approvedText
+        ? { ...block("Hidden", undefined, 5), approvedText }
+        : block("Hidden", rejected, 5);
+      expect(await retry(text, [part], [{ text, assistantMessageIndex: 5 }])).toMatchObject([
+        { message },
       ]);
     },
   );
@@ -397,30 +384,35 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
   });
   it.each(["block", "final"])("keeps a pending keyboard out of a plain %s retry", async (mode) => {
     const text = "alpha beta";
-    const delivery = {
-      ...pending,
-      route: undefined,
-      mediaRoutes: [route],
-      captionRemainder: "beta",
-      pendingCaptionData: { telegram: { buttons: ["Continue"] } },
-    };
+    const delivery = { status: "routed" as const };
     const calls =
       mode === "block"
         ? await retry(text, [{ ...streamedFile, sourceText: text, delivery }], [upload])
         : await retry(text, [], [{ ...upload, text, delivery }]);
     expect(calls).toEqual([]);
   });
-  it.each([true, false])(
-    "keeps a longer terminal word after a veto (prefix sent %s)",
-    async (sentPrefix) => {
-      const text = sentPrefix ? "alpha Building finished" : "Building finished";
-      const calls = await retry(text, [
-        ...(sentPrefix ? [block("alpha", sent, 5)] : []),
+  it.each([
+    ["Building finished", "Building finished"],
+    ["Status: Building finished", "Status: Building finished"],
+    ["Status: Build finished", "Status: finished"],
+  ])("respects a terminal word boundary in %s", async (text, expected) => {
+    expect(await retry(text, [block("Build", rejected, 5)])).toMatchObject([{ message: expected }]);
+  });
+  it("keeps a longer word after a delivered prefix", async () => {
+    expect(
+      await retry("alpha Building finished", [
+        block("alpha", sent, 5),
         block("Build", rejected, 5),
-      ]);
-      expect(calls).toMatchObject([{ message: "Building finished" }]);
-    },
-  );
+      ]),
+    ).toMatchObject([{ message: "Building finished" }]);
+  });
+  it("uses the source occurrence before a confirmed rewrite", async () => {
+    const text = "Allowed Hidden";
+    const stream = { ...block("Hidden", sent, 5), approvedText: "Allowed" };
+    expect(await retry(text, [stream], [{ text, assistantMessageIndex: 5 }])).toMatchObject([
+      { message: "Allowed" },
+    ]);
+  });
   it("keeps the shared pending tail of a stream and a final", async () => {
     const text = "alpha beta";
     const delivery = {
