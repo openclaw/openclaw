@@ -120,8 +120,6 @@ it("inherits current host identity on cold compilation and real cache restoratio
       type: "module",
     });
     expect(await retainVitestWorkerArtifacts(root, directory, cold)).toBe(true);
-    // Retention transfers outputs, leaving this exclusive slot ready for a new
-    // invocation. Its unchanged path remains part of the real cache signature.
     fs.writeFileSync(metadata, JSON.stringify(secondHost));
     const restored = await run("restore");
     expect(readIdentity()).toEqual(secondHost);

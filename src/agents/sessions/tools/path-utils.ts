@@ -1,5 +1,6 @@
 import { basename, isAbsolute, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hasErrnoCode } from "../../../infra/errors.js";
 import { expandHomePrefix, resolveOsHomeDir } from "../../../infra/home-dir.js";
 import { preserveAtPrefixedRelativePath } from "../../path-policy.js";
 import { normalizeFileReferencePrefix } from "../../sandbox-paths.js";
@@ -78,8 +79,47 @@ function collectReadPathVariants(filePath: string, includeNfd: boolean): string[
   return [...variants];
 }
 
-export function getReadPathVariants(filePath: string): string[] {
+function getReadPathVariants(filePath: string): string[] {
   return collectReadPathVariants(filePath, process.platform !== "darwin");
+}
+
+export type ReadPathSelection =
+  | { kind: "exact"; absolutePath: string }
+  | { kind: "variant"; absolutePath: string }
+  | { kind: "ambiguous"; matches: string[]; error: unknown }
+  | { kind: "missing"; error: unknown };
+
+export async function selectReadPath(
+  absolutePath: string,
+  access: (candidate: string, signal?: AbortSignal) => Promise<unknown>,
+  signal?: AbortSignal,
+): Promise<ReadPathSelection> {
+  try {
+    await access(absolutePath, signal);
+    return { kind: "exact", absolutePath };
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+      throw error;
+    }
+    const matches: string[] = [];
+    for (const candidate of getReadPathVariants(absolutePath)) {
+      try {
+        await access(candidate, signal);
+        matches.push(candidate);
+      } catch (candidateError) {
+        if (!hasErrnoCode(candidateError, "ENOENT") && !hasErrnoCode(candidateError, "ENOTDIR")) {
+          throw candidateError;
+        }
+      }
+    }
+    if (matches.length > 1) {
+      return { kind: "ambiguous", matches, error };
+    }
+    const match = matches[0];
+    return match === undefined
+      ? { kind: "missing", error }
+      : { kind: "variant", absolutePath: match };
+  }
 }
 
 export function getReadQueuePaths(filePath: string): string[] {

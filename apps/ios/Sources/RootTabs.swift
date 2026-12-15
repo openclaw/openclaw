@@ -154,7 +154,6 @@ struct RootTabs: View {
         case quickSetup
         case settings
         case sidebarPages
-        case notificationSettings(path: String)
         case sessionDashboard(sessionKey: String, agentId: String?)
 
         var id: String {
@@ -162,7 +161,6 @@ struct RootTabs: View {
             case .quickSetup: "quick-setup"
             case .settings: "settings"
             case .sidebarPages: "sidebar-pages"
-            case .notificationSettings: "notification-settings"
             case let .sessionDashboard(sessionKey, agentId):
                 "session-dashboard:\(agentId ?? ""):\(sessionKey)"
             }
@@ -776,12 +774,6 @@ struct RootTabs: View {
                         self.presentedSheet = nil
                         self.selectSidebarDestination(destination)
                     })
-                case let .notificationSettings(path):
-                    DashboardPageScreen(
-                        path: path,
-                        title: String(localized: "Notifications"),
-                        onClose: { self.presentedSheet = nil })
-                        .openClawSheetHeaderEdge()
                 case let .sessionDashboard(sessionKey, agentId):
                     NavigationStack {
                         SessionDashboardScreen(sessionKey: sessionKey, agentId: agentId)
@@ -945,11 +937,7 @@ extension RootTabs {
     }
 
     private func openNotificationSettings(_: String?) {
-        let path = Self.notificationSettingsPath(
-            servingEnabled: NotificationServingPreference.isEnabled(),
-            disclosureAccepted: !PushBuildConfig.current.usesOpenClawHostedRelay
-                || PushEnrollmentConsent.disclosureAccepted)
-        self.presentedSheet = .notificationSettings(path: path)
+        self.selectSettingsRoute(.notifications)
     }
 
     private func showSidebar() {

@@ -1065,6 +1065,15 @@ collection at idle task boundaries. Other warm task workers still collect releas
 pressure, cancellation, rotation, and shutdown retain their existing cleanup
 paths. No configuration setting is needed.
 
+## Linux worker thread names
+
+On Linux with Node.js, OpenClaw's worker hosts name known worker threads by role.
+Use `top -H -p <pid>` or read `/proc/<pid>/task/<tid>/comm` to identify threads
+such as `sqlite-store`, `sess-transcript`, `git-operation`, and `state-read`.
+The generated names contain up to 15 ASCII bytes and come from registered
+worker entry points. Explicit worker names are preserved. Runtime helper
+threads and workers started by dependencies keep the names their owners give them.
+
 ## Garbage collection metrics
 
 The [GC histogram](/gateway/prometheus#garbage-collection-duration) separates minor

@@ -296,8 +296,6 @@ it.skipIf(process.platform === "win32")(
 
     try {
       writeFakePnpm(fakePnpmPath);
-      // Give the real shard selector an APNs-only inventory: readiness must belong
-      // to the live-test child, not a build prerequisite of another infra test.
       fs.mkdirSync(path.join(root, "src/infra"), { recursive: true });
       fs.writeFileSync(path.join(root, "src/infra/push-apns-http2.live.test.ts"), "");
       const startedRunner = spawn(
@@ -356,7 +354,6 @@ it.skipIf(process.platform === "win32")(
         code: null,
         signal: "SIGTERM",
       });
-      // The fixture writes before exit; the runner joins its child before re-raising.
       expect(fs.readFileSync(signaledPath, "utf8")).toBe("SIGTERM");
       for (const pid of pids) {
         await waitForProcessExit(pid, signal);
@@ -366,15 +363,12 @@ it.skipIf(process.platform === "win32")(
         if (runner?.pid && isProcessAlive(runner.pid)) {
           runner.kill("SIGTERM");
         }
-        // Join before removing the receipts needed for cancellation cleanup.
         await runnerClosed;
       } finally {
-        // Read durable ownership even when test cancellation interrupted readiness.
         pids = pidPaths.map(
           (file, index) =>
             pids[index] || (fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : 0),
         );
-        // A failed shim join must not skip cleanup of already observed descendants.
         for (const pid of pids) {
           if (pid && isProcessAlive(pid)) {
             process.kill(pid, "SIGKILL");

@@ -56,6 +56,7 @@ import {
 import {
   assertRemoteControlUiIngressCurrent,
   getRemoteControlUiIngressContext,
+  isManagedTailscaleServeRequest,
   markGatewayIngressTransport,
   prepareGatewayIngressAttribution,
   readGatewayIngressTransport,
@@ -597,12 +598,23 @@ export function createGatewayHttpRequestHandler(
       addAdmittedStage(
         configSnapshot.mcp?.apps?.enabled === true &&
           (mcpAppRoute === "shell" || mcpAppRoute === "view"),
-        async () =>
-          (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {
+        async () => {
+          const { MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE, resolveSandboxOrigin } =
+            await import("./sandbox-view.js");
+          const sandboxOrigin = resolveSandboxOrigin(
+            configSnapshot.mcp?.apps?.sandboxOrigin,
+            isManagedTailscaleServeRequest(req, ingressAttribution),
+          );
+          if (sandboxOrigin === null && (req.method === "GET" || req.method === "HEAD")) {
+            respondPlainText(res, 503, MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE);
+            return true;
+          }
+          return (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {
             sandboxPort: configSnapshot.mcp?.apps?.sandboxPort,
-            sandboxOrigin: configSnapshot.mcp?.apps?.sandboxOrigin,
+            sandboxOrigin: sandboxOrigin ?? undefined,
             policyContext: opts.getGatewayRequestContext?.(),
-          }),
+          });
+        },
       );
       if (handlePluginRequest && (!remoteIngress || remoteRoute === "plugin-panel")) {
         let pluginAuthorization: Awaited<
@@ -682,6 +694,7 @@ export function createGatewayHttpRequestHandler(
           (await getControlUiAssistantMediaHandler(req.url, controlUiBasePath))?.(req, res, {
             ...controlUiRouteOptions,
             agentId: resolveAssistantAgentId(configSnapshot),
+            getGatewayRequestContext: opts.getGatewayRequestContext,
           }) ?? false,
         false,
         "assistant-media",

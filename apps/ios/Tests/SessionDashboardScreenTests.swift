@@ -15,6 +15,18 @@ struct SessionDashboardScreenTests {
         #expect(empty.hasBoard == false)
         #expect(empty.boardFace == "dashboard")
         #expect(empty.agentId == "main")
+        #expect(chat.offersDashboardShortcut)
+        #expect(!empty.offersDashboardShortcut)
+    }
+
+    @Test func `legacy sessions retain only the dashboard shortcut they already offered`() throws {
+        let dashboard = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(
+            #"{"key":"agent:main:notes","boardFace":"dashboard"}"#.utf8))
+        let chat = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(
+            #"{"key":"agent:main:notes","boardFace":"chat"}"#.utf8))
+        #expect(dashboard.hasBoard == nil)
+        #expect(dashboard.offersDashboardShortcut)
+        #expect(!chat.offersDashboardShortcut)
     }
 
     @Test func `dashboard URL opens the exact session in the shell-free focus document`() throws {

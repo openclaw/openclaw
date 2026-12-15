@@ -140,12 +140,14 @@ export function mergeProviderModels(
           ? explicitModel.input
           : implicitModel.input;
 
-    const contextWindow =
-      asPositiveFiniteNumber(explicitModel.contextWindow) ??
-      asPositiveFiniteNumber(implicitModel.contextWindow);
+    const configuredWindow = asPositiveFiniteNumber(explicitModel.contextWindow);
+    const contextWindow = configuredWindow ?? asPositiveFiniteNumber(implicitModel.contextWindow);
+    const inheritedTokens = asPositiveFiniteNumber(implicitModel.contextTokens);
     const contextTokens =
       asPositiveFiniteNumber(explicitModel.contextTokens) ??
-      asPositiveFiniteNumber(implicitModel.contextTokens);
+      (inheritedTokens && configuredWindow
+        ? Math.min(inheritedTokens, configuredWindow)
+        : inheritedTokens);
     const explicitMaxTokens = asPositiveFiniteNumber(explicitModel.maxTokens);
     const maxTokens = explicitMaxTokens ?? asPositiveFiniteNumber(implicitModel.maxTokens);
     const maxTokensSource =
@@ -188,9 +190,6 @@ export function mergeProviderModels(
       catalogReasoningEfforts: implicitCatalogReasoningEfforts,
       ...implicitMetadata
     } = implicitModel;
-    // Authored effort metadata owns the row: catalog provenance may not survive
-    // a configured declaration, or a runtime capability refresh could replace
-    // the operator's own thinking map, effort tiers, or effort mapping (#160758).
     const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(explicitModel);
     return Object.assign(
       {},

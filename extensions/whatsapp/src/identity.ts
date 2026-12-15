@@ -1,9 +1,8 @@
 import type { MediaPlaceholderTextFact } from "openclaw/plugin-sdk/channel-inbound";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
+import { isLidJid, normalizeDeviceScopedJid } from "./phone-identity.js";
 import { jidToE164 } from "./targets-runtime.js";
 import type { WhatsAppStructuredContactContext } from "./vcard.js";
-
-const WHATSAPP_LID_RE = /@(lid|hosted\.lid)$/i;
 
 export type WhatsAppIdentity = {
   jid?: string | null;
@@ -40,14 +39,6 @@ type LegacySelfLike = {
     selfE164?: string | null;
   };
 };
-
-function normalizeDeviceScopedJid(jid: string | null | undefined): string | null {
-  return jid ? jid.replace(/:\d+/, "") : null;
-}
-
-function isLidJid(jid: string | null | undefined): boolean {
-  return Boolean(jid && WHATSAPP_LID_RE.test(jid));
-}
 
 export function resolveComparableIdentity(
   identity: WhatsAppIdentity | WhatsAppSelfIdentity | null | undefined,

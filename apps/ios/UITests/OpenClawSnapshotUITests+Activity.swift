@@ -561,8 +561,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
 
         self.activityPill("progress", in: app).tap()
-        XCTAssertTrue(app.otherElements["chat-activity-progress-summary"].waitForExistence(timeout: 5)
-            || app.staticTexts["2 of 5 completed"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.staticTexts["2 of 5 completed"].waitForExistence(timeout: 5))
         app.buttons["Sheet Grabber"].swipeUp()
         XCTAssertTrue(app.staticTexts["Outline each day"].waitForExistence(timeout: 5))
         attachScreenshot(named: "activity-sheet-progress")
@@ -574,7 +573,11 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(tabs.buttons["Running 2"].waitForExistence(timeout: 5))
         let tabFrame = tabs.frame
         tabs.buttons["Finished 1"].tap()
-        XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-packing"].exists)
+        let packing = app.buttons["chat-activity-child-agent:main:subagent:activity-packing"]
+        XCTAssertTrue(packing.exists)
+        // A finished row says how it ended and how long it ran.
+        XCTAssertTrue(packing.label.contains("Done"))
+        XCTAssertTrue(packing.label.contains("2m 30s"))
         XCTAssertEqual(tabs.frame, tabFrame)
         tabs.buttons["Running 2"].tap()
         attachScreenshot(named: "activity-sheet-subagents")
@@ -625,15 +628,41 @@ extension OpenClawSnapshotUITests {
             app.navigationBars.staticTexts["Task progress"].firstMatch.tap()
         }
         XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
-        // The checklist counts the steps; the summary bar carries no count of its own.
-        XCTAssertFalse(app.staticTexts["2 of 5 completed"].exists)
-        // An idle plan shows no spinner; a refresh in progress does.
-        let working = app.descendants(matching: .any)["chat-activity-progress-working"]
-        XCTAssertFalse(working.exists)
+        // The count sits under the title.
+        XCTAssertTrue(app.staticTexts["2 of 5 completed"].exists)
+        // A refresh in progress holds the Refresh button until the plan settles.
+        XCTAssertTrue(refresh.isEnabled)
         refresh.tap()
-        XCTAssertTrue(working.waitForExistence(timeout: 5))
+        let busy = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == false"), object: refresh)
+        XCTAssertEqual(XCTWaiter.wait(for: [busy], timeout: 5), .completed)
         dismiss.tap()
         XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
+    }
+
+    func testTaskProgressPillMenuRefreshesOnceAndHidesOnlyThePlan() throws {
+        self.launchApp(for: Self.activityTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-status-marks",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let pill = self.activityPill("progress", in: app)
+        XCTAssertTrue(pill.waitForExistence(timeout: 8))
+        pill.press(forDuration: 1)
+        let hide = app.buttons["Hide"]
+        let refresh = app.buttons["Refresh"]
+        let turnOff = app.buttons["Don’t Show Again"]
+        XCTAssertTrue(turnOff.waitForExistence(timeout: 5))
+        XCTAssertLessThan(hide.frame.midY, refresh.frame.midY)
+        XCTAssertLessThan(refresh.frame.midY, turnOff.frame.midY)
+        XCTAssertFalse(app.buttons["chat-activity-progress-clear"].exists)
+        refresh.tap()
+        XCTAssertTrue(turnOff.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(pill.label.contains("Updating saved progress"))
+        pill.press(forDuration: 1)
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        XCTAssertFalse(refresh.isEnabled)
+        hide.tap()
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(self.activityPill("subagents", in: app).exists)
     }
 
     func testTaskProgressMenuTurnsTheFeatureOff() throws {
@@ -949,8 +978,14 @@ extension OpenClawSnapshotUITests {
         let open = self.activityPill("pr-paper-trail/review-notes#148", in: app)
         XCTAssertTrue(open.waitForExistence(timeout: 8))
         open.press(forDuration: 1)
-        XCTAssertTrue(app.buttons["Hide"].waitForExistence(timeout: 5))
+        let hide = app.buttons["Hide"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Hide merged and closed"].exists)
+        let copy = app.buttons["Copy link"]
+        let github = app.buttons["Open on GitHub"]
+        XCTAssertTrue(copy.exists && github.exists)
+        XCTAssertLessThan(hide.frame.maxY, copy.frame.minY)
+        XCTAssertLessThan(copy.frame.midY, github.frame.midY)
     }
 
     func testPullRequestPillsOpenTheirSheet() throws {
@@ -972,6 +1007,13 @@ extension OpenClawSnapshotUITests {
         open.tap()
         XCTAssertTrue(app.staticTexts["chat-activity-pr-title"].waitForExistence(timeout: 5))
         let action = app.buttons["chat-activity-pr-open"]
+        XCTAssertTrue(app.buttons["chat-activity-pr-menu"].exists)
+        XCTAssertEqual(app.buttons["chat-activity-pr-menu"].frame.midY, action.frame.midY, accuracy: 2)
+        let settled = app.buttons["chat-activity-pr-checks-settled"]
+        XCTAssertTrue(settled.waitForExistence(timeout: 5))
+        XCTAssertTrue(settled.label.contains("16 passed"))
+        XCTAssertFalse(app.staticTexts["Check 1"].exists)
+        settled.tap()
         let rows = app.scrollViews.containing(.staticText, identifier: "Check 16").firstMatch
         XCTAssertTrue(rows.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(rows.frame.maxY, action.frame.maxY)

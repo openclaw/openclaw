@@ -33,8 +33,6 @@ function fixture(present: boolean, skillSplit = false) {
   const root = temps.make("survivor-frozen-recipe-");
   const target = join(root, "target");
   mkdirSync(target);
-  // An older main version can contain the migration while a newer frozen
-  // release version predates it: version ordering cannot select this coverage.
   io.writeJson(join(target, "package.json"), { version: present ? "2026.9.6" : "2026.9.7" });
   if (present) {
     addSpecimen(target);
@@ -100,7 +98,6 @@ describe.skipIf(process.platform === "win32")("frozen survivor Tool Search recip
       const f = fixture(false, split);
       const mode = split ? "current" : "preserve";
       if (!split) {
-        // A dirty addition must not invent a migration for the selected commit.
         const path = "src/config/skill-library-tool-split-migration.ts";
         mkdirSync(join(f.target, path, ".."), { recursive: true });
         writeFileSync(join(f.target, path), readFileSync(path));
@@ -135,7 +132,6 @@ describe.skipIf(process.platform === "win32")("frozen survivor Tool Search recip
   );
   it("selects committed coverage through the actual host policy, retaining all other recipe steps", () => {
     const old = fixture(false);
-    // An uncommitted working-tree addition cannot grant selected coverage.
     addSpecimen(old.target);
     const selectedOld = old.select();
     expect(selectedOld.status, selectedOld.stderr).toBe(0);

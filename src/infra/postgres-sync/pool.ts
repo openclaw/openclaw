@@ -15,7 +15,7 @@ import {
 import { resolveRuntimeProcessEntrypointUrl } from "../runtime-process-url.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../runtime-worker-url.js";
 import { recordPostgresPoolSelfRoot, trackNativeWorkerForCpu } from "../worker-cpu.js";
-import { workerScriptName } from "../worker-diagnostic-script.js";
+import { withWorkerRoleName, workerScriptName } from "../worker-diagnostic-script.js";
 import {
   closePostgresPool,
   postgresPoolState as state,
@@ -82,15 +82,18 @@ function startPool(): PostgresPoolEndpoints {
     const service = services[index]!;
     const signal = new Int32Array(service.signal);
     let exited = false;
-    const worker = new Worker(url, {
-      workerData: {
-        host: service.channel.port2,
-        signal: service.signal,
-        peers: service.peers,
-      } satisfies PostgresPoolWorkerData,
-      transferList: [service.channel.port2, ...service.peers.map(({ port }) => port)],
-      execArgv,
-    });
+    const worker = new Worker(
+      url,
+      withWorkerRoleName(url, {
+        workerData: {
+          host: service.channel.port2,
+          signal: service.signal,
+          peers: service.peers,
+        } satisfies PostgresPoolWorkerData,
+        transferList: [service.channel.port2, ...service.peers.map(({ port }) => port)],
+        execArgv,
+      }),
+    );
     trackNativeWorkerForCpu(worker, url);
     worker.unref();
     service.channel.port1.unref();

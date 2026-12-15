@@ -85,6 +85,31 @@ final class ChatScrollFollowState {
     #if os(iOS)
     /// The iOS transcript's only offset writer. It owns the mode; reads here are not observed.
     @ObservationIgnored let readingPosition = ChatReadingPosition()
+    @ObservationIgnored private var pinnedHistoryStorage: ChatReaderHistorySnapshot?
+
+    var pinnedHistory: ChatReaderHistorySnapshot? {
+        guard let pinnedHistoryStorage else { return nil }
+        self.access(keyPath: \.pinnedHistory)
+        return pinnedHistoryStorage
+    }
+
+    func pinHistory(from model: OpenClawChatViewModel, refreshing: Bool = false) {
+        guard !model.isShowingCachedTranscript else { return }
+        let revision = model.readerHistoryDeletionRevision
+        guard refreshing || self.pinnedHistoryStorage?.deletionRevision != revision else { return }
+        let snapshot = ChatReaderHistorySnapshot(messages: model.transcriptMessages, deletionRevision: revision)
+        if self.pinnedHistoryStorage == nil {
+            self.pinnedHistoryStorage = snapshot
+        } else {
+            self.withMutation(keyPath: \.pinnedHistory) { self.pinnedHistoryStorage = snapshot }
+        }
+    }
+
+    func releaseHistory() {
+        guard self.pinnedHistoryStorage != nil else { return }
+        self.withMutation(keyPath: \.pinnedHistory) { self.pinnedHistoryStorage = nil }
+    }
+
     var followTarget: ScrollFollowTarget? {
         get { self.readingPosition.mode }
         set { self.readingPosition.setMode(newValue) }

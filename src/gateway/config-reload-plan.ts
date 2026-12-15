@@ -38,6 +38,7 @@ export type GatewayReloadPlan = {
   restartChannels: Set<ChannelKind>;
   restartServices?: Set<string>;
   disposeMcpRuntimes: boolean;
+  reconcileTailscaleSandbox: boolean;
   restartChannelAccounts?: Map<ChannelKind, Set<string>>;
   noopPaths: string[];
 };
@@ -50,6 +51,7 @@ const RELOAD_ACTIONS = [
   "restartCron",
   "reloadPlugins",
   "disposeMcpRuntimes",
+  "reconcileTailscaleSandbox",
 ] as const;
 type ReloadAction = (typeof RELOAD_ACTIONS)[number];
 
@@ -210,7 +212,6 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
       "gateway.auth.trustedProxy",
       "diagnostics.enabled",
       "discovery.mdns.mode",
-      "mcp.apps.sandboxOrigin",
       "agents.defaults",
       "models",
       "desktop.host",
@@ -219,6 +220,7 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
     ],
     kind: "hot",
   },
+  { prefixes: ["mcp.apps.sandboxOrigin"], kind: "hot", actions: ["reconcileTailscaleSandbox"] },
   { prefixes: ["hooks.gmail"], kind: "hot", actions: ["restartGmailWatcher", "reloadHooks"] },
   {
     prefixes: ["hooks.internal", "agents.defaults.workspace"],
@@ -516,7 +518,7 @@ export function resolveConfigReloadMetadata(path: string): Pick<ReloadRule, "kin
   return { kind: matchRule(path)?.kind ?? "restart" };
 }
 
-function isPluginInstallTimestampPath(path: string): boolean {
+export function isPluginInstallTimestampPath(path: string): boolean {
   return PLUGIN_INSTALL_TIMESTAMP_PATH.test(path);
 }
 
@@ -613,6 +615,7 @@ export function buildGatewayReloadPlan(
     restartChannels: new Set(),
     restartServices: new Set(),
     disposeMcpRuntimes: false,
+    reconcileTailscaleSandbox: false,
     restartChannelAccounts,
     noopPaths: [],
   };

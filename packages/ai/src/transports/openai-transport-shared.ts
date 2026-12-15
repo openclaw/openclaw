@@ -337,7 +337,11 @@ export function parseOpenAICompletionsUsage(
     prompt_tokens_details?: { cache_creation_input_tokens?: number };
   },
   model: Model,
-  options?: { includeReasoningTokens?: boolean },
+  options?: {
+    includeReasoningTokens?: boolean;
+    /** The lifetime the request's Anthropic cache markers asked for; labels the cache write. */
+    cacheWriteTtl?: "5m" | "1h";
+  },
 ): MutableAssistantOutput["usage"] {
   const { cacheRead, cacheWrite, cacheTelemetry } = resolveOpenAICacheSplit({
     read:
@@ -368,6 +372,8 @@ export function parseOpenAICompletionsUsage(
     output,
     cacheRead,
     cacheWrite,
+    ...(cacheWrite > 0 && options?.cacheWriteTtl === "5m" ? { cacheWrite5m: cacheWrite } : {}),
+    ...(cacheWrite > 0 && options?.cacheWriteTtl === "1h" ? { cacheWrite1h: cacheWrite } : {}),
     ...(cacheTelemetry ? { cacheTelemetry } : {}),
     ...(options?.includeReasoningTokens !== false && reasoningTokens !== undefined
       ? { reasoningTokens }

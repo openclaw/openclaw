@@ -20,6 +20,7 @@ import {
 } from "../infra/bun-sqlite-library.js";
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../infra/worker-cpu.js";
 import { getWorkerComputeCapacity } from "../infra/worker-task-capacity.js";
@@ -73,9 +74,10 @@ export async function logGatewayStartup(params: {
       { useCache: false },
     );
     if (cliPath) {
+      const cliEntry = await realpathOrResolve(cliPath);
       const [gatewayRoot, cli] = await Promise.all([
         resolveOpenClawPackageRoot({ moduleUrl: import.meta.url }),
-        summarizeGatewayServiceLayout({ programArguments: [cliPath, "gateway"] }),
+        summarizeGatewayServiceLayout({ programArguments: [cliEntry, "gateway"] }),
       ]);
       if (
         gatewayRoot &&

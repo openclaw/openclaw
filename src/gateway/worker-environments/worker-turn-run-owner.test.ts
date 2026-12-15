@@ -2,11 +2,13 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkerLiveEventParams } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { getControllerEmbeddedAttachment } from "../../agents/embedded-agent-runner/run-state.js";
 import {
   isEmbeddedAgentRunHandleActive,
   resolveActiveEmbeddedRunOwner,
   resolveActiveEmbeddedRunOwnerForOperation,
 } from "../../agents/embedded-agent-runner/runs.js";
+import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
 import {
   onAgentEventForRun,
   rotateAgentEventLifecycleGeneration,
@@ -18,11 +20,16 @@ import {
 } from "../../infra/diagnostic-events.js";
 import { getDiagnosticSessionActivitySnapshot } from "../../logging/diagnostic-run-activity.js";
 import { logSessionStateChange } from "../../logging/diagnostic.js";
-import { createReplyOperation } from "../../sessions/session-controller.js";
+import { replyMessageInjectionTargetOwner } from "../../sessions/session-controller.contracts.js";
+import {
+  captureReplyMessageInjectionTarget,
+  createReplyOperation,
+} from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { isReplyRunEvidenceStale } from "../../sessions/session-controller.state.js";
 import { steerSessionControllerOperation } from "../../sessions/session-controller.steer.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
 import { createWorkerLiveEventReceiver } from "./live-events.js";
@@ -47,7 +54,10 @@ import {
   workerTurnEnvironments,
   workerTurnRequest,
 } from "./worker-turn-launcher.test-support.js";
-import { captureWorkerTurnLiveEventOwner } from "./worker-turn-run-owner.js";
+import {
+  captureWorkerTurnLiveEventOwner,
+  captureWorkerTurnSteering,
+} from "./worker-turn-run-owner.js";
 
 afterAll(closeStateDatabaseForTest);
 
@@ -333,6 +343,84 @@ describe("cloud worker run ownership", () => {
       clock.mockRestore();
     }
   });
+
+  it.each([true, false])(
+    "steers under the reply operation's selected route only after it is bound (reply-owned policy: %s)",
+    async (replyOwned) => {
+      const runId = `worker-reply-authority-${replyOwned}`;
+      const claim = await claimTurn(runId, `reply-authority-${replyOwned}`);
+      const operation = replyOperation();
+      await operation.bindToolAuthoritySnapshotAsync(
+        prepareReplyToolAuthority({
+          originatingChannel: INTERNAL_MESSAGE_CHANNEL,
+          disableTools: false,
+          run: {
+            sessionId: SESSION_ID,
+            sessionFile: turn(runId).sessionFile,
+            workspaceDir: "/tmp",
+            provider: "openai",
+            model: "gpt-test",
+            config: {},
+            messageProvider: INTERNAL_MESSAGE_CHANNEL,
+            senderId: "owner",
+            permissionMode: "full",
+            senderIsOwner: false,
+            traceAuthorized: false,
+          },
+        }),
+      );
+      operation.setPhase("running");
+      const worker = await makeOwner(claim, operation, {
+        turn: {
+          ...turn(runId),
+          replyOperation: operation,
+          ...(replyOwned ? { toolAuthorityFingerprint: operation.toolAuthorityFingerprint } : {}),
+        },
+      });
+      // A connected worker that supports steering accepts frames.
+      const detach = expectDefined(
+        captureWorkerTurnSteering({ sessionId: SESSION_ID, turnClaim: claim }),
+        "worker steering",
+      ).attach(() => true, false);
+      // A worker of another epoch or run reattaches to no steering of this one.
+      for (const other of [
+        { ...claim, owner: { ...claim.owner, ownerEpoch: OWNER_EPOCH + 1 } },
+        { ...claim, runId: `${runId}-other` },
+      ]) {
+        expect(captureWorkerTurnSteering({ sessionId: SESSION_ID, turnClaim: other })).toBe(
+          undefined,
+        );
+      }
+      const owner = () =>
+        expectDefined(captureReplyMessageInjectionTarget(operation), "worker steering target")[
+          replyMessageInjectionTargetOwner
+        ];
+      try {
+        expect(owner().toolAuthorityFingerprint).toBeUndefined();
+        expect(owner().requesterPrincipalKey).toBeUndefined();
+        await worker.bindToolAuthorityRoute({ provider: "openai", model: "gpt-test" });
+        // Tool calls keep the worker's unregistered authority either way.
+        expect(getControllerEmbeddedAttachment(operation)?.toolAuthority).toBeUndefined();
+        if (!replyOwned) {
+          expect(operation.toolAuthorityRoute).toBeUndefined();
+          expect(owner().toolAuthorityFingerprint).toBeUndefined();
+          return;
+        }
+        const bound = expectDefined(operation.toolAuthorityFingerprint, "bound fingerprint");
+        expect(owner().toolAuthorityFingerprint).toBe(bound);
+        expect(owner().requesterPrincipalKey).toBe(
+          expectDefined(operation.requesterPrincipalKey, "requester principal"),
+        );
+        await operation.bindToolAuthorityRouteAsync({ provider: "openai", model: "gpt-other" });
+        expect(owner().toolAuthorityFingerprint).toBeUndefined();
+        expect(owner().requesterPrincipalKey).toBeUndefined();
+      } finally {
+        detach();
+        worker.dispose();
+        operation.complete();
+      }
+    },
+  );
 
   it.each([
     { closure: "replacement", cancelled: false },

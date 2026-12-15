@@ -36,6 +36,9 @@ export type PortDescriptor = PortSchema & {
     source: Extract<PortEndpoint, { engine: "postgres" }>,
   ) => Promise<((namespace: string) => string) | undefined>;
   postgresDerivedTables?: readonly string[];
+  postgresRebuildableRelations?: (
+    source: Extract<PortEndpoint, { engine: "postgres" }>,
+  ) => Promise<readonly string[]>;
   postgresDerivedViews?: readonly string[];
   decodeSqlite?: Readonly<Record<string, (row: PortRow) => PortRow>>;
   omittedSqliteTriggers?: readonly { name: string; table: string; sql: string }[];

@@ -413,12 +413,10 @@ export function createTelegramInboundPipeline({
         debounceEntry = createDebounceEntry(hydration.allMedia);
       }
       const shouldBufferDebounce = inboundDebouncer.shouldBuffer(debounceEntry);
-      if (shouldBufferDebounce) {
-        debounceEntry.spooledReplayParticipant =
-          createTelegramSpooledReplayDeferredParticipant(
-            `inbound-debounce:${debounceEntry.debounceKey}`,
-          ) ?? undefined;
-      }
+      debounceEntry.spooledReplayParticipant =
+        createTelegramSpooledReplayDeferredParticipant(
+          `inbound-debounce:${debounceEntry.debounceKey}`,
+        ) ?? undefined;
       await inboundDebouncer.enqueue(debounceEntry);
       return shouldBufferDebounce
         ? { kind: "buffered", buffer: "debounce" }
@@ -481,7 +479,12 @@ export function createTelegramInboundPipeline({
       dmAccess: "silent",
     });
     if (gate.allowed) {
-      await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
+      await recordMessageForReplyChain(
+        normalizedMsg,
+        gate.context.threadSpec,
+        botUserId,
+        normalizedMsg.chat.type === "private" ? updateId : undefined,
+      );
       if (typeof updateId === "number") {
         emitTelegramLiveLocationMessageHook({
           accountId,

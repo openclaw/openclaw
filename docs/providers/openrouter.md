@@ -566,7 +566,8 @@ does **not** inject those OpenRouter-specific headers or prompt-cache markers.
     On verified OpenRouter routes, Anthropic model refs keep OpenRouter's
     Anthropic `cache_control` markers for better prompt-cache reuse on
     system/developer prompt blocks. Opening turns also checkpoint session-shared
-    guidance before producer-delimited Runtime facts; later turns reserve the
+    guidance before producer-delimited Runtime facts; later turns keep the same
+    system blocks, so the opening turn's cache still matches, and reserve the
     fourth marker for conversation history.
   </Accordion>
 

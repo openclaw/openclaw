@@ -563,6 +563,7 @@ async function removeSettledManagedWorktree(
       "bounded",
       params.commitGuard,
       params.signal,
+      env,
     );
     return await runOutsideCommandProcessScope(() => finalize());
   });

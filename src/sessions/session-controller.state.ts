@@ -22,6 +22,7 @@ import {
   type SessionControllerMailboxClaim,
   type ReplyRunAdmissionSource,
   type SessionControllerEntry,
+  type SessionControllerInput,
   type ReplyRunCompletionObservation,
   sessionControllerOperationState,
 } from "./session-controller.contracts.js";
@@ -613,6 +614,21 @@ export function reconcileSessionControllerDiagnosticState(
 export function isReplyRunEvidenceStale(operation: ReplyOperation): boolean {
   const action = operation.watchdog.decide().action;
   return action === "stop" || action === "expire_cleanup" || action === "blocked";
+}
+
+/** The watchdog stopped this operation, and no forced cleanup that could retire it is left. */
+export function isReplyOperationCleanupExhausted(operation: ReplyOperation): boolean {
+  return operation.watchdog.isCleanupExhausted();
+}
+
+/** Arrived behind a stuck turn, and that session's active turn is still stuck now. */
+export function isSessionControllerInputBehindStuckRun(input: SessionControllerInput): boolean {
+  const active = input.mailbox.owner.active;
+  return (
+    input.queuedBehindStuckRun === true &&
+    active !== undefined &&
+    isReplyOperationCleanupExhausted(active)
+  );
 }
 
 export function expireVisibleStaleOperation(operation: ReplyOperation | undefined): boolean {

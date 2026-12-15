@@ -72,6 +72,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import java.util.LinkedHashMap
@@ -286,6 +287,10 @@ class TalkModeManager internal constructor(
     }
   }
 
+  internal fun reportUnsupportedConversation() {
+    setTalkFailure(nativeText("Select an agent conversation to start Talk."))
+  }
+
   private fun setTalkFailure(text: NativeText) {
     setStatus(text, state = TalkStatusState.TalkFailure)
   }
@@ -337,7 +342,19 @@ class TalkModeManager internal constructor(
   // Interrupt-on-speech is disabled by default: starting a SpeechRecognizer during
   // TTS creates an audio session conflict on some OEMs. Can be enabled via gateway talk config.
   private val interruptOnSpeech get() = configCache.get().value.interruptOnSpeech ?: false
-  private var mainSessionKey: String = "main"
+
+  @Volatile private var mainSessionKey: String = "main"
+
+  @Volatile private var enabledSessionKey: String? = null
+
+  @Volatile private var selectedChatKey: String? = null
+
+  @Volatile private var resolvedCallKey: String? = null
+
+  @Volatile private var nativeCallKeyChecked = false
+
+  private val callSessionKey get() = if (_isEnabled.value) enabledSessionKey ?: mainSessionKey else mainSessionKey
+  private val nativeSessionKey get() = if (finishingPttCaptureId != null) mainSessionKey else callSessionKey
   private val speechLocale get() = configCache.get().value.speechLocale
   private val realtimeRelayModelSupported get() = configCache.get().value.realtimeRelayModelSupported
 
@@ -465,9 +482,17 @@ class TalkModeManager internal constructor(
     synchronized(realtimeCapturePauseLock) { mainSessionKey = trimmed }
   }
 
-  fun setEnabled(enabled: Boolean) {
+  fun setEnabled(
+    enabled: Boolean,
+    sessionKey: String? = null,
+    selectedKey: String? = null,
+  ) {
     synchronized(realtimeCapturePauseLock) {
       if (_isEnabled.value == enabled) return
+      resolvedCallKey = null
+      nativeCallKeyChecked = false
+      selectedChatKey = selectedKey?.takeUnless { it.equals("global", true) || it.equals("main", true) || it == sessionKey }
+      enabledSessionKey = sessionKey?.trim()?.takeIf { it.isNotEmpty() }
       if (enabled) finishChimesLocked()
       _isEnabled.value = enabled
     }
@@ -967,6 +992,7 @@ class TalkModeManager internal constructor(
 
     handleNonRealtimeAgentChatEvent(
       sessionKey = eventSession,
+      agentId = obj["agentId"].asJsonStringOrNull(),
       runId = runId,
       state = state,
       message = obj["message"],
@@ -975,12 +1001,28 @@ class TalkModeManager internal constructor(
 
   private fun handleNonRealtimeAgentChatEvent(
     sessionKey: String?,
+    agentId: String? = null,
     runId: String,
     state: String,
     message: JsonElement?,
   ) {
-    val activeSession = mainSessionKey
-    if (sessionKey != null && sessionKey != activeSession) return
+    synchronized(realtimeCapturePauseLock) {
+      val active = nativeSessionKey
+      val selected = _isEnabled.value && enabledSessionKey != null && finishingPttCaptureId == null
+      val resolved = resolvedCallKey.takeIf { selected }
+      val owner = active.takeIf { it.startsWith("agent:") }?.substringAfter(':')?.substringBefore(':')
+      if (owner != null && agentId != null && owner != agentId) return
+      if (resolved != null) {
+        if (sessionKey != resolved || (resolved == "global" && runId != pendingRunId && agentId == null)) return
+      } else if (selected && owner != null && (sessionKey != active || runId == pendingRunId)) {
+        // Exact typed replies can play immediately; only our own final may bind a canonical alias.
+        if (runId != pendingRunId || sessionKey.isNullOrBlank()) return
+        if (sessionKey.startsWith("agent:") && !sessionKey.startsWith("agent:$owner:")) return
+        if (state == "final") resolvedCallKey = sessionKey
+      } else if (sessionKey != null && sessionKey != active) {
+        return
+      }
+    }
 
     // If this is a response we initiated, handle normally below.
     // Otherwise, if ttsOnAllResponses, finish streaming TTS on terminal events.
@@ -1289,7 +1331,16 @@ class TalkModeManager internal constructor(
     val lease = change?.lease ?: session.captureRequestLease(gatewayStableId()) ?: error("Gateway not connected")
     val supportsVoiceSelection = listOf("talk.voice.get", "talk.voice.set", "talk.voice.complete").all(lease::supportsMethod)
     val transportGeneration = change?.gatewayGeneration ?: gatewayGeneration.get()
-    val sessionKey = change?.sessionKey ?: mainSessionKey
+    val pinned = callSessionKey
+    // Relay creation can qualify a bare key even when sessions.resolve confirmed its owner.
+    if (change == null) {
+      val selected = selectedChatKey
+      if (selected != null && resolveChatKey(lease, pinned, selected) == selected) {
+        disableRealtimeModeAndNotifyOwner(generation, nativeText("Select an agent conversation to start Talk."))
+        return
+      }
+    }
+    val sessionKey = change?.sessionKey ?: pinned
     val create: suspend (String?) -> String = { requestedLanguage ->
       val params =
         buildJsonObject {
@@ -1527,8 +1578,19 @@ class TalkModeManager internal constructor(
       disableRealtimeModeAndNotifyOwner(generation, nativeText("Speech recognizer unavailable"))
       return
     }
+    // A missing row is a completed lookup too. The call's own final can still supply its canonical key.
+    val lookupKey = enabledSessionKey?.takeIf { !nativeCallKeyChecked && it.startsWith("agent:") }
+    val resolved =
+      lookupKey?.let { key ->
+        val lease = session.captureRequestLease(gatewayStableId()) ?: error("Gateway not connected")
+        resolveChatKey(lease, key, selectedChatKey ?: key)
+      }
     synchronized(realtimeCapturePauseLock) {
       if (generation != startGeneration.get() || !_isEnabled.value || stopRequested) return
+      if (lookupKey != null) {
+        resolvedCallKey = resolved
+        nativeCallKeyChecked = true
+      }
       retireRecognizer()
     }
     audioRetirement.await()
@@ -2555,6 +2617,11 @@ class TalkModeManager internal constructor(
         return
       }
       val startedAt = System.currentTimeMillis().toDouble() / 1000.0
+      // Outside global storage, chat.send redirects the literal global address to main.
+      if (nativeSessionKey.equals("global", true) && session.sessionRouting?.mainSessionKey != "global") {
+        setTurnFailure(nativeText("Chat error"))
+        return
+      }
       val ack = sendChat(transcript)
       val runId = ack.runId ?: throw IllegalStateException("chat.send returned no run id")
       if (ack.isTerminalFailure) {
@@ -2731,8 +2798,64 @@ class TalkModeManager internal constructor(
       true
     }
 
+  private fun nativeChatKey(key: String): String {
+    if (finishingPttCaptureId != null || !_isEnabled.value) return key
+    return selectedChatKey?.takeIf { it == resolvedCallKey } ?: key
+  }
+
+  private fun kotlinx.serialization.json.JsonObjectBuilder.putChatAddress(key: String) {
+    val raw = nativeChatKey(key)
+    put("sessionKey", JsonPrimitive(raw))
+    if (raw != key) put("agentId", JsonPrimitive(key.substringAfter("agent:").substringBefore(':')))
+  }
+
+  private suspend fun resolveChatKey(
+    lease: GatewaySession.RequestLease,
+    key: String,
+    raw: String,
+  ): String? {
+    // sessions.resolve is an operator.read method deliberately omitted from hello.
+    if (!key.startsWith("agent:")) return null
+    val owner = key.substringAfter("agent:").substringBefore(':')
+    val params =
+      buildJsonObject {
+        put("key", JsonPrimitive(raw))
+        put("agentId", JsonPrimitive(owner))
+        put("allowMissing", JsonPrimitive(true))
+      }
+    val response =
+      try {
+        lease.request("sessions.resolve", params.toString())
+      } catch (err: GatewayRequestRejected) {
+        if (err.gatewayError.code != "INVALID_REQUEST") throw err
+        if (err.gatewayError.message.contains("unexpected property 'agentId'")) {
+          check(raw == key) { "Select an agent conversation to start Talk." }
+          return null
+        }
+        if (!err.gatewayError.message.contains("allowMissing")) throw err
+        val legacy = JsonObject(params - "allowMissing")
+        try {
+          lease.request("sessions.resolve", legacy.toString())
+        } catch (legacyError: GatewayRequestRejected) {
+          val error = legacyError.gatewayError
+          if (error.code == "INVALID_REQUEST" && error.message.startsWith("No session found:")) return null
+          throw legacyError
+        }
+      }
+    val result = json.parseToJsonElement(response).asObjectOrNull() ?: return null
+    val resolved = result["key"].asJsonStringOrNull() ?: return null
+    val resolvedOwner = result["agentId"].asJsonStringOrNull()
+    if (resolvedOwner == null) {
+      if (resolved.startsWith("agent:$owner:")) return resolved
+      check(resolved != raw || raw == key) { "Cannot confirm the owner of this saved conversation" }
+      return null
+    }
+    check(resolvedOwner == owner) { "Talk conversation owner changed" }
+    return resolved
+  }
+
   private suspend fun sendChat(message: String): ChatSendAck {
-    val sessionKey = synchronized(realtimeCapturePauseLock) { mainSessionKey }
+    val sessionKey = synchronized(realtimeCapturePauseLock) { nativeSessionKey }
     val runId = UUID.randomUUID().toString()
     armPendingRun(runId)
     try {
@@ -2741,7 +2864,7 @@ class TalkModeManager internal constructor(
           ?: throw GatewayRequestNotEnqueued("not connected")
       val params =
         buildJsonObject {
-          put("sessionKey", JsonPrimitive(sessionKey))
+          putChatAddress(sessionKey)
           put("message", JsonPrimitive(message))
           // Omit the run deadline so the Gateway's configured agent timeout applies.
           put("idempotencyKey", JsonPrimitive(runId))
@@ -2750,7 +2873,7 @@ class TalkModeManager internal constructor(
       val res =
         lease.requestAwaitingStartup("chat.send", params.toString()) { enqueue ->
           synchronized(realtimeCapturePauseLock) {
-            if (mainSessionKey != sessionKey) throw CancellationException("Talk session changed")
+            if (nativeSessionKey != sessionKey) throw CancellationException("Talk session changed")
             enqueue()
           }
         }
@@ -2775,7 +2898,7 @@ class TalkModeManager internal constructor(
 
     consumeRunCompletion(runId)?.let { return it }
 
-    val sessionKey = mainSessionKey
+    val sessionKey = nativeSessionKey
     return coroutineScope {
       // History backs up missed events; a slow probe must not delay completion or Stop.
       val observer =
@@ -2805,7 +2928,7 @@ class TalkModeManager internal constructor(
   ): Boolean {
     val params =
       buildJsonObject {
-        put("sessionKey", JsonPrimitive(sessionKey))
+        putChatAddress(sessionKey)
         put("limit", JsonPrimitive(1))
       }
     val root = json.parseToJsonElement(requestGateway("chat.history", params.toString())).asObjectOrNull() ?: return false
@@ -2857,8 +2980,8 @@ class TalkModeManager internal constructor(
   private suspend fun fetchLatestAssistantText(
     sinceSeconds: Double? = null,
   ): String? {
-    val key = mainSessionKey
-    val params = buildJsonObject { put("sessionKey", JsonPrimitive(key)) }
+    val key = nativeSessionKey
+    val params = buildJsonObject { putChatAddress(key) }
     val res = requestGateway("chat.history", params.toString())
     val root = json.parseToJsonElement(res).asObjectOrNull() ?: return null
     val messages = root["messages"] as? JsonArray ?: return null

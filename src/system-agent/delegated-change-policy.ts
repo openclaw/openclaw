@@ -42,9 +42,17 @@ export function describeDelegatedChangePolicyApproval(
     return undefined;
   }
   const path = parseConcreteConfigPath(operation.path);
+  const indexedRoster = path[0] === "agents" && path[1] === "list";
   const grant =
     path[0] === "agents"
-      ? ["agents", "entries", path[2], "tools", "openclaw", "autoApproveChanges"]
+      ? [
+          "agents",
+          indexedRoster ? "list" : "entries",
+          path[2],
+          "tools",
+          "openclaw",
+          "autoApproveChanges",
+        ]
       : ["tools", "openclaw", "autoApproveChanges"];
   const overlaps = path
     .slice(0, Math.min(path.length, grant.length))
@@ -62,7 +70,7 @@ export function describeDelegatedChangePolicyApproval(
   let detail =
     "This proposal may change tools.openclaw.autoApproveChanges or its per-agent overrides and future approval behavior. Review the proposed policy carefully; its resulting authority has not been established here.";
   let settingPath = "tools.openclaw.autoApproveChanges or the relevant per-agent override";
-  if (path.length === grant.length) {
+  if (path.length === grant.length && !indexedRoster) {
     settingPath = formatConcreteConfigPath(path);
     const current = config ? readObjectPath(config, path) : undefined;
     const previous =
