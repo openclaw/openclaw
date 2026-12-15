@@ -120,6 +120,7 @@ beforeEach(() => {
         conversation: input.conversation,
         status: "active",
         boundAt: 1,
+        ...(input.ttlMs ? { expiresAt: Date.now() + input.ttlMs } : {}),
         metadata: input.metadata,
       };
       records.push(record);
@@ -368,6 +369,50 @@ it.each([
   },
 );
 
+it.each([
+  { label: "keeps", expiresInMs: 10 * 60_000, restored: true },
+  { label: "drops", expiresInMs: -10 * 60_000, restored: false },
+])(
+  "$label a built-in binding's own deadline on /private off",
+  async ({ expiresInMs, restored }) => {
+    await withOpenClawTestState({ label: "private-command-return-ttl" }, async (state) => {
+      const cfg = configWithWorkspace(state.workspaceDir);
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      records.push({
+        bindingId: "binding-plugin",
+        targetSessionKey: "agent:main:plugin",
+        targetKind: "session",
+        conversation: { channel, accountId: "default", conversationId: "user-1" },
+        status: "active",
+        boundAt: Date.now() - 50 * 60_000,
+        expiresAt: Date.now() + expiresInMs,
+        metadata: { label: "plugin" },
+      });
+      await handlePrivateCommand(
+        params("/private on", cfg, { SessionKey: "agent:main:plugin" }),
+        true,
+      );
+      const off = params("/private off", cfg, { SessionKey: records[0]!.targetSessionKey });
+      off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+      await handlePrivateCommand(off, true);
+      if (!restored) {
+        expect(records).toEqual([]);
+        return;
+      }
+      expect(records).toEqual([
+        expect.objectContaining({
+          targetSessionKey: "agent:main:plugin",
+          metadata: { label: "plugin" },
+        }),
+      ]);
+      const remaining = records[0]!.expiresAt! - Date.now();
+      expect(remaining).toBeGreaterThan(9 * 60_000);
+      expect(remaining).toBeLessThanOrEqual(10 * 60_000);
+    });
+  },
+);
+
 it("leaves private mode where the channel account can no longer bind the DM", async () => {
   await withOpenClawTestState({ label: "private-command-off-unbindable" }, async (state) => {
     const cfg = configWithWorkspace(state.workspaceDir);
@@ -386,7 +431,9 @@ it("refuses /private on where the DM cannot be bound to a private session", asyn
     params("/private on", isolatedDms, { AccountId: "work" }),
     true,
   );
-  expect(result?.reply?.text).toBe("/private is unavailable in this conversation.");
+  expect(result?.reply?.text).toBe(
+    "/private isn't available here: OpenClaw can't move this conversation to a separate session. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.",
+  );
   expect(records).toHaveLength(0);
 });
 

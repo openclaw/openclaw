@@ -27,6 +27,8 @@ const RETURN_SESSION_KEY = "privateReturnSessionKey";
 const RETURN_BINDING = "privateReturnBinding";
 const NOT_PRIVATE_REPLY =
   "This session is not private. Send /private on to start a private session.";
+const UNAVAILABLE_REPLY =
+  "/private isn't available here: OpenClaw can't move this conversation to a separate session. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";
 const NOT_DURABLE_REPLY =
   "/private isn't available here: this channel can't keep a private conversation separate after the Gateway restarts. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";
 const SHARED_MAIN_REPLY =
@@ -74,7 +76,7 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
       (mode === "on" &&
         !(capabilities?.bindSupported && capabilities.placements.includes("current")))
     ) {
-      return commandReply("/private is unavailable in this conversation.");
+      return commandReply(UNAVAILABLE_REPLY);
     }
     if (mode === "on" && capabilities?.durable !== true) {
       return commandReply(NOT_DURABLE_REPLY);
@@ -149,7 +151,7 @@ async function closePrivateSession(
     return await resetAndLeave(params, conversation, returnSessionKey, bound, removeRoute);
   }
   try {
-    const restored = returnBinding && withRemainingMaxAge(returnBinding, Date.now());
+    const restored = returnBinding && withRemainingLifetime(returnBinding, Date.now());
     if (restored) {
       await restoreBinding(conversation, restored);
       return commandReply(PRIVATE_OFF_RETURN_REPLY);
@@ -211,6 +213,8 @@ async function resetAndLeave(
 
 type ReturnBinding = Pick<SessionBindingRecord, "targetSessionKey" | "targetKind" | "metadata"> & {
   boundAt?: number;
+  expiresAt?: number;
+  ttlMs?: number;
 };
 
 function returnBindingOf(record: SessionBindingRecord): ReturnBinding {
@@ -224,6 +228,7 @@ function returnBindingOf(record: SessionBindingRecord): ReturnBinding {
     targetSessionKey: record.targetSessionKey,
     targetKind: record.targetKind,
     boundAt: record.boundAt,
+    ...(record.expiresAt !== undefined ? { expiresAt: record.expiresAt } : {}),
     metadata,
   };
 }
@@ -232,20 +237,28 @@ function readReturnBinding(value: unknown): ReturnBinding | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
-  const { targetSessionKey, targetKind, metadata, boundAt } = value;
+  const { targetSessionKey, targetKind, metadata, boundAt, expiresAt } = value;
   return typeof targetSessionKey === "string" &&
     (targetKind === "session" || targetKind === "subagent")
     ? {
         targetSessionKey,
         targetKind,
         ...(typeof boundAt === "number" ? { boundAt } : {}),
+        ...(typeof expiresAt === "number" ? { expiresAt } : {}),
         ...(isRecord(metadata) ? { metadata } : {}),
       }
     : undefined;
 }
 
-function withRemainingMaxAge(binding: ReturnBinding, now: number): ReturnBinding | undefined {
-  const maxAgeMs = binding.metadata?.maxAgeMs;
+function withRemainingLifetime(binding: ReturnBinding, now: number): ReturnBinding | undefined {
+  const { idleTimeoutMs, maxAgeMs } = binding.metadata ?? {};
+  if (typeof idleTimeoutMs !== "number" && typeof maxAgeMs !== "number") {
+    if (binding.expiresAt === undefined) {
+      return binding;
+    }
+    const remainingMs = binding.expiresAt - now;
+    return remainingMs > 0 ? { ...binding, ttlMs: remainingMs } : undefined;
+  }
   if (typeof maxAgeMs !== "number" || maxAgeMs <= 0 || binding.boundAt === undefined) {
     return binding;
   }
@@ -256,7 +269,7 @@ function withRemainingMaxAge(binding: ReturnBinding, now: number): ReturnBinding
 }
 
 async function restoreBinding(conversation: ConversationRef, binding: ReturnBinding) {
-  const { boundAt: _boundAt, ...input } = binding;
+  const { boundAt: _boundAt, expiresAt: _expiresAt, ...input } = binding;
   await getSessionBindingService().bind({ ...input, placement: "current", conversation });
 }
 
