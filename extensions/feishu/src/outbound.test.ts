@@ -102,7 +102,11 @@ vi.mock("./comment-reaction.js", () => ({
 
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import type { FeishuOutboundSendMedia } from "./outbound-types.js";
-import { FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER, feishuOutbound } from "./outbound.js";
+import {
+  FEISHU_DIRECT_FILENAME_MARKER,
+  FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER,
+  feishuOutbound,
+} from "./outbound.js";
 
 type TextContext = Parameters<NonNullable<typeof feishuOutbound.sendText>>[0];
 type PayloadContext = Parameters<NonNullable<typeof feishuOutbound.sendPayload>>[0];
@@ -1133,7 +1137,11 @@ describe("Feishu media filename override (#205246)", () => {
     });
     expect(sendMediaFeishuMock).toHaveBeenCalledTimes(2);
     expect(mediaCall(0)).toMatchObject({ mediaUrl: aUrl });
-    expect(mediaCall(1)).toMatchObject({ mediaUrl: bUrl });
+    expect(mediaCall(1)).toMatchObject({
+      mediaUrl: bUrl,
+      fileName: "B.pdf",
+      attachmentDisplayName: true,
+    });
     expect(uploadName(0)).toBe("a.pdf");
     expect(uploadName(1)).toBe("B.pdf");
   });
@@ -1266,6 +1274,44 @@ describe("Feishu media filename override (#205246)", () => {
       expect(mediaUrls.map((_url, index) => uploadName(index))).toEqual([...expected]);
     },
   );
+
+  it("marks forwarded names display-only on fallback and TTS but not direct sends", async () => {
+    await sendPayload({
+      text: "probe",
+      mediaUrls: ["/tmp/report.doc"],
+      attachments: [{ name: "archive.xls" }],
+    });
+    expect(mediaCall()).toMatchObject({ fileName: "archive.xls", attachmentDisplayName: true });
+    sendMediaFeishuMock.mockClear();
+    await sendPayload({
+      text: "probe",
+      mediaUrls: ["/tmp/report.doc"],
+      attachments: [{ name: "archive.xls" }],
+      channelData: propagation,
+    });
+    expect(mediaCall()).toMatchObject({ fileName: "archive.xls", attachmentDisplayName: true });
+    sendMediaFeishuMock.mockClear();
+    await sendPayload({
+      text: "Readable answer",
+      mediaUrl: "/tmp/report.doc",
+      attachments: [{ path: "/tmp/report.doc", name: "archive.xls" }],
+      ttsSupplement: { spokenText: "Readable answer" },
+    });
+    expect(mediaCall()).toMatchObject({ fileName: "archive.xls", attachmentDisplayName: true });
+    sendMediaFeishuMock.mockClear();
+    await sendPayload({
+      text: "probe",
+      mediaUrls: ["/tmp/report.bin"],
+      attachments: [{ name: "report.doc" }],
+      channelData: { feishu: { [FEISHU_DIRECT_FILENAME_MARKER]: "report.doc" } },
+    });
+    expect(mediaCall()).toMatchObject({ fileName: "report.doc" });
+    expect(mediaCall()).not.toHaveProperty("attachmentDisplayName");
+    sendMediaFeishuMock.mockClear();
+    await sendMedia({ mediaUrl: "/tmp/report.bin", filename: "report.doc" });
+    expect(mediaCall()).toMatchObject({ fileName: "report.doc" });
+    expect(mediaCall()).not.toHaveProperty("attachmentDisplayName");
+  });
 
   it("preserves positional attachment names when fallback media and text are separated", async () => {
     await sendPayload({

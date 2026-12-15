@@ -71,6 +71,7 @@ import {
 } from "./send.js";
 
 export const FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER = "__openclawPropagateMediaUploadFailure";
+export const FEISHU_DIRECT_FILENAME_MARKER = "__openclawDirectFilename";
 const FEISHU_TEXT_CHUNK_LIMIT = 4000;
 
 export function normalizePossibleLocalImagePath(text: string | undefined): string | null {
@@ -169,6 +170,17 @@ function partialFeishuSendError(error: unknown, results: readonly FeishuReplyDel
 function readFeishuPropagateMediaUploadFailure(payload: FeishuOutboundPayload): boolean {
   const feishuData = isRecord(payload.channelData?.feishu) ? payload.channelData.feishu : undefined;
   return feishuData?.[FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER] === true;
+}
+
+function isFeishuAttachmentDisplayName(
+  payload: FeishuOutboundPayload,
+  fileName: string | undefined,
+): boolean {
+  if (!fileName) {
+    return false;
+  }
+  const feishuData = isRecord(payload.channelData?.feishu) ? payload.channelData.feishu : undefined;
+  return feishuData?.[FEISHU_DIRECT_FILENAME_MARKER] !== fileName;
 }
 
 type FeishuReplyMode =
@@ -311,6 +323,7 @@ async function sendFeishuFallbackPayload(params: {
           return await (feishuOutbound.sendMedia as FeishuOutboundSendMedia)({
             ...rest,
             filename: fileName,
+            attachmentDisplayName: isFeishuAttachmentDisplayName(params.payload, fileName),
           });
         },
       },
@@ -333,6 +346,7 @@ async function sendFeishuFallbackPayload(params: {
       text: "",
       mediaUrl,
       filename: fileName,
+      attachmentDisplayName: isFeishuAttachmentDisplayName(params.payload, fileName),
       replyToId: nextReplyToId(),
       audioAsVoice: params.payload.audioAsVoice ?? ctx.audioAsVoice,
       ...(propagateMediaUploadFailure ? { propagateMediaUploadFailure: true } : {}),
@@ -395,6 +409,7 @@ async function sendFeishuTtsSupplementPayload(params: {
       text: "",
       mediaUrl,
       filename: fileName,
+      attachmentDisplayName: isFeishuAttachmentDisplayName(params.payload, fileName),
       replyToId: nextReplyToId(),
       audioAsVoice: params.payload.audioAsVoice ?? ctx.audioAsVoice,
     });
@@ -454,7 +469,16 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
         text,
         interactive: undefined,
         presentation: undefined,
-        channelData: undefined,
+        channelData:
+          isRecord(payload.channelData?.feishu) &&
+          payload.channelData.feishu[FEISHU_DIRECT_FILENAME_MARKER]
+            ? {
+                feishu: {
+                  [FEISHU_DIRECT_FILENAME_MARKER]:
+                    payload.channelData.feishu[FEISHU_DIRECT_FILENAME_MARKER],
+                },
+              }
+            : undefined,
       };
       return await sendFeishuFallbackPayload({
         ctx,
@@ -556,7 +580,12 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
               cfg: ctx.cfg,
               to: ctx.to,
               mediaUrl,
-              ...(fileName ? { fileName } : {}),
+              ...(fileName
+                ? {
+                    fileName,
+                    attachmentDisplayName: isFeishuAttachmentDisplayName(payload, fileName),
+                  }
+                : {}),
               accountId: ctx.accountId ?? undefined,
               mediaAccess: ctx.mediaAccess,
               mediaLocalRoots: ctx.mediaLocalRoots,
@@ -677,6 +706,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
         mediaReadFile,
         propagateMediaUploadFailure,
         filename: explicitFileName,
+        attachmentDisplayName,
       } = ctx;
       const fileName = explicitFileName?.trim() || undefined;
       const sendParams = { cfg, to, accountId: ctx.accountId ?? undefined };
@@ -728,6 +758,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
           ...sendParams,
           mediaUrl,
           ...(fileName ? { fileName } : {}),
+          ...(attachmentDisplayName ? { attachmentDisplayName } : {}),
           mediaAccess,
           mediaLocalRoots,
           mediaReadFile,

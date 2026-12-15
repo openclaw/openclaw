@@ -76,6 +76,7 @@ import { describeFeishuMessageTool, isFeishuActionEnabled } from "./message-tool
 import { readNativeFeishuCardJson } from "./native-card.js";
 import type { FeishuOutboundSendMedia } from "./outbound-types.js";
 import {
+  FEISHU_DIRECT_FILENAME_MARKER,
   FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER,
   normalizePossibleLocalImagePath,
   resolveFeishuReplyMode,
@@ -961,10 +962,15 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
                     ? { attachments: [{ path: mediaUrl, name: fileName }] }
                     : {}),
                   ...(audioAsVoice === undefined ? {} : { audioAsVoice }),
-                  ...(ctx.action === "send"
+                  ...(ctx.action === "send" || fileName
                     ? {
                         channelData: {
-                          feishu: { [FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER]: true },
+                          feishu: {
+                            ...(ctx.action === "send"
+                              ? { [FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER]: true }
+                              : {}),
+                            ...(fileName ? { [FEISHU_DIRECT_FILENAME_MARKER]: fileName } : {}),
+                          },
                         },
                       }
                     : {}),

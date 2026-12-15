@@ -664,7 +664,11 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     const calls = sendMediaFeishuMock.mock.calls.map(([params]) => params);
     expect(calls[0]).toMatchObject({ mediaUrl: "/tmp/a.pdf" });
     expect(calls[0]?.fileName).toBeUndefined();
-    expect(calls[1]).toMatchObject({ mediaUrl: "/tmp/b.pdf", fileName: "B.pdf" });
+    expect(calls[1]).toMatchObject({
+      mediaUrl: "/tmp/b.pdf",
+      fileName: "B.pdf",
+      attachmentDisplayName: true,
+    });
   });
 
   it("preserves positional reply attachment names (#205246)", async () => {

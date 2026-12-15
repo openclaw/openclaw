@@ -329,6 +329,7 @@ type FeishuMedia = {
   buffer: Buffer;
   fileName: string;
   displayFileName?: string;
+  attachmentDisplayName?: boolean;
   contentType?: string;
 };
 
@@ -356,7 +357,11 @@ async function resolveFeishuOutboundMediaKind(params: FeishuMedia): Promise<{
     return { fileType: officeFileType, msgType: "file" };
   }
 
-  if (detectedContentType === "application/x-cfb" && params.displayFileName) {
+  if (
+    detectedContentType === "application/x-cfb" &&
+    !params.attachmentDisplayName &&
+    params.displayFileName
+  ) {
     const legacyFileType = detectFileType(params.displayFileName);
     if (legacyFileType === "doc" || legacyFileType === "xls" || legacyFileType === "ppt") {
       return { fileType: legacyFileType, msgType: "file" };
@@ -541,13 +546,23 @@ export async function sendMediaFeishu(
     mediaUrl?: string;
     mediaBuffer?: Buffer;
     fileName?: string;
+    attachmentDisplayName?: boolean;
     mediaAccess?: OutboundMediaAccess;
     mediaLocalRoots?: readonly string[];
     mediaReadFile?: OutboundMediaAccess["readFile"];
     audioAsVoice?: boolean;
   },
 ): Promise<SendMediaResult> {
-  const { cfg, mediaUrl, mediaBuffer, fileName, accountId, mediaLocalRoots, audioAsVoice } = params;
+  const {
+    cfg,
+    mediaUrl,
+    mediaBuffer,
+    fileName,
+    attachmentDisplayName,
+    accountId,
+    mediaLocalRoots,
+    audioAsVoice,
+  } = params;
   const account = await runBeforeFeishuMessageDispatch(() => {
     const resolved = resolveFeishuRuntimeAccount({ cfg, accountId });
     if (!resolved.configured) {
@@ -590,6 +605,7 @@ export async function sendMediaFeishu(
       ...loaded,
       fileName: loaded.sourceFileName,
       displayFileName: loaded.fileName,
+      attachmentDisplayName,
     }),
   );
   await runBeforeFeishuMessageDispatch(() =>
@@ -645,6 +661,7 @@ export async function sendMediaFeishu(
             buffer,
             fileName: sourceFileName,
             displayFileName: name,
+            attachmentDisplayName,
             contentType,
           }),
         );
