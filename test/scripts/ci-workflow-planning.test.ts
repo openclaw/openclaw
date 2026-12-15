@@ -8285,7 +8285,7 @@ describe("ci workflow guards", () => {
       expect(manifest.status, manifest.output).toBe(0);
       const rows = readJsonOutput(manifest.outputs, "checks_node_core_nondist_matrix").include;
       const row = expectDefined(
-        rows.find((row: { test_runtime?: string }) => row.test_runtime !== "bun"),
+        rows.find((entry: { test_runtime?: string }) => entry.test_runtime !== "bun"),
         "Node process test row",
       );
       expect(row).toMatchObject({
