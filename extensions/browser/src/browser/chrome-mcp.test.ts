@@ -1497,7 +1497,7 @@ function buttonDocument(suffix = "", name?: string): ChromeMcpSnapshotNode {
 describe("Chrome MCP snapshot identity and lifetime", () => {
   installChromeMcpSessionTestHooks();
 
-  it.each(["field", "child URL", "final URL"])(
+  it.each(["field", "child URL", "final URL", "default URL"])(
     "preserves sibling refs on a %s inspection timeout",
     async (timeout) => {
       const clicks: unknown[] = [];
@@ -1534,7 +1534,7 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
         await expect(
           takeChromeMcpSnapshot({
             ...targets[1]!,
-            timeoutMs: 500,
+            timeoutMs: timeout === "default URL" ? undefined : 500,
             assertCurrentUrlAllowed: async () => {},
           }),
         ).rejects.toThrow(/timed out/);

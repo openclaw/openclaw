@@ -377,6 +377,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <button aria-label="Step 2 123 456"></button>
           <div role="combobox" aria-label="Choice" tabindex="0">Step 2 123 456</div>
           <div role="combobox" aria-label="Other" tabindex="0">Ordinary</div>
+          <h2 aria-label="Account"><img alt="123"><span role="group" aria-label="4567"><strong>456</strong><em>7</em></span></h2>
           <button>Order 91234567</button>
           <input type="password" value="SeparateWords">
           <button>Separate</button><span>Words</span>
@@ -458,7 +459,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             Object.defineProperty(element, "value", { get: () => "decoy" });
           });
           const masked = await capture();
-          expect(masked.aiFull.snapshot).not.toMatch(/"(?:123|456)"/);
+          expect(masked.aiFull.snapshot).not.toMatch(/"(?:123|456|4567)"/);
           for (const result of [masked.aiFull, masked.cdpRole]) {
             expect(result.snapshot).toContain('link "Help"');
             expect(result.snapshot).not.toMatch(/Alpha|BetaGamma/);

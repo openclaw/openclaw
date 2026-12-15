@@ -151,7 +151,7 @@ async function callTool(
   try {
     result = await rawCall;
   } catch (err) {
-    const timedOut = timeoutMs && err instanceof SdkError && err.code === MCP_REQUEST_TIMEOUT_CODE;
+    const timedOut = err instanceof SdkError && err.code === MCP_REQUEST_TIMEOUT_CODE;
     if (
       timedOut &&
       options.preserveSessionOnTimeout &&
@@ -171,7 +171,7 @@ async function callTool(
     if (signal?.aborted) {
       throw toErrorObject(signal.reason ?? err, "Non-Error abort reason");
     }
-    if (timedOut) {
+    if (timedOut && timeoutMs) {
       throw new Error(
         `Chrome MCP "${name}" timed out after ${timeoutMs}ms. Session reset for reconnect.`,
         { cause: err },

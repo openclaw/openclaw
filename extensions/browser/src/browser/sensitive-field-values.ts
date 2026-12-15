@@ -97,6 +97,16 @@ function normalizeSnapshotText(text: string): string {
   return text.replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ");
 }
 
+function compactSnapshotPart(part: string, boundaries: Set<number>, start: number): string {
+  let offset = start;
+  const words = normalizeSnapshotText(part).split(" ");
+  for (const word of words) {
+    boundaries.add(offset);
+    offset += word.length;
+  }
+  return words.join("");
+}
+
 export const SNAPSHOT_FIELD_EXPRESSION = `(element) => (${describeSnapshotFields.toString()})(element, ${JSON.stringify(SNAPSHOT_FIELD_POLICY)})[0]`;
 
 export class SensitiveSnapshotValues {
@@ -155,19 +165,19 @@ export class SensitiveSnapshotValues {
     }
   }
 
-  matchText(parts: string[], mask?: (index: number) => void): boolean {
+  matchText(
+    parts: string[],
+    mask?: (index: number) => void,
+    boundaries = new Set<number>(),
+  ): boolean {
     if (!this.values.size) {
       return false;
     }
-    const boundaries = new Set<number>();
     let length = 0;
     const compact = parts.map((part) => {
-      const words = normalizeSnapshotText(part).split(" ");
-      for (const word of words) {
-        boundaries.add(length);
-        length += word.length;
-      }
-      return words.join("");
+      const text = compactSnapshotPart(part, boundaries, length);
+      length += text.length;
+      return text;
     });
     const text = compact.join("");
     const searchCost = Math.max(parts.length, Math.ceil(text.length / 64));
@@ -480,6 +490,7 @@ type LabelFragment = {
   mask: () => void;
   first: number;
   children?: LabelFragment[];
+  start?: number;
 };
 type LabelScope = { depth: number; fragments: LabelFragment[] };
 
@@ -522,30 +533,44 @@ export class SnapshotLabelFragments {
       if (fragments.length < 2) {
         continue;
       }
-      for (const { children, text, first } of fragments) {
+      const distinct: LabelFragment[] = [];
+      const boundaries = new Set<number>();
+      let length = 0;
+      for (const fragment of fragments) {
+        const { children, text, first } = fragment;
+        const compact = normalizeSnapshotText(text).replaceAll(" ", "");
+        let start = fragment.start ?? length;
+        if (fragment.start === undefined) {
+          distinct.push(fragment);
+          length += compact.length;
+        }
         if (
           children &&
           normalizeSnapshotText(children.map((child) => child.text).join("")).replaceAll(
             " ",
             "",
-          ) === normalizeSnapshotText(text).replaceAll(" ", "")
+          ) === compact
         ) {
+          // A group name repeats its descendants. Keep their numeric word boundaries
+          // even when comparing only one copy of the text.
           for (const child of children) {
             child.first = first;
+            child.start = start;
+            start += compactSnapshotPart(child.text, boundaries, start).length;
           }
         }
       }
-      const distinct = fragments.filter((fragment, i) => fragment.first === i);
       const matched = new Set<number>();
-      const compare = (parts: LabelFragment[]) => {
+      const compare = (parts: LabelFragment[], breaks?: Set<number>) => {
         this.sensitive.matchText(
           parts.map(({ text }) => text),
           (part) => matched.add(parts[part]!.first),
+          breaks,
         );
       };
       compare(fragments);
       if (distinct.length !== fragments.length) {
-        compare(distinct);
+        compare(distinct, boundaries);
       }
       for (const fragment of fragments) {
         if (matched.has(fragment.first)) {
