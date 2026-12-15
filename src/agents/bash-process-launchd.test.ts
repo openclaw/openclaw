@@ -133,40 +133,44 @@ it.each([
   { resolution: 10_000, offset: 19_999, included: true },
   { resolution: 10_000, offset: 20_999, included: true },
   { resolution: 10_000, offset: 21_000, included: false },
-])("accounts for birth resolution $resolution at exit offset $offset", async ({
-  resolution,
-  offset,
-  included,
-}) => {
-  const endedAt = Date.now() - 100;
-  const pgid = 42;
-  const pid = 43;
-  vi.spyOn(process, "kill").mockReturnValue(true);
-  vi.spyOn(processIdentity, "isSupported").mockReturnValue(true);
-  vi.spyOn(processIdentity, "readProcessIdentity").mockReturnValue({
-    pid,
-    parentPid: pgid,
-    startTimeMicros: endedAt * 1000 + offset,
-    startTimeResolutionMicros: resolution,
-    exited: false,
-  });
-  vi.spyOn(processGroups, "describeLiveProcesses").mockImplementation((include) =>
-    [{ pid, pgid }, { pid: 44, pgid: 45 }].filter(include).map(({ pid }) => ({ pid })),
-  );
-  await status({
-    phase: "exited",
-    pgid,
-    startedAt: endedAt - 10,
-    durationMs: 10,
-    exitCode: 0,
-    exitSignal: null,
-    reason: "exit",
-  });
-  await expect(supervisor.read(label)).resolves.toMatchObject({
-    state: "exited",
-    survivors: included ? [{ pid }] : [],
-  });
-});
+])(
+  "accounts for birth resolution $resolution at exit offset $offset",
+  async ({ resolution, offset, included }) => {
+    const endedAt = Date.now() - 100;
+    const pgid = 42;
+    const pid = 43;
+    vi.spyOn(process, "kill").mockReturnValue(true);
+    vi.spyOn(processIdentity, "isSupported").mockReturnValue(true);
+    vi.spyOn(processIdentity, "readProcessIdentity").mockReturnValue({
+      pid,
+      parentPid: pgid,
+      startTimeMicros: endedAt * 1000 + offset,
+      startTimeResolutionMicros: resolution,
+      exited: false,
+    });
+    vi.spyOn(processGroups, "describeLiveProcesses").mockImplementation((include) =>
+      [
+        { pid, pgid },
+        { pid: 44, pgid: 45 },
+      ]
+        .filter(include)
+        .map((row) => ({ pid: row.pid })),
+    );
+    await status({
+      phase: "exited",
+      pgid,
+      startedAt: endedAt - 10,
+      durationMs: 10,
+      exitCode: 0,
+      exitSignal: null,
+      reason: "exit",
+    });
+    await expect(supervisor.read(label)).resolves.toMatchObject({
+      state: "exited",
+      survivors: included ? [{ pid }] : [],
+    });
+  },
+);
 
 async function runWrapper(command: string, signal: AbortSignal, timeoutMs = 0) {
   const statusPath = path.join(dir, "status.json");
