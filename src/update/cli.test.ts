@@ -341,9 +341,9 @@ it("keeps following the run while the restarting Gateway refuses connections", a
   expect(process.exitCode).toBe(0);
 });
 
-it.each([false, true])(
-  "stops following when the Gateway preparing the update has exited (unreadable trial: %s)",
-  async (unreadableTrial) => {
+it.each(["missing", "committed", "unreadable"] as const)(
+  "stops following when the Gateway preparing the update has exited (trial: %s)",
+  async (trialFile) => {
     const { GatewayClientRequestError } = await import("../gateway/client.js");
     const owner = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
     await once(owner, "exit");
@@ -367,7 +367,14 @@ it.each([false, true])(
     };
     const finished = () => ({ run: { status: "succeeded" as const, phase: "finished" as const } });
     runsGet.push(unavailable, unavailable, finished);
-    if (unreadableTrial) {
+    if (trialFile === "committed") {
+      // A previous update's committed trial stays on disk and must not hide this exit.
+      await fs.writeFile(
+        path.join(path.dirname(lock), ".trial"),
+        JSON.stringify({ runId: "earlier-run", phase: "committed" }),
+      );
+    }
+    if (trialFile === "unreadable") {
       // An unreadable trial is inconclusive, so the CLI keeps polling until the run finishes.
       await fs.writeFile(path.join(path.dirname(lock), ".trial"), "{");
       await runReleaseUpdateCli({ json: true, restart: true, runningRoot: root });
