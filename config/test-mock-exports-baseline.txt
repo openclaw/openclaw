@@ -5674,7 +5674,6 @@
 ["ui/src/app/gateway-page-activation.test.ts","./sw-refresh.runtime.ts","0490490ce19bc229906347512d6783de58624ee2f5c9c10da3e49370ffce0276",1]
 ["ui/src/app/gateway-store.observers.test.ts","../build-info.ts","184c0f6da82517621c922e19ee349a3e3d70724b437e48cad5e41bc876be2dfb",1]
 ["ui/src/app/native-conversation-bridge.test.ts","../lib/toast.ts","68c3a82839bf89ff12172a36802f02e76794e74bef5943b01ea140589a6cb2af",1]
-["ui/src/app/nav-drawer-swipe.runtime.test.ts","./mobile-nav-layout.ts","2871f98b777de8529de76df512db3847186730e3bd0b7516eaf47100dac2b13d",1]
 ["ui/src/app/overlays-update-continuity.test.ts","../lib/toast.ts","68c3a82839bf89ff12172a36802f02e76794e74bef5943b01ea140589a6cb2af",1]
 ["ui/src/app/overlays-update-report.test.ts","./update-failure-report.ts","791cc403b13a7695ebb76971ed6c1d14ece29202adab963104a038925dd12ed6",1]
 ["ui/src/app/overlays.test.ts","../lib/toast.ts","68c3a82839bf89ff12172a36802f02e76794e74bef5943b01ea140589a6cb2af",1]

@@ -48,7 +48,7 @@ function setupSwipe(target = "p", connecting = false) {
     element.querySelector(target)!.dispatchEvent(event);
     return event;
   };
-  return { touch, open };
+  return { touch, open, layers: document.openClawModalLayers };
 }
 
 it.each([
@@ -102,13 +102,13 @@ it.each([
     if (android) {
       vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Android 14)");
     }
-    const { touch, open } = setupSwipe(target, modal === "connecting");
+    const { touch, open, layers } = setupSwipe(target, modal === "connecting");
     if (modal === "before") {
-      document.openClawModalLayers.add(document.createElement("div"));
+      layers.add(document.createElement("div"));
     }
     touch("touchstart", startX);
     if (modal === "during") {
-      document.openClawModalLayers.add(document.createElement("div"));
+      layers.add(document.createElement("div"));
     }
     const move = touch("touchmove", startX + 100);
     touch("touchend", startX + 100);
