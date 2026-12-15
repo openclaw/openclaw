@@ -346,11 +346,13 @@ export type OpenClawPluginServiceContext = {
       assertCurrent: () => void;
       revalidate: () => Promise<void>;
       request: (
-        method: "server/discover" | "events/list" | "events/subscribe",
+        /** events/poll is accepted only for the persisted source's own event name and arguments. */
+        method: "server/discover" | "events/list" | "events/poll" | "events/subscribe",
         params: Record<string, unknown>,
         signal: AbortSignal,
+        inputSchema?: unknown,
       ) => Promise<unknown>;
-      unsubscribe: (signal: AbortSignal) => Promise<unknown>;
+      unsubscribe: (signal: AbortSignal, inputSchema?: unknown) => Promise<unknown>;
       dispose: () => void;
     }>;
   };

@@ -100,9 +100,13 @@ describe("MCP Events callback and subscription lifecycle", () => {
   let schedules: Map<string, { atMs: number; run: () => void | Promise<unknown> }>;
   let deps: McpEventsDependencies;
   let payloadSchema: typeof definition.payloadSchema;
-  const listEvents = vi.fn(() => [{ ...definition, payloadSchema }]);
+  const listEvents = vi.fn(() => [{ ...definition, payloadSchema, delivery: offered }]);
   let subscribed: Array<Record<string, unknown>>;
   let unsubscribed: Array<Record<string, unknown>>;
+  let offered: string[];
+  let polled: Array<Record<string, unknown>>;
+  let pollReplies: Array<Record<string, unknown> | Error>;
+  let requestSchemas: unknown[];
   let rejectedWrites: number;
   let rejectedDeletes: number;
   let beforeReply: (() => Promise<void>) | undefined;
@@ -174,6 +178,10 @@ describe("MCP Events callback and subscription lifecycle", () => {
     payloadSchema = definition.payloadSchema;
     subscribed = [];
     unsubscribed = [];
+    offered = ["webhook"];
+    polled = [];
+    pollReplies = [];
+    requestSchemas = [];
     const assertCurrent = () => {
       if (!sources[0]?.enabled || sources[0].sourceIdentity !== "generation-a") {
         throw new Error("Source revoked");
@@ -251,7 +259,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
             assertAuthority();
           },
           dispose: vi.fn(),
-          request: async (method, params) => {
+          request: async (method, params, _signal, inputSchema) => {
             assertCurrent();
             if (method === "server/discover") {
               return { supportedVersions: ["2026-07-28"], capabilities: { events: {} } };
@@ -259,7 +267,23 @@ describe("MCP Events callback and subscription lifecycle", () => {
             if (method === "events/list") {
               return { events: listEvents() };
             }
+            if (method === "events/poll") {
+              polled.push(params);
+              requestSchemas.push(inputSchema);
+              const next = pollReplies.shift() ?? {
+                events: [],
+                cursor: params.cursor ?? "cursor-0",
+                truncated: false,
+                hasMore: false,
+                nextPollMs: 30_000,
+              };
+              if (next instanceof Error) {
+                throw next;
+              }
+              return next;
+            }
             subscribed.push(params);
+            requestSchemas.push(inputSchema);
             subscription = {
               name: params.name,
               arguments: params.arguments,
@@ -286,7 +310,8 @@ describe("MCP Events callback and subscription lifecycle", () => {
               truncated: false,
             };
           },
-          unsubscribe: async () => {
+          unsubscribe: async (_signal, inputSchema) => {
+            requestSchemas.push(inputSchema);
             beforeUnsubscribe?.();
             assert(subscription, "No captured subscription");
             unsubscribed.push(subscription);
@@ -403,6 +428,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
       await runSchedule("reconcile");
       await expectEvent(410);
       expect(unsubscribed).toHaveLength(1);
+      expect(requestSchemas).toEqual([definition.inputSchema, definition.inputSchema]);
     } finally {
       await registered.stop?.(context);
       await scheduler.stop();
@@ -485,7 +511,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
     ]);
     expect(await pending()).toMatchObject([{ attempts: 0 }, { attempts: 0 }]);
     expect(schedules.get("drain")?.atMs).toBeGreaterThan(now);
-    current!.requestDrain("authored-job");
+    current!.ingress.requestDrain("authored-job");
     await runSchedule("drain");
     expect(await pending()).toMatchObject([{ attempts: 0 }, { attempts: 0 }]);
     expect(deps.cron.runEvent).toHaveBeenCalledTimes(2);
@@ -647,6 +673,64 @@ describe("MCP Events callback and subscription lifecycle", () => {
     expect(await pending()).toMatchObject([{ payload: { eventId: "evt-1" } }]);
   });
 
+  it("passes the re-read inputSchema to the subscribe request on a refresh", async () => {
+    await current!.start();
+    expect(requestSchemas).toEqual([definition.inputSchema]);
+    const reread = {
+      ...definition.inputSchema,
+      properties: {
+        ...definition.inputSchema.properties,
+        tenant: { type: "string", "x-mcp-header": "Tenant" },
+      },
+    };
+    listEvents.mockImplementationOnce(() => [
+      { ...definition, inputSchema: reread, payloadSchema },
+    ]);
+    await runSchedule("refresh:" + bindingId, true);
+    expect(subscribed).toHaveLength(2);
+    expect(requestSchemas.at(-1)).toEqual(reread);
+  });
+
+  describe("a pending subscription that the server rejects", () => {
+    const withTenant = {
+      ...definition.inputSchema,
+      properties: {
+        ...definition.inputSchema.properties,
+        tenant: { type: "string", "x-mcp-header": "Tenant" },
+      },
+    };
+    const failOnce = (error: Error) => {
+      beforeReply = async () => {
+        beforeReply = undefined;
+        throw error;
+      };
+    };
+
+    it("re-reads the event type after HeaderMismatch so the next attempt sends the current headers", async () => {
+      failOnce(Object.assign(new Error("HeaderMismatch"), { code: -32020 }));
+      await current!.start();
+      expect(diagnostics()).toMatchObject([{ status: "pending" }]);
+      expect(requestSchemas).toEqual([definition.inputSchema]);
+      listEvents.mockImplementationOnce(() => [
+        { ...definition, inputSchema: withTenant, payloadSchema },
+      ]);
+      await runSchedule("refresh:" + bindingId, true);
+      expect(requestSchemas.at(-1)).toEqual(withTenant);
+      expect(diagnostics()).toMatchObject([{ status: "active" }]);
+      expect(await bindings().lookup(bindingId)).toMatchObject({ status: "active" });
+      expect((await bindings().lookup(bindingId))?.pendingSecret).toBeUndefined();
+    });
+
+    it("keeps the stored event type when the failure is not HeaderMismatch", async () => {
+      failOnce(Object.assign(new Error("CallbackEndpointError"), { code: -32015 }));
+      await current!.start();
+      const listed = listEvents.mock.calls.length;
+      await runSchedule("refresh:" + bindingId, true);
+      expect(listEvents.mock.calls.length).toBe(listed);
+      expect(requestSchemas.at(-1)).toEqual(definition.inputSchema);
+    });
+  });
+
   it("rejects authentication, schema, envelope, control, and size failures without queue writes", async () => {
     await current!.start();
     const body = JSON.stringify(event());
@@ -703,6 +787,213 @@ describe("MCP Events callback and subscription lifecycle", () => {
     await expectEvent(410);
     expect(unsubscribed).toHaveLength(1);
     expect(await pending()).toHaveLength(0);
+  });
+
+  it("polls without a callback, honoring hasMore and nextPollMs, and resumes its cursor after restart", async () => {
+    deps = { ...deps, config: { maxPendingEvents: 2 } };
+    offered = ["webhook", "poll"];
+    current = new McpEventsService(deps);
+    await current.start();
+    const [binding] = diagnostics();
+    assert(binding && "bindingId" in binding, "Missing poll binding");
+    expect(binding).toMatchObject({ delivery: "poll", status: "active", replayAvailable: true });
+    expect(subscribed).toHaveLength(0);
+    expect(polled).toEqual([
+      {
+        name: "comment.created",
+        arguments: { document_id: "doc-1" },
+        cursor: null,
+        maxEvents: 32,
+      },
+    ]);
+    const key = "refresh:" + binding.bindingId;
+    expect(scheduled(key).atMs - now).toBe(30_000);
+    // An Automation change elsewhere must not pull the next poll forward.
+    await current.reconcile();
+    expect(polled).toHaveLength(1);
+    expect(scheduled(key).atMs - now).toBe(30_000);
+    const batch = { cursor: "cursor-2", truncated: false, hasMore: true, nextPollMs: 30_000 };
+    const invalid = { ...event("evt-invalid"), data: { text: 1 } };
+    const oversized = { ...event("evt-oversized"), data: { text: "x".repeat(262_144) } };
+    pollReplies.push(
+      { ...batch, events: [event("evt-1"), invalid, oversized, event("evt-2")] },
+      { ...batch, events: [event("evt-2")], cursor: "cursor-3", hasMore: false, nextPollMs: 10 },
+    );
+    await runSchedule(key, true);
+    expect(polled.at(-1)?.cursor).toBe("cursor-0");
+    expect(scheduled(key).atMs).toBe(now);
+    await runSchedule(key, true);
+    expect(polled.at(-1)?.cursor).toBe("cursor-2");
+    expect(scheduled(key).atMs - now).toBe(1_000);
+    expect(deps.logger.warn).toHaveBeenCalledWith(expect.stringContaining("skipped 2 polled"));
+    // hasMore with an empty batch makes no progress, so it waits for the floor instead of spinning.
+    pollReplies.push({ ...batch, events: [], cursor: "cursor-3", nextPollMs: 0 });
+    await runSchedule(key, true);
+    expect(scheduled(key).atMs - now).toBe(1_000);
+    // The repeated evt-2 is deduplicated by the same ingress queue webhook callbacks use.
+    expect((await pending()).map((row) => row.payload.eventId)).toEqual(["evt-1", "evt-2"]);
+    // Like the Cron owner, consume the claim with the run receipt so the lane moves on.
+    vi.mocked(deps.cron.runEvent).mockImplementation(async (_jobId, input) => {
+      const { id, token } = input.claim!;
+      expect(await queue().complete({ id, claim: { token } })).toBe(true);
+      return { kind: "transferred", receiptId: "receipt", runId: "run" };
+    });
+    await runSchedule("drain");
+    expect(await pending()).toHaveLength(1);
+    await runSchedule("drain", true);
+    expect(vi.mocked(deps.cron.runEvent).mock.calls).toEqual([
+      ["authored-job", expect.objectContaining({ eventId: "evt-1" })],
+      ["authored-job", expect.objectContaining({ eventId: "evt-2" })],
+    ]);
+    expect(
+      (await post(JSON.stringify(event()), "evt-1", undefined, binding.bindingId)).status,
+    ).toBe(410);
+    await current.stop();
+    deps = { ...deps, scheduler: createScheduler() };
+    current = new McpEventsService(deps);
+    await current.start();
+    expect(polled.at(-1)?.cursor).toBe("cursor-3");
+    expect(diagnostics()).toMatchObject([{ bindingId: binding.bindingId, delivery: "poll" }]);
+  });
+
+  it("passes the event type's inputSchema to the poll request", async () => {
+    offered = ["poll"];
+    current = new McpEventsService(deps);
+    await current.start();
+    expect(polled).toHaveLength(1);
+    expect(requestSchemas).toEqual([definition.inputSchema]);
+  });
+
+  it("re-reads the event type after HeaderMismatch so the next poll sends the current headers", async () => {
+    const withTenant = {
+      ...definition.inputSchema,
+      properties: {
+        ...definition.inputSchema.properties,
+        tenant: { type: "string", "x-mcp-header": "Tenant" },
+      },
+    };
+    offered = ["poll"];
+    pollReplies.push(Object.assign(new Error("HeaderMismatch"), { code: -32020 }));
+    current = new McpEventsService(deps);
+    await current.start();
+    const [pending] = diagnostics();
+    assert(pending && "bindingId" in pending, "Missing poll binding");
+    expect(pending).toMatchObject({ lastError: "poll_failed" });
+    expect(requestSchemas).toEqual([definition.inputSchema]);
+    listEvents.mockImplementationOnce(() => [
+      { ...definition, inputSchema: withTenant, payloadSchema, delivery: offered },
+    ]);
+    await runSchedule("refresh:" + pending.bindingId, true);
+    expect(requestSchemas.at(-1)).toEqual(withTenant);
+    expect(diagnostics()).toMatchObject([{ delivery: "poll", status: "active" }]);
+  });
+
+  it("keeps the stored event type when a poll fails with another error", async () => {
+    offered = ["poll"];
+    pollReplies.push(Object.assign(new Error("Upstream unavailable"), { code: -32603 }));
+    current = new McpEventsService(deps);
+    await current.start();
+    const [pending] = diagnostics();
+    assert(pending && "bindingId" in pending, "Missing poll binding");
+    const listed = listEvents.mock.calls.length;
+    await runSchedule("refresh:" + pending.bindingId, true);
+    expect(listEvents.mock.calls.length).toBe(listed);
+    expect(requestSchemas.at(-1)).toEqual(definition.inputSchema);
+  });
+
+  it("re-polls a queued batch when its cursor write fails, without a duplicate queue row", async () => {
+    offered = ["poll"];
+    await current!.start();
+    const [binding] = diagnostics();
+    assert(binding && "bindingId" in binding, "Missing poll binding");
+    const key = "refresh:" + binding.bindingId;
+    const reply = {
+      events: [event("evt-1")],
+      cursor: "cursor-2",
+      truncated: false,
+      hasMore: false,
+      nextPollMs: 30_000,
+    };
+    pollReplies.push(reply, reply);
+    rejectedWrites = 1; // The cursor write after durable enqueue fails, as in a crash.
+    await runSchedule(key, true);
+    expect(diagnostics()).toMatchObject([{ lastError: "poll_failed" }]);
+    await runSchedule(key, true);
+    expect(polled.map((request) => request.cursor)).toEqual([null, "cursor-0", "cursor-0"]);
+    expect((await pending()).map((row) => row.payload.eventId)).toEqual(["evt-1"]);
+    expect(diagnostics()).toMatchObject([{ failures: 0, replayAvailable: true }]);
+  });
+
+  it("keeps a webhook binding stored before poll delivery and refreshes it unchanged", async () => {
+    const { delivery: _delivery, ...storedDefinition } = definition;
+    const id = "11111111-2222-4333-8444-555555555555";
+    const stored: SubscriptionBinding = {
+      version: 1,
+      bindingId: id,
+      jobId: "authored-job",
+      sourceIdentity: "generation-a",
+      serverName: "configured-server",
+      accountId: "configured-account",
+      principalId: "native-principal-1",
+      arguments: { document_id: "doc-1" },
+      definition: storedDefinition,
+      callbackUrl: "https://receiver.example.com/plugins/mcp-events/callback/" + id,
+      secret: "whsec_" + Buffer.alloc(32, 7).toString("base64"),
+      status: "active",
+      remoteId: "remote-subscription",
+      refreshBefore: now + 60_000,
+      cursor: "cursor-1",
+      cursorRevision: 1,
+      truncated: false,
+      nextAttemptAt: now + 48_000,
+      failures: 0,
+      cleanupPending: false,
+      updatedAt: now,
+    };
+    await bindings().register(id, stored);
+    await current!.start();
+    expect(subscribed).toHaveLength(0);
+    expect(diagnostics()).toMatchObject([{ bindingId: id, delivery: "webhook", status: "active" }]);
+    await runSchedule("refresh:" + id, true);
+    expect(subscribed).toEqual([
+      expect.objectContaining({
+        cursor: "cursor-1",
+        delivery: expect.objectContaining({ url: stored.callbackUrl }),
+      }),
+    ]);
+  });
+
+  it("backs off failed polls and rediscovers after NotFound without unsubscribing", async () => {
+    offered = ["poll"];
+    await current!.start();
+    const [first] = diagnostics();
+    assert(first && "bindingId" in first, "Missing poll binding");
+    // Poll is chosen when the event offers no webhook, even with a callback configured.
+    expect(first).toMatchObject({ delivery: "poll" });
+    const key = "refresh:" + first.bindingId;
+    pollReplies.push(Object.assign(new Error("Upstream unavailable"), { code: -32603 }));
+    await runSchedule(key, true);
+    expect(diagnostics()).toMatchObject([{ lastError: "poll_failed", failures: 1 }]);
+    expectBoundedRetry(key);
+    now = scheduled(key).atMs + 5_000;
+    await runSchedule(key);
+    // Recovery clears the stored backoff, so a restart now would poll at once.
+    expect(diagnostics()).toMatchObject([{ failures: 0, nextAttemptAt: now }]);
+    pollReplies.push(Object.assign(new Error("Event type removed"), { code: -32023 }));
+    await runSchedule(key, true);
+    await runSchedule("cleanup:" + first.bindingId);
+    const polls = polled.length;
+    await runSchedule("reconcile");
+    const [second] = diagnostics();
+    assert(second && "bindingId" in second, "Missing replacement binding");
+    expect(second.bindingId).not.toBe(first.bindingId);
+    // The replacement's first poll backs off, so a server that keeps refusing cannot spin a rebind loop.
+    expect(polled).toHaveLength(polls);
+    expectBoundedRetry("refresh:" + second.bindingId);
+    await runSchedule("refresh:" + second.bindingId, true);
+    expect(polled.at(-1)?.cursor).toBeNull();
+    expect(diagnostics()).toMatchObject([{ delivery: "poll", status: "active" }]);
+    expect(unsubscribed).toHaveLength(0);
   });
 });
 

@@ -424,6 +424,7 @@ export function createPluginServiceMcpEvents(params: {
           method: Parameters<typeof requestMcpEvent>[0]["method"],
           originalParams: Record<string, unknown>,
           signal: AbortSignal,
+          inputSchema?: unknown,
         ) => {
           const cleanupOnly = method === "events/unsubscribe";
           const previous = pending;
@@ -436,6 +437,10 @@ export function createPluginServiceMcpEvents(params: {
             }
           }
           const requestParams = structuredClone(originalParams);
+          // The schema decides the routing headers, so it is snapshotted with the arguments at the
+          // call boundary: a caller that edits its cached schema afterwards cannot change them.
+          const schemaSnapshot =
+            inputSchema === undefined ? undefined : structuredClone(inputSchema);
           const admitted = current;
           const context = params.resolveGatewayContext?.();
           const cron = params.getCron();
@@ -474,6 +479,32 @@ export function createPluginServiceMcpEvents(params: {
                 ? { cursor: requestParams.cursor }
                 : {};
             let expiresAt: number | undefined;
+            if (method === "events/poll") {
+              const job = admitted.captured.job;
+              const { cursor, maxEvents } = requestParams;
+              if (
+                job.schedule.kind !== "event" ||
+                requestParams.name !== job.schedule.options.name ||
+                !isDeepStrictEqual(requestParams.arguments, job.schedule.options.arguments ?? {}) ||
+                !(cursor === null || (typeof cursor === "string" && cursor.length <= 16_384)) ||
+                !(
+                  maxEvents === undefined ||
+                  (typeof maxEvents === "number" &&
+                    Number.isSafeInteger(maxEvents) &&
+                    maxEvents > 0 &&
+                    maxEvents <= 1000)
+                )
+              ) {
+                throw new Error("MCP Events poll does not match its persisted source.");
+              }
+              // Poll holds no server-side subscription, so there is no cleanup identity to capture.
+              wireParams = {
+                name: requestParams.name,
+                arguments: requestParams.arguments,
+                cursor,
+                ...(maxEvents !== undefined ? { maxEvents } : {}),
+              };
+            }
             if (method === "events/subscribe") {
               const identity = subscriptionIdentity(requestParams);
               const job = admitted.captured.job;
@@ -540,6 +571,7 @@ export function createPluginServiceMcpEvents(params: {
                 serverName: input.serverName,
                 method,
                 params: wireParams,
+                inputSchema: schemaSnapshot,
                 signal,
                 assertCurrent: connection.assertCurrent,
               });
@@ -586,13 +618,18 @@ export function createPluginServiceMcpEvents(params: {
             assertCurrent,
             revalidate,
             dispose,
-            request: async (method, requestParams, signal) => {
-              if (!["server/discover", "events/list", "events/subscribe"].includes(method)) {
+            request: async (method, requestParams, signal, inputSchema) => {
+              if (
+                !["server/discover", "events/list", "events/poll", "events/subscribe"].includes(
+                  method,
+                )
+              ) {
                 throw new Error("Unsupported MCP Events method.");
               }
-              return await execute(method, requestParams, signal);
+              return await execute(method, requestParams, signal, inputSchema);
             },
-            unsubscribe: (signal) => execute("events/unsubscribe", {}, signal),
+            unsubscribe: (signal, inputSchema) =>
+              execute("events/unsubscribe", {}, signal, inputSchema),
           };
         } catch (error) {
           dispose();
