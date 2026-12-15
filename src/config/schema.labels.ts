@@ -498,6 +498,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "cron.enabled": "Automations Enabled",
   "cron.defaultTools": "Automation Default Tools",
   "cron.skipMissedJobs": "Skip Missed Recurring Automations",
+  "cron.labelResults": "Label Announced Automation Results",
   "cron.webhookToken": "Automations Webhook Bearer Token",
   "cron.webhookSsrfPolicy": "Automations Webhook SSRF Policy",
   "cron.webhookSsrfPolicy.dangerouslyAllowPrivateNetwork":

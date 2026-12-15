@@ -3417,12 +3417,12 @@ function selectHostedToolingTailDonation(
   return best;
 }
 
-function hasStorageModuleWork(group: NodeTestShardGroup): boolean {
+function hasStorageModuleWork(group: Pick<NodeTestShardGroup, "configs">): boolean {
   return group.configs.length === 1 && group.configs[0] === "test/vitest/vitest.infra.config.ts";
 }
 
-function storageModuleWorkFloor(
-  group: NodeTestShardGroup,
+export function storageModuleWorkFloor(
+  group: Pick<NodeTestShardGroup, "configs" | "includePatterns">,
   runnerBackend: string | undefined,
 ): number {
   if (runnerBackend === "github" || !hasStorageModuleWork(group)) {
@@ -4282,12 +4282,6 @@ export function createSelectedNodeTestShardBundles(
           : `changed-${timingParent}`,
         stripes: [includePatterns],
       });
-      const selectedSeconds = Math.max(
-        fallbackSeconds,
-        ...includePatterns.map(stripeFileWeight),
-        selectedTimings[timingKeys[0]!] ?? 0,
-      );
-      retainedSeconds += selectedSeconds;
       const projectedGroup = {
         ...group,
         configs: selectedConfigs,
@@ -4295,6 +4289,13 @@ export function createSelectedNodeTestShardBundles(
         pretestBuildMode: resolveTestFilesBuildMode(includePatterns),
         timing_key: timingKeys[0]!,
       };
+      const selectedSeconds = Math.max(
+        fallbackSeconds,
+        ...includePatterns.map(stripeFileWeight),
+        selectedTimings[timingKeys[0]!] ?? 0,
+        storageModuleWorkFloor(projectedGroup, options.runnerBackend),
+      );
+      retainedSeconds += selectedSeconds;
       groupSeconds.set(projectedGroup, selectedSeconds);
       canonicalFamilies.set(projectedGroup, compactStripeFamily(group));
       return [projectedGroup];
@@ -5107,10 +5108,6 @@ function createCompactNodeTestShardBundles(
         return false;
       }
       const combined = [...candidate, group];
-      const combinedSeconds = estimateBinSeconds(combined);
-      if (combinedSeconds > maximumInitialBinSeconds) {
-        return false;
-      }
       const sharesSerialCliBudget =
         options.runnerBackend === "hybrid" &&
         combined.every(
@@ -5141,10 +5138,12 @@ function createCompactNodeTestShardBundles(
           ? COMPACT_SERIAL_NODE_TEST_JOB_SECONDS
           : COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS
         : serialSecondsCap;
-      return admitsCompactBin(combined, secondsCap, () => combinedSeconds, {
-        sharedFamily: sharesSerialCliBudget,
-        parallel,
-      });
+      return admitsCompactBin(
+        combined,
+        Math.min(secondsCap, maximumInitialBinSeconds),
+        estimateBinSeconds,
+        { sharedFamily: sharesSerialCliBudget, parallel },
+      );
     };
     const bins = packNodeTestGroups(anchorGroups, canShareCompactJob, true);
     if (options.runnerBackend === "github") {
@@ -5588,13 +5587,13 @@ function createCompactNodeTestShardBundles(
       usesExpandedRunnerProfile(options.runnerBackend) &&
       hostedTimeScale < COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT
     ) {
-      const nextScale =
-        hostedTimeScale === 1
-          ? Math.min(
-              COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT,
-              Math.max(2, Math.ceil(measuredJobs.length / compactJobCap)),
-            )
-          : COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT;
+      const nextScale = Math.min(
+        COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT,
+        Math.max(
+          hostedTimeScale + 1,
+          Math.ceil((hostedTimeScale * measuredJobs.length) / compactJobCap),
+        ),
+      );
       return createCompactNodeTestShardBundles(
         sourceShards,
         { ...options, hostedTimeScale: nextScale },

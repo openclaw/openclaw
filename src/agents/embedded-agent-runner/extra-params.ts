@@ -45,9 +45,8 @@ import {
   resolveModelExtraParamSources,
   sanitizeExtraParamsRecord,
 } from "../model-extra-params.js";
-import { resolveModelProfileSelection } from "../model-profile-selection.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
-import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
 import type { AgentRuntimeCachePreference, AgentRuntimeTransport } from "../runtime-plan/types.js";
@@ -166,17 +165,16 @@ export function resolvePreparedExtraParams(params: {
       });
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
-    : resolveBuiltInModelProfile(
-        {
-          providerId: params.provider,
-          canonicalModelId: params.modelId,
-          wireModelId: params.model?.id,
-          runtime: "embedded",
-          task: "chat",
-        },
-        resolveModelProfileSelection(params.cfg, params.agentId),
-        profilePolicy,
-      );
+    : prepareCandidateModelProfile({
+        config: params.cfg,
+        agentId: params.agentId,
+        provider: params.provider,
+        modelId: params.modelId,
+        wireModelId: params.model?.id,
+        selectedModel: params.model,
+        runtime: "embedded",
+        policy: profilePolicy,
+      }).modelProfile;
   const resolvedExtraParams = resolveExtraParams({ ...params, modelProfile, profilePolicy });
   const override = stripRequestScopedExtraParams(
     sanitizeExtraParamsOverride(params.extraParamsOverride),

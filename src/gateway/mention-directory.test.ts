@@ -297,6 +297,41 @@ it("resolves verified handles and optional full names without exposing account d
     });
   }));
 
+it("matches a merged profile's secondary handle beyond the directory snapshot", () =>
+  withInbox(
+    async (f) => {
+      syncBob("bob-dev");
+      syncBob("carol", 43, "carol@mentions.example.test");
+      const exact = (profileId: string) =>
+        f.call("users.mentionable", { sessionKey: SESSION_KEY, profileId }, f.aliceClient);
+      expectUsers(await exact(f.bob.id), [{ profileId: f.bob.id }]);
+      mergeProfiles(f.bob.id, f.carol.id);
+      using snapshot = vi.spyOn(userProfileReads, "readUserProfileDirectory").mockResolvedValue({
+        profiles: [{ id: f.alice.id, logins: [] }],
+        truncated: true,
+      });
+      expect(await searchDirectory(f, "bob-dev")).toMatchObject({ users: [], truncated: true });
+      expectUsers(await exact(f.bob.id), [{ profileId: f.carol.id }]);
+      expect(
+        await f.call(
+          "users.mentionable",
+          { agentId: "main", profileId: f.bob.id, query: "bob-dev" },
+          f.aliceClient,
+        ),
+      ).toMatchObject({
+        ok: true,
+        payload: { users: [{ profileId: f.carol.id, displayName: "Carol" }], truncated: false },
+      });
+      setUserProfileRole(f.carol.id, "blocked");
+      expectUsers(await exact(f.bob.id), []);
+      expectUsers(await exact("missing-person"), []);
+      expect(snapshot).toHaveBeenCalledOnce();
+    },
+    mentionRoles({
+      blocked: { agents: "*", scopes: ["operator.read"], sessions: { others: "none" } },
+    }),
+  ));
+
 it("includes offline people without leaking administrative profile fields or binding raw presence", () =>
   withInbox(async (f) => {
     const offline = ensureProfileForEmail("offline@mentions.example.test");

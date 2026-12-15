@@ -30,7 +30,7 @@ type WorkspacePathStat = Pick<
 export type WorkspaceDirEntry = WorkspacePathStat & { name: string };
 type WorkspaceFileReadResult = {
   buffer: Buffer;
-  stat: { size: number; mtimeMs: number };
+  stat: { size: number; mtimeMs: number; mode?: number };
   canonicalPath: string;
   readOnly?: boolean;
 };

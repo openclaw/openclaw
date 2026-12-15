@@ -120,14 +120,50 @@ afterEach(() => {
 });
 
 describe("resolveWorkerToolAuthority", () => {
-  it.each([
+  it.each<{
+    name: string;
+    earlier: Partial<Parameters<typeof prepareCandidateModelProfile>[0]>;
+    parameterCount?: number;
+    reused: boolean;
+  }>([
     { name: "matching turn", earlier: {}, reused: true },
     { name: "different model", earlier: { modelId: "previous" }, reused: false },
     { name: "different wire model", earlier: { wireModelId: "previous" }, reused: false },
     { name: "different catalog identity", earlier: { modelParams: {} }, reused: false },
     { name: "different agent selection", earlier: { config: {} }, reused: false },
     { name: "different provider policy", earlier: { policy: undefined }, reused: false },
-  ])("exports only validated tool settings for a $name", async ({ earlier, reused }) => {
+    { name: "matching counted model", earlier: {}, parameterCount: 25_000_000_000, reused: true },
+    {
+      name: "different count in the same size class",
+      earlier: { selectedModel: { parameterCount: 25_000_000_000 } },
+      parameterCount: 26_000_000_000,
+      reused: true,
+    },
+    {
+      name: "different size class",
+      earlier: { selectedModel: { parameterCount: 25_000_000_000 } },
+      parameterCount: 70_000_000_000,
+      reused: false,
+    },
+    {
+      name: "newly known count",
+      earlier: { selectedModel: undefined },
+      parameterCount: 25_000_000_000,
+      reused: false,
+    },
+    {
+      name: "removed count",
+      earlier: { selectedModel: { parameterCount: 25_000_000_000 } },
+      reused: false,
+    },
+    {
+      name: "invalid count",
+      earlier: { selectedModel: { parameterCount: 25_000_000_000 } },
+      parameterCount: 0,
+      reused: false,
+    },
+  ])("exports only validated tool settings for a $name", async (fixture) => {
+    const { earlier, parameterCount, reused } = fixture;
     const config = { agents: { entries: { main: { modelProfile: "auto" } } } };
     const plugin = {
       id: modelRef.provider,
@@ -136,7 +172,7 @@ describe("resolveWorkerToolAuthority", () => {
       resolveModelProfileClasses: vi.fn(() => ["openclaw:openai"]),
     };
     const model = attachModelProviderRuntimePluginHandle(
-      { id: "wire-model", params: { canonicalModelId: "catalog-model" } },
+      { id: "wire-model", parameterCount, params: { canonicalModelId: "catalog-model" } },
       { provider: modelRef.provider, plugin },
     );
     const candidate = prepareCandidateModelProfile({
@@ -145,6 +181,7 @@ describe("resolveWorkerToolAuthority", () => {
       provider: modelRef.provider,
       modelId: modelRef.model,
       wireModelId: model.id,
+      selectedModel: model,
       modelParams: model.params,
       runtime: "openclaw",
       policy: plugin,

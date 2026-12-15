@@ -39,6 +39,7 @@ jobs:
       nightly_vm: ${{ steps.nightly.outputs.vm }}
       nightly_runner: ${{ steps.nightly.outputs.runner }}
       nightly_label: ${{ steps.nightly.outputs.label }}
+      nightly_attempt: ${{ github.run_attempt }}
     permissions:
       contents: read
     steps:
@@ -269,6 +270,7 @@ jobs:
           app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
           vm: ${{ needs.boat_nightly_runner.outputs.nightly_vm }}
           runner: ${{ needs.boat_nightly_runner.outputs.nightly_runner }}
+          runner-attempt: ${{ needs.boat_nightly_runner.outputs.nightly_attempt }}
       - name: Require successful canary completion
         if: always() && github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary'
         env:

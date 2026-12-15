@@ -173,6 +173,17 @@ describe("profile-owned catalog defaults", () => {
     });
   });
 
+  it("ignores a size-agnostic prepared default after the row gains a total", () => {
+    const row = prepareProfileOwnedThinkingRow();
+    const params = input(row);
+    row.parameterCount = 1_000_000_000;
+    expect(resolveThinkingSelectionForModel(params)).toEqual({
+      requestedLevel: "medium",
+      level: "medium",
+      supported: true,
+    });
+  });
+
   it("rejects harness Ultra at the raw profile validation boundary", () => {
     expect(() =>
       prepareOpenClawModelProfiles(

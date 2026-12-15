@@ -9,6 +9,7 @@ import {
   normalizeOptionalString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveModelSizeClass } from "../agents/model-profile-size.js";
 import type { PreparedCandidateModelProfile } from "../agents/model-profile.types.js";
 import type { Model } from "../llm/types.js";
 import { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
@@ -238,6 +239,8 @@ function resolveModelThinkingProfile(
     resolvedModelProfile.context.providerId === providerRaw &&
     resolvedModelProfile.context.canonicalModelId === modelId &&
     resolvedModelProfile.context.wireModelId === candidate?.id &&
+    resolvedModelProfile.context.modelSizeClass ===
+      resolveModelSizeClass(resolvedModelProfile.context.runtime, candidate) &&
     resolvedModelProfile.context.runtime === (runtime === "openclaw" ? "embedded" : runtime) &&
     prepared?.catalogCanonicalModelId === readStringValue(candidate?.params?.canonicalModelId)
       ? resolvedModelProfile.common?.behavior?.chat?.defaults?.reasoning?.level

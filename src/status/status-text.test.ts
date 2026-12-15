@@ -224,6 +224,26 @@ describe("prepared status", () => {
     },
   );
 
+  it.each([undefined, "low"] as const)(
+    "preserves a counted model's named profile default and explicit thinking (%s)",
+    async (resolvedThinkLevel) => {
+      await expectText(
+        render({
+          cfg: { agents: { defaults: { modelProfile: "openclaw/zai-glm-5-3" } } },
+          provider: "zai",
+          model: "glm-5.2",
+          thinkingCatalog: [
+            { provider: "zai", id: "glm-5.2", reasoning: true, parameterCount: 25_000_000_000 },
+          ],
+          resolvedThinkLevel,
+          thinkingExplicit: resolvedThinkLevel !== undefined,
+        }),
+        [`think ${resolvedThinkLevel ?? "max"}`],
+        ["think off"],
+      );
+    },
+  );
+
   it.each([
     { name: "pending Anthropic transport", provider: "anthropic", model: "claude-sonnet-4-6" },
     { name: "pending OpenAI transport", provider: "openai", model: "gpt-4o" },

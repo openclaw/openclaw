@@ -57,6 +57,15 @@ async function prepareCli(
       sessionId,
       useResume,
       timeoutMs: 1_000,
+      worktrees: {
+        bindMcpToolCall: async ({ input }) => input,
+        create: async () => {
+          throw new Error("No worktrees in this probe.");
+        },
+        remove: async () => {
+          throw new Error("No worktrees in this probe.");
+        },
+      },
       requestToolPermission: async () => ({ behavior: "deny", message: "Fixture." }),
       requestUserInput: async () => ({ status: "cancelled", message: "Fixture." }),
     });
