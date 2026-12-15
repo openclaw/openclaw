@@ -399,7 +399,9 @@ export async function prepareUpdate(params: {
           `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
         );
       }
+      const serviceWarnings: string[] = [];
       const checked = await preflight({
+        serviceWarnings: legacyPin ? serviceWarnings : undefined,
         target,
         runningRoot,
         prefix,
@@ -607,25 +609,19 @@ export async function prepareUpdate(params: {
         await store.switchLink(rollbackRoot, prefix, serving.root);
         layoutRebuilt = true;
       }
-      const warnings: string[] = [];
       const { launcher, previous } = await attachLauncher({
         prefix,
         runningRoot: rollbackRoot ?? runningRoot,
         selected: rollbackRoot ?? serving.selection?.capture.target,
         convertService: globalPackage,
         env,
-        warn: (message) => warnings.push(message),
+        warn: (message) => serviceWarnings.push(message),
       });
       const checkout = target.kind === "git" && target.checkout !== runningRoot && target.checkout;
       if (checkout && !legacyPin) {
         await markForwarding(checkout, launcher, prefix);
       }
-      if (legacyPin && checked.unverifiedService) {
-        warnings.push(
-          `OpenClaw could not verify the service start command. Check that it uses ${launcher} before restarting the Gateway.`,
-        );
-      }
-      const warning = warnings.join("\n");
+      const warning = serviceWarnings.join("\n");
       await (warning &&
         recordStep({ step: "service-definition", status: "completed", detail: warning }));
       if (maintainBeforeTrial) {

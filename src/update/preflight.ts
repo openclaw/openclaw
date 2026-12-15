@@ -26,9 +26,7 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
 import type { UpdateTarget } from "./target.js";
 
-export type PreflightResult =
-  | { ok: true; unverifiedService?: boolean }
-  | { ok: false; reason: string; message: string };
+export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
 
 async function existingAncestor(file: string): Promise<string> {
   for (let current = file; ; current = path.dirname(current)) {
@@ -96,6 +94,7 @@ export async function preflight(params: {
   target: UpdateTarget;
   runningRoot: string;
   checkoutToCheck?: string;
+  serviceWarnings?: string[];
   prefix: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
@@ -119,7 +118,12 @@ export async function preflight(params: {
     }
     reason = "service-pins-release";
     const inspect = process.platform === "linux" || params.target.kind === "git";
-    const unverifiedService = inspect && (await assertServiceUsesLauncher(params.prefix, env));
+    if (inspect && (await assertServiceUsesLauncher(params.prefix, env))) {
+      const launcher = path.join(params.prefix, "openclaw-launcher.mjs");
+      params.serviceWarnings?.push(
+        `OpenClaw could not verify the service start command. Check that it uses ${launcher} before restarting the Gateway.`,
+      );
+    }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
     const probe = (argv: string[], timeoutMs = 10_000) =>
@@ -213,7 +217,7 @@ export async function preflight(params: {
         "The update needs at least 1.4 GB free on the installation filesystem.",
       );
     }
-    return { ok: true, unverifiedService };
+    return { ok: true };
   } catch (error) {
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
