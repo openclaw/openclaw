@@ -163,6 +163,7 @@ export async function resolveDeliveryTarget(
     Partial<Pick<CronStoredJob, "sessionKey" | "sessionTarget" | "sourceConversation">>,
   options?: {
     dryRun?: boolean;
+    purpose?: "result" | "failure-alert";
     boundConversationKey?: string;
     inheritSessionThread?: boolean;
     sessionContext?: CronDeliveryTargetContext;
@@ -233,6 +234,7 @@ export async function resolveDeliveryTarget(
   // Shared history can belong to another chat. A per-peer DM, however, owns its
   // recorded route even though its key does not include a channel name.
   const implicitSharedCurrent =
+    options?.purpose !== "failure-alert" &&
     jobPayload.sessionTarget === "current" &&
     (threadSessionKey === sessionContext.mainSessionKey || threadSessionKey === "global") &&
     !hasExplicitCronDeliveryTarget(jobPayload);

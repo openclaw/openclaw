@@ -270,6 +270,20 @@ describe("resolveDeliveryTarget", () => {
     expect(result).toMatchObject({ ok: true, channel: "alpha", to: "room-allowed" });
   });
 
+  it("keeps a shared current job's last failure alert on its remembered route", async () => {
+    setLastSessionEntry({ channel: "telegram", to: "123456" });
+    const job = {
+      sessionTarget: "current",
+      sessionKey: `agent:${AGENT_ID}:main`,
+      channel: "last",
+    } as const;
+    expect(await resolveTarget(job, makeCfg(), { purpose: "failure-alert" })).toMatchObject({
+      ok: true,
+      channel: "telegram",
+      to: "123456",
+    });
+  });
+
   it("retains native allowFrom recovery for current alerts without a captured source", async () => {
     const sessionKey = `agent:${AGENT_ID}:conversation`;
     setSessionEntry(sessionKey, { channel: "alpha", to: "room-denied" });
