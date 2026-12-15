@@ -514,7 +514,13 @@ it.runIf(process.platform === "linux")(
     const db = createDatabase(path.join(tempDirs.make("index-temp-store-"), "agent.sqlite"));
     db.exec("PRAGMA temp_store = FILE");
     maintain(db);
-    seedSessions(db, "temp-", 40_000);
+    transaction(db, () =>
+      db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40000)
+        INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at)
+          SELECT 'agent:main:temp-' || i, 'temp-' || i, '{}', 1 FROM n;
+        INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+          SELECT current_session_id, session_key, 1, 1 FROM session_nodes;`),
+    );
     maintain(db);
     const tempFiles = fs.readdirSync("/proc/self/fd").filter((fd) => {
       try {
