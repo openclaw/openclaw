@@ -320,6 +320,7 @@ function resolveModelThinkingProfile(
   if (!rowLevels?.length) {
     appendCatalogAdvancedThinkingLevels(profile, compat, context.thinkingLevelMap);
     const declared = new Set<string>([
+      ...(rowDefaultLevel ? [rowDefaultLevel] : []),
       ...listMappedModelThinkingLevels(context),
       ...Object.entries(context.thinkingLevelMap ?? {}).flatMap(([id, value]) =>
         value == null ? [] : [id],
