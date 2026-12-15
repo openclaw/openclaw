@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockClaudeManagedSettings } from "../../test/helpers/claude-managed-settings.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -372,16 +373,40 @@ describe("resolveClaudeNativeLoginFile", () => {
   };
   const resolve = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform = "linux") =>
     resolveClaudeNativeLoginFile({ platform, env, args: () => [] });
-  // Real permission failures, as when a root-owned policy file is not readable by the Gateway.
+  // A permission failure, as when a root-owned policy file is not readable by the Gateway. It is
+  // injected at the read or listing, because chmod does not stop a process with CAP_DAC_OVERRIDE.
+  // The managed-settings fixture already redirects listings, so the denial wraps that redirect.
   const unreadable = (relative: string, contents?: string) => {
     const target = path.join(managedSettingsDir, relative);
+    const method = contents === undefined ? "readdirSync" : "readFileSync";
     if (contents === undefined) {
       fs.mkdirSync(target, { recursive: true });
     } else {
       fs.writeFileSync(target, contents, "utf8");
     }
-    fs.chmodSync(target, 0o000);
-    return () => fs.chmodSync(target, 0o700);
+    const denied = new Set([
+      fs.realpathSync(target),
+      path.posix.join("/etc/claude-code", relative),
+    ]);
+    const current = fs[method];
+    const previous = (vi.isMockFunction(current) ? current.getMockImplementation() : current) as (
+      ...args: unknown[]
+    ) => unknown;
+    const spy = vi.spyOn(fs, method).mockImplementation(((file: unknown, ...rest: unknown[]) => {
+      if (typeof file === "string" && denied.has(file)) {
+        throw Object.assign(new Error(`EACCES: permission denied, open '${file}'`), {
+          code: "EACCES",
+        });
+      }
+      return previous.call(fs, file, ...rest);
+    }) as never);
+    return () => {
+      const threw = spy.mock.results.some(
+        (result) => result.type === "throw" && hasNodeErrorCode(result.value, "EACCES"),
+      );
+      spy.mockImplementation(previous as never);
+      expect(threw).toBe(true);
+    };
   };
 
   it("names the credentials file when every settings source was read", () => {

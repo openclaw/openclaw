@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { mockClaudeManagedSettings } from "../../../test/helpers/claude-managed-settings.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
   CliBackendExecute,
@@ -267,9 +268,19 @@ describe("Claude CLI usage limit on its own sign-in", () => {
     vi.useFakeTimers({ toFake: ["Date"], now });
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     hostWsl.value = false;
+    // Keep the host's own Claude login, credentials and administrator policy out of these runs.
+    for (const key of Object.keys(process.env)) {
+      if (/^(ANTHROPIC_|CLAUDE_)/u.test(key)) {
+        vi.stubEnv(key, undefined);
+      }
+    }
+    const managed = mkdtempSync(path.join(os.tmpdir(), "openclaw-claude-managed-"));
+    homes.push(managed);
+    mockClaudeManagedSettings(managed);
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     for (const home of homes.splice(0)) {
       rmSync(home, { recursive: true, force: true });
