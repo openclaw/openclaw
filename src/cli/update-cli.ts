@@ -199,7 +199,7 @@ export function registerUpdateCli(program: Command) {
   update
     .addHelpText("after", () => {
       const examples = [
-        ["openclaw update", "Update a source checkout (git)"],
+        ["openclaw update", "Update OpenClaw (git or global package)"],
         [
           "openclaw update --channel extended-stable",
           "Switch to the monthly supported npm channel",
@@ -219,8 +219,8 @@ export function registerUpdateCli(program: Command) {
       const fmtExamples = formatHelpExamples(examples, true);
       return `
 ${theme.heading("What this does:")}
-  - Git checkouts: fetches, rebases, installs deps, builds, and runs doctor
-  - npm installs: updates via detected package manager
+  - Git checkouts: builds and checks a detached release worktree beside the serving install, then prepares a rollback-protected launcher trial (activated on restart)
+  - npm/pnpm/Bun global installs: stages and checks the next release in a private directory on release-updater installs, then prepares a rollback-protected launcher trial (activated on restart)
   - Adopted immutable installs: prepares sealed generations and activates only when adoption enables it
 
 ${theme.heading("Switch channels:")}
@@ -240,9 +240,9 @@ ${fmtExamples}
 
 ${theme.heading("Notes:")}
   - Switch channels with --channel stable|extended-stable|beta|dev
-  - For global installs: auto-updates via detected package manager when possible (see docs/install/updating.md)
+  - Git updates leave your source checkout's uncommitted changes and HEAD untouched
+  - Normal forward updates run plugin maintenance after the new core is ready; plugin issues warn without rolling back the core update
   - Downgrades require confirmation (can break configuration)
-  - Skips update if the working directory has uncommitted changes
 
 ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/update")}`;
     })
