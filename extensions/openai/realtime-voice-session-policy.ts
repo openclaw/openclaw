@@ -28,6 +28,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 import {
   OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
   resolveOpenAIChatGptSubscriptionAuth,
@@ -363,12 +364,13 @@ export function buildOpenAIRealtimeTurnDetectionConfig(params: {
   silenceDurationMs?: number;
   vadThreshold?: number;
 }) {
+  const defaults = OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection;
   const configuredAutoResponse = params.autoRespondToAudio ?? true;
   return {
     type: "server_vad" as const,
-    threshold: params.vadThreshold ?? 0.5,
-    prefix_padding_ms: params.prefixPaddingMs ?? 300,
-    silence_duration_ms: params.silenceDurationMs ?? 500,
+    threshold: params.vadThreshold ?? defaults.threshold,
+    prefix_padding_ms: params.prefixPaddingMs ?? defaults.prefixPaddingMs,
+    silence_duration_ms: params.silenceDurationMs ?? defaults.silenceDurationMs,
     create_response: params.createResponse ?? configuredAutoResponse,
     ...(params.includeInterruptResponse
       ? {

@@ -36,6 +36,16 @@ const profileSources = /** @type {const} */ ([
   ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   [
+    "OPENAI_REALTIME_CONVERSATION",
+    "extensions/openai/model-profiles/realtime-conversation.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-realtime-conversation",
+      mode: "conversation",
+    },
+  ],
+  [
     "OPENAI_REALTIME_TRANSCRIPTION",
     "extensions/openai/model-profiles/realtime-transcription.yml",
     {
@@ -58,6 +68,11 @@ const profileSources = /** @type {const} */ ([
   ],
   ["ANTHROPIC_SONNET_55", "extensions/anthropic/model-profiles/sonnet-5-5.yml"],
   [
+    "XAI_SPEECH",
+    "extensions/xai/model-profiles/speech.yml",
+    { provider: "xai", task: "speech-synthesis" },
+  ],
+  [
     "AMAZON_BEDROCK_CLAUDE",
     "extensions/amazon-bedrock/model-profiles/claude.yml",
     {
@@ -68,6 +83,11 @@ const profileSources = /** @type {const} */ ([
   ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
+  [
+    "MICROSOFT_SPEECH",
+    "extensions/microsoft/model-profiles/speech.yml",
+    { provider: "microsoft", task: "speech-synthesis" },
+  ],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
   [
     "VOLCENGINE_SPEECH",
@@ -88,6 +108,11 @@ const profileSources = /** @type {const} */ ([
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
   ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
+  [
+    "XIAOMI_SPEECH",
+    "extensions/xiaomi/model-profiles/speech.yml",
+    { provider: "xiaomi", task: "speech-synthesis" },
+  ],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   [
     "INWORLD_SPEECH",
@@ -439,7 +464,10 @@ export async function generateModelProfileModules(sources = profileSources) {
         throw new Error("Invalid profile-to-manifest default association: " + source);
       }
       if (
-        manifestDefaults.some((entry) => entry.pluginId === manifest.id && entry.model === model)
+        manifestDefaults.some(
+          (entry) =>
+            entry.pluginId === manifest.id && entry.provider === provider && entry.model === model,
+        )
       ) {
         throw new Error(
           `Duplicate manifest default for ${model} in ${manifestPath} from ${source}`,
