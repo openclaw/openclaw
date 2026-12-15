@@ -156,8 +156,7 @@ struct StaleGatewayServiceReplacement {
                 let bun = runtime.serviceBun.path
                 let output = try await run(["update", "publish-app", "--service-runtime", bun])
                 let trial = try JSONDecoder().decode(Trial.self, from: Data(output.utf8))
-                if staged() { return trial }
-                if let error = GatewayLaunchAgentManager.serviceUpdateAuthorityError(for: previous) {
+                if !staged(), let error = GatewayLaunchAgentManager.serviceUpdateAuthorityError(for: previous) {
                     throw GatewayHostingError(message: error)
                 }
                 let repairFailure = Failure(

@@ -490,7 +490,34 @@ it.runIf(process.platform === "darwin").each([
       await expect(force()).resolves.toBe(true);
     } else {
       vi.stubEnv("OPENCLAW_SQLITE_LIBRARY", library);
-      await expect(stageGatewayBunLaunchAgent({ env, runtimePath: stable })).resolves.toBe(true);
+      const stage = () => stageGatewayBunLaunchAgent({ env, runtimePath: stable });
+      vi.spyOn(runtimePaths, "resolvePinnedDaemonRuntimePath").mockImplementation(
+        async (runtime, _, serviceEnv) => {
+          if (serviceEnv.OPENCLAW_SQLITE_LIBRARY !== library) {
+            throw new Error("Unsupported saved SQLite library");
+          }
+          return runtime;
+        },
+      );
+      if (stale && binding === "stable launcher") {
+        await fs.writeFile(stale, "incompatible");
+        const original = await fs.readFile(plistPath);
+        const pin = readDaemonRuntimePin(savedScope, { programArguments });
+        await expect(stage()).rejects.toThrow("Unsupported saved SQLite library");
+        expect(await fs.readFile(plistPath)).toEqual(original);
+        expect(readDaemonRuntimePin(savedScope, { programArguments })).toEqual(pin);
+        await fs.unlink(stale);
+      }
+      await expect(stage()).resolves.toBe(true);
+      if (stale && binding === "stable launcher") {
+        const { ino } = await fs.stat(plistPath);
+        vi.mocked(runtimePaths.resolvePinnedDaemonRuntimePath).mockRejectedValueOnce(
+          new Error("Replacement Bun cannot use SQLite"),
+        );
+        await expect(stage()).rejects.toThrow("Replacement Bun cannot use SQLite");
+        await expect(stage()).resolves.toBe(true);
+        expect((await fs.stat(plistPath)).ino).toBe(ino);
+      }
     }
     expect(await readTrial(prefix)).toEqual(receipt);
     await fs.access(launcher);
