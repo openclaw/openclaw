@@ -1143,11 +1143,18 @@ describe("palette-only remembered settings", () => {
       const environments = [
         { id: "gateway", type: "local", status: "available", sessionHost: true },
         { id: "node:deleted-mac", type: "node", status: "unavailable", sessionHost: true },
+        {
+          id: "node:active-mac",
+          type: "node",
+          status: "available",
+          sessionHost: true,
+          workerSlots: { total: 2, available: 2 },
+        },
       ];
       const fixture = await mountPreferences(initial, {
         environments,
         nodes: [{ nodeId: "active-mac", paired: true, connected: true }],
-        extraMethods: ["environments.list", "node.list"],
+        extraMethods: ["environments.list", "node.list", "sessions.dispatch"],
         waitForWorktree: false,
       });
       const palettePlace = () =>
@@ -1171,6 +1178,30 @@ describe("palette-only remembered settings", () => {
       expect(fixture.remember().checked).toBe(expectRemember);
       expect(fixture.writes).toEqual([]);
 
+      const replacement = {
+        workspace: "/workspace",
+        folder: "/workspace",
+        where: { kind: "device", id: "active-mac" },
+        worktree: true,
+        freshWorkspace: true,
+      };
+      const saved = expectRemember ? { agentId: "main", selection: replacement } : replacement;
+      fixture.entries[key] = saved;
+      fixture.emitEvent("users.prefs.changed", { profileId: "alice", keys: [key] });
+      await vi.waitFor(() => {
+        const draft = expectDefined(fixture.host.draft.settingsView()?.options.draft, "draft");
+        const stored = expectRemember
+          ? draft.gateway.preferenceState?.palettePreference?.selection
+          : draft.gateway.readPreference("main");
+        expect(stored?.where).toEqual(replacement.where);
+        expect(draft.gateway.inventory.settled).toBe(true);
+      });
+      await fixture.host.updateComplete;
+      expect(palettePlace().deviceId, "after another tab saves a device").toBe("");
+      expect(fixture.host.draft.message).toBe("Keep my typed prompt");
+      expect(fixture.host.draft.canSubmit).toBe(true);
+      expect(fixture.writes).toEqual([]);
+
       await fixture.host.draft.submit();
       expect(fixture.create).toHaveBeenCalledOnce();
       expect(fixture.create.mock.calls[0]?.[0]).toMatchObject({
@@ -1178,6 +1209,11 @@ describe("palette-only remembered settings", () => {
         message: "Keep my typed prompt",
       });
       expect(fixture.create.mock.calls[0]?.[0]).not.toHaveProperty("execNode");
+      expect(fixture.entries[key]).toEqual(saved);
+
+      fixture.host.paletteOpen = true;
+      fixture.host.draft.open();
+      await vi.waitFor(() => expect(palettePlace().deviceId).toBe("active-mac"));
     },
   );
 

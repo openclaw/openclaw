@@ -760,15 +760,19 @@ export class DraftPlaceState {
     const where = (paletteSelection ?? this.gateway.readPreference(this.agentIdValue))?.where;
     const previousDeviceId = this.selection.deviceId;
     const restoringDevice = this.selection.preferredWhereRestore?.kind === "device";
-    const recovering = restoringDevice || this.selection.recoveredMissingDevice;
     if (hasPrompt && where?.kind === "local" && (previousDeviceId || restoringDevice)) {
       void this.gateway.inventory.refresh();
       return false;
     }
-    if (hasPrompt && !(where?.kind === "device" && recovering)) {
+    if (hasPrompt && !(where?.kind === "device" && restoringDevice)) {
       return false;
     }
-    if (!previousDeviceId && !recovering && where?.kind !== "device") {
+    if (
+      !previousDeviceId &&
+      !restoringDevice &&
+      !this.selection.recoveredMissingDevice &&
+      where?.kind !== "device"
+    ) {
       return false;
     }
     if (!reconcileDraftPlacePreferredWhere(this.selection, where)) {

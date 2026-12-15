@@ -1065,34 +1065,44 @@ describe("stale deleted device preference recovery", () => {
     },
   );
 
-  it("does not overwrite a manual user choice made while node.list verification is pending", async () => {
-    const nodeList = createDeferred<{ nodes: Array<{ nodeId: string; paired: boolean }> }>();
-    const f = await verifiedInventoryFixture({
-      deviceId: "deleted-mac",
-      environments: [
-        localEnvironment,
-        {
-          id: "node:replacement-mac",
-          type: "node",
-          status: "available",
-          sessionHost: true,
-          workerSlots: { total: 2, available: 2 },
-        },
-      ],
-      nodeList: () => nodeList.promise,
-    });
+  it.each(["manual", "cross-tab"])(
+    "keeps a %s device choice made while node.list verification is pending",
+    async (choice) => {
+      const nodeList = createDeferred<{ nodes: Array<{ nodeId: string; paired: boolean }> }>();
+      const f = await verifiedInventoryFixture({
+        deviceId: "deleted-mac",
+        environments: [
+          localEnvironment,
+          {
+            id: "node:replacement-mac",
+            type: "node",
+            status: "available",
+            sessionHost: true,
+            workerSlots: { total: 2, available: 2 },
+          },
+        ],
+        nodeList: () => nodeList.promise,
+      });
 
-    expect(f.state.placementPreferenceReady).toBe(false);
-    f.state.selectDevice("replacement-mac");
-    expect(f.state.deviceId).toBe("replacement-mac");
-    f.persistPreference.mockClear();
+      expect(f.state.placementPreferenceReady).toBe(false);
+      if (choice === "manual") {
+        f.state.selectDevice("replacement-mac");
+      } else {
+        f.readPreference.mockReturnValue({ where: { kind: "device", id: "replacement-mac" } });
+        f.state.reconcileExternalPreferences(true);
+      }
+      expect(f.state.deviceId).toBe("replacement-mac");
+      f.persistPreference.mockClear();
 
-    nodeList.resolve({ nodes: [{ nodeId: "replacement-mac", paired: true }] });
-    await vi.waitFor(() => expect(f.inventory.verifyMissingDevice("deleted-mac")).toBe("deleted"));
+      nodeList.resolve({ nodes: [{ nodeId: "replacement-mac", paired: true }] });
+      await vi.waitFor(() => {
+        expect(f.inventory.verifyMissingDevice("deleted-mac")).toBe("deleted");
+      });
 
-    expect(f.state.deviceId).toBe("replacement-mac");
-    expect(f.persistPreference).not.toHaveBeenCalled();
-  });
+      expect(f.state.deviceId).toBe("replacement-mac");
+      expect(f.persistPreference).not.toHaveBeenCalled();
+    },
+  );
 
   it("reconciles an open draft from a restored offline device back to Local on external preference reset", async () => {
     const f = await verifiedInventoryFixture({
