@@ -25,7 +25,7 @@ struct OpenClawIDSessionRenewalTests {
             "grant_type": "refresh_token", "client_id": "fixture-client", "refresh_token": "rt_1",
         ])
         let create = try #require(await http.requests.first { $0.path == "/v1/sessions" })
-        #expect(create.bearer == "id_2")
+        #expect(create.bearer == Self.idToken())
     }
 
     @Test func `an expired or missing session is renewed`() async {
@@ -57,17 +57,52 @@ struct OpenClawIDSessionRenewalTests {
         #expect(await renewal.session()?.token == "ds_renewed")
     }
 
-    @Test func `the rotated refresh token is saved before Discovery answers`() async {
+    @Test func `after Discovery fails only Discovery is retried with the held ID token`() async throws {
         let saved = Self.session(expiresIn: 1800)
         let (renewal, storage, http) = Self.fixture(saved: saved)
         await http.failDiscovery(true)
         #expect(await renewal.session() == saved)
         #expect(storage.load() == saved.with(refreshToken: "rt_2"))
+        #expect(await renewal.session() == saved)
+        await http.failDiscovery(false)
+        let renewed = try #require(await renewal.session())
+        #expect(renewed.token == "ds_renewed")
+        #expect(renewed.refreshToken == "rt_2")
+        let tokens = await http.requests.filter { $0.path.hasSuffix("/oauth2/token") }
+        #expect(tokens.map { $0.form["refresh_token"] } == ["rt_1"])
+        let sessions = await http.requests.filter { $0.path == "/v1/sessions" }
+        #expect(sessions.map(\.bearer) == Array(repeating: Self.idToken(), count: 3))
+    }
+
+    @Test func `a held ID token near expiry is replaced by a new refresh`() async throws {
+        let saved = Self.session(expiresIn: 1800)
+        let (renewal, _, http) = Self.fixture(saved: saved)
+        await http.reply(token: Self.tokens(rotated: "rt_2", idTokenLife: 120))
+        await http.failDiscovery(true)
+        #expect(await renewal.session() == saved)
         await http.failDiscovery(false)
         await http.reply(token: Self.tokens(rotated: "rt_3"))
         #expect(await renewal.session()?.refreshToken == "rt_3")
         let spent = await http.requests.filter { $0.path.hasSuffix("/oauth2/token") }.map { $0.form["refresh_token"] }
         #expect(spent == ["rt_1", "rt_2"])
+    }
+
+    @Test func `a new sign in revokes the refresh token it replaces without waiting`() async throws {
+        let (renewal, storage, http) = Self.fixture(saved: Self.session(expiresIn: 6 * 3600))
+        let next = Self.session(expiresIn: 12 * 3600).with(refreshToken: "rt_next")
+        renewal.replace(with: next)
+        #expect(storage.load() == next)
+        for _ in 0..<200 {
+            if await !http.requests.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let revoke = try #require(await http.requests.first)
+        #expect(revoke.path == "/api/auth/oauth2/revoke")
+        #expect(revoke.form["token"] == "rt_1")
+
+        renewal.replace(with: next)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await http.requests.count == 1)
     }
 
     @Test func `concurrent verifications spend the refresh token once`() async {
@@ -158,8 +193,20 @@ struct OpenClawIDSessionRenewalTests {
         self.tokens(rotated: "rt_2")
     }
 
-    private static func tokens(rotated: String) -> OpenClawIDNodeEnrollmentHTTPResponse {
-        .init(status: 200, body: Data(#"{"id_token":"id_2","refresh_token":"\#(rotated)"}"#.utf8))
+    private static func tokens(
+        rotated: String,
+        idTokenLife: Int64 = 36000) -> OpenClawIDNodeEnrollmentHTTPResponse
+    {
+        .init(
+            status: 200,
+            body: Data(#"{"id_token":"\#(self.idToken(life: idTokenLife))","refresh_token":"\#(rotated)"}"#.utf8))
+    }
+
+    private static func idToken(life: Int64 = 36000) -> String {
+        let claims = Data(#"{"sid":"sid_1","exp":\#(now + life)}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "e30.\(claims).sig"
     }
 
     private final class MemoryStorage: OpenClawIDSessionStorage {

@@ -325,9 +325,11 @@ final class MacOpenClawIDDeviceStore {
         return session
     }
 
-    /// Saves a newly signed-in session with its refresh token, replacing any earlier one.
+    /// Saves a newly signed-in session with its refresh token, replacing any earlier one. A
+    /// replaced refresh token is revoked at the issuer in the background.
     func saveSession(_ session: OpenClawIDDiscoverySession?) {
-        self.sessionStorage.save(session)
+        guard let renewal = self.renewal else { return self.sessionStorage.save(session) }
+        renewal.replace(with: session)
     }
 
     /// Revokes the refresh token at the issuer, then deletes it and the session.
