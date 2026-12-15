@@ -252,6 +252,12 @@ For a known, actionable refusal, `AgentHarnessPreflightError` accepts an optiona
 without a verbose setting or generic retry/reset advice. Keep technical context
 in the error's `message` and `cause`; omit `userMessage` for diagnostic failures.
 
+For a terminal refusal whose public copy should also be the durable failure title,
+set `summaryAsTitle: true` together with `userMessage`. This explicit opt-in
+preserves the supplied guidance instead of applying typed provider recovery copy.
+Include a safe next step. Ordinary preflight errors retain their existing reply
+shape and recovery handling when the option is omitted.
+
 ### Harness-owned auth bootstrap
 
 By default, core resolves provider credentials before calling a harness. A
