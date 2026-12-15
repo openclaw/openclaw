@@ -124,7 +124,10 @@ export type SessionListFilterParams = {
   involvementKeys: (profileId: string, personal: boolean) => ReadonlySet<string>;
   profileIndex?: {
     activityFacetRevision: object;
-    references: (reference: string) => Iterable<SessionEntryPair>;
+    references: (
+      reference: string,
+      visible: (pair: SessionEntryPair) => boolean,
+    ) => Iterable<SessionEntryPair>;
     entries: (profileId: string) => Iterable<SessionEntryPair>;
   };
   profilePass?: { kind: "facets" } | { kind: "rows"; id: string | undefined };
@@ -174,16 +177,9 @@ export function resolveIndexedSessionListProfile(
         },
       }
     : undefined;
-  function* visibleReferences() {
-    for (const pair of index.references(reference)) {
-      if (visible(pair)) {
-        yield pair;
-      }
-    }
-  }
   const result = resolveSessionListProfileReference(
     reference,
-    visibleReferences(),
+    index.references(reference, visible),
     identities,
     allowedProfileIds,
   );

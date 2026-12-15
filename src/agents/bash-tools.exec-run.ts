@@ -66,7 +66,7 @@ import {
   resolveExecElevatedMode,
   resolveExecHost,
 } from "./bash-tools.exec-target.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import { formatUnavailableWorkdirFailure, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
@@ -97,7 +97,7 @@ function waitForExecOutcome(outcome: ExecProcessHandle["promise"]) {
   });
 }
 
-export function createExecTool(defaults?: ExecToolDefaults) {
+export function createExecTool(defaults?: RunnerExecToolDefaults) {
   const secretEgressEnabled = isSecretEgressProxyActive();
   const cleanupMs = defaults?.cleanupMs;
   const processOwnership = captureExecRequestProcessOwnership(defaults);
@@ -213,11 +213,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return createModelExecAutoReviewer(reviewerParams)(input);
         };
       }
-      const reviewCommand = autoReviewer;
-      autoReviewer = (input) => {
-        const transcript = defaults?.reviewTranscript?.();
-        return reviewCommand(transcript ? { ...input, transcript } : input);
-      };
       let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
       const required = params.awaitResults === true;
@@ -603,6 +598,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           sessionsYieldAvailable: defaults?.sessionsYieldAvailabilityRef?.value === true,
           notifyOnExitEmptySuccess,
           ...processOwnership(params.background === true),
+          runWaitsForExit: defaults?.runWaitsForJobs === true && params.background !== true,
           scopeKey: defaults?.scopeKey,
           sessionKey: notifySessionKey,
           startedByRunId: defaults?.runId,

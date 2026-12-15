@@ -93,6 +93,7 @@ export function createSessionEventReplyDelivery(params: {
       const route = state.channelRoute;
       if (
         !route ||
+        (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
         (kind === "final" && params.sourceReplyDelivered())
       ) {

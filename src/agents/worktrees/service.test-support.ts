@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import { hostname } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { captureFullEnv } from "../../test-utils/env.js";
@@ -16,6 +16,7 @@ import {
   admitWorktreeRunLeaseInDatabase,
   type WorktreeRunLeaseRowInput,
 } from "./run-lease-store.kernel.js";
+import type { ManagedWorktreeService } from "./service.js";
 import {
   listTemplatesAsync,
   markTemplateReadyAsync,
@@ -27,6 +28,23 @@ import type { ManagedWorktreeRecord } from "./types.js";
 const execFileAsync = promisify(execFile);
 
 export { git } from "./git-fixture.test-support.js";
+
+export async function removeForExpiry(
+  service: ManagedWorktreeService,
+  record: Pick<ManagedWorktreeRecord, "id" | "path">,
+) {
+  const result = await service.remove({ id: record.id, reason: "retention" });
+  await expect
+    .poll(
+      async () => {
+        const siblings = await fs.readdir(path.dirname(record.path));
+        return siblings.filter((name) => name.startsWith(`.openclaw-removing-${record.id}.`));
+      },
+      { timeout: 65_000 },
+    )
+    .toEqual([]);
+  return result;
+}
 
 export function makeWorktreeRecord(
   repoRoot: string,
