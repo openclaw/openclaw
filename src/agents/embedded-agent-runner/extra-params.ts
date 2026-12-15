@@ -172,6 +172,7 @@ export function resolvePreparedExtraParams(params: {
         modelId: params.modelId,
         wireModelId: params.model?.id,
         selectedModel: params.model,
+        modelParams: params.model?.params,
         runtime: "embedded",
         policy: profilePolicy,
       }).modelProfile;
