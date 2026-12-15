@@ -53,6 +53,13 @@ the changed files from `dist/bundled-content-repair.json.gz` in the staged packa
 verifying their original hashes before replacing them. This does not fetch the
 release again or require it to be published. If restoration fails, the update is
 refused and the current version keeps running.
+For an exact registry version, a package download that exits with npm
+`EIDLETIMEOUT` or `ECONNRESET` is retried once if the update deadline has not
+expired. The retry keeps the same version and npm settings, discards the failed
+attempt's partial archive, and appears as `prepare:pack-retry` in update history.
+Cancellation, process timeouts, other npm errors, installation failures, and
+archive validation failures are not retried. The serving Gateway stays running
+through preparation.
 Release checks share the remaining overall update budget set by `--timeout`.
 Standalone `update check-release` uses a three-minute budget unless the parent
 `update --timeout <seconds>` option is supplied before `check-release`.
@@ -547,6 +554,8 @@ keep these invariants. Implementation details and rationale are
 - **Keep database admission honest.** Preserve exclusive custody, source-change
   checks, scoped migration integrity and foreign-key checks, full recovery-image
   verification, and each store's own schema admission.
+  A running Gateway reuses its shared-state integrity admission when recording a
+  new update run. Candidate startup checks its state or reuses a current seal.
   A quick or schema-only check is not full verification, and held or
   plugin-owned stores must not be checked as active agent databases.
   Owners: `src/state/state-upgrade.ts`,

@@ -1,15 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { satisfies } from "semver";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
+import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { readPackageManagerProbeValue } from "../infra/update-npm-prefix.js";
-import { runCommandWithTimeout } from "../process/exec.js";
+import { runCommandWithTimeout, type SpawnResult } from "../process/exec.js";
 import type { PrepareResult } from "./prepare-git.js";
 
 const PROJECT_ONLY_INSTALL_SCRIPTS = [
@@ -19,6 +21,24 @@ const PROJECT_ONLY_INSTALL_SCRIPTS = [
   "postprepare",
 ] as const;
 
+class PackageCommandError extends Error {
+  constructor(
+    readonly result: SpawnResult,
+    command: string | undefined,
+  ) {
+    super(result.stderr || result.stdout || `${command} exited ${result.code}`);
+  }
+}
+
+function npmPackErrorCode(stdout: string): unknown {
+  try {
+    const result: unknown = JSON.parse(stdout);
+    return isRecord(result) && isRecord(result.error) ? result.error.code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function preparePackage(params: {
   spec: string;
   archivePath?: string;
@@ -27,7 +47,11 @@ export async function preparePackage(params: {
   node: string;
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
-  onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
+  onStep?: (
+    name: string,
+    status: "in_progress" | "completed",
+    detail?: string,
+  ) => void | Promise<void>;
 }): Promise<PrepareResult> {
   const releaseRoot = path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
@@ -55,7 +79,7 @@ export async function preparePackage(params: {
       killProcessTree: true,
     });
     if (result.code !== 0 || result.killed || result.signal) {
-      throw new Error(result.stderr || result.stdout || `${argv[0]} exited ${result.code}`);
+      throw new PackageCommandError(result, argv[0]);
     }
     return result.stdout;
   };
@@ -63,19 +87,68 @@ export async function preparePackage(params: {
   try {
     await params.onStep?.("pack", "in_progress");
     let archivePath = params.archivePath;
+    let packDirectory: string | undefined;
     if (!archivePath) {
-      await run(
-        [...params.npm, "pack", params.spec, "--ignore-scripts", "--quiet"],
-        params.staging,
-      );
-      const packages = (await fs.readdir(params.staging, { withFileTypes: true })).filter(
+      remaining();
+      packDirectory = await fs.mkdtemp(path.join(params.staging, "pack-"));
+      for (let attempt = 1; ; attempt++) {
+        reason = "package-install-failed";
+        try {
+          await run(
+            [
+              ...params.npm,
+              "pack",
+              params.spec,
+              "--ignore-scripts",
+              "--quiet",
+              "--json",
+              `--pack-destination=${packDirectory}`,
+            ],
+            params.staging,
+          );
+          if (attempt === 2) {
+            await params.onStep?.("pack-retry", "completed");
+          }
+          break;
+        } catch (error) {
+          const result = error instanceof PackageCommandError ? error.result : undefined;
+          const code = result && npmPackErrorCode(result.stdout);
+          if (
+            attempt !== 1 ||
+            !result ||
+            result.termination !== "exit" ||
+            result.code === null ||
+            result.code === 0 ||
+            result.signal ||
+            result.killed ||
+            result.killIssuedByAbort ||
+            result.outputLimitExceeded ||
+            result.cleanup === "uncertain" ||
+            (code !== "EIDLETIMEOUT" && code !== "ECONNRESET") ||
+            !params.spec.startsWith("openclaw@") ||
+            !isExactRegistryVersion(params.spec.slice("openclaw@".length)) ||
+            Date.now() >= deadline
+          ) {
+            throw error;
+          }
+          await fs.rm(packDirectory, { recursive: true, force: true });
+          remaining();
+          packDirectory = await fs.mkdtemp(path.join(params.staging, "pack-"));
+          await params.onStep?.(
+            "pack-retry",
+            "in_progress",
+            `Retrying the same package download once after npm ${code} (attempt 2 of 2).`,
+          );
+        }
+      }
+      const packages = (await fs.readdir(packDirectory, { withFileTypes: true })).filter(
         (entry) => entry.isFile() && entry.name.endsWith(".tgz"),
       );
       const archive = packages[0];
       if (packages.length !== 1 || !archive) {
         throw new Error("npm pack did not produce one package archive.");
       }
-      archivePath = path.join(params.staging, archive.name);
+      archivePath = path.join(packDirectory, archive.name);
     }
     const manifestPath = path.join(releaseRoot, "package.json");
     let manifestBytes: Buffer;
@@ -216,6 +289,9 @@ export async function preparePackage(params: {
       await fs.rm(archivePath);
     }
     await params.onStep?.("install", "completed");
+    if (packDirectory) {
+      await fs.rmdir(packDirectory);
+    }
     const buildId = await readBuiltGatewayBuildId(releaseRoot);
     return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
   } catch (error) {

@@ -68,6 +68,7 @@ import {
   notifyChatAbortControllerRemoved,
   waitForChatAbortTerminalPersistence,
 } from "./chat-abort-lifecycle-internal.js";
+import { buildChatAbortMessage } from "./chat-abort-message.js";
 import { appendChatCanvasBlocksToMessage } from "./chat-display-projection.canvas.js";
 import { resolveChatRunOwnerAgentId } from "./chat-run-owner.js";
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
@@ -368,9 +369,11 @@ export function captureChatRunAbortPresentation(ops: ChatAbortOps, runId: string
       ? (run?.canvasBlocks ?? [])
       : [];
   const message = appendChatCanvasBlocksToMessage(
-    partialText || canvasBlocks.length
+    canvasBlocks.length
       ? { role: "assistant", content: partialText ? [{ type: "text", text: partialText }] : [] }
-      : undefined,
+      : partialText
+        ? buildChatAbortMessage(runId, partialText)
+        : undefined,
     canvasBlocks,
   );
   return { message, liveTextGroup };

@@ -456,10 +456,11 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      const onStep = async (name: string, status: "in_progress" | "completed") => {
+      const onStep = async (name: string, status: "in_progress" | "completed", detail?: string) => {
         await recordStep({
           step: `prepare:${name}`,
           status,
+          ...(detail ? { detail } : {}),
           ...(status === "in_progress" ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
         });
       };
