@@ -27,6 +27,10 @@ export function resolveCodexAppServerReasoningEffort(params: {
   if (params.thinkLevel === "ultra") {
     return "ultra";
   }
+  // Hyper is a host-harness mode; Codex receives the highest native effort instead.
+  if (params.thinkLevel === "hyper") {
+    return resolveCodexAppServerReasoningEffort({ ...params, thinkLevel: "max" });
+  }
   if (params.thinkLevel === "off") {
     return params.supportedReasoningEfforts?.includes("none") ? "none" : null;
   }

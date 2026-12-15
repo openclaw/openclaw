@@ -300,6 +300,7 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
     "supportsResponsesContinuation",
     "requiresOpenAiAnthropicToolPayload",
     "adaptiveThinking",
+    "hyperThinking",
     "thinkingRequired",
     "emitsDsmlToolCalls",
     "requiresTypedUnionBranches",

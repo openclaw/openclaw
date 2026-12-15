@@ -76,6 +76,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     EmbeddedAttemptSetup,
     | "effectiveCwd"
     | "effectiveWorkspace"
+    | "hyperThinking"
     | "proactiveSubagentOrchestration"
     | "sandbox"
     | "sandboxReport"
@@ -460,6 +461,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       ...resolveSessionPromptDelivery(promptDeliveryFacts),
       silentReplyPromptMode: attempt.silentReplyPromptMode,
       proactiveSubagentOrchestration: params.setup.proactiveSubagentOrchestration,
+      hyperThinking: params.setup.hyperThinking,
       acpEnabled: isAcpRuntimeSpawnAvailable({
         config: attempt.config,
         sandboxed: sandboxInfo?.enabled === true,

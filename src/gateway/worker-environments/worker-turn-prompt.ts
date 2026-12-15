@@ -117,6 +117,7 @@ export async function prepareWorkerTurnPrompt(params: {
     sandbox: null,
     sandboxReport: undefined,
     proactiveSubagentOrchestration: turn.thinkLevel === "ultra",
+    hyperThinking: turn.thinkLevel === "hyper",
     getProviderRuntimeHandle: () =>
       resolveProviderRuntimePluginHandle({
         provider: model.provider,

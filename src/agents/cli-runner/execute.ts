@@ -466,7 +466,9 @@ export async function executePreparedCliRun(
           modelId: context.modelId,
           authProfileId: context.effectiveAuthProfileId,
           thinkingLevel:
-            params.thinkLevel === "ultra" ? context.providerThinkingLevel : params.thinkLevel,
+            params.thinkLevel === "ultra" || params.thinkLevel === "hyper"
+              ? context.providerThinkingLevel
+              : params.thinkLevel,
           fastMode:
             params.fastMode === undefined
               ? undefined

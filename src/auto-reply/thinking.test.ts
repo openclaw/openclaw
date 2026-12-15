@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ThinkingCatalogEntry, ThinkLevel } from "./thinking.shared.js";
+import {
+  ALL_THINKING_LEVELS,
+  normalizeThinkLevel,
+  THINKING_LEVEL_RANKS,
+  type ThinkingCatalogEntry,
+  type ThinkLevel,
+} from "./thinking.shared.js";
 
 const mocks = vi.hoisted(() => ({ profile: vi.fn() }));
 vi.mock("../plugins/provider-thinking.js", () => ({
@@ -375,5 +381,131 @@ describe("Ultra provider boundary", () => {
     expect(listThinkingLevels(params.provider, params.model, params.catalog, "codex")).toEqual([
       "off",
     ]);
+  });
+});
+
+describe("Hyper harness mode", () => {
+  // A custom OpenAI-compatible row with no provider hook: native efforts up to max.
+  function customRow(compat: NonNullable<ThinkingCatalogEntry["compat"]> = {}) {
+    return {
+      provider: "custom",
+      model: "custom-model",
+      agentRuntime: "openclaw",
+      catalog: [
+        {
+          provider: "custom",
+          id: "custom-model",
+          api: "openai-completions",
+          reasoning: true,
+          compat: { supportedReasoningEfforts: ["low", "medium", "high", "max"], ...compat },
+        },
+      ],
+    };
+  }
+  const levelsOf = (params: ReturnType<typeof customRow>, agentRuntime = params.agentRuntime) =>
+    listThinkingLevels(params.provider, params.model, params.catalog, agentRuntime);
+
+  it("normalizes hyper and ranks it above ultra", () => {
+    expect(normalizeThinkLevel("hyper")).toBe("hyper");
+    expect(normalizeThinkLevel(" Hyper ")).toBe("hyper");
+    expect(ALL_THINKING_LEVELS.at(-1)).toBe("hyper");
+    expect(THINKING_LEVEL_RANKS.hyper).toBe(90);
+    expect(THINKING_LEVEL_RANKS.hyper).toBeGreaterThan(THINKING_LEVEL_RANKS.ultra);
+  });
+
+  it("offers hyper only to declaring models on Ultra hosts", () => {
+    expect(levelsOf(customRow())).not.toContain("hyper");
+    const declared = customRow({ hyperThinking: true, thinkingLevelLabels: { hyper: "Hyper x3" } });
+    expect(
+      listThinkingLevelOptions(declared.provider, declared.model, declared.catalog, "openclaw").at(
+        -1,
+      ),
+    ).toEqual({ id: "hyper", label: "Hyper x3" });
+    expect(levelsOf(declared, "claude-cli")).toContain("hyper");
+    expect(levelsOf(declared, "codex")).not.toContain("hyper");
+    expect(levelsOf(declared, "")).not.toContain("hyper");
+    // Provider hooks and stated ladders cannot offer the harness mode on their own.
+    mocks.profile.mockReturnValue({ levels: [{ id: "high" }, { id: "hyper" }] });
+    expect(listThinkingLevels("demo", "demo-model", undefined, "openclaw")).toEqual([
+      "high",
+      "ultra",
+    ]);
+    expect(levelsOf(customRow({ thinkingLevels: ["low", "high", "hyper"] }))).toEqual([
+      "low",
+      "high",
+      "ultra",
+    ]);
+  });
+
+  it("lowers hyper to the strongest native effort and never selects it implicitly", () => {
+    const declared = customRow({ hyperThinking: true });
+    expect(resolveThinkingSelectionForModel({ ...declared, level: "hyper" })).toEqual({
+      requestedLevel: "hyper",
+      level: "hyper",
+      supported: true,
+    });
+    expect(resolveProviderThinkingLevel({ ...declared, level: "hyper" })).toBe("max");
+    expect(resolveThinkingDefaultForModel(declared)).toBe("medium");
+    expect(resolveSupportedThinkingLevel({ ...customRow(), level: "hyper" })).toBe("max");
+    expect(
+      resolveSupportedThinkingLevel({ ...declared, agentRuntime: "codex", level: "hyper" }),
+    ).toBe("max");
+  });
+
+  it("keeps every existing level's profile and lowering unchanged", () => {
+    const existingLevels = ALL_THINKING_LEVELS.filter((level) => level !== "hyper");
+    expect(existingLevels).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "adaptive",
+      "max",
+      "ultra",
+    ]);
+    expect(Object.fromEntries(existingLevels.map((id) => [id, THINKING_LEVEL_RANKS[id]]))).toEqual({
+      off: 0,
+      minimal: 10,
+      low: 20,
+      medium: 30,
+      high: 40,
+      xhigh: 60,
+      adaptive: 30,
+      max: 70,
+      ultra: 80,
+    });
+    const ladder = ["off", "minimal", "low", "medium", "high", "max"];
+    const profile = (agentRuntime: string) =>
+      resolveThinkingProfile({ ...customRow(), agentRuntime }).levels;
+    const expected = (ids: string[]) =>
+      ids.map((id) => ({ id, label: id, rank: THINKING_LEVEL_RANKS[id as ThinkLevel] }));
+    expect(profile("codex")).toEqual(expected([...ladder, "ultra"]));
+    expect(profile("")).toEqual(expected(ladder));
+    const execution = {
+      off: "off",
+      minimal: "minimal",
+      low: "low",
+      medium: "medium",
+      high: "high",
+      xhigh: "high",
+      adaptive: "medium",
+      max: "max",
+      ultra: "ultra",
+    };
+    const provider = { ...execution, xhigh: "xhigh", adaptive: "adaptive", ultra: "max" };
+    // The declared model offers exactly the same levels, plus Hyper.
+    for (const params of [customRow(), customRow({ hyperThinking: true })]) {
+      expect(resolveThinkingProfile(params).levels.filter(({ id }) => id !== "hyper")).toEqual(
+        expected([...ladder, "ultra"]),
+      );
+      const resolve = (
+        resolver: typeof resolveSupportedThinkingLevel | typeof resolveProviderThinkingLevel,
+      ) =>
+        Object.fromEntries(existingLevels.map((level) => [level, resolver({ ...params, level })]));
+      expect(resolve(resolveSupportedThinkingLevel)).toEqual(execution);
+      expect(resolve(resolveProviderThinkingLevel)).toEqual(provider);
+    }
   });
 });

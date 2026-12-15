@@ -137,7 +137,8 @@ function normalizeThinkingProfile(
   const byId = new Map<ThinkLevel, RankedThinkingLevelOption>();
   for (const raw of profile.levels) {
     const id = normalizeThinkLevel(raw.id);
-    if (!id) {
+    // Only `compat.hyperThinking` offers the harness-only Hyper mode.
+    if (!id || id === "hyper") {
       continue;
     }
     const level = {
@@ -176,11 +177,11 @@ function buildBaseThinkingProfile(): ResolvedThinkingProfile {
   };
 }
 
-function appendProfileLevel(profile: ResolvedThinkingProfile, id: ThinkLevel) {
+function appendProfileLevel(profile: ResolvedThinkingProfile, id: ThinkLevel, label: string = id) {
   if (profile.levels.some((level) => level.id === id)) {
     return;
   }
-  profile.levels.push({ id, label: id, rank: THINKING_LEVEL_RANKS[id] });
+  profile.levels.push({ id, label, rank: THINKING_LEVEL_RANKS[id] });
   profile.levels = profile.levels.toSorted((a, b) => a.rank - b.rank);
 }
 
@@ -322,9 +323,10 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
   );
 }
 
-/** Ultra is a harness mode, independent of a model's native reasoning controls. */
+/** Ultra and Hyper are harness modes, independent of a model's native reasoning controls. */
 export function resolveThinkingProfile(params: ThinkingProfileParams): ResolvedThinkingProfile {
-  const profile = resolveModelThinkingProfile(params);
+  const candidate = resolveThinkingCatalogEntry(params);
+  const profile = resolveModelThinkingProfile({ ...params, catalogResolver: () => candidate });
   const runtime = normalizeOptionalLowercaseString(params.agentRuntime);
   const hostUltra = runtime === "openclaw" || runtime === "auto" || runtime === "claude-cli";
   // Codex owns Ultra inference and cannot omit effort for an empty native ladder.
@@ -333,17 +335,21 @@ export function resolveThinkingProfile(params: ThinkingProfileParams): ResolvedT
   if (hostUltra || nativeUltra) {
     appendProfileLevel(profile, "ultra");
   }
+  // Hyper guidance comes from the host harness, so only Ultra hosts offer it to declaring models.
+  if (hostUltra && candidate?.compat?.hyperThinking === true) {
+    appendProfileLevel(profile, "hyper", candidate.compat.thinkingLevelLabels?.hyper ?? "hyper");
+  }
   return profile;
 }
 
-/** Lower harness-only Ultra at a provider boundary without inventing native effort support. */
+/** Lower harness-only Ultra and Hyper at a provider boundary without inventing native effort. */
 export function resolveProviderThinkingLevel(
   params: Omit<ThinkingProfileParams, "catalog"> & {
     catalog?: (ThinkingCatalogEntry | Model)[];
     level?: ThinkLevel;
   },
-): Exclude<ThinkLevel, "ultra"> | undefined {
-  if (params.level !== "ultra") {
+): Exclude<ThinkLevel, "ultra" | "hyper"> | undefined {
+  if (params.level !== "ultra" && params.level !== "hyper") {
     return params.level;
   }
   const catalog = params.catalog?.map(({ compat, ...entry }) => ({
@@ -365,8 +371,10 @@ export function resolveProviderThinkingLevel(
   const profile = resolveModelThinkingProfile({ ...params, catalog });
   return profile.levels
     .filter(
-      (entry): entry is RankedThinkingLevelOption & { id: Exclude<ThinkLevel, "ultra"> } =>
-        entry.id !== "ultra",
+      (
+        entry,
+      ): entry is RankedThinkingLevelOption & { id: Exclude<ThinkLevel, "ultra" | "hyper"> } =>
+        entry.id !== "ultra" && entry.id !== "hyper",
     )
     .toSorted((a, b) => b.rank - a.rank)[0]?.id;
 }
@@ -467,9 +475,9 @@ export function resolveSupportedThinkingLevelFromProfile(
     return profile.defaultLevel;
   }
   const requestedRank = THINKING_LEVEL_RANKS[level];
-  // A fallback or default must never opt into proactive orchestration.
+  // A fallback or default must never opt into proactive orchestration or Hyper.
   const ranked = profile.levels
-    .filter((entry) => entry.id !== "ultra")
+    .filter((entry) => entry.id !== "ultra" && entry.id !== "hyper")
     .toSorted((a, b) => b.rank - a.rank);
   return (
     ranked.find((entry) => entry.id !== "off" && entry.rank <= requestedRank)?.id ??

@@ -20,6 +20,7 @@ export const ALL_THINKING_LEVELS = [
   "adaptive",
   "max",
   "ultra",
+  "hyper",
 ] as const;
 export type ThinkLevel = (typeof ALL_THINKING_LEVELS)[number];
 export type VerboseLevel = "off" | "on" | "full";
@@ -56,6 +57,8 @@ export type ThinkingCatalogEntry = {
     defaultThinkingLevel?: string;
     thinkingLevels?: readonly string[];
     adaptiveThinking?: boolean;
+    /** Offers the harness-only `hyper` level on runtimes that host Ultra. */
+    hyperThinking?: boolean;
     thinkingRequired?: boolean;
     thinkingLevelLabels?: Record<string, string>;
   } | null;
@@ -73,6 +76,7 @@ export const THINKING_LEVEL_RANKS: Record<ThinkLevel, number> = {
   xhigh: 60,
   max: 70,
   ultra: 80,
+  hyper: 90,
 };
 
 export function formatThinkingLevelClampNotice(params: {
@@ -100,6 +104,7 @@ export function normalizeThinkLevel(raw?: string | null): ThinkLevel | undefined
       ["adaptive", "auto"],
       ["max", "maximum"],
       ["ultra"],
+      ["hyper"],
       ["xhigh", "extrahigh"],
     ]) ??
     normalizeAliasedLevel<ThinkLevel>(key, [

@@ -38,6 +38,7 @@ import type {
   EmbeddedFullAccessBlockedReason,
   EmbeddedSandboxInfo,
 } from "./embedded-agent-runner/types.js";
+import { buildHyperThinkingSection } from "./hyper-orchestration.js";
 import { filterProjectScopedCuratedContextFiles } from "./project-memory-bootstrap.js";
 import { buildPromisedWorkPromptSection } from "./promised-work-prompt.js";
 import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
@@ -196,6 +197,8 @@ export type AgentSystemPromptParams = {
   subagentDelegationMode?: SubagentDelegationMode;
   /** Run-scoped Ultra behavior below the cache boundary; independent from delegation preference. */
   proactiveSubagentOrchestration?: boolean;
+  /** Run-scoped Hyper runner guidance below the cache boundary. */
+  hyperThinking?: boolean;
   /** Whether ACP-specific routing guidance should be included. Defaults to true. */
   acpEnabled?: boolean;
   /** Prompt surface controls runtime-specific fallback fragments. Defaults to OpenClaw main. */
@@ -598,6 +601,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
         enabled: proactiveSubagentOrchestration,
         hasSessionsSpawn,
       }),
+      buildHyperThinkingSection({ enabled: params.hyperThinking === true }),
       delegationSection,
     ],
     elevated_level: () =>

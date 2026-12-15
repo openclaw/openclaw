@@ -24,6 +24,7 @@ import {
 } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import { remapSkillReferencePaths } from "../embedded-agent-runner/sandbox-skills.js";
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
+import { buildHyperThinkingSection } from "../hyper-orchestration.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
@@ -156,6 +157,7 @@ export async function prepareCliTurnPromptContext(
         hasSessionsSpawn: params.capabilityToolNames.has("sessions_spawn"),
         nativeDelegationTools: params.nativeDelegationTools,
       }).join("\n"),
+      buildHyperThinkingSection({ enabled: params.thinkLevel === "hyper" }).join("\n"),
       labelRuntimeContextText(
         buildTemporalContextText({
           configuredTimezone: params.configuredTimezone,

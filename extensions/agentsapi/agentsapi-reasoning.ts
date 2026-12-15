@@ -13,6 +13,9 @@ export function resolveAgentsApiReasoningEffort(
   if (params.thinkLevel === "ultra") {
     throw new Error("Agents API MVP does not support the ultra delegation mode");
   }
+  if (params.thinkLevel === "hyper") {
+    throw new Error("Agents API MVP does not support the hyper thinking mode");
+  }
   if (params.thinkLevel === "adaptive") {
     return undefined;
   }

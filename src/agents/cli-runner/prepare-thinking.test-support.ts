@@ -33,6 +33,14 @@ export function registerCliThinkingPreparationTests({
     ).not.toContain("Ultra active");
   });
 
+  it("lowers Hyper like Ultra and adds only Hyper guidance", async () => {
+    const turn = await prepare("high", { thinkLevel: "hyper" });
+    const context = [turn.params.prompt, turn.promptContext?.appendContext].join("\n");
+    expect(turn.systemPrompt).not.toContain("## Hyper Thinking");
+    expect(context).toContain("## Hyper Thinking");
+    expect(context).not.toContain("Ultra active");
+  });
+
   it("uses the model provider for uncataloged CLI Ultra with max effort", async () => {
     const modelProvider = "cli-thinking-policy-fixture";
     const registry = createEmptyPluginRegistry();

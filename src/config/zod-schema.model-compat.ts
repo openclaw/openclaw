@@ -114,6 +114,8 @@ export const ModelCompatSchema = z
     thinkingLevels: z.array(z.string().min(1)).optional(),
     /** Offers the `adaptive` thinking level. */
     adaptiveThinking: z.boolean().optional(),
+    /** Offers the harness-only `hyper` thinking level, which runs the hyper-think runner. */
+    hyperThinking: z.boolean().optional(),
     /** Thinking stays on even when `reasoning` is false. */
     thinkingRequired: z.boolean().optional(),
     /** Display labels per thinking level, e.g. `{ low: "on" }`. */

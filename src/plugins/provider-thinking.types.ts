@@ -41,6 +41,7 @@ export type ProviderDefaultThinkingPolicyContext = ProviderThinkingPolicyContext
     defaultThinkingLevel?: string;
     thinkingLevels?: readonly string[];
     adaptiveThinking?: boolean;
+    hyperThinking?: boolean;
     thinkingRequired?: boolean;
     thinkingLevelLabels?: Record<string, string>;
   } | null;

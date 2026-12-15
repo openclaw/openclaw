@@ -201,7 +201,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
   },
   {
     id: "delegation",
-    owner: "delegation-guidance.ts, ultra-orchestration.ts",
+    owner: "delegation-guidance.ts, ultra-orchestration.ts, hyper-orchestration.ts",
     region: "dynamic",
     includedWhen: "sessions_spawn (ACP threads when the channel binds them)",
     budgetBytes: 4_096,
