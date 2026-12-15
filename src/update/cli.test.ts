@@ -1225,9 +1225,12 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   localRun.status = "running";
   localRun.phase = "activating";
-  localRun.steps = [{ step: "prepare:install", status: "completed" }];
   vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(
-    createUpdateRunRecordFixture("run-cli", { ...localRun, after: { version: VERSION } }),
+    createUpdateRunRecordFixture("run-cli", {
+      ...localRun,
+      steps: [{ step: "prepare:install", status: "completed" }],
+      after: { version: VERSION },
+    }),
   );
   const loggedDuringPrepare: string[] = [];
   let observedRunId = "";
@@ -1255,7 +1258,7 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
       },
     }),
     () => ({
-      run: { status: "succeeded", phase: "completed", after: { version: VERSION }, steps: [] },
+      run: { status: "succeeded", phase: "finished", after: { version: VERSION }, steps: [] },
     }),
   );
 
