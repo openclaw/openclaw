@@ -280,42 +280,40 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                 async () => {
                   const channel = typeof opts.channel === "string" ? opts.channel : scopedChannel;
                   const named = normalizeMessageChannel(channel);
-                  let disabled = named && channelDisabledReason(config, named);
-                  let plugin: ReturnType<typeof getChannelPlugin>;
-                  if (named && disabled) {
-                    plugin = getChannelPlugin(named);
-                  } else {
-                    try {
-                      ({ plugin } = await resolveMessageChannelSelection({
-                        cfg: config,
-                        channel,
-                        accountResolution: "read_only",
-                        allowBootstrap: false,
-                      }));
-                    } catch (error) {
-                      if (channel || !(error instanceof NoConfiguredMessageChannelError)) {
-                        throw error;
-                      }
-                      const [only, other] = listExplicitlyDisabledChannelIdsForConfig(config);
-                      if (!only || other) {
-                        throw error;
-                      }
-                      plugin = getChannelPlugin(only);
-                      disabled = error.message;
-                    }
-                  }
-                  const delegated =
+                  const delegates = (plugin: ReturnType<typeof getChannelPlugin>) =>
                     plugin?.actions?.resolveExecutionMode?.({
                       action: "send",
                       args: commandOptions,
                     }) === "gateway" || plugin?.outbound?.deliveryMode === "gateway";
-                  if (disabled) {
-                    if (!delegated) {
+                  const disabled = named && channelDisabledReason(config, named);
+                  if (named && disabled) {
+                    if (!delegates(getChannelPlugin(named))) {
                       throw new Error(disabled);
                     }
-                    explicitOwner = requestExplicitGateway;
+                  } else {
+                    try {
+                      const selection = await resolveMessageChannelSelection({
+                        cfg: config,
+                        channel,
+                        accountResolution: "read_only",
+                        allowBootstrap: false,
+                      });
+                      return delegates(selection.plugin);
+                    } catch (error) {
+                      if (channel || !(error instanceof NoConfiguredMessageChannelError)) {
+                        throw error;
+                      }
+                      const candidates = listExplicitlyDisabledChannelIdsForConfig(config);
+                      if (
+                        !candidates.length ||
+                        !candidates.every((id) => delegates(getChannelPlugin(id)))
+                      ) {
+                        throw error;
+                      }
+                    }
                   }
-                  return delegated;
+                  explicitOwner = requestExplicitGateway;
+                  return true;
                 },
               );
             } finally {

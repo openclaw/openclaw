@@ -358,6 +358,43 @@ describe("sendPoll channel normalization", () => {
   });
 
   it.each(["send", "poll"] as const)(
+    "checks a locally disabled prepared %s at the bound Gateway only for delegated delivery",
+    async (method) => {
+      const preparedPlugin = {
+        ...createChannelTestPluginBase({ id: "demo-alias-channel" }),
+        outbound: createDemoAliasOutbound({ deliveryMode: "gateway" }),
+      };
+      const cfg = { channels: { "demo-alias-channel": { enabled: false } } };
+      const gateway: OutboundMessageGatewayOptionsInput = {
+        request: async () => {
+          throw new Error("Unexpected unbound send");
+        },
+      };
+      const request = vi.spyOn(gateway, "request").mockResolvedValue({ messageId: "delegated" });
+      const send = (gatewayOwnedDelivery: boolean) => {
+        const common = {
+          cfg,
+          preparedPlugin,
+          gateway,
+          gatewayOwnedDelivery,
+          channel: preparedPlugin.id,
+        };
+        return method === "send" ? sendThreadMessage(common) : sendDemoPoll(common);
+      };
+      await expect(send(true)).rejects.toThrow("Channel demo-alias-channel is disabled");
+      expect(request).not.toHaveBeenCalled();
+      await expect(send(false)).resolves.toMatchObject({ result: { messageId: "delegated" } });
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method,
+          params: expect.objectContaining({ channel: preparedPlugin.id }),
+        }),
+      );
+      expect(callGatewayMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
     "keeps hosted %s delivery on its bound Gateway",
     async (method) => {
       setDemoPollRegistry({ deliveryMode: "gateway" });

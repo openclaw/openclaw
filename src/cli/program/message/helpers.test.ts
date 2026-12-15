@@ -336,24 +336,43 @@ describe("message actions through the CLI parser", () => {
     },
   );
 
-  it("leaves an omitted channel to the selected Gateway when its only adapter is disabled locally", async () => {
-    readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
-    readCommandConfigSnapshot.mockResolvedValueOnce({
-      snapshot: { config: { channels: { telegram: { enabled: false } } } },
-    });
-    resolveMessageChannelSelectionMock.mockRejectedValueOnce(
-      new NoConfiguredMessageChannelError("No local channel"),
-    );
-    await runSendAction({ channel: undefined });
-    expect(stateOwnerMock).not.toHaveBeenCalled();
-    expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
-    expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
-      expect.not.objectContaining({ channel: expect.any(String) }),
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ requestOwner: expect.any(Function) }),
-    );
-  });
+  it.each(["single", "multiple", "mixed"] as const)(
+    "leaves omitted channel selection to the Gateway only for delegated adapters (%s)",
+    async (scenario) => {
+      readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+      mockChannelExecutionModes({
+        telegram: "gateway",
+        discord: scenario === "mixed" ? "local" : "gateway",
+      });
+      readCommandConfigSnapshot.mockResolvedValueOnce({
+        snapshot: {
+          config: {
+            channels: {
+              telegram: { enabled: false },
+              ...(scenario === "single" ? {} : { discord: { enabled: false } }),
+            },
+          },
+        },
+      });
+      resolveMessageChannelSelectionMock.mockRejectedValueOnce(
+        new NoConfiguredMessageChannelError("No local channel"),
+      );
+      await runSendAction({ channel: undefined });
+      expect(stateOwnerMock).not.toHaveBeenCalled();
+      expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+      if (scenario === "mixed") {
+        expect(messageCommandMock).not.toHaveBeenCalled();
+        expect(errorMock).toHaveBeenCalledWith("No local channel");
+        return;
+      }
+      expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+        expect.not.objectContaining({ channel: expect.any(String) }),
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ requestOwner: expect.any(Function) }),
+      );
+    },
+  );
 
   it("uses the send arguments to classify explicit Gateway delegation", async () => {
     readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });

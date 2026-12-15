@@ -275,14 +275,24 @@ async function resolveDirectMessageTarget(
 }
 
 async function resolveSendChannel(
-  params: Pick<MessageSendParams, "channel" | "preparedPlugin">,
+  params: Pick<
+    MessageSendParams,
+    "channel" | "preparedPlugin" | "gateway" | "gatewayOwnedDelivery" | "dryRun"
+  >,
   cfg: OpenClawConfig,
 ) {
   if (!params.preparedPlugin) {
     return resolveMessageChannelSelection({ cfg, channel: params.channel });
   }
   const plugin = params.preparedPlugin;
-  assertChannelEnabled(cfg, plugin.id);
+  const delegated =
+    plugin.outbound?.deliveryMode === "gateway" &&
+    !params.gatewayOwnedDelivery &&
+    !params.dryRun &&
+    (params.gateway?.request || resolveOutboundMessageGatewayOptions(params.gateway).url?.trim());
+  if (!delegated) {
+    assertChannelEnabled(cfg, plugin.id);
+  }
   return { channel: plugin.id, plugin };
 }
 
