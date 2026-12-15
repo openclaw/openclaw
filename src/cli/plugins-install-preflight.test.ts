@@ -55,10 +55,13 @@ describe("plugin install mutation-free preflight", () => {
       );
   });
 
-  it.each([undefined, "1.2.4", "latest"])(
-    "prefers the scoped registry spec with selector %s over a matching path",
-    (version) => {
-      const packageName = "@scope/demo";
+  it.each([
+    { packageName: "@scope/demo", version: undefined },
+    { packageName: "@scope/demo", version: "1.2.4" },
+    { packageName: "@Scope/Demo", version: "Beta" },
+  ])(
+    "prefers the scoped registry spec $packageName with selector $version over a matching path",
+    ({ packageName, version }) => {
       const raw = version ? `${packageName}@${version}` : packageName;
       const root = tempDirs.make("plugin-scoped-install-");
       fs.mkdirSync(path.join(root, raw), { recursive: true });
@@ -68,6 +71,20 @@ describe("plugin install mutation-free preflight", () => {
         });
         expect(resolvePluginInstallSourcePlan({ raw: `./${raw}`, mode: "install" })).toMatchObject({
           request: { source: "local", path: path.join(root, raw) },
+        });
+      });
+    },
+  );
+
+  it.each(["@scope/demo~local", "@scope/demo@beta/subdir"])(
+    "keeps an existing path that is not a scoped ClawHub locator: %s",
+    (raw) => {
+      const root = tempDirs.make("plugin-scoped-install-");
+      const localPath = path.join(root, raw);
+      fs.mkdirSync(localPath, { recursive: true });
+      withUserPathBaseDirectory(root, () => {
+        expect(resolvePluginInstallSourcePlan({ raw, mode: "install" })).toMatchObject({
+          request: { source: "local", path: localPath },
         });
       });
     },

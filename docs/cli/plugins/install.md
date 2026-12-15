@@ -140,8 +140,9 @@ pin becomes the exact replacement version on the same registry.
 
 ### Sources and locators
 
-A scoped name such as `@scope/plugin` selects the ClawHub package even if a
-matching local directory exists. The same rule applies with a version or tag,
+A scoped ClawHub name such as `@scope/plugin` selects the package even if a
+matching local directory exists. ClawHub package names are case-insensitive.
+The same rule applies with a version or tag,
 such as `@scope/plugin@1.2.3` or `@scope/plugin@beta`. To install the local
 directory instead, use `openclaw plugins install ./@scope/plugin` or
 `openclaw plugins install file:./@scope/plugin`.
