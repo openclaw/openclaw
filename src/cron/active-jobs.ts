@@ -290,6 +290,18 @@ function requestCronActiveJobMarkerCancellation(marker: CronActiveJobMarker, rea
   cancellation?.cancel(reason);
 }
 
+export function stopCronJobForIdentityReset(jobId: string, stateIdentityKey: string): boolean {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (!marker || marker.stateIdentityKey !== stateIdentityKey) {
+    return false;
+  }
+  marker.messageSourceAuthorityRevoked = true;
+  marker.scheduleMutated = true;
+  marker.triggerMutated = true;
+  requestCronActiveJobMarkerCancellation(marker, "OpenClaw ID reset.");
+  return true;
+}
+
 export function requestActiveCronJobCancellation(jobId: string, reason: string): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {

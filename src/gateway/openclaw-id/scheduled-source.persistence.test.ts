@@ -4,13 +4,18 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { captureScheduledOperatorSource } from "../../agents/operator-run-recovery-source.js";
+import * as streamContext from "../../agents/sandbox/stream-context.js";
+import { createSandboxTestContext } from "../../agents/sandbox/test-fixtures.js";
 import { ToolSearchRuntime } from "../../agents/tool-search-runtime.js";
 import { resolveToolSearchConfig } from "../../agents/tool-search.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { readScheduledSenderBit } from "../../cron/execution-context-registry.js";
+import { cronJobReadView } from "../../cron/job-read-view.js";
+import { readCronRunHistoryPageForTests } from "../../cron/run-history.test-support.js";
 import { CronService } from "../../cron/service.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { noteCronJobsStoreCommit } from "../../cron/store.js";
@@ -21,6 +26,8 @@ import {
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import type { CronJobCreate, CronSchedule } from "../../cron/types.js";
 import { ensureDeviceToken, revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
+import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
@@ -31,6 +38,14 @@ import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-c
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { retainCronControlSource, restoreCronOperatorSource } from "../cron-operator-source.js";
+import { createGatewayMethodRegistry } from "../methods/registry.js";
+import { buildCronExecOperationBinding } from "../operator-approval-standing-grants.js";
+import {
+  insertOperatorApproval,
+  resolveOperatorApproval,
+  listCronStandingGrants,
+} from "../operator-approval-store.js";
+import { createOperatorApproval } from "../operator-approval-store.test-support.js";
 import { restoreGatewayOperatorSource } from "../operator-run-recovery.js";
 import {
   expectCurrent,
@@ -38,7 +53,9 @@ import {
   recoveryFixture,
 } from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
-import { cronHandlers } from "../server-methods/cron.js";
+import * as callerScope from "../server-methods/cron-caller-scope.js";
+import * as creatorSession from "../server-methods/cron-creator-session.js";
+import { cronHandlers, reauthorizeOpenClawIdCronJob } from "../server-methods/cron.js";
 import {
   createContext,
   createOperatorClient,
@@ -818,6 +835,369 @@ it("previews only jobs bound to the linked claw and root without starting the sc
       });
       expect(await impact()).toMatchObject({ scheduledWork: null });
     } finally {
+      cron.stop();
+      await scheduler.stop();
+    }
+  });
+});
+
+it("suspends only the reset lineage, revokes grants and requires fresh authority after restart", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const config = {
+      gateway: { openclawId: { enabled: true }, roles: { definitions: MEMBER_ROLE_PRESETS } },
+      agents: { defaults: { workspace: path.join(stateDir, "workspace") } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const lineage = { clawId: "current", rootPub: "old-root" };
+    const owner: OpenClawIdTunnelPrincipal = {
+      kind: "owner",
+      peerKey: `iroh:${"de".repeat(32)}`,
+      authority: { ...lineage, listedSeq: 1 },
+    };
+    let live = owner;
+    setOpenClawIdTunnelPrincipalLookup((key) => (key === live.peerKey ? live : undefined));
+    const context = createContext([], () => config);
+    context.resolveGatewayContext = () => context;
+    const original = await recoveryFixture(stateDir, profile.id, {
+      config,
+      context,
+      openclawIdPrincipal: owner,
+    });
+    const scheduler = createTestGatewayScheduler();
+    const stopped = vi.fn(async () => {});
+    const create = () =>
+      new CronService({
+        scheduler,
+        storePath: path.join(stateDir, "cron", "jobs.json"),
+        cronEnabled: false,
+        defaultAgentId: "main",
+        log: { debug() {}, info() {}, warn() {}, error() {} },
+        enqueueSystemEvent() {},
+        runIsolatedAgentJob: async () => ({ status: "ok" }),
+        stopSuspendedWatcher: stopped,
+      });
+    let cron = create();
+    context.cron = cron;
+    const timer: CronJobCreate = {
+      name: "same",
+      agentId: "main",
+      enabled: true,
+      schedule: { kind: "every", everyMs: 3600000 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload: { kind: "agentTurn", message: "keep", toolsAllow: [] },
+      delivery: { mode: "none" },
+    };
+    const source = {
+      kind: "gateway",
+      version: 1,
+      agentId: "main",
+      sourceRunId: "original",
+      snapshot: original.snapshot,
+    } as const;
+    const stream: CronJobCreate = { ...timer, schedule: { kind: "stream", command: ["echo"] } };
+    const mint = async (id: string) => {
+      const job = expectDefined(await cron.readJob(id), "stored job");
+      const now = Date.now();
+      await insertOperatorApproval({
+        approval: createOperatorApproval(id, { createdAtMs: now, expiresAtMs: now + 60000 }),
+      });
+      await resolveOperatorApproval({
+        id,
+        decision: "allow-always",
+        resolver: { kind: "device", id: "reviewer" },
+        nowMs: now + 1,
+        standingGrant: {
+          kind: "cron",
+          agentId: "main",
+          cronJobId: id,
+          jobConfigRevision: resolveCronJobConfigRevision(job),
+          operationBinding: buildCronExecOperationBinding({
+            command: "echo test",
+            cwd: undefined,
+            env: undefined,
+          }),
+          expiresAtMs: null,
+        },
+      });
+    };
+    try {
+      const local = await cron.add(timer);
+      const other = await cron.add(timer, {
+        operatorSource: {
+          ...source,
+          snapshot: {
+            ...source.snapshot,
+            openclawIdPrincipal: {
+              ...owner,
+              authority: { ...lineage, clawId: "other", listedSeq: 1 },
+            },
+          },
+        },
+      });
+      const job = await cron.add(
+        { ...timer, declarationKey: "reset-test" },
+        { operatorSource: source },
+      );
+      const paused = await cron.add(
+        { ...stream, enabled: false },
+        { streamOperatorSource: source.snapshot },
+      );
+      const sandbox = await cron.add(stream, {
+        streamSandbox: makeCronStreamSandboxTarget({
+          operatorSource: { kind: "gateway", snapshot: source.snapshot },
+        }),
+      });
+      await mint(job.id);
+      await mint(local.id);
+      const beforeJob = structuredClone(await cron.readJob(job.id));
+      const before = await listCronStandingGrants();
+      expect(before).toHaveLength(2);
+      let current = true;
+      probe.admission(workerAdmission, (request, grant, admit) => {
+        if (request.stage === "commit") {
+          current = false;
+        }
+        return admit(request, grant);
+      });
+      try {
+        await expect(
+          cron.suspendOpenClawIdJobs(lineage, () => {
+            if (!current) {
+              throw new Error("stale reset");
+            }
+          }),
+        ).rejects.toThrow("stale reset");
+      } finally {
+        vi.restoreAllMocks();
+      }
+      expect(stopped).not.toHaveBeenCalled();
+      expect(await cron.readJob(job.id)).toEqual(beforeJob);
+      expect(await listCronStandingGrants()).toEqual(before);
+      const suspend = () => cron.suspendOpenClawIdJobs(lineage, () => {});
+      expect(await suspend()).toEqual({ enabled: 2, disabled: 1, stopRequested: 0 });
+      expect(stopped).toHaveBeenCalledTimes(3);
+      const grants = await listCronStandingGrants();
+      expect(grants.find((g) => g.cronJobId === job.id)).toMatchObject({
+        revokedBy: "openclaw-id-reset",
+      });
+      expect(grants.find((g) => g.cronJobId === local.id)).toEqual(
+        before.find((g) => g.cronJobId === local.id),
+      );
+      expect(await cron.readJob(local.id)).toEqual(local);
+      expect(await cron.readJob(other.id)).toEqual(other);
+      cron.stop();
+      await cron.waitForIdle();
+      cron = create();
+      context.cron = cron;
+      const suspended = expectDefined(await cron.readJob(job.id), "suspended job");
+      expect(suspended).toMatchObject({
+        enabled: false,
+        schedule: job.schedule,
+        payload: job.payload,
+        operatorSource: job.operatorSource,
+        openClawIdSuspension: { ...lineage, wasEnabled: true },
+      });
+      expect(cronJobReadView(suspended)).not.toHaveProperty("openClawIdSuspension");
+      expect(cronJobReadView(suspended).reauthorizationRequired).toBe(true);
+      await expect(
+        restoreCronOperatorSource({ job, context, deliveryAttemptFence: null, sourceGuard() {} }),
+      ).rejects.toThrow();
+      expect(await cron.readJob(paused.id)).toMatchObject({
+        enabled: false,
+        openClawIdSuspension: { wasEnabled: false },
+      });
+      expect(await cron.readJob(sandbox.id)).toMatchObject({
+        enabled: false,
+        openClawIdSuspension: { wasEnabled: true },
+      });
+      expect(await suspend()).toMatchObject({ enabled: 2, disabled: 1 });
+      expect(await listCronStandingGrants()).toEqual(grants);
+      await expect(cron.run(job.id, "force")).resolves.toMatchObject({
+        ran: false,
+        reason: "disabled",
+      });
+      await expect(cron.update(job.id, { enabled: true })).rejects.toThrow(/reauthorize/i);
+      await expect(cron.add({ ...timer, declarationKey: "reset-test" })).rejects.toThrow(
+        /reauthorize/i,
+      );
+      const expectedConfigRevision = resolveCronJobConfigRevision(suspended);
+      const methodRegistry = createGatewayMethodRegistry([
+        {
+          name: "cron.update",
+          scope: "operator.admin",
+          owner: { kind: "core", area: "cron" },
+          handler: reauthorizeOpenClawIdCronJob,
+        },
+      ]);
+      const enable = (client: typeof original.client, revision?: string, explicit = true) =>
+        dispatchGatewayRequestInProcess(
+          "cron.update",
+          { id: job.id, patch: { enabled: true }, expectedConfigRevision: revision },
+          {
+            client,
+            context,
+            methodRegistry: explicit ? methodRegistry : undefined,
+            hasCurrentClientAuthority: () => true,
+          },
+        );
+      await expect(enable(original.client, expectedConfigRevision)).rejects.toThrow(/reauthorize/i);
+      live = { ...owner, authority: { ...lineage, rootPub: "replacement", listedSeq: 1 } };
+      const replacement = await recoveryFixture(stateDir, profile.id, {
+        config,
+        context,
+        openclawIdPrincipal: live,
+      });
+      await expect(enable(replacement.client)).rejects.toThrow(/reauthorize/i);
+      await expect(enable(replacement.client, expectedConfigRevision, false)).rejects.toThrow(
+        /reauthorize/i,
+      );
+      await enable(replacement.client, expectedConfigRevision);
+      const resumed = await cron.readJob(job.id);
+      expect(resumed).toMatchObject({
+        enabled: true,
+        operatorSource: { source: { snapshot: { openclawIdPrincipal: live } } },
+      });
+      expect(resumed).not.toHaveProperty("openClawIdSuspension");
+      const suspendedStream = expectDefined(await cron.readJob(sandbox.id), "sandbox stream");
+      const target = expectDefined(suspendedStream.streamSandbox, "saved sandbox");
+      const sandboxContext = createSandboxTestContext({
+        overrides: { sessionKey: target.sessionKey },
+      });
+      const renewedTarget = {
+        ...target,
+        operatorSource: { kind: "gateway" as const, snapshot: replacement.snapshot },
+      };
+      vi.spyOn(callerScope, "resolveCronStreamExecPolicy").mockReturnValue({
+        kind: "resolved",
+        sandboxContext,
+        assertCurrent() {},
+      });
+      vi.spyOn(creatorSession, "prepareCronCreatorSession").mockResolvedValue({
+        session: {
+          entry: { sessionId: target.sessionId, updatedAt: 1 },
+          agentId: "main",
+          sessionKey: target.sessionKey,
+        },
+        createdActor: undefined,
+        skillLibrarySelections: undefined,
+        sessionEntryCurrent: undefined,
+        assertCurrent() {},
+      });
+      vi.spyOn(streamContext, "captureCronStreamSandboxTarget").mockReturnValue(renewedTarget);
+      try {
+        await dispatchGatewayRequestInProcess(
+          "cron.update",
+          {
+            id: sandbox.id,
+            patch: { enabled: true },
+            expectedConfigRevision: resolveCronJobConfigRevision(suspendedStream),
+          },
+          {
+            client: replacement.client,
+            context,
+            methodRegistry,
+            hasCurrentClientAuthority: () => true,
+          },
+        );
+      } finally {
+        vi.restoreAllMocks();
+      }
+      const renewed = expectDefined(await cron.readJob(sandbox.id), "renewed sandbox stream");
+      expect(renewed).toMatchObject({
+        enabled: true,
+        streamSandbox: renewedTarget,
+        operatorSource: {
+          executionRevision: resolveCronOperatorExecutionRevision(renewed),
+          source: { snapshot: { openclawIdPrincipal: live } },
+        },
+      });
+      expect(renewed).not.toHaveProperty("openClawIdSuspension");
+      expect(await cron.readJob(paused.id)).toMatchObject({ enabled: false });
+      expect(await listCronStandingGrants()).toEqual(grants);
+    } finally {
+      cron.stop();
+      await scheduler.stop();
+    }
+  });
+});
+
+it("aborts a forced run on a previously disabled job and retains its history", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const scheduler = createTestGatewayScheduler();
+    const entered = Promise.withResolvers<AbortSignal>();
+    const finish = Promise.withResolvers<void>();
+    const lineage = { clawId: "claw", rootPub: "retired" };
+    const cron = new CronService({
+      scheduler,
+      storePath: path.join(stateDir, "cron", "jobs.json"),
+      cronEnabled: true,
+      defaultAgentId: "main",
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+      enqueueSystemEvent() {},
+      admitScheduledOccurrence: ({ job }) =>
+        admitScheduledOccurrence({ cfg: {}, job, agentId: "main", trigger: "cron" }),
+      runIsolatedAgentJob: async ({ abortSignal }) => {
+        const signal = expectDefined(abortSignal, "active run signal");
+        signal.addEventListener("abort", () => finish.resolve(), { once: true });
+        entered.resolve(signal);
+        await finish.promise;
+        return { status: "error", error: "stopped" };
+      },
+    });
+    try {
+      const job = await cron.add(
+        {
+          name: "manual",
+          agentId: "main",
+          enabled: false,
+          schedule: { kind: "every", everyMs: 3600000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: "keep" },
+          delivery: { mode: "none" },
+        },
+        {
+          operatorSource: {
+            version: 1,
+            kind: "gateway",
+            agentId: "main",
+            sourceRunId: "run",
+            snapshot: makeCronStreamOperatorSnapshot({
+              openclawIdPrincipal: {
+                kind: "owner",
+                peerKey: `iroh:${"12".repeat(32)}`,
+                authority: { ...lineage, listedSeq: 1 },
+              },
+            }),
+          },
+        },
+      );
+      const run = cron.run(job.id, "force");
+      const signal = await Promise.race([
+        entered.promise,
+        run.then(() => {
+          throw new Error("run ended before entering payload");
+        }),
+      ]);
+      expect(await cron.suspendOpenClawIdJobs(lineage, () => {})).toEqual({
+        enabled: 0,
+        disabled: 1,
+        stopRequested: 1,
+      });
+      expect(signal.aborted).toBe(true);
+      await run;
+      expect(await cron.readJob(job.id)).toMatchObject({
+        enabled: false,
+        openClawIdSuspension: { wasEnabled: false },
+      });
+      expect(
+        readCronRunHistoryPageForTests({ storeKey: cron.getStoreKey(), jobId: job.id, limit: 10 })
+          .total,
+      ).toBe(1);
+    } finally {
+      finish.resolve();
       cron.stop();
       await scheduler.stop();
     }

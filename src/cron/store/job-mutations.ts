@@ -30,6 +30,7 @@ import {
   reconcileRuntimeAuthority,
 } from "../service/jobs-tool-policy.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
+import { cronStreamRequester, matchesOpenClawIdJob } from "../service/openclaw-id-impact.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
@@ -83,6 +84,37 @@ export function planCronJobMutation(
   const next: CronStoreFile = { version: 1, jobs: [...previous.jobs] };
   const plan: CronJobMutationPlan = { previous, next, notifications: [], logs: [] };
   const { nowMs: now, defaultAgentId, cronConfig, configuredChannels, userTimezone } = snapshot;
+  if (mutation.kind === "suspend-openclaw-id") {
+    next.jobs = previous.jobs.map((job) => {
+      if (job.openClawIdSuspension) {
+        return job;
+      }
+      const affected = matchesOpenClawIdJob(job, mutation.lineage);
+      if (affected === null) {
+        throw new Error(
+          "Cannot determine automation authority. Reauthorize the missing source before reset.",
+        );
+      }
+      if (!affected) {
+        return job;
+      }
+      const nextJob = cloneCronJobForMutation(job);
+      nextJob.openClawIdSuspension = { ...mutation.lineage, wasEnabled: job.enabled ?? true };
+      nextJob.enabled = false;
+      finalizeUpdatedJob({
+        job,
+        nextJob,
+        now,
+        schedulingInputsRequested: true,
+        disableRequested: true,
+        scheduleChanged: false,
+        isJobActive: () => job.state.runningAtMs !== undefined,
+      });
+      delete nextJob.state.nextRunAtMs;
+      return nextJob;
+    });
+    return plan;
+  }
   if (mutation.kind === "remove") {
     const ids = new Set(mutation.ids);
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
@@ -124,6 +156,11 @@ export function planCronJobMutation(
         throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
       }
       previousJob = matches[0];
+      if (previousJob?.openClawIdSuspension) {
+        throw new TypeError(
+          "Reauthorize this automation after the OpenClaw ID reset before replacing it.",
+        );
+      }
       if (previousJob && options.keepDeclarationFor) {
         plan.job = previousJob;
         plan.created = false;
@@ -272,6 +309,29 @@ export function planCronJobMutation(
         throw new TypeError("This automation is no longer offered to you. Refresh and try again.");
       }
       nextJob = cloneCronJobForMutation(previousJob);
+      if (previousJob.openClawIdSuspension) {
+        const captured = options.operatorSource;
+        const stream = cronStreamRequester(previousJob);
+        const profileId =
+          previousJob.operatorSource?.source.snapshot.profileId ??
+          (stream && !("kind" in stream) ? stream.profileId : undefined);
+        if (
+          !options.reauthorizeOpenClawId ||
+          !options.operatorSourceCaptured ||
+          !captured ||
+          mutation.patch.enabled !== true ||
+          Object.keys(mutation.patch).length !== 1 ||
+          previousJob.state.runningAtMs !== undefined ||
+          profileId !== captured.snapshot.profileId ||
+          (previousJob.schedule.kind === "stream" &&
+            !(previousJob.streamSandbox ? options.streamSandbox : options.streamOperatorSource))
+        ) {
+          throw new TypeError(
+            "Reauthorize this automation from its original account with the current revision after the OpenClaw ID reset.",
+          );
+        }
+        delete nextJob.openClawIdSuspension;
+      }
       if (options.offerOwnerProfileId !== undefined) {
         if (options.offerOwnerProfileId) {
           nextJob.pendingOwnerProfileId = options.offerOwnerProfileId;
@@ -423,6 +483,16 @@ export function planCronJobMutation(
             : options.operatorSourceExecutionRevision,
         defaultAgentId,
       });
+    }
+    if (
+      previousJob?.openClawIdSuspension &&
+      (!nextJob.operatorSource ||
+        !isDeepStrictEqual(nextJob.operatorSource.source, options.operatorSource) ||
+        matchesOpenClawIdJob(nextJob, previousJob.openClawIdSuspension) !== false)
+    ) {
+      throw new TypeError(
+        "Reauthorize this automation with a new source after the OpenClaw ID reset.",
+      );
     }
     const sameRecipientGrant =
       changedOwner &&

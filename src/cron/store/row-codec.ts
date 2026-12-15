@@ -349,7 +349,7 @@ export function replaceCronRows(
     if (nextJobIds.has(row.job_id)) {
       continue;
     }
-    revokeCronJobStandingGrants(db, row.job_id);
+    revokeCronJobStandingGrants(db, row.job_id, "cron-job-deleted");
     executeSqliteQuerySync(
       db,
       getCronStoreKysely(db)
@@ -564,7 +564,7 @@ export function deleteCronJobRowInDatabase(
   storeKey: string,
   jobId: string,
 ): void {
-  revokeCronJobStandingGrants(db, jobId);
+  revokeCronJobStandingGrants(db, jobId, "cron-job-deleted");
   executeSqliteQuerySync(
     db,
     getCronStoreKysely(db)
@@ -581,17 +581,35 @@ export function deleteCronJobRowInDatabase(
   );
 }
 
-function revokeCronJobStandingGrants(db: EngineConnection, jobId: string): void {
+export function revokeCronJobStandingGrants(
+  db: EngineConnection,
+  jobId: string,
+  revokedBy: "cron-job-deleted" | "openclaw-id-reset",
+): void {
   if (tableExists(db, "operator_approval_standing_grants")) {
     const revoked = executeSqliteQuerySync(
       db,
       getCronStoreKysely(db)
         .updateTable("operator_approval_standing_grants")
-        .set({ revoked_at_ms: Date.now(), revoked_by: "cron-job-deleted" })
+        .set({ revoked_at_ms: Date.now(), revoked_by: revokedBy })
         .where("cron_job_id", "=", jobId)
         .where("revoked_at_ms", "is", null)
         .returningAll(),
     );
+    if (
+      revokedBy === "openclaw-id-reset" &&
+      revoked.rows.length > 0 &&
+      executeSqliteQuerySync(
+        db,
+        getCronStoreKysely(db)
+          .selectFrom("cron_jobs")
+          .select("store_key")
+          .where("job_id", "=", jobId)
+          .limit(2),
+      ).rows.length !== 1
+    ) {
+      throw new Error("Cannot associate automation approvals with a unique store for this reset.");
+    }
     operatorStandingGrantPublication.stagePostimages(db, revoked.rows);
   }
 }

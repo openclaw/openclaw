@@ -174,6 +174,9 @@ export async function inspectManualRunPreflight(
   ) {
     return { ok: true, ran: false, reason: "not-due" };
   }
+  if (job.openClawIdSuspension) {
+    return { ok: true, ran: false, reason: "disabled" };
+  }
   assertCronHostExecutionAllowed(state, job);
   assertCanonicalCronDeliveryMode(job.delivery);
   if (

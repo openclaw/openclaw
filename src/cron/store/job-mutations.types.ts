@@ -30,6 +30,7 @@ type CronJobMutationOptions = Pick<
   offerOwnerProfileId?: string | null;
   expectedOfferedOwner?: string;
   requireOwnerReauthorization?: true;
+  reauthorizeOpenClawId?: true;
   operatorSourceCaptured?: true;
   adoptPersonalOwner?: CronStoredJob["owner"];
   captured: boolean;
@@ -37,6 +38,10 @@ type CronJobMutationOptions = Pick<
 };
 
 export type CronJobMutation =
+  | {
+      kind: "suspend-openclaw-id";
+      lineage: import("../service/openclaw-id-impact.js").OpenClawIdScheduleLineage;
+    }
   | {
       kind: "add";
       createdAtMs?: number;

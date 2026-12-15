@@ -10,10 +10,15 @@ export type ScheduledWorkImpact = (
   lineage: OpenClawIdScheduleLineage,
 ) => { enabled: number; disabled: number } | null;
 
-export function countOpenClawIdJobs(
-  jobs: readonly CronStoredJob[],
-  lineage: OpenClawIdScheduleLineage,
-) {
+export function cronStreamRequester(job: CronStoredJob) {
+  const source = job.streamSandbox?.operatorSource ?? job.streamOperatorSource;
+  if (!source || !("kind" in source)) {
+    return source;
+  }
+  return source.kind === "gateway" ? source.snapshot : source;
+}
+
+export function matchesOpenClawIdJob(job: CronStoredJob, lineage: OpenClawIdScheduleLineage) {
   function matches(snapshot: OperatorRunRecoverySnapshot) {
     const authority = snapshot.openclawIdPrincipal?.authority;
     if (authority) {
@@ -21,7 +26,7 @@ export function countOpenClawIdJobs(
     }
     return snapshot.authPolicy?.browserOrigin?.openclawIdTunnel ? null : false;
   }
-  function matchesExecution(job: CronStoredJob) {
+  function matchesExecution() {
     if (job.operatorSource === undefined) {
       return job.requiresOperatorSource ? null : false;
     }
@@ -31,27 +36,33 @@ export function countOpenClawIdJobs(
       return null;
     }
   }
-  function matchesStream(job: CronStoredJob) {
-    const source = job.streamSandbox?.operatorSource ?? job.streamOperatorSource;
+  function matchesStream() {
+    const source = cronStreamRequester(job);
     if (!source) {
       return job.schedule.kind === "stream" ? null : false;
     }
     if (!("kind" in source)) {
       return matches(source);
     }
-    if (source.kind === "gateway") {
-      return matches(source.snapshot);
-    }
     return source.kind === "unavailable" ? null : false;
   }
+  const execution = matchesExecution();
+  const stream = matchesStream();
+  return execution || stream ? true : execution === null || stream === null ? null : false;
+}
+
+export function countOpenClawIdJobs(
+  jobs: readonly CronStoredJob[],
+  lineage: OpenClawIdScheduleLineage,
+) {
   const counts = { enabled: 0, disabled: 0 };
   for (const job of jobs) {
-    const execution = matchesExecution(job);
-    const stream = matchesStream(job);
-    if (execution || stream) {
-      counts[isJobEnabled(job) ? "enabled" : "disabled"]++;
-    } else if (execution === null || stream === null) {
+    const affected = matchesOpenClawIdJob(job, lineage);
+    if (affected === null) {
       return null;
+    }
+    if (affected) {
+      counts[isJobEnabled(job) ? "enabled" : "disabled"]++;
     }
   }
   return counts;
