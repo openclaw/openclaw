@@ -4,7 +4,7 @@ import { getAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { resolveStateDir } from "../config/paths.js";
 import { createSessionWorkerExecutionSource } from "../config/sessions/session-worker-execution-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { root } from "../infra/fs-safe.js";
+import { root, type Root } from "../infra/fs-safe.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { readTemplateMainSession } from "./add-checkpoint.js";
@@ -65,9 +65,27 @@ export async function readTemplateScripts(
       return undefined;
     }
     const session = await readTemplateMainSession(config, agentId, () => execution.assertCurrent());
-    return session?.initializationPending || session?.templateSetup?.dependenciesPending
-      ? undefined
-      : receipt;
+    if (session?.initializationPending || session?.templateSetup?.dependenciesPending) {
+      return undefined;
+    }
+    let target: Root | undefined;
+    const installed = new Map<string, boolean>();
+    const files = [];
+    for (const file of receipt.files) {
+      const skill = /^(skills\/[^/]+)\//i.exec(file.path)?.[1];
+      if (skill) {
+        if (!installed.has(skill)) {
+          target ??= await root(workspace, { symlinks: "reject", hardlinks: "reject" });
+          const manifest = await target.stat(`${skill}/SKILL.md`).catch(() => undefined);
+          installed.set(skill, manifest?.isFile === true);
+        }
+        if (!installed.get(skill)) {
+          continue;
+        }
+      }
+      files.push(file);
+    }
+    return { ...receipt, files };
   } finally {
     await execution.release();
   }

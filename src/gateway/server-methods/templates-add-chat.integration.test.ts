@@ -23,6 +23,7 @@ import type { withResolvedClawHubSource } from "../../templates/clawhub-source.j
 import { digestTemplateBytes } from "../../templates/digest.js";
 import { planTemplateAddForGateway } from "../../templates/gateway-add-plan.js";
 import { templateSourceDirectory } from "../../templates/manifest-contract.js";
+import { readTemplateScripts } from "../../templates/script-review.js";
 import { cronAddHandler } from "./cron-add.js";
 import { createCronCallerClient } from "./cron.validation.test-support.js";
 import { withGateway } from "./templates-add-chat.gateway.test-support.js";
@@ -164,6 +165,48 @@ function deliver(source: Awaited<ReturnType<typeof writeTemplate>>) {
 
 const chatAdd = { mode: "chat", source: coordinate, agentId: "travel-copilot" };
 const sessionKey = "agent:travel-copilot:main";
+
+it("keeps a failed bundled skill install retryable beside a standalone script", async () => {
+  await withGateway(async (gateway) => {
+    const source = await writeTemplate(gateway.root, {
+      schemaVersion: 1,
+      agent: travelCopilot.agent,
+      skills: [{ path: "skills/itinerary" }],
+    });
+    const standalone = "scripts/summary.py";
+    const helper = "skills/itinerary/scripts/brief.py";
+    const digest = digestTemplateBytes(Buffer.from("print(1)"));
+    source.source.scripts = [standalone, helper].map((file) => ({ path: file, digest }));
+    deliver(source);
+    const owner = await import("../../skills/lifecycle/archive-install.js");
+    const install = vi
+      .spyOn(owner, "installExtractedSkillRoot")
+      .mockRejectedValueOnce(new Error("Fixture skill installation failed"));
+    try {
+      const [ok, result] = await gateway.add(chatAdd);
+      expect(ok).toBe(true);
+      expect(result).toMatchObject({ status: "partial", agentRetained: true });
+      expect(install).toHaveBeenCalledOnce();
+    } finally {
+      install.mockRestore();
+    }
+    const workspace = gateway.workspace(chatAdd.agentId);
+    const paths = async () =>
+      (await readTemplateScripts(gateway.config(), chatAdd.agentId, workspace))?.files.map(
+        (file) => file.path,
+      );
+    expect(await paths()).toEqual([standalone]);
+    expect(
+      await owner.installExtractedSkillRoot({
+        workspaceDir: workspace,
+        slug: "itinerary",
+        extractedRoot: path.join(gateway.root, "skills/itinerary"),
+        mode: "install",
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await paths()).toEqual([standalone, helper]);
+  });
+});
 
 it.each(["chat", "reviewed"])("keeps optional scripts off during %s Add", async (mode) => {
   await withGateway(async (gateway) => {
