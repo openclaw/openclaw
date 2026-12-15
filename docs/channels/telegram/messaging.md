@@ -14,6 +14,7 @@ How inbound and outbound Telegram messages are routed, previewed, acknowledged, 
 
 - Telegram message handling runs inside the gateway process.
 - Replies to Telegram messages go back to Telegram (the model does not pick channels).
+- If a DM is queued behind a busy reply, you can edit its text or caption. When the agent starts preparing that input, it uses the latest edit OpenClaw has received. If you replace the attachment, the queued message keeps the original file and caption. Later edits do not restart the reply. Commands, albums, and messages combined into one turn keep their original text.
 - Inbound messages normalize into the shared channel envelope with reply metadata, media placeholders, and persisted reply-chain context for replies the gateway has observed.
 - Dice rolls carry neither text nor a downloadable file. They fold into the message body as a one-line marker (`[Dice 🎲 = 4]`) instead of normalizing to an empty body and being dropped; the envelope supplies the sender as it does for any other message. Group mention policy is unchanged. A dice message has no text to mention the bot with, so in a mention-required group a bare roll follows the usual unmentioned path and is kept in the group history window when one is configured (`historyLimit: 0` disables that window). A roll sent as a reply to the bot counts as an implicit mention and starts a turn like any other reply.
 - Group sessions are isolated by group ID. Forum topics append `:topic:<threadId>`.

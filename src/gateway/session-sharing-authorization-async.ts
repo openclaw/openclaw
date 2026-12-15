@@ -667,6 +667,11 @@ export async function resolveSessionMutationAuthorizationAsync(
         }
       };
     }
+    const findStorageTarget = (sessionKey: string, agentId?: string) =>
+      preparedTargets.find(
+        ({ storageTarget }) =>
+          storageTarget.canonicalKey === sessionKey && storageTarget.agentId === agentId,
+      );
     return {
       ...result,
       authorization: {
@@ -676,6 +681,14 @@ export async function resolveSessionMutationAuthorizationAsync(
           for (const prepared of preparedTargets) {
             prepared.followRegistration?.(change);
           }
+        },
+        readTargetSharing: ({ sessionKey, agentId }) => {
+          const selected = findStorageTarget(sessionKey, agentId);
+          if (!selected) {
+            throw sessionMutationTargetChanged(params.method, sessionKey);
+          }
+          authorization.assertTargetCurrent(selected);
+          return selected.read();
         },
         retain,
         retainForRun: () => ({
@@ -754,11 +767,7 @@ export async function resolveSessionMutationAuthorizationAsync(
               },
             };
           };
-          const selected = preparedTargets.find(
-            (target) =>
-              target.storageTarget.canonicalKey === created.sessionKey &&
-              target.storageTarget.agentId === created.agentId,
-          );
+          const selected = findStorageTarget(created.sessionKey, created.agentId);
           if (selected) {
             selected.prepareRead = retained.prepareRead;
             selected.read = read;
