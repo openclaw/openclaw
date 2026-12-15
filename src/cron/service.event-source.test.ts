@@ -185,7 +185,7 @@ describe("event automation durable admission", () => {
         plugins: {
           allow: ["mcp-events"],
           entries: {
-            "mcp-events": { enabled: true, config: { callbackOrigin: "https://events.example" } },
+            "mcp-events": { enabled: true, config: { callbackBaseUrl: "https://events.example" } },
           },
         },
       },
