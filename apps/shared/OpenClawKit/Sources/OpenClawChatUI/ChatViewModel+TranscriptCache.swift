@@ -160,15 +160,13 @@ extension OpenClawChatViewModel {
             let start = boundary.map { self.messages.index(after: $0) } ?? self.messages.startIndex
             let recorded = self.messages[start...].contains { message in
                 #if os(iOS)
-                // A stop carries its run's whole text, so live words can follow text earlier rows recorded.
-                let covers = message.rawText.hasPrefix(live) ||
-                    (message.isInterruptedReply && message.rawText.contains(live))
-                let settled = message.isCompletedReply || message.isInterruptedReply
+                // An interrupted row ends its run, whatever part of the live words it shows.
+                let settled = message
+                    .isInterruptedReply || (message.isCompletedReply && message.rawText.hasPrefix(live))
                 #else
-                let covers = message.rawText.hasPrefix(live)
-                let settled = message.isCompletedReply
+                let settled = message.isCompletedReply && message.rawText.hasPrefix(live)
                 #endif
-                return settled && covers &&
+                return settled &&
                     (message.workRunID == runID || self.provisionalFinalMessagesByID[message.id]?.runId == runID)
             }
             return recorded ? nil : text

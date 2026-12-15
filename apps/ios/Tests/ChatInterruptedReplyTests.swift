@@ -255,12 +255,18 @@ final class ChatInterruptedReplyTests: XCTestCase {
          "content":[{"type":"text","text":"Saved."},{"type":"toolCall","id":"c1","name":"exec","arguments":{}}]}}
         """#.utf8))
         await model.handleTransportEvent(.sessionMessage(saved))?.value
+        let delta = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","runId":"r","state":"delta","message":{"role":"assistant","content":"Draft.\n\nSaved."}}
+        """#.utf8))
+        model.handleTransportEvent(.chat(delta))
         let abort = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
         {"sessionKey":"main","runId":"r","state":"aborted",
          "message":{"role":"assistant","content":"Draft.\n\nSaved.\n\nTail.",
           "openclawDisplayContent":[{"type":"text","text":"Draft.\n\nTail."}]}}
         """#.utf8))
-        await model.handleTransportEvent(.chat(abort))?.value
+        let refresh = model.handleTransportEvent(.chat(abort))
+        XCTAssertNil(model.liveText(model.streamingAssistantText))
+        await refresh?.value
         XCTAssertEqual(model.transcriptMessages.filter { $0.rawText.contains("Saved.") }.count, 1)
         XCTAssertEqual(model.transcriptMessages.filter(\.isInterruptedReply).map(\.rawText), ["Draft.\n\nTail."])
     }
