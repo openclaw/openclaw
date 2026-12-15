@@ -19,7 +19,7 @@ export function classifyLoadedModule(url, root) {
   if (dependency !== pathname) {
     return dependency.startsWith("@")
       ? dependency.split("/").slice(0, 2).join("/")
-      : dependency.split("/")[0];
+      : dependency.split("/").slice(0, 1).join("/");
   }
   if (root !== undefined && !withinRoot) {
     return "core";
