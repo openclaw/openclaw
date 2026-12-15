@@ -173,13 +173,14 @@ export async function buildCliAssistantTranscriptUsage(params: {
   modelId: string;
   agentDir?: string;
   usage?: CliUsage;
-  turnUsage?: CliUsage;
+  turnUsage?: CliOutput["diagnosticUsage"];
   childUsage?: Awaited<ReturnType<typeof readClaudeChildUsage>>;
 }): Promise<{ usage: Usage; costUsd?: number }> {
   const counters = buildCliTranscriptCounters(params.usage, params.turnUsage);
   const reported = params.turnUsage ?? params.usage;
   const parentMeasured =
     reported && USAGE_COST_COMPONENTS.some((key) => reported[key] !== undefined);
+  const parentPartial = params.turnUsage?.usageReport?.state === "unavailable";
   if (params.childUsage) {
     const pricing = await captureModelCostPricing(params.runParams.config, params.agentDir);
     const ratesFor = (model: string) => pricing.resolve(params.runParams.provider, model);
@@ -192,7 +193,7 @@ export async function buildCliAssistantTranscriptUsage(params: {
       counters.cost = parentCost;
     }
     let measured = Boolean(parentCost);
-    let partial = params.childUsage.incomplete || !parentCost;
+    let partial = parentPartial || params.childUsage.incomplete || !parentCost;
     counters.contextUsage ??= { state: "unavailable" };
     for (const { model, usage } of params.childUsage.calls) {
       const rates = ratesFor(model);
@@ -227,7 +228,12 @@ export async function buildCliAssistantTranscriptUsage(params: {
     agentDir: params.agentDir,
   });
   const cost = rates ? estimateTranscriptUsageCost(counters, rates) : undefined;
-  return cost ? { usage: { ...counters, cost }, costUsd: cost.total } : { usage: counters };
+  if (!cost) {
+    return { usage: counters };
+  }
+  return parentPartial
+    ? { usage: { ...counters, cost: { ...cost, status: "partial" } } }
+    : { usage: { ...counters, cost }, costUsd: cost.total };
 }
 
 function buildCliTranscriptCounters(

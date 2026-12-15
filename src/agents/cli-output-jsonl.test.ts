@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { calculateUsageCost } from "@openclaw/llm-core";
 import { describe, expect, it } from "vitest";
+import { resolveSettledSessionGoalTokens } from "../config/sessions/goals-transitions.js";
 import { parseCliOutput } from "./cli-output.js";
 import {
   claudeMessageStart,
@@ -72,6 +73,90 @@ const userRecord = (content: unknown[], fields: Record<string, unknown> = {}) =>
 const toolResult = (id: string) => ({ type: "tool_result", tool_use_id: id, content: "ok" });
 
 describe("parseCliJsonl", () => {
+  const measuredCall = (id: string, usage: Record<string, number>) => ({
+    type: "assistant",
+    message: { id, model: "claude", role: "assistant", content: [textBlock(id)], usage },
+  });
+  const positive = { input_tokens: 10, output_tokens: 2 };
+  const zero = { input_tokens: 0, output_tokens: 0 };
+  const readClaude = (...frames: unknown[]) =>
+    parseCliJsonl(joinJsonlFrames(...frames), createClaudeBackend("claude"));
+  const settled = (output: ReturnType<typeof readClaude>) =>
+    resolveSettledSessionGoalTokens(output.diagnosticUsage ?? output.usage);
+
+  it.each([false, true])("retains incomplete spend on interruption (interim: %s)", (interim) => {
+    const parser = createClaudeParser({ backend: createClaudeBackend("claude") });
+    const frames = [
+      ...(interim
+        ? [
+            measuredCall("first", positive),
+            resultFrame("first", { usage: positive, openclaw_interim_result: true }),
+          ]
+        : []),
+      claudeMessageStart("later"),
+      claudeTextDelta("later"),
+      measuredCall("later", { input_tokens: 8, output_tokens: 1 }),
+    ];
+    parser.push(joinJsonlFrames(...frames, ""));
+    parser.finish();
+    const output = parser.getOutput();
+    expect(output?.text).toBe(interim ? "first" : "later");
+    expect(output?.diagnosticUsage?.usageReport?.state).toBe("unavailable");
+    expect(
+      resolveSettledSessionGoalTokens(output?.diagnosticUsage ?? output?.usage),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ["cache-only zero", { cache_read_input_tokens: 0 }, undefined],
+    ["malformed total", { total_tokens: -1 }, undefined],
+    ["explicit zero total", { total_tokens: 0 }, 0],
+    ["measured zero components", zero, 0],
+  ] as const)("distinguishes zero from incomplete terminal usage: %s", (_name, usage, expected) => {
+    const output = readClaude(measuredCall("first", positive), resultFrame("done", { usage }));
+    expect(settled(output)).toBe(expected);
+  });
+
+  it("does not settle a native tool call from its provisional start usage", () => {
+    const output = readClaude(
+      claudeStreamEvent({
+        type: "message_start",
+        message: { id: "tool", usage: { input_tokens: 9 } },
+      }),
+      {
+        type: "assistant",
+        message: { id: "tool", content: [{ type: "tool_use", id: "t", name: "Read", input: {} }] },
+      },
+      resultFrame("delivered", { openclaw_source_reply: true }),
+    );
+    expect(output.usage?.input).toBe(9);
+    expect(settled(output)).toBeUndefined();
+  });
+
+  it("counts final native calls once, including a fully measured zero call", () => {
+    const output = readClaude(
+      measuredCall("zero", zero),
+      measuredCall("last", positive),
+      measuredCall("last", positive),
+      resultFrame("delivered", { openclaw_source_reply: true }),
+    );
+    expect(output.usage).toMatchObject({ input: 10, output: 2 });
+    expect(settled(output)).toBe(12);
+  });
+
+  it.each([
+    ["zero then positive", [zero, positive], 12],
+    ["positive then zero", [positive, zero], 12],
+    ["successive measured queries", [zero, positive, positive], 24],
+  ] as const)("aggregates terminal-only queries: %s", (_name, reports, expected) => {
+    const output = readClaude(
+      ...reports.map((usage, i) =>
+        resultFrame("query " + i, { usage, openclaw_interim_result: i < reports.length - 1 }),
+      ),
+    );
+    expect(settled(output)).toBe(expected);
+  });
+
   it("retains an explicitly measured zero CLI aggregate", () => {
     const output = parseCliJsonl(
       joinJsonlFrames(

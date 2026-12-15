@@ -19,7 +19,9 @@ export function resolveCliTranscriptUsage(
   turnUsage: CliTranscriptUsage | undefined,
 ): CliTranscriptUsage {
   if (!lastCallUsage) {
-    return CLI_TRANSCRIPT_UNAVAILABLE_USAGE;
+    return turnUsage
+      ? { ...turnUsage, contextUsage: { state: "unavailable" } }
+      : CLI_TRANSCRIPT_UNAVAILABLE_USAGE;
   }
   const counters = turnUsage ?? lastCallUsage;
   if (lastCallUsage.contextUsage) {

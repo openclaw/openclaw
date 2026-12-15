@@ -78,9 +78,62 @@ it(
             fallbackEntry: { sessionId: randomUUID(), updatedAt: Date.now() },
           });
           let turnOffset = 0;
-          let usageMode: "complete" | "partial" | "partial-then-reported" | "missing" | "zero" =
-            "complete";
+          const nativeCall = (id: string, input_tokens: number, output_tokens: number) => ({
+            type: "assistant",
+            message: {
+              id,
+              role: "assistant",
+              content: [{ type: "text", text: id }],
+              usage: { input_tokens, output_tokens },
+            },
+          });
+          const nativeResult = {
+            type: "result",
+            subtype: "success",
+            result: "Delivered",
+            openclaw_source_reply: true,
+          };
+          const terminal = (usage: Record<string, number>, interim = false) => ({
+            type: "result",
+            subtype: "success",
+            result: "Done",
+            usage,
+            openclaw_interim_result: interim,
+          });
+          const extraReports = {
+            "cache-only zero": [
+              nativeCall("known", 4, 2),
+              terminal({ cache_read_input_tokens: 0 }),
+            ],
+            "provisional native call": [
+              claudeStreamEvent({
+                type: "message_start",
+                message: { id: "started", usage: { input_tokens: 9 } },
+              }),
+              nativeResult,
+            ],
+            "zero then positive": [
+              terminal({ total_tokens: 0 }, true),
+              terminal({ input_tokens: 5, output_tokens: 2 }),
+            ],
+            "final native calls": [
+              nativeCall("empty", 0, 0),
+              nativeCall("known", 4, 2),
+              nativeResult,
+            ],
+          };
+          let usageMode:
+            | "complete"
+            | "partial"
+            | "partial-then-reported"
+            | "missing"
+            | "zero"
+            | keyof typeof extraReports = "complete";
           const execute: CliBackendExecute = async function* () {
+            if (Object.hasOwn(extraReports, usageMode)) {
+              yield* extraReports[usageMode as keyof typeof extraReports];
+              return;
+            }
             if (usageMode === "zero") {
               yield {
                 type: "result",
@@ -193,7 +246,13 @@ it(
             });
           }
           for (const [index, mode] of (
-            ["partial", "partial-then-reported", "missing"] as const
+            [
+              "partial",
+              "partial-then-reported",
+              "missing",
+              "cache-only zero",
+              "provisional native call",
+            ] as const
           ).entries()) {
             await updateSessionGoalStatus({ storePath, sessionKey: key, status: "active" });
             usageMode = mode;
@@ -236,8 +295,31 @@ it(
             id: goal.id,
             status: "active",
             tokensUsed: 0,
-            budgetWindow: 4,
+            budgetWindow: 6,
           });
+          for (const [mode, cumulative] of [
+            ["zero then positive", 7],
+            ["final native calls", 13],
+          ] as const) {
+            usageMode = mode;
+            const result = await gateway.client.request<{ status: string }>(
+              "agent",
+              {
+                sessionKey: key,
+                message: "Report measured usage.",
+                deliver: false,
+                idempotencyKey: randomUUID(),
+              },
+              { expectFinal: true, timeoutMs: 60000 },
+            );
+            expect(result.status).toBe("ok");
+            expect((await row())?.goal, mode).toMatchObject({
+              id: goal.id,
+              status: "active",
+              tokensUsed: cumulative,
+              budgetWindow: 6,
+            });
+          }
         } finally {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close({ reason: "CLI context test complete" });

@@ -275,6 +275,7 @@ it.each([
   ["missing child", 36, undefined],
   ["unpriced child", 36, 36],
   ["partial parent", 36, undefined],
+  ["aggregate without context", 36, 36],
   ["missing parent", 24, undefined],
   ["measured zero", 0, 0],
 ] as const)(
@@ -334,7 +335,7 @@ it.each([
         : { input: 10, output: 2 };
     executePreparedCliRunMock.mockResolvedValue({
       text: "done",
-      usage: zero ? undefined : usage,
+      usage: zero || scenario === "aggregate without context" ? undefined : usage,
       diagnosticUsage:
         scenario === "partial parent" ? { ...usage, usageReport: { state: "unavailable" } } : usage,
       childRuns: {
@@ -349,7 +350,19 @@ it.each([
     if (scenario === "unpriced child") {
       expect(meta.agentMeta?.costUsd).toBeUndefined();
     }
-    if (scenario === "complete" || scenario === "missing child") {
+    if (scenario === "aggregate without context") {
+      expect(meta.agentMeta?.lastCallUsage).toBeUndefined();
+      expect(await messages()).toMatchObject([
+        {
+          usage: {
+            totalTokens: 36,
+            contextUsage: { state: "unavailable" },
+            cost: { status: "complete", total: expect.closeTo(0.0001, 12) },
+          },
+        },
+      ]);
+    }
+    if (scenario === "complete" || scenario === "missing child" || scenario === "partial parent") {
       expect(await messages()).toMatchObject([
         {
           usage: {
@@ -358,12 +371,12 @@ it.each([
             contextUsage: { state: "available", promptTokens: 10, totalTokens: 12 },
             cost: {
               total: expect.closeTo(0.0001, 12),
-              status: scenario === "missing child" ? "partial" : "complete",
+              status: scenario === "complete" ? "complete" : "partial",
             },
           },
         },
       ]);
-      if (scenario === "missing child") {
+      if (scenario !== "complete") {
         expect(meta.agentMeta?.costUsd).toBeUndefined();
       } else {
         expect(meta.agentMeta?.costUsd).toBeCloseTo(0.0001, 12);
