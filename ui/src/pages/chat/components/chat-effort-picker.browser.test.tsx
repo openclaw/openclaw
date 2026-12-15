@@ -426,6 +426,11 @@ it("shows only confirmed effort, Default for an unknown route, and Ultra apart",
   expect(summary().textContent?.trim()).toBe("Ultra");
   option("ultra")!.click();
   expect(ultra.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("", "effort-preview");
+
+  const inheritedUltra = await fixture(confirmed, "ultra", true);
+  expect(option("ultra")?.getAttribute("aria-pressed")).toBe("true");
+  option("ultra")!.click();
+  expect(inheritedUltra.onThinkingSelect).not.toHaveBeenCalled();
 });
 
 it.each(["ltr", "rtl"])("aligns effort fill and keyboard steps in %s", async (direction) => {

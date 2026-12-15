@@ -109,6 +109,7 @@ type ChatEffortPickerPanelProps = Pick<
     showReasoning: boolean;
     hasThinkingOverride: boolean;
     selectedThinkingValue: string;
+    effectiveThinkingValue: string;
     sliderIndex: number;
     sliderUnanchored: boolean;
     reasoningValueText: string;
@@ -475,9 +476,15 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
               <ReasoningOption
                 value={mode().value}
                 label={mode().label}
-                selected={view().selectedThinkingValue === mode().value}
+                selected={view().effectiveThinkingValue === mode().value}
                 disabled={props.thinkingDisabled}
-                onSelect={(value) => select(view().selectedThinkingValue === value ? "" : value)}
+                onSelect={(value) => {
+                  if (view().selectedThinkingValue === value) {
+                    select("");
+                  } else if (view().effectiveThinkingValue !== value) {
+                    select(value);
+                  }
+                }}
                 toggle
               />
             )}

@@ -500,7 +500,9 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       props.sessionRowCurrent &&
       !props.modelSwitching &&
       props.selectedSession?.thinkingLevels?.length &&
-      (thinking.selection.kind === "anchored" || thinking.defaultOnly);
+      (thinking.selection.kind === "anchored" ||
+        thinking.defaultOnly ||
+        thinking.modes.some((mode) => mode.value === thinking.selection.value));
     const busy = props.sending || Boolean(props.activeRunId) || props.stream !== null;
     const modelControlsDisabled =
       !props.connected || props.modelSwitching || !props.gatewayAvailable;
