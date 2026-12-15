@@ -126,7 +126,7 @@ if [ ! -f "$cli" ] || [ ! -x "$cli" ]; then
   PATH=${shellEscape(fallbackPath)}
   cli=$(command -v openclaw) || exit 127
 fi
-${macosAppCliDispatch(root, process.env, existingPathParts, cli)}
+${macosAppCliDispatch(root, process.env, existingPathParts)}
 exec "$cli" "$@"
 `;
     fs.writeFileSync(shim, script, { flag: "wx", mode: 0o500 });

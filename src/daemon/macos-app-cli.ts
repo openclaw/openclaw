@@ -52,19 +52,19 @@ export function macosAppCliDispatch(
   root: string,
   env: NodeJS.ProcessEnv,
   dirs: ReadonlySet<string>,
-  selected: string,
 ) {
   const state = resolveGatewayStateDir(env);
   const bin = path.join(state, "bin");
   const cli = macosAppCliScripts(state, normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default");
   const entry = fs.realpathSync.native(path.join(root, "openclaw.mjs"));
-  const sibling = path.dirname(selected) === path.dirname(process.execPath) && dirs.has(bin);
+  const sibling = path.join(path.dirname(process.execPath), "openclaw");
+  const allowSibling = dirs.has(bin) ? `[ "$cli" = ${quote(sibling)} ] || ` : "";
   const matches = [cli.script, ...cli.previous]
     .map((script) => `printf '%s' ${quote(script)} | /usr/bin/cmp -s - "$profile"`)
     .join(" || ");
-  const requireProfile = sibling ? "" : '[ "$cli" -ef "$profile" ] && [ ! -L "$cli" ] && ';
   return `profile=${quote(path.join(bin, "openclaw"))}
-if ${requireProfile}[ -f "$profile" ] && [ -x "$profile" ] && [ ! -L "$profile" ] && { ${matches}; }; then
+if { ${allowSibling}{ [ "$cli" -ef "$profile" ] && [ ! -L "$cli" ]; }; } &&
+   [ -f "$profile" ] && [ -x "$profile" ] && [ ! -L "$profile" ] && { ${matches}; }; then
   OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec ${quote(process.execPath)} ${quote(entry)} "$@"
 fi`;
 }
