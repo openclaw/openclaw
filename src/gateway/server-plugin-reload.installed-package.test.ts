@@ -905,7 +905,7 @@ async function verifyInstalledPackageRetention(
         await drainEntered.promise;
         expect(owner.getReloadStatus()).toMatchObject({
           phase: "reloading",
-          reason: expect.stringContaining("queued behind 2 admitted work"),
+          reason: expect.stringContaining("queued behind 2 retained work"),
         });
         expect(await listedVersion()).toBe("1.0.0");
         expect(await probe("installed-probe")).toEqual(configured);

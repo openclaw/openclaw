@@ -58,6 +58,7 @@ it("stays ready and serves metadata throughout an admitted call drain", async (c
   await fs.writeFile(fixture.configPath, JSON.stringify(config));
   const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
   const server = await startTestGatewayServer(claim, {
+    bind: "loopback",
     auth: { mode: "none" },
     controlUiEnabled: false,
     sidecarStartup: "start",

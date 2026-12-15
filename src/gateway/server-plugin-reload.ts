@@ -277,19 +277,23 @@ export async function reloadGatewayPlugins(
           pluginIds: [...changedPluginIds],
         });
         if (!overlap) {
-          for (;;) {
+          await drainRetainedWork(
+            resourceHandoffIds,
+            drainSignal,
+            pluginRuntimeGeneration.setReloadStatus,
+          );
+          await checkpoint();
+          decisionReplacement = prepareDecisionProviderReload(previousRegistry, changedPluginIds);
+          const pendingHandoff = () => allowFreshRuns && hasPendingHandoffWork(resourceHandoffIds);
+          while (pendingHandoff()) {
             await drainRetainedWork(
               resourceHandoffIds,
               drainSignal,
               pluginRuntimeGeneration.setReloadStatus,
-              { includeCalls: allowFreshRuns },
+              { includeCalls: true },
             );
             await checkpoint();
-            if (!allowFreshRuns || !hasPendingHandoffWork(resourceHandoffIds)) {
-              break;
-            }
           }
-          decisionReplacement = prepareDecisionProviderReload(previousRegistry, changedPluginIds);
           channels.pause();
           quiesceInstances();
           if (allowFreshRuns) {
