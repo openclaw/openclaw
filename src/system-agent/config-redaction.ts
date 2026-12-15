@@ -316,10 +316,10 @@ function matchesHintPath(pattern: readonly string[], path: readonly string[]): b
 }
 
 function contextualArgsConfigPathKind(
-  path: readonly string[],
+  authoredPath: readonly string[],
   metadata: SystemAgentConfigRedactionMetadata,
 ): "array" | "entry" | undefined {
-  path = resolveConfigMetadataPath(path, metadata);
+  const path = resolveConfigMetadataPath(authoredPath, metadata);
   for (const pattern of metadata.argvPaths) {
     if (matchesHintPath(pattern, path.slice(0, pattern.length))) {
       return path.length === pattern.length ? "array" : "entry";
@@ -402,12 +402,12 @@ function configObjectSecretRef(value: unknown): SecretRef | null {
 }
 
 function hasSensitiveConfigValue(
-  path: readonly string[],
+  authoredPath: readonly string[],
   value: unknown,
   metadata: SystemAgentConfigRedactionMetadata,
   contextualArgvEntry = false,
 ): boolean {
-  path = resolveConfigMetadataPath(path, metadata);
+  const path = resolveConfigMetadataPath(authoredPath, metadata);
   const argvPath = contextualArgsConfigPathKind(path, metadata);
   if (argvPath === "entry" && !contextualArgvEntry) {
     return true;
