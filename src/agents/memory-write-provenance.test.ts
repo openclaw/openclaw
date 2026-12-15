@@ -21,6 +21,53 @@ import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 afterEach(() => resetPluginStateStoreForTests());
 
+it("tracks a retained host mount from a sandbox with a remote workspace root", async () => {
+  await withStateDirEnv("openclaw-memory-remote-root-host-mount-", async ({ tempRoot }) => {
+    const physical = path.join(tempRoot, "physical");
+    const workspaceDir = path.join(tempRoot, "workspace");
+    await Promise.all([physical, workspaceDir].map((root) => fs.mkdir(root)));
+    const target = path.join(physical, "MEMORY.md");
+    await fs.writeFile(target, "owner note");
+    const release = registerAgentWorkspaceAccess(workspaceDir, {
+      memoryResource: { version: 1, id: "test-node:remote-root-host-mount", hostRoot: physical },
+      bridge: {
+        readFile: ({ filePath }) => fs.readFile(path.join(physical, filePath)),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: "/remote/workspace",
+      workspaceDir,
+      resolveHostPath: (filePath) => (filePath === "/remote/mount/MEMORY.md" ? target : undefined),
+      resolveOriginClass: () => "untrusted",
+    });
+    try {
+      await observer.write({
+        absolutePath: "/remote/mount/MEMORY.md",
+        contentBefore: "owner note",
+        contentAfter: "mount quarantine",
+        commit: () => fs.writeFile(target, "mount quarantine"),
+      });
+      expect(
+        (await readMemoryArtifactProvenance({ workspaceDir, relativePath: "MEMORY.md" }))
+          ?.originClass,
+      ).toBe("untrusted");
+      expect(
+        (
+          await readMemoryArtifactProvenance({
+            workspaceDir: physical,
+            relativePath: "MEMORY.md",
+            resourceId: null,
+          })
+        )?.originClass,
+      ).toBe("untrusted");
+    } finally {
+      release();
+    }
+  });
+});
+
 it("retires a disconnected host mapping when the same resource moves", async () => {
   await withStateDirEnv("openclaw-memory-moved-host-", async ({ tempRoot }) => {
     const oldRoot = path.join(tempRoot, "old");
