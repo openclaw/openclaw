@@ -165,25 +165,27 @@ export async function allocateMemoryArtifactObservationSequence(): Promise<numbe
   }
 }
 
-export async function retireMemoryArtifactHostProvenance(hostPath: string): Promise<void> {
+export async function prepareMemoryArtifactHostProvenanceRetirement(hostPath: string) {
   const sequence = await allocateMemoryArtifactObservationSequence();
   const key = resourceWorkspaceKey(resolveIdentityPathViaExistingAncestorSync(hostPath), null);
-  const store = openMemoryArtifactHostRetirements();
-  let observation = await store.observe(key);
-  for (;;) {
-    if ((observation.value?.sequence ?? -1) >= sequence) {
-      return;
+  return async () => {
+    const store = openMemoryArtifactHostRetirements();
+    let observation = await store.observe(key);
+    for (;;) {
+      if ((observation.value?.sequence ?? -1) >= sequence) {
+        return;
+      }
+      const result = await store.compareAndApply(key, observation.comparison, {
+        operation: "update",
+        action: "set",
+        value: { version: 1, sequence },
+      });
+      if (result.status !== "conflict") {
+        return;
+      }
+      observation = result.current;
     }
-    const result = await store.compareAndApply(key, observation.comparison, {
-      operation: "update",
-      action: "set",
-      value: { version: 1, sequence },
-    });
-    if (result.status !== "conflict") {
-      return;
-    }
-    observation = result.current;
-  }
+  };
 }
 
 export async function readMemoryArtifactHostRecoverySequence(hostPath: string): Promise<number> {

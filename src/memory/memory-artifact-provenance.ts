@@ -25,7 +25,7 @@ import {
   allocateMemoryArtifactObservationSequence,
   isMemoryArtifactObservationCurrent,
   readMemoryArtifactHostRecoverySequence,
-  retireMemoryArtifactHostProvenance,
+  prepareMemoryArtifactHostProvenanceRetirement,
   openMemoryArtifactProvenanceStore as openStore,
   resourceWorkspaceKey,
   resolveMemoryArtifactQuarantineScope,
@@ -374,12 +374,12 @@ type MemoryArtifactRemovalParams = {
 } & MemoryArtifactResource;
 
 export function createMemoryArtifactRemovalContext() {
-  const retirements = new Map<string, Promise<void>>();
+  const retirements = new Map<string, Promise<() => Promise<void>>>();
   return {
-    retireHost(hostPath: string) {
+    prepareHost(hostPath: string) {
       let retirement = retirements.get(hostPath);
       if (!retirement) {
-        retirement = retireMemoryArtifactHostProvenance(hostPath);
+        retirement = prepareMemoryArtifactHostProvenanceRetirement(hostPath);
         retirements.set(hostPath, retirement);
       }
       return retirement;
@@ -426,10 +426,9 @@ async function captureMemoryArtifactRemoval(
   if (!matches && !(allowCertified && address.hostPath)) {
     return undefined;
   }
+  const retireHost = address.hostPath ? await context.prepareHost(address.hostPath) : undefined;
   return async () => {
-    if (address.hostPath) {
-      await context.retireHost(address.hostPath);
-    }
+    await retireHost?.();
     if (!matches || !stored) {
       return;
     }

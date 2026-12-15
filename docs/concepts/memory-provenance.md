@@ -345,6 +345,8 @@ Tracked host-file deletions retain a recovery cutoff for that physical file.
 The provenance owner orders observations independently of caller timestamps, so
 a reconnecting shared resource cannot revive older quarantine after tracked
 deletion and owner recreation. A new untrusted write still creates quarantine.
+Writes that begin during recovery retain their classification; repeat the tracked
+recovery if a concurrent write leaves the file quarantined.
 Separate remote copies retain their own history.
 Canonical sandbox writes use the sandbox transport for provenance reads and
 settlement. Older releases

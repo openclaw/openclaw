@@ -20,6 +20,7 @@ import {
   clearMemoryArtifactProvenance as clear,
   listMemoryArtifactProvenance as list,
   normalizeMemoryArtifactRelativePath as normalizePath,
+  prepareMemoryArtifactProvenanceRemoval as prepareRemoval,
   readMemoryArtifactProvenance as read,
   recordCuratedMemoryArtifactRewrite as rewrite,
   recordMemoryArtifactWriteProvenance as recordWrite,
@@ -250,6 +251,22 @@ test("settles tracked recovery beyond the former host retirement capacity", asyn
     commit: () => writeFile(target, "owner recreation"),
   });
   expect((await read(address))?.originClass).toBe("agent");
+});
+
+test("preserves a new untrusted publication during deletion settlement", async ({
+  address,
+  tempRoot,
+}) => {
+  const target = path.join(tempRoot, address.relativePath);
+  await write(address, "", "old external note", 1, "untrusted");
+  await writeFile(target, "old external note");
+  const settleRemoval = await prepareRemoval({ ...address, contentBefore: "old external note" });
+  expect(settleRemoval).toBeTypeOf("function");
+  await unlink(target);
+  await write(address, "", "new external note", 2, "untrusted");
+  await writeFile(target, "new external note");
+  await settleRemoval?.();
+  await expectOrigin(address, "untrusted", 2);
 });
 
 test.for(["remote-first", "enclosing-local-first"])(
