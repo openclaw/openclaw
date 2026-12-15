@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { splitMediaOutput } from "../../../../../src/media/parse-output.js";
 import type { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
@@ -27,6 +28,7 @@ type AnnouncementPart = {
   media?: "pending" | "directive";
   attachments?: string;
   prose?: string;
+  runId?: string;
   streamed?: true;
 };
 
@@ -69,12 +71,16 @@ function assistantAnnouncement(
   key: string,
   message: unknown,
   active: boolean,
+  frameRunId?: string,
 ): AnnouncementPart | null {
   const text = extractTextCached(message)?.trim();
   const parsed = text ? splitMediaOutput(text, { extractAudioDirectives: false }) : undefined;
   const attachmentText = assistantMessageAttachmentText(message, parsed?.text);
   const media = parsed?.mediaUrls?.length && !attachmentText;
   const description = [attachmentText, parsed?.text].filter(Boolean).join(" ");
+  const attachments = parsed?.text ? assistantMessageAttachmentText(message) : null;
+  const messageRunId = asOptionalRecord(message)?.runId;
+  const runId = frameRunId ?? (typeof messageRunId === "string" ? messageRunId : undefined);
   if (!description && !(active && media)) {
     return null;
   }
@@ -82,7 +88,7 @@ function assistantAnnouncement(
     key,
     text: truncateUtf16Safe(description, ANNOUNCEMENT_MAX_CHARS),
     ...(media ? { media: active ? "pending" : "directive" } : {}),
-    ...(attachmentText && parsed?.text ? { attachments: attachmentText, prose: parsed.text } : {}),
+    ...(attachments && parsed?.text ? { attachments, prose: parsed.text, runId } : {}),
   };
 }
 
@@ -104,7 +110,9 @@ export function latestTranscriptAnnouncement(
     if (item.kind === "agent-run-frame") {
       if (item.outcome.kind === "completed") {
         const owner = item.outcome.actionOwner;
-        const reply = owner ? assistantAnnouncement(owner.key, owner.message, false) : null;
+        const reply = owner
+          ? assistantAnnouncement(owner.key, owner.message, false, item.runId)
+          : null;
         if (reply) {
           return reply;
         }
@@ -123,7 +131,12 @@ export function latestTranscriptAnnouncement(
           if (text?.kind === "stream") {
             const streamed = text.text.trim();
             const prose = splitMediaOutput(streamed, { extractAudioDirectives: false }).text;
-            return { ...announcement(text.key, streamed), prose, streamed: true };
+            return {
+              ...announcement(text.key, streamed),
+              prose,
+              runId: item.runId,
+              streamed: true,
+            };
           }
         }
         continue;
@@ -173,6 +186,7 @@ export function latestTranscriptAnnouncement(
             source?.message,
             group.isStreaming ||
               (item.kind === "agent-run-frame" && item.outcome.kind === "active"),
+            item.kind === "agent-run-frame" ? item.runId : undefined,
           );
           if (reply) {
             return reply;
@@ -198,7 +212,7 @@ function sourceIndex(messages: readonly unknown[], source: unknown): number {
 export class TranscriptAnnouncementState {
   private replyKey: string | null | undefined;
   private pendingMediaKey?: string;
-  private streamedProse?: string;
+  private streamed?: { runId: string; prose: string | undefined };
   private fallbackKey?: string;
   private pendingAttempts?: { runId: string; models: Set<string> };
   private lastMessage: unknown;
@@ -266,10 +280,17 @@ export class TranscriptAnnouncementState {
       let replyText = newReply && reply.text;
       if (newReply) {
         this.replyKey = reply.key;
-        if (reply.attachments && reply.prose === this.streamedProse) {
+        const streamed = this.streamed;
+        if (
+          reply.attachments &&
+          streamed &&
+          reply.runId === streamed.runId &&
+          reply.prose === streamed.prose
+        ) {
           replyText = truncateUtf16Safe(reply.attachments, ANNOUNCEMENT_MAX_CHARS);
         }
-        this.streamedProse = reply.streamed ? reply.prose : undefined;
+        this.streamed =
+          reply.streamed && reply.runId ? { runId: reply.runId, prose: reply.prose } : undefined;
       }
       const modelText = newAttempt
         ? attempt.text

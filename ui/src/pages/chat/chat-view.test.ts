@@ -862,6 +862,74 @@ describe("chat transcript rendering", () => {
     },
   );
 
+  it("keeps the answer when the same prose was streamed by an earlier run", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const existing = { role: "user", content: "Send the report" };
+    renderChatInto(container, { transcript, messages: [existing] });
+    await waitForElement(container, ".chat-virtual-row");
+    const region = expectDefined(
+      container.querySelector(".chat-transcript-announcement"),
+      "transcript live region",
+    );
+    renderChatInto(container, {
+      transcript,
+      messages: [existing],
+      runId: "first-run",
+      runActive: true,
+      stream: "Your report.",
+    });
+    expect(region.textContent).toBe("Your report.");
+    renderChatInto(container, { transcript, messages: [existing] });
+    const content = [
+      { type: "text", text: "Your report." },
+      { type: "image", artifactId: "report", alt: "report.png", downscaled: true },
+    ];
+    renderChatInto(container, {
+      transcript,
+      messages: [existing, { role: "assistant", runId: "second-run", content }],
+    });
+    expect(region.textContent).toBe("report.png: Downscaled. Your report.");
+  });
+
+  it("budgets the resize status without prose already announced from the stream", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const existing = { role: "user", content: "Send the files" };
+    renderChatInto(container, { transcript, messages: [existing] });
+    await waitForElement(container, ".chat-virtual-row");
+    const region = expectDefined(
+      container.querySelector(".chat-transcript-announcement"),
+      "transcript live region",
+    );
+    renderChatInto(container, {
+      transcript,
+      messages: [existing],
+      runId: "run",
+      runActive: true,
+      stream: "Done.",
+    });
+    expect(region.textContent).toBe("Done.");
+    const labels = ["a".repeat(101), "b".repeat(101), "c".repeat(101)].map((name) => name + ".pdf");
+    const content = [
+      { type: "text", text: "Done." },
+      { type: "image", artifactId: "report", alt: "report.png", downscaled: true },
+      ...labels.map((label) => ({
+        type: "attachment_error",
+        attachment: { code: "file-not-found", kind: "document", label },
+      })),
+    ];
+    renderChatInto(container, {
+      transcript,
+      messages: [existing, { role: "assistant", runId: "run", content }],
+    });
+    const failures = labels
+      .map((label) => label + ": Not sent. File not found. Check the path and try again.")
+      .join(" ");
+    expect(failures.length).toBe(488);
+    expect(region.textContent).toBe(failures + " Downscaled.");
+  });
+
   it.each([undefined, "unrelated-run"])(
     "announces completed media prose without a later image update (active run: %s)",
     async (runId) => {
