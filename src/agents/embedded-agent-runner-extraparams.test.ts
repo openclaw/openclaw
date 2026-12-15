@@ -498,6 +498,18 @@ describe("applyExtraParamsToAgent", () => {
     await wrapped(model, { messages: [] });
     expect(payload[field]).toBe(after);
     expect(await wrapped.resolveOutputTokens?.(model, {})).toBe(payload[field]);
+    if (after < before) {
+      const proxy = {
+        ...model,
+        provider: "fixture",
+        baseUrl: "https://fixture.invalid/v1",
+        contextWindow: 8_000,
+      };
+      expect(await wrapped.resolveOutputTokens?.(proxy, {})).toEqual({
+        maxTokens: before,
+        contextWindow: 7_999,
+      });
+    }
   });
 
   it("does not price replaced messages or trust a limit without a verified stream", async () => {

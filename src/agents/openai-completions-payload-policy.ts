@@ -129,15 +129,19 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       if (!structured && !appliesToModel(model)) {
         return base;
       }
-      const prior = base && typeof base === "object" ? base.maxTokens : base;
-      const maxTokens =
-        !bounded || prior == null
-          ? null
-          : resolveOutputTokens === reserveManagedCompletions &&
-              Object.hasOwn(extraBody, getCompat(model).maxTokensField)
-            ? override
-            : Math.max(prior, override);
-      return base && typeof base === "object" ? { ...base, maxTokens } : maxTokens;
+      if (base && typeof base === "object") {
+        return {
+          ...base,
+          maxTokens: bounded && base.maxTokens != null ? Math.max(base.maxTokens, override) : null,
+        };
+      }
+      if (!bounded || base == null) {
+        return null;
+      }
+      return resolveOutputTokens === reserveManagedCompletions &&
+        Object.hasOwn(extraBody, getCompat(model).maxTokensField)
+        ? override
+        : Math.max(base, override);
     };
   } else {
     wrapped.resolveOutputTokens = resolveOutputTokens;
