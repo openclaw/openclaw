@@ -1,3 +1,4 @@
+import { formatByteSize } from "@openclaw/normalization-core";
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { registerMcpAppEnglish } from "../i18n/locales/en-mcp-app.ts";
 import { confirmationPages } from "../lib/mcp-app-confirm-text.ts";
@@ -23,8 +24,10 @@ export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
         const question = () =>
           t(decision.kind === "message" ? "mcpApp.confirmMessage" : "mcpApp.confirmFile");
         const pages = confirmationPages(
-          decision.serializedJson ? decision.text : JSON.stringify(decision.text),
+          decision.messageSummary ? decision.text : JSON.stringify(decision.text),
         );
+        const summary = decision.messageSummary;
+        const [expanded, setExpanded] = createSignal(!summary);
         const [page, setPage] = createSignal(0);
         return (
           <div
@@ -48,36 +51,70 @@ export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
                 {decision.title}
               </div>
               <div>{question()}</div>
-              <Show when={pages.count > 1}>
-                <div class="mcp-app-confirm__pages">
-                  <button
-                    type="button"
-                    disabled={page() === 0}
-                    onClick={() => setPage(Math.max(0, page() - 1))}
-                  >
-                    {t("mcpApp.previousPage")}
-                  </button>
-                  <span aria-live="polite">
-                    {t("mcpApp.previewPage", {
-                      current: String(page() + 1),
-                      total: String(pages.count),
-                    })}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={page() === pages.count - 1}
-                    onClick={() => setPage(Math.min(pages.count - 1, page() + 1))}
-                  >
-                    {t("mcpApp.nextPage")}
-                  </button>
-                </div>
-              </Show>
-              <Show when={page() + 1} keyed>
-                {(number) => (
-                  <div class="mcp-app-confirm__preview" tabindex="0" dir="ltr">
-                    {pages.read(number - 1)}
-                  </div>
+              <Show when={summary}>
+                {(item) => (
+                  <>
+                    <div class="mcp-app-confirm__excerpt" dir="auto">
+                      {item().excerpt}
+                    </div>
+                    <button
+                      type="button"
+                      class="mcp-app-confirm__review"
+                      aria-expanded={expanded() ? "true" : "false"}
+                      onClick={() => setExpanded(!expanded())}
+                    >
+                      <span aria-hidden="true">{expanded() ? "▾ " : "▸ "}</span>
+                      {t("mcpApp.reviewContent")}
+                      <Show when={item().count > 0}>
+                        {" · "}
+                        {t(item().count === 1 ? "mcpApp.oneAttachment" : "mcpApp.attachments", {
+                          count: String(item().count),
+                        })}
+                        {" · "}
+                        {formatByteSize(item().bytes, {
+                          style: "legacy-binary",
+                          maxUnit: "tera",
+                          separator: " ",
+                          fractionDigits: (value, unit) =>
+                            unit === "byte" ? null : value < 10 ? 1 : 0,
+                        })}
+                      </Show>
+                    </button>
+                  </>
                 )}
+              </Show>
+              <Show when={expanded()}>
+                <Show when={pages.count > 1}>
+                  <div class="mcp-app-confirm__pages">
+                    <button
+                      type="button"
+                      disabled={page() === 0}
+                      onClick={() => setPage(Math.max(0, page() - 1))}
+                    >
+                      {t("mcpApp.previousPage")}
+                    </button>
+                    <span aria-live="polite">
+                      {t("mcpApp.previewPage", {
+                        current: String(page() + 1),
+                        total: String(pages.count),
+                      })}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={page() === pages.count - 1}
+                      onClick={() => setPage(Math.min(pages.count - 1, page() + 1))}
+                    >
+                      {t("mcpApp.nextPage")}
+                    </button>
+                  </div>
+                </Show>
+                <Show when={page() + 1} keyed>
+                  {(number) => (
+                    <div class="mcp-app-confirm__preview" tabindex="0" dir="ltr">
+                      {pages.read(number - 1)}
+                    </div>
+                  )}
+                </Show>
               </Show>
             </div>
             <div class="mcp-app-confirm__actions">

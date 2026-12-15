@@ -71,12 +71,16 @@ it("allows inspection of the last page and return to the first before approval",
     title: "Huge payload",
     text,
     kind: "message",
-    serializedJson: true,
+    messageSummary: { excerpt: "START…", count: 2, bytes: 1258291 },
     isCurrent: () => true,
   });
   await waitForSolid(() => expect(mounted.getByRole("alertdialog")).toBeDefined());
   const dialog = mounted.getByRole("alertdialog");
-  expect(dialog.textContent).toContain("Page 1 of 2");
+  expect(dialog.querySelector(".mcp-app-confirm__preview")).toBeNull();
+  const review = mounted.getByRole("button", { name: /Review full content/ });
+  expect(review.textContent).toContain("2 attachments · 1.2 MB");
+  review.click();
+  await waitForSolid(() => expect(dialog.textContent).toContain("Page 1 of 2"));
   expect(dialog.textContent).not.toContain("END");
   mounted.getByRole("button", { name: "Next page" }).click();
   await waitForSolid(() => expect(dialog.textContent).toContain("END"));

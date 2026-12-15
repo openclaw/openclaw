@@ -63,3 +63,27 @@
   border-color: var(--primary);
   color: var(--primary-foreground);
 }
+.mcp-app-confirm__excerpt {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--muted);
+}
+.mcp-app-confirm__review {
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  border: 0;
+  padding: 4px 0;
+  text-align: start;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.mcp-app-confirm:has(.mcp-app-confirm__review[aria-expanded="false"]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.mcp-app-confirm:has(.mcp-app-confirm__review[aria-expanded="false"]) .mcp-app-confirm__copy {
+  flex: 1 1 240px;
+}
