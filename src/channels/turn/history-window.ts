@@ -129,8 +129,8 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
         apply(row, edit);
       }
     },
-    hasMessage(key: string, messageId: string) {
-      for (const row of editableRows(key)) {
+    hasMessage(window: string | readonly HistoryEntry[], messageId: string) {
+      for (const row of typeof window === "string" ? editableRows(window) : window) {
         if (sources.get(row)?.parts.some((part) => part.messageId === messageId)) {
           return true;
         }

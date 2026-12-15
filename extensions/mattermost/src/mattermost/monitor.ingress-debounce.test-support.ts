@@ -354,6 +354,7 @@ export function registerMattermostIngressDebounceTests(harness: {
       });
       const provider = await f.start();
       await f.post(provider, { id: "first-root", message: "first" });
+      expect(mockState.resolveChannelInfo).not.toHaveBeenCalled();
       await f.post(provider, { id: "second-root", message: "second" });
       await f.flush("second-root");
       expect(f.bodies()).toEqual(test.merged ? ["first\nsecond"] : ["first", "second"]);

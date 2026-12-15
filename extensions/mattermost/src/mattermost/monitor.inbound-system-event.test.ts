@@ -731,9 +731,7 @@ describe("mattermost inbound user posts", () => {
     const lookup = Promise.withResolvers<typeof publicChannel>();
     const failure = new Error("sender temporarily unavailable");
     mockState.resolveUserInfo.mockRejectedValueOnce(failure);
-    mockState.resolveChannelInfo
-      .mockResolvedValueOnce(publicChannel)
-      .mockReturnValueOnce(lookup.promise);
+    mockState.resolveChannelInfo.mockReturnValueOnce(lookup.promise);
     installRuntime(testConfig, undefined, { inboundDebounceMs: 1000, createInboundDebouncer });
     const provider = await openMonitor();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

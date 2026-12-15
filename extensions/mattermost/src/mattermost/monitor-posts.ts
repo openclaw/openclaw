@@ -33,7 +33,7 @@ import {
   shouldRetainMattermostSenderHistory,
 } from "./monitor-auth.js";
 import { resolveMattermostThreadSessionContext } from "./monitor-context.js";
-import { buildMattermostEventPlan, type MattermostEventPlan } from "./monitor-event-plan.js";
+import { buildMattermostEventPlan } from "./monitor-event-plan.js";
 import {
   matchesMattermostBotMention,
   normalizeMention,
@@ -57,26 +57,6 @@ export function mattermostHistoryLimit({ account, cfg }: MattermostMonitorContex
   return resolvePromptHistoryLimit(
     account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
   );
-}
-
-export function buildMattermostPostPlan(
-  monitor: MattermostMonitorContext,
-  channelId: string,
-  post: MattermostIngressPost,
-  payload: MattermostEventPayload,
-) {
-  return buildMattermostEventPlan(monitor, {
-    channelId,
-    senderId: post.user_id,
-    postId: post.id,
-    threadRootId: normalizeOptionalString(post.root_id),
-    channelTypeFallback: payload.data?.channel_type,
-    teamId: payload.data?.team_id,
-    channelName: payload.data?.channel_name,
-    channelDisplay: payload.data?.channel_display_name,
-    dropLabel: "post",
-    retryChannelLookup: true,
-  });
 }
 
 export function createMattermostPostHandler(
@@ -112,7 +92,6 @@ export function createMattermostPostHandler(
     payload: MattermostEventPayload,
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
     batch?: {
-      plan?: MattermostEventPlan;
       posts?: MattermostIngressPost[];
       edits: ChannelHistoryEdit[];
     },
@@ -142,8 +121,18 @@ export function createMattermostPostHandler(
       return;
     }
     const attachEdit = isEdit ? prepareEdit?.(post, turnAdoptionLifecycle) : undefined;
-    const eventPlan =
-      batch?.plan ?? (await buildMattermostPostPlan(monitor, channelId, post, payload));
+    const eventPlan = await buildMattermostEventPlan(monitor, {
+      channelId,
+      senderId,
+      postId: post.id,
+      threadRootId: normalizeOptionalString(post.root_id),
+      channelTypeFallback: payload.data?.channel_type,
+      teamId: payload.data?.team_id,
+      channelName: payload.data?.channel_name,
+      channelDisplay: payload.data?.channel_display_name,
+      dropLabel: "post",
+      retryChannelLookup: true,
+    });
     if (!eventPlan) {
       return;
     }
