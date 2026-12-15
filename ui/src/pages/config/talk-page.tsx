@@ -384,6 +384,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     createSignal<ModelDefaultResetIntent | null>(null);
   const [modelCapabilities, setModelCapabilities] =
     createSignal<ModelAuthStatusResult["providerCapabilities"]>(undefined);
+  const [setupFailed, setSetupFailed] = createSignal(false);
   let lastCatalogConfigRevision: string | null | undefined;
 
   const refreshOnFocus = () => {
@@ -457,26 +458,38 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     client: GatewayClient,
     connection: CatalogConnection,
     loaded: TalkCatalogState,
+    refresh = false,
   ) {
     const agentId =
       (loaded.kind === "ready" && loaded.transcription?.keyOwnerAgentId) ||
       context.gateway.snapshot.assistantAgentId;
     setModelCapabilities(undefined);
+    setSetupFailed(false);
     if (!agentId) {
+      setSetupFailed(true);
       return;
     }
-    void loadModelAuthStatus(client, { agentId }).then(
+    const current = () => catalogState.connection === connection && catalogState.value === loaded;
+    void loadModelAuthStatus(client, { agentId, refresh }).then(
       (modelAuth) => {
-        if (
-          catalogState.connection === connection &&
-          catalogState.value === loaded &&
-          modelAuth.providerCapabilities
-        ) {
+        if (current()) {
           setModelCapabilities(modelAuth.providerCapabilities);
+          setSetupFailed(!modelAuth.providerCapabilities);
         }
       },
-      () => {},
+      () => {
+        if (current()) {
+          setSetupFailed(true);
+        }
+      },
     );
+  }
+
+  function retrySetup() {
+    const connection = catalogState.connection;
+    if (connection?.client && connection.connected && catalogState.value.kind === "ready") {
+      loadModelCapabilities(connection.client, connection, catalogState.value, true);
+    }
   }
 
   function acknowledgeModelDefaultReset(connection: CatalogConnection) {
@@ -642,6 +655,8 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     catalogScope,
     modelDefaultResetIntent,
     modelCapabilities,
+    setupFailed,
+    retrySetup,
     changeModel,
     changeVoice,
     changeProvider,
@@ -732,6 +747,7 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
             configObject={props.configObject ?? {}}
             catalog={transcriptionCatalog(catalog())}
             modelCapabilities={settings.modelCapabilities()}
+            retrySetup={settings.setupFailed() ? settings.retrySetup : undefined}
             configBusy={configBusy()}
             showTalkRows={parts.talk}
             showVoiceNotes={parts.voiceNotes}

@@ -995,6 +995,63 @@ describe("Talk settings page revamp", () => {
     },
   );
 
+  it("keeps Default neutral after clearing a saved voice-note override and retries missing setup details", async () => {
+    const snapshot = {
+      hash: "media",
+      config: { talk: { transcription: { provider: "media-understanding" } } },
+    };
+    const options: TalkMutationHarnessOptions = {
+      configSnapshot: snapshot,
+      modelAuthStatus: { ts: 1, providers: [] },
+      schema: {
+        properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+      },
+      catalogRequest: (_, catalog) => ({
+        ...catalog,
+        transcription: {
+          source: "media-understanding",
+          ready: true,
+          activeProvider: "openai",
+          keyOwnerAgentId: "main",
+          providers: [],
+          streamingProviders: [
+            { id: "deepgram", label: "Deepgram", configured: false, authRoute: "api-key" },
+          ],
+        },
+      }),
+    };
+    const { page } = await readyTalk(options);
+    const select = (provider: string) => {
+      page.configObject = { talk: { realtime: { mode: "stt-tts" }, transcription: { provider } } };
+      flush();
+    };
+    const picker = () =>
+      [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find((row) =>
+        row.params.options.some((item) => item.value === "media-understanding"),
+      );
+    select("");
+    expect(picker()?.params.options[0]?.description).toBe(
+      t("talkPage.transcription.automaticHint"),
+    );
+    select("deepgram");
+    await waitForSolid(() =>
+      expect(picker()?.params.options[0]?.description).toBe(
+        t("talkPage.transcription.setupFailed"),
+      ),
+    );
+    options.modelAuthStatus = {
+      ts: 2,
+      providers: [],
+      providerCapabilities: [
+        { provider: "deepgram", quickApiKeySetup: true, apiKeySupported: true },
+      ],
+    };
+    picker()?.closest(".settings-row")?.querySelector<HTMLButtonElement>("button.btn")?.click();
+    await waitForSolid(() =>
+      expect(picker()?.params.options[0]?.description).toBe(t("talkPage.transcription.checkKey")),
+    );
+  });
+
   it.each(["deepgram", undefined])(
     "explains unavailable automatic dictation (%s)",
     async (activeProvider) => {
@@ -1225,6 +1282,7 @@ describe("Talk settings page revamp", () => {
       properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
     };
     const { page, runtimeConfig } = await readyTalk({
+      modelAuthStatus: { ts: 1, providers: [], providerCapabilities: [] },
       schema,
       catalogRequest: (_index, catalog) => ({
         ...catalog,

@@ -62,6 +62,7 @@ type TranscriptionProps = {
   configObject: Record<string, unknown>;
   catalog: TalkTranscriptionCatalog | "loading" | "unavailable" | { failed: unknown };
   modelCapabilities?: ModelAuthStatusResult["providerCapabilities"];
+  retrySetup?: () => void;
   configBusy: boolean;
   showTalkRows: boolean;
   showVoiceNotes: boolean;
@@ -75,7 +76,7 @@ type TranscriptionOption = {
   label: string;
   description: string;
   badgeText?: string;
-  setup?: "plugins" | "models";
+  setup?: "plugins" | "models" | "retry";
   setupProvider?: string;
   ready?: boolean;
 };
@@ -84,6 +85,8 @@ function transcriptionOptions(
   catalog: TalkTranscriptionCatalog | undefined,
   saved: string,
   modelCapabilities: ModelAuthStatusResult["providerCapabilities"],
+  setupFailed: boolean,
+  clearedOverride: boolean,
 ): TranscriptionOption[] {
   const hasKeyOwner = Boolean(catalog?.keyOwnerAgentId);
   const media = catalog?.source === MEDIA_UNDERSTANDING;
@@ -142,7 +145,17 @@ function transcriptionOptions(
       const capability = providerCapability(modelCapabilities, provider.id);
       const hasLogin = Boolean(capability?.loginOptions?.length);
       const quickKey = Boolean(capability?.quickApiKeySetup);
-      if (provider.authRoute === "api-key" || provider.apiKeyRequired) {
+      if (
+        !modelCapabilities &&
+        (!provider.local || provider.authRoute === "api-key" || provider.apiKeyRequired)
+      ) {
+        option.description = t(
+          setupFailed
+            ? "talkPage.transcription.setupFailed"
+            : "talkPage.transcription.checkingSetup",
+        );
+        option.setup = setupFailed ? "retry" : undefined;
+      } else if (provider.authRoute === "api-key" || provider.apiKeyRequired) {
         option.description = t(
           quickKey && !hasKeyOwner
             ? "talkPage.transcription.noKeyOwner"
@@ -169,9 +182,9 @@ function transcriptionOptions(
     }
     choices.push(option);
   }
-  if (!selected && media) {
+  if (!selected && !clearedOverride && media) {
     automatic.description = voiceNotesDescription;
-  } else if (!selected && catalog?.source && catalog.source !== "talk") {
+  } else if (!selected && !clearedOverride && catalog?.source && catalog.source !== "talk") {
     const active = choices.find((choice) => choice.value === catalog.activeProvider);
     if (catalog.ready === false) {
       automatic.description = catalog.activeProvider
@@ -204,15 +217,22 @@ function TalkProviderPicker(props: {
   configObject: Record<string, unknown>;
   disabled: boolean;
   modelCapabilities?: ModelAuthStatusResult["providerCapabilities"];
+  retrySetup?: () => void;
 }) {
   const context = useApplication();
   const loaded = () => loadedCatalog(props.catalog);
-  const value = () =>
-    readTrimmedString(readRecord(readRecord(props.configObject.talk)?.transcription)?.provider) ??
+  const providerId = (config: unknown) =>
+    readTrimmedString(readRecord(readRecord(readRecord(config)?.talk)?.transcription)?.provider) ??
     "";
   const keyOwner = () => loaded()?.keyOwnerAgentId;
   const options = createMemo(() =>
-    transcriptionOptions(loaded(), value(), props.modelCapabilities),
+    transcriptionOptions(
+      loaded(),
+      providerId(props.configObject),
+      props.modelCapabilities,
+      Boolean(props.retrySetup),
+      Boolean(providerId(context.runtimeConfig.state.configSnapshot?.config)),
+    ),
   );
   const selected = () => options()[0]!;
   const changeProvider = (next: string) => {
@@ -256,7 +276,9 @@ function TalkProviderPicker(props: {
                   class="btn"
                   disabled={props.disabled}
                   onClick={() => {
-                    if (setup() === "models") {
+                    if (setup() === "retry") {
+                      props.retrySetup?.();
+                    } else if (setup() === "models") {
                       navigateToModelProvider(
                         context,
                         keyOwner() ?? null,
@@ -271,9 +293,11 @@ function TalkProviderPicker(props: {
                   }}
                 >
                   {t(
-                    setup() === "models"
-                      ? "talkPage.transcription.openModels"
-                      : "talkPage.transcription.openPlugins",
+                    setup() === "retry"
+                      ? "talkPage.transcription.retrySetup"
+                      : setup() === "models"
+                        ? "talkPage.transcription.openModels"
+                        : "talkPage.transcription.openPlugins",
                   )}
                 </button>
               )}
@@ -507,6 +531,7 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
         >
           <TalkProviderPicker
             modelCapabilities={props.modelCapabilities}
+            retrySetup={props.retrySetup}
             catalog={props.catalog}
             configObject={props.configObject}
             disabled={props.configBusy}
