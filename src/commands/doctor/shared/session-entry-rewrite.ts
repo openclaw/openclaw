@@ -98,6 +98,7 @@ export async function scanDoctorSessionEntryRecords(
   visit: (record: { sessionKey: string; entry: Record<string, unknown> }) => void,
   expectedIdentity: DatabaseFileIdentity,
   visitStartupRow?: (row: StartupSessionRow, database: Pick<OpenClawAgentDatabase, "db">) => void,
+  readDatabase = withOpenClawAgentDatabaseReadOnly,
 ): Promise<void> {
   const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
   const databaseOptions = toDatabaseOptions(resolved);
@@ -114,12 +115,10 @@ export async function scanDoctorSessionEntryRecords(
       expectedIdentity.birthtime,
     );
   };
-  const readDatabase = captured
-    ? withFreshOpenClawAgentDatabaseReadOnly
-    : withOpenClawAgentDatabaseReadOnly;
+  const openReadOnly = captured ? withFreshOpenClawAgentDatabaseReadOnly : readDatabase;
   const scan = (options: typeof databaseOptions, identity: DatabaseFileIdentity) =>
     withEngineStoreAdmission(() =>
-      readDatabase((database) => {
+      openReadOnly((database) => {
         assertOpenClawAgentDatabaseIdentity(database, identity);
         const legacyState = isPostgresSqlConnection(database.db)
           ? /* kysely-allow-raw: native JSON filtering bounds parsing; JSON.parse owns duplicate-key precedence. */ sql<boolean>`CASE WHEN entry_json IS JSON OBJECT THEN EXISTS (
@@ -272,6 +271,7 @@ function readUncountedCutWindow(
 async function readStartupSessionRepairs(
   scope: DoctorSessionScanScope,
   expectedIdentity: DatabaseFileIdentity,
+  readDatabase?: typeof withOpenClawAgentDatabaseReadOnly,
 ) {
   const runKeys = new Set<string>();
   const cutKeys = new Set<string>();
@@ -315,6 +315,7 @@ async function readStartupSessionRepairs(
         cutKeys.add(row.session_key);
       }
     },
+    readDatabase,
   );
   return { runKeys, cutKeys, tombstones, warnings, terminalUnmatched, embeddedAcpSessionKey };
 }
@@ -325,6 +326,7 @@ export const startupSessionReadOperations: StartupSessionReadHandlers = {
     const plan = await readStartupSessionRepairs(
       { agentId: input.agentId, env: context.env, storePath: context.path },
       input.expectedIdentity,
+      withFreshOpenClawAgentDatabaseReadOnly,
     );
     context.assertCurrent();
     return plan;
