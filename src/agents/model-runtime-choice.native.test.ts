@@ -349,7 +349,7 @@ it("reports signed-out Claude CLI and admits an explicit selection immediately a
   expect(selection).toEqual({
     kind: "unavailable",
     message:
-      "A runtime is not available for anthropic/claude-fixture: sign-in needed. If Claude Code is signed out, run claude auth login on the Gateway host, or choose another model.",
+      "A runtime is not available for anthropic/claude-fixture: sign-in needed. If Claude Code is signed out, reconnect Claude in Settings → Models, or choose another model.",
   });
   Object.assign(owner, {
     recheckNativeLogin: (options?: { force?: boolean }) => {

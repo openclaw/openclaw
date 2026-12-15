@@ -19,6 +19,7 @@ import {
 import { upsertAuthProfileWithLockOrThrow } from "openclaw/plugin-sdk/provider-auth-api-key";
 import { applyProviderDefaultModel } from "openclaw/plugin-sdk/provider-setup";
 import * as claudeCliAuth from "./cli-auth-seam.js";
+import { claudeLoginInstructions } from "./cli-command.js";
 import { buildAnthropicCliMigrationResult } from "./cli-migration.js";
 
 const PROVIDER_ID = "anthropic";
@@ -271,11 +272,12 @@ export async function runAnthropicCliMigration(
 ): Promise<ReturnType<typeof buildAnthropicCliMigrationResult>> {
   const authStatus = await claudeCliAuth.probeClaudeCliAuthStatus({ env: ctx.env ?? process.env });
   if (authStatus.status !== "available") {
+    const { setup, login } = claudeLoginInstructions(ctx.env ?? process.env);
     const error =
       authStatus.status === "missing"
         ? [
             "Claude CLI is not authenticated on this host.",
-            `Run ${formatCliCommand("claude auth login")} first, then re-run this setup.`,
+            `${setup}Run ${login} first, then re-run this setup.`,
           ]
         : authStatus.status === "not-installed"
           ? [

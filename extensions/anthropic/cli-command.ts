@@ -17,3 +17,20 @@ export function resolveClaudeCommand(env: NodeJS.ProcessEnv = process.env) {
   const { launcher } = claudeInstallLocation(env);
   return executableFileExistsSync(launcher, process.platform) ? launcher : CLAUDE_CLI_COMMAND;
 }
+
+export function claudeLoginInstructions(env: NodeJS.ProcessEnv) {
+  const command = resolveClaudeCommand(env);
+  const login =
+    command === "claude"
+      ? "claude auth login"
+      : process.platform === "win32"
+        ? String.raw`& "$HOME\.openclaw\tools\claude-code\claude.cmd" auth login`
+        : "~/.openclaw/tools/claude-code/bin/claude auth login";
+  const directories = ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"]
+    .filter((key) => env[key] !== undefined)
+    .map((key) => `${key}: ${JSON.stringify(env[key])}`);
+  const setup = directories.length
+    ? `Match the Gateway’s environment in your terminal (${directories.join("; ")}). `
+    : "";
+  return { setup, login };
+}

@@ -1,5 +1,5 @@
 export const CLAUDE_CLI_SETUP_GUIDANCE =
-  "If Claude Code is signed out, run claude auth login on the Gateway host, or choose another model.";
+  "If Claude Code is signed out, reconnect Claude in Settings → Models, or choose another model.";
 
 export function resolveModelRuntimeRoute(
   provider: string,

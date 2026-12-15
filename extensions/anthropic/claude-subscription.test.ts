@@ -8,6 +8,7 @@ import {
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/provider-auth";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { expect, it, vi } from "vitest";
+import { runAnthropicCliMigration } from "./auth.runtime.js";
 import { normalizeClaudeBackendConfig } from "./cli-shared.js";
 import { buildAnthropicProvider } from "./register.runtime.js";
 
@@ -96,6 +97,10 @@ esac
       await expect(method.runGuided(ctx)).rejects.toThrow(/account changed/);
       await fs.writeFile(login, "redacted\n");
       await expect(method.runGuided(ctx)).rejects.toThrow(/supported subscription plan/);
+      await fs.unlink(login);
+      await expect(runAnthropicCliMigration(ctx)).rejects.toThrow(
+        /CLAUDE_CONFIG_DIR.*CLAUDE_SECURESTORAGE_CONFIG_DIR.*~\/\.openclaw\/tools\/claude-code\/bin\/claude auth login/,
+      );
       vi.stubEnv("HOME", home);
       vi.stubEnv("PATH", home);
       try {

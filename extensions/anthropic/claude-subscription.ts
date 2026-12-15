@@ -14,7 +14,7 @@ import {
   signInToLocalClaudeCode,
   verifiedClaudeSubscription,
 } from "./cli-auth-seam.js";
-import { claudeInstallLocation, resolveClaudeCommand } from "./cli-command.js";
+import { claudeInstallLocation, claudeLoginInstructions } from "./cli-command.js";
 import { CLAUDE_CLI_BACKEND_ID, CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_REF } from "./cli-constants.js";
 
 const packageName = "@anthropic-ai/claude-code";
@@ -137,19 +137,7 @@ export async function connectClaudeSubscription(
       }
     }
     if (status.status === "missing") {
-      const command = resolveClaudeCommand(env);
-      const login =
-        command === "claude"
-          ? "claude auth login"
-          : process.platform === "win32"
-            ? String.raw`& "$HOME\.openclaw\tools\claude-code\claude.cmd" auth login`
-            : "~/.openclaw/tools/claude-code/bin/claude auth login";
-      const directories = ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"]
-        .filter((key) => env[key] !== undefined)
-        .map((key) => `${key}: ${JSON.stringify(env[key])}`);
-      const setup = directories.length
-        ? `Match the Gateway’s environment in your terminal (${directories.join("; ")}). `
-        : "";
+      const { setup, login } = claudeLoginInstructions(env);
       const recovery = `${setup}Run ${login} as the Gateway user on ${host}, follow Claude Code’s browser instructions in that terminal, then retry. Do not paste codes into OpenClaw.`;
       if (process.platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY) {
         throw new Error(`Claude Code is signed out and no desktop display was found. ${recovery}`);
