@@ -43,7 +43,7 @@ import {
   findLiveSiblingManagedGatewayForSlot,
   hasKnownServingBuild,
 } from "../../update/serving-release.js";
-import { readTrial, resolvePrefix } from "../../update/store.js";
+import { activeTrialUpdateFailure, readTrial, resolvePrefix } from "../../update/store.js";
 import { gitTargetIsCurrent } from "../../update/target.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -152,8 +152,16 @@ export async function previewUpdateCommand(params: {
       const slot = path.join(prefix, "openclaw");
       const selectedSlot = readPackageReleaseSlotSync(slot);
       if (selectedSlot) {
-        if (target.updateInstallKind === "git" && !target.switchToGit && preflight.gitTargetSha) {
-          const trial = await readTrial(prefix);
+        const trial = await readTrial(prefix);
+        const trialFailure = activeTrialUpdateFailure(trial);
+        if (trialFailure) {
+          preflight.preflightFailures.push(trialFailure);
+          preflight.preflightNotes.push(`Would refuse update: ${trialFailure.message}`);
+        } else if (
+          target.updateInstallKind === "git" &&
+          !target.switchToGit &&
+          preflight.gitTargetSha
+        ) {
           const serving = await captureServingRelease({
             runningRoot: pinnedServing?.root ?? target.root,
             runningVersion: pinnedServing?.version ?? target.currentVersion ?? VERSION,
@@ -176,7 +184,7 @@ export async function previewUpdateCommand(params: {
             currentGitVersion = serving.version;
           }
         }
-        if (currentGitVersion === undefined) {
+        if (preflight.preflightFailures.length === 0 && currentGitVersion === undefined) {
           const conflict = await findLiveSiblingManagedGatewayForSlot({
             slot,
             resolvedRoot: selectedSlot.releaseRoot,

@@ -135,7 +135,7 @@ export async function inspectGatewayArtifactConsumer(params: {
   return `Git update is continuing in ${packageRoot ?? params.roots.join(", ")} while a Gateway${owner ? ` (PID ${owner.pid})` : " owner"} is live or its persisted ownership cannot be verified. The Gateway keeps running the previous runtime and may fail to load lazily loaded chunks until restarted. After the update, restart it through its actual service manager, or press Ctrl+C in its original terminal and rerun the original Gateway command.`;
 }
 
-export function createSelectedManagedGatewayConsumer(params: {
+function createSelectedManagedGatewayConsumer(params: {
   before?: PreManagedServiceStop;
   selectedState?: GatewayServiceState;
   timeoutMs: number;
@@ -205,16 +205,11 @@ export function createSelectedManagedGatewayConsumer(params: {
       ) {
         return true;
       }
-      selectedState ??= await readManagedGatewayBindingState(
+      selectedState ??= await readManagedGatewayConsumerState(
         { env: before.serviceEnv },
-        { timeoutMs: params.timeoutMs },
-      ).catch((error: unknown) => {
-        if (hasCommandProcessCleanupError(error)) {
-          throw error;
-        }
-        return undefined;
-      });
-      params.assertCurrent?.();
+        params.timeoutMs,
+        params.assertCurrent,
+      );
       const normalize = (value: string) => path.win32.normalize(value).toLowerCase();
       if (
         !selectedState?.command?.startupEntryPaths?.some(
@@ -256,6 +251,94 @@ export function createSelectedManagedGatewayConsumer(params: {
   };
 }
 
+async function readManagedGatewayConsumerState(
+  binding: ManagedGatewayBinding,
+  timeoutMs?: number,
+  assertCurrent?: () => void,
+) {
+  const state = await readManagedGatewayBindingState(binding, { timeoutMs }).catch(
+    (error: unknown) => {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
+      return undefined;
+    },
+  );
+  assertCurrent?.();
+  return state;
+}
+
+export async function findLiveManagedGatewayConsumer(params: {
+  env: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  selection: { before?: PreManagedServiceStop } | { root: string };
+  allowMatchingPid: boolean;
+  overlaps: (state: GatewayServiceState) => Promise<boolean>;
+  assertCurrent?: () => void;
+}): Promise<
+  | {
+      binding: ManagedGatewayBinding;
+      state: Awaited<ReturnType<typeof readManagedGatewayBindingState>>;
+    }
+  | undefined
+> {
+  const bindings = await discoverManagedGatewayBindings(params.env);
+  params.assertCurrent?.();
+  if (bindings.length === 0) {
+    return undefined;
+  }
+  let before = "before" in params.selection ? params.selection.before : undefined;
+  let selectedState: GatewayServiceState | undefined;
+  if ("root" in params.selection) {
+    selectedState = await readManagedGatewayConsumerState(
+      { env: params.env },
+      params.timeoutMs,
+      params.assertCurrent,
+    );
+    if (selectedState && isGatewayServiceStateLive(selectedState)) {
+      before = {
+        serviceEnv: selectedState.env,
+        servicePid: selectedState.runtime?.pid,
+        serviceManagerUid: observedSystemdManagerUid(selectedState),
+        serviceUpdateVerdict: await inspectManagedGatewayServiceIdentity({
+          state: selectedState,
+          root: params.selection.root,
+          retainedCommand: true,
+        }),
+        running: true,
+        stopped: false,
+        inspected: true,
+        runtimeInspected: true,
+      };
+      params.assertCurrent?.();
+    }
+  }
+  const selectedConsumer = createSelectedManagedGatewayConsumer({
+    before,
+    selectedState,
+    timeoutMs: params.timeoutMs ?? 10_000,
+    allowMatchingPid: params.allowMatchingPid,
+    assertCurrent: params.assertCurrent,
+  });
+  for (const binding of bindings) {
+    const state = await readManagedGatewayConsumerState(
+      binding,
+      params.timeoutMs,
+      params.assertCurrent,
+    );
+    if (!state || !isGatewayServiceStateLive(state)) {
+      continue;
+    }
+    const overlaps = await params.overlaps(state);
+    params.assertCurrent?.();
+    if (overlaps && !(await selectedConsumer(binding, state))) {
+      return { binding, state };
+    }
+  }
+  params.assertCurrent?.();
+  return undefined;
+}
+
 export async function assertManagedGatewayArtifactPublication(params: {
   roots: readonly string[];
   env: NodeJS.ProcessEnv;
@@ -290,66 +373,53 @@ export async function assertManagedGatewayArtifactPublication(params: {
     params.updateInstallKind === "git" && params.phase !== "before-stop" && params.roots.length > 0
       ? await inspectGatewayArtifactConsumer(params)
       : undefined;
-  const bindings = await discoverManagedGatewayBindings(params.env);
-  params.assertCurrent();
-  const readBinding = async (binding: ManagedGatewayBinding) => {
-    const state = await readManagedGatewayBindingState(binding, {
-      timeoutMs: params.timeoutMs,
-    }).catch((error: unknown) => {
-      if (hasCommandProcessCleanupError(error)) {
-        throw error;
-      }
-      return undefined;
-    });
-    params.assertCurrent();
-    return state;
-  };
   const before =
     params.phase === "before-stop" || (params.updateInstallKind !== "git" && !params.shouldRestart)
       ? serving
       : undefined;
-  const selectedConsumer = createSelectedManagedGatewayConsumer({
-    before,
+  const consumer = await findLiveManagedGatewayConsumer({
+    env: params.env,
     timeoutMs: params.timeoutMs,
+    selection: { before },
     allowMatchingPid: params.phase === "before-stop" && params.shouldRestart,
     assertCurrent: params.assertCurrent,
-  });
-  for (const binding of bindings) {
-    const state = await readBinding(binding);
-    if (!state || !isGatewayServiceStateLive(state)) {
-      continue;
-    }
-    for (const root of params.roots) {
-      const overlaps = await (
-        params.inspectOverlap ?? gatewayServiceCommandOverlapsPhysicalInstallation
-      )(root, state.command);
-      params.assertCurrent();
-      if (overlaps !== true || (await selectedConsumer(binding, state))) {
-        continue;
+    overlaps: async (state) => {
+      for (const root of params.roots) {
+        const overlaps = await (
+          params.inspectOverlap ?? gatewayServiceCommandOverlapsPhysicalInstallation
+        )(root, state.command);
+        params.assertCurrent();
+        if (overlaps === true) {
+          return true;
+        }
       }
-      const name =
-        state.command?.environment?.OPENCLAW_PROFILE?.trim() ||
-        state.env.OPENCLAW_PROFILE?.trim() ||
-        (state.launchAgent
-          ? path.posix.basename(state.launchAgent.target)
-          : binding.windowsStartupEntry
-            ? path.win32.parse(binding.windowsStartupEntry).name
-            : process.platform === "win32"
-              ? path.win32.basename(resolveTaskName(binding.env))
-              : (state.runtime?.systemd?.unit ??
-                binding.systemdReadTarget?.unitName ??
-                resolveSystemdServiceName(binding.env)));
-      const message = `Gateway ${JSON.stringify(name)} still uses this installation.`;
-      const nextAction = "Stop that Gateway, retry the update, then start it again.";
-      throw new UpdatePreMutationError("runtime-artifact-publication", `${message} ${nextAction}`, {
-        nextAction,
-        failureFacts: [message, nextAction].map((detail) => ({
-          check: "shared-install-gateway",
-          code: "runtime-artifact-publication",
-          message: detail,
-        })),
-      });
-    }
+      return false;
+    },
+  });
+  if (consumer) {
+    const { binding, state } = consumer;
+    const name =
+      state.command?.environment?.OPENCLAW_PROFILE?.trim() ||
+      state.env.OPENCLAW_PROFILE?.trim() ||
+      (state.launchAgent
+        ? path.posix.basename(state.launchAgent.target)
+        : binding.windowsStartupEntry
+          ? path.win32.parse(binding.windowsStartupEntry).name
+          : process.platform === "win32"
+            ? path.win32.basename(resolveTaskName(binding.env))
+            : (state.runtime?.systemd?.unit ??
+              binding.systemdReadTarget?.unitName ??
+              resolveSystemdServiceName(binding.env)));
+    const message = `Gateway ${JSON.stringify(name)} still uses this installation.`;
+    const nextAction = "Stop that Gateway, retry the update, then start it again.";
+    throw new UpdatePreMutationError("runtime-artifact-publication", `${message} ${nextAction}`, {
+      nextAction,
+      failureFacts: [message, nextAction].map((detail) => ({
+        check: "shared-install-gateway",
+        code: "runtime-artifact-publication",
+        message: detail,
+      })),
+    });
   }
   params.assertCurrent();
   return warning;

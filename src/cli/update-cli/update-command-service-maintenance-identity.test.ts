@@ -23,6 +23,7 @@ import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import * as nativeExec from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { findLiveSiblingManagedGatewayForSlot } from "../../update/serving-release.js";
 import { updateResult } from "./update-command-maintenance-fixtures.test-support.js";
 import { withUpdateInProgressEnv } from "./update-command-service-env.js";
 import {
@@ -584,36 +585,45 @@ describe("service fingerprint", () => {
       }),
   );
 
-  it.each(["unjoined native read", "authority revoked during read"])(
-    "preserves the update fence after %s",
-    (scenario) =>
-      withServiceHome(async (home) => {
-        mockProcessPlatform("linux");
-        const env = { HOME: home };
-        let revoked = false;
-        const failure =
-          scenario === "unjoined native read"
-            ? new CommandProcessCleanupError()
-            : new Error("Original update authority was revoked");
-        vi.spyOn(gatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([{ env }]);
-        vi.spyOn(gatewayService, "readGatewayServiceState").mockImplementation(async () => {
-          await Promise.resolve();
-          if (scenario === "unjoined native read") {
-            throw failure;
-          }
-          revoked = true;
-          throw new Error("Ordinary inspection unavailable");
-        });
-        await expect(
-          publish(env, {
-            assertCurrent: () => {
-              if (revoked) {
-                throw failure;
-              }
-            },
-          }),
-        ).rejects.toBe(failure);
-      }),
+  it.each([
+    { scenario: "unjoined native read", prepared: false },
+    { scenario: "authority revoked during read", prepared: false },
+    { scenario: "unjoined native read", prepared: true },
+  ])("preserves the update fence after $scenario (prepared=$prepared)", ({ scenario, prepared }) =>
+    withServiceHome(async (home) => {
+      mockProcessPlatform("linux");
+      const env = { HOME: home };
+      let revoked = false;
+      const failure =
+        scenario === "unjoined native read"
+          ? new CommandProcessCleanupError()
+          : new Error("Original update authority was revoked");
+      vi.spyOn(gatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([{ env }]);
+      vi.spyOn(gatewayService, "readGatewayServiceState").mockImplementation(async () => {
+        await Promise.resolve();
+        if (scenario === "unjoined native read") {
+          throw failure;
+        }
+        revoked = true;
+        throw new Error("Ordinary inspection unavailable");
+      });
+      await expect(
+        prepared
+          ? findLiveSiblingManagedGatewayForSlot({
+              env,
+              prefix: home,
+              slot: path.join(home, "openclaw"),
+              resolvedRoot: root,
+            })
+          : publish(env, {
+              assertCurrent: () => {
+                if (revoked) {
+                  throw failure;
+                }
+              },
+            }),
+      ).rejects.toBe(failure);
+    }),
   );
 
   it("retains uncertain native plist cleanup through publication inventory", () =>

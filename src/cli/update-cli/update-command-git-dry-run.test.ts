@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createTestConfigSnapshot } from "../../commands/test-runtime-config-helpers.js";
 import * as managedGatewayBindings from "../../daemon/managed-gateway-bindings.js";
+import * as gatewayService from "../../daemon/service.js";
+import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import * as processExec from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -111,9 +113,26 @@ it.each([
   { current: true, unknownServing: false },
   { current: false, unknownServing: false },
   { current: false, unknownServing: true },
-])(
-  "previews a managed Git tag with a live sibling (current=$current, unknown=$unknownServing)",
-  async ({ current, unknownServing }) => {
+  { current: true, phase: "pending" },
+  { current: true, phase: "rolled-back" },
+  { current: true, phase: "committed" },
+  { current: false, phase: "trial" },
+  { current: false, phase: "restoring" },
+  { current: false, phase: "trial", json: false },
+  { current: false, phase: "restoring", json: false },
+] as const)(
+  "previews a managed Git tag with a live sibling (%j)",
+  async ({
+    current,
+    unknownServing = false,
+    phase,
+    json = true,
+  }: {
+    current: boolean;
+    unknownServing?: boolean;
+    phase?: updateStore.Trial["phase"];
+    json?: boolean;
+  }) => {
     const home = tempDirs.make("git-sibling-preview-");
     const { checkout, source } = createGitFixture(home);
     const servingSha = git(checkout, "rev-parse", "HEAD");
@@ -136,6 +155,40 @@ it.each([
     fs.writeFileSync(path.join(serving, "openclaw.mjs"), "");
     await updateStore.switchLink(path.relative(prefix, serving), prefix);
     const slot = path.join(prefix, "openclaw");
+    const active = phase === "trial" || phase === "restoring";
+    if (phase) {
+      const candidate = path.join(prefix, "releases", "candidate", "openclaw");
+      fs.mkdirSync(path.dirname(candidate), { recursive: true });
+      const candidateSha = git(checkout, "rev-parse", "v2026.9.2");
+      git(checkout, "worktree", "add", "--detach", candidate, candidateSha);
+      fs.mkdirSync(path.join(candidate, "dist"));
+      fs.writeFileSync(
+        path.join(candidate, "dist", "build-info.json"),
+        JSON.stringify({ commit: candidateSha }),
+      );
+      fs.writeFileSync(path.join(candidate, "openclaw.mjs"), "");
+      await updateStore.writeTrial(
+        {
+          v: 2,
+          runId: "existing-trial",
+          phase,
+          previous: path.relative(prefix, serving),
+          target: path.relative(prefix, candidate),
+          version: "2026.9.2",
+          createdAt: 1,
+          attempts: 1,
+        },
+        prefix,
+      );
+      if (active || phase === "committed") {
+        await updateStore.switchLink(path.relative(prefix, candidate), prefix);
+      }
+    }
+    const trialFile = path.join(prefix, "releases", ".trial");
+    const trialBytes = phase ? fs.readFileSync(trialFile, "utf8") : undefined;
+    const releases = fs.readdirSync(path.join(prefix, "releases"));
+    const native = createMockGatewayService();
+    vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(native);
     const selection = fs.readlinkSync(slot);
     const refs = git(checkout, "show-ref");
     vi.spyOn(databaseContexts, "inspectUpdateDatabaseContexts").mockResolvedValue({
@@ -178,7 +231,9 @@ it.each([
     );
     const staging = vi.spyOn(updateStore, "allocateStaging");
     const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-    const tag = current || unknownServing ? "v2026.9.1" : "v2026.9.2";
+    const selectedVersion = phase === "committed" ? "2026.9.2" : "2026.9.1";
+    const tag = current || unknownServing ? `v${selectedVersion}` : "v2026.9.2";
+    const textOutput = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     if (unknownServing) {
       vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
         root: fs.realpathSync(serving),
@@ -187,7 +242,7 @@ it.each([
     }
     await previewUpdateCommand({
       runId: "git-sibling-preview",
-      opts: { dryRun: true, json: true, tag },
+      opts: { dryRun: true, json, tag },
       updateStepTimeoutMs: 10_000,
       target: {
         root: slot,
@@ -236,11 +291,29 @@ it.each([
       actions: string[];
       currentVersion: string | null;
     };
-    if (current) {
+    if (active) {
+      if (json) {
+        expect(preview).toMatchObject({
+          failures: [
+            {
+              reason: "update-running",
+              message:
+                "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
+            },
+          ],
+        });
+      } else {
+        const text = textOutput.mock.calls.flat().join("\n");
+        expect(text).toContain("Update dry-run");
+        expect(text).toContain("Another update is switching releases.");
+        expect(text).not.toContain("Repair the release selection");
+      }
+      expect(discover).not.toHaveBeenCalled();
+    } else if (current) {
       expect(preview.failures).toBeUndefined();
-      expect(preview.currentVersion).toBe("2026.9.1");
+      expect(preview.currentVersion).toBe(selectedVersion);
       expect(preview.actions).toContain(
-        "Core 2026.9.1 is already current; check for plugin updates on the serving release",
+        `Core ${selectedVersion} is already current; check for plugin updates on the serving release`,
       );
       expect(preview.actions).toContain("Restart the running Gateway only if plugins change");
       expect(discover).not.toHaveBeenCalled();
@@ -253,7 +326,13 @@ it.each([
     expect(staging).not.toHaveBeenCalled();
     expect(fs.readlinkSync(slot)).toBe(selection);
     expect(git(checkout, "show-ref")).toBe(refs);
-    expect(fs.readdirSync(path.join(prefix, "releases"))).toEqual(["serving"]);
+    expect(fs.readdirSync(path.join(prefix, "releases"))).toEqual(releases);
+    if (phase) {
+      expect(fs.readFileSync(trialFile, "utf8")).toBe(trialBytes);
+    }
+    for (const method of ["stage", "install", "uninstall", "start", "stop", "restart"] as const) {
+      expect(native[method]).not.toHaveBeenCalled();
+    }
   },
 );
 

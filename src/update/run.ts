@@ -79,6 +79,7 @@ import {
 } from "./serving-release.js";
 import {
   acquireUpdateLock,
+  activeTrialUpdateFailure,
   allocateStaging,
   createTrialPending,
   hasReleaseUpdateOwner,
@@ -219,11 +220,9 @@ export async function prepareUpdate(params: {
     }
     try {
       const trial = await readTrial(prefix);
-      if (trial?.phase === "trial" || trial?.phase === "restoring") {
-        return await fail(
-          "update-running",
-          "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
-        );
+      const trialFailure = activeTrialUpdateFailure(trial);
+      if (trialFailure) {
+        return await fail(trialFailure.reason, trialFailure.message);
       }
       supersededTrial = trial?.phase === "pending" ? trial : undefined;
       const superseded = supersededTrial?.runId;

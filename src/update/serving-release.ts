@@ -1,22 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import {
-  inspectManagedGatewayServiceIdentity,
-  observedSystemdManagerUid,
-} from "../cli/update-cli/update-command-service-plan.js";
-import { createSelectedManagedGatewayConsumer } from "../cli/update-cli/update-command-service-revalidation.js";
-import {
-  describeManagedGatewayBinding,
-  discoverManagedGatewayBindings,
-  readManagedGatewayBindingState,
-  type ManagedGatewayBinding,
-} from "../daemon/managed-gateway-bindings.js";
+import { findLiveManagedGatewayConsumer } from "../cli/update-cli/update-command-service-revalidation.js";
+import { describeManagedGatewayBinding } from "../daemon/managed-gateway-bindings.js";
 import {
   gatewayServiceCommandOverlapsPhysicalInstallation,
   summarizeGatewayServiceLayout,
 } from "../daemon/service-layout.js";
-import { isGatewayServiceStateLive } from "../daemon/service-runtime.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -27,7 +17,6 @@ import {
 import { isPathInside, normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
 import type { UpdateFailureFact } from "../infra/update-failure-facts.js";
 import { readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
-import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -235,60 +224,24 @@ export async function findLiveSiblingManagedGatewayForSlot(params: {
   env: NodeJS.ProcessEnv;
   timeoutMs?: number;
 }): Promise<LiveSiblingManagedGatewayConflict | undefined> {
-  const bindings = await discoverManagedGatewayBindings(params.env);
-  if (bindings.length === 0) {
-    return undefined;
-  }
   const launcher = path.join(params.prefix, "openclaw-launcher.mjs");
   const launcherReal = await fs.realpath(launcher).catch(() => undefined);
-  const readBinding = (binding: ManagedGatewayBinding) =>
-    readManagedGatewayBindingState(binding, { timeoutMs: params.timeoutMs }).catch(
-      (error: unknown) => {
-        if (hasCommandProcessCleanupError(error)) {
-          throw error;
-        }
-        return undefined;
-      },
-    );
-  const selected = await readBinding({ env: params.env });
-  const selectedConsumer = createSelectedManagedGatewayConsumer({
-    ...(selected && isGatewayServiceStateLive(selected)
-      ? {
-          before: {
-            serviceEnv: selected.env,
-            servicePid: selected.runtime?.pid,
-            serviceManagerUid: observedSystemdManagerUid(selected),
-            serviceUpdateVerdict: await inspectManagedGatewayServiceIdentity({
-              state: selected,
-              root: params.resolvedRoot ?? params.slot,
-              retainedCommand: true,
-            }),
-            running: true,
-            stopped: false,
-            inspected: true,
-            runtimeInspected: true,
-          },
-          selectedState: selected,
-        }
-      : {}),
-    timeoutMs: params.timeoutMs ?? 10_000,
+  const consumer = await findLiveManagedGatewayConsumer({
+    env: params.env,
+    timeoutMs: params.timeoutMs,
+    selection: { root: params.resolvedRoot ?? params.slot },
     allowMatchingPid: true,
+    overlaps: (state) =>
+      managedGatewayOverlapsSlot({
+        slot: params.slot,
+        resolvedRoot: params.resolvedRoot,
+        launcher,
+        launcherReal,
+        command: state.command,
+      }),
   });
-  for (const binding of bindings) {
-    const state = await readBinding(binding);
-    if (!state || !isGatewayServiceStateLive(state)) {
-      continue;
-    }
-    const overlaps = await managedGatewayOverlapsSlot({
-      slot: params.slot,
-      resolvedRoot: params.resolvedRoot,
-      launcher,
-      launcherReal,
-      command: state.command,
-    });
-    if (!overlaps || (await selectedConsumer(binding, state))) {
-      continue;
-    }
+  if (consumer) {
+    const { binding, state } = consumer;
     const description = describeManagedGatewayBinding(binding, state);
     const message = `${description} still uses this installation.`;
     const nextAction = "Stop that Gateway, retry the update, then start it again.";
