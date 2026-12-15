@@ -11,7 +11,6 @@ import { updateCronRuntimeRow } from "./row-codec.js";
 import { parseCronScheduledRunId } from "./run-request-id.js";
 import { getCronStoreKysely } from "./schema.js";
 
-/** Persist confirmed legacy occurrences inside the caller’s startup or job-edit transaction. */
 export function restoreLegacyTimedEnds(
   db: EngineConnection,
   storeKey: string,
@@ -40,7 +39,6 @@ export function restoreLegacyTimedEnds(
   if (!candidates.size || !tableExists(db, "cron_run_receipts") || !tableExists(db, "task_runs")) {
     return false;
   }
-  // Terminal receipt history is bounded per job. A later manual run does not replace a scheduled end.
   const receipts = executeSqliteQuerySync(
     db,
     getCronStoreKysely(db)
@@ -71,7 +69,6 @@ export function restoreLegacyTimedEnds(
     ) {
       continue;
     }
-    // A newer scheduled attempt supersedes earlier evidence, including a skip.
     candidates.delete(receipt.job_id);
     const runId = `${createCronExecutionId(receipt.job_id, receipt.started_at_ms)}:${receipt.receipt_id}`;
     latest.set(runId, { job: candidate.job, skipped: receipt.status === "skipped" });
@@ -79,12 +76,10 @@ export function restoreLegacyTimedEnds(
   if (!latest.size) {
     return false;
   }
-  // The settled task records whether the scheduler armed a retry or a continuation.
   const records = executeSqliteQuerySync(
     db,
     getCronStoreKysely(db)
       .selectFrom("task_runs")
-      // Stored JSON text may contain escape sequences PostgreSQL jsonb cannot represent.
       .select(["run_id", "detail_json"])
       .where("runtime", "=", "cron")
       .where("run_id", "in", sqliteStringSet([...latest.keys()]))
@@ -103,7 +98,6 @@ export function restoreLegacyTimedEnds(
     ) {
       continue;
     }
-    // An explicit provider preflight is terminal here. Other old skips can be parent pauses.
     if (
       occurrence.skipped &&
       (detail.status !== "skipped" ||

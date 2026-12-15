@@ -1,15 +1,3 @@
-/**
- * Session snapshot owner: rich synthetic rows, one snapshot per event (not per client).
- * node --import ./scripts/tsx.mjs scripts/perf/session-snapshot-measure.ts --iterations 5000
- * --owner <saved-session-event-payload.ts> loads the pinned base with original imports.
- * Alternate base/candidate for five pairs. --max-bytes <bytes/snapshot> is an exact
- * V8 allocation regression budget, set from the base before measuring a candidate.
- * Warmup/imports and byte-parity checks are outside the measured owner loop.
- * JSON SHA-256 covers full event frames with 65 divergent recipient sequence stamps;
- * this is synthetic wire parity, not socket throughput or authorization evidence.
- * Acceptance: identical wire hashes, fewer allocated bytes, no material CPU regression.
- * No forced GC or tracing. GC/heap/load are context; no whole-Gateway claims.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

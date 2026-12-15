@@ -648,7 +648,6 @@ describe.skipIf(!connection)("PostgreSQL memory publication worker", () => {
         error: { name: "MemoryIndexRevisionConflictError" },
       });
       if (change === "forget") {
-        // The retained stage must also refuse more input for this forgotten session.
         expect(publishInline(staged)).toMatchObject({
           ok: false,
           committed: false,
@@ -743,7 +742,6 @@ describe.skipIf(!connection)("PostgreSQL memory publication worker", () => {
         expect(write(["e", "f", "g"])).toMatchObject({ ok: true });
         expect(hashes()).toHaveLength(3);
 
-        // Session forget and other admitted owners can clear the cache on the same connection.
         pg().runTransaction(() => pg().exec("DELETE FROM memory_embedding_cache"));
         expect(write(["h", "i"])).toMatchObject({ ok: true });
         expect(hashes()).toEqual([{ hash: "h" }, { hash: "i" }]);
@@ -815,7 +813,6 @@ describe.skipIf(!connection)("PostgreSQL memory publication worker", () => {
         expect(counts).toBe(1);
         expect(hashes()).toEqual([{ hash: "d" }, { hash: "e" }]);
 
-        // A refused mutating commit invalidates the exact fact even though its rows roll back.
         const cacheRows = () =>
           pg().prepare("SELECT * FROM memory_embedding_cache ORDER BY hash").all();
         const beforeRefusal = cacheRows();

@@ -1,4 +1,3 @@
-// Opt-in synthetic call-graph pressure, owned by the CPU-profile benchmark preload.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { compileFunction } from "node:vm";
@@ -44,7 +43,6 @@ export async function createLargeGraphWorkload() {
     "together",
     "xai",
   ];
-  // Import real bundled code, without calling registration or activating providers.
   for (const id of providers) {
     await import(pathToFileURL(path.join(dist, "extensions", id, "index.js")).href);
   }
@@ -61,7 +59,6 @@ export async function createLargeGraphWorkload() {
             : "const end = performance.now() + ms; let result = 0; while (performance.now() < end) result++; return result;"
         } }`,
     ).join("\n");
-    // Distinct source locations make separate sampled stacks, rather than hot clones.
     return compileFunction(`${source}\nreturn ${name(0)};`, [], {
       filename: `synthetic-cpu-graph-${chain}.js`,
     })();

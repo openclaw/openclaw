@@ -141,8 +141,6 @@ export async function resolveComputerBinding(params: {
       invoke: (request) => sessionTransport.invoke({ ...request, nodeId: node.nodeId }),
     };
   }
-  // Only a hosted run can control the Gateway desktop; other callers select a paired node
-  // directly, which also keeps published Gateways without computer.status working.
   if (
     params.target !== "node" &&
     params.node === undefined &&
@@ -176,8 +174,6 @@ export async function resolveComputerBinding(params: {
         gatewayOpts: params.gatewayOpts,
         capabilities: gateway.computerUse,
         invoke: async (request) => {
-          // The Gateway retires an ended run's execution itself (revokeRunAuthority on run
-          // closure), and an ended run cannot start new Gateway requests.
           if (
             request.command === COMPUTER_ACT_COMMAND &&
             request.commandParams.action === "__close_execution" &&

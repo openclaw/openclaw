@@ -44,7 +44,6 @@ export function hasExactOwnKeys(
   );
 }
 
-/** Validate the received object's own keys before schema parsing copies its properties. */
 export function workerProtocolObject<Shape extends Record<string, z.ZodType>>(shape: Shape) {
   const required: string[] = [];
   const optional: string[] = [];

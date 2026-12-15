@@ -256,7 +256,6 @@ vi.mock("../../../plugins/manifest-registry.js", async (importOriginal) => {
     loadPluginManifestRegistryCore: (
       params: Parameters<typeof actual.loadPluginManifestRegistryCore>[0],
     ) => {
-      // Staged consent inspects real artifact manifests, not the synthetic bundled inventory.
       return params?.candidates !== undefined ||
         params?.discovery !== undefined ||
         !params?.installRecords ||
@@ -330,7 +329,6 @@ vi.mock("../../../plugins/doctor-contract-registry.js", async (importOriginal) =
   const actual = await importOriginal<typeof DoctorContractRegistry>();
   return {
     ...actual,
-    // Contract discovery has its own suite; this fixture models package repair.
     readPluginDoctorContracts: async (
       params: Parameters<typeof actual.readPluginDoctorContracts>[0],
     ) =>
@@ -346,15 +344,12 @@ vi.mock("../../../plugins/update.js", async (importOriginal) => ({
 }));
 
 export function setupPluginInstallSuite() {
-  // Cold imports belong to suite setup, outside individual case budgets.
   beforeAll(() => import("./missing-configured-plugin-install.js"));
 
   beforeEach(() => {
     vi.clearAllMocks();
-    // Existing cases observe record/config projection; fence cases use the real SQLite writer.
     mocks.writePersistedInstalledPluginIndexInstallRecordsWithLease.mockReset();
     mockNpmRegistryTags({ beta: VERSION, latest: VERSION });
-    // Explicit empty env fixtures fall back to the OS home, outside Vitest's env copy.
     vi.spyOn(os, "homedir").mockReturnValue(tempDirs.make("openclaw-doctor-home-"));
     prepareManagedPluginArtifactConsentHandler.mockResolvedValue({
       onPluginArtifactAccept: async () => {},

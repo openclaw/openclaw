@@ -1,8 +1,8 @@
 import {
   execRequestAbortSignal,
-  forkExecRequestOwners,
   readExecRequestOwners,
   retainExecRequestProcess,
+  withExecRequestOwners,
 } from "../infra/exec-request-context.js";
 import { adoptReleasedProcess } from "../process/supervisor/released-processes.js";
 import type { ReleasedProcess } from "../process/supervisor/types.js";
@@ -18,18 +18,14 @@ import {
   type ProcessSession,
 } from "./bash-process-registry.js";
 
-/** Declared services (`background: true`) are admitted, never evicted. Survivors are tracked, not counted. */
 const MAX_SERVICES_PER_SESSION = 16;
 const MAX_SERVICES_PER_GATEWAY = 64;
 
-// Background starts hold a slot from admission until their session is running
-// or startup fails, so concurrent starts cannot pass the limit together.
 const reservations = resolveGlobalSingleton(
   Symbol.for("openclaw.execServiceReservations"),
   () => new Set<{ scopeKey: string | undefined }>(),
 );
 
-/** Explain the limit when a new service would cross it; undefined when there is room. */
 function serviceCapacityError(scopeKey: string | undefined): string | undefined {
   const running = listRunningSessions().filter(
     (session) => session.independentService === true && !session.exited,
@@ -45,10 +41,6 @@ function serviceCapacityError(scopeKey: string | undefined): string | undefined 
   return `This session runs ${inSession} of ${MAX_SERVICES_PER_SESSION} allowed services (Gateway: ${total} of ${MAX_SERVICES_PER_GATEWAY}). Use process list to see them and process kill <sessionId> to stop ones you no longer need.`;
 }
 
-/**
- * Admit one new service or throw the limit error. Dispose the slot once the
- * service is a running session (it then counts itself) or startup failed.
- */
 export function reserveServiceSlot(
   scopeKey: string | undefined,
   isService = true,
@@ -74,9 +66,10 @@ function formatProcess({ pid, command }: ReleasedProcess): string {
 }
 
 function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
-  const parentOwners = parent.accessLossOwners ?? readExecRequestOwners(parent);
-  const owners = forkExecRequestOwners(parentOwners);
+  const requestOwners = readExecRequestOwners(parent);
+  const owners = parent.accessLossOwners ?? requestOwners;
   const session = createProcessSession({
+    ...withExecRequestOwners({}, requestOwners),
     id: createProcessSessionId(),
     command: survivor.command ?? `pid ${survivor.pid}`,
     scopeKey: parent.scopeKey,
@@ -97,20 +90,31 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     exited: false,
     truncated: false,
     backgrounded: true,
-    accessLossOwners: owners,
+    accessLossOwners: parent.accessLossOwners,
     cursorKeyMode: "normal",
     pid: survivor.pid,
     processActivity: { resultSettled: false, lastOutputAtMs: Date.now() },
   });
-  const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () =>
+  const signal = execRequestAbortSignal(owners);
+  const cancel = () => {
+    session.requestCancelled = true;
+    markCancellationRequested(session);
+    retainExecRequestProcess(
+      owners,
+      session.adopted!.stop().then(() => {}),
+    );
+  };
+  const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () => {
+    signal?.removeEventListener("abort", cancel);
+    session.cleanupUncertain = false;
     markExited(
       session,
       null,
       null,
       "completed",
       session.cancellationRequested ? "manual-cancel" : "exit",
-    ),
-  );
+    );
+  });
   if (!adopted) {
     return undefined;
   }
@@ -119,7 +123,6 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     stop: () =>
       (stopping ??= (async () => {
         const outcome = await adopted.stop();
-        session.cleanupUncertain = outcome.status === "uncertain";
         if (outcome.status === "uncertain") {
           session.cleanupUncertain = true;
           appendOutput(
@@ -128,23 +131,12 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
             `\nOpenClaw could not confirm that pid ${survivor.pid} stopped: ${outcome.reason}. It may still be running.\n`,
           );
         }
-        for (const owner of owners ?? []) {
-          owner.cleanupUncertain = outcome.status === "uncertain";
-        }
         return outcome;
       })().finally(() => {
         stopping = undefined;
       })),
   };
   addSession(session);
-  const signal = execRequestAbortSignal(owners);
-  const cancel = () => {
-    session.requestCancelled = true;
-    markCancellationRequested(session);
-    const settlement = session.adopted!.stop().then(() => {});
-    retainExecRequestProcess(parentOwners, settlement);
-    retainExecRequestProcess(owners, settlement);
-  };
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) {
     cancel();
@@ -152,12 +144,6 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
   return session;
 }
 
-/**
- * Adopt every process a completed command left running as a tracked background
- * session of its session. Capacity belongs to declared services only
- * (`reserveServiceSlot`): a survivor neither counts nor is stopped for capacity,
- * so nothing escapes custody and no helper is killed. Returns the lines for the tool result.
- */
 export function adoptExecSurvivors(
   parent: ProcessSession,
   survivors: readonly ReleasedProcess[],

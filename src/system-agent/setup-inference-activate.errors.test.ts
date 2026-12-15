@@ -12,7 +12,6 @@ import * as activationTransition from "./setup-inference-transition.js";
 afterEach(resetSetupInferenceState);
 
 describe("setup activation error boundaries", () => {
-  // Both entry points share redaction; the initial path also maps typed failures to results.
   it.each([
     ["initial", "wizard navigation", () => new WizardNavigationError("back"), null, true],
     [

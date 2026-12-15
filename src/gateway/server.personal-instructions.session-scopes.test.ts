@@ -76,7 +76,6 @@ test("session-only members edit their own instructions without shared file acces
     }
     using reader = await connect(alice, "operator.sessions.read");
     using writer = await connect(bob, "operator.sessions.write");
-    // Keep multi-user eligibility after merging the original requester into Bob.
     using peer = await connect(charlie, "operator.sessions.read");
     const profiles: string[] = [];
     for (const [connection, content] of [
@@ -142,8 +141,6 @@ test("session-only members edit their own instructions without shared file acces
         const handle = await openRoot(...args);
         if (args[0] === workspace) {
           const write = handle.write.bind(handle);
-          // Pause only I/O after the handler's preparation and hash check. Keep the real
-          // profile catalog, committed writer, filesystem and final authority callback.
           vi.spyOn(handle, "write").mockImplementation((...writeArgs) => {
             prepared.resolve();
             return (writeSettled = resume.promise.then(() => write(...writeArgs)));

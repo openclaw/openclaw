@@ -4,7 +4,6 @@ import type { GATEWAY_SERVER_CAPS, ConnectParams } from "@openclaw/gateway-proto
 const MODEL_CATALOG_SNAPSHOT: typeof GATEWAY_CLIENT_CAPS.MODEL_CATALOG_SNAPSHOT =
   "model-catalog-snapshot" satisfies typeof GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT;
 
-/** A requested snapshot opts in only after the server advertises its connect field. */
 export function resolveModelCatalogConnect(params: {
   modelCatalog?: ConnectParams["modelCatalog"];
   caps?: readonly string[];

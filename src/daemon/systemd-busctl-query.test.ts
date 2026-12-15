@@ -14,7 +14,6 @@ const manager = [
   "/org/freedesktop/systemd1",
   "org.freedesktop.systemd1.Manager",
 ];
-// systemd 245 busctl colors its "Call failed" line even when stderr is a pipe.
 const colored = (detail: string) => `\u001b[0;1;31m${detail}\u001b[0m\n`;
 
 function query() {

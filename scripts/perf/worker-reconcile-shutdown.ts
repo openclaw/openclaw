@@ -1,17 +1,3 @@
-/**
- * Real dist-Gateway shutdown/restart proof with one synthetic worker-provider lease.
- * Build both revisions first, then run this tooling script separately for each:
- * node --import ./scripts/tsx.mjs scripts/perf/worker-reconcile-shutdown.ts \
- *   --root /path/to/built-revision --output "$PWD/.local/reconcile-candidate"
- * Add --expect-timeout for the unchanged baseline. All listeners are loopback >=40000;
- * only owned child processes and freshly generated state are used. The fixture hangs
- * destroy until its AbortSignal fires, retaining the same lease for the next boot.
- * For inspection retry backoff, add --reconcile-minutes 8 on both revisions and
- * --expect-backoff on the candidate. Inspection hangs until its real 15s timeout;
- * baseline must attempt >=7 times, candidate 2–4 times, then restart retries promptly.
- * This proves process shutdown and durable teardown replay, not pending reply delivery
- * or the separate ten-minute Team-shaped load-test requirement.
- */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -274,7 +260,6 @@ async function main() {
       if (!reconcileMinutes) {
         await waitForProvider(deadline);
       }
-      // Startup reconciliation runs after readiness. Wait for the real endpoint before SIGTERM.
       while (true) {
         assert(!done && performance.now() < deadline, `${phase} Gateway did not become ready`);
         try {
@@ -284,9 +269,7 @@ async function main() {
           if (response.ok) {
             break;
           }
-        } catch {
-          /* Startup listener may not be accepting connections yet. */
-        }
+        } catch {}
         await delay(100);
       }
       const readyAtMs = Date.now();

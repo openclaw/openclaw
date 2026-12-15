@@ -132,7 +132,6 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  // Retain the worker while isolating each case's rows and exported artifacts.
   writeTransaction((db) => {
     executeSqliteQuerySync(db, meetingTranscriptDb(db).deleteFrom("meeting_transcript_sessions"));
   });
@@ -257,7 +256,6 @@ it.each(["empty", "speech", "summary", "export", "pending export", "rewritten"] 
     } else if (state === "export") {
       await store.materializeSessionArtifacts(target, "all");
     } else if (state === "pending export") {
-      // Model an interrupted export before it has recorded its final artifact hashes.
       updateExports(target, { export_pending_json: '["metadata.json"]' });
     } else if (state === "rewritten") {
       await store.writeSession({ ...target, title: "Updated by another owner" });

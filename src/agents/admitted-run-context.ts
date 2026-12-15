@@ -1,4 +1,3 @@
-/** Canonical operational instance and optional enabled execution-identity evidence. */
 import type { ProviderModelRef as ModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
@@ -31,6 +30,7 @@ import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-erro
 import { prepareGatewayContextBindingOwner } from "../plugins/runtime/gateway-context-binding-owner.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
+import { accessProgramLabels } from "../shared/model-access-program.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import {
@@ -41,7 +41,6 @@ import { isOperatorAccessProgramAllowed } from "./operator-access-program.js";
 
 type OperatorModelSelection = ModelRef & {
   cyberAccessProgram?: CyberAccessProgram;
-  /** The caller took this model from config, not from the request. */
   configuredDefault?: boolean;
 };
 
@@ -50,23 +49,19 @@ export {
   type OperationalRunInstanceRef,
 } from "./operational-run-instance.js";
 
-/** Exact context carried by one admitted execution and every retry/fallback it owns. */
 export type AdmittedRunContext = Readonly<{
   operationalRunInstance: OperationalRunInstanceRef;
-  /** Scheduler-authored ingress authority, independent of optional audit collection. */
   admissionSource?: "operator-schedule" | "requester-schedule";
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
 }>;
 
 export type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 
-// Source and bundled module instances must recognize the same host-issued object.
 const operatorAuthorityIssuers = resolveGlobalSingleton(
   Symbol.for("openclaw.admittedRunOperatorAuthority.issuers"),
   () => new WeakSet<object>(),
 );
 
-/** Host-only construction; public reply options cannot manufacture a source capability. */
 export function createAdmittedRunOperatorAuthority(
   source: AdmittedRunOperatorAuthority,
 ): AdmittedRunOperatorAuthority {
@@ -165,7 +160,6 @@ export function assertAdmittedRunOperatorAuthority(
   }
 }
 
-/** Selection never grants authority; callers must pass the original host-issued source. */
 export function assertOperatorModelAllowed(
   authority: AdmittedRunOperatorAuthority | undefined,
   model: OperatorModelSelection | undefined,
@@ -173,7 +167,6 @@ export function assertOperatorModelAllowed(
   createOperatorModelSelectionAssertion(authority, model)();
 }
 
-/** Applies the admitted model policy to a selection as a write guard. */
 export function createOperatorModelSelectionAssertion(
   authority: AdmittedRunOperatorAuthority | undefined,
   model: OperatorModelSelection | undefined,
@@ -193,23 +186,25 @@ export function createOperatorModelSelectionAssertion(
   });
 }
 
-/** Clearing a stale Access selection must not require permission to its old model. */
 export function assertOperatorAccessProgramAllowed(
   authority: AdmittedRunOperatorAuthority | undefined,
   program: CyberAccessProgram | undefined,
+  context?: "model-change",
 ): void {
   if (!authority) {
     return;
   }
   assertAdmittedRunOperatorAuthority(authority);
-  if (!isOperatorAccessProgramAllowed(authority, program)) {
+  if (program && !isOperatorAccessProgramAllowed(authority, program)) {
+    const level = accessProgramLabels[program];
     throw new Error(
-      "Your operator role cannot use this Access level. Choose Standard or ask a gateway administrator to grant this Access level to your role.",
+      context === "model-change"
+        ? `Changing the model would keep this session’s ${level} access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you ${level}.`
+        : `Your role doesn’t allow ${level}. Choose Standard, or ask an admin to grant you ${level}.`,
     );
   }
 }
 
-/** Keeps one selected model bound to the admitted policy until release or Stop. */
 export function bindOperatorModelExecution(
   authority: AdmittedRunOperatorAuthority | undefined,
   model: OperatorModelSelection | undefined,
@@ -252,7 +247,6 @@ export function bindOperatorModelExecution(
   };
 }
 
-/** Prepared and admitted paths share the same source throughout retries and detached work. */
 export function readRunOperatorAuthority(params: {
   preparedRunAdmission?: PreparedAgentRunAdmission;
   admittedRunContext?: AdmittedRunContext;
@@ -265,18 +259,13 @@ export function readRunOperatorAuthority(params: {
 
 export type PreparedAgentRunAdmission = Readonly<{
   operationalRunInstance: OperationalRunInstanceRef;
-  /** Exact post-prepare owner; repeated fallback/retry returns the same object. */
   admit: (
     runtimeKind: ExecutionIdentityAdmissionFacts["runtime"]["kind"],
     runtimeInstanceId?: string,
   ) => Promise<AdmittedRunContext>;
-  /** Checks latched source revocation after normal close; never grants execution authority. */
   assertSourceCurrent: () => void;
-  /** Checks open preparation and its exact admitted owner without evaluating source predicates. */
   assertCurrent: () => void;
-  /** Host-only source restriction available before the runtime prepares its tools. */
   readOperatorAuthority?: () => AdmittedRunOperatorAuthority | undefined;
-  /** Idempotently closes the exact delegated approval lease, if admission occurred. */
   close: () => void;
 }>;
 
@@ -294,7 +283,6 @@ const activeNativeHookRecoveryLeases = new Map<
   { lease: DelegatedAuthorityLease; releaseOperatorAuthority?: () => void }
 >();
 
-/** Reprepare source predicates after the caller establishes an exact transcript fence. */
 export function runWithPreparedRunSourceScope<T>(
   params: {
     preparedRunAdmission?: PreparedAgentRunAdmission;
@@ -334,7 +322,6 @@ function bindAdmittedRunDelegatedAuthority(
   }
 }
 
-/** Reads the immutable outer-run authority without reviving a closed claim. */
 export function getAdmittedRunDelegatedAuthority(
   context: AdmittedRunContext,
 ): AgentRunDelegatedAuthority | undefined {
@@ -344,7 +331,6 @@ export function getAdmittedRunDelegatedAuthority(
     : undefined;
 }
 
-/** Captures the operator's source lifetime from a live run, including for detached children. */
 export function readAdmittedRunOperatorAuthority(
   context: AdmittedRunContext | undefined,
 ): AdmittedRunOperatorAuthority | undefined {
@@ -361,7 +347,6 @@ export function readAdmittedRunOperatorAuthority(
   return operatorAuthority;
 }
 
-/** Reads the same source ceiling used by admission without minting run authority. */
 export function readPreparedRunOperatorAuthority(
   prepared: PreparedAgentRunAdmission | undefined,
 ): AdmittedRunOperatorAuthority | undefined {
@@ -372,7 +357,6 @@ export function readPreparedRunOperatorAuthority(
   return authority;
 }
 
-/** Reads the original admission source only through its exact live authority. */
 export function getAdmittedRunSource(
   authority: AgentRunDelegatedAuthority | undefined,
 ): AdmittedRunContext["admissionSource"] {
@@ -382,7 +366,6 @@ export function getAdmittedRunSource(
     : undefined;
 }
 
-/** Reads the initiating profile only from the host's exact active admission lease. */
 export function getAdmittedRunOperatorProfileId(
   authority: AgentRunDelegatedAuthority,
 ): string | undefined {
@@ -393,7 +376,6 @@ export function getAdmittedRunOperatorProfileId(
   return readAdmittedRunOperatorAuthority(context)?.profileId;
 }
 
-/** Stop, run occurrence and the run's registry session source, for work that crosses an await. */
 export function resolveAdmittedRunActiveAssertion(
   context: AdmittedRunContext,
   signal?: AbortSignal,
@@ -434,7 +416,6 @@ export function resolveAdmittedRunActiveAssertion(
   );
 }
 
-/** Idempotently compare-releases the authority captured by this admission. */
 export function closeAdmittedRunDelegatedAuthority(context: AdmittedRunContext): boolean {
   const lease = delegatedAuthorityLeases.get(context);
   if (!lease || lease.foregroundClosed) {
@@ -450,7 +431,6 @@ type AdmittedRunBeforeToolCallRecovery = Readonly<{
   release: () => void;
 }>;
 
-/** Recovery-only lease for the already-created native pre-tool policy callback. */
 export function retainAdmittedRunBeforeToolCallRecovery(
   context: AdmittedRunContext,
 ): AdmittedRunBeforeToolCallRecovery | undefined {
@@ -470,7 +450,6 @@ export function retainAdmittedRunBeforeToolCallRecovery(
   };
   activeNativeHookRecoveryLeases.set(runId, recovery);
   const assertActive = () => {
-    // Retaining native policy outlives the foreground claim, never its source owner.
     lease.assertSourceCurrent?.();
     if (
       getAgentRunLifecycleGeneration() !== lease.authority.lifecycleGeneration ||
@@ -490,7 +469,6 @@ export function retainAdmittedRunBeforeToolCallRecovery(
   };
 }
 
-/** Prepares a system-owned run without selecting its eventual execution runtime early. */
 export function prepareSystemAgentRunAdmission(
   cfg: OpenClawConfig,
   runId: string,
@@ -512,10 +490,6 @@ export function prepareSystemAgentRunAdmission(
   });
 }
 
-/**
- * Freezes ingress facts before preparation while deferring allocation/capture until the
- * authoritative runtime owner is selected immediately before execution.
- */
 export function prepareAgentRunAdmission(params: {
   cfg: OpenClawConfig;
   admissionSource?: AdmittedRunContext["admissionSource"];
@@ -623,8 +597,6 @@ export function prepareAgentRunAdmission(params: {
       if (closed) {
         return Promise.reject(new Error("prepared execution context is already closed"));
       }
-      // The first runtime that actually executes fixes the captured runtime fact.
-      // Later fallback paths reuse this exact admission instead of recapturing identity.
       const fixedRuntimeKind = (admittedRuntimeKind ??= runtimeKind);
       admittedRuntimeInstanceId ??= runtimeInstanceId?.trim() || undefined;
       admitted ??= runWithSessionSourceScope(
@@ -664,7 +636,6 @@ export function prepareAgentRunAdmission(params: {
   return prepared;
 }
 
-/** Resolves a host-only continuation or validates an already-admitted internal caller. */
 export async function resolvePreparedRunAdmission(params: {
   runId: string;
   runtimeKind: ExecutionIdentityAdmissionFacts["runtime"]["kind"];
@@ -688,10 +659,6 @@ export async function resolvePreparedRunAdmission(params: {
   return admitted;
 }
 
-/**
- * Owns the single post-prepare allocation/adoption/capture decision for an execution.
- * Queue loss remains audit loss only; the admitted execution keeps its exact token object.
- */
 function admitPreparedAgentRun(params: {
   cfg: OpenClawConfig;
   admissionSource?: AdmittedRunContext["admissionSource"];

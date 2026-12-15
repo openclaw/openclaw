@@ -36,14 +36,11 @@ export function delay(ms: number, retainOwner = false): Promise<void> {
   });
 }
 
-/** Relay owned output, returning a handoff that drains without breaking its writer. */
 export function relayCommandOutput(
   source: Readable,
   destination: Writable,
   settled: () => void,
 ): () => Promise<void> {
-  // The source cannot be in pipeline: ending the host output during handoff
-  // would destroy the child's pipe, even after unpipe(), and break later writes.
   const relay = new PassThrough();
   let released = false;
   source.once("error", (error) => relay.destroy(error));
@@ -57,7 +54,6 @@ export function relayCommandOutput(
   return async () => {
     released = true;
     source.unpipe(relay);
-    // Flush the relayed tail to host EOF, then discard future service output.
     relay.end();
     const drained = finished(source, { cleanup: true }).catch(() => undefined);
     source.resume();
@@ -65,12 +61,10 @@ export function relayCommandOutput(
   };
 }
 
-/** Flush the anchor's last receipt, then release every host channel. */
 export function finishAnchorTransport(control: Socket | undefined, code: number): void {
   process.exitCode = code;
   releaseProcessStdin();
   const disconnect = () => {
-    // end() flushes the receipt; destroy() also releases the readable socket.
     control?.off("close", disconnect);
     control?.destroy();
     if (process.connected) {
@@ -85,7 +79,6 @@ export function finishAnchorTransport(control: Socket | undefined, code: number)
   }
 }
 
-/** Close inherited descriptors once, ignoring duplicates. */
 export function closeFds(fds: readonly number[] | undefined): void {
   for (const fd of new Set(fds ?? [])) {
     closeSync(fd);

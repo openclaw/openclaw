@@ -1,4 +1,3 @@
-// Media provider credentials, availability, and per-attempt execution authority.
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -71,7 +70,6 @@ export function resolveProviderRequestContext(params: {
   const mergedHeaders: Record<string, string> = {};
   for (const headers of [providerConfig?.headers, params.config?.headers, params.entry.headers]) {
     for (const [key, value] of Object.entries(headers ?? {})) {
-      // Literal marker-shaped headers are valid here; discovery sanitizes its own headers.
       if (typeof value === "string") {
         mergedHeaders[key] = value;
       }
@@ -103,8 +101,6 @@ export async function hasProviderAuthAvailable(params: {
   agentDir?: string;
   workspaceDir?: string;
 }): Promise<boolean> {
-  // Literal config keys are cheap to detect; defer loading model-auth until
-  // profile/env discovery is actually needed.
   if (
     normalizeNullableString(
       findNormalizedProviderValue(params.cfg?.models?.providers, params.provider)?.apiKey,
@@ -171,7 +167,6 @@ export function executeProviderRequest<T>(
       });
 }
 
-/** Availability uses the same hooks, secrets, and credential owner as execution. */
 export async function isMediaModelEntryAvailable(params: {
   configuredModelIndex?: number;
   resolveModelBearerToken?: ResolveModelBearerToken;

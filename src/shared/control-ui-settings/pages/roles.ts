@@ -8,7 +8,6 @@ export const ROLES_SETTINGS = defineSettingsPage({
   },
 });
 
-// Like the agent editor, the URL selects the entity; each role has the same field IDs.
 export const ROLE_EDITOR_SETTINGS = defineSettingsPage({
   path: "/settings/roles",
   title: "Roles",

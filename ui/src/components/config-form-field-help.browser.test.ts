@@ -1,4 +1,3 @@
-// Control UI tests cover the generated row's one-line summary and its on-demand help.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectElement, renderAnalyzedFormFixture } from "../test-helpers/config-form-fixtures.tsx";
 import { analyzeConfigSchema } from "./config-form.analyze.ts";

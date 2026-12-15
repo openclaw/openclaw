@@ -75,7 +75,6 @@ async function deliverGroupMcpShowReplyPrivately(params: HandleCommandsParams, n
   return commandReply(MCP_SHOW_PRIVATE_ROUTE_REPLIES[outcome]);
 }
 
-/** Command handler for /mcp show/set/unset operations. */
 export const handleMcpCommand: CommandHandler = defineAuthorizedTextCommand(
   {
     label: "/mcp",

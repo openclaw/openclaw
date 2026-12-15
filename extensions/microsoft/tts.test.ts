@@ -38,7 +38,6 @@ describe("Microsoft speech synthesis", () => {
   }
 
   it("uses the supported Microsoft synthesis endpoint and authentication parameter", async () => {
-    // Intercept the dependency's CommonJS transport, including Bun's native ws shim.
     const webSocketModule: typeof import("ws") = createRequire(import.meta.url)("ws");
     let requestUrl: URL | undefined;
     const intercepted = new Error("synthesis handshake intercepted");

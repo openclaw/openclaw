@@ -1,4 +1,3 @@
-// Synthetic owner-boundary proof; run only on an approved benchmark host.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";

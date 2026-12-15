@@ -12,7 +12,6 @@ import type { MsgContext } from "../templating.js";
 
 const log = createSubsystemLogger("cron");
 
-/** Native rooms do not identify a person; only the verified sender of this input does. */
 export function resolveReplyPersonalCronProfileId(
   context: MsgContext,
   authority?: AdmittedRunOperatorAuthority,
@@ -26,7 +25,6 @@ export function resolveReplyPersonalCronProfileId(
     : undefined;
 }
 
-/** A queued human input gets a new run ID. Retain editing, not the original runtime or host grant. */
 export function bindQueuedPersonalCronEditor(profileId: string | undefined) {
   return profileId
     ? (runId: string, authority?: AdmittedRunOperatorAuthority) =>
@@ -44,7 +42,6 @@ export function bindQueuedPersonalCronEditor(profileId: string | undefined) {
     : undefined;
 }
 
-/** Map fresh native ingress identity, not message text or stored delivery, to a requester. */
 export function resolveReplyCronChannelRequester(
   context: object,
   params: {
@@ -72,7 +69,6 @@ export function resolveReplyCronChannelRequester(
   });
 }
 
-/** Capture the original source once; a queued start checks its admitted owner once more. */
 export function createReplyCronAuthorityFactory(
   context: object,
   params: Parameters<typeof resolveReplyCronChannelRequester>[1] & {
@@ -83,11 +79,9 @@ export function createReplyCronAuthorityFactory(
 ) {
   const authority = getCommandOwnerAuthority(context);
   const requester = resolveReplyCronChannelRequester(context, params);
-  // A linked owner manages by its profile's grant; an asserted owner has no grant (owner list).
   const grant = authority?.operatorAuthority?.grant;
   if (!authority || !requester || (grant && grant.automations !== "manage")) {
     const personalProfileId = params.personalProfileId;
-    // Keep the existing native creation grant; editing only needs the speaker’s own job.
     const owner = params.creationSession?.owner?.actor;
     const canCreate =
       (owner?.type === "human" && owner.id === personalProfileId) ||
@@ -119,10 +113,6 @@ export function createReplyCronAuthorityFactory(
       : undefined;
 }
 
-/**
- * A configured owner whose ingress identity the host did not bind keeps caller-scoped
- * automations. Record why: the tool itself only reports "cron job not found".
- */
 export function logReplyCronOwnerWithoutAuthority(
   context: object,
   params: { channel?: string; accountId?: string },

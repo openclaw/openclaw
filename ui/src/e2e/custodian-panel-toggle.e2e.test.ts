@@ -44,7 +44,6 @@ const custodianScenario: ControlUiMockGatewayScenario = {
   methodResponses: {
     "sessions.list": {
       cases: [
-        // The work session does not match the Ask OpenClaw palette query.
         {
           match: { search: "Ask OpenClaw" },
           response: { count: 0, sessions: [] },
@@ -150,7 +149,6 @@ suite.define(() => {
         await link.click();
         await home.waitFor({ state: "hidden" });
         await page.getByText(transcript, { exact: true }).waitFor();
-        // The mock acknowledges subscriptions but does not send the initial snapshot.
         await waitForWatchedSessionKey(gateway, homeKey);
         await emitPullRequest();
         const details = await openDetailsPullRequests(page);

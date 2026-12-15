@@ -148,7 +148,6 @@ describe("update triage child lifecycle", () => {
     const controller = new AbortController();
     const pending = run({ signal: controller.signal });
     try {
-      // The child writes its record before replying; receipt delivery and command exit are unordered.
       const settled = pending.then(async () => {
         expect(await fs.readFile(receiptPath, "utf8")).not.toBe("");
       });
@@ -156,7 +155,6 @@ describe("update triage child lifecycle", () => {
       const { pid } = JSON.parse(await fs.readFile(receiptPath, "utf8")) as { pid: number };
       controller.abort();
       expect(await pending).toEqual({ status: "cancelled" });
-      // Command settlement includes its process-tree cleanup join.
       expect(isPidAlive(pid)).toBe(false);
       expect(runtime.log).toHaveBeenCalledWith("Preparing triage diagnostics...");
       expect(runtime.log).toHaveBeenCalledWith(

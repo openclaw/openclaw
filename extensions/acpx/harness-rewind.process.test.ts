@@ -137,6 +137,7 @@ async function withAcpxHarnessFixture(
         hasPersisted: () => persisted,
         isBlocked: () => false,
         getAdmissionReceipt: () => (entryId ? { entryId } : undefined),
+        resolveMessage: async () => undefined,
         persistApproved: async () => {
           const appended = await appendSessionTranscriptMessageByIdentityStrict({
             agentId: scope.agentId,

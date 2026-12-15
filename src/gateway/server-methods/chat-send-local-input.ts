@@ -27,7 +27,6 @@ export function requiresRuntimeApprovedChatInput(
   return hasGlobalHooks("before_agent_run") || isAcpBridgeClient(client);
 }
 
-/** Goals start only in sessions a person chats with directly, including visible spawned tasks. */
 export function isDirectChatSession(params: {
   goal?: boolean;
   entry?: SessionEntry;
@@ -57,7 +56,6 @@ export function isDirectChatSession(params: {
   );
 }
 
-/** Fresh local input commits before execution; other runtimes retain pending custody. */
 export function isLocalChatInputAdmission(
   params: ChatSendAdmissionParams,
   current: {
@@ -132,7 +130,6 @@ export type PreparedChatPlacement = {
   facts: Awaited<ReturnType<WorkerSessionPlacementStore["prepareSessionPlacement"]>>;
 };
 
-/** Keep native placement facts borrowed until admission consumes the current row. */
 export async function withChatPlacement(
   service: NonNullable<ChatSendAdmissionParams["context"]["workerSessionPlacementService"]>,
   sessionId: string,

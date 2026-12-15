@@ -33,8 +33,6 @@ export function resolveMattermostReplyRootId(params: {
   replyToId?: string;
 }): string | undefined {
   const threadRootId = normalizeOptionalString(params.threadRootId);
-  // Flat DMs (no thread context) get no reply root. A DM carries a threadRootId
-  // only when its effective per-chat-type mode enables threading.
   if (params.kind === "direct" && !threadRootId) {
     return undefined;
   }
@@ -53,8 +51,6 @@ export function resolveMattermostInteractionReplyRootId(params: {
 }): string | undefined {
   const interactionMessageSid = normalizeOptionalString(params.interactionMessageSid);
   const replyToId = normalizeOptionalString(params.replyToId);
-  // Interaction MessageSid values identify synthetic inbound events, not provider posts.
-  // Map only reply-to-current back to the source post or Mattermost rejects the root.
   const providerReplyToId =
     replyToId === interactionMessageSid ? normalizeOptionalString(params.sourcePostId) : replyToId;
   return resolveMattermostReplyRootId({
@@ -90,7 +86,6 @@ export function formatMattermostFinalDeliveryOutcomeLog(params: {
     return `delivered reply to ${params.to}`;
   }
   if (params.outcome === "empty") {
-    // Detect dropped substantive payloads even when the agent run succeeded.
     const finalText = params.payload.text?.trim() ?? "";
     const mediaUrlCount = countOutboundMedia(params.payload);
     if (finalText.length > 0 || mediaUrlCount > 0) {
@@ -115,7 +110,6 @@ export function resolveMattermostThreadSessionContext(params: {
   replyToMode: ReplyToMode;
   threadRootId?: string | null;
 }): { effectiveReplyToId?: string; sessionKey: string; parentSessionKey?: string } {
-  // Flat DMs never thread; rooms retain existing roots even when new replies are off.
   const effectiveReplyToId =
     params.kind === "direct" && params.replyToMode === "off"
       ? undefined
@@ -125,7 +119,6 @@ export function resolveMattermostThreadSessionContext(params: {
     baseSessionKey: params.baseSessionKey,
     threadId: effectiveReplyToId,
     normalizeThreadId: (threadId) => threadId,
-    // DM threads start fresh; room threads inherit their base session.
     parentSessionKey:
       effectiveReplyToId && params.kind !== "direct" ? params.baseSessionKey : undefined,
   });

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { resolveProviderHttpRequestConfigWithOriginTrust } from "openclaw/plugin-sdk/provider-http";
 import {
   getProviderHttpMocks,
   installProviderHttpMockCleanup,
@@ -68,9 +69,28 @@ describe("pixverse video generation provider", () => {
     expectExplicitVideoGenerationCapabilities(buildPixVerseVideoGenerationProvider());
   });
 
+  function mockTenantConfig() {
+    getProviderHttpMocks().resolveProviderHttpRequestConfigMock.mockImplementationOnce((params) => {
+      const result = resolveProviderHttpRequestConfigWithOriginTrust(params);
+      return { ...result, dispatcherPolicy: result.dispatcherPolicy };
+    });
+    const pixverse = { baseUrl, models: [], headers: { "X-Tenant": "studio" } };
+    return { models: { providers: { pixverse } } };
+  }
+
+  it("redacts the configured tenant from a rejected submission", async () => {
+    post.mockResolvedValueOnce(
+      releasedResponse(new Response("bad tenant studio", { status: 400 })),
+    );
+    await expect(generateVideo({ cfg: mockTenantConfig() })).rejects.toThrow(
+      "PixVerse video generation failed (HTTP 400): bad tenant ***",
+    );
+  });
+
   it("submits text-to-video, releases before polling, and returns the output URL", async () => {
     const release = mockTask({ seed: 42, outputWidth: 960, outputHeight: 540 });
     const result = await generateVideo({
+      cfg: mockTenantConfig(),
       durationSeconds: 4,
       aspectRatio: "21:9",
       resolution: "720P",
@@ -90,6 +110,8 @@ describe("pixverse video generation provider", () => {
       seed: 42,
       generate_audio_switch: true,
     });
+    expect(created.headers?.get("X-Tenant")).toBe("studio");
+    expect(pollHeaders(0)?.get("X-Tenant")).toBe("studio");
     expect(created.headers?.get("API-KEY")).toBe("provider-key");
     expect(created.headers?.get("Ai-trace-id")).toMatch(/^[0-9a-f-]{36}$/u);
     expect(post).toHaveBeenCalledOnce();
@@ -126,7 +148,10 @@ describe("pixverse video generation provider", () => {
 
   it.each([
     [{ ErrCode: 0, Resp: { video_id: 123.5 } }, "response missing video_id"],
-    [{ ErrCode: 400017, ErrMsg: "Invalid parameter" }, "failed: Invalid parameter"],
+    [
+      { ErrCode: 400017, ErrMsg: "Invalid parameter provider-key" },
+      "failed: Invalid parameter ***",
+    ],
   ] as const)("rejects invalid create response %j before polling", async (payload, message) => {
     post.mockResolvedValue(releasedResponse(streamedJsonResponse(payload)));
     await expect(generateVideo()).rejects.toThrow(`PixVerse video generation ${message}`);

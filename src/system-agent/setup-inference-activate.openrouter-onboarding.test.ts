@@ -42,7 +42,6 @@ it.each([
 ] as const)(
   "activates the discovered Current model for %s without a changed-model rejection",
   async (primary, expected, models) => {
-    // Discovery and activation must agree, including literal catalog namespaces.
     const config = {
       agents: {
         defaults: { model: { primary }, ...(models ? { models } : {}) },
@@ -92,13 +91,9 @@ it.each([
       expect(result.error).not.toContain("configured default model changed");
     }
     if (primary.includes("@")) {
-      // The identity check passed; this fixture stores no credential for the
-      // named saved sign-in, so activation stops at the credential lookup.
       expect(result.ok).toBe(false);
       expect(result.ok ? "" : result.error).toContain("No credentials found");
     } else {
-      // The discovered candidate passed the identity check and reached live
-      // inference verification.
       expect(runEmbeddedAgent).toHaveBeenCalled();
     }
   },

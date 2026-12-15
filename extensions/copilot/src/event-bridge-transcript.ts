@@ -118,15 +118,11 @@ export function buildAssistantProjectionGroup(
       modelRef,
       now: () => resolveTimestamp(chunk.event),
       reasoningText: forTranscript ? chunk.transcriptReasoningText : chunk.reasoningText,
-      // Usage is keyed to the complete API call, so every chunk resolves to the
-      // same snapshot and the merged message keeps the terminal copy.
       usage: resolveAssistantUsage(chunk.event, latestUsage, usageByApiCallId),
       assistantTexts: forTranscript ? chunk.transcriptAssistantTexts : chunk.assistantTexts,
     });
     return message.content.length > 0 ? [message] : [];
   });
-  // The SDK contract marks these as provider/session-bound state or custom
-  // call shape. AgentMessage cannot represent them, so native replay must stay.
   const replayIncomplete = group.chunks.some(
     ({ event }) =>
       event.data.citations !== undefined ||
@@ -155,8 +151,6 @@ export function buildAssistantProjectionGroup(
         continue;
       }
       if (part.type === "thinking") {
-        // Reasoning is an accumulated snapshot, not a per-message delta. Keep
-        // only the terminal snapshot when one API call emits phased chunks.
         terminalThinking = part;
         continue;
       }

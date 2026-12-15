@@ -28,7 +28,6 @@ import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { buildStatusText } from "./status-text.js";
 
-// Loaded plugins use the native host graph, where turn authority is module-local.
 const requireHost = createRequire(import.meta.url);
 const { createOperationalRunInstanceRef, prepareAgentRunAdmission } = requireHost(
   "../agents/admitted-run-context.ts",
@@ -53,7 +52,6 @@ vi.mock(
     const chat = behavior?.chat;
     const defaults = chat?.defaults;
     const reasoning = defaults?.reasoning;
-    // Use a different level from Meta's fallback so the test catches an ignored profile.
     if (reasoning?.level !== "high") {
       throw new Error("Expected the shipped Muse Spark profile to declare High");
     }

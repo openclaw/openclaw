@@ -5,7 +5,6 @@ const preparedReplyDispatchRuntime = new AsyncLocalStorage<
   PreparedReplyDispatchRuntime | undefined
 >();
 
-/** Keeps the configured Gateway generation request-scoped without widening the public resolver. */
 export function bindPreparedReplyDispatchRuntime<Args extends unknown[], Result>(
   runtime: PreparedReplyDispatchRuntime | undefined,
   run: (...args: Args) => Result,

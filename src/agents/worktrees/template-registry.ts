@@ -16,7 +16,6 @@ export type WorktreeTemplateRecord = {
 export const retainedWorktreeTemplateKey = (cacheKey: string, contentKey: string) =>
   `retained:${cacheKey}:${contentKey}`;
 
-/** Retained commits share the publication owner's mutation lease. */
 export function worktreeTemplateMutationKey(cacheKey: string): string {
   return cacheKey.startsWith("retained:")
     ? cacheKey.slice("retained:".length, cacheKey.lastIndexOf(":"))
@@ -27,7 +26,6 @@ export type WorktreeWarmPoolRequest = {
   template: WorktreeTemplateRecord;
   sourceOnly: boolean;
   cloneBytes?: number;
-  /** A base advance is not a refill of the consumed generation. */
   targetCommit?: string;
   backgroundUsedAt?: number;
 };

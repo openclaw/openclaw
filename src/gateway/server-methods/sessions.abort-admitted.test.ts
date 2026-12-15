@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -149,7 +148,6 @@ it.each([
   });
   expect(respond).toHaveBeenCalledOnce();
   expect(respond.mock.calls[0]?.[0]).toBe(true);
-  // An owner-aborted run still holds its exec request: cancelling it names the run.
   if (mode === "live" || mode === "already-aborted") {
     expect(respond.mock.calls[0]?.[1]).toEqual(
       method === "chat.abort"

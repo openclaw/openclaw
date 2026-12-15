@@ -29,7 +29,6 @@ export function referenceGateway(readable: () => WorkboardSessionFacts[]): Sessi
   };
 }
 
-/** Adapter tests use real board persistence with an empty roster by default. */
 export async function startEmptySessionsBoardService(
   store: WorkboardStore,
   gateway: Partial<Parameters<typeof createWorkboardSessionsBoardService>[0]["gateway"]> = {},

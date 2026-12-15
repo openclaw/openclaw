@@ -23,7 +23,6 @@ type PermissionAuthority = {
   assertCurrent?: () => void;
 };
 
-/** Creation/reset callers retain the authenticated role owner, not provenance. */
 export function readSessionPermissionAuthority(
   cfg: OpenClawConfig,
   params: Pick<
@@ -58,7 +57,6 @@ export function readSessionPermissionAuthority(
   };
 }
 
-/** Only actual invitees acquire the extra ceiling; all other writers retain normal policy. */
 function authorizeSessionPermissionModeChange(params: {
   existingEntry: SessionEntry | undefined;
   permissionMode: SessionEntry["permissionMode"];
@@ -77,8 +75,6 @@ function authorizeSessionPermissionModeChange(params: {
   ) {
     return undefined;
   }
-  // Default can combine non-equivalent exec, file and sandbox policies. Only read-only
-  // is provably no looser without resolving that whole run's execution policy.
   if (
     permissionMode !== undefined &&
     permissionRank[permissionMode] <= permissionRank[existingEntry.permissionMode ?? "read-only"]
@@ -95,7 +91,6 @@ function authorizeSessionPermissionModeChange(params: {
   );
 }
 
-/** Borrow request-owned facts, or retain one bounded read for in-process invitee mutations. */
 export async function prepareSessionPermissionModeAuthorization(params: {
   getCurrentConfig: () => OpenClawConfig;
   readAuthority: () => PermissionAuthority;
@@ -144,7 +139,6 @@ export async function prepareSessionPermissionModeAuthorization(params: {
     authority: params.readAuthority(),
     isMember: () => true,
   });
-  // Excluded callers keep the reset owner's adopted-cleanup completion contract.
   if (!needsMembership) {
     return { validate: () => undefined, release: () => {} };
   }

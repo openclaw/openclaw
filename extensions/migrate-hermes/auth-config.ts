@@ -54,9 +54,7 @@ export function hasCurrentAuthProfileConfigConflict(
   try {
     config =
       (resolveMigrationConfigRuntime(ctx)?.current?.() as OpenClawConfig | undefined) ?? config;
-  } catch {
-    // Fall back to the planning snapshot; apply still rechecks inside mutate.
-  }
+  } catch {}
   return hasAuthProfileConfigConflict(config, profile, Boolean(ctx.overwrite));
 }
 

@@ -5,7 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { createDeferredCore } from "../shared/deferred.js";
 import { collectForRetentionCheck } from "../test-utils/retention.js";
-import type { CodeModeConfig } from "./code-mode-runtime.js";
+import type { CodeModeConfig } from "./code-mode-config.types.js";
 import * as codeState from "./code-mode-state.js";
 import { applyCodeModeCatalog, createCodeModeTools } from "./code-mode.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search.js";
@@ -87,7 +87,6 @@ try {
   assert.ok(completed);
   release.done.resolve();
   await codeState.waitForPendingBridgeSettlement([completed], { kind: "awaiting" });
-  // Closing a different cell rearms expiry, but must not lend its caller to this parked cell.
   const expiryCaller = await closeUnrelatedOwner(state.config);
   state = undefined;
   await collectForRetentionCheck("code-mode-expiry-timer");

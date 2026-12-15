@@ -78,7 +78,6 @@ function clickWithoutNavigation(anchor: HTMLAnchorElement, init: MouseEventInit 
     defaultPrevented = event.defaultPrevented;
     event.preventDefault();
   };
-  // Observe after the native router, then suppress jsdom's default navigation.
   window.addEventListener("click", preventNavigation, { once: true });
   try {
     click(anchor, init);
@@ -195,7 +194,6 @@ it("does not install native behavior without the WebKit bridge", async () => {
 });
 
 it("routes an active hovercard after duplicate bootstrap", async () => {
-  // Reevaluate only bootstrap; the scheduler and custom-element registry remain shared.
   const module = "../components/link-reader-hovercard-registration.ts?duplicate-bootstrap";
   await import(module);
   const bridge = installBridge();

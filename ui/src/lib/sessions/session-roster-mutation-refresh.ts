@@ -20,7 +20,6 @@ type MutationRefreshOperations = {
   ) => Promise<SessionRefreshOutcome>;
 };
 
-/** Reconcile mutation facts without taking ownership of the foreground query. */
 export function createSessionMutationRefresh(
   host: Pick<SessionListRefreshHost, "connection">,
   roster: MutationRefreshOperations,

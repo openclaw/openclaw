@@ -1,5 +1,3 @@
-// Covers delegated system-agent approval ownership and closure.
-
 import "./system-agent-transcript.mocks.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -117,7 +115,6 @@ describe("Full Access delegated chat", () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
     fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(verifiedConfig));
 
-    // Discover plugins once, under fixture state rather than the shared worker home.
     const metadata = (preparedInventory ??=
       createSystemAgentPluginMetadataTestSnapshot(verifiedConfig));
     const fixture = await metadata.run(() =>
@@ -317,7 +314,6 @@ describe("Full Access delegated chat", () => {
         "index.js": "throw new Error('capability review must not execute plugin code');",
       });
       const committed = vi.fn();
-      // Substitute acquisition/publication I/O only; capability review and token validation are real.
       vi.mocked(installManagedPlugin).mockImplementation(async (params) => {
         const consent = createManagedPluginArtifactConsentHandler({
           config: verifiedConfig,
@@ -700,7 +696,6 @@ describe("Full Access delegated chat", () => {
           inferenceBoundary
             ? "Change the logging level to debug."
             : "config set logging.level debug",
-          // A posture boolean without host-held authority still requires approval.
           { approvalSignals: [controller.signal], fullPermission: true },
           observation,
         )
@@ -734,7 +729,6 @@ describe("Full Access delegated chat", () => {
           sameOwner = fixture.callChat("Has it finished?");
           await runSystemAgentGatewayTask(async () => undefined);
           expect(await fixture.manager.listPendingRecords()).toHaveLength(1);
-          // Both proposal observers have released the task queue; gate only terminal persistence.
           transcriptStoreMocks.appendTurn.mockImplementation(async () => {
             historyStarted.resolve();
             await releaseHistory.promise;

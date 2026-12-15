@@ -19,27 +19,22 @@ export async function prepareRestorableDatabaseFiles(
     (file) => identities.has(`${file}-wal`) && !identities.has(`${file}-journal`),
   );
   for (const file of walSources) {
-    // The native updater holds its maintenance lease until this child joins.
-    // Fold committed WAL frames once before capturing the recovery image.
     using database = openNodeSqliteDatabase(resolveExistingSqliteFileUri(file));
     try {
       truncateSqliteWal(database, file);
       checkpointed.add(file);
     } catch (error) {
-      // A read-only probe may pin WAL; retain the existing verified capture path.
       if (!(error instanceof SqliteWalCheckpointBusyError)) {
         throw error;
       }
     }
   }
   return {
-    // Even a busy checkpoint can have folded committed pages into the main file.
     identities: walSources.length ? await inspectRestorableDatabaseFiles(databases) : identities,
     checkpointed,
   };
 }
 
-/** Fence every durable database file an update rollback restores. */
 export async function inspectRestorableDatabaseFiles(
   databases: readonly string[],
   previous?: ReadonlyMap<string, BigIntStats>,
@@ -47,10 +42,8 @@ export async function inspectRestorableDatabaseFiles(
 ) {
   const identities = new Map<string, BigIntStats>();
   for (const database of databases) {
-    // Readers mutate/recreate the transient WAL index; only durable files fence capture.
     for (const suffix of ["", "-wal", "-journal"]) {
       const file = `${database}${suffix}`;
-      // Only sidecars may be absent; without a handler a missing main file still rejects.
       const info = await fs
         .lstat(file, { bigint: true })
         .catch(suffix ? ignoreMissingPath : undefined);
@@ -69,7 +62,6 @@ export async function inspectRestorableDatabaseFiles(
       ) {
         throw new Error(`Update database file changed during backup: ${file}.`);
       }
-      // Readers can create an empty WAL beside a checkpointed database.
       if (suffix !== "-wal" || info.size !== 0n) {
         identities.set(file, info);
       }

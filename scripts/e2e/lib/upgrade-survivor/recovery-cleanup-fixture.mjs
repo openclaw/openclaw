@@ -51,7 +51,6 @@ export function recoveryEvent(sessionId, sequence, large = false) {
   };
 }
 
-// One event at a time: increasing volume must exercise the importer, not the seeder's heap.
 export function writeRecoveryTranscript(file, sessionId, count, large = false) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const fd = fs.openSync(file, "wx", 0o600);
@@ -108,7 +107,6 @@ export function seedRecoveryFixture(stateDir, spec) {
       true,
     );
     record(fixture.source, "candidate");
-    // Bounded public tail probes, even when the fixture has millions of events.
     if (index === 0 || index === spec.sessions - 1) {
       histories.push(fixture);
     }
@@ -122,8 +120,6 @@ export function seedRecoveryFixture(stateDir, spec) {
   const dependent = add("recovery-protected", "recovery-dependent", 3, "protected");
   record(dependent.source, "protected");
   const protectedDir = path.dirname(malformed.source);
-  // Incomplete index coverage leaves unknown sources in place; complete stores still archive
-  // their unindexed history as protected. Prove both without requiring an unsafe sweep.
   for (const { source, contents, disposition, reported } of [
     {
       source: path.join(protectedDir, "recovery-malformed.trajectory.jsonl"),
@@ -293,8 +289,6 @@ export function recoveryTreeSnapshot(roots) {
   return entries;
 }
 
-// Read-only SQLite connections may update the transient WAL index (sqlite.org/wal.html).
-// Keep previews completely strict and keep database/WAL bytes strict during maintenance.
 export function recoveryWalIndexPaths(stateDir, moves) {
   return [
     ...new Set([

@@ -1,9 +1,3 @@
-// Owner microbenchmark; this does not measure whole-Gateway latency or production frequency.
-// Usage: node --expose-gc scripts/perf/gateway-object-copies-measure.mjs BASE_ROOT CAND_ROOT [CALLS=5000]
-// Five alternating AB/BA passes, untraced CPU and separate sampled allocation passes.
-// Reads exact source from both roots, including the unchanged canonical-entry helpers.
-// Covers patch-entry canonicalization and empty worker-title reads; PR failure returns
-// and async title fallbacks are covered by focused regressions, not this workload.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -77,9 +71,6 @@ async function load(root, side) {
     "// Session-list title probes",
   );
   const title = between(source.title, "export function readSessionTitleFieldsFromTranscript(");
-  // Storage selection and its empty watermark are fixtures. Valid rows never
-  // reach the migration-error constructor; focused patch tests cover rejection.
-  // The canonicalizer's checks and normalizers remain exact source.
   const code = stripTypeScriptTypes(
     `class SessionStoreMigrationRequiredError extends Error {}
 ${helpers}\n${delivery}\n

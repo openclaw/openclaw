@@ -194,6 +194,55 @@ describe("ModelRegistry", () => {
     });
   });
 
+  const effortTiers = (model: { compat?: unknown } | undefined) =>
+    (model?.compat as { supportedReasoningEfforts?: readonly string[] } | undefined)
+      ?.supportedReasoningEfforts;
+
+  it("loads stored catalogs without effort provenance and keeps discovered provenance", () => {
+    const stored = createRegistry(
+      writeRoot({
+        openrouter: providerConfig([
+          {
+            id: "acme/stored-model",
+            name: "Stored Model",
+            reasoning: true,
+            thinkingLevelMap: { off: null, high: "high" },
+            compat: { supportedReasoningEfforts: ["high", "low"] },
+          },
+        ]),
+      }),
+    );
+    const storedModel = stored.find("openrouter", "acme/stored-model");
+
+    expect(storedModel).toBeDefined();
+    expect(storedModel?.thinkingLevelMap).toEqual({ off: null, high: "high" });
+    expect(effortTiers(storedModel)).toEqual(["high", "low"]);
+    expect(storedModel?.catalogReasoningEfforts).toBeUndefined();
+
+    const discovered = ModelRegistry.inMemory(AuthStorage.inMemory());
+    discovered.registerProvider("openrouter", {
+      baseUrl: "https://openrouter.ai/api/v1",
+      api: "openai-completions",
+      models: [
+        {
+          id: "acme/effort-model",
+          name: "Effort Model",
+          reasoning: true,
+          input: ["text"],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128_000,
+          compat: { supportedReasoningEfforts: ["xhigh", "high", "medium", "low"] },
+          thinkingLevelMap: { off: null },
+          catalogReasoningEfforts: true,
+        },
+      ],
+    } as unknown as ProviderConfigInput);
+    const published = discovered.find("openrouter", "acme/effort-model");
+
+    expect(published?.catalogReasoningEfforts).toBe(true);
+    expect(effortTiers(published)).toEqual(["xhigh", "high", "medium", "low"]);
+  });
+
   it.each([false, true])(
     "forks request-isolated auth and models (selected row: %s)",
     async (narrow) => {
@@ -937,7 +986,6 @@ describe("ModelRegistry no-auth", () => {
     };
     const auth = await registry.getApiKeyAndHeaders(requestModel);
     expect(getApiKey).not.toHaveBeenCalled();
-    // sdk.no-auth.test.ts owns the OpenAI wire proof after caller-header merging.
     expect(auth).toEqual(
       authResult(CUSTOM_LOCAL_AUTH_MARKER, {
         Authorization: null,

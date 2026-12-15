@@ -23,12 +23,11 @@ export type LobsterSceneMove = {
 export type LobsterComposerScene = {
   top: LobsterSceneLane | null;
   floor: LobsterSceneLane | null;
-  // A clear column through the empty editor, to the right of its placeholder.
   passage: readonly [number, number] | null;
 };
 type Box = Pick<DOMRectReadOnly, "left" | "right" | "top" | "bottom" | "width" | "height">;
-const CLEARANCE = 38; // Elder/mighty claws, body sway, and a small safety margin.
-const HEADROOM = 88; // Includes top-lane hops and balloon entrances.
+const CLEARANCE = 38;
+const HEADROOM = 88;
 
 function widestGap(start: number, end: number, obstacles: readonly Box[], padding: number) {
   let cursor = start;
@@ -46,8 +45,6 @@ function widestGap(start: number, end: number, obstacles: readonly Box[], paddin
   return best;
 }
 
-// Coordinates are relative to the input's padding edge. A narrow/mobile footer
-// gets no floor rather than a guessed strip across its controls.
 function resolveLobsterComposerScene(args: {
   composer: Box;
   footer: Box | null;
@@ -78,7 +75,6 @@ function resolveLobsterComposerScene(args: {
     return { ...empty, top };
   }
   const floorY = Math.min(composer.bottom - 8, footer.bottom - 5);
-  // Protect actual input text, including multiline placeholder/editor layouts.
   if (floorY - 48 < (editor?.bottom ?? composer.top)) {
     return { ...empty, top };
   }
@@ -115,8 +111,6 @@ export function lobsterLanePoint(lane: LobsterSceneLane | null, pct: number) {
   return { x: lane ? lane.start + ((lane.end - lane.start) * pct) / 100 : 0, y: lane?.y ?? 0 };
 }
 
-// Geometry has one lifecycle owner. Observers never watch pet mutations, and
-// queued measurements cannot revive a detached host or reroll a visit.
 export class LobsterComposerGeometry {
   scene: LobsterComposerScene = { top: null, floor: null, passage: null };
   private resize: ResizeObserver | null = null;
@@ -138,7 +132,6 @@ export class LobsterComposerGeometry {
       return null;
     }
     let target = Math.round(roll * 100);
-    // A same-spot walk reads as a glitch; use the farther edge instead.
     if (Math.abs(target - spotPct) < 4) {
       target = spotPct > 50 ? 0 : 100;
     }
@@ -162,7 +155,6 @@ export class LobsterComposerGeometry {
     }
     const from = lobsterLanePoint(lane, spotPct);
     const middle = (passage[0] + passage[1]) / 2;
-    // Walk to the clear column before hopping, rather than cutting through text.
     if (from.x < passage[0] || from.x > passage[1]) {
       return {
         anchor,
@@ -187,13 +179,10 @@ export class LobsterComposerGeometry {
 
   connect() {
     this.active = true;
-    // ResizeObserver runs after layout; keep collision lanes current for this paint.
     this.resize = new ResizeObserver(() => this.measure());
     const root = this.elements()?.root;
     if (root) {
       this.mutation = new MutationObserver((records) => {
-        // Popup teardown can report descendants after their ancestry is gone.
-        // The attached removal target still records real in-flow geometry changes.
         if (
           records.some(
             (record) =>
@@ -235,8 +224,6 @@ export class LobsterComposerGeometry {
     if (!this.active || this.frame !== null) {
       return;
     }
-    // Menu insertion schedules more custom-element updates. A microtask read
-    // flushes their unfinished styles, then the same rows need layout again.
     this.frame = requestAnimationFrame(() => this.measure());
   };
 
@@ -268,8 +255,6 @@ export class LobsterComposerGeometry {
     const editorBox = editorSurface.getBoundingClientRect();
     let placeholderRight = editorBox.left;
     const style = getComputedStyle(editorSurface);
-    // The aria-label holds the complete placeholder while its visible text
-    // types in. Measure that full string so a route cannot overtake it.
     const label = editor.getAttribute("aria-label") ?? editor.placeholder;
     const fontSize = Number.parseFloat(style.fontSize) || 16;
     let textWidth = label.length * fontSize * 0.65;

@@ -1,4 +1,3 @@
-// Register shared mocks before importing the production CLI graph.
 import "./update-repair.test-support.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -145,7 +144,6 @@ it.skipIf(process.platform === "win32").each(["dead", "live"] as const)(
           .where("install_root", "=", state.root),
       ),
     );
-    // Use real history discovery and recovery checks, with bounded host observations.
     fixture.repairFacts.mockRestore();
     vi.spyOn(os, "tmpdir").mockReturnValue(state.root);
     const run = createUpdateRun({
@@ -295,8 +293,6 @@ function seedLegacyLineage(nested = false, bound = false) {
       },
     ]);
   }
-  // An unbound legacy reservation never had a detached executor. An unrelated group
-  // or an EPERM group probe must not turn its dead identity into live custody.
   vi.spyOn(childTree, "isChildProcessTreeAlive").mockReturnValue(true);
   fixture.repairFacts.mockRestore();
   vi.spyOn(os, "tmpdir").mockReturnValue(state.root);
@@ -343,7 +339,6 @@ it.each(["root", "dead", "reused", "nested"] as const)(
   },
 );
 
-// Process-group survival is POSIX-only; Windows children have no detached group to inspect.
 const preservedOwnerCases: readonly ("live" | "uninspectable" | "EPERM" | "surviving group")[] =
   process.platform === "win32"
     ? ["live", "uninspectable", "EPERM"]
@@ -368,7 +363,6 @@ it.each(preservedOwnerCases)(
         }
         return kill(pid, signal);
       });
-      // Both Windows probes must observe the synthetic owner's denied permissions.
       const readIdentity = nativeProcess.readProcessIdentity;
       vi.spyOn(nativeProcess, "readProcessIdentity").mockImplementation((pid) => {
         if (pid === fixture.helper.pid) {

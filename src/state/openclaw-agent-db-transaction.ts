@@ -17,7 +17,6 @@ import type {
 } from "./openclaw-agent-db-contract.js";
 import { getOpenClawAgentDatabaseIfOpen, openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
 
-/** Yield only for BEGIN admission; admitted writes and publications are never replayed. */
 export async function runOpenClawAgentWriteWithYieldingAdmission<T>(
   operation: (database: OpenClawAgentDatabase) => T,
   options: OpenClawAgentDatabaseOptions,
@@ -53,7 +52,6 @@ export async function runOpenClawAgentWriteWithYieldingAdmission<T>(
         if (getOpenClawAgentDatabaseIfOpen(captured) !== database) {
           throw new Error(`Agent database closed or replaced before write: ${database.path}`);
         }
-        // BEGIN yields; admitted writes retain the connection's bounded COMMIT wait for readers.
         return withSqlitePostCommitPublications(database.db, write);
       },
     );

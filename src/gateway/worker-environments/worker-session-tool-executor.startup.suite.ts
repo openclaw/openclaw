@@ -144,7 +144,6 @@ export function registerWorkerSpawnStartupTests(
                 options?: { sessionMutationCommitGuard?: () => void };
               }) => {
                 const created = await create(request);
-                // Required session creation acknowledges setup before the child is ready.
                 setup = coordinator.dispatch(
                   {
                     sessionId: CHILD.sessionId,

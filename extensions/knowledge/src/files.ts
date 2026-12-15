@@ -24,7 +24,6 @@ export const parseYaml = (raw: string): unknown => {
     );
   }
   const value = doc.toJS({ maxAliasCount: 0 });
-  // Reject non-JSON values and deep metadata before exposing it through the host.
   const walk = (x: unknown, depth = 0): void => {
     if (depth > 20) {
       throw new Error("Metadata nesting exceeds 20 levels");

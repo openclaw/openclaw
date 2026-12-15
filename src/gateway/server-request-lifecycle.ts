@@ -84,7 +84,6 @@ export function runGatewayPendingWorkContinuation<T>(params: {
       : null;
   }
   if (params.method === "approval.get" && suspendDrainActive) {
-    // The CLI looks up the approval to learn its kind before sending the decision.
     return (
       params.context.execApprovalManager?.runPendingContinuation(request.id, params.run) ??
       params.context.pluginApprovalManager?.runPendingContinuation(request.id, params.run) ??
@@ -131,7 +130,6 @@ export function workAdmissionUnavailableError(method: string) {
   );
 }
 
-/** Cancels passive waiters without abandoning their owner's admitted writes. */
 export async function runWithGatewayObservationScope<T>(
   method: string,
   run: (retainRoot: () => void) => T | Promise<T>,
@@ -148,7 +146,6 @@ export async function runWithGatewayObservationScope<T>(
       : setTimeout(() => work.beginClose(timeoutError), timeoutMs);
   timer?.unref?.();
   const rootHold: { release: (() => void) | null } = { release: null };
-  // Authorization precedes admission; the envelope hands off its root before invoking work.
   const retainRoot = () => {
     work.signal.throwIfAborted();
     rootHold.release ??= retainGatewayRootWorkAdmissionContinuation();
@@ -166,7 +163,6 @@ export async function runWithGatewayObservationScope<T>(
   try {
     work.signal.throwIfAborted();
     const pending = work.track(() => run(retainRoot));
-    // Respond on the read deadline; retain custody below until accepted work settles.
     const result = await (timer ? racePromiseWithAbortSignal(pending, work.signal) : pending);
     work.signal.throwIfAborted();
     return result;

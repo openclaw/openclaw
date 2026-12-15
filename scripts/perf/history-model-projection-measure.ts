@@ -1,14 +1,3 @@
-/**
- * Warm initial-history model projection and response serialization, with 65 viewers.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/history-model-projection-measure.ts
- * Add --allocations for a separate sampling pass that includes collected objects;
- * use the uninstrumented run for CPU. Run the same script on base and candidate.
- * Five passes of 650 responses follow warmup. The 80-message window is ~256 KiB,
- * including tool calls/results; prepared viewer profiles avoid database work.
- * Acceptance: identical authorized wire bytes, fewer history materializations,
- * and lower CPU/allocation per response. This is an owner microbenchmark, not
- * whole-Gateway latency proof. Encoded response segments stay unflattened while timed.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -125,7 +114,6 @@ const prepare = (client: GatewayClient) =>
   serializeGatewayFrame(
     envelope(projectOperatorModelRead({ context, client, agentId: "main" }, input)),
   );
-// Verify every viewer outside measurement; serialization itself is the measured boundary.
 for (const { client } of viewers) {
   const expected = JSON.stringify(envelope({ ...input, messages }));
   const actual = prepare(client);

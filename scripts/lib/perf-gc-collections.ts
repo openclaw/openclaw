@@ -1,6 +1,5 @@
 import type { PerformanceEntry } from "node:perf_hooks";
 
-// The observer callback and its final takeRecords drain use the same window.
 export function recordGcCollections(
   entries: readonly PerformanceEntry[],
   collections: { kind: number; ms: number }[],

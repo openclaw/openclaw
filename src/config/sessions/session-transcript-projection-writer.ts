@@ -63,7 +63,6 @@ type ProjectionStatus = TranscriptProjectionPublicationOperations["listPendingSe
 type ProjectionRows = Parameters<
   typeof appendPreparedSessionTranscriptProjectionChunkInTransaction
 >[1];
-/** Enumerate the admission backlog without waiting for a quiet revision. */
 export async function readTranscriptIndexBacklog(
   client: OpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations>,
   assertCurrent: () => void,
@@ -238,7 +237,6 @@ export async function finalizePreparedProjection(
   );
 }
 
-/** Consume the projection writer's committed readiness before borrowing a native writer. */
 export async function readSessionTranscriptIndexStatus(
   params: OpenClawAgentDatabaseOptions,
   assertCurrent?: () => void,
@@ -252,7 +250,6 @@ export async function readSessionTranscriptIndexStatus(
       { assertCurrent() {}, authorize() {} },
     )
   ) {
-    // Memory history is derived from the committed actor, without an asynchronous index.
     return false;
   }
   const options: ReconcileDatabaseOptions = {

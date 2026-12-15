@@ -32,7 +32,6 @@ export function observeSessionEventRowRetention(
     setDiagnosticsEnabledForProcess(wasEnabled);
   });
   return async () => {
-    // The owner coalesces charges before the diagnostic dispatcher queues its event.
     await setImmediate();
     await waitForDiagnosticEventsDrained();
     if (!retention) {

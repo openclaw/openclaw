@@ -7,6 +7,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { WorktreeGcProgress } from "../../agents/worktrees/gc-progress.js";
 import { initializeGitFixture } from "../../agents/worktrees/git-fixture.test-support.js";
+import * as registryRead from "../../agents/worktrees/registry-read.js";
 import { managedWorktrees, WorktreeSnapshotError } from "../../agents/worktrees/service.js";
 import type {
   ManagedWorktreeGcResult,
@@ -147,9 +148,10 @@ it("reports a recorded removal only to its current owner and preserves uncertain
     guard?.onRemovalRecorded?.();
     return true;
   });
-  vi.spyOn(managedWorktrees, "listRegistryRecords").mockRejectedValue(
-    new Error("status read failed"),
-  );
+  const list = vi.spyOn(managedWorktrees, "listRegistryRecords");
+  const read = vi
+    .spyOn(registryRead, "readRegistryWorktree")
+    .mockRejectedValue(new Error("status read failed"));
   const invoke = requests(admin);
   const failure = async (ifLossless = false) => {
     const reply = await invoke("remove", { id: record.id, expectedOwnerId: "owner", ifLossless });
@@ -164,6 +166,8 @@ it("reports a recorded removal only to its current owner and preserves uncertain
   expect(await failure(true)).toBe(
     "Worktree removal was recorded. Cleanup status could not be read. Error: status read failed\nIf you need recovery, check the worktree list on this Gateway for a retained snapshot.",
   );
+  expect(read).toHaveBeenCalledExactlyOnceWith(expect.anything(), record.id);
+  expect(list).not.toHaveBeenCalled();
 
   checkOwner.mockImplementation(() => {
     throw new Error("owner changed");

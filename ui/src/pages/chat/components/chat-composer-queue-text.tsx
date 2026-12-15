@@ -38,7 +38,6 @@ export function QueueMessageText(props: {
     const result: (string | HumanMention | ComposerSkillReference)[] = [];
     let cursor = raw.length - raw.trimStart().length;
     for (const range of ranges) {
-      // A selected name can contain a dollar token; its recipient identity wins.
       if (range.start < cursor) {
         continue;
       }

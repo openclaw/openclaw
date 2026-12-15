@@ -1,7 +1,6 @@
 import type { FeatureClientContract } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "./contract.js";
 
-// Keep backend schemas out of the browser while checking every operation's kind.
 export const browserContract = {
   pluginId: "knowledge",
   operations: {
@@ -46,6 +45,7 @@ export const browserContract = {
     grep: { kind: "query" },
     lookup: { kind: "query" },
     records_detail: { kind: "query" },
+    notify_record: { kind: "action" },
     record_detail: { kind: "query" },
     ontology: { kind: "query" },
     diagnostics: { kind: "query" },
