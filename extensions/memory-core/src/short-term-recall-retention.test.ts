@@ -125,7 +125,7 @@ describe("short-term recall retention", () => {
 
     const store = await readStore(workspaceDir, STAGED_AT);
     const recalled = Object.values(store.entries).filter((entry) => entry.recallCount > 0);
-    expect(Object.keys(store.entries)).toHaveLength(SHORT_TERM_RECALL_MAX_ENTRIES);
+    expect(Object.keys(store.entries)).toHaveLength(SHORT_TERM_RECALL_MAX_ENTRIES + 1);
     expect(recalled).toHaveLength(1);
 
     const thresholds = {
@@ -156,17 +156,20 @@ describe("short-term recall retention", () => {
     expect(store.entries["no-provenance"]).toBeUndefined();
   });
 
-  it("bounds the protected set so staging keeps a share of the window", () => {
+  it("keeps every row the newest window holds, including grounded rows without queries", () => {
     const store = buildStore([
-      ...Array.from({ length: 200 }, (_, index) => recalledEntry(`recalled-${index}`)),
-      ...staged(400),
+      ...staged(SHORT_TERM_RECALL_MAX_ENTRIES - 1),
+      recalledEntry("grounded", {
+        recallCount: 0,
+        groundedCount: 3,
+        userQueryHashes: undefined,
+        lastRecalledAt: "2026-10-01T23:00:00.000Z",
+      }),
+      recalledEntry("once", { recallCount: 1, userQueryHashes: ["q-once"] }),
     ]);
-    enforceShortTermRecallStoreRetention(store);
-    const kept = Object.values(store.entries);
-    expect(kept).toHaveLength(SHORT_TERM_RECALL_MAX_ENTRIES);
-    expect(kept.filter((entry) => entry.recallCount > 0)).toHaveLength(
-      MAX_PROTECTED_RECALL_ENTRIES,
-    );
+    expect(enforceShortTermRecallStoreRetention(store)).toBe(0);
+    expect(store.entries["grounded"]).toBeDefined();
+    expect(store.entries["once"]).toBeDefined();
   });
 
   it("keeps a lone recalled row from 62 days ago ahead of newer staging", () => {
@@ -178,7 +181,7 @@ describe("short-term recall retention", () => {
         lastRecalledAt: OLD_RECALL_AT,
       }),
     ]);
-    expect(enforceShortTermRecallStoreRetention(store)).toBe(1);
+    expect(enforceShortTermRecallStoreRetention(store)).toBe(0);
     expect(store.entries["old"]).toBeDefined();
   });
 
@@ -190,10 +193,7 @@ describe("short-term recall retention", () => {
       ),
       recalledEntry("fresh", { recallCount: 5 }),
     ]);
-    enforceShortTermRecallStoreRetention(store);
+    expect(enforceShortTermRecallStoreRetention(store)).toBe(1);
     expect(store.entries["fresh"]).toBeDefined();
-    expect(Object.values(store.entries).filter((entry) => entry.recallCount > 0)).toHaveLength(
-      MAX_PROTECTED_RECALL_ENTRIES,
-    );
   });
 });

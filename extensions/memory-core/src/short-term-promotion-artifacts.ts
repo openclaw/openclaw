@@ -135,11 +135,15 @@ export async function auditShortTermPromotionArtifacts(params: {
         fixable: true,
       });
     }
-    if (entryCount > SHORT_TERM_RECALL_MAX_ENTRIES) {
+    const overflowCount = enforceShortTermRecallStoreRetention({
+      ...store,
+      entries: { ...store.entries },
+    });
+    if (overflowCount > 0) {
       issues.push({
         severity: "warn",
         code: "recall-store-over-limit",
-        message: `Short-term recall store contains ${entryCount} entries; ${SHORT_TERM_RECALL_MAX_ENTRIES} are kept at runtime, recently recalled entries first, then the newest.`,
+        message: `Short-term recall store contains ${entryCount} entries; ${overflowCount} are dropped at runtime, keeping the newest ${SHORT_TERM_RECALL_MAX_ENTRIES} and a bounded set of older entries with interactive recalls.`,
         fixable: true,
       });
     }

@@ -473,27 +473,19 @@ function compareShortTermRecallRetention(a: ShortTermRecallEntry, b: ShortTermRe
   return a.key.localeCompare(b.key);
 }
 
-function selectProtectedRecallKeys(entries: Array<[string, ShortTermRecallEntry]>): Set<string> {
-  const protectedRows = entries
-    .filter(([, entry]) => isProtectionEligible(entry))
-    .toSorted(([, a], [, b]) => compareShortTermRecallRetention(a, b))
-    .slice(0, MAX_PROTECTED_RECALL_ENTRIES);
-  return new Set(protectedRows.map(([, entry]) => entry.key));
-}
-
 export function enforceShortTermRecallStoreRetention(store: ShortTermRecallStore): number {
   const entries = Object.entries(store.entries);
   if (entries.length <= SHORT_TERM_RECALL_MAX_ENTRIES) {
     return 0;
   }
-  const protectedKeys = selectProtectedRecallKeys(entries);
-  const retained = entries
-    .toSorted(
-      ([, a], [, b]) =>
-        Number(protectedKeys.has(b.key)) - Number(protectedKeys.has(a.key)) ||
-        compareShortTermRecallRetention(a, b),
-    )
-    .slice(0, SHORT_TERM_RECALL_MAX_ENTRIES);
+  const ranked = entries.toSorted(([, a], [, b]) => compareShortTermRecallRetention(a, b));
+  const retained = [
+    ...ranked.slice(0, SHORT_TERM_RECALL_MAX_ENTRIES),
+    ...ranked
+      .slice(SHORT_TERM_RECALL_MAX_ENTRIES)
+      .filter(([, entry]) => isProtectionEligible(entry))
+      .slice(0, MAX_PROTECTED_RECALL_ENTRIES),
+  ];
   store.entries = Object.fromEntries(retained.toSorted(([a], [b]) => a.localeCompare(b)));
   return entries.length - retained.length;
 }

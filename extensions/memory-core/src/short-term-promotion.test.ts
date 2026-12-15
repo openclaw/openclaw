@@ -415,31 +415,30 @@ describe("short-term promotion", () => {
 
   it("caps short-term recall store entries and snippets during normal recording", async (workspaceDir) => {
     const maxEntries = testing.SHORT_TERM_RECALL_MAX_ENTRIES;
+    const maxStored = maxEntries + maxEntries / 4;
     const maxSnippetChars = testing.SHORT_TERM_RECALL_MAX_SNIPPET_CHARS;
     await recordMemoryRecalls(
       workspaceDir,
       "bounded recall",
-      Array.from({ length: maxEntries + 5 }, (_, index) =>
+      Array.from({ length: maxStored + 5 }, (_, index) =>
         memoryRecallResult(
           "memory/2026-04-03.md",
           index + 1,
           index + 1,
-          0.1 + index / (maxEntries + 5),
+          0.1 + index / (maxStored + 5),
           `Recall entry ${index} ${"x".repeat(maxSnippetChars + 100)}`,
         ),
       ),
     );
 
     const entries = Object.values(await readRecallStoreEntries(workspaceDir));
-    expect(entries).toHaveLength(maxEntries);
+    expect(entries).toHaveLength(maxStored);
     expect(entries.every((entry) => readEntrySnippet(entry).length <= maxSnippetChars)).toBe(true);
     expect(entries.some((entry) => readEntrySnippet(entry).startsWith("Recall entry 0 "))).toBe(
       false,
     );
     expect(
-      entries.some((entry) =>
-        readEntrySnippet(entry).startsWith(`Recall entry ${maxEntries + 4} `),
-      ),
+      entries.some((entry) => readEntrySnippet(entry).startsWith(`Recall entry ${maxStored + 4} `)),
     ).toBe(true);
   });
 
@@ -2123,12 +2122,13 @@ describe("short-term promotion", () => {
   it("audits and repairs oversized recall stores", async (workspaceDir) => {
     await writeDailyMemoryNote(workspaceDir, "2026-04-01", ["Oversized recall source."]);
     const maxEntries = testing.SHORT_TERM_RECALL_MAX_ENTRIES;
+    const maxStored = maxEntries + maxEntries / 4;
     const maxSnippetChars = testing.SHORT_TERM_RECALL_MAX_SNIPPET_CHARS;
     await testing.writeRawRecallStore(workspaceDir, {
       version: 1,
       updatedAt: "2026-04-04T00:00:00.000Z",
       entries: Object.fromEntries(
-        Array.from({ length: maxEntries + 3 }, (_, index) => [
+        Array.from({ length: maxStored + 3 }, (_, index) => [
           `entry-${index}`,
           recallStoreEntryFixture({
             key: `entry-${index}`,
@@ -2148,7 +2148,7 @@ describe("short-term promotion", () => {
     });
 
     const auditBefore = await auditShortTermPromotionArtifacts({ workspaceDir });
-    expect(auditBefore.entryCount).toBe(maxEntries + 3);
+    expect(auditBefore.entryCount).toBe(maxStored + 3);
     expect(auditBefore.issues.map((issue) => issue.code)).toContain("recall-store-over-limit");
 
     const repair = await repairShortTermPromotionArtifacts({ workspaceDir });
@@ -2158,7 +2158,7 @@ describe("short-term promotion", () => {
     expect(repair.removedOverflowEntries).toBe(3);
 
     const entries = Object.values(await readRecallStoreEntries(workspaceDir));
-    expect(entries).toHaveLength(maxEntries);
+    expect(entries).toHaveLength(maxStored);
     expect(entries.every((entry) => readEntrySnippet(entry).length <= maxSnippetChars)).toBe(true);
     expect(entries.some((entry) => readEntrySnippet(entry).startsWith("Oversized recall 0 "))).toBe(
       false,
