@@ -1,7 +1,6 @@
 import type { TypeBoxValidationError } from "@openclaw/normalization-core/json-schema";
 import { hasNonEmptyString, readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 
-/** Normalized validation error shape exposed by every protocol validator. */
 export type ValidationError = TypeBoxValidationError;
 
 export function checkProtocolJson(data: unknown, maxDepth: number): ValidationError | undefined {
@@ -59,7 +58,6 @@ function stringParams(value: unknown, fallback?: unknown): string[] {
   return values.length > 0 || fallback === undefined ? values : stringParams(fallback);
 }
 
-/** Convert validator errors into compact operator-facing failure text. */
 export function formatValidationErrors(errors: ValidationError[] | null | undefined) {
   if (!errors?.length) {
     return "unknown validation error";
@@ -99,8 +97,6 @@ export function formatValidationErrors(errors: ValidationError[] | null | undefi
 
     const failingKeyword =
       typeof err?.params?.failingKeyword === "string" ? err.params.failingKeyword : "";
-    // TypeBox reports conditional required-property misses through if/then
-    // keywords, which otherwise hide the actionable missing-property context.
     const message =
       keyword === "then" || (keyword === "if" && failingKeyword === "then")
         ? "must have required conditional properties"

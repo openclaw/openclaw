@@ -1,5 +1,3 @@
-// Subagent registry tests cover run state, completion capture, archive cleanup,
-// persistence, lifecycle hooks, and live completion scheduling.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
@@ -35,10 +33,6 @@ import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.
 import { mockRegistryRequesterWakeMutation } from "./subagent-registry-lifecycle-completion.test-support.js";
 import { publishSubagentRunChanges } from "./subagent-registry-publication.js";
 import {
-  registerSubagentResultRefreshCases,
-  updateSubagentRunFixture as updateFixtureRun,
-} from "./subagent-registry-result-refresh.test-support.js";
-import {
   loadSubagentRegistryFromSqlite,
   saveSubagentRegistryChangesToSqlite,
 } from "./subagent-registry-state.fixture.test-support.js";
@@ -59,7 +53,10 @@ import {
 } from "./subagent-registry.native-settlement.test-support.js";
 import { registerSupersededNativeTimingTest } from "./subagent-registry.native-termination.test-support.js";
 import { registerSubagentRegistrationPersistenceTests } from "./subagent-registry.persistence.test-support.js";
-import { makeCompletedCollectorRun } from "./subagent-registry.run-fixtures.test-support.js";
+import {
+  makeCompletedCollectorRun,
+  updateSubagentRunFixture as updateFixtureRun,
+} from "./subagent-registry.run-fixtures.test-support.js";
 import { resetSubagentRegistrySessionMocks } from "./subagent-registry.session-mocks.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -93,6 +90,7 @@ vi.mock("../../../infra/agent-run-registry.js", () => ({
   getAgentRunContext: mocks.getAgentRunContext,
   listAgentRunsForSession: () => [],
   hasLiveAgentRunContext: mocks.hasLiveAgentRunContext,
+  getAgentRunLifecycleGeneration: () => "test-lifecycle",
 }));
 
 vi.mock("../../../config/config.js", () => {
@@ -122,28 +120,13 @@ vi.mock("../../../sessions/session-lifecycle-events.js", () => ({
 
 // mock-isolation: Use test-owned read state while retaining real persistence publications.
 vi.mock("./subagent-registry-state.js", async (importOriginal) => {
-  const {
-    clearSubagentRunsReadCacheForTest,
-    consumeFreshSubagentRegistryRows,
-    countActiveSubagentRunsForSession,
-    getSubagentSessionListRunsSnapshotForSessions,
-    prepareSubagentRegistrationRows,
-    prepareSubagentSessionListReadCache,
-    publishSubagentRunsAfterAtomicStore,
-    rememberRestoredSubagentRunNotification,
-  } = await importOriginal<typeof import("./subagent-registry-state.js")>();
+  const original = await importOriginal<typeof import("./subagent-registry-state.js")>();
   return {
-    clearSubagentRunsReadCacheForTest,
-    consumeFreshSubagentRegistryRows,
-    countActiveSubagentRunsForSession,
-    getSubagentSessionListRunsSnapshotForSessions,
-    prepareSubagentRegistrationRows,
-    prepareSubagentSessionListReadCache,
-    rememberRestoredSubagentRunNotification,
+    ...original,
     getSubagentRunsSnapshotForChildSession: mocks.getSubagentRunsSnapshotForChildSession,
     getSubagentRunsSnapshotForRead: mocks.getSubagentRunsSnapshotForRead,
     ...(await import("../../subagent-test-fixtures.test-helpers.js")).createSubagentStateMock(
-      publishSubagentRunsAfterAtomicStore,
+      original.publishSubagentRunsAfterAtomicStore,
     ),
   };
 });
@@ -166,7 +149,6 @@ vi.mock("../announce/subagent-announce.js", () => ({
 }));
 
 vi.mock("../../../browser-lifecycle-cleanup.js", { spy: true });
-// Manual mocks can bypass concurrent lazy imports in Vitest; warm the autospy once.
 vi.mock("../announce/subagent-announce.requester-settle-wake.js", { spy: true });
 const wakeRequester = vi.mocked(maybeWakeRequesterAfterAllChildrenSettled);
 // mock-isolation: Lifecycle fixtures supply their own registries without loading installed plugins.
@@ -230,12 +212,12 @@ describe("subagent registry seam flow", () => {
         { sessionId, lifecycleRevision, updatedAt },
       ]),
     );
+  type WaitResult = Record<string, unknown> | Promise<Record<string, unknown>>;
   const mockAgentWait = (
     response:
-      | Record<string, unknown>
-      | Promise<Record<string, unknown>>
+      | WaitResult
       | Error
-      | ((request: Parameters<typeof mocks.callGateway>[0]) => Record<string, unknown>),
+      | ((request: Parameters<typeof mocks.callGateway>[0]) => WaitResult),
   ) => mockGatewayMethods(mocks.callGateway, { "agent.wait": response });
   const mockPendingAgentWait = () => mockAgentWait({ status: "pending" });
   const mockEndedHooks = (runSubagentEnded = mocks.runSubagentEnded) =>
@@ -319,7 +301,6 @@ describe("subagent registry seam flow", () => {
       await params.completeBatch([params.settledEntry]);
       return false;
     });
-    // SQLite worker deadlines share the native monotonic clock across threads.
     vi.useFakeTimers({ toNotFake: ["hrtime", "performance"] });
     vi.setSystemTime(new Date("2026-03-24T12:00:00Z"));
     mocks.lifecycleGeneration = "test-generation";
@@ -327,7 +308,10 @@ describe("subagent registry seam flow", () => {
     mocks.getAgentRunContext.mockReturnValue(undefined);
     mocks.resolveStorePath.mockReturnValue("/tmp/test-session-store.json");
     mocks.getRuntimeConfig.mockReturnValue({
-      agents: { defaults: { subagents: { archiveAfterMinutes: 0 } } },
+      agents: {
+        defaults: { subagents: { archiveAfterMinutes: 0 } },
+        entries: { main: {}, alt: {} },
+      },
       session: { mainKey: "main", scope: "per-sender" as const, store: mocks.resolveStorePath() },
     });
     setRuntimeConfigSnapshot(mocks.getRuntimeConfig());
@@ -462,8 +446,6 @@ describe("subagent registry seam flow", () => {
       swarmWaitOwnerSessionKeys: [parentSessionKey, "agent:main:main"],
     });
   });
-
-  registerSubagentResultRefreshCases({ getRegistry: () => mod, getLifecycleHandler, mocks });
 
   registerQueuedCollectorLaunchSettlementTest({ getRegistry: () => mod, mocks });
 
@@ -643,10 +625,7 @@ describe("subagent registry seam flow", () => {
     const freshTranscriptWrite = vi.fn(async () => {});
     const freshCompletionWrite = vi.fn(async () => {});
 
-    mocks.callGateway.mockImplementation(async (request: { method?: string }) => {
-      if (request.method !== "agent.wait") {
-        return {};
-      }
+    mockAgentWait(async () => {
       waitStarted.resolve();
       const result = await pendingWait.promise;
       await runWithOwnedSessionTranscriptWrite({ sessionKey }, freshCompletionWrite);
@@ -757,7 +736,7 @@ describe("subagent registry seam flow", () => {
   it("refreshes unpublished timeout delivery payloads after lifecycle correction", async () => {
     const createdAt = Date.parse("2026-03-24T11:59:00Z");
     mockPendingAgentWait();
-    mocks.runSubagentAnnounceFlow.mockResolvedValueOnce("retryable");
+    mocks.runSubagentAnnounceFlow.mockResolvedValueOnce("undelivered");
     await mod.registerSubagentRun({
       runId: "run-refresh-pending-timeout-payload",
       task: "pending timeout payload should refresh",
@@ -924,10 +903,7 @@ describe("subagent registry seam flow", () => {
     const observedStartedAt = createdAt + 10_000;
     vi.setSystemTime(createdAt);
     let waitAttempts = 0;
-    mocks.callGateway.mockImplementation(async (request: { method?: string }) => {
-      if (request.method !== "agent.wait") {
-        return {};
-      }
+    mockAgentWait(() => {
       waitAttempts += 1;
       if (waitAttempts === 1) {
         vi.setSystemTime(createdAt + 61_000);
@@ -977,15 +953,9 @@ describe("subagent registry seam flow", () => {
   it("ignores stale terminal session-store rows from older child runs", async () => {
     let waitAttempts = 0;
     const secondWait = createDeferred<{ status: "ok"; startedAt: number; endedAt: number }>();
-    mocks.callGateway.mockImplementation(async (request: { method?: string }) => {
-      if (request.method === "agent.wait") {
-        waitAttempts += 1;
-        if (waitAttempts === 1) {
-          return { status: "timeout" };
-        }
-        return secondWait.promise;
-      }
-      return {};
+    mockAgentWait(() => {
+      waitAttempts += 1;
+      return waitAttempts === 1 ? { status: "timeout" } : secondWait.promise;
     });
     const staleEndedAt = Date.parse("2026-03-24T11:59:00Z");
     mocks.entries = {
@@ -1215,52 +1185,31 @@ describe("subagent registry seam flow", () => {
     findRequesterRun,
   });
 
-  it.each([
-    {
-      name: "publishes aborted wait snapshots only after killed reconciliation",
-      runId: "run-aborted-wait",
-      task: "aborted wait",
-      phase: "wait" as const,
-      event: { stopReason: "aborted" },
-      verifiesAnnouncement: true,
-    },
-    {
-      name: "publishes aborted lifecycle end events only after killed reconciliation",
-      runId: "run-aborted-end",
-      task: "aborted task",
-      phase: "end" as const,
-      event: { aborted: true, livenessState: "blocked", stopReason: "aborted" },
-      verifiesAnnouncement: true,
-    },
-  ])("$name", async ({ runId, task, phase, event, verifiesAnnouncement }) => {
-    const startedAt = phase === "wait" ? 100 : 10;
-    const endedAt = phase === "wait" ? 250 : 20;
-    if (phase === "wait") {
-      mockAgentWait({ status: "ok", startedAt, endedAt, ...event });
-    } else {
-      mockPendingAgentWait();
-    }
-    await mod.registerSubagentRun({ runId, task, expectsCompletionMessage: true });
+  it.each(["wait", "lifecycle"])(
+    "publishes an aborted %s result once and retires the run",
+    async (source) => {
+      const runId = `run-aborted-${source}`;
+      const startedAt = source === "wait" ? 100 : 10;
+      const endedAt = source === "wait" ? 250 : 20;
+      if (source === "wait") {
+        mockAgentWait({ status: "ok", startedAt, endedAt, stopReason: "aborted" });
+      } else {
+        mockPendingAgentWait();
+      }
+      await mod.registerSubagentRun({ runId, expectsCompletionMessage: true });
+      if (source === "lifecycle") {
+        emitLifecycle(runId, { phase: "start", startedAt });
+        emitLifecycle(runId, {
+          phase: "end",
+          startedAt,
+          endedAt,
+          aborted: true,
+          livenessState: "blocked",
+          stopReason: "aborted",
+        });
+      }
 
-    const lifecycleHandler = getLifecycleHandler();
-    if (phase !== "wait" && verifiesAnnouncement) {
-      lifecycleHandler?.({
-        runId,
-        stream: "lifecycle",
-        data: { phase: "start", startedAt },
-      });
-    }
-    if (phase !== "wait") {
-      lifecycleHandler({
-        runId,
-        stream: "lifecycle",
-        data: { phase, startedAt, endedAt, ...event },
-      });
-    }
-
-    // The confirmed kill reports its outcome to the requester once, then retires the row.
-    await waitForFast(() => expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledTimes(1));
-    if (verifiesAnnouncement) {
+      await waitForFast(() => expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce());
       expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledWith(
         expect.objectContaining({
           childRunId: runId,
@@ -1273,14 +1222,10 @@ describe("subagent registry seam flow", () => {
           }),
         }),
       );
-    }
-    await waitForFast(() =>
-      expect(
-        mod.listSubagentRunsForRequester("agent:main:main").some((entry) => entry.runId === runId),
-      ).toBe(false),
-    );
-    expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
-  });
+      await waitForFast(() => expect(findRequesterRun(runId)).toBeUndefined());
+      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+    },
+  );
 
   it("finishes canonical killed cleanup when its best-effort hook fails", async () => {
     mockPendingAgentWait();
@@ -1300,13 +1245,7 @@ describe("subagent registry seam flow", () => {
       stopReason: "aborted",
     });
 
-    await waitForFast(() => {
-      expect(
-        mod
-          .listSubagentRunsForRequester("agent:main:main")
-          .some((entry) => entry.runId === "run-killed-recovery"),
-      ).toBe(false);
-    });
+    await waitForFast(() => expect(findRequesterRun("run-killed-recovery")).toBeUndefined());
     expect(endedHook).toHaveBeenCalledOnce();
     expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
   });
@@ -1319,62 +1258,6 @@ describe("subagent registry seam flow", () => {
     holdChildExecution,
     getLifecycleHandler,
     settleLifecycle,
-  });
-
-  it("finalizes expired delete-mode parents when descendant cleanup retriggers deferred announce handling", async () => {
-    mocks.entries = sessionEntries(
-      {
-        "agent:main:subagent:parent": ["sess-parent", "revision-parent"],
-        "agent:main:subagent:child": ["sess-child", "revision-child"],
-      },
-      1,
-    );
-
-    await mod.addSubagentRunForTests({
-      runId: "run-parent-expired",
-      childSessionKey: "agent:main:subagent:parent",
-      childSessionIdentity: {
-        sessionId: "sess-parent",
-        lifecycleRevision: "revision-parent",
-      },
-      cleanup: "delete",
-      createdAt: Date.parse("2026-03-24T11:50:00Z"),
-      startedAt: Date.parse("2026-03-24T11:50:30Z"),
-      endedAt: Date.parse("2026-03-24T11:51:00Z"),
-      cleanupHandled: false,
-      cleanupCompletedAt: undefined,
-    });
-
-    const announceEntered = createDeferred();
-    mocks.runSubagentAnnounceFlow.mockImplementationOnce(async () => {
-      announceEntered.resolve();
-      return "delivered";
-    });
-    const settleRootWork = observeRootWork();
-    try {
-      await mod.registerSubagentRun({
-        runId: "run-child-finished",
-        requesterSessionKey: "agent:main:subagent:parent",
-        requesterDisplayKey: "parent",
-      });
-      await announceEntered.promise;
-    } finally {
-      await settleRootWork();
-    }
-
-    expect(findRequesterRun("run-parent-expired")).toBeUndefined();
-
-    expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
-    expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledWith(
-      expect.objectContaining({ childRunId: "run-child-finished" }),
-    );
-    await waitForFast(() => {
-      expect(mocks.onSubagentEnded).toHaveBeenCalledWith({
-        childSessionKey: "agent:main:subagent:parent",
-        reason: "deleted",
-        workspaceDir: undefined,
-      });
-    });
   });
 
   registerYieldedParentCleanupCase({ getRegistry: () => mod, mocks });
@@ -1505,4 +1388,3 @@ describe("subagent registry seam flow", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

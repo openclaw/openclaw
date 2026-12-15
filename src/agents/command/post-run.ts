@@ -1,9 +1,10 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import {
-  readAdmittedGoalContinuationBudget,
-  recordGoalContinuationSettlement,
-} from "../../auto-reply/reply/goal-continuation-return.js";
+  readAdmittedGoalCommandBudget,
+  recordGoalCommandSettlement,
+} from "../../auto-reply/reply/goal-continuation.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import { resolveSettledSessionGoalTokens } from "../../config/sessions/goals-transitions.js";
@@ -20,7 +21,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
-import { isSubagentCoordinationInputProvenance } from "../../sessions/input-provenance.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
@@ -39,6 +40,7 @@ import {
   prepareSessionMaintenanceRequest,
   type SessionMaintenanceRequest,
 } from "../session-maintenance/run.js";
+import { SessionFollowupCompletion } from "../subagents/completion/session-followup-completion.js";
 import { persistAssistantTranscriptRepairRecord } from "./assistant-transcript-repair.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
 import {
@@ -132,8 +134,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
   const { skillsSnapshot, runContext } = params.embeddedSessionState;
   const effectiveCwd = cwd ?? workspaceDir;
   let sessionEntry = params.sessionEntry;
-  // Return the same producer-owned facts published to agent.wait. Payloads and
-  // display history cannot reconstruct a yielded or intentionally empty result.
   const { terminalReply, terminalReceipt } = terminal.metadata;
   const result = {
     ...params.attempt.result,
@@ -179,7 +179,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
     if (sessionStore && sessionKey && !params.suppressVisibleSessionEffects) {
       const admittedGoalBudget =
         result.meta.agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID
-          ? readAdmittedGoalContinuationBudget(runId, sessionKey)
+          ? readAdmittedGoalCommandBudget(runId, sessionKey, params.prepared.admittedGoalBudget)
           : undefined;
       const goalTokens = admittedGoalBudget
         ? resolveSettledSessionGoalTokens(result.meta.agentMeta?.usage)
@@ -209,11 +209,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
         compactionAccounting: compactionFact,
         touchInteraction:
           params.opts.bootstrapContextRunKind !== "cron" && !params.opts.internalEvents?.length,
-        // Cron output counts as unread-worthy activity; internal events and hidden
-        // coordination turns (a child's sessions_send to its requester) do not.
-        touchActivity:
-          !params.opts.internalEvents?.length &&
-          !isSubagentCoordinationInputProvenance(params.opts.inputProvenance),
         preserveRuntimeModel:
           result.meta.providerStarted === false ||
           fallbackExhausted ||
@@ -250,8 +245,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
           skipAssistantTurn: assistantTranscriptOwned,
           skipUserTurn:
             suppressUserTurnPersistence ||
-            // A supplied recorder owns input admission; the terminal mirror must
-            // not synthesize an unkeyed copy when that input never reached execution.
             params.opts.userTurnTranscriptRecorder !== undefined ||
             userTurnTranscriptRecorder.hasPersisted() ||
             userTurnTranscriptRecorder.isBlocked(),
@@ -292,9 +285,9 @@ export async function finalizeEmbeddedAgentCommand(params: {
     }
 
     const payloads = result.payloads ?? [];
+    let deliverySource = compactionFact?.target ?? params.admittedDeliverySource;
     const pendingFinalDeliveryMarker = await persistPendingFinalDeliveryMarker({
-      // The runner fact already names the committed writer and accepted successor.
-      admittedSource: compactionFact?.target ?? params.admittedDeliverySource,
+      admittedSource: deliverySource,
       assertCurrent: () => {
         assertSourceCurrent?.();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
@@ -347,10 +340,11 @@ export async function finalizeEmbeddedAgentCommand(params: {
           }
         : undefined;
     const agentMeta = result.meta.agentMeta;
+    const maintenanceProfiles = params.attempt.maintenanceProfiles;
     const embeddedMaintenance =
       transcriptPersistenceRunner === "embedded" &&
       agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID &&
-      params.attempt.maintenanceAuthProfile !== undefined &&
+      maintenanceProfiles !== undefined &&
       !fallbackExhausted &&
       terminal.outcome.status === "ok" &&
       !resultErrorPayload &&
@@ -378,7 +372,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
               model: agentMeta?.model ?? fallbackModel,
               thinkLevel: effectiveTurnThinkLevel,
               thinkingCatalog: effectiveTurnThinkingCatalog,
-              auth: params.attempt.maintenanceAuthProfile,
+              profiles: maintenanceProfiles,
               senderIsOwner: params.opts.senderIsOwner,
             }),
             sessionId: runOwnedSessionId,
@@ -386,13 +380,9 @@ export async function finalizeEmbeddedAgentCommand(params: {
             lifecycleGeneration,
             startedAt: params.attempt.startedAt,
             oneShotCliRun: params.opts.oneShotCliRun,
-            agentHarnessId: agentMeta?.agentHarnessId,
-            compactionRequestBudget: params.attempt.compactionRequestBudget,
           })
         : undefined;
 
-    // Generic CLI backends may rely on this sole host-compaction path. Keep its
-    // existing foreground custody until runtime preparation can own preflight.
     if (
       persistedCliTurnTranscript &&
       !params.suppressVisibleSessionEffects &&
@@ -423,6 +413,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
         });
         sessionEntry = accepted.entry;
         maintenanceLifecycleRevision = accepted.entry.lifecycleRevision;
+        deliverySource = accepted.entry;
         deliveryLifecycleRevision = accepted.entry.lifecycleRevision;
         runOwnedSessionId = accepted.sessionId;
         publishSessionOwnership(
@@ -526,7 +517,19 @@ export async function finalizeEmbeddedAgentCommand(params: {
         params.opts.abortSignal?.throwIfAborted();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
       }),
-      onDeliveryResult: (delivered: AgentCommandDeliveryResult) => {
+      onDeliveryResult: (
+        delivered: AgentCommandDeliveryResult,
+        preparedPayloads: ReplyPayload[],
+      ) => {
+        const producer = deliverySource;
+        if (sessionKey && !sessionReboundDuringRun && producer) {
+          SessionFollowupCompletion.recordPreparedReply(runId, sessionKey, () => ({
+            chat: chatRef({ agentId: sessionAgentId, storePath, sessionKey }),
+            sessionId: runOwnedSessionId,
+            lifecycleRevision: producer.lifecycleRevision,
+            payloads: selectSourceDeliverablePayloads(preparedPayloads, params.opts),
+          }));
+        }
         const deliveryStatus = delivered.deliveryStatus;
         if (deliveryStatus) {
           terminal.metadata.terminalDelivery = {
@@ -559,7 +562,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
       if (!entry) {
         throw new Error("Cannot clear pending delivery without a session entry");
       }
-      // Durable delivery IDs retain custody even when this run has no final payload.
       const clearStaleTransportOnly =
         params.opts.deliver === true &&
         !pendingFinalDeliveryMarker.hasSendableFinalPayload &&
@@ -612,8 +614,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
     await deferredLifecycle.complete();
   }
 
-  // Cancellation can arrive while delivery or deferred cleanup still owns the run.
-  // Record the final fact on the projected reply without changing its JSON output.
   const outcome = deferredLifecycle.signal.aborted
     ? mergeAgentRunTerminalOutcome(
         terminal.outcome,
@@ -623,23 +623,13 @@ export async function finalizeEmbeddedAgentCommand(params: {
         }),
       )
     : terminal.outcome;
-  recordGoalContinuationSettlement({
-    runId,
-    sessionKey,
-    result,
-    succeeded:
-      result.meta.agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID &&
-      !hasResultError &&
-      classifyAgentRunTerminalOutcome(outcome) === "success" &&
-      (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true),
-  });
+  const succeeded =
+    !hasResultError &&
+    classifyAgentRunTerminalOutcome(outcome) === "success" &&
+    (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true);
+  recordGoalCommandSettlement({ runId, sessionKey, result, succeeded });
   return {
-    maintenance:
-      classifyAgentRunTerminalOutcome(outcome) === "success" &&
-      !hasResultError &&
-      (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true)
-        ? maintenanceRequest
-        : undefined,
+    maintenance: succeeded ? maintenanceRequest : undefined,
     deliveryResult: recordAgentRunTerminalOutcome(
       deliveryResult,
       hasResultError || classifyAgentRunTerminalOutcome(outcome) !== "success"

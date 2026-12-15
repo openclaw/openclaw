@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { isPersonalAutomationAction } from "../agents/tools/automations-tool-name.js";
 import {
   getGatewayToolCallerIdentity,
   resolveGatewayToolOperatorSelection,
@@ -10,7 +11,9 @@ import {
   composePreparedOnlySessionSource,
   composeSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { readScheduledRequesterCeiling } from "../cron/execution-context-registry.js";
 import { isHostPluginApprovalMethod } from "../infra/approval-gateway-runtime-methods.js";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import {
   getCanonicalGatewayContextResolver,
@@ -19,29 +22,20 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { assertParticipationGatewayMethod } from "../security/dangerous-tools.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
+import { resolveCronCreatorAuthorityGrantProvenance } from "./cron-creator-authority-grant.js";
 import { readInProcessAgentRuntimeIdentity } from "./in-process-agent-runtime-identity.js";
-import { isInProcessSessionRun } from "./in-process-session-run.js";
 import {
   bindInProcessSubagentResume,
   readInProcessSubagentResume,
 } from "./in-process-subagent-resume.js";
-import {
-  projectOperatorScopesForMethod,
-  resolveAgentRuntimeCronScope,
-  resolveLeastPrivilegeOperatorScopesForMethod,
-} from "./method-scopes.js";
+import { resolveLeastPrivilegeOperatorScopesForMethod } from "./method-scopes.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { captureGatewayOperatorContinuation } from "./operator-run-recovery.js";
-import {
-  ADMIN_SCOPE,
-  READ_SCOPE,
-  SESSION_READ_SCOPE,
-  SESSION_WRITE_SCOPE,
-  WRITE_SCOPE,
-  isOperatorScope,
-} from "./operator-scopes.js";
+import { WRITE_SCOPE } from "./operator-scopes.js";
 import {
   readOperatorToolGatewayAuthority,
   runWithOperatorToolGatewayAuthority,
@@ -51,9 +45,11 @@ import { resolvePluginSessionWorkDispatch } from "./plugin-session-work-authorit
 import type { GatewayOperatorRoleActor } from "./server-methods/shared-types.js";
 import type {
   DispatchGatewayMethodInProcessOptions,
+  OperatorContinuationOptions,
   OperatorToolGatewayAuthority,
   ResolvedInProcessGatewayDispatch,
 } from "./server-plugin-in-process-dispatch.types.js";
+import { resolveInProcessSyntheticScopes } from "./server-plugin-in-process-scopes.js";
 import { resolveSystemScopeCeiling } from "./server-plugin-in-process-system-ceiling.js";
 import {
   createSyntheticPluginRuntimeClient,
@@ -67,7 +63,6 @@ import {
   registerSubagentCompletionToolHandoff,
 } from "./subagent-completion-tool-handoff.js";
 
-/** Retains operator attribution and authority only for the awaited tool invocation. */
 export async function withOperatorToolGatewayAuthority<T>(
   authority: Omit<OperatorToolGatewayAuthority, "signal">,
   run: () => Promise<T>,
@@ -93,7 +88,6 @@ export async function withOperatorToolGatewayAuthority<T>(
       : undefined;
   try {
     authority.assertCurrent?.();
-    captured?.authority.assertCurrent();
     return await runWithOperatorToolGatewayAuthority(
       {
         ...authority,
@@ -115,14 +109,14 @@ export async function withOperatorToolGatewayAuthority<T>(
     );
   } finally {
     lifetime.abort(new Error("operator tool invocation authority expired"));
+    materializeErrorStack(lifetime.signal.reason);
     captured?.release();
   }
 }
 
 export function captureOperatorToolGatewayContinuationContextInternal(
   target?: { sessionKey: string; agentId?: string },
-  options?: {
-    retainRequester?: true;
+  options?: OperatorContinuationOptions & {
     request?: { method: string; params: Record<string, unknown> };
   },
 ) {
@@ -133,6 +127,8 @@ export function captureOperatorToolGatewayContinuationContextInternal(
       ? {
           agentId: caller.agentId,
           sessionKey: caller.sessionKey,
+          runtimePolicySessionKey: caller.runtimePolicySessionKey,
+          cwd: caller.sessionEventCwd,
           origin: resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true })
             .requesterOrigin,
         }
@@ -141,8 +137,6 @@ export function captureOperatorToolGatewayContinuationContextInternal(
   if (!getInProcessGatewayRequestContext(resolveGatewayContext)) {
     return undefined;
   }
-  // Use the normal dispatch owner to intersect scopes and validate the live caller
-  // before transferring its source. A cleanup scope alone retains request lifetime.
   const method = options?.request?.method ?? "agent";
   if (options?.request && method !== "plugins.reload") {
     throw new Error("Request-bound continuation only supports plugin reload");
@@ -165,7 +159,6 @@ export function captureOperatorToolGatewayContinuationContextInternal(
     hasCurrentClientAuthority: resolved.hasCurrentClientAuthority,
   }).then((captured) => {
     try {
-      captured?.authority.assertCurrent();
       resolved.assertContextCurrent();
       resolved.assertInvocationCurrent();
       for (const signal of caller?.approvalSignals ?? []) {
@@ -186,7 +179,6 @@ export function captureOperatorToolGatewayContinuationContextInternal(
         context: resolved.context,
         resolveGatewayContext,
         isWebchatConnect: resolved.isWebchatConnect,
-        // Transfer requester custody independently of the completed invocation.
         hasCurrentClientAuthority: captured ? undefined : resolved.hasCurrentClientAuthority,
       }));
       const ownerResolver = resolved.context.resolveGatewayContext ?? resolveGatewayContext;
@@ -201,6 +193,7 @@ export function captureOperatorToolGatewayContinuationContextInternal(
           return;
         }
         lifetime.abort(new Error("Gateway continuation ended. Start a new request."));
+        materializeErrorStack(lifetime.signal.reason);
         for (const signal of signals) {
           signal.removeEventListener("abort", release);
         }
@@ -214,7 +207,6 @@ export function captureOperatorToolGatewayContinuationContextInternal(
       }
       const assertCurrent = () => {
         lifetime.signal.throwIfAborted();
-        captured?.authority.assertCurrent();
         if (captured) {
           resolved.assertGatewayCurrent();
         } else {
@@ -233,10 +225,14 @@ export function captureOperatorToolGatewayContinuationContextInternal(
         assertCurrent,
         operatorAuthority: captured?.authority,
         scopes: resolved.client.connect.scopes,
+        requesterOrigin: requester?.origin,
+        ...(requester?.cwd ? { requesterCwd: requester.cwd } : {}),
+        ...(caller?.runtimePolicySessionKey !== undefined
+          ? { runtimePolicySessionKey: caller.runtimePolicySessionKey }
+          : {}),
         signal: lifetime.signal,
         release,
         run: runInScope,
-        /** Re-enter only the requester selected before transfer, under this retained source. */
         async runWithRequester<T>(run: () => Promise<T>, agentId?: string): Promise<T> {
           assertCurrent();
           const admitted = await captureGatewayOperatorContinuation({
@@ -266,6 +262,7 @@ export function captureOperatorToolGatewayContinuationContextInternal(
                         {
                           agentId: requester.agentId,
                           sessionKey: requester.sessionKey,
+                          runtimePolicySessionKey: requester.runtimePolicySessionKey,
                           requesterOrigin: requester.origin,
                           operatorAuthority: admitted?.authority,
                           personalToolIdentityScoped: true,
@@ -293,24 +290,21 @@ export function captureOperatorToolGatewayContinuationContextInternal(
   });
 }
 
-/** Captured while live; its accepting owner, not the original invocation, releases it. */
 export function captureOperatorToolGatewayContinuationContext(
   target?: { sessionKey: string; agentId?: string },
-  options?: { retainRequester?: true },
+  options?: OperatorContinuationOptions,
 ) {
   return captureOperatorToolGatewayContinuationContextInternal(target, options);
 }
 
-/** Holds the original operator source until an accepted asynchronous follow-up settles. */
 export async function runWithOperatorToolGatewayContinuationContext<T>(
   run: () => Promise<T>,
   agentId?: string,
 ): Promise<T> {
-  const preparation = captureOperatorToolGatewayContinuationContext();
-  if (!preparation) {
+  const captured = await captureOperatorToolGatewayContinuationContext();
+  if (!captured) {
     return await runWithOperatorToolGatewayCleanupContext(run);
   }
-  const captured = await preparation;
   try {
     return await captured.runWithRequester(run, agentId);
   } finally {
@@ -330,7 +324,6 @@ export function resolveInProcessGatewayDispatch(
   const selection = caller?.personalToolIdentityScoped
     ? resolveGatewayToolOperatorSelection()
     : undefined;
-  // Resolve the instance before capturing a target policy that must survive awaits.
   const resolveGatewayContext = options?.resolveGatewayContext ?? scope?.resolveGatewayContext;
   const context = getInProcessGatewayRequestContext(resolveGatewayContext);
   if (!context) {
@@ -350,16 +343,44 @@ export function resolveInProcessGatewayDispatch(
     caller?.operatorAuthority ??
     inheritedOperatorAuthority?.operatorRunAuthority ??
     scope?.client?.internal?.operatorRunAuthority;
-  // A registered settle cohort owns its wake after the spawning tool has finished.
-  // Qualify that live owner before replacing the tool lifetime at admission.
+  assertParticipationGatewayMethod(method, operatorRunAuthority);
+  if (method.startsWith("cron.") || method === "wake") {
+    const ceiling = operatorRunAuthority?.participationCeiling;
+    const grant = agentRuntimeIdentity?.cronCreatorAuthorityGrant;
+    const personal =
+      grant &&
+      resolveCronCreatorAuthorityGrantProvenance(
+        grant,
+        agentRuntimeIdentity.operationalRunInstance.runId,
+      );
+    const personalCall =
+      personal?.personalEditsOnly &&
+      (!ceiling || personal.personalProfileId === ceiling.profileId) &&
+      isPersonalAutomationAction(method.slice(5), personal.callerScopedCreation === true);
+    const selfCall =
+      ceiling &&
+      !ceiling.personalAutomationEdits &&
+      !personal?.personalEditsOnly &&
+      agentRuntimeIdentity?.cronSelfManagementContext &&
+      [
+        "cron.status",
+        "cron.list",
+        "cron.get",
+        "cron.runs",
+        "cron.remove",
+        "cron.scratch.get",
+        "cron.scratch.set",
+      ].includes(method);
+    if ((ceiling || personal?.personalEditsOnly) && !personalCall && !selfCall) {
+      throw new Error(operatorRefusalText("tool-policy-denies", `call ${method}`));
+    }
+  }
   const assertSettleWakeCurrent =
     method === "agent" ? options?.settleWakeReplay?.assertCurrent : undefined;
   const isHostOwnedAgentRun =
     method === "agent" && Boolean(options?.agentRunTracking || assertSettleWakeCurrent);
   const assertTransferredSettleWakeCurrent =
-    assertSettleWakeCurrent && operatorRunAuthority
-      ? composeSessionSourceAssertion([assertSettleWakeCurrent, operatorRunAuthority.assertCurrent])
-      : undefined;
+    assertSettleWakeCurrent && operatorRunAuthority ? assertSettleWakeCurrent : undefined;
   assertTransferredSettleWakeCurrent?.();
   const assertCallerCurrent = composePreparedOnlySessionSource(caller);
   const transfersCreatedInput =
@@ -374,8 +395,6 @@ export function resolveInProcessGatewayDispatch(
     options.agentToolCaller?.agentId === caller.agentId &&
     options.agentToolCaller.sessionKey === caller.sessionKey;
   const assertInvocationCurrent = composeSessionSourceAssertion([
-    // Host-owned agent paths may omit the ambient invocation guard below, but
-    // none may outlive or broaden a recovered service operation's tool ceiling.
     service?.assertCurrent,
     selection?.assertCurrent,
     assertSettleWakeCurrent,
@@ -388,7 +407,6 @@ export function resolveInProcessGatewayDispatch(
           },
         )
       : undefined,
-    operatorRunAuthority?.assertCurrent,
   ]);
   assertInvocationCurrent();
   if (!isHostOwnedAgentRun) {
@@ -414,8 +432,6 @@ export function resolveInProcessGatewayDispatch(
           scopes: scope?.client?.connect.scopes ?? [],
         }
       : undefined);
-  // Subagent launch ownership stays with the host after its target was checked;
-  // retain the verified role actor separately so target policy remains enforced.
   const operatorAuthority =
     !isHostOwnedAgentRun &&
     (!operatorRunAuthority ||
@@ -490,70 +506,18 @@ export function resolveInProcessGatewayDispatch(
     scopedSystemScopes && sourceScopes
       ? intersectOperatorScopes(sourceScopes, scopedSystemScopes)
       : (scopedSystemScopes ?? sourceScopes);
-  const registeredScope = context.getGatewayMethodRegistry?.().getScope(method);
-  const allowOwnSessionScope = context
-    .getGatewayMethodRegistry?.()
-    .getSessionAccess?.(method)?.allowOwnSessionScope;
-  const syntheticScopeMode = options?.syntheticScopeMode;
-  const cronScope = agentRuntimeIdentity && resolveAgentRuntimeCronScope(method);
-  // Scheduling retains the initiating grant for the saved continuation, not only
-  // permission to edit its job. Other scoped cron calls need just cron authority.
-  const cronScopes = cronScope
-    ? ((method === "cron.add" || method === "cron.update" ? operatorScopes : undefined) ?? [
-        cronScope,
-      ])
-    : undefined;
-  const requestedSyntheticScopes = (
-    (syntheticScopeMode === "minimum" ? cronScopes : undefined) ??
-    options?.syntheticScopes ??
-    (syntheticScopeMode === "exact"
-      ? (operatorScopes ?? scope?.client?.connect.scopes)
-      : undefined) ?? [WRITE_SCOPE]
-  ).map((requested) => {
-    const broad =
-      requested === SESSION_READ_SCOPE
-        ? READ_SCOPE
-        : requested === SESSION_WRITE_SCOPE
-          ? WRITE_SCOPE
-          : undefined;
-    return syntheticScopeMode === "minimum" &&
-      broad &&
-      operatorScopes &&
-      roleScopesAllow({ role: "operator", requestedScopes: [broad], allowedScopes: operatorScopes })
-      ? broad
-      : requested;
+  const syntheticScopes = resolveInProcessSyntheticScopes({
+    method,
+    params,
+    operatorScopes,
+    operatorAuthority: operatorRunAuthority,
+    options,
+    registeredScope: context.getGatewayMethodRegistry?.().getScope(method),
+    allowOwnSessionScope: context.getGatewayMethodRegistry?.().getSessionAccess?.(method)
+      ?.allowOwnSessionScope,
+    clientScopes: scope?.client?.connect.scopes,
+    agentRuntimeIdentity,
   });
-  // Narrow by authority, not literal membership: write also authorizes reads
-  // and Talk, including tools called by a synthetic continuation.
-  const syntheticScopes = operatorScopes
-    ? syntheticScopeMode === "exact"
-      ? requestedSyntheticScopes.filter((requestedScope) =>
-          roleScopesAllow({
-            role: "operator",
-            requestedScopes: [requestedScope],
-            allowedScopes: operatorScopes,
-          }),
-        )
-      : projectOperatorScopesForMethod({
-          method,
-          requestParams: params,
-          requestedScopes: requestedSyntheticScopes,
-          allowedScopes: operatorScopes,
-          ...(allowOwnSessionScope || isInProcessSessionRun(method, params)
-            ? { sessionScope: SESSION_WRITE_SCOPE }
-            : {}),
-          ...(isOperatorScope(registeredScope) ? { requiredScope: registeredScope } : {}),
-        })
-    : syntheticScopeMode === "exact"
-      ? requestedSyntheticScopes
-      : options?.syntheticScopes;
-  if (
-    syntheticScopeMode !== "exact" &&
-    operatorScopes?.includes(ADMIN_SCOPE) &&
-    !syntheticScopes?.includes(ADMIN_SCOPE)
-  ) {
-    syntheticScopes?.push(ADMIN_SCOPE);
-  }
   const hostApprovalRequestEligible =
     options?.allowHostPluginApprovalRequest === true &&
     isHostPluginApprovalMethod(method) &&
@@ -601,9 +565,14 @@ export function resolveInProcessGatewayDispatch(
         ? (trustedPluginApprovalOwnerId ?? signedAgentApprovalOwnerId)
         : signedAgentApprovalOwnerId
       : undefined;
-  // The host grants only request admission and the wait for that request's own verdict;
-  // it never gives the plugin reviewer scopes.
-  const requestScopes = hostApprovalRequestOwnerId ? [WRITE_SCOPE] : syntheticScopes;
+  const requesterCeiling =
+    operatorRoleActor?.kind === "system" && !operatorRunAuthority
+      ? readScheduledRequesterCeiling(caller)
+      : undefined;
+  const hostScopes = hostApprovalRequestOwnerId ? [WRITE_SCOPE] : syntheticScopes;
+  const requestScopes = requesterCeiling
+    ? intersectOperatorScopes(hostScopes ?? [WRITE_SCOPE], requesterCeiling.scopes)
+    : hostScopes;
   const baseSyntheticClient = createSyntheticPluginRuntimeClient({
     ...(operatorAuthority
       ? { authenticatedUserProfile: operatorAuthority.authenticatedUserProfile }
@@ -613,6 +582,7 @@ export function resolveInProcessGatewayDispatch(
     agentRunTracking: options?.agentRunTracking,
     ...(operatorRoleActor ? { operatorRoleActor } : {}),
     ...(operatorRunAuthority ? { operatorRunAuthority } : {}),
+    ...(requesterCeiling ? { scheduledRequesterCeiling: requesterCeiling } : {}),
     ...(pluginRuntimeOwnerId ? { pluginRuntimeOwnerId } : {}),
     ...(hostApprovalRequestOwnerId
       ? { pluginApprovalRequestOwnerId: hostApprovalRequestOwnerId }
@@ -682,10 +652,7 @@ export function resolveInProcessGatewayDispatch(
       );
     }
   };
-  const assertSourceCurrent = composeSessionSourceAssertion([
-    operatorRunAuthority?.assertCurrent,
-    assertGatewayCurrent,
-  ]);
+  const assertSourceCurrent = assertGatewayCurrent;
   return {
     assertGatewayCurrent,
     assertSourceCurrent,
@@ -702,6 +669,14 @@ export function resolveInProcessGatewayDispatch(
     context,
     delegatedToolPolicyHandoffId,
     isWebchatConnect,
+    parentHttpRequestAuthority:
+      useScopedClient &&
+      options?.disableSyntheticClient &&
+      scope?.gatewayMethodDispatchAllowed &&
+      !client.internal?.syntheticClient &&
+      !client.internal?.authenticatedOperator
+        ? scope.readRequestAuthority?.bind(undefined, scope.client)
+        : undefined,
     operatorSourceClient: operatorRunAuthority
       ? { ...client, internal: { ...client.internal, operatorRunAuthority } }
       : inheritedOperatorAuthority

@@ -64,7 +64,6 @@ it("passes the pane's raw global owner to transcript and tool replacements", asy
     showToolCalls: false,
     assistantName: "OpenClaw",
   });
-  // ChatView still contains registered bridges that request their application through the DOM.
   const container = document.body.appendChild(createApplicationContextProvider(context));
   const view = mountSolid(
     () => {

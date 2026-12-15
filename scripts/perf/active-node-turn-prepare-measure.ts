@@ -1,10 +1,3 @@
-// Pairing-preparation owner-work model, NOT a NodeRegistry or end-to-end turn benchmark.
-// The harness regression proves two refreshes become one; this measures those refreshes
-// against a real synthetic 64-node pairing store, retaining the consuming authority check.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/active-node-turn-prepare-measure.ts \
-//   --state-dir .local/active-node-fresh --output .local/active-node-result.json
-// Default: 2,000 operations/arm, AB/BA in untraced timing and separate sampled-allocation
-// passes. Each arm gets equal warmup; GC totals and main-thread CPU exclude forced GC.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector";

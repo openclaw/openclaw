@@ -1,4 +1,3 @@
-// Benchmark-only observation. No bindings or transcript contents are recorded.
 const fs = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
@@ -57,7 +56,6 @@ DatabaseSync.prototype.function = function (name, ...args) {
     }
     return Reflect.apply(callback, this, values);
   };
-  // SQLite derives the SQL arity from Function.length.
   Object.defineProperty(wrapped, "length", { value: callback.length });
   return nativeFunction.call(this, name, ...args, wrapped);
 };

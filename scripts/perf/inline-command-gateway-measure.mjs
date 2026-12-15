@@ -1,6 +1,3 @@
-// Full-feature comparison: actual Codex/native stdout, Gateway, WebSocket and production UI.
-// Run with node --import ./scripts/tsx.mjs; inference alone is a deterministic local fixture.
-// Required: --comparison-plan <json> --candidate-source <commit> --candidate-tree <tree>.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -89,8 +86,6 @@ const cells = (await import("./inline-command-opt-in-analysis.mjs")).comparisonP
 );
 await verifyInlineCommandBuilds(cells, comparisonPlan, values["candidate-tree"]);
 
-// The source-loaded driver needs the built kernel owner, shared across all cells.
-// Loading the owner through tsx would invalidate its exclusive child-wait contract.
 registerSealedRuntimeProcessEntrypoints(
   "serviceChildRelay",
   await prepareGatewayMatrixProcessOwner(path.resolve(values.candidate), root),
@@ -171,7 +166,6 @@ function readGatewayProcessCgroups(rootPid, commandPid, browserPid) {
       }
     }
   }
-  // One inventory covers custody/browser helpers while retaining command-only attribution.
   return {
     commandTree: processes.filter((entry) => commandPids.has(entry.pid)),
     custodyTree: processes.filter((entry) => custodyPids.has(entry.pid)),
@@ -183,7 +177,6 @@ await json("resource-before-admission.json", beforeIdle);
 await delay(6000);
 const afterIdle = resources();
 await json("resource-after-admission.json", afterIdle);
-// This proof requires full visible v2 ancestry; hidden ancestors are unknown.
 assert(afterIdle.cgroupMounts.some((line) => line.split(" - ")[0].split(" ")[3] === "/"));
 assert(afterIdle.cgroup?.length > 0, "cgroup v2 accounting is required");
 let effectiveCpus = afterIdle.cpus;
@@ -206,7 +199,6 @@ const throttle = (snapshot) =>
       !quota || quota === "max" || Number.isFinite(count),
       `Finite-quota throttling counter unavailable: ${group.directory}`,
     );
-    // The root may omit bandwidth accounting; retain unknown rather than claim zero.
     return { directory: group.directory, count };
   });
 assert.deepEqual(
@@ -218,7 +210,6 @@ const ticks = (snapshot) => snapshot.cpu.trim().split(/\s+/u).slice(1).map(Numbe
 const left = ticks(beforeIdle),
   right = ticks(afterIdle);
 const delta = right.map((value, index) => value - left[index]);
-// Guest fields are already included in user/nice and must not be counted twice.
 const total = delta.slice(0, 8).reduce((sum, value) => sum + value, 0);
 assert(
   effectiveCpus >= 2 && afterIdle.memory.limitBytes >= 4 * 1024 ** 3,
@@ -320,7 +311,6 @@ const waitForFile = async (filename) => {
 
 try {
   for (let pair = 0; pair < pairs; pair++) {
-    // Pair each rotation with its reverse so neither revision leads more often.
     const offset = Math.floor(pair / 2) % cells.length;
     const order = [...cells.slice(offset), ...cells.slice(0, offset)];
     if (pair % 2) {
@@ -501,7 +491,6 @@ try {
                 cell.build.buildId,
                 "live Gateway must serve the selected UI build",
               );
-              // Each revision owns its schema; never seed older cells with the driver's state writer.
               const { profile } = await client.request("users.self", {});
               await client.request("users.setDisplayName", {
                 profileId: profile.id,
@@ -805,8 +794,6 @@ try {
                 cdp ??= await context.newCDPSession(page);
                 await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
               });
-              // Keep the explicit GC inside native startup observation. Stop/drain
-              // remains inside continuous callback observation and before warm baselines.
               await prewarm("explicit-renderer-gc", () => cdp.send("HeapProfiler.collectGarbage"));
               if (startupTrace) {
                 const endBrowserMs = await prewarm("startup-trace-end-mark", () =>
@@ -833,7 +820,6 @@ try {
                               readFileSync(`/proc/${instance.child.pid}/task/${tid}/stat`, "utf8"),
                             ];
                           } catch (error) {
-                            // A worker can exit between listing and reading its task.
                             if (error.code === "ENOENT" || error.code === "ESRCH") {
                               return [];
                             }
@@ -951,9 +937,6 @@ try {
                   "Trace changed after complete drain",
                 );
               }
-              // hrtime is the same Linux monotonic clock in the producer and driver.
-              // Bracket its offset against driver performance.now(), then combine with
-              // Playwright's bracketed browser probes; never subtract unrelated clocks.
               const clockCalibration = [];
               for (let probe = 0; probe < 3; probe++) {
                 const beforeMs = performance.now();
@@ -993,8 +976,6 @@ try {
                   );
                 }
               }
-              // A completed pipe write does not acknowledge Gateway/browser delivery.
-              // Include the final live update in both candidate measurement intervals.
               if (cell.liveOutputExpected) {
                 await page.waitForFunction(() =>
                   window.inlineNativeProbe.frames.some(
@@ -1187,16 +1168,11 @@ try {
               await writeFile(path.join(cellDir, "sample.json"), JSON.stringify(sample, null, 2));
               samples.push(sample);
               await json("samples.json", samples);
-              // A composed draft replaces Stop with Send. Clear it outside every
-              // measurement interval before asserting the still-running turn.
               await composer.fill("");
               assert(
                 await stop.isVisible(),
                 "turn must remain active before releasing producer-finish",
               );
-              // Attribution turn only, after every measurement window. This pane
-              // declined stdout throughout the writes, so a retained inline row
-              // cannot make quiet-history recovery pass accidentally.
               if (workCounters && cell.label === "candidate-grouped") {
                 assert.equal(await pane.locator(".chat-command-trail__preview pre").count(), 0);
                 const receiptBefore = await readFile(path.join(cellDir, "producer-receipt.json"));
@@ -1296,8 +1272,6 @@ try {
                 .getByRole("paragraph")
                 .filter({ hasText: /^INLINE_NATIVE_COMMAND_COMPLETE$/u })
                 .waitFor({ state: "visible" });
-              // Visible final text can precede terminal persistence. This runs after
-              // all timing/memory brackets and waits on the saved-history boundary.
               const historyStartedAt = performance.now();
               const historyObservations = [];
               let history;
@@ -1363,8 +1337,6 @@ try {
                 .filter((part) => part.type === "text")
                 .map((part) => part.text)
                 .join("\n");
-              // Native command transcripts retain the native receipt text;
-              // structured result details are optional, unlike live tool events.
               const savedExit = savedText.match(/^Process exited with code (-?\d+)$/mu);
               assert(savedExit, "saved result must contain the native completion receipt");
               const savedExitCode = Number(savedExit[1]);
@@ -1388,7 +1360,6 @@ try {
 
               assert.deepEqual(provider.errors, []);
               assert.deepEqual(errors, []);
-              // Real pipe reads may coalesce writes, so assert coverage instead of one WS frame per chunk.
               assert(
                 producerOverlap.filter((count) => count > 0).length >= 8,
                 "fewer than eight input windows overlap definite native writes",

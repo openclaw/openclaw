@@ -3,7 +3,6 @@ import { isLoopbackHost } from "./net.js";
 
 type HostSource = string | null | undefined;
 
-/** Inputs used to infer the externally reachable plugin surface URL. */
 export type HostedPluginSurfaceUrlParams = {
   port?: number;
   hostOverride?: HostSource;
@@ -49,7 +48,6 @@ const parseForwardedHost = (value: HostSource | HostSource[]) => {
   return raw?.split(",")[0]?.trim();
 };
 
-/** Resolve the URL that plugins should advertise for hosted node surfaces. */
 export function resolveHostedPluginSurfaceUrl(params: HostedPluginSurfaceUrlParams) {
   const port = params.port;
   if (!port) {
@@ -78,9 +76,6 @@ export function resolveHostedPluginSurfaceUrl(params: HostedPluginSurfaceUrlPara
 
   let exposedPort = port;
   if (!override && (forwardedHost || requestHost)) {
-    // Advertise the port the browser used, not the Gateway listener port. This
-    // keeps plugin surfaces reachable when any custom Gateway port sits behind
-    // a TLS terminator or tunnel on the protocol's default public port.
     if (advertisedHost.port && advertisedHost.port > 0) {
       exposedPort = advertisedHost.port;
     } else if (scheme === "https") {

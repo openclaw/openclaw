@@ -196,7 +196,6 @@ test("keeps public list, lookup, and pending bytes while executing no host queri
 });
 
 test("reconnects without replacing paired rows or changing unrelated device fields", async () => {
-  // Admit the writer before installing fixture-only mutation guards.
   await ensureDeviceToken(operator);
   database.db.exec(`
     CREATE TRIGGER pairing_reconnect_no_delete BEFORE DELETE ON device_pairing_paired

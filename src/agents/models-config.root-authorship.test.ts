@@ -158,7 +158,6 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
   });
 
   for (let pass = 0; pass < 3; pass++) {
-    // Each pass starts from the prior planned generation, installed only by this fixture.
     await fs.writeFile(rootPath, rootContents);
     await replacePersistedPluginModelCatalogs({
       agentDir,
@@ -193,7 +192,6 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
 });
 
 it("keeps discovery output under an unowned hook alias out of the root catalog", async () => {
-  // Unowned hook aliases must stay with their producing plugin, never the root catalog.
   discoverProviders.mockResolvedValue([discovery(native, ["fixture-alias"])]);
 
   const planned = await planSource({}, agentDir, context());
@@ -326,7 +324,6 @@ it("preserves an eligible shared-hook output without aliases", async () => {
 });
 
 it("keeps a recovered CLI backend catalog with its plugin when discovery skips it", async () => {
-  // claude-cli/<model> rows are published by the plugin that registers the CLI backend.
   metadata = createPluginMetadataSnapshotFixture({
     plugins: [{ ...catalogOwner, cliBackends: ["fixture-cli"] }],
   });
@@ -340,7 +337,6 @@ it("keeps a recovered CLI backend catalog with its plugin when discovery skips i
     },
   });
 
-  // An authored provider keeps the plan from skipping, so the recovered entry must be placed.
   const planned = await planSource(
     { models: { providers: { configured: native } } },
     agentDir,

@@ -1,4 +1,3 @@
-// Prepare Gateway workers during collection, outside test deadlines.
 import "../server-start.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -10,6 +9,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { createAgent } from "../../agents/agent-create.js";
+import * as deletionDatabases from "../../agents/agent-delete-databases.js";
 import { getActiveNativeAttempt } from "../../agents/embedded-agent-runner/run-state.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
@@ -62,6 +62,7 @@ import * as deletionRecovery from "../server-agent-deletion-recovery.js";
 import { createGatewayMemoryCloseRegistryFactory } from "../server-close.memory.test-support.js";
 import { startGatewayServer } from "../server.js";
 import { connectGatewayClient, disconnectGatewayClient } from "../test-helpers.e2e.js";
+import * as agentConfig from "./agents-config-mutations.js";
 import {
   createDeletionCron,
   deletionGatewayEnv,
@@ -77,7 +78,6 @@ const nativeApi = await loadBundledPluginFacade<NativeBindingTestApi & NativeBin
 
 let scenarioWork: Promise<void> | undefined;
 afterEach(async () => {
-  // Vitest deadlines do not join the timed-out body before the next fixture changes process.env.
   await scenarioWork;
   scenarioWork = undefined;
 });
@@ -128,7 +128,6 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
   const databasePath = path.join(state.agentDir(agentId), "openclaw-agent.sqlite");
   const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
   let session = await client.session("late-write-0");
-  // Two cycles cover every held phase before and after same-agent recreation.
   for (let iteration = 0; iteration < 2; iteration += 1) {
     signal.throwIfAborted();
     const aborted = createDeferred();
@@ -153,6 +152,27 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
         }
         return result;
       });
+    const prepare = deletionDatabases.prepareAgentDeleteDatabases;
+    const removeEntry = agentConfig.deleteAgentConfigEntry;
+    using rosterWrite = vi.spyOn(agentConfig, "deleteAgentConfigEntry");
+    using planning = vi.spyOn(deletionDatabases, "prepareAgentDeleteDatabases");
+    if (iteration === 1) {
+      planning.mockImplementationOnce(async (...args) => {
+        const plan = await prepare(...args);
+        const deletion = args[4];
+        if (!deletion) {
+          throw new Error("missing deletion owner");
+        }
+        rosterWrite.mockImplementationOnce(async (input) => {
+          const committed = await removeEntry(input);
+          vi.spyOn(deletion, "assertCurrentAsync").mockRejectedValueOnce(
+            new WorkerTaskError("worker task capacity reached", "overloaded"),
+          );
+          return committed;
+        });
+        return plan;
+      });
+    }
     const realCaptureCleanup = agentExecutions.captureAgentDeletionDatabaseExecution;
     let purgeHeld = false;
     const captureCleanup = vi
@@ -181,7 +201,6 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
     withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
       setActiveEmbeddedRun(session.sessionId, handle, session.key, undefined, agentId),
     );
-    // The test owns the deadline while deliberately holding all three deletion phases.
     const deleting = client.delete({ signal, timeoutMs: null });
     const reach = (gate: Promise<void>, message: string) =>
       withinTest(awaitGateBeforeSettlement(gate, deleting, message), signal);
@@ -200,9 +219,12 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
 
       await reach(purgeCaptured.promise, "deletion did not capture its purge executor");
       expect(readAgentDeletionJournal(agentId)?.phase).toBe("retiring");
+      expect(getRuntimeConfig().agents?.entries).toHaveProperty(agentId);
       await refuseLatePatch("during-purge");
       releasePurge.resolve();
       expectDeletionResult(await withinTest(deleting, signal), workspace);
+      expect(rosterWrite).toHaveBeenCalledTimes(1);
+      expect(getRuntimeConfig().agents?.entries).not.toHaveProperty(agentId);
       expect(readAgentDeletionJournal(agentId)?.cleanupCompleted).toBe(true);
       await expectDeletedStorage(state, agentId, workspace, databasePath);
     } finally {
@@ -267,7 +289,6 @@ it.for(["active", "restart-draining"] as const)(
             : {}),
         };
         writeEntry(sessionKey, session);
-        // Restart recovery must drain idle history larger than the pool's pending-task budget.
         if (scenario === "restart-draining") {
           for (let index = 0; index < 3 * DEFAULT_WORKER_PENDING_TASKS; index++) {
             writeEntry(`agent:${agentId}:subagent:idle-${index}`, {
@@ -309,7 +330,6 @@ it.for(["active", "restart-draining"] as const)(
             });
             try {
               await server.startupSettled;
-              // Recovery starts after sidecar readiness; join it before creating a pending journal.
               const { resolveGatewayContext } = await withinTest(startupRecovery.promise, signal);
               if (!resolveGatewayContext) {
                 throw new Error("Gateway did not publish its runtime context resolver");
@@ -434,7 +454,6 @@ it.for(["active", "restart-draining"] as const)(
                   "pending deletion",
                   "deletion cleanup is still pending",
                 );
-                // Deleting agents leave the discovery roster while their owners settle.
                 await expect(rpc("chat.history", { sessionKey })).rejects.toThrow(
                   `Session "${sessionKey}" was not found.`,
                 );
@@ -473,7 +492,6 @@ it.for(["active", "restart-draining"] as const)(
                   await expect(fs.stat(relocatedWorkspace)).rejects.toMatchObject({
                     code: "ENOENT",
                   });
-                  // Cancellation checkpoints remain writable until the retained run settles.
                   await withinTest(
                     withConfigMutationExclusive(async () => {
                       writeEntry(
@@ -590,7 +608,6 @@ it.for(["active", "restart-draining"] as const)(
                     ),
                     signal,
                   );
-                  // Accepted transcript discovery still owns its database until it settles.
                   expect(readAgentDeletionJournal(agentId)?.phase).toBe("draining");
                   expect(readMemoryLeases()).toEqual(memoryLeases);
                   releaseScan.resolve();

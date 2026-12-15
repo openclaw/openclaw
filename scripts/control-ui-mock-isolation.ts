@@ -5,7 +5,6 @@ type StandaloneMockIsolationOptions = {
   allowDesktopPopup?: boolean;
 };
 
-/** Runs before preview and app modules; the preview owns Gateway selection. */
 function installStandaloneNetworkBoundary(options: StandaloneMockIsolationOptions): void {
   const nativeOpen = window.open.bind(window);
   const isDesktopPath = (pathname: string) =>
@@ -34,12 +33,9 @@ function installStandaloneNetworkBoundary(options: StandaloneMockIsolationOption
     if (!isLocalResource(url)) {
       throw blocked(`fetch to ${url.origin}`);
     }
-    // A local resource must not redirect an authenticated request off the fixture server.
     return nativeFetch(request, { redirect: "error" });
   };
 
-  // Full Chromium preconnects iframe destinations before checking frame-src.
-  // Reject URL writes before navigation starts; CSP still guards frame contents.
   const checkFrameUrl = (value: string) => {
     const url = new URL(value, window.location.href);
     if (!isLocalResource(url) && url.href !== "about:blank" && url.href !== options.sandboxUrl) {
@@ -71,8 +67,6 @@ function installStandaloneNetworkBoundary(options: StandaloneMockIsolationOption
     Element.prototype.setAttributeNS.call(this, namespace, name, value);
   };
 
-  // CSP covers resource loads, not native RTC or top-level navigation. Keep
-  // these side effects out of standalone demos, including deferred blank popups.
   for (const capability of ["RTCPeerConnection", "webkitRTCPeerConnection", "WebTransport"]) {
     function blockedTransport(): never {
       throw blocked(capability);
@@ -96,8 +90,6 @@ function installStandaloneNetworkBoundary(options: StandaloneMockIsolationOption
     }
   });
   for (const eventName of ["click", "auxclick"]) {
-    // Document handlers get first refusal for in-app destinations such as Link
-    // Reader. Block the remaining external navigation before its default action.
     window.addEventListener(eventName, (event) => {
       if (event.defaultPrevented) {
         return;
@@ -134,7 +126,6 @@ export function createStandaloneMockIsolationPlugins(
     return [
       "default-src 'self'",
       `connect-src 'self' ${origin.replace(/^http:/, "ws:")} blob: data:`,
-      // The bundled terminal compiles local Wasm; JavaScript eval stays disabled.
       "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' blob: data:",
@@ -148,24 +139,17 @@ export function createStandaloneMockIsolationPlugins(
       `sandbox allow-scripts allow-same-origin allow-downloads allow-forms${popupPermission}`,
     ].join("; ");
   };
-  // tsx can emit __name calls in serialized functions; keep that helper local
-  // to the injected script, just like the shared Gateway mock initializer.
   const script = `(() => { const __name = (target) => target; (${installStandaloneNetworkBoundary.toString()})(${JSON.stringify(options)}); })();`;
   return [
     {
       name: "openclaw-control-ui-mock-isolation",
       enforce: "pre",
       configureServer(server) {
-        // Install before *all* custom fixture handlers, not only Vite's HTML
-        // handler: frame/attachment documents need the same native boundary.
         server.middlewares.use((req, res, next) => {
           res.setHeader("Content-Security-Policy", contentSecurityPolicy(req.headers.host, false));
           res.setHeader("X-DNS-Prefetch-Control", "off");
           next();
         });
-        // Vite runs this after base-path stripping and HTML fallback, immediately
-        // before indexHtmlMiddleware. Only the actual app entry gets exceptions;
-        // fixture/static handlers have already responded with the baseline policy.
         return () => {
           server.middlewares.use((req, res, next) => {
             const pathname = req.url?.split(/[?#]/, 1)[0];
@@ -188,7 +172,6 @@ export function createStandaloneMockIsolationPlugins(
       name: "openclaw-control-ui-mock-http-misses",
       enforce: "post",
       configureServer(server) {
-        // Registered after fixture handlers but before Vite's SPA fallback.
         server.middlewares.use((req, res, next) => {
           const pathname = new URL(req.url ?? "/", "http://mock.invalid").pathname;
           if (!/^\/(?:api|avatar|__openclaw__|__fixtures)\//.test(pathname)) {

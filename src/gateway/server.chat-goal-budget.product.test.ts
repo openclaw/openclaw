@@ -1,7 +1,8 @@
-// Prepare the real Gateway and model path before entering the proof deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expect, it } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { withinTest } from "../../test/helpers/promise.js";
@@ -9,7 +10,11 @@ import { createSessionGoal } from "../config/sessions/goals.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
+import {
+  closeProvider,
+  listenProvider,
+  writeToolCall,
+} from "./gateway-provider-fixture.test-support.js";
 import {
   createProductState,
   productModelConfig,
@@ -31,6 +36,10 @@ it(
     const errors: unknown[] = [];
     const samples: Array<number | undefined> = [];
     const objective = "Index the public-domain poems";
+    const poemFile = path.join(state.workspaceDir, "poems.txt");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(poemFile, "A synthetic poem for the Goal budget regression.\n");
+    let needsRead = true;
     const storePath = state.path("agent", "openclaw-agent.sqlite");
     const scope = { storePath, sessionKey: "" };
     const provider = productProvider(errors, (text, response) => {
@@ -43,12 +52,17 @@ it(
         return;
       }
       expect(text).toContain(objective);
-      samples.push(loadSessionEntry(scope)?.goal?.tokensUsed);
-      if (samples.length > 3) {
-        // Bound the broken path without instructing the Goal to complete.
-        response.writeHead(400).end("An extra turn exceeded the Goal budget");
+      if (needsRead) {
+        samples.push(loadSessionEntry(scope)?.goal?.tokensUsed);
+        if (samples.length > 3) {
+          response.writeHead(400).end("An extra turn exceeded the Goal budget");
+          return;
+        }
+        needsRead = false;
+        writeToolCall(response, "read", { path: poemFile }, 0, 0);
         return;
       }
+      needsRead = true;
       writeOpenAiResponsesText(response, {
         text: "There are more poems to index.",
         messageId: randomUUID(),

@@ -15,6 +15,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.text.InputType
 import android.view.View
@@ -36,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -46,21 +48,26 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -103,6 +110,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowAccessibilityNodeInfo
 import org.robolectric.util.ReflectionHelpers
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -150,6 +158,113 @@ class SettingsDetailInsetsTest {
       } finally {
         closeNodeRuntimeTestFixture(runtime)
       }
+    }
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp-420dpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun systemAgentApprovalAppearsOnceAndRemainsAfterSkip() {
+    val question = "Apply this operation: set config agents.defaults.userTimezone to UTC?"
+    val reply = "Review this change.\n\n$question"
+    val approvalReply =
+      buildJsonObject {
+        put("reply", reply)
+        put("action", "none")
+        put(
+          "question",
+          buildJsonObject {
+            put("id", "operation-approval")
+            put("header", "Apply change")
+            put("question", question)
+            put(
+              "options",
+              buildJsonArray {
+                add(
+                  buildJsonObject {
+                    put("label", "Yes")
+                    put("reply", "yes")
+                  },
+                )
+                add(
+                  buildJsonObject {
+                    put("label", "No")
+                    put("reply", "no")
+                  },
+                )
+              },
+            )
+          },
+        )
+      }
+    withSystemAgentConversation(listOf({ approvalReply }, { systemAgentReply("Skipped.") })) {
+      fun capture(name: String) {
+        System.getenv("OPENCLAW_SYSTEM_AGENT_APPROVAL_PROOF_DIR")?.let { directory ->
+          File(directory).mkdirs()
+          val bitmap =
+            composeRule
+              .onRoot()
+              .captureToImage()
+              .asAndroidBitmap()
+          File(directory, "$name.png").outputStream().use {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+          }
+        }
+      }
+      awaitReply(reply)
+      composeRule.onNodeWithText("Skip for now").performScrollTo()
+      capture("approval-active")
+      composeRule.onAllNodesWithText(question, substring = true).assertCountEquals(1)
+      composeRule.onNodeWithText("Review this change.").assertIsDisplayed()
+      composeRule.onNodeWithText("Skip for now").performClick()
+      composeRule.waitUntil(timeoutMillis = 5_000) { requests.size == 2 }
+      assertEquals("Skip for now", requests[1]["message"]?.jsonPrimitive?.content)
+      releaseReplies[1].countDown()
+      awaitReply("Skipped.")
+      composeRule.onNodeWithText(question).performScrollTo().assertIsDisplayed()
+      composeRule.onAllNodesWithText(question, substring = true).assertCountEquals(1)
+      composeRule.onNodeWithText("Yes").assertIsNotEnabled()
+      composeRule.onNodeWithText("No").assertIsNotEnabled()
+      composeRule.onNode(hasText("Skip for now") and hasClickAction()).assertIsNotEnabled()
+      capture("approval-skipped")
+    }
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp-420dpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun systemAgentQuestionsRetireOnSkipAndAnswerAndReturnAfterRestart() {
+    withSystemAgentConversation(
+      listOf(
+        { systemAgentReply("First question", question = true) },
+        { systemAgentReply("Second question", question = true) },
+        { error("Synthetic answer failure") },
+        { systemAgentReply("Fresh question", question = true) },
+      ),
+    ) {
+      awaitReply("First question")
+      composeRule.onNodeWithText("Skip for now").performScrollTo().performClick()
+      composeRule.waitUntil(timeoutMillis = 5_000) { requests.size == 2 && runtime.systemAgentChatController.state.value.sending }
+      assertEquals("Skip for now", requests[1]["message"]?.jsonPrimitive?.content)
+      composeRule.onNodeWithText("NEXT STEP").assertDoesNotExist()
+      composeRule.onNodeWithText("Continue configuration").assertDoesNotExist()
+
+      releaseReplies[1].countDown()
+      awaitReply("Second question")
+      composeRule.onNodeWithText("Continue configuration").performScrollTo().performClick()
+      composeRule.waitUntil(timeoutMillis = 5_000) { requests.size == 3 && runtime.systemAgentChatController.state.value.sending }
+      assertEquals("Continue configuration", requests[2]["message"]?.jsonPrimitive?.content)
+      composeRule.onNodeWithText("NEXT STEP").assertDoesNotExist()
+
+      releaseReplies[2].countDown()
+      composeRule.waitUntil(timeoutMillis = 5_000) { runtime.systemAgentChatController.state.value.errorText != null }
+      composeRule.onNodeWithText("NEXT STEP").assertDoesNotExist()
+      composeRule.onNodeWithText("Restart").performClick()
+      composeRule.waitUntil(timeoutMillis = 5_000) { requests.size == 4 }
+      releaseReplies[3].countDown()
+      awaitReply("Fresh question")
+      composeRule.onNodeWithText("NEXT STEP").assertIsDisplayed()
+      composeRule.onNodeWithText("Skip for now").assertIsDisplayed()
     }
   }
 
@@ -802,7 +917,7 @@ class SettingsDetailInsetsTest {
       assertEquals(draft, prepared.input)
       assertTrue(
         "Reading must be established before Send retires the newest question",
-        !prepared.sending && questionMessage.id !in prepared.retiredQuestionIds && questionMessage.id !in prepared.dismissedQuestionIds,
+        !prepared.sending && questionMessage.id !in prepared.retiredQuestionIds,
       )
 
       val before = readLine(reading)

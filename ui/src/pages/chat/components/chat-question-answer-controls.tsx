@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, onSettled 
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Kbd } from "../../../components/solid/kbd.tsx";
 import { RadioMark } from "../../../components/solid/radio.tsx";
-import { registerChatQuestionsEnglish } from "../../../i18n/locales/en-chat-questions.ts";
+import { registerChatQuestionPanelEnglish } from "../../../i18n/locales/en-chat-question-panel.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import {
   adjustTextareaHeight,
@@ -13,7 +13,7 @@ import {
   observeTextareaOverflow,
 } from "./chat-composer-dom.ts";
 
-registerEnglishCatalog(registerChatQuestionsEnglish);
+registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
 type QuestionFreeTextProps = {
   getTranscriptElement?: () => HTMLElement | null;
@@ -148,7 +148,6 @@ function FreeTextTextarea(props: FreeTextControlProps) {
     adjustTextareaHeight(textarea);
     return () => disconnectTextareaOverflowObserver(textarea);
   });
-  // Keep the native textarea's measured height in sync with its committed answer.
   createEffect(
     () => ({ value: value(), getTranscriptElement: props.getTranscriptElement }),
     (next) => {
@@ -188,7 +187,6 @@ function FreeTextTextarea(props: FreeTextControlProps) {
 
 function FreeTextControl(props: FreeTextControlProps) {
   const questionId = createMemo(() => props.question.questionId);
-  // Revealing applies only to this question; a new question starts masked.
   const [revealed, setRevealed] = createSignal(() => {
     questionId();
     return false;
@@ -262,9 +260,11 @@ export function QuestionFreeText(props: QuestionFreeTextProps) {
                     : undefined
                 }
               >
-                {/* Own answer is one more choice beside the options, so it takes their mark. */}
+                {}
                 {props.question.multiSelect ? (
-                  <span class="chat-question-panel__option-marker" aria-hidden="true" />
+                  <span class="chat-question-panel__option-marker" aria-hidden="true">
+                    {props.selected ? "✓" : ""}
+                  </span>
                 ) : (
                   <RadioMark checked={props.selected} />
                 )}

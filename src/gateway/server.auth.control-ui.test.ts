@@ -1,6 +1,3 @@
-/**
- * Gateway Control UI auth pairing tests.
- */
 import { describe } from "vitest";
 import { registerControlUiBootstrapLifecycleSuite } from "./server.auth.control-ui.bootstrap-lifecycle.suite.js";
 import { registerControlUiDeviceTokenSuite } from "./server.auth.control-ui.device-token.suite.js";

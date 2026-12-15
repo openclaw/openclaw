@@ -6,40 +6,15 @@ import {
   type Api,
 } from "@zag-js/menu";
 import { isPointInPolygon } from "@zag-js/rect-utils";
-import { VanillaMachine, normalizeProps } from "@zag-js/vanilla";
+import { VanillaMachine } from "@zag-js/vanilla";
 import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { Overlay } from "../overlay-lifecycle.ts";
 import { containsComposed } from "../overlay-registry.ts";
 import { revealInScrollRegion } from "../scroll-state.ts";
 import { focusMenuRow, MENU_FORM_CONTROL_SELECTOR } from "./menu-form-controls.ts";
+import { menuPropNormalizer } from "./menu-runtime-props.ts";
 
-// Focus events use bubbling DOM names; all other listener names stay canonical.
-const normalize = (props: object) => {
-  const out: Record<string, unknown> = { ...props };
-  for (const from of ["onFocus", "onBlur"] as const) {
-    if (from in out) {
-      out[from === "onFocus" ? "onFocusIn" : "onFocusOut"] = out[from];
-      delete out[from];
-    }
-  }
-  return out;
-};
-const normalizer: Parameters<typeof connect>[1] = {
-  element: normalize,
-  button: normalize,
-  input: normalize,
-  label: normalize,
-  circle: normalize,
-  img: normalize,
-  output: normalize,
-  path: normalize,
-  select: normalize,
-  svg: normalize,
-  textarea: normalize,
-  rect: normalize,
-  style: normalizeProps.style,
-};
 type MenuNavigationItem = { value: string; disabled?: boolean; label?: string };
 
 export type MenuRuntime = {
@@ -74,13 +49,10 @@ export type MenuRuntime = {
 export type MenuNavigationOptions = {
   ids?: MenuProps["ids"];
   surface?: "menu" | "listbox";
-  /** Searchable lists keep focus in their input while Zag moves the highlight. */
   focus?: "item" | "retain";
-  /** Nested scroll regions can reveal the retained highlight after their own render. */
   reveal?: "surface" | "caller";
   pointerFocus?: () => "menu" | "trigger";
   items?: () => readonly MenuNavigationItem[];
-  /** Retained-focus listbox rows may be unmounted; navigate its catalog and let its scroll owner reveal. */
   virtualized?: () => boolean;
   value?: () => string | null;
 };
@@ -97,9 +69,6 @@ export function createMenuRuntime(
   let lastPointerX: number | undefined;
   let lastPointerY: number | undefined;
   let focusFromKeyboard = false;
-  // Retained-focus lists reveal keyboard, opening, and catalog highlights. A pointer
-  // highlight is already under the cursor; revealing a clipped edge row would fight
-  // an in-progress wheel or trackpad scroll.
   let pointerHighlight = false;
   const ownsTarget = (target: HTMLElement) =>
     ![...overlay.children].some((child) => child.open && containsComposed(child.surface, target)) &&
@@ -161,8 +130,6 @@ export function createMenuRuntime(
   const computed = machine.computed!;
   const adapted: typeof machine = {
     ...machine,
-    // The overlay subscription below owns controlled visibility. Keep the
-    // remaining Zag watchers without dispatching each open change twice.
     watch({ track, action, context }) {
       track([() => context.get("isSubmenu")], () => action(["setSubmenuPlacement"]));
       track([() => context.hash("anchorPoint")], () => {
@@ -179,8 +146,7 @@ export function createMenuRuntime(
           ? value == null
             ? null
             : `${params.scope.id}:${value}`
-          : // Submenu triggers keep the caller's logical value and their own DOM id.
-            ((value == null
+          : ((value == null
               ? null
               : items(false).find((item) => item.dataset.value === value)?.id) ??
               computed.highlightedId(params));
@@ -190,7 +156,6 @@ export function createMenuRuntime(
       ...machine.implementations,
       effects: {
         ...machine.implementations?.effects,
-        // The native host owns geometry and dismissal, so no Floating UI or duplicate listeners.
         trackPositioning() {},
         trackInteractOutside() {},
         scrollToHighlightedItem() {},
@@ -204,7 +169,6 @@ export function createMenuRuntime(
             cancel = wait();
           };
           const doc = params.scope.getDoc();
-          // Keep slow diagonal travel alive, then let Zag settle a stopped pointer.
           const stopMoving = listen(doc, "pointermove", keepMoving);
           return () => {
             stopMoving();
@@ -221,7 +185,6 @@ export function createMenuRuntime(
             );
             return;
           }
-          // Keep Zag's queued opening focus aligned with the overlay's initial row.
           if (options.surface !== "listbox" && params.event.type !== "HOME") {
             const initial = items().find(
               (item) =>
@@ -258,8 +221,6 @@ export function createMenuRuntime(
             machine.implementations?.actions?.setHighlightedItem?.(params);
           }
         },
-        // Zag treats an empty value as no active item. Its DOM navigation also
-        // accepts an item ID, so preserve the valid empty choice by using its ID.
         highlightNextItem(params) {
           const rows = virtualItems();
           if (rows) {
@@ -300,8 +261,6 @@ export function createMenuRuntime(
             machine.implementations?.actions?.highlightMatchedItem?.(params);
             return;
           }
-          // Match pinned Zag getByTypeahead/getByText: shared buffer, repeat-key cycling,
-          // wrap from current, single-key exclusion, legacy Latin-1 sanitization and timeout.
           const state = params.refs.get("typeaheadState");
           const search = state.keysSoFar + params.event.key;
           const repeated =
@@ -353,14 +312,12 @@ export function createMenuRuntime(
         focusTrigger() {},
         focusMenu() {},
         focusParentMenu() {},
-        // The overlay owns sibling admission without moving focus during pointer travel.
         closeSiblingMenus() {},
         setIntentPolygon(params) {
           const trigger = overlay.trigger;
           if (!trigger) {
             return;
           }
-          // Geometry reads serve pointer intent only; CSS owns every placement write.
           const box = overlay.surface.getBoundingClientRect();
           const anchor = trigger.getBoundingClientRect();
           params.context.set("currentPlacement", box.x < anchor.x ? "left-start" : "right-start");
@@ -373,7 +330,6 @@ export function createMenuRuntime(
     id: overlay.id,
     ids: options.ids,
     getRootNode: () => {
-      // The connector reads initial props before the DOM refs are bound.
       const surface = overlay.surface;
       const root = surface?.getRootNode();
       return root instanceof ShadowRoot ? root : (surface?.ownerDocument ?? document);
@@ -384,12 +340,10 @@ export function createMenuRuntime(
     closeOnSelect: false,
     "aria-label": overlay.id,
     onOpenChange({ open }) {
-      // Keyboard entry must focus a submenu that pointer hover already opened.
       if (open && overlay.open && focusFromKeyboard) {
         focusItem(service.service);
       }
       const restore = !open && containsComposed(overlay.surface, service.scope.getActiveElement());
-      // A retired sibling can still own focus through its return trigger.
       const handoff =
         open &&
         [...(overlay.parent?.children ?? [])].some(
@@ -404,16 +358,12 @@ export function createMenuRuntime(
         service.send({ type: overlay.open ? "CONTROLLED.OPEN" : "CONTROLLED.CLOSE" });
       }
     },
-    // Zag's default link click is not cancelable; native click keeps selection vetoable.
     navigate: ({ node }) => queueMicrotask(() => node.click()),
   };
-  // Keep one current input snapshot. Vanilla updateProps retains every prior
-  // source, making each subsequent prop read replay the whole update history.
   const service = new VanillaMachine(adapted, () => props);
-  const read = () => connect(service.service, normalizer);
+  const read = () => connect(service.service, menuPropNormalizer);
   const start = () => {
     props.dir = direction();
-    // Machine transitions move roving focus synchronously; markup follows through the revision.
     const unsubscribe = service.subscribe((state) => {
       notify();
       focusItem(state);
@@ -421,8 +371,6 @@ export function createMenuRuntime(
     const syncOpen = (open: boolean) => {
       props.dir = direction();
       props.open = open;
-      // Deliver the same controlled transition as the menu open-prop watcher,
-      // preserving the event that selected keyboard opening/closing behavior.
       service.send({
         type: open ? "CONTROLLED.OPEN" : "CONTROLLED.CLOSE",
         previousEvent: service.service.event,
@@ -446,7 +394,7 @@ export function createMenuRuntime(
     syncOpen(overlay.open);
     if (parent) {
       read().setParent(parent);
-      connect(parent, normalizer).setChild(service.service);
+      connect(parent, menuPropNormalizer).setChild(service.service);
     }
     return () => {
       unsubscribe();
@@ -478,7 +426,6 @@ export function createMenuRuntime(
       const next =
         enabled.find((item) => item.value === selected)?.value ?? enabled[0]?.value ?? null;
       if (api.highlightedValue !== next) {
-        // Zag queues send(); a stale catalog correction must not replace a later opening choice.
         pointerHighlight = false;
         service.service.context.set("highlightedValue", next);
       }
@@ -580,7 +527,6 @@ export function createMenuRuntime(
       return {
         ...result,
         onPointerMove: (event: PointerEvent) => {
-          // WebKit can report zero movement offsets for a real mouse move.
           if (event.clientX === lastPointerX && event.clientY === lastPointerY) {
             return;
           }
@@ -609,7 +555,6 @@ export function createMenuRuntime(
             focusProgrammatically(overlay.trigger, { preventScroll: true });
           }
           if (parentBinding && !event.defaultPrevented) {
-            // Zag ignores TRIGGER_CLICK while its submenu hover delay is pending.
             api.setOpen(true);
           } else {
             result.onClick?.(event);
@@ -648,15 +593,12 @@ export function createMenuRuntime(
                 isPointInPolygon(polygon, point)
               );
             });
-          // A leave can lock the parent before the child's document tracker is installed.
-          // A sibling's first move must release that stale lock unless its point is protected.
           if (parent && !protectedTravel) {
             parent.refs.set("pointerRoutingLocked", false);
             parent.context.set("pointerRoutingMode", "interactive");
           }
           const item = parentBinding.read().getItemProps({ value: trigger.id });
           item.onPointerMove?.(event);
-          // Parent highlighting stays corridor-protected; the child owns its hover delay.
           queueMicrotask(() => {
             service.send({ type: "TRIGGER_POINTERMOVE", target, point });
           });
@@ -694,7 +636,6 @@ export function createMenuRuntime(
             return;
           }
           if (e.key === "Escape") {
-            // A child can keep focus on its parent trigger; the registry owns deepest Escape.
             if (![...overlay.children].some((child) => child.open)) {
               overlay.keydown(e);
             }
@@ -732,7 +673,6 @@ export function createMenuRuntime(
             read().setHighlightedValue(value);
           }
           result.onKeyDown?.(e);
-          // End/Home can keep the same highlight after the user scrolls it out of view.
           focusItem(service.service);
         },
       };

@@ -100,7 +100,6 @@ it.each(["lookup-before", "lookup-after", "read-resolve", "read-reject"] as cons
           lookup.resolve(listed);
         } else {
           lookup.resolve(listed);
-          // Between the lookup helper resuming and its caller resuming.
           queueMicrotask(() => pane.remove());
         }
       } else {

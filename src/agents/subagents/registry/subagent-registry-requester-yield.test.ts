@@ -17,6 +17,7 @@ import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import {
   adoptSubagentRunForRequesterTurnInRuns,
+  listAwaitedSubagentSpawningRunIds,
   listUnsettledRequesterChildrenInRuns,
   markRequesterTurnYieldedInRuns,
   settleRequesterTurnAfterSessionSpawns,
@@ -709,7 +710,7 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       entry.requesterSettleWake = { status: "pending", attemptCount: 0 };
     } else if (kind === "valid delete receipt") {
       entry.cleanup = "delete";
-      entry.retireAfterRequesterTurn = true;
+      entry.retireAfterSettle = true;
     } else if (kind === "a replayed running child") {
       entry.execution.status = "running";
     }
@@ -780,6 +781,74 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
     },
   );
 
+  it("keeps the spawning run of a yielded batch's awaited children after settling", async () => {
+    subagentRuns.clear();
+    try {
+      const reported = makeRun("run-reported");
+      const running = makeRun("run-running");
+      running.execution = { status: "running", startedAt: 1_000 };
+      running.delivery = { status: "pending" };
+      for (const entry of [reported, running]) {
+        subagentRuns.set(entry.runId, entry);
+      }
+      expect(
+        listAwaitedSubagentSpawningRunIds({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+        }),
+      ).toEqual(new Set([REQUESTER_TURN]));
+      expect(await settleRuns([reported, running], { runs: subagentRuns })).toBe(true);
+      expect(subagentRuns.get(running.runId)?.requesterTurnRunId).toBeUndefined();
+      expect(
+        listAwaitedSubagentSpawningRunIds({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+        }),
+      ).toEqual(new Set([REQUESTER_TURN]));
+      subagentRuns.set(running.runId, {
+        ...subagentRuns.get(running.runId)!,
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
+      });
+      expect(
+        listAwaitedSubagentSpawningRunIds({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+        }),
+      ).toBeUndefined();
+    } finally {
+      subagentRuns.clear();
+    }
+  });
+
+  it("awaits no spawning run for a child paused for a message once its running peer is cancelled", () => {
+    subagentRuns.clear();
+    try {
+      const running = makeRun("run-running");
+      running.execution = { status: "running", startedAt: 1_000 };
+      const paused = makeRun("run-paused");
+      paused.execution = { status: "terminal", startedAt: 1_000, endedAt: 2_000 };
+      paused.pauseReason = "sessions_yield";
+      paused.waitForMessage = true;
+      paused.delivery = { status: "pending" };
+      for (const entry of [running, paused]) {
+        subagentRuns.set(entry.runId, entry);
+      }
+      const awaited = () =>
+        listAwaitedSubagentSpawningRunIds({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+        });
+      expect(awaited()).toEqual(new Set([REQUESTER_TURN]));
+      subagentRuns.set(running.runId, {
+        ...running,
+        killIntent: { requestedAt: 3_000, reason: "stop" },
+      });
+      expect(awaited()).toEqual(new Set());
+    } finally {
+      subagentRuns.clear();
+    }
+  });
+
   it.each(["delivered", "in_progress", "running", "delete"] as const)(
     "durably freezes a %s yielded batch before scheduling",
     async (kind) => {
@@ -792,7 +861,7 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       } else if (kind === "delete") {
         first.cleanup = "delete";
         first.cleanupCompletedAt = 2_100;
-        first.retireAfterRequesterTurn = true;
+        first.retireAfterSettle = true;
       } else if (kind === "in_progress") {
         second.delivery = { status: "in_progress" };
       }
@@ -816,10 +885,9 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
           yieldedFinalDeliverable: true,
           rearmGeneration: 1,
           ...(kind === "running" ? {} : { afterRequesterYield: true }),
-          ...(kind === "delete" ? { retireAfterSettle: true } : {}),
         });
         expect(runs.get(entry.runId)!.requesterTurnRunId).toBeUndefined();
-        expect(runs.get(entry.runId)!.retireAfterRequesterTurn).toBeUndefined();
+        expect(runs.get(entry.runId)!.retireAfterSettle).toBe(kind === "delete" ? true : undefined);
       }
       expect(loadSubagentRegistryFromSqlite().get(first.runId)).toMatchObject({
         requesterTurnRunId: undefined,
@@ -837,9 +905,6 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
         );
         expect(calls).toEqual(["persist", "schedule"]);
       }
-      if (kind === "in_progress") {
-        expect(runs.get(second.runId)!.delivery?.disposition).toBe("intentional_non_delivery");
-      }
     },
   );
 
@@ -847,7 +912,7 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
     "retires normal-answer children only after a committed plan (reject: %s)",
     async (reject) => {
       const entry = makeRun("run-delete", false);
-      entry.retireAfterRequesterTurn = true;
+      entry.retireAfterSettle = true;
       const runs = runMap(entry);
       const original = structuredClone(entry);
       const failure = new Error("sqlite unavailable");
@@ -895,6 +960,8 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
   it("lists the ordered current roster while excluding unowned, settled, and superseded children", () => {
     const yielded = rosterRun("run-yielded", {
       label: "Work session",
+      execution: { status: "terminal", startedAt: NOW - 1_000, endedAt: NOW - 100 },
+      pauseReason: "sessions_yield",
       requesterSettleWake: { status: "pending", attemptCount: 0, requesterYieldBatch: true },
     });
     const earlierTurn = rosterRun("run-earlier", { requesterTurnRunId: "run-turn-0" });
@@ -905,6 +972,7 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
     const paused = rosterRun("run-paused", {
       execution: { status: "terminal", startedAt: NOW - 2_000, endedAt: NOW - 500 },
       pauseReason: "sessions_yield",
+      waitForMessage: true,
       delivery: { status: "pending" },
       requesterSettleWake: { status: "pending", attemptCount: 0, requesterYieldBatch: true },
     });

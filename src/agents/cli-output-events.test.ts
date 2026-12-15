@@ -112,7 +112,6 @@ describe("createCliJsonlStreamingParser events", () => {
               "\n",
           );
         push(claudeBlockStart({ type: "tool_use", id: "call-1", name, input: {} }, 0).event);
-        // Subagent blocks share numeric indexes with their parent but own no parent progress.
         push(
           claudeBlockStart({ type: "tool_use", id: "child", name: "Write", input: {} }, 0).event,
           "parent",
@@ -164,7 +163,6 @@ describe("createCliJsonlStreamingParser events", () => {
       vi.setSystemTime(1_250);
       delta('four\\n"}');
       expect(progress.at(-1)?.diff).toEqual({ added: 4, removed: 0 });
-      // A repeated begin for the same call cannot move its visible counts backwards.
       start("fragmented");
       vi.setSystemTime(1_500);
       delta('{"content":"one\\n');
@@ -187,7 +185,6 @@ describe("createCliJsonlStreamingParser events", () => {
         diff: { added: 1, removed: 0 },
       });
       push(claudeBlockStop(0));
-      // Both completion shapes must release the shared 64-call progress budget.
       for (let index = 1; index <= 65; index++) {
         const id = `completed-${index}`;
         start(id, index);
@@ -268,7 +265,6 @@ describe("createCliJsonlStreamingParser events", () => {
     expect(results).toEqual([{ toolCallId: "tool-1", name, isError: false, result: "created" }]);
     expect(parser.getOutput()).toEqual({
       text: "Checking tools. Done.",
-      // Diagnostics record only the post-tool message as the final answer.
       rawFinalText: "Done.",
       sessionId: "gemini-session-stream",
       usage: {
@@ -516,7 +512,6 @@ describe("createCliJsonlStreamingParser events", () => {
       name: "Bash",
       input: { command: "ls -la" },
       result: "total 0\n",
-      isError: false,
     },
     {
       resultRole: "assistant",
@@ -526,7 +521,6 @@ describe("createCliJsonlStreamingParser events", () => {
       name: "web_search",
       input: { query: "openclaw" },
       result: [{ type: "web_search_result", title: "OpenClaw", url: "https://example.com" }],
-      isError: false,
     },
     {
       resultRole: "assistant",
@@ -536,7 +530,6 @@ describe("createCliJsonlStreamingParser events", () => {
       name: "echo",
       input: { value: "hello" },
       result: [{ type: "text", text: "hello" }],
-      isError: false,
     },
   ])("emits $resultRole result events for $useType", (fixture) => {
     const { starts, results, parser } = createToolEventParser();
@@ -551,7 +544,7 @@ describe("createCliJsonlStreamingParser events", () => {
       type: fixture.resultType,
       tool_use_id: fixture.toolCallId,
       content: fixture.result,
-      is_error: fixture.isError,
+      is_error: false,
     };
     finishCliFrames(
       parser,
@@ -575,7 +568,7 @@ describe("createCliJsonlStreamingParser events", () => {
       {
         toolCallId: fixture.toolCallId,
         name: fixture.name,
-        isError: fixture.isError,
+        isError: false,
         result: fixture.result,
       },
     ]);

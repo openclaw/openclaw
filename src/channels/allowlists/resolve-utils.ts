@@ -29,7 +29,6 @@ export function mergeAllowlist(params: {
 export function buildAllowlistResolutionSummary<T extends AllowlistUserResolutionLike>(
   resolvedUsers: T[],
   opts?: {
-    /** Return null to omit an entry from the logged mapping (e.g. identity lookups). */
     formatResolved?: (entry: T) => string | null;
     formatUnresolved?: (entry: T) => string;
   },
@@ -41,8 +40,6 @@ export function buildAllowlistResolutionSummary<T extends AllowlistUserResolutio
 } {
   const resolvedMap = new Map(resolvedUsers.map((entry) => [entry.input, entry]));
   const resolvedOk = (entry: T) => Boolean(entry.resolved && entry.id);
-  // An id that "resolves" to itself carries no information; skip it so startup
-  // summaries only mention lookups that actually translated something.
   const formatResolved =
     opts?.formatResolved ??
     ((entry: T) => (entry.id === entry.input ? null : `${entry.input}→${entry.id}`));
@@ -59,7 +56,6 @@ export function buildAllowlistResolutionSummary<T extends AllowlistUserResolutio
   return { resolvedMap, mapping, unresolved, additions };
 }
 
-/** Replaces resolvable user entries with canonical ids while preserving unresolved entries and `*`. */
 export function canonicalizeAllowlistWithResolvedIds<
   T extends AllowlistUserResolutionLike,
 >(params: {
@@ -74,7 +70,6 @@ export function canonicalizeAllowlistWithResolvedIds<
       continue;
     }
     if (trimmed === "*") {
-      // Wildcard allowlists are a policy value, not a lookup target.
       canonicalized.push(trimmed);
       continue;
     }
@@ -102,7 +97,6 @@ export function patchAllowlistUsersInConfigEntries<
     if (!Array.isArray(users) || users.length === 0) {
       continue;
     }
-    // `merge` keeps original user text and appends resolved ids; `canonicalize` replaces it.
     let resolvedUsers: string[];
     if (params.strategy === "canonicalize") {
       resolvedUsers = canonicalizeAllowlistWithResolvedIds({
@@ -130,7 +124,6 @@ export function patchAllowlistUsersInConfigEntries<
   return nextEntries as TEntries;
 }
 
-/** Collects concrete user lookup targets from one config entry, excluding wildcard policy entries. */
 export function addAllowlistUserEntriesFromConfigEntry(target: Set<string>, entry: unknown): void {
   if (!entry || typeof entry !== "object") {
     return;
@@ -153,9 +146,6 @@ export function summarizeMapping(
   unresolved: string[],
   runtime: RuntimeEnv,
 ): void {
-  // One log call per line: the console logger only prefixes the first line of
-  // a message with timestamp/subsystem, so a joined multi-line summary leaves
-  // bare continuation lines in operator output.
   if (mapping.length > 0) {
     runtime.log?.(`${label} resolved: ${summarizeStringEntries({ entries: mapping, limit: 6 })}`);
   }

@@ -11,8 +11,10 @@ import {
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { copyOwnedBuffer } from "../../shared/owned-buffer.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import { resolveSessionColdArchiveDirectory } from "./paths.js";
 import { publishEncodedSessionTranscriptArchive } from "./session-accessor.sqlite-archive-artifact.js";
 import type {
   SessionColdArchive,
@@ -78,6 +80,12 @@ async function prepareExternalization(
   }
   const chunks = selected.value;
   let envelopeBytes = 0;
+  const admitEnvelope = (byteLength: number) => {
+    envelopeBytes += byteLength;
+    if (envelopeBytes > maxEnvelopeBytes) {
+      throw new ColdArchiveBudgetError();
+    }
+  };
   for (const file of chunks.length ? chunks : [archive]) {
     const embedded = chunks.length
       ? withOpenClawAgentDatabaseReadOnly(
@@ -101,17 +109,8 @@ async function prepareExternalization(
         archive_blob: embedded?.found ? (embedded.value ?? null) : archive.archive_blob,
       },
     });
-    // A window is indivisible; its files are bounded independently of the remaining pass budget.
-    envelopeBytes += zlib.zstdDecompressSync(bytes, {
-      maxOutputLength: MAX_COLD_ARCHIVE_BYTES,
-    }).byteLength;
-    if (envelopeBytes > maxEnvelopeBytes) {
-      throw new ColdArchiveBudgetError();
-    }
-    for (const record of decodeSessionColdRecords(bytes, {
-      ...file,
-      generation: archive.generation,
-    })) {
+    const metadata = { ...file, generation: archive.generation };
+    for (const record of decodeSessionColdRecords(bytes, metadata, admitEnvelope)) {
       void record;
     }
     const directory = path.dirname(
@@ -131,6 +130,7 @@ async function prepareExternalization(
 
 export async function prepareSessionColdBatchInWorker(
   input: SessionColdBatchInput,
+  assertCurrent?: () => void,
 ): Promise<SessionColdBatchPrepared> {
   const result: SessionColdBatchPrepared = {
     freePages: 0,
@@ -142,13 +142,16 @@ export async function prepareSessionColdBatchInWorker(
     oversizedTranscripts: [],
     envelopeBytes: 0,
   };
-  const selection = selectSessionColdBatch(input);
+  const selection = selectSessionColdBatch(input, assertCurrent);
   if (!selection.found) {
     return result;
   }
   result.freePages = selection.value.freePages;
+  result.detachCandidates = selection.value.detachCandidates;
   result.cleanupSessionIds = selection.value.cleanupSessionIds;
   result.cleanupCursor = selection.value.cleanupCursor;
+  result.cleanupFingerprint = selection.value.cleanupFingerprint;
+  result.cleanupSkipped = selection.value.cleanupSkipped;
   result.needsReconcile = selection.value.needsReconcile;
   if (result.needsReconcile) {
     return result;
@@ -162,13 +165,14 @@ export async function prepareSessionColdBatchInWorker(
     ...selection.value.plans.map((plan) => ({ kind: "archive" as const, plan })),
   ];
   for (const candidate of candidates.slice(0, 128)) {
+    assertCurrent?.();
     const remaining = maxBytes - result.envelopeBytes;
     if (remaining <= 0) {
       break;
     }
-    // Only a first window with the full pass budget may exceed it atomically.
-    const budget =
-      result.envelopeBytes === 0 && maxBytes === MAX_COLD_ARCHIVE_BYTES ? Infinity : remaining;
+    const canExceedRemainingBudget =
+      result.envelopeBytes === 0 && maxBytes === MAX_COLD_ARCHIVE_BYTES;
+    const budget = canExceedRemainingBudget ? Infinity : remaining;
     try {
       if (candidate.kind === "archive") {
         const lowerBoundBytes = readLargestSessionColdEvent(candidate.plan);
@@ -201,7 +205,6 @@ export async function prepareSessionColdBatchInWorker(
           candidate.kind === "archive" ? candidate.plan.sessionId : candidate.archive.session_id,
         lowerBoundBytes: MAX_COLD_ARCHIVE_BYTES + 1,
       });
-      // One event group cannot fit a file. Later windows can still archive.
       continue;
     }
   }
@@ -214,7 +217,7 @@ export async function prepareSessionColdBatchInWorker(
       (database) =>
         runSqliteReadSnapshotSync(
           database.db,
-          () => [...readSessionAdmissionProtectionKeys(database, included)],
+          () => [...readSessionAdmissionProtectionKeys(database, included, assertCurrent)],
           { databaseLabel: database.path, operationLabel: "cold admission protection" },
         ),
       input.databaseOptions,
@@ -228,7 +231,6 @@ export async function prepareSessionColdBatchInWorker(
   return result;
 }
 
-/** Only inspect payload sizes for windows reached within this pass's byte budget. */
 function readLargestSessionColdEvent(plan: SessionColdPlan): number {
   const opened = withOpenClawAgentDatabaseReadOnly((database) => {
     const db = getNodeSqliteKysely<DB>(database.db);
@@ -251,7 +253,6 @@ function readLargestSessionColdEvent(plan: SessionColdPlan): number {
         .where("session_id", "=", plan.sessionId),
     );
     const stored = sizes?.stored ?? 0;
-    // UTF-16 stores leave event_utf8_bytes null; half the stored bytes bounds UTF-8 below.
     const utf16Storage =
       stored > 0 &&
       !isPostgresSqlConnection(database.db) &&
@@ -276,12 +277,33 @@ function prepareSessionColdArchiveInWorker(
   if (!plan.snapshot.generation) {
     throw new Error("Cannot archive a transcript without its generation");
   }
-  const directory = path.dirname(
-    resolveSessionColdArchivePath(plan.databaseOptions.path, `${"0".repeat(64)}.jsonl.zst`),
-  );
+  const directory = resolveSessionColdArchiveDirectory(plan.databaseOptions.path);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const chunks: SessionColdChunkMetadata[] = [];
+  const encodedChunks: Buffer[] = [];
+  let archiveBytes = 0;
   let envelopeBytes = 0;
+  const publishChunk = (chunk: SessionColdChunkMetadata, bytes: Buffer) => {
+    for (const record of decodeSessionColdRecords(bytes, {
+      ...chunk,
+      generation: plan.snapshot.generation!,
+    })) {
+      void record;
+    }
+    publishEncodedSessionTranscriptArchive({
+      archiveDirectory: directory,
+      archiveName: chunk.archive_name,
+      bytes,
+      sha256: chunk.archive_sha256,
+    });
+    verifyPublishedSessionColdArchive(plan.databaseOptions.path, chunk);
+  };
+  const publishBufferedChunks = () => {
+    for (const [index, bytes] of encodedChunks.entries()) {
+      publishChunk(chunks[index]!, bytes);
+    }
+    encodedChunks.length = 0;
+  };
   const opened = withOpenClawAgentDatabaseReadOnly(
     (database) =>
       runSqliteReadSnapshotSync(
@@ -406,7 +428,6 @@ function prepareSessionColdArchiveInWorker(
                     .where((eb) =>
                       eb.or([
                         eb("message_id", "in", inRange),
-                        // Legacy FTS rows without an identity still belong to this window.
                         ...(lastSeq === plan.snapshot.lastSeq
                           ? [eb("message_id", "is", null), eb("message_id", "not in", identities)]
                           : []),
@@ -439,25 +460,20 @@ function prepareSessionColdArchiveInWorker(
               raw_bytes: rawBytes + eventCount - 1,
               archive_bytes: bytes.length,
             };
-            for (const record of decodeSessionColdRecords(bytes, {
-              ...chunk,
-              generation: plan.snapshot.generation!,
-            })) {
-              void record;
+            archiveBytes += bytes.length;
+            if (archiveBytes <= MAX_COLD_ARCHIVE_BYTES) {
+              encodedChunks.push(
+                bytes.byteLength === bytes.buffer.byteLength ? bytes : copyOwnedBuffer(bytes),
+              );
+            } else {
+              publishBufferedChunks();
+              publishChunk(chunk, bytes);
             }
-            publishEncodedSessionTranscriptArchive({
-              archiveDirectory: directory,
-              archiveName: chunk.archive_name,
-              bytes,
-              sha256,
-            });
-            verifyPublishedSessionColdArchive(plan.databaseOptions.path, chunk);
             chunks.push(chunk);
             envelopeBytes += size;
           };
           let sequences: number[] = [];
           let estimatedBytes = 0;
-          // Leave room for escaped JSON and restore projections; exact envelope size decides splitting.
           for (const row of iterateSqliteQuerySync(
             database.db,
             db
@@ -490,6 +506,7 @@ function prepareSessionColdArchiveInWorker(
   if (!opened.found || chunks.length === 0) {
     throw new Error("Cannot archive a missing or empty transcript");
   }
+  publishBufferedChunks();
   requireDirectorySync(syncDirectorySync(directory), "Cold archive directory");
   requireDirectorySync(syncDirectorySync(path.dirname(directory)), "Session artifact directory");
   const hash = chunks.length === 1 ? chunks[0]!.archive_sha256 : hashSessionColdChunks(chunks);
@@ -498,7 +515,7 @@ function prepareSessionColdArchiveInWorker(
     generation: plan.snapshot.generation,
     archive_name: `${hash}.jsonl.zst`,
     archive_sha256: hash,
-    archive_bytes: chunks.reduce((sum, chunk) => sum + chunk.archive_bytes, 0),
+    archive_bytes: archiveBytes,
     event_count: chunks.reduce((sum, chunk) => sum + chunk.event_count, 0),
     raw_bytes: chunks.reduce((sum, chunk) => sum + chunk.raw_bytes, chunks.length - 1),
     last_seq: plan.snapshot.lastSeq!,

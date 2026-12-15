@@ -78,8 +78,6 @@ it.each(["startup", "claim-before", "claim-after", "planner-ack"] as const)(
             return { filename, options: workerOptions };
           }
           if (fault === "startup") {
-            // Bun follow-up (oven-sh/bun#43222): Restore a missing entry once Bun closes ports
-            // transferred before worker entry resolution fails.
             return {
               filename: "throw new Error('planner startup fixture')",
               options: { ...workerOptions, eval: true },
@@ -126,7 +124,6 @@ it.each(["startup", "claim-before", "claim-after", "planner-ack"] as const)(
               },
             };
           }
-          // Native exit after the canonical DELETE commits, immediately before its ACK.
           return {
             filename: `const {MessagePort}=require('node:worker_threads');
                const post=MessagePort.prototype.postMessage;
@@ -172,6 +169,8 @@ it.each(["startup", "claim-before", "claim-after", "planner-ack"] as const)(
         }
         expect(String(failure)).not.toContain("cleanup incomplete");
         expect(readLeases()).toEqual(writerLeases);
+        await closeOpenClawAgentDatabaseByPathAsync(database.path);
+        expect(readSqliteDatabaseCleanClose(database.path)).toBe(true);
       } finally {
         admissionSpy.mockRestore();
         await Promise.all(workers.map((worker) => worker.terminate()));
@@ -189,3 +188,67 @@ it.each(["startup", "claim-before", "claim-after", "planner-ack"] as const)(
   },
   20_000,
 );
+
+it("revokes the restart seal when the planner itself fails before its read-only open", async () => {
+  const stateDir = tempDirs.make("openclaw-reconcile-lease-");
+  await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+    setRuntimeConfigSnapshot({});
+    const modes: SessionTranscriptReconcileWorkerInput["mode"][] = [];
+    try {
+      await seedTranscript(scope, "seed", "lease fixture");
+      await waitForSessionTranscriptIndexReconcile(options);
+      const seeded = openOpenClawAgentDatabase(options);
+      await closeOpenClawAgentDatabaseByPathAsync(seeded.path);
+      expect(readSqliteDatabaseCleanClose(seeded.path)).toBe(true);
+      const database = openOpenClawAgentDatabase(options);
+      markRebuild(database.db);
+      const state = openOpenClawStateDatabase();
+      let plannerLeaseId: string | undefined;
+      let creations = 0;
+      observer.beforeCreate = (filename, workerOptions) => {
+        if (creations++ !== 0) {
+          return { filename, options: workerOptions };
+        }
+        return {
+          filename: `const sqlite=require('node:sqlite');
+             const {syncBuiltinESMExports}=require('node:module');
+             const Native=sqlite.DatabaseSync;
+             sqlite.DatabaseSync=class extends Native{constructor(path,opts){
+               if(opts&&opts.readOnly&&String(path).includes('openclaw-agent'))throw new Error('planner open fixture');
+               super(path,opts);
+             }};
+             syncBuiltinESMExports();
+             void import(${JSON.stringify(String(filename))});`,
+          options: { ...workerOptions, eval: true },
+        };
+      };
+      observer.onTask = ({ input }) => {
+        modes.push(input.mode);
+        plannerLeaseId ??= input.leaseId;
+      };
+      const failure = await reconcileSessionTranscriptIndexes(options).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(String(failure)).toContain("planner open fixture");
+      expect(modes).toEqual(["disk"]);
+      expect(plannerLeaseId).toMatch(/^transcript-planner:[a-f0-9-]+$/u);
+      expect(
+        rows(
+          state.db,
+          "SELECT lease_id FROM agent_database_leases WHERE lease_id = ?",
+          String(plannerLeaseId),
+        ),
+      ).toEqual([]);
+      await closeOpenClawAgentDatabaseByPathAsync(database.path);
+      expect(readSqliteDatabaseCleanClose(database.path)).toBe(false);
+    } finally {
+      observer.beforeCreate = undefined;
+      observer.onTask = undefined;
+      await closeOpenClawAgentDatabasesAsync(stateDir);
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+      clearRuntimeConfigSnapshot();
+    }
+  });
+}, 20_000);

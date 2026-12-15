@@ -16,7 +16,6 @@ export type CodexNativeCatalogCursor = {
   queryId: string;
   cursor?: string;
   backwards: boolean;
-  /** A resident-to-native transition can start inside one native page. */
   anchorThreadId?: string;
 };
 

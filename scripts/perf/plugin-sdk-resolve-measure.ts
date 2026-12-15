@@ -1,10 +1,3 @@
-// Native SDK resolve-hook owner benchmark, with 40 prepared synthetic SDK contexts.
-// Run unchanged on base/candidate: node --import ./scripts/tsx.mjs
-// scripts/perf/plugin-sdk-resolve-measure.ts --iterations 5000 [--allocations]
-// Each warmed import resolves an ordinary module, outside SDK roots. Preserve its identity;
-// accept less CPU/allocation and zero SDK-context scans. This is not whole-Gateway proof.
-// Timing and allocation passes are separate; allocation-pass timing is diagnostic only.
-// --sdk-requires measures repeated SDK access from one transformed plugin instead.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -17,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { getPluginCache } from "../../src/plugins/plugin-cache.js";
 import { installOpenClawPluginSdkNativeResolver } from "../../src/plugins/plugin-sdk-native-resolver.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -141,12 +135,7 @@ try {
   Reflect.deleteProperty(contexts, "values");
   const inspector = new Session();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const hostLoadBefore = loadavg();
   const batches = [];

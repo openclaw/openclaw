@@ -172,7 +172,6 @@ suite.define(() => {
           ...previewModel,
           sessionKey: parent.key,
           communityInvite: false,
-          // Native observations deliberately have no Gateway session row or transcript.
           sessions: [parent, child],
           historyMessages: [{ role: "assistant", content: "Synthetic child visibility audit." }],
           sessionTranscripts: { [child.key]: { messages: [] } },
@@ -192,7 +191,6 @@ suite.define(() => {
         await stopManaged.waitFor();
         const native = panel.getByRole("region", { name: "Live subagents", exact: true });
         const nativeRow = native.getByRole("listitem").filter({ hasText: nativeLabel });
-        // The suite allocates one retained artifact directory per test attempt.
         const directory = suite.artifactDir;
         const capture = async (stage: string) => {
           await managed.hover();
@@ -212,8 +210,6 @@ suite.define(() => {
             JSON.stringify(await gateway.getRequests("sessions.describe"), null, 2),
           );
         };
-        // Capture the unchanged base's missing row even when this visible assertion fails.
-        // Both builds receive valid responses; the failure must be missing rendered content.
         try {
           await nativeRow.getByText(nativeLabel, { exact: true }).waitFor({ timeout: 10_000 });
           await nativeRow.getByText("Running", { exact: true }).waitFor();
@@ -247,7 +243,6 @@ suite.define(() => {
           "sessions.describe",
           describeResponse(nativeResponse("completed")),
         );
-        // Advance the production owner's five-second poll; keep the same visible panel.
         await page.clock.runFor(5_100);
         await nativeRow.getByText("Completed", { exact: true }).waitFor({ timeout: 10_000 });
         expect(await nativeRow.getByText("Running", { exact: true }).count()).toBe(0);
@@ -298,6 +293,117 @@ suite.define(() => {
       },
     );
   });
+
+  it.each([390, 820, 1180, 1440])(
+    "keeps similar child names distinguishable and the longest heading readable at %i px",
+    async (width) => {
+      const mobile = width === 390;
+      await suite.withPage(
+        {
+          viewport: {
+            width,
+            height: width === 820 ? 1180 : width === 1180 ? 820 : width === 1440 ? 900 : 844,
+          },
+          hasTouch: mobile,
+          isMobile: mobile,
+          reducedMotion: "reduce",
+        },
+        async ({ page }) => {
+          const { parent, child, other, finished } = scenario();
+          const prefix =
+            "Compare municipal drinking water sampling receipts for the autumn inspection — ";
+          child.label = prefix + "North district";
+          other.label = prefix + "South district";
+          finished.label = "Observation-".repeat(42) + "END-157!";
+          await installMockGateway(page, {
+            ...previewModel,
+            sessionKey: parent.key,
+            communityInvite: false,
+            sessions: [parent, child, other, finished],
+            historyMessages: [{ role: "assistant", content: "Parent report." }],
+            sessionTranscripts: {
+              [other.key]: { messages: [{ role: "assistant", content: "South sampling report." }] },
+              [finished.key]: {
+                messages: [{ role: "assistant", content: "The observation report is ready." }],
+              },
+            },
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, parent.key));
+          await openChatSidePanelType(page, "Subagents");
+          const panel = page.locator("openclaw-chat-subagents-panel:visible");
+          const row = (key: string) => panel.locator('[data-session-key="' + key + '"]');
+          for (const entry of [child, other]) {
+            const name = row(entry.key).locator(
+              ".chat-subagents-mobile__copy strong,.subagents-desktop__name",
+            );
+            await name.waitFor();
+            expect(await name.textContent()).toBe(entry.label);
+            const suffix = name.locator(".subagent-list-name__tail");
+            expect(await suffix.textContent()).toContain(
+              entry === child ? "North district" : "South district",
+            );
+            expect(await suffix.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
+            expect(
+              await name.evaluate((e) => e.getBoundingClientRect().height),
+            ).toBeLessThanOrEqual(22);
+            expect(await name.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(
+              1,
+            );
+          }
+          const south = row(other.key).locator(
+            ".chat-subagents-mobile__open,.subagents-desktop__open",
+          );
+          await south.press("Enter");
+          const detailPane = panel.locator(".chat-subagents__detail-pane");
+          await detailPane.getByText("South sampling report.", { exact: true }).waitFor();
+          expect(
+            await detailPane
+              .locator(".chat-subagents-mobile__title,.subagents-desktop__child-name")
+              .textContent(),
+          ).toBe(other.label);
+          await detailPane.getByRole("button", { name: "Back to Subagents" }).press("Enter");
+          await expect.poll(() => south.evaluate((e) => e === document.activeElement)).toBe(true);
+          const open = row(finished.key).locator(
+            ".chat-subagents-mobile__open,.subagents-desktop__open",
+          );
+          const maxName = row(finished.key).locator(
+            ".chat-subagents-mobile__copy strong,.subagents-desktop__name",
+          );
+          expect(await maxName.textContent()).toBe(finished.label);
+          expect(await maxName.evaluate((e) => e.getBoundingClientRect().height)).toBeLessThan(145);
+          await open.press("Enter");
+          const detail = panel.locator(".chat-subagents__detail-pane");
+          const report = detail.getByText("The observation report is ready.", { exact: true });
+          await report.waitFor();
+          const heading = detail.locator(
+            ".chat-subagents-mobile__title,.subagents-desktop__child-name",
+          );
+          expect(await heading.textContent()).toBe(finished.label);
+          const overflows = await heading.evaluate((e) => e.scrollHeight > e.clientHeight + 1);
+          await expect.poll(() => heading.evaluate((e) => e.tabIndex)).toBe(overflows ? 0 : -1);
+          expect(await heading.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(
+            1,
+          );
+          if (overflows) {
+            await heading.press("End");
+          }
+          await expect
+            .poll(() => heading.evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop))
+            .toBeLessThanOrEqual(1);
+          expect(
+            await report.evaluate((e) => {
+              const rect = e.getBoundingClientRect();
+              return e.contains(
+                document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+              );
+            }),
+          ).toBe(true);
+          await detail.getByRole("button", { name: "Back to Subagents" }).press("Enter");
+          await expect.poll(() => open.evaluate((e) => e === document.activeElement)).toBe(true);
+        },
+      );
+    },
+  );
 
   it("keeps narrow subagent reports inside the panel and scrollable", async () => {
     await suite.withPage(
@@ -376,7 +482,6 @@ suite.define(() => {
         await expect
           .poll(async () => (await panel.boundingBox())!.width)
           .toBeLessThan(initialWidth);
-        // The transcript receives its narrowed width through ResizeObserver.
         await expect
           .poll(() =>
             thread.evaluate((element) => {
@@ -607,7 +712,9 @@ suite.define(() => {
           .waitFor();
         expect(await panel.getByText(persistent.label, { exact: true }).count()).toBe(0);
         const openRow = row.locator(".subagents-desktop__open");
-        await expect.poll(() => openRow.ariaSnapshot()).toContain("2 calls");
+        expect(await gateway.getRequests("chat.history", { sessionKey: child.key })).toHaveLength(
+          0,
+        );
 
         const activity = {
           sessionKey: child.key,
@@ -630,7 +737,7 @@ suite.define(() => {
         await gateway.emitGatewayEvent("agent", activity);
         await expect.poll(() => openRow.ariaSnapshot()).toContain("Reading notice component");
         await gateway.emitGatewayEvent("agent", activity);
-        expect(await openRow.ariaSnapshot()).toContain("2 calls");
+        expect(await openRow.ariaSnapshot()).toContain("1+ calls");
         await openRow.hover({ position: { x: 12, y: 34 } });
         expect(await openRow.getAttribute("title")).toBeNull();
         await gateway.emitGatewayEvent("agent", {
@@ -697,6 +804,7 @@ suite.define(() => {
         await detail.getByRole("button", { name: "Close Review", exact: true }).click();
         await detail.getByRole("button", { name: "Back to Subagents", exact: true }).click();
         await row.waitFor();
+        await expect.poll(() => openRow.ariaSnapshot()).toContain("2+ calls");
         await gateway.deferNext("sessions.abort");
         const stop = otherRow.locator(".subagents-desktop__stop");
         await stop.click();
@@ -796,7 +904,6 @@ suite.define(() => {
         expect(request.params).toMatchObject({ sessionKey: child.key, entryId: "fork-request" });
         await gateway.setSessionsListResponse({ sessions: [parent, completedChild, fork] });
         if (refuse) {
-          // A route can advance before the chat page retires its presentation.
           await page.evaluate(() => history.pushState(null, "", "/sessions"));
         }
         await gateway.resolveDeferred("sessions.fork", {

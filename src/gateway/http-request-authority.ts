@@ -1,4 +1,3 @@
-// HTTP request lifetime: one disconnect-aware scope per request, and its terminal outcomes.
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -9,10 +8,14 @@ import {
   runHttpConnectionRequest,
   waitForHttpRequestRejection,
 } from "../infra/http-request-lifecycle.js";
-import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import {
+  GatewayRequestAuthorityExpiredError,
+  isOperatorAuthorityUnavailable,
+} from "../infra/operator-authority-error.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { AuthRateLimiter } from "./auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
+import { sendUnauthorized } from "./http-common.js";
 import { sendGatewayHttpAuthFailure } from "./http-operator-access.js";
 import {
   getRemoteControlUiIngressContext,
@@ -26,7 +29,6 @@ export type GatewayHttpRequestLifetime = Pick<
   "trackExecution" | "requestEntryLifetime"
 >;
 
-/** Replaces startup custody with the live Gateway and one disconnect-aware request scope. */
 export function runGatewayHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -43,7 +45,6 @@ export function runGatewayHttpRequest(
     const ingress = getRemoteControlUiIngressContext(req);
     assertRemoteControlUiIngressCurrent(ingress);
     const work = new AsyncWorkScope();
-    // Setup and dispatch share one entry; cancellation retains this exact request frame.
     return work.run(async () => {
       const requestContext = AsyncLocalStorage.snapshot();
       const client = createHttpRequestAbortSignal(req, res);
@@ -58,7 +59,6 @@ export function runGatewayHttpRequest(
         requestContext(() => {
           cancelledBy = client.signal.aborted ? "client" : "shutdown";
           work.beginClose(signal.reason);
-          // A streaming handler can return before its response finishes; wake the transport join too.
           if (cancelledBy === "shutdown" && !res.writableFinished && !res.destroyed) {
             res.destroy();
           }
@@ -84,7 +84,6 @@ export function runGatewayHttpRequest(
       } finally {
         signal.removeEventListener("abort", cancel);
         client.cleanup();
-        // Rejections can finish their framed body by half-closing without res.end().
         if (
           cancelledBy &&
           !failed &&
@@ -100,14 +99,16 @@ export function runGatewayHttpRequest(
   return context ? context.trackExecution(run) : run();
 }
 
-/** Request owners consume authority outcomes; unexpected failures keep their own diagnostics. */
 export function finishGatewayHttpAuthorityError(res: ServerResponse, error: unknown): boolean {
   const signal = getAsyncWorkSignal();
   if (signal?.aborted && (error === signal.reason || isAbortError(error))) {
-    // Cancellation ends the response, never completes a partial representation or writes a 500.
     if (!res.writableEnded && !res.destroyed) {
       res.destroy();
     }
+    return true;
+  }
+  if (error instanceof GatewayRequestAuthorityExpiredError) {
+    sendUnauthorized(res);
     return true;
   }
   if (error instanceof GatewayOperatorAccessDeniedError) {
@@ -115,7 +116,6 @@ export function finishGatewayHttpAuthorityError(res: ServerResponse, error: unkn
     return true;
   }
   if (isOperatorAuthorityUnavailable(error)) {
-    // A handler may already have written before revalidating its response authority.
     sendGatewayHttpAuthFailure(
       res,
       { ok: false, reason: "operator_access_unavailable" },

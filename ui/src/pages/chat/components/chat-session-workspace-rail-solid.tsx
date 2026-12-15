@@ -4,7 +4,6 @@ import { MobileWorkspaceContents } from "./chat-session-workspace-mobile-adapter
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
 
 export function SessionWorkspaceRail(props: { workspace?: SessionWorkspaceProps }) {
-  // Separate modes retire row-owned operations when presentation changes.
   return (
     <Show when={props.workspace}>
       {(workspace) => (

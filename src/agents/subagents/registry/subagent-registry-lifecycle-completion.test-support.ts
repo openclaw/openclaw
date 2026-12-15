@@ -171,7 +171,6 @@ export function mockHistoryCompletionSettlementOwner(completionDeliveryMocks: {
   mutateRequesterCompletionBatch: Mock<typeof mutateRequesterCompletionBatch>;
   ownersByEntry: CompletionPolicyOwners;
 }): void {
-  // Policy fixtures use the real row owner; native worker suites own committed receipts.
   const mutateWake = createRequesterSettleWakeMutationFixture(
     completionDeliveryMocks.ownersByEntry,
   );
@@ -188,7 +187,6 @@ export function mockHistoryCompletionSettlementOwner(completionDeliveryMocks: {
           next.delivery?.status ?? "pending",
         )
       ) {
-        // A missed wake already appended the children's status to requester history.
         historySettledPolicyDraft(next);
         if (outcome.delivered && outcome.deliveredAt !== undefined) {
           next.delivery!.deliveredAt = outcome.deliveredAt;
@@ -255,11 +253,9 @@ export function registerPrivateCompletionSettlementTests({
         async (params) => {
           if (params.signal?.aborted) {
             await params.onDeliveryResult?.({ delivered: false, path: "none" });
-            return "retryable";
+            return "undelivered";
           }
-          return params.isCompletionOwnedByRequesterYield?.()
-            ? "intentional_non_delivery"
-            : "delivered";
+          return params.isCompletionOwnedByRequesterYield?.() ? "session_queued" : "delivered";
         },
       );
       const runs = new Map([
@@ -513,7 +509,6 @@ export function registerRequesterSettleRetirementTests({
           await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
           expect(subagentRuns.has(intermediate.runId)).toBe(true);
           expect(readLifecycleRun(ancestor).cleanupCompletedAt).toBeUndefined();
-          // Nothing retries a failed retirement; the next settlement event re-arms it.
           failRetirement = false;
           const retained = subagentRuns.get(intermediate.runId)!;
           controller.resumeRequesterSettleWake(retained.runId, retained);

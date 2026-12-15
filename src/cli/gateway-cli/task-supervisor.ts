@@ -1,4 +1,3 @@
-// Windows Task Scheduler bridge: retain the Job Object owner until the Gateway exits.
 import { randomInt } from "node:crypto";
 import { resolveOpenClawCliInvocation } from "../../../cli-invocation.mjs";
 import { quoteCmdScriptArg } from "../../daemon/cmd-argv.js";
@@ -34,16 +33,10 @@ export async function tryRunWindowsGatewayTaskSupervisor(argv: string[]): Promis
   return true;
 }
 
-/**
- * Runs the real Gateway inside the Windows Job Object owned by ProcessSupervisor.
- * The task launcher owns an outer Job containing this supervisor. The
- * command anchor owns the inner Job used for cancellation and extinction joins.
- */
-export async function runWindowsGatewayTaskSupervisor(): Promise<void> {
+async function runWindowsGatewayTaskSupervisor(): Promise<void> {
   if (process.platform !== "win32") {
     throw new Error("--task-supervisor is only available to the Windows Gateway service");
   }
-  // Native process supervision belongs only to the Windows task path, not ordinary CLI startup.
   const { getProcessSupervisor } = await import("../../process/supervisor/index.js");
   const log = createSubsystemLogger("gateway/task-supervisor");
   let stderr = "";
@@ -68,7 +61,6 @@ export async function runWindowsGatewayTaskSupervisor(): Promise<void> {
     while (true) {
       const startedAt = performance.now();
       stderr = "";
-      // A private outcome distinguishes planned handoffs from bounded crash recovery.
       const restartExitCode = randomInt(
         WINDOWS_TASK_SUPERVISOR_RESTART_EXIT_CODE_MIN,
         WINDOWS_TASK_SUPERVISOR_RESTART_EXIT_CODE_MAX + 1,
@@ -84,8 +76,6 @@ export async function runWindowsGatewayTaskSupervisor(): Promise<void> {
       if (childArgs.length === 0) {
         throw new Error("Windows task supervisor could not resolve the Gateway command");
       }
-      // A Git release install starts each child through its launcher, which counts trial
-      // starts and matches the installed task command.
       const releaseLauncher: unknown = Reflect.get(
         globalThis,
         Symbol.for("openclaw.gitReleaseLauncher"),
@@ -110,7 +100,6 @@ export async function runWindowsGatewayTaskSupervisor(): Promise<void> {
         managed.cancel("signal");
       }
       const result = await managed.wait();
-      // Persist the child outcome before joining cleanup, which can fail independently.
       const diagnostic = {
         exitCode: result.exitCode,
         exitSignal: result.exitSignal,
@@ -133,8 +122,6 @@ export async function runWindowsGatewayTaskSupervisor(): Promise<void> {
       }
       await managed.waitForExtinction?.();
       managed = null;
-      // Startup-folder installs have no Task Scheduler retry. Preserve EX_CONFIG
-      // as terminal; all other unexpected outcomes get bounded recovery.
       const crashed =
         !restartRequested &&
         (result.exitSignal != null || (result.exitCode !== 0 && result.exitCode !== 78));
@@ -156,9 +143,6 @@ export async function runWindowsGatewayTaskSupervisor(): Promise<void> {
         }
       }
       if (restartRequested && !cancelled) {
-        // The child has released its Gateway lock and extinguished descendants.
-        // Recheck cancellation after the asynchronous extinction join so shutdown
-        // cannot admit a replacement; stop and update handoffs exit 0.
         continue;
       }
       return;

@@ -27,8 +27,6 @@ type AuthorizationDependencies = GitHubIdentityDependencies & {
   ) => void;
 };
 
-// The device flow owns timers and cancellation; callers own connection/access fences
-// and the distinct personal-credential or shared-configuration mutation boundary.
 export function createGitHubDeviceAuthorization(deps: AuthorizationDependencies) {
   let state: GitHubAuthorizationState = { phase: "idle" };
   let activeOperation: AuthorizationOperation | null = null;
@@ -169,7 +167,6 @@ export function createGitHubDeviceAuthorization(deps: AuthorizationDependencies)
     } finally {
       operation.cancelInFlight = false;
     }
-    // A cancellation made during start has no poll timer yet.
     if (operation.timer === undefined && !operation.pollInFlight) {
       schedule(operation, operation.start!.pollAfterMs);
     }

@@ -109,7 +109,6 @@ function projectContentItem(
     (readPluginInlineViewBlock(value) ??
       readPluginInlineViewBlock(asOptionalRecord(record?.details)?.pluginView));
   if (inline) {
-    // The catalog is an explicitly text-only transfer: never forward component data or authority.
     return { type: "agentMessage", ...boundedText(inline.summary) };
   }
   if (role !== "user" && role !== "assistant") {
@@ -170,7 +169,6 @@ function projectMessageItems(
     .toReversed();
 }
 
-/** Reads conversation text without joining the source Gateway's writer lifecycle. */
 export async function readSessionTranscriptCatalogPage(
   params: CatalogReadParams,
   captureActorCurrent?: (assertCurrent: () => void) => void,
@@ -217,7 +215,6 @@ async function readCatalogPageFromEntry(
     storePath,
   };
   const scopeHash = createHash("sha256")
-    // Item offsets from earlier projections (without inline summaries) cannot resume this view.
     .update(
       JSON.stringify([
         "conversation-inline",
@@ -244,8 +241,6 @@ async function readCatalogPageFromEntry(
   }
   const tail = page.events.at(-1);
   const anchor = cursor?.anchor ?? (tail ? { seq: tail.seq, eventSeq: tail.eventSeq } : undefined);
-  // Appends retain this active-path anchor; leaf rewinds can preserve the rewrite
-  // generation, so source hashes alone cannot fence a cursor onto its original branch.
   if (cursor) {
     const anchoredPage = await readCatalogHistoryPage(scope, {
       offset: totalMessages - cursor.anchor.seq,
@@ -273,7 +268,6 @@ async function readCatalogPageFromEntry(
     }
     const projected = projectChatDisplayMessages(page.events.map(sqliteMessageEventWithSeq), {
       maxChars: MAX_CATALOG_TEXT_CHARS,
-      // Catalog assistant items contain text/model facts, not forwarded sender labels.
       resolveCronJobName: () => undefined,
     });
     const identities = projected.flatMap((message) => {
@@ -387,7 +381,6 @@ export function readLegacySessionTranscriptCatalogTitle(params: {
   return undefined;
 }
 
-/** Matches title precedence without opening SQLite on the Gateway thread. */
 export async function readSessionTranscriptCatalogTitleAsync(
   params: Parameters<typeof readLegacySessionTranscriptCatalogTitle>[0],
 ): Promise<string | undefined> {
@@ -427,7 +420,6 @@ function deriveCatalogHistoryTitle(
   entry: SessionEntry,
   page: Awaited<ReturnType<typeof readCatalogHistoryPage>>,
 ): string | undefined {
-  // A clipped prefix cannot establish the first user message's title.
   if (page.olderOffset !== undefined || page.omittedOversized) {
     return undefined;
   }

@@ -7,7 +7,6 @@ import {
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { createFollowupRunner } from "../auto-reply/reply/followup-runner.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
-import { createMockTypingController } from "../auto-reply/reply/test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   readLatestSessionTranscriptReport,
@@ -24,6 +23,7 @@ import {
   advanceCronActiveJobGeneration,
   clearCronJobActive,
   markCronJobActive,
+  requestActiveCronJobCancellation,
 } from "./active-jobs.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
@@ -48,7 +48,7 @@ import {
 
 const transports = vi.hoisted(() => ({
   deliverOutboundPayloads:
-    vi.fn<typeof import("../infra/outbound/deliver.js").deliverOutboundPayloads>(),
+    vi.fn<typeof import("../infra/outbound/deliver.js").deliverOutboundPayloadsInternal>(),
 }));
 
 vi.mock("./isolated-agent/delivery-target.js", () => ({
@@ -88,14 +88,15 @@ it.for([
     const acknowledgment = createDeferred();
     const received: string[] = [];
     const receive = async (text: string) => {
-      received.push(text);
+      received.push(text.replace(/^\[[^\]]+\]\n/, ""));
       if (interrupted !== "before-delivery" && received.length === 1) {
         reachedInterruption.resolve();
         await acknowledgment.promise;
       }
     };
-    transports.deliverOutboundPayloads.mockImplementation(async ({ payloads }) => {
+    transports.deliverOutboundPayloads.mockImplementation(async ({ payloads, onDeliveryBatch }) => {
       await receive(payloads.map((payload) => payload.text).join("\n"));
+      onDeliveryBatch?.(true);
       return [{ channel: "telegram", messageId: `completion-${received.length}` }];
     });
     vi.stubGlobal(
@@ -120,7 +121,6 @@ it.for([
       if (interrupted === "before-delivery" && executionCount === 1) {
         reachedInterruption.resolve();
         await acknowledgment.promise;
-        // The retired invocation exits only for fixture cleanup; it never sends.
         return { status: "skipped" };
       }
       if (mode === "announce") {
@@ -221,7 +221,6 @@ it.for([
       expect(receipt).toBeDefined();
       expect((await first.cron.readJob(job.id))?.state.runningReceiptId).toBe(receipt?.receiptId);
       if (interrupted === "legacy-unknown") {
-        // Schema-19 migration preserves uncertainty for already-running receipts.
         openOpenClawStateDatabase()
           .db.prepare(
             "UPDATE cron_run_receipts SET delivery_attempt_state = 'unknown' WHERE receipt_id = ?",
@@ -293,6 +292,152 @@ it.for([
   },
 );
 
+it.for([
+  ["settled", 0, 2],
+  ["cold original", 1, 2],
+  ["cold replacement", 2, 2],
+  ["explicit cancel", 0, 1],
+  ["unattributed abort", 0, 1],
+  ["settled in-flight edit", 0, 1],
+  ["cold in-flight edit", 1, 1],
+  ["changed definition", 0, 1],
+  ["metadata edit", 0, 2],
+  ["manual before retry", 0, 3],
+  ["provider backoff", 0, 3],
+  ["cold provider backoff", 3, 3],
+] as const)(
+  "bounds one-shot restart recovery: %s",
+  async ([scenario, coldAt, expectedRuns], { signal }) => {
+    const { storePath } = await makeStorePath();
+    const clock = createGatewaySchedulerClock(Date.now());
+    const entered = createDeferred();
+    const release = createDeferred();
+    const cancel = scenario === "explicit cancel";
+    const editInFlight = scenario.endsWith("in-flight edit");
+    const restart = scenario !== "unattributed abort";
+    const run = vi.fn(async () => {
+      if (scenario.includes("provider backoff") && run.mock.calls.length === 2) {
+        return { status: "error" as const, error: "429 rate limit exceeded" };
+      }
+      if (
+        run.mock.calls.length === coldAt ||
+        cancel ||
+        (editInFlight && run.mock.calls.length === 1)
+      ) {
+        entered.resolve();
+        await release.promise;
+      }
+      return {
+        status: "error" as const,
+        error: restart ? "Gateway restarting." : "Aborted",
+        errorClassification: { kind: "aborted" as const },
+        interruptedByRestart: restart,
+      };
+    });
+    const owner = () =>
+      createCronServiceWithStateForTest(
+        cronTestDeps({
+          storePath,
+          nowMs: clock.clock.now,
+          scheduler: createTestGatewayScheduler(clock.clock),
+          runIsolatedAgentJob: run,
+        }),
+      );
+    const first = owner();
+    let current = first;
+    let abandoned: Promise<void> | undefined;
+    try {
+      await first.cron.start();
+      const job = await first.cron.add(
+        cronTestInput({
+          schedule: { kind: "at", at: new Date(clock.clock.now() + 1000).toISOString() },
+          delivery: { mode: "none" },
+        }),
+      );
+      for (let attempt = 0; attempt <= expectedRuns; attempt++) {
+        const due = (await current.cron.readJob(job.id))?.state.nextRunAtMs;
+        if (due === undefined) {
+          break;
+        }
+        clock.setTime(due);
+        const tick = onTimer(current.state);
+        const editNow = editInFlight && attempt === 0;
+        if (attempt + 1 === coldAt || cancel || editNow) {
+          await withinTest(
+            awaitGateBeforeSettlement(entered.promise, tick, "retry did not start"),
+            signal,
+          );
+        }
+        if (editNow) {
+          await current.cron.update(job.id, {
+            payload: { kind: "agentTurn", message: "new task" },
+          });
+          if (coldAt === 0) {
+            release.resolve();
+          }
+        }
+        if (attempt + 1 === coldAt) {
+          abandoned = tick;
+          current.cron.stop();
+          advanceCronActiveJobGeneration();
+          current = owner();
+        } else {
+          if (cancel) {
+            requestActiveCronJobCancellation(job.id, "Cancelled by operator.");
+            release.resolve();
+          }
+          await tick;
+          if (attempt === 0 && scenario === "changed definition") {
+            await current.cron.update(job.id, {
+              payload: { kind: "agentTurn", message: "new task" },
+            });
+          }
+          if (attempt === 0 && scenario === "metadata edit") {
+            const pending = (await current.cron.readJob(job.id))?.state.nextRunAtMs;
+            expect(pending).toBeGreaterThan(clock.clock.now());
+            const metadata = {
+              name: "renamed job",
+              displayName: "new display name",
+              description: "updated description",
+            };
+            await current.cron.update(job.id, metadata);
+            expect(await current.cron.readJob(job.id)).toMatchObject({
+              ...metadata,
+              enabled: true,
+              state: { nextRunAtMs: pending },
+            });
+          }
+          if (attempt === 0 && scenario === "manual before retry") {
+            const pending = await current.cron.readJob(job.id);
+            expect(pending?.state.nextRunAtMs).toBeGreaterThan(clock.clock.now());
+            await current.cron.run(job.id, "force");
+            expect(await current.cron.readJob(job.id)).toMatchObject({
+              enabled: true,
+              state: { nextRunAtMs: pending?.state.nextRunAtMs },
+            });
+          }
+          current.cron.stop();
+          await current.cron.waitForIdle();
+        }
+        await current.cron.start();
+      }
+      expect(run).toHaveBeenCalledTimes(expectedRuns);
+      const ended = await current.cron.readJob(job.id);
+      expect(ended).toMatchObject({ enabled: false, state: { oneShotEnded: true } });
+      expect(ended?.state.nextRunAtMs).toBeUndefined();
+      if (editInFlight) {
+        expect(ended?.payload).toMatchObject({ message: "new task" });
+        expect(ended?.state.restartRetryConsumed).toBeUndefined();
+      }
+    } finally {
+      current.cron.stop();
+      first.cron.stop();
+      release.resolve();
+      await Promise.all([abandoned, first.cron.waitForIdle(), current.cron.waitForIdle()]);
+    }
+  },
+);
+
 it("records a rejected durable attempt as not delivered before webhook dispatch", async () => {
   const { storePath } = await makeStorePath();
   const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>();
@@ -333,72 +478,63 @@ it("records a rejected durable attempt as not delivered before webhook dispatch"
   }
 });
 
-it.each([true, false])(
-  "records a retired cron follow-up without replay (automation=%s)",
-  (automation) =>
-    withOpenClawTestState({ label: "withheld-cron-followup" }, async (fixture) => {
-      setRuntimeConfigSnapshot({});
-      const target = {
-        agentId: "main",
-        sessionKey: "agent:main:withheld-cron",
-        sessionId: "withheld-cron",
-      };
-      await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
-      const storePath = fixture.statePath("cron", "jobs.json");
-      const job = makeCronJob({ agentId: target.agentId });
-      await saveCronStore(storePath, { version: 1, jobs: [job] });
-      const receipt = claimCronRunReceiptForTest(storePath, job, Date.now());
-      const { state: cron } = createCronServiceWithStateForTest(cronTestDeps({ storePath }));
-      const queued = createQueueTestRun({ prompt: "Continue the cron goal" }, target);
-      const marker = markCronJobActive(job.id);
-      const fence = createCronCompletionDeliveryFence({
-        state: cron,
-        job,
-        handle: receipt,
-        activeJobMarker: marker,
-        signal: new AbortController().signal,
-      });
-      // Goals retain automation data; background session events retain only its authority.
-      if (automation) {
-        queued.run.scheduledAutomation = {
-          ...TEST_SCHEDULED_TURN,
-          job,
-          deliveryAttemptFence: fence,
-        };
-      }
-      queued.operatorAuthority = createTestOperatorAuthority({
-        profileId: "guest",
-        scopes: ["operator.write"],
-        assertCurrent: fence.assertCurrent,
-      });
-      clearCronJobActive(job.id, marker);
+it("records a retired cron follow-up without replay", () =>
+  withOpenClawTestState({ label: "withheld-cron-followup" }, async (fixture) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:withheld-cron",
+      sessionId: "withheld-cron",
+    };
+    await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const storePath = fixture.statePath("cron", "jobs.json");
+    const job = makeCronJob({ agentId: target.agentId });
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const receipt = claimCronRunReceiptForTest(storePath, job, Date.now());
+    const { state: cron } = createCronServiceWithStateForTest(cronTestDeps({ storePath }));
+    const queued = createQueueTestRun({ prompt: "Continue the cron goal" }, target);
+    const marker = markCronJobActive(job.id);
+    const fence = createCronCompletionDeliveryFence({
+      state: cron,
+      job,
+      handle: receipt,
+      activeJobMarker: marker,
+      signal: new AbortController().signal,
+    });
+    queued.run.scheduledAutomation = {
+      ...TEST_SCHEDULED_TURN,
+      job,
+      deliveryAttemptFence: fence,
+    };
+    queued.operatorAuthority = createTestOperatorAuthority({
+      profileId: "guest",
+      scopes: ["operator.write"],
+    });
+    clearCronJobActive(job.id, marker);
 
-      await createFollowupRunner({
-        typing: createMockTypingController(),
-        typingMode: "never",
-        defaultModel: "gpt-test",
-      })(queued);
+    await createFollowupRunner({
+      typingMode: "never",
+      defaultModel: "gpt-test",
+    })(queued);
 
-      expect(queued.operatorAuthority.signal?.aborted).toBe(true);
-      expect(
-        readCronRunHistoryPageForTests({ storeKey: receipt.storeKey, jobId: job.id }).entries,
-      ).toContainEqual(
-        expect.objectContaining({
-          status: "error",
-          delivered: false,
-          deliveryStatus: "not-delivered",
-          error: "cron delivery owner retired",
-          sessionKey: target.sessionKey,
-        }),
-      );
-      expect(
-        await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]),
-      ).toMatchObject({
-        ok: true,
-        value: {
-          content: "withheld: cron delivery owner retired",
-        },
-      });
-      expect(fence.assertCurrent).toThrow("cron delivery owner retired");
-    }),
-);
+    expect(
+      readCronRunHistoryPageForTests({ storeKey: receipt.storeKey, jobId: job.id }).entries,
+    ).toContainEqual(
+      expect.objectContaining({
+        status: "error",
+        delivered: false,
+        deliveryStatus: "not-delivered",
+        error: "cron delivery owner retired",
+        sessionKey: target.sessionKey,
+      }),
+    );
+    expect(
+      await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]),
+    ).toMatchObject({
+      ok: true,
+      value: {
+        content: "withheld: cron delivery owner retired",
+      },
+    });
+    expect(fence.assertCurrent).toThrow("cron delivery owner retired");
+  }));

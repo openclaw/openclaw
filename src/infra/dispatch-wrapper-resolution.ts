@@ -219,8 +219,6 @@ function unwrapFlockInvocation(argv: string[]): string[] | null {
       return "invalid";
     },
     adjustCommandIndex: (commandIndex, currentArgv) => {
-      // The first non-option token is the lock target; only the next token can be
-      // the wrapped executable. Shell-string and fd-only forms stay blocked.
       const wrappedCommandIndex = commandIndex + 1;
       const wrappedCommand = currentArgv[wrappedCommandIndex]?.trim() ?? "";
       return wrappedCommand && (!wrappedCommand.startsWith("-") || wrappedCommand === "-")
@@ -317,7 +315,6 @@ function unwrapArchInvocation(argv: string[]): string[] | null {
         expectsArchName = true;
         return "continue";
       }
-      // `arch` can also mutate the launched environment, which is not transparent.
       if (lower === "-c" || lower === "-d" || lower === "-e" || lower === "-h") {
         return "invalid";
       }

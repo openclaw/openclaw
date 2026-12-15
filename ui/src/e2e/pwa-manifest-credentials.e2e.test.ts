@@ -93,7 +93,6 @@ suite.define(() => {
       const response = await page.goto(proxy.baseUrl, { waitUntil: "domcontentloaded" });
       expect(response?.status()).toBe(200);
 
-      // CDP uses Chromium's PWA manifest loader; page.fetch cannot prove link credentials.
       const session = await context.newCDPSession(page);
       const manifest = await session.send("Page.getAppManifest");
       const buildId = requireString(

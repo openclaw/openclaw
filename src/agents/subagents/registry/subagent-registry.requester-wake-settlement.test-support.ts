@@ -107,13 +107,13 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
           },
           delivery: { status: "pending" },
           cleanupCompletedAt: Date.now(),
+          retireAfterSettle: binding === "restored" && runId === "run-unbound" ? true : undefined,
           requesterSettleWake: {
             status: "pending",
             attemptCount: 0,
             requesterYieldBatch: true,
             batchRunIds,
             rearmGeneration: 1,
-            retireAfterSettle: binding === "restored" && runId === "run-unbound",
           },
         });
         const entry = subagentRuns.get(runId)!;
@@ -180,7 +180,6 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
       }
       expect(unbound?.requesterSettleWake).toBeUndefined();
       expect(unbound?.delivery?.status).toBe("delivered");
-      expect(unbound?.delivery?.disposition).not.toBe("intentional_non_delivery");
     },
   );
 
@@ -216,8 +215,6 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
       const otherContext = createGatewayContext();
       await registry.initSubagentRegistry();
       const activate = async () => {
-        // Standalone registration can be wholly unbound, but cannot mix ambient
-        // routing with a captured owner. Each live run retains its admitting owner.
         if (binding !== "mixed-unbound") {
           await registry.activateSubagentRegistry(() => context);
         }
@@ -344,7 +341,6 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
       children.forEach((child, index) => {
         const row = registry.getSubagentRunByRunId(child.runId)!;
         if (child === first) {
-          // Ordinary delivered singletons release their source just like yielded batches.
           expect(getGatewayContextResolver(row)).toBeUndefined();
         } else {
           expect(getGatewayContextResolver(row)).toBe(resolvers[index]);
@@ -358,7 +354,6 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
       await registry.testing.sweepOnceForTests();
       await vi.advanceTimersByTimeAsync(30_000);
       await flushOwnedWork();
-      // Separately delivered singletons do not mint a redundant aggregate continuation.
       expect(getRequesterWakeCalls()).toHaveLength(yieldedParent ? 1 : 0);
       for (const child of children) {
         const entry = registry.getSubagentRunByRunId(child.runId);
@@ -454,7 +449,6 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
         completion,
         "adopted follow-up settled without an ordinary announcement",
       );
-      // Join all live wakes started before the delivery receipt commits.
       await registry.testing.sweepOnceForTests();
       await flushAsync();
       await Promise.all(wakes.mock.results.map(({ value }) => value));
@@ -584,8 +578,6 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
     expect(waits).toEqual([302_200]);
     expect(completions).toEqual([]);
 
-    // Descendant settlement makes this recorded cohort runnable. Foreign work
-    // sharing the logical key still cannot hold this physical requester's wake.
     await mutateSubagentRuns(["run-main-stale"], (rows) => {
       const stale = expectDefined(rows.get("run-main-stale"), "owned descendant");
       const settled: SubagentRunRecord = {
@@ -632,7 +624,6 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
       data: { phase: "end", endedAt: Date.now(), aborted: true, stopReason: "aborted" },
     });
     await flushOwnedWork();
-    // The stop is a settled outcome; the parent hears it while the sibling still works.
     expect(getRequesterWakeCalls()).toHaveLength(1);
     const stopWake = String(getRequesterWakeCalls()[0]?.params?.message);
     expect(stopWake).toMatch(

@@ -11,7 +11,6 @@ export type BundledPublicArtifactParams = {
   owner?: Pick<PluginManifestRecord, "id" | "rootDir" | "source" | "origin">;
 };
 
-/** Factory order is observable when plugins initialize and when their entries are consumed. */
 export function collectPublicArtifactFactories<T>(params: {
   mod: Record<string, unknown>;
   suffix: string;
@@ -47,7 +46,6 @@ export function collectPublicArtifactFactories<T>(params: {
   return artifacts;
 }
 
-/** Loads a typed artifact surface without activating the plugin's runtime entry. */
 export function loadBundledPublicArtifactEntries<T extends object>(
   params: BundledPublicArtifactParams & {
     artifactCandidates: readonly string[];
@@ -70,7 +68,6 @@ export function loadBundledPublicArtifactEntries<T extends object>(
     mod,
     suffix: params.suffix,
     isArtifact: params.isArtifact,
-    // Only document and web providers tolerate failed siblings. Other surfaces fail immediately.
     onFactoryError: params.partialFailureLabel ? (error) => errors.push(error) : undefined,
   });
   if (artifacts.length === 0) {

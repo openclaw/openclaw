@@ -1,7 +1,3 @@
-// Owner-only receipt delivery screen; no native SQLite or Gateway claims.
-// node --import ./scripts/tsx.mjs scripts/perf/sqlite-operation-receive-measure.ts [timing|allocation]
-// Run the same script on base and candidate, alternating launch order. Allocation
-// sampling includes collected objects; use separate untraced runs for timing/GC.
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
@@ -11,6 +7,7 @@ import {
   createSqliteWorkerOperationAdmission,
   observeSqliteWorkerCommittedFacts,
 } from "../../src/infra/sqlite-worker-operation-admission.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "timing";
 assert(mode === "timing" || mode === "allocation");
@@ -51,12 +48,7 @@ try {
   batch();
   await setImmediate();
   if (mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   gc.observe({ entryTypes: ["gc"] });
   const results = [];

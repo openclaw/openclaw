@@ -15,7 +15,6 @@ import type { GatewayServer } from "./server.js";
 const offsets = [0, 1, 2, 3, 4];
 const isCleanupError = (cause: unknown) => cause instanceof GatewayStartupCleanupError;
 
-/** Claim a Gateway E2E port block; release it only after the Gateway bound to it has closed. */
 export const acquireGatewayE2ePortBlock = () => acquireTestPortBlock({ offsets });
 export const getGatewayTestPort = () => getDeterministicFreePortBlock({ offsets });
 
@@ -72,13 +71,10 @@ async function createListenerDispatcher() {
   return { listeners, restore: () => spy.mockRestore() };
 }
 
-// Overlapping startups share the original constructor and its import. Recapturing
-// an installed spy would replace that same mock and make it call itself.
 let activeDispatcher:
   | { ready: ReturnType<typeof createListenerDispatcher>; pending: number }
   | undefined;
 
-/** Retain the exact loopback listener until the real Gateway transport adopts it. */
 export async function reserveGatewayTestListener(port: number | TestPortClaim = 0) {
   const rejectEarlyConnection = (socket: Socket) => socket.destroy();
   const { claim, listener, releaseListener } = await reserveTestPortListener({
@@ -95,7 +91,6 @@ export async function reserveGatewayTestListener(port: number | TestPortClaim = 
       await claim.release();
     }
   };
-  // The reservation owner returns only after binding this exact claimed port.
   return {
     port: claim.port,
     listener,

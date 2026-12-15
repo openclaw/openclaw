@@ -10,10 +10,7 @@ import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-w
 import { withoutGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import { resolveAnnounceDeliveryDeadline } from "./subagent-registry-cleanup.js";
-import {
-  ANNOUNCE_COMPLETION_HARD_EXPIRY_MS,
-  resolveAnnounceRetryDelayMs,
-} from "./subagent-registry-helpers.js";
+import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import type {
   SubagentLifecycleAnnounceCleanupContext,
   SubagentLifecycleCleanupContext,
@@ -25,6 +22,7 @@ import {
   SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 
 export function isSubagentCompletionDeliveryAllowed(
@@ -67,7 +65,6 @@ type SubagentCleanupAttempt = {
 };
 
 export function runWithSubagentCleanupWorkAdmission<T>(run: () => Promise<T>): Promise<T> {
-  // Required cleanup continues under its admitted owner after ingress closes.
   return withoutGatewayToolCallerIdentity(() =>
     runWithGatewayDetachedWorkContinuation(run, "subagents:lifecycle-cleanup"),
   );
@@ -169,9 +166,6 @@ export function runDetachedCleanupAttempt(
       throw new Error("Subagent cleanup generation changed before persistence.");
     }
   };
-  // The registry owns the full detached attempt through its final durable write.
-  // Completion outlives the spawning attempt; inherited lock owners would
-  // reject requester transcript writes after that attempt is disposed.
   runWithoutOwnedSessionTranscriptWrites(() => {
     const execute = async (releasePreparation: () => void) => {
       try {
@@ -180,7 +174,7 @@ export function runDetachedCleanupAttempt(
           stateContext,
           assertCurrent,
           mutate(draft) {
-            if (draft.pauseReason === "sessions_yield" || draft.cleanupCompletedAt) {
+            if (isSubagentPausedByYield(draft) || draft.cleanupCompletedAt) {
               throw new Error("Subagent cleanup is no longer pending.");
             }
             draft.cleanupHandled = true;
@@ -231,13 +225,8 @@ export function runDetachedCleanupAttempt(
         const requiredDeliveryPending =
           current.expectsCompletionMessage === true && current.delivery?.status === "pending";
         const remainingDeliveryMs = requiredDeliveryPending
-          ? resolveAnnounceDeliveryDeadline(
-              current,
-              Date.now(),
-              ANNOUNCE_COMPLETION_HARD_EXPIRY_MS,
-            ) - Date.now()
+          ? resolveAnnounceDeliveryDeadline(current, Date.now()) - Date.now()
           : 0;
-        // Expiry closes sending, not the pending obligation to record its disposition.
         if (requiredDeliveryPending || failureCount <= MAX_DETACHED_CLEANUP_RETRIES) {
           scheduleResumeSubagentRun(
             context,
@@ -276,14 +265,13 @@ export function beginSubagentCleanup(
   const entry = params.runs.get(runId);
   if (
     !entry ||
-    entry.pauseReason === "sessions_yield" ||
+    isSubagentPausedByYield(entry) ||
     entry.cleanupCompletedAt ||
     entry.cleanupHandled ||
     context.cleanupReservations.has(getSubagentRunRuntimeKey(entry))
   ) {
     return undefined;
   }
-  // Failed source capture must not leave a reservation without an admitted driver.
   const stateContext = captureOpenClawStateWorkerContext();
   context.cleanupReservations.add(getSubagentRunRuntimeKey(entry));
   return { cleanupGeneration: context.bumpCleanupGeneration(entry), stateContext };
@@ -303,8 +291,6 @@ export async function retireSupersededCleanupIfNeeded(
   ) {
     return false;
   }
-  // Cleanup can yield to attachment, mirror, or announce work. A successor
-  // registered while it was suspended owns every session-scoped side effect.
   await params.retireSupersededRun(current.runId, current);
   return true;
 }

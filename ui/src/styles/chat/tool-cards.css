@@ -1,10 +1,3 @@
-/* Tool call rendering: flat rows (summary) + inline detail blocks (expanded).
-   Tool rows deliberately carry no card chrome (border/background/shadow) so
-   dense agent activity stays scannable; detail surfaces appear only on expand. */
-
-/* Compact text disclosure shared by activity rollups, tool rows, and raw
-   details. The button hugs its label while the expanded body keeps its own
-   full-width layout. */
 .chat-inline-disclosure,
 .chat-tool-disclosure__content,
 .chat-tool-card__actions,
@@ -37,9 +30,6 @@
   color: var(--text);
 }
 
-/* Keep the focus ring inside its control so virtual-row paint containment
-   cannot clip it. Changing row containment during focus transfer can crash
-   Chromium when a transcript context menu receives focus. */
 .chat-inline-disclosure:focus-visible {
   color: var(--text);
   outline: 2px solid var(--ring);
@@ -72,7 +62,6 @@
   stroke-width: var(--chat-tool-icon-stroke-width, 1.5px);
 }
 
-/* Keep a one-pixel stroke at each disclosure size. */
 .chat-inline-disclosure__chevron svg:not(.icon--filled) {
   stroke-width: 2px;
 }
@@ -211,7 +200,6 @@
   text-decoration-color: currentColor;
 }
 
-/* A subagent's name reads as the row's title until it is pointed at. */
 .chat-tool-row__subagent-link,
 .chat-tool-msg-summary__names,
 .chat-tool-msg-summary__preview,
@@ -226,7 +214,6 @@
   color: color-mix(in oklab, var(--text) 80%, transparent);
 }
 
-/* The state stays whole; a long name gives way instead. */
 .chat-tool-row__subagent-state {
   flex: none;
   color: var(--chat-tool-secondary-color);
@@ -313,7 +300,6 @@
   --chat-tool-icon-stroke-width: calc(12px / 7);
 }
 
-/* Long tool names yield to outcomes and the reserved disclosure control. */
 .chat-tool-msg-summary__label,
 .chat-tool-row__title,
 .chat-tool-row__cmd,
@@ -513,7 +499,6 @@
   text-align: end;
 }
 
-/* Command/diff text reuses <code> for semantics only; kill the markdown pill. */
 .chat-tool-row__cmd,
 .chat-tool-row__cmd code,
 .chat-tool-row__cmd span,
@@ -565,8 +550,6 @@
   overflow: auto;
   max-height: min(520px, 60vh);
   border: 1px solid color-mix(in srgb, var(--text) 22%, transparent);
-  border-radius: calc(14px * var(--openclaw-corner-radius-scale));
-  corner-shape: superellipse(1.5);
   background: transparent;
 }
 
@@ -631,8 +614,6 @@
 }
 
 .chat-tool-card__header {
-  /* Header actions sit in a bordered row, so they run one size smaller than the
-     free-floating ones; the flush command reservation tracks whichever applies. */
   --chat-tool-action-size: 28px;
 
   display: flex;
@@ -645,8 +626,6 @@
   border-bottom: 1px solid var(--border);
 }
 
-/* Cards whose body is a single block (terminal, diff) skip the header row and
-   float the side-panel action over the block instead. */
 .chat-tool-card--flush {
   position: relative;
 }
@@ -688,8 +667,6 @@
   padding: 0;
 }
 
-/* Reserve the floating action box (button + its 6px inset) plus the block's own
-   12px padding so command text never runs underneath it. */
 .chat-tool-card--flush:has(> .chat-tool-card__actions) .chat-tool-term__cmd {
   padding-inline-end: calc(var(--chat-tool-action-size, 40px) + 18px);
 }
@@ -819,8 +796,6 @@
   border-radius: 0;
 }
 
-/* MCP Apps are responsive documents, so give them the assistant column instead
-   of letting the content-sized reply bubble collapse their iframe to ~300px. */
 .chat-group.assistant .chat-bubble:has(> .chat-tool-card__widget-host) {
   align-self: stretch;
   width: 100%;
@@ -849,11 +824,8 @@
   flex-shrink: 0;
 }
 
-/* Keep outside actions reachable and avoid restoring stale row geometry when
-   the active widget's top-layer menu closes. */
 .chat-virtual-row:has(
-  .chat-tool-card__preview:hover,
-  .chat-tool-card__preview:focus-within,
+  .chat-tool-card__preview:is(:hover, :focus-within, [data-widget-inspecting]),
   .chat-tool-card__preview[data-widget-actions-above],
   .chat-tool-card__widget-actions [aria-expanded="true"]
 ) {
@@ -869,7 +841,6 @@
 .chat-tool-card__preview[data-widget-actions-above] .chat-tool-card__preview-actions {
   top: auto;
   bottom: 100%;
-  /* Keep the top-right gutter clear for Details without moving the transcript. */
   left: 0;
   right: auto;
   flex-direction: row;
@@ -884,13 +855,12 @@
   transition: opacity 120ms ease-out;
 }
 
-.chat-tool-card__preview:is(:hover, :focus-within) [data-widget-actions],
+.chat-tool-card__preview:is(:hover, :focus-within, [data-widget-inspecting]) [data-widget-actions],
 [data-widget-actions]:has(.chat-tool-card__widget-actions [aria-expanded="true"]) {
   opacity: 1;
   pointer-events: auto;
 }
 
-/* Touch keeps actions reachable; focus, hover, and an open menu reveal them. */
 @media (hover: none) {
   [data-widget-actions] {
     opacity: 0.6;
@@ -964,8 +934,6 @@
   margin-inline: 12px;
 }
 
-/* The summary ends where the reply text does. An auto track would grow to the
-   unwrapped summary in WebKit and Firefox and carry it past the column. */
 .chat-activity-group {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -975,7 +943,6 @@
   max-width: var(--chat-message-max-width, 100%);
 }
 
-/* Author display rules must preserve the live disclosure's hidden state. */
 .chat-activity-group[hidden] {
   display: none;
 }
@@ -1002,12 +969,50 @@
   color: var(--warn);
 }
 
-/* Expanded operations stay compact inside their own rail. The transcript owns
-   list scrolling; individual output blocks retain their existing bounds. */
+.chat-thread {
+  --chat-activity-row-gap: 4px;
+}
+
+.chat-virtual-row--compact-activity > .chat-group.assistant {
+  --chat-opening-activity-inset: 0px;
+  grid-template: auto / [avatar] var(--chat-avatar-column) [message] minmax(0, 1fr) fit-content(30%);
+}
+
+.chat-virtual-row--compact-activity > .chat-group.assistant > .chat-avatar,
+.chat-virtual-row--compact-activity > .chat-group.assistant > .chat-avatar-slot {
+  width: 21px;
+  height: 21px;
+  margin-block-end: 0;
+  grid-row: 1;
+  justify-self: center;
+}
+
+.chat-virtual-row--compact-activity > .chat-group.assistant > .chat-group-footer {
+  grid-area: 1 / 3;
+  align-self: center;
+  width: auto;
+  min-height: 0;
+  margin-block-start: 0;
+
+  > .chat-group-footer__meta {
+    min-height: 0;
+  }
+}
+
+.chat-group.chat-group--frame-fragment {
+  margin-block-end: calc(var(--chat-run-block-gap) - 2px);
+}
+
+.chat-virtual-row--compact-activity > .chat-group {
+  margin-block-end: var(--chat-activity-row-gap);
+}
+
 .chat-activity-group__body {
+  --chat-run-block-gap: var(--space-2);
+  --chat-prose-inset: initial;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--chat-activity-row-gap, 4px);
   margin: 0;
 }
 
@@ -1024,26 +1029,32 @@
 
 .chat-tool-msg-collapse--lifecycle {
   gap: 4px;
+}
 
-  /* Keep each linked name together when it fits, without clipping the next
-     agent or the remaining count when the conversation narrows. */
-  > .chat-tool-row .chat-tool-row__title {
-    overflow-wrap: anywhere;
-    text-wrap: pretty;
+.chat-tool-msg-collapse--lifecycle > .chat-tool-row .chat-tool-row__subagent-name,
+.chat-tool-msg-collapse--completion > .chat-tool-row .chat-tool-row__subagent-name {
+  display: flex;
+  align-items: baseline;
+  white-space: pre;
 
-    .chat-tool-row__subagent-link {
-      /* Leave room for the list separator after an unusually long name. */
-      max-width: calc(100% - 1ch);
-      vertical-align: bottom;
-      white-space: normal;
-      text-align: start;
-      outline-offset: -2px;
-    }
+  > :is(button, span) {
+    flex: 1 1 0;
+    max-width: max-content;
+    text-align: start;
+    outline-offset: -2px;
   }
 }
 
-/* Transparent card hosts participate in sibling selection; put the gap on
-   the visible card. Milestones stay separate from the compact tool blocks. */
+.chat-tool-msg-collapse--completion .chat-tool-row__detail {
+  flex: none;
+}
+
+@container chat-transcript (max-width: 560px) {
+  .chat-tool-msg-collapse--completion .chat-tool-row__detail {
+    display: none;
+  }
+}
+
 .chat-group-messages,
 .chat-agent-run-body {
   > :is(
@@ -1058,20 +1069,6 @@
     + openclaw-chat-tool-card > .chat-tool-msg-collapse {
       margin-block-start: calc(var(--chat-run-block-gap) - var(--chat-message-gap));
     }
-  }
-
-  > :is(.chat-activity-group, .chat-bubble--tool-shell, openclaw-chat-tool-card)
-    + .chat-tool-msg-collapse--lifecycle,
-  > :is(.chat-activity-group, .chat-bubble--tool-shell, openclaw-chat-tool-card)
-    + .chat-tool-msg-collapse--completion,
-  > :is(.chat-tool-msg-collapse--lifecycle, .chat-tool-msg-collapse--completion)
-    + .chat-activity-group,
-  > :is(.chat-tool-msg-collapse--lifecycle, .chat-tool-msg-collapse--completion)
-    + .chat-bubble--tool-shell,
-  > :is(.chat-tool-msg-collapse--lifecycle, .chat-tool-msg-collapse--completion)
-    + openclaw-chat-tool-card
-    > .chat-tool-msg-collapse {
-    margin-block-start: calc(2 * var(--chat-run-block-gap) - var(--chat-message-gap));
   }
 }
 
@@ -1092,9 +1089,6 @@
   }
 }
 
-/* Completed work reads as a quiet heading over what follows: a medium label and
-   a resting chevron, with no divider. Two extra pixels below the uniform
-   run-block gap keep the label from crowding the reply or a leading code block. */
 .chat-work-group {
   margin-block-end: 2px;
 }
@@ -1126,7 +1120,6 @@
   }
 }
 
-/* The live headline keeps its entrance alongside the shared running sweep. */
 @supports (background-clip: text) or (-webkit-background-clip: text) {
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
     .chat-activity-group__label--live.text-shimmer {
@@ -1229,13 +1222,18 @@
 
 openclaw-chat-tool-output {
   display: block;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   overflow: auto;
 }
 
 .chat-tool-output {
-  padding: 12px;
+  padding-bottom: 12px;
+}
+
+.chat-tool-output > :not(.sidebar-header) {
+  margin-inline: 16px;
 }
 
 .chat-tool-output__actions,

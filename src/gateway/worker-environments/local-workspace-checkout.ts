@@ -1,14 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { SandboxConfig } from "../../agents/sandbox/types.js";
 import type { WorktreeAllocationGuard } from "../../agents/worktrees/allocation.js";
 import { withWorktreeGitConfig } from "../../agents/worktrees/checkout-git-config.js";
+import type { WorktreeFilesystemOptions } from "../../agents/worktrees/filesystem-backend.types.js";
 import {
   nativeWorktreeFilesystem,
   prepareWorktreeFilesystemMutation,
 } from "../../agents/worktrees/filesystem-native.js";
 import { commandError, gitEnvironment, requireGit, runGit } from "../../agents/worktrees/git.js";
 import { timeWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
+import type { TemplateManifest } from "../../agents/worktrees/template-registry-async.js";
 import type { WorktreeWorkerAuthority } from "../../agents/worktrees/types.js";
 import {
   composeSessionSourceAssertion,
@@ -18,6 +19,7 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
+import { openCommandStdinFile } from "../../process/command-stdin-file.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { idleIoPriorityArgv } from "../../process/idle-io-priority.js";
 import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
@@ -29,6 +31,16 @@ import { prepareWorkerWorkspaceGitPack } from "./workspace-git-base.js";
 import { captureInitialLocalWorkspaceManifest } from "./workspace-manifest-worker.js";
 
 const RECONCILE_PHASE = "attempt.setup.sandbox.workspace_selection.prepare.reconcile";
+
+export type LocalWorkspaceTemplateCloneOptions = {
+  source: string;
+  baseCommit: string;
+  temporaryRoot: string;
+  branch: string;
+  destination: string;
+  guard: WorktreeFilesystemOptions &
+    Pick<WorktreeAllocationGuard, "requireDiskSpace"> & { signal: AbortSignal };
+};
 
 type CheckoutAuthority = {
   signal: AbortSignal;
@@ -48,7 +60,6 @@ function checkoutCurrent(source: PreparedSessionSourceEffect, params: CheckoutAu
       ...(params.workerAuthority?.workspaceEvidence ?? []),
     ]),
   ];
-  // Git borrows the source held by this checkout until its effects settle.
   return Object.assign(assertCurrent, {
     prepareSessionSourceEffect: async () => ({
       ...source,
@@ -86,7 +97,6 @@ async function configureProjectionFetch(
     beforeRun: params.assertCurrent,
     stateOwnerPath: params.workerAuthority?.stateOwnerPath,
   };
-  // Git-owned projection metadata; shared base clones must never get shallow defaults.
   await requireGit(
     params.destination,
     ["config", "--local", "--replace-all", "openclaw.projection", "true"],
@@ -100,11 +110,8 @@ async function configureProjectionFetch(
   if (!repository) {
     return;
   }
-  // Reconstruct the address: never export host credentials, helpers or local paths.
   const url = `https://github.com/${repository.owner}/${repository.repo}`;
-  // A cached template may already have an origin; multiple URLs make push fan out.
   const config: Record<string, string> = { "remote.origin.url": `${url}.git` };
-  // Git keys filters by the supplied remote name, even when that name is a URL.
   for (const remote of ["origin", url, `${url}.git`]) {
     config[`remote.${remote}.promisor`] = "true";
     config[`remote.${remote}.partialclonefilter`] = "blob:none";
@@ -127,14 +134,12 @@ export async function localWorkspaceProjectionPath(
   return path.join(await localWorkspaceProjectionRoot(owner.env), owner.worktree.id, "workspace");
 }
 
-/** Build or refresh private source-only metadata before any guest can write this checkout. */
 export async function prepareLocalWorkspaceCheckout(
   params: CheckoutAuthority & {
     source: string;
     destination: string;
     temporaryRoot: string;
     baseCommit: string;
-    /** The exclusive template owner has validated this existing checkout. */
     retainedCommit?: string;
     branch: string;
   },
@@ -197,8 +202,8 @@ export async function prepareLocalWorkspaceCheckout(
         "--object-format=" + (params.baseCommit.length === 40 ? "sha1" : "sha256"),
       ]);
     }
-    const input = await fs.open(pack, "r");
-    try {
+    {
+      await using input = await openCommandStdinFile(pack);
       await prepare();
       current();
       const result = await withGitProcessOperation(
@@ -210,7 +215,7 @@ export async function prepareLocalWorkspaceCheckout(
               params.idleIoPriority,
             ),
             {
-              stdinFileDescriptor: input.fd,
+              stdinFile: input.stdinFile,
               baseEnv: gitEnvironment(cleanEnv),
               signal,
               timeoutMs: 300_000,
@@ -225,13 +230,10 @@ export async function prepareLocalWorkspaceCheckout(
       if (result.code !== 0 || result.termination !== "exit") {
         throw commandError("git index-pack", result);
       }
-    } finally {
-      await input.close();
     }
     await prepare();
     current();
     phases.mark(`${RECONCILE_PHASE}.checkout.materialize`);
-    // Earlier snapshot commits remain in objects/reflogs and still lack their ancestors.
     await fs.appendFile(path.join(repo, ".git", "shallow"), params.baseCommit + "\n", {
       mode: 0o600,
     });
@@ -243,11 +245,8 @@ export async function prepareLocalWorkspaceCheckout(
       params.baseCommit,
     ]);
     if (params.retainedCommit) {
-      // A session may receive only this commit's source, including through Git objects.
-      // Template metadata is host-owned; every imported object lives in a pack.
       phases.mark(`${RECONCILE_PHASE}.checkout.repack`);
       await git(["reflog", "expire", "--expire=all", "--all"]);
-      // Reuse compressed objects without searching the entire snapshot for new deltas.
       await git(["repack", "-ad", "--window=0"]);
       await prepare();
       current();
@@ -272,14 +271,21 @@ export async function assertLocalWorkspaceDirectory(directory: string) {
   }
 }
 
-/** Only an unpublished projection reservation may replace an interrupted initial checkout. */
 export async function initializeLocalWorkspaceProjection(
   params: CheckoutAuthority & {
     owner: LocalWorkspaceOwner;
     projectionPath: string;
     baseCommit: string;
     buildCacheInputs: () => Promise<string[]>;
-    dependencies?: { sandbox: SandboxConfig; allocation?: WorktreeAllocationGuard };
+    dependencies?: {
+      allocation?: WorktreeAllocationGuard;
+      template?: {
+        record: { sourceCommit: string };
+        clone: (
+          options: LocalWorkspaceTemplateCloneOptions,
+        ) => Promise<false | (TemplateManifest & { clonedDevice?: bigint })>;
+      };
+    };
   },
 ): Promise<{
   rawManifest: string;
@@ -320,8 +326,6 @@ export async function initializeLocalWorkspaceProjection(
   await assertLocalWorkspaceDirectory(parent);
   await prepare();
   current();
-  // No runtime can use an uncommitted initial projection. Only this durable
-  // reservation owns interrupted preparation; never recreate a ready checkout.
   await nativeWorktreeFilesystem.remove(params.projectionPath, filesystem);
   await prepare();
   current();
@@ -341,16 +345,10 @@ export async function initializeLocalWorkspaceProjection(
     const buildCacheInputs = await params.buildCacheInputs();
     phases.mark(`${RECONCILE_PHASE}.template`);
     const cloned =
-      dependencies?.allocation &&
-      (await (
-        await import("./local-workspace-template.js")
-      ).cloneLocalWorkspaceTemplate({
+      dependencies?.template &&
+      dependencies.allocation &&
+      (await dependencies.template.clone({
         ...checkout,
-        buildCacheInputs,
-        repoRoot: params.owner.worktree.repoRoot,
-        templateRoot: path.dirname(parent),
-        env: params.owner.env ?? process.env,
-        sandbox: dependencies.sandbox,
         guard: {
           ...dependencies.allocation,
           signal: dependencies.allocation.signal
@@ -382,13 +380,10 @@ export async function initializeLocalWorkspaceProjection(
     if (!cloned) {
       phases.mark(`${RECONCILE_PHASE}.checkout`);
       await timeWorktreePreparationPhase("checkout", () => prepareLocalWorkspaceCheckout(checkout));
-    } else {
-      // A retained template may predate the fetch defaults; its key remains source-owned.
+    } else if (dependencies?.template?.record.sourceCommit === checkout.baseCommit) {
       await configureProjectionFetch(checkout, checkoutGitEnvironment(temporary));
     }
     phases.mark(`${RECONCILE_PHASE}.layout`);
-    // Establish protected mount sources on both sides before accepting the initial
-    // baseline. Later layout must not rediscover these producer-owned empty directories.
     let preparedDirectories: string[] = [];
     for (const root of dependencies ? [params.owner.worktree.path, repo] : []) {
       const created = await prepareSandboxMountSources(

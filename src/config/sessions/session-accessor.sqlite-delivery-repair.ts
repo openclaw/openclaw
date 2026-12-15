@@ -26,7 +26,6 @@ export function resolveSqliteCanonicalRepairLookupKeys(
   ]);
 }
 
-/** Receipt and presentation facts used by offline repair completion receipts. */
 export function readSessionDeliveryRepairInventory(database: Pick<OpenClawAgentDatabase, "db">) {
   const db = getSessionKysely(database.db);
   const deliveries = executeSqliteQuerySync(
@@ -57,7 +56,6 @@ export function readSessionDeliveryRepairInventory(database: Pick<OpenClawAgentD
   return { deliveries, progress, conversations };
 }
 
-/** Caller owns the source snapshot and destination write transaction. */
 export function copySessionDeliveriesForRepair(params: {
   canonicalKey: string;
   sourceKeys: readonly string[];
@@ -141,7 +139,6 @@ export function copySessionDeliveriesForRepair(params: {
         destinationDb
           .insertInto("conversations")
           .values(conversation)
-          // conversation_id hashes the same fields as the natural unique identity.
           .onConflict((conflict) => conflict.column("conversation_id").doUpdateSet(replacement)),
       );
     }
@@ -209,7 +206,6 @@ export function copySessionDeliveriesForRepair(params: {
             .onConflict((conflict) => conflict.columns(["scope", "key"]).doUpdateSet(snapshot)),
         );
       } else if (!retainedSnapshot) {
-        // Replacing a receipt cannot retain another receipt's presentation at the same key.
         executeSqliteQuerySync(
           params.destination.db,
           destinationCache

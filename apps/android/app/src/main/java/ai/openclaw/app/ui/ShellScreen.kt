@@ -172,17 +172,19 @@ fun ShellScreen(
         val destination = requestedHomeDestination ?: return@LaunchedEffect
         // HomeDestination is a one-shot command from launch intents and settings
         // actions; consume it after translating to local shell state.
-        nav.selectTab(
-          when (destination) {
-            HomeDestination.Connect -> Tab.Overview
-            HomeDestination.Chat, HomeDestination.Voice -> Tab.Chat
-            HomeDestination.Settings -> Tab.Settings
-          },
-        )
-        // Screenshot scenes can target a settings detail route alongside the tab.
-        viewModel.requestedSettingsRoute.value?.let { route ->
+        val route = viewModel.requestedSettingsRoute.value
+        if (route != null) {
+          // Detail requests must retain their origin before any top-level tab selection.
           nav.openSettingsRoute(route)
           viewModel.clearRequestedSettingsRoute()
+        } else {
+          nav.selectTab(
+            when (destination) {
+              HomeDestination.Connect -> Tab.Overview
+              HomeDestination.Chat, HomeDestination.Voice -> Tab.Chat
+              HomeDestination.Settings -> Tab.Settings
+            },
+          )
         }
         closeSidebar()
         viewModel.clearRequestedHomeDestination()
@@ -442,6 +444,8 @@ private fun OverviewScreen(
   val channelsSummary = channelsState.summary
   val agents by viewModel.gatewayAgents.collectAsState()
   val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
+  val selectedAgentId by viewModel.chatSessionOwnerAgentId.collectAsState()
+  val activeAgentId = overviewActiveAgentId(selectedAgentId = selectedAgentId, defaultAgentId = defaultAgentId)
   val providerRows = providerRows(providers = providers, models = models)
   val readyProviderCount = providerRows.count { it.ready }
   val unknownProviderCount = providerRows.count { it.availability == ProviderAvailability.Unknown }
@@ -463,9 +467,9 @@ private fun OverviewScreen(
     }
   val headerState = overviewHeaderState(isConnected = isConnected, hasAttention = attentionRows.isNotEmpty())
   val headerRoute = overviewHeaderRoute(attentionRows)
-  val activeAgentName = overviewAgentName(agents = agents, defaultAgentId = defaultAgentId)
-  val activeAgentBadge = overviewAgentBadgeText(agents = agents, defaultAgentId = defaultAgentId)
-  val activeAgentAvatar = overviewAgent(agents = agents, defaultAgentId = defaultAgentId)?.let(::agentAvatarSource)
+  val activeAgentName = overviewAgentName(agents = agents, defaultAgentId = activeAgentId)
+  val activeAgentBadge = overviewAgentBadgeText(agents = agents, defaultAgentId = activeAgentId)
+  val activeAgentAvatar = overviewAgent(agents = agents, defaultAgentId = activeAgentId)?.let(::agentAvatarSource)
   val overviewSessions = overviewRecentSessions(sessions)
   val overviewSessionCount = overviewSessions.size
   val candidateRecentRows =
@@ -963,6 +967,11 @@ internal fun overviewMetricCardSpecs(
     ),
   )
 }
+
+internal fun overviewActiveAgentId(
+  selectedAgentId: String?,
+  defaultAgentId: String?,
+): String? = selectedAgentId?.trim()?.takeIf(String::isNotEmpty) ?: defaultAgentId
 
 internal fun overviewAgentName(
   agents: List<GatewayAgentSummary>,

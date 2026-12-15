@@ -9,7 +9,6 @@ import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js
 import { retainGatewayOperatorRun } from "../operator-run-cancellation.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 
-/** Retain the authenticated source at ingress; audio replacement is not revocation. */
 export async function retainTalkClientRunAuthority(
   params: Pick<GatewayRequestHandlerOptions, "client" | "context" | "hasCurrentClientAuthority">,
 ) {
@@ -41,15 +40,11 @@ export async function retainTalkClientRunAuthority(
       if (released || sourceCurrent?.() === false) {
         throw new Error("Talk caller source ended or changed. Start a new request.");
       }
-      captured?.authority.assertCurrent();
     },
     accept() {
-      // Retention during provider setup is not acceptance. The logical voice
-      // owner calls this only after its final request/target commit checks.
       if (released || params.hasCurrentClientAuthority?.() === false) {
         throw new Error("Talk caller source is no longer current for admission");
       }
-      captured?.authority.assertCurrent();
       acceptGatewayDeviceSourceAuthority(params.hasCurrentClientAuthority);
     },
     async retainRun(runId: string) {
@@ -64,7 +59,7 @@ export async function retainTalkClientRunAuthority(
         entry: getRpcSourceForGateway(runId, params.context.resolveGatewayContext),
       });
       const assertSourceCurrent = () => {
-        retained.authority?.assertCurrent();
+        retained.authority?.signal?.throwIfAborted();
       };
       try {
         assertSourceCurrent();

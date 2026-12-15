@@ -16,15 +16,12 @@ import type { CaptureWorkerOperations } from "../proxy-capture/store.worker-cont
 import type { SkillUploadWorkerOperations } from "../skills/lifecycle/upload-store.worker-contract.js";
 import type { TemplateAddStateWorkerOperations } from "../templates/add-state-worker-contract.js";
 import type { GitHubPublicationSourceOperations } from "./github-publication-source-contract.js";
-import type {
-  OpenClawAgentDatabaseWorkerLeaseReceipt,
-  releaseExitedOpenClawAgentDatabaseLeaseInDatabase,
-} from "./openclaw-agent-db-lease.js";
+import type { releaseExitedOpenClawAgentDatabaseLeaseInDatabase } from "./openclaw-agent-db-lease-rows.js";
+import type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-lease.js";
 import type { OpenClawStateLeaseLifecycleOperations } from "./openclaw-state-lease-context.js";
 import type { StateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 import type { RegisteredStateWorkerOperations } from "./openclaw-state-worker-registry.js";
 
-/** Commands share one physical shared-state actor; bindings belong to commands, not open input. */
 export type OpenClawStateWorkerOperations = Omit<
   RegisteredStateWorkerOperations,
   keyof SandboxRegistryCleanupOperations
@@ -53,7 +50,6 @@ export type OpenClawStateWorkerOperations = Omit<
     };
   };
 
-/** Retiring owners dispatch only exact, physically bound cleanup receipts. */
 export type OpenClawStateWorkerCleanupOperations = Pick<
   OpenClawStateLeaseLifecycleOperations,
   "stateLease.release"
@@ -72,7 +68,6 @@ export type OpenClawStateWorkerBackend = SqliteWorkerPreparedBackend<
   OpenClawStateWorkerOperations & OpenClawStateWorkerCleanupOperations
 >;
 
-/** Host-only admission options; never serialized with a worker command. */
 export type OpenClawStateWorkerOperationOptions = {
   existingOnly?: boolean;
   signal?: AbortSignal;

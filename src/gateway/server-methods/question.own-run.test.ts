@@ -133,10 +133,10 @@ async function createOwnRunFixture() {
     throw new Error("expected the Guest's admitted operator authority");
   }
   const source = captured;
-  const authority = claimAgentRunDelegatedAuthority(
-    { instanceId: "guest-question-run", runId: requestParams.runId },
-    source.authority.assertCurrent,
-  );
+  const authority = claimAgentRunDelegatedAuthority({
+    instanceId: "guest-question-run",
+    runId: requestParams.runId,
+  });
   const synthetic = createSyntheticPluginRuntimeClient({
     operatorRoleActor: { kind: "operator", profileId: profile.id },
     operatorRunAuthority: source.authority,
@@ -513,8 +513,7 @@ describe("own-run question admission", () => {
       const waiting = manager.waitAnswer(id);
       setUserProfileRole(f.profile.id, "suspended");
       invalidateOperatorRolePolicy(f.profile.id);
-      expect(f.source.authority.signal?.aborted).toBe(false);
-      expect(f.source.authority.assertCurrent).not.toThrow();
+      expect(f.source.authority.signal?.aborted).not.toBe(true);
       expect(observation.sessionAccess?.assertSourceCurrent).not.toThrow();
       expect(observation.record.status).toBe("pending");
       await expect(
@@ -579,10 +578,8 @@ describe("own-run question admission", () => {
           const observation = manager.observe(id)!;
           setUserProfileRole(f.profile.id, "suspended");
           invalidateOperatorRolePolicy(f.profile.id);
-          expect(admitted.authority.assertCurrent).not.toThrow();
           expect(observation.record.status).toBe("pending");
           expect(admitted.authority.signal?.aborted).not.toBe(true);
-          // Neither optional-session fallback nor a secret prompt can skip new admission.
           const next = f.call("question.request", { ...params, id: "refused-producer" }, producer);
           await expect(next).resolves.toMatchObject([false, undefined, { code: "FORBIDDEN" }]);
           expect(manager.observe("refused-producer")).toBeNull();
@@ -608,13 +605,11 @@ describe("own-run question admission", () => {
         const entered = createDeferred();
         const release = createDeferred();
         const failure = new Error("Transient question worker read failure");
-        // The injected failure must exercise the worker instead of a warm entry receipt.
         sessionChanges.invalidate({
           ...sessionScope,
           storePath: resolveOpenClawAgentSqlitePath(sessionScope),
           factsInvalidated: true,
         });
-        // Background membership refresh shares this lane; fault only the question's row read.
         const run = sessionStoreLane.pool.run.bind(sessionStoreLane.pool);
         let injected = false;
         const spy = vi.spyOn(sessionStoreLane.pool, "run").mockImplementation(async (...args) => {
@@ -697,7 +692,6 @@ describe("own-run question admission", () => {
           undefined,
           { details: { reason: "QUESTION_NOT_FOUND" } },
         ]);
-        // The first worker-confirmed denial retires the original entry without another get().
         expect(observation.record.status).toBe("cancelled");
         expect(await waiting).toEqual({ status: "cancelled" });
         await manager.drain();

@@ -11,6 +11,7 @@ import type {
 } from "./plugin-instance.types.js";
 import type { PluginNativeRecovery } from "./plugin-native-admission.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+import type { BundledPluginRuntimeIdentity } from "./plugin-runtime-artifact-fingerprint.js";
 import type { PluginSdkResolutionPreference } from "./sdk-alias.js";
 
 export type PluginInstanceModuleLoaderParams = {
@@ -20,7 +21,6 @@ export type PluginInstanceModuleLoaderParams = {
   rootDir: string;
   devSourceRoot?: string | null;
   standalone?: boolean;
-  /** Opted-in development reload recaptures this bundled plugin instead of sharing host code. */
   reloadBundledCode?: boolean;
   bundledReloadSource?: BundledPluginReloadSource;
   pluginSdkResolution?: PluginSdkResolutionPreference;
@@ -28,17 +28,10 @@ export type PluginInstanceModuleLoaderParams = {
   createHostModuleLoader?: () => PluginModuleLoader;
   recoverySourceMap?: (source: string) => string;
   nativeRecovery?: PluginNativeRecovery;
-  /**
-   * Installer-proven identity of an immutable install, set only when the owner registry
-   * is an uncached inspection. Loads with the same identity may share evaluated code.
-   */
   inspectionSourceIdentity?: string;
   inspectionRetention?: InspectionNativeEsmRetention;
-  /**
-   * False when no caller can run plugin state operations through this instance, so bundled
-   * operation modules are never captured for it.
-   */
   stateOperations?: false;
+  preparedBundledIdentity?: BundledPluginRuntimeIdentity;
   preparedArtifact?: {
     artifact: PluginGenerationArtifact;
     attachModuleSource: (resolve: (filename: string) => string) => void;
@@ -57,8 +50,6 @@ function createRecoverySourceMap(
   return (source: string) => resolve(previous?.(source) ?? source);
 }
 
-// This custody is transferred to another instance. Keep its lexical scope free
-// of the predecessor instance, registry, artifact, and host-loader factory.
 function createSourceModuleRecovery(
   facts: RecoveryLoadFacts,
   recovery: PluginRecoverySource,
@@ -98,7 +89,6 @@ function createSourceModuleRecovery(
   };
 }
 
-/** Transfers a recovery snapshot to a fresh instance and maps its original entry paths. */
 export function preparePluginModuleLoaderRecovery(
   params: PluginInstanceModuleLoaderParams,
   artifact: Pick<
@@ -123,7 +113,7 @@ export function preparePluginModuleLoaderRecovery(
       bindInstance,
     ),
   );
-  return (load, hasSource) => {
+  return (load, hasSource, resolveSource) => {
     const mapSource = params.recoverySourceMap;
     params.instance.bindModuleLoader(
       mapSource ? (source) => load(mapSource(source)) : load,
@@ -138,6 +128,17 @@ export function preparePluginModuleLoaderRecovery(
             return hasSource(mapped);
           }
         : hasSource,
+      mapSource && resolveSource
+        ? (source) => {
+            let mapped: string;
+            try {
+              mapped = mapSource(source);
+            } catch {
+              return undefined;
+            }
+            return resolveSource(mapped);
+          }
+        : resolveSource,
     );
   };
 }

@@ -13,12 +13,14 @@ import {
   type SessionGoalBudgetAdmission,
 } from "../../config/sessions/goals-transitions.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-patch-operation.js";
 import { COMPACTION_RUN_USAGE_CLEAR_PATCH } from "../../config/sessions/session-entry-projection.js";
 import { projectSessionUsageSnapshot } from "../../config/sessions/session-entry-usage.js";
 import { projectSessionSnapshotChanges } from "../../config/sessions/session-snapshot-merge.js";
 import { resolveMaintenanceConfigFromInput } from "../../config/sessions/store-maintenance.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readVisibleSessionActivityAt } from "../../gateway/session-row-transcript-backfill.js";
 import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { clearAllCliSessions } from "../cli-session.js";
@@ -26,6 +28,7 @@ import { resolveContextTokensForModel } from "../context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import type { CompactionAccountingFact } from "../embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentCompactResult } from "../embedded-agent-runner/types.js";
+import { prepareSessionAccessProgramRepair } from "../session-access-program.js";
 import { deriveSessionTotalTokens, hasNonzeroUsage } from "../usage.js";
 
 type RunResult = Awaited<ReturnType<(typeof import("../embedded-agent.js"))["runEmbeddedAgent"]>>;
@@ -48,20 +51,8 @@ export async function updateSessionStoreAfterAgentRun(params: {
     tokens: number | undefined;
     writerRunId: string;
   };
-  /** Private committed owner and ordered context; an unknown snapshot invalidates older usage. */
   compactionAccounting?: Extract<CompactionAccountingFact, { kind: "durable" }>;
   touchInteraction?: boolean;
-  /**
-   * When false, skip the lastActivityAt bump so internal-event runs
-   * do not re-flag sessions unread; cron and user-facing runs count as activity.
-   */
-  touchActivity?: boolean;
-  /**
-   * When true, preserve the pre-existing runtime model fields (model,
-   * modelProvider, contextTokens) on the session entry instead of overwriting
-   * them with the model used by this run. Used for turn-local fallback and
-   * scheduled runs so their model does not bleed into the session selection.
-   */
   preserveRuntimeModel?: boolean;
   preserveUserFacingSessionModelState?: boolean;
 }) {
@@ -79,7 +70,6 @@ export async function updateSessionStoreAfterAgentRun(params: {
   } = params;
   const now = Date.now();
   const touchInteraction = params.touchInteraction !== false;
-  const touchActivity = params.touchActivity !== false;
 
   const usage = result.meta.agentMeta?.usage;
   const promptTokens = result.meta.agentMeta?.promptTokens;
@@ -115,12 +105,23 @@ export async function updateSessionStoreAfterAgentRun(params: {
   if (updatesContext && expectedSession.sessionId !== sessionId) {
     return;
   }
+  const visibleActivityAt = preserveUserFacingRunState
+    ? undefined
+    : await readVisibleSessionActivityAt({
+        agentId: params.agentId,
+        storePath,
+        sessionKey,
+        sessionId,
+        sessionEntry: entry,
+      });
+  const touchActivity = (visibleActivityAt ?? 0) > (entry.lastActivityAt ?? 0);
   const next: SessionEntry = {
     ...entry,
     updatedAt: now,
     sessionStartedAt: entry.sessionStartedAt ?? now,
     lastInteractionAt: touchInteraction ? now : entry.lastInteractionAt,
-    lastActivityAt: touchActivity ? now : entry.lastActivityAt,
+    lastActivityAt: touchActivity ? visibleActivityAt : entry.lastActivityAt,
+    promptCacheExpiresAt: result.meta.agentMeta?.promptCacheExpiresAt,
     ...(preserveRuntimeModel
       ? {}
       : {
@@ -134,7 +135,6 @@ export async function updateSessionStoreAfterAgentRun(params: {
       model: modelUsed,
     });
   } else if (entry.model && entry.modelProvider) {
-    // The entry spread retains partial model state and context; normalize only a complete pair.
     setSessionRuntimeModel(next, { provider: entry.modelProvider, model: entry.model });
   }
   if (!preserveUserFacingRunState) {
@@ -175,15 +175,20 @@ export async function updateSessionStoreAfterAgentRun(params: {
       next.totalTokensVersion =
         totalTokens !== undefined ? SESSION_TOTAL_TOKENS_VERSION : undefined;
     } else {
-      // Empty-session zero is no longer current after a turn without usage.
       next.totalTokensFresh = false;
       next.totalTokensVersion = undefined;
     }
   }
+  const accessProgramRepair = !preserveRuntimeModel
+    ? prepareSessionAccessProgramRepair({
+        config: cfg,
+        agentId: params.agentId,
+        entry,
+        meta: result.meta.agentMeta,
+      })
+    : undefined;
   const metadataPatch = preserveUserFacingRunState
     ? {
-        // Preserved-state runs must not alter perceived session state, so the
-        // unread-driving lastActivityAt stays untouched here.
         updatedAt: next.updatedAt,
         ...(touchInteraction ? { lastInteractionAt: next.lastInteractionAt } : {}),
       }
@@ -202,15 +207,15 @@ export async function updateSessionStoreAfterAgentRun(params: {
           context.existingEntry &&
           !isSameSessionLifecycleOwner(context.existingEntry, expectedSession))
       ) {
-        // Successor acceptance owns identity changes. Finalizers may update only
-        // their exact still-current row and cannot recreate a deleted owner.
         return null;
       }
       const patch: Partial<SessionEntry> = preserveUserFacingRunState
         ? metadataPatch
         : projectSessionSnapshotChanges({ initial: entry, next, current: currentEntry });
+      if (accessProgramRepair) {
+        Object.assign(patch, reduceSessionBookkeeping(currentEntry, accessProgramRepair));
+      }
       if (updatesContext) {
-        // This writer's context supersedes its request estimate independently of chat activity.
         patch.totalTokens = next.totalTokens;
         patch.totalTokensFresh = next.totalTokensFresh;
         patch.totalTokensVersion = next.totalTokensVersion;
@@ -234,7 +239,6 @@ export async function updateSessionStoreAfterAgentRun(params: {
         }
       }
       if (touchActivity && !preserveUserFacingRunState && currentEntry.snoozedUntil !== undefined) {
-        // Clear the current snooze, including one set while this run was in flight.
         patch.snoozedUntil = undefined;
         patch.snoozedAt = undefined;
       }
@@ -247,7 +251,6 @@ export async function updateSessionStoreAfterAgentRun(params: {
         : { fallbackEntry: entry }),
       maintenanceConfig,
       onCommitted: (committed) => {
-        // Maintenance may yield to a newer writer before the patch promise returns.
         sessionStore[sessionKey] = committed;
       },
     },
@@ -265,7 +268,6 @@ function isSameSessionLifecycleOwner(
   );
 }
 
-/** Records CLI compaction metadata on the persisted session entry. */
 export async function recordCliCompactionInStore(params: {
   agentId: string;
   compactionKind: NonNullable<EmbeddedAgentCompactResult["compactionKind"]>;
@@ -285,7 +287,6 @@ export async function recordCliCompactionInStore(params: {
   }
 
   const next = { ...entry };
-  // A shared-history rewrite invalidates every binding; native compaction preserves its session.
   if (compactionKind === "context-engine") {
     clearAllCliSessions(next);
   }
@@ -323,7 +324,6 @@ export async function recordCliCompactionInStore(params: {
     {
       workerGuard: {},
       onCommitted: (committed) => {
-        // Retain the committed fact without overwriting a later writer's cache on return.
         committedEntry = committed;
         sessionStore[sessionKey] = committed;
       },

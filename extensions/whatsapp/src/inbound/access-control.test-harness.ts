@@ -1,4 +1,3 @@
-// Whatsapp plugin module implements access control harness behavior.
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { beforeEach, vi } from "vitest";
 import {

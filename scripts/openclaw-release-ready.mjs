@@ -58,7 +58,7 @@ const INPUTS = new Set([
   "publish_docker_only",
   "release_profile",
   "release_evidence_mode",
-  "wait_for_clawhub",
+  "fast_track_request",
 ]);
 
 function requireValue(condition, message) {
@@ -115,6 +115,9 @@ export function validateReleaseButtonInputs(value) {
   );
   const inputs = Object.fromEntries(
     Object.entries(value).map(([key, entry]) => {
+      if (key === "fast_track_request" && typeof entry === "string" && entry) {
+        return [key, JSON.stringify(JSON.parse(entry))];
+      }
       requireValue(
         (typeof entry === "string" || typeof entry === "boolean") &&
           !/[\r\n\0]/u.test(String(entry)),
@@ -167,7 +170,6 @@ export function validateReleaseButtonInputs(value) {
     publish_openclaw_npm: "true",
     publish_docker_only: "false",
     release_evidence_mode: "full-release-validation",
-    wait_for_clawhub: "true",
   };
 }
 
@@ -277,8 +279,14 @@ function artifactFor(run, workflow, tooling, name) {
   };
 }
 
-async function waitForRun(runId, attempt, workflow, tooling, { allowFailure = false } = {}) {
-  const deadline = Date.now() + 110 * 60_000;
+async function waitForRun(
+  runId,
+  attempt,
+  workflow,
+  tooling,
+  { allowFailure = false, timeoutMinutes = 110 } = {},
+) {
+  const deadline = Date.now() + timeoutMinutes * 60_000;
   while (Date.now() < deadline) {
     const run = api(`actions/runs/${runId}`);
     producer(run, workflow, tooling);
@@ -316,15 +324,12 @@ async function dispatch(workflow, inputs, tooling, revalidateAuthority) {
   for (const [key, value] of Object.entries(inputs)) {
     args.push("-f", `inputs[${key}]=${value}`);
   }
-  // Dispatch is a mutation: never retry an uncertain response. A new request
-  // could create a second publisher even when the first response was lost.
   verifyReleaseToolingIdentity({
     repository: REPOSITORY,
     workflowRef: tooling.ref,
     workflowFullRef: tooling.fullRef,
     workflowSha: tooling.sha,
   });
-  // Finish remote reads before checking the operator permission that authorizes POST.
   await revalidateAuthority?.();
   const result = api(`actions/workflows/${workflow}/dispatches`, args);
   requireValue(
@@ -388,6 +393,7 @@ function authenticateReadyNpm({
   toolingSha,
   toolingFullRef,
   evidenceClient,
+  fastTrackPublication,
 }) {
   return authenticatePreparedNpmArtifact({
     artifact,
@@ -399,6 +405,8 @@ function authenticateReadyNpm({
     selectionMode: "all-publishable",
     plugins: "",
     npmDistTag: inputs.npm_dist_tag === "extended-stable" ? "extended-stable" : "default",
+    fastTrackRequest: inputs.fast_track_request,
+    fastTrackPublication,
     fullReleaseValidationRunId: inputs.full_release_validation_run_id,
     fullReleaseValidationRunAttempt: inputs.full_release_validation_run_attempt,
     publisherPolicySha256: createHash("sha256")
@@ -522,8 +530,6 @@ export async function prefetchPreparedPlugins(options) {
         }),
     ),
   ];
-  // Drain the current batch before failing; no publication can race a transfer
-  // still being verified, and complete archives remain available for re-entry.
   for (let index = 0; index < tasks.length; index += 4) {
     const results = await Promise.allSettled(tasks.slice(index, index + 4).map((task) => task()));
     const failure = results.find((result) => result.status === "rejected");
@@ -542,7 +548,7 @@ export async function prefetchPreparedPlugins(options) {
   return { ...manifests, inputs };
 }
 
-async function readReady(descriptor, directory, tooling, token) {
+async function readReady(descriptor, directory, tooling, token, fastTrackPublication) {
   requireValue(
     descriptor?.workflowPath === PREPARE_WORKFLOW &&
       descriptor.repository === REPOSITORY &&
@@ -571,6 +577,7 @@ async function readReady(descriptor, directory, tooling, token) {
   const sourceSha = api(`commits/${encodeURIComponent(value.inputs?.tag)}`, ["--jq", "{sha}"]).sha;
   const adoption = await authenticateReadyNpm({
     artifact: value.plugins?.npm,
+    fastTrackPublication,
     inputs: value.inputs,
     sourceSha,
     toolingSha: tooling.sha,
@@ -587,7 +594,14 @@ async function readReady(descriptor, directory, tooling, token) {
   };
 }
 
-function publicationInputs(ready, resumeRunId) {
+function publicationInputs(ready, resumeRunId, fastTrackRequest = "") {
+  requireValue(typeof fastTrackRequest === "string", "fast_track_request must be JSON text.");
+  requireValue(
+    !fastTrackRequest ||
+      !ready.inputs.fast_track_request ||
+      isDeepStrictEqual(JSON.parse(fastTrackRequest), JSON.parse(ready.inputs.fast_track_request)),
+    "Publication must retain the exception request bound to release preparation.",
+  );
   const effectiveResumeRunId = resumeRunId || ready.inputs.openclaw_npm_resume_run_id || "";
   requireValue(
     effectiveResumeRunId === "" ||
@@ -598,6 +612,7 @@ function publicationInputs(ready, resumeRunId) {
   return {
     ...ready.inputs,
     ...(resumeRunId ? { openclaw_npm_resume_run_id: resumeRunId } : {}),
+    ...(fastTrackRequest ? { fast_track_request: fastTrackRequest } : {}),
     prepared_plugins: JSON.stringify(ready.plugins),
   };
 }
@@ -633,8 +648,15 @@ async function readPublicationRequest(path, directory, tooling, token) {
       }),
     "Publication request is unknown, unverified, malformed, or inconsistent; do not redispatch.",
   );
-  const { ready } = await readReady(request.preparedArtifact, directory, tooling, token);
-  const inputs = publicationInputs(ready, request.openclawNpmResumeRunId ?? "");
+  const { ready } = await readReady(request.preparedArtifact, directory, tooling, token, {
+    runId: request.releaseRunId,
+    runAttempt: request.releaseRunAttempt,
+  });
+  const inputs = publicationInputs(
+    ready,
+    request.openclawNpmResumeRunId ?? "",
+    request.inputs?.fast_track_request ?? "",
+  );
   requireValue(
     ready.sourceSha === request.sourceSha &&
       isDeepStrictEqual(inputs, request.inputs) &&
@@ -689,6 +711,7 @@ async function main() {
     const inputs = validateReleaseButtonInputs(readJson(values.inputs));
     const sourceSha = api(`commits/${encodeURIComponent(inputs.tag)}`, ["--jq", "{sha}"]).sha;
     requireValue(SHA.test(sourceSha), "Release tag does not resolve to a commit.");
+    git(["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", sourceSha]);
     const packageJson = JSON.parse(git(["show", `${sourceSha}:package.json`]));
     requireValue(
       inputs.tag === `v${packageJson.version}`,
@@ -699,6 +722,7 @@ async function main() {
       sourceSha,
       workflowSha: tooling.sha,
       workflowFullRef: tooling.fullRef,
+      fastTrackRequest: inputs.fast_track_request,
       fullReleaseValidationRunId: inputs.full_release_validation_run_id,
       fullReleaseValidationRunAttempt: inputs.full_release_validation_run_attempt,
       releaseTag: inputs.tag,
@@ -753,8 +777,6 @@ async function main() {
     }
     writeJson(requestPath, request);
     if (values.request === undefined) {
-      // npm bytes are already qualified by FRV. Persist before the remaining
-      // mutation so an uncertain ClawHub dispatch is never repeated blindly.
       request.clawhubRunId = (
         await dispatch(
           "plugin-clawhub-release.yml",
@@ -777,8 +799,6 @@ async function main() {
       isDeepStrictEqual(request.tooling, tooling),
       "Preparation tooling moved before sealing.",
     );
-    // Retrying a failed seal job may follow an explicit rerun of the original
-    // producers. Resolve each current attempt once, never fall back to an older success.
     const clawhubAttempt = api(`actions/runs/${request.clawhubRunId}`).run_attempt;
     const clawhubRun = await waitForRun(
       request.clawhubRunId,
@@ -857,9 +877,7 @@ async function main() {
     );
     const descriptor = readJson(values.artifact);
     const { ready, revalidateAuthority } = await readReady(descriptor, directory, tooling, token);
-    // Recovery changes only the existing owner's resume selector. The parent
-    // verifies its authority and canonical core bytes before starting writers.
-    const inputs = publicationInputs(ready, resumeRunId);
+    const inputs = publicationInputs(ready, resumeRunId, process.env.FAST_TRACK_REQUEST_JSON ?? "");
     const request = {
       schema: "openclaw.release-dispatch/v1",
       repository: REPOSITORY,
@@ -885,8 +903,6 @@ async function main() {
       "Publication requires an exact initiating button run.",
     );
     const requestPath = join(directory, "dispatch.json");
-    // A retained unknown is intentional: a crash even before POST cannot prove
-    // non-execution. Existing intent never authorizes another mutation.
     writeJson(requestPath, request);
     try {
       request.releaseRunId = (
@@ -943,7 +959,7 @@ async function main() {
       request.releaseRunAttempt,
       PUBLISH_WORKFLOW,
       tooling,
-      { allowFailure: true },
+      { allowFailure: true, timeoutMinutes: 330 },
     );
     await verifyPublicationOutcome(run, request, tooling, token, directory);
     output("verified", "true");

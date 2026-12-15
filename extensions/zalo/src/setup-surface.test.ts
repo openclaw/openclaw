@@ -2,12 +2,11 @@ import { installChannelDmPolicyContractSuite } from "openclaw/plugin-sdk/channel
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createPluginSetupWizardConfigure,
-  createTestWizardPrompter,
+  createQueuedWizardPrompter,
   runSetupWizardConfigure,
   runSetupWizardFinalize,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import type { WizardPrompter } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { zaloPlugin } from "./channel.js";
 import { zaloDmPolicy } from "./setup-core.js";
 import { zaloSetupAdapter, zaloSetupWizard } from "./setup-surface.js";
@@ -44,15 +43,10 @@ describe("zalo setup wizard", () => {
         ...(accountId === "default" ? account : {}),
         accounts: { ...(accountId === "work" ? { work: account } : {}), alerts: sibling },
       });
-      const prompter = createTestWizardPrompter({
-        confirm: vi.fn(async ({ message }) =>
-          message === "Zalo token already configured. Keep it?" ? !replaceToken : false,
-        ),
-        select: vi.fn(async () => "plaintext") as WizardPrompter["select"],
-        text: vi.fn(async ({ message }) => {
-          expect(message).toBe("Enter Zalo bot token");
-          return "new-token";
-        }) as WizardPrompter["text"],
+      const { prompter } = createQueuedWizardPrompter({
+        confirmValues: fresh ? [] : [!replaceToken],
+        selectValues: ["plaintext"],
+        textValues: ["new-token"],
       });
       const options = { secretInputMode: "plaintext" as const };
       const result = fresh

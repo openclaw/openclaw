@@ -1,4 +1,5 @@
-// Context-engine registry owns engine registration, resolution, compatibility, and quarantine.
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { hasSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
 import { cloneTranscriptView } from "../config/sessions/transcript-snapshot.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { runPluginCleanup } from "../plugins/plugin-instance-scope.js";
@@ -58,12 +59,17 @@ type RegisterContextEngineForOwnerOptions = {
   lifecycle?: ContextEngineRegistrationLifecycle;
 };
 
+type ContextEngineMaintain = NonNullable<ContextEngine["maintain"]>;
 type GuardedContextEngineMethodName = Exclude<keyof ContextEngine, "info" | "dispose">;
 const GUARDED_CONTEXT_ENGINE_METHODS = new Set<PropertyKey>(
   "bootstrap maintain ingest ingestBatch afterTurn commitTurn assemble compact prepareSubagentSpawn onSubagentEnded".split(
     " ",
   ),
 );
+const SUBAGENT_LIFECYCLE_METHODS = new Set<PropertyKey>([
+  "prepareSubagentSpawn",
+  "onSubagentEnded",
+]);
 type ResolvedContextEngineMetadata = {
   owner: string;
   engineId: string;
@@ -71,9 +77,10 @@ type ResolvedContextEngineMetadata = {
   source?: ContextEngineFactoryResources;
   ownsSource?: boolean;
   maxActiveTranscriptBytes?: number;
+  logicalTurn?: LogicalTurnContextEngineResolution;
+  fallbackLifetime?: AbortController;
 };
 
-// Built SDK artifacts and the host must read the same admitted engine facts.
 const resolvedEngineMetadata = resolveGlobalSingleton(
   Symbol.for("openclaw.contextEngine.resolvedMetadata"),
   () => new WeakMap<ContextEngine, ResolvedContextEngineMetadata>(),
@@ -88,12 +95,11 @@ function wrapResolvedContextEngine(
   },
 ): ContextEngine {
   let disposal: Promise<void> | undefined;
-  const source = metadata.source;
+  const { source, fallbackLifetime } = metadata;
   const engine = source?.wrap(rawEngine) ?? rawEngine;
   const prepareParams = (methodName: PropertyKey, params: Record<string, unknown>) => {
     const projected = projectContextEngineHostParams(engine, methodName, params);
     const key = methodName === "ingest" ? "message" : "messages";
-    // Registration ownership, not the engine's display ID, defines the writable SDK boundary.
     return metadata.owner !== CORE_CONTEXT_ENGINE_OWNER && key in projected
       ? {
           ...projected,
@@ -101,6 +107,7 @@ function wrapResolvedContextEngine(
         }
       : projected;
   };
+  const turn = metadata.logicalTurn;
   const fallback =
     metadata.defaultEngineId && metadata.engineId !== metadata.defaultEngineId
       ? { defaultEngineId: metadata.defaultEngineId, factoryCtx: metadata.factoryCtx }
@@ -124,7 +131,6 @@ function wrapResolvedContextEngine(
             fallback.factoryCtx,
             beforeFactory ? { completion: beforeFactory } : undefined,
           );
-        // Failed factories return before cleanup; capture that work in this engine's source owner.
         return await (fallbackEnginePromise ??= (source ? source.run(resolve) : resolve()).then(
           (resolved) => {
             resolvedFallbackEngine = resolved;
@@ -133,14 +139,20 @@ function wrapResolvedContextEngine(
         ));
       }
     : undefined;
+  const legacyForCall = turn
+    ? () => {
+        fallbackLifetime?.signal.throwIfAborted();
+        return turn.fallback.engine;
+      }
+    : getFallbackEngine;
   const disposeOwned = () => {
     if (disposal) {
       return disposal;
     }
     const completion = createDeferredCore();
     disposal = completion.promise;
+    fallbackLifetime?.abort();
     void (async () => {
-      // Join only a fallback already admitted before closure; disposal must never create one.
       const fallbackResult: PromiseSettledResult<ContextEngine | undefined> =
         fallbackEnginePromise && !resolvedFallbackEngine
           ? (await Promise.allSettled([fallbackEnginePromise]))[0]!
@@ -153,13 +165,11 @@ function wrapResolvedContextEngine(
       if (shared && fallbackSource) {
         sources.push(fallbackSource);
       }
-      // The fallback is a child of this factory; start its disposer before closing the parent signal.
       const fallbackCleanup = (async () => {
         if (!shared) {
           await fallbackEngine?.dispose?.();
         }
       })();
-      // Shared raw engines dispose once with both source claims held; independent cleanup all runs.
       const results = await Promise.allSettled([
         (async () => {
           if (source && !metadata.ownsSource) {
@@ -182,13 +192,15 @@ function wrapResolvedContextEngine(
     })().then(completion.resolve, completion.reject);
     return disposal;
   };
-  // A fresh target keeps Proxy invariants compatible with frozen engines and private getters.
   const wrapped = new Proxy(
     Object.create(engine, { info: { get: () => engine.info } }) as ContextEngine,
     {
       get(_target, property) {
-        if (property === "dispose" && (source || fallback)) {
+        if (property === "dispose" && (source || fallback || fallbackLifetime)) {
           return disposeOwned;
+        }
+        if (turn?.configuredFailure !== undefined && property !== "dispose") {
+          return Reflect.get(turn.fallback.engine, property);
         }
         if (property === "info") {
           if (!fallback || !getContextEngineQuarantine(metadata.engineId)) {
@@ -205,7 +217,6 @@ function wrapResolvedContextEngine(
           );
         }
 
-        // Disposal keeps its registered owner while ordinary methods retain their normal fences.
         const invokeMember = <T>(run: () => T): T =>
           property === "dispose" ? runPluginCleanup(metadata.factory, run) : run();
         const method = invokeMember(() => Reflect.get(engine, property, engine));
@@ -216,16 +227,29 @@ function wrapResolvedContextEngine(
           return (...args: unknown[]) => invokeMember(() => Reflect.apply(method, engine, args));
         }
         const methodName = property as GuardedContextEngineMethodName;
-        if (!fallback || !getFallbackEngine) {
-          return (params: Record<string, unknown>) =>
-            method.call(engine, prepareParams(methodName, params));
+        const callMethod = (params: Record<string, unknown>) =>
+          method.call(engine, prepareParams(methodName, params));
+        const invokeRaw = fallbackLifetime
+          ? (params: Record<string, unknown>) => {
+              let retired = fallbackLifetime.signal.aborted;
+              if (methodName === "maintain" && turn && turn.scheduledMaintenance === params) {
+                turn.scheduledMaintenance = undefined;
+                retired = disposal !== undefined;
+              }
+              return retired
+                ? Promise.reject(new DOMException("Context engine has been disposed", "AbortError"))
+                : callMethod(params);
+            }
+          : callMethod;
+        if (!legacyForCall) {
+          return invokeRaw;
         }
         const invokeFallback = async (
           methodParams: Record<string, unknown>,
           beforeFactory?: Promise<unknown>,
         ) => {
           contextEngineAbortSignal(methodParams);
-          const fallbackEngine = await getFallbackEngine(beforeFactory);
+          const fallbackEngine = await legacyForCall(beforeFactory);
           const fallbackMethod = fallbackEngine[methodName] as
             | ((params: unknown) => unknown)
             | undefined;
@@ -241,20 +265,42 @@ function wrapResolvedContextEngine(
             ];
           return result ? { ...result } : undefined;
         };
-        if (getContextEngineQuarantine(metadata.engineId)) {
+        if (fallback && getContextEngineQuarantine(metadata.engineId)) {
           return invokeFallback;
         }
-        return async (methodParams: Record<string, unknown>) => {
-          const abortSignal = contextEngineAbortSignal(methodParams);
-          if (getContextEngineQuarantine(metadata.engineId)) {
-            // Runtime failures downgrade future guarded calls for this process.
+        const invokeGuarded = async (methodParams: Record<string, unknown>) => {
+          const abortSignal = turn ? undefined : contextEngineAbortSignal(methodParams);
+          if (
+            turn
+              ? turn.configuredFailure !== undefined
+              : getContextEngineQuarantine(metadata.engineId)
+          ) {
             return await invokeFallback(methodParams);
           }
           try {
-            return await method.call(engine, prepareParams(methodName, methodParams));
+            return await invokeRaw(methodParams);
           } catch (error) {
-            if (isContextEngineAbortRejection(error, abortSignal)) {
-              // Abort is caller intent, not engine instability; never quarantine for it.
+            if (turn) {
+              if (!(error instanceof Error && error.name === "SessionTranscriptReadFenceError")) {
+                throw error;
+              }
+              fallbackLifetime?.signal.throwIfAborted();
+              if (turn.configuredFailure === undefined) {
+                turn.configuredFailure = error.message || error.name;
+                console.warn(
+                  `[context-engine] Context engine "${sanitizeForLog(metadata.engineId)}" rejected the transcript fence; using "${sanitizeForLog(turn.fallback.registeredId)}" for this logical turn.`,
+                );
+              }
+              if (methodName === "assemble") {
+                return await invokeFallback(methodParams);
+              }
+              throw error;
+            }
+            if (
+              !fallback ||
+              isContextEngineAbortRejection(error, abortSignal) ||
+              SUBAGENT_LIFECYCLE_METHODS.has(methodName)
+            ) {
               throw error;
             }
             const recording = recordContextEngineQuarantine({
@@ -264,7 +310,7 @@ function wrapResolvedContextEngine(
               error,
               defaultEngineId: fallback.defaultEngineId,
             });
-            if (methodName === "compact" || methodName === "prepareSubagentSpawn") {
+            if (methodName === "compact") {
               await recording;
               throw error;
             }
@@ -277,6 +323,12 @@ function wrapResolvedContextEngine(
             }
           }
         };
+        return turn
+          ? (params: Record<string, unknown>) =>
+              turn.configuredFailure === undefined && !hasSessionTranscriptReadFence()
+                ? invokeRaw(params)
+                : invokeGuarded(params)
+          : invokeGuarded;
       },
     },
   );
@@ -287,13 +339,26 @@ function wrapResolvedContextEngine(
   });
   return wrapped;
 }
+export function runScheduledContextEngineMaintenance(
+  engine: ContextEngine,
+  params: Parameters<ContextEngineMaintain>[0],
+) {
+  const turn = resolvedEngineMetadata.get(engine)?.logicalTurn;
+  if (!turn) {
+    return engine.maintain?.(params);
+  }
+  turn.scheduledMaintenance = params;
+  try {
+    return engine.maintain?.(params);
+  } finally {
+    turn.scheduledMaintenance = undefined;
+  }
+}
+
 const CORE_CONTEXT_ENGINE_OWNER = "core";
 
 const getContextEngines = () => requireActivePluginRegistry().contextEngines;
 
-/**
- * Register a context engine implementation under an explicit trusted owner.
- */
 export async function registerContextEngineForOwner(
   id: string,
   factory: ContextEngineFactory,
@@ -308,13 +373,11 @@ export async function registerContextEngineForOwner(
         throw new Error("Context engine registration was superseded");
       }
     };
-    // Health cleanup cannot turn the already-applied registration into a refusal.
     await clearContextEngineRuntimeQuarantine(id, assertCurrent);
   }
   return result;
 }
 
-/** Registers an engine in a registry value while that value is being assembled. */
 export function registerContextEngineInRegistry(
   pluginRegistry: PluginRegistry,
   id: string,
@@ -335,7 +398,6 @@ export function registerContextEngineInRegistry(
     id === defaultSlotIdForKey("contextEngine") &&
     normalizedOwner !== CORE_CONTEXT_ENGINE_OWNER
   ) {
-    // The default fallback id is core-owned; plugins can select other ids through slots.
     return { ok: false, existingOwner: CORE_CONTEXT_ENGINE_OWNER };
   }
   const selectedOwner = getSelectedContextEngineOwner(pluginRegistry, id);
@@ -346,8 +408,6 @@ export function registerContextEngineInRegistry(
     return { ok: false, existingOwner: existing.owner };
   }
   if (existing?.lifecycle === "runtime" && lifecycle === "readOnlyDiscovery") {
-    // Read-only discovery may re-run after live activation. It can collect metadata, but it must
-    // not replace the runtime-safe factory with a closure that captured a read-only plugin mode.
     return { ok: true };
   }
   if (existing && opts?.allowSameOwnerRefresh !== true) {
@@ -361,7 +421,6 @@ export function registerContextEngineInRegistry(
 
 export { adoptRuntimeContextEngineRegistrations } from "./registry-adoption.js";
 
-/** Clear runtime quarantine only after a complete builder-local registry becomes active. */
 export function activateContextEngineRegistrations(
   pluginRegistry: PluginRegistry,
   activation?: {
@@ -380,7 +439,6 @@ export function activateContextEngineRegistrations(
           } else if (!authority?.()) {
             throw new Error("Context engine activation was superseded");
           }
-          // An RPC can retain its predecessor registry while publishing this one.
           if (pluginRegistry.contextEngines.get(id) !== registration) {
             throw new Error("Context engine registration changed during activation cleanup");
           }
@@ -390,28 +448,25 @@ export function activateContextEngineRegistrations(
       activation?.trackCleanup(completion);
     }
   }
-  // Legacy synchronous loaders publish immediately; their host work scope owns settlement.
   return Promise.allSettled(cleanup).then(() => {});
 }
 
-/** Returns registration metadata so callers can distinguish discovery snapshots from runtime entries. */
 export function getContextEngineRegistration(id: string): ContextEngineRegistration | undefined {
   return getContextEngines().get(id);
 }
 
 const listContextEngineIds = () => [...getContextEngines().keys()].toSorted();
 
-/**
- * Return the trusted plugin id that registered a resolved context engine.
- * Downgraded engines intentionally report no plugin owner.
- */
 export function resolveContextEngineOwnerPluginId(
   engine: ContextEngine | undefined | null,
 ): string | undefined {
   const metadata = engine ? resolvedEngineMetadata.get(engine) : undefined;
-  // Downgraded work belongs to its core-owned fallback, never the disabled plugin.
   const owner =
-    metadata && !getContextEngineQuarantine(metadata.engineId) ? metadata.owner : undefined;
+    metadata &&
+    metadata.logicalTurn?.configuredFailure === undefined &&
+    !getContextEngineQuarantine(metadata.engineId)
+      ? metadata.owner
+      : undefined;
   return owner ? pluginIdFromContextEngineOwner(owner) : undefined;
 }
 
@@ -447,7 +502,6 @@ export type ResolveContextEngineOptions = {
   agentDir?: string;
   workspaceDir?: string;
   onCleanupFailure?: () => void;
-  /** Publishes built-ins synchronously; persistence settles after source capture. */
   initialize?: () => Promise<void>;
 };
 
@@ -461,6 +515,8 @@ export type LogicalTurnContextEngineResolution = {
   configured: ResolvedContextEngineRef;
   configuredId: string;
   configuredFailure?: string;
+  fallbackLifetime?: AbortController;
+  scheduledMaintenance?: Parameters<ContextEngineMaintain>[0];
   fallback: ResolvedContextEngineRef;
   sourceResources?: ReadonlyMap<ContextEngine, readonly ContextEngineFactoryResources[]>;
 };
@@ -475,6 +531,8 @@ async function createOwnedContextEngine(
     contractErrorPrefix?: string;
     source?: ContextEngineFactoryResources;
     ownsSource?: boolean;
+    logicalTurn?: LogicalTurnContextEngineResolution;
+    fallbackLifetime?: AbortController;
   } = {},
 ): Promise<ContextEngine> {
   let engine: ContextEngine | undefined;
@@ -485,7 +543,7 @@ async function createOwnedContextEngine(
     if (contractError) {
       throw new Error(`${options.contractErrorPrefix ?? ""}${contractError}`);
     }
-    return wrapResolvedContextEngine(engine, {
+    const metadata: Parameters<typeof wrapResolvedContextEngine>[1] = {
       source: options.source,
       ownsSource: options.ownsSource,
       engineId,
@@ -493,7 +551,12 @@ async function createOwnedContextEngine(
       factory: entry.factory,
       defaultEngineId: options.defaultEngineId,
       factoryCtx,
-    });
+    };
+    if (options.fallbackLifetime) {
+      metadata.fallbackLifetime = options.fallbackLifetime;
+      metadata.logicalTurn = options.logicalTurn;
+    }
+    return wrapResolvedContextEngine(engine, metadata);
   } catch (error) {
     const dispose = () => engine?.dispose?.();
     await Promise.resolve()
@@ -511,7 +574,7 @@ async function resolveRawContextEngineRef(
   engineId: string,
   factoryCtx: ContextEngineFactoryContext,
   entry: ContextEngineRegistration | undefined,
-  source: ContextEngineFactoryResources | undefined,
+  options: Pick<ResolvedContextEngineMetadata, "source" | "logicalTurn" | "fallbackLifetime">,
 ): Promise<ResolvedContextEngineRef> {
   if (!entry) {
     throw new Error(
@@ -519,7 +582,7 @@ async function resolveRawContextEngineRef(
         `Available engines: ${listContextEngineIds().join(", ") || "(none)"}`,
     );
   }
-  const engine = await createOwnedContextEngine(engineId, entry, factoryCtx, { source });
+  const engine = await createOwnedContextEngine(engineId, entry, factoryCtx, options);
   const pluginId = pluginIdFromContextEngineOwner(entry.owner);
   return Object.freeze({
     engine,
@@ -528,28 +591,27 @@ async function resolveRawContextEngineRef(
   });
 }
 
-/**
- * Resolve fresh engines for one logical turn without consulting or mutating
- * process quarantine. A failed configured engine is retried by the next turn.
- */
 export async function resolveLogicalTurnContextEngines(
   config?: OpenClawConfig,
-  options?: ResolveContextEngineOptions & { beforeCustomEngine?: () => Promise<void> },
+  options?: ResolveContextEngineOptions & {
+    beforeCustomEngine?: () => Promise<void>;
+    configuredFailure?: string;
+  },
 ): Promise<LogicalTurnContextEngineResolution> {
   const initialization = options?.initialize?.();
   try {
     return await runContextEngineFactoryResolution(async (abandon) => {
       const defaultEngineId = defaultSlotIdForKey("contextEngine");
-      const configuredEngineId = resolveEffectiveContextEngineId(
-        config,
-        requireActivePluginRegistry(),
-      );
+      const registry = requireActivePluginRegistry();
+      const configuredEngineId =
+        options?.configuredFailure === undefined
+          ? resolveEffectiveContextEngineId(config, registry)
+          : defaultEngineId;
       const factoryCtx: ContextEngineFactoryContext = {
         config,
         agentDir: options?.agentDir,
         workspaceDir: options?.workspaceDir,
       };
-      const registry = requireActivePluginRegistry();
       const entries = registry.contextEngines;
       const fallbackEntry = entries.get(defaultEngineId);
       const configuredEntry = entries.get(configuredEngineId);
@@ -560,6 +622,10 @@ export async function resolveLogicalTurnContextEngines(
         abandon,
       );
       const sourceResources = new Map<ContextEngine, ContextEngineFactoryResources[]>();
+      const fallbackLifetime =
+        configuredEngineId !== defaultEngineId || options?.configuredFailure !== undefined
+          ? new AbortController()
+          : undefined;
       let fallback: ResolvedContextEngineRef;
       try {
         if (initialization) {
@@ -571,7 +637,10 @@ export async function resolveLogicalTurnContextEngines(
           getAsyncWorkSignal()?.throwIfAborted();
         }
         fallback = await resolveContextEngineFactory(sources.fallback, sourceResources, () =>
-          resolveRawContextEngineRef(defaultEngineId, factoryCtx, fallbackEntry, sources.fallback),
+          resolveRawContextEngineRef(defaultEngineId, factoryCtx, fallbackEntry, {
+            source: sources.fallback,
+            fallbackLifetime,
+          }),
         );
       } catch (error) {
         abandon(sources.fallback);
@@ -584,6 +653,10 @@ export async function resolveLogicalTurnContextEngines(
         fallback,
         sourceResources,
       };
+      if (fallbackLifetime) {
+        resolution.fallbackLifetime = fallbackLifetime;
+        resolution.configuredFailure = options?.configuredFailure;
+      }
       if (configuredEngineId === defaultEngineId) {
         return resolution;
       }
@@ -601,12 +674,11 @@ export async function resolveLogicalTurnContextEngines(
           sources.configured,
           sourceResources,
           () =>
-            resolveRawContextEngineRef(
-              configuredEngineId,
-              factoryCtx,
-              configuredEntry,
-              sources.configured,
-            ),
+            resolveRawContextEngineRef(configuredEngineId, factoryCtx, configuredEntry, {
+              source: sources.configured,
+              logicalTurn: resolution,
+              fallbackLifetime,
+            }),
         );
       } catch (error) {
         abandon(sources.configured);
@@ -619,18 +691,6 @@ export async function resolveLogicalTurnContextEngines(
   }
 }
 
-/**
- * Resolve which ContextEngine to use based on plugin slot configuration.
- *
- * Resolution order:
- *   1. `config.plugins.slots.contextEngine` when its plugin policy permits it
- *   2. Default slot value ("legacy")
- *
- * Non-default engines that fail (unregistered, factory throw, or contract
- * violation) are logged and silently replaced by the default engine.
- * Host admission/resource failures and owner cancellation propagate without quarantine.
- * Default-engine failures also propagate.
- */
 export async function resolveContextEngine(
   config?: OpenClawConfig,
   options?: ResolveContextEngineOptions,
@@ -653,7 +713,6 @@ export async function resolveContextEngine(
 
     const quarantine = !isDefaultEngine ? getContextEngineQuarantine(engineId) : undefined;
     if (quarantine) {
-      // Previously failed custom engines stay downgraded until explicit quarantine clear/restart.
       return await resolveDefaultContextEngine(defaultEngineId, factoryCtx, preparation);
     }
 
@@ -692,7 +751,6 @@ export async function resolveContextEngine(
         requireActivePluginRegistry(),
         entry,
         (source) => {
-          // Admission and source retention belong to the host, not the plugin factory.
           operation = "factory";
           return createOwnedContextEngine(engineId, entry, factoryCtx, {
             source,
@@ -706,7 +764,6 @@ export async function resolveContextEngine(
         preparation,
       );
     } catch (error) {
-      // A reload refusing admission is not an engine defect; its caller may wait it out.
       if (
         isDefaultEngine ||
         !operation ||
@@ -722,7 +779,6 @@ export async function resolveContextEngine(
         error,
         defaultEngineId,
       });
-      // Recovery continues the admitted factory operation; recording is not new admission.
       return await resolveDefaultContextEngine(defaultEngineId, factoryCtx, {
         completion: recording,
       });
@@ -732,7 +788,6 @@ export async function resolveContextEngine(
   }
 }
 
-/** Default-engine failures propagate; they cannot select another fallback. */
 async function resolveDefaultContextEngine(
   defaultEngineId: string,
   factoryCtx: ContextEngineFactoryContext,

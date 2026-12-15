@@ -319,7 +319,6 @@ describe.each([PUBLICATION_READ_SCOPE, PUBLICATION_STEER_SCOPE])(
             captured!.context.broadcast(name, { private: "must-not-leak" });
           }
           captured!.context.broadcast("tick", { ts: 42 });
-          // Round trip orders the outbound frames without a timing sleep.
           await rpcReq(ws, READ);
           ws.off("message", observe);
           expect(events).toEqual(["tick"]);
@@ -390,10 +389,8 @@ describe.each([PUBLICATION_READ_SCOPE, PUBLICATION_STEER_SCOPE])(
               completed.resolve(false);
             }
           } else {
-            // Exercise the dispatcher alone: neither handler nor test refreshes authority.
             completed.resolve(false);
           }
-          // The host must suppress a stale success even if a plugin fails to recheck.
           request.respond(true, { private: "must-not-leak" });
         });
         const device = await paired();
@@ -445,21 +442,23 @@ describe.each([PUBLICATION_READ_SCOPE, PUBLICATION_STEER_SCOPE])(
       },
     );
 
-    test("does not expose writer operations before source handlers are registered", async () => {
-      if (!writer) {
-        return;
-      }
-      await configure(true);
-      setTestPluginRegistry(createEmptyPluginRegistry());
-      const device = await paired();
-      await withGatewayServer(async ({ port }) => {
-        const { ws, connected } = await connectReader(port, device);
-        expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
-        expect((connected.payload as HelloOk).features).toEqual({ methods: [], events: ["tick"] });
-        expect((await rpcReq(ws, "session-share.steer.target", {})).ok).toBe(false);
-        expect((await rpcReq(ws, "session-share.steer.send", {})).ok).toBe(false);
+    if (writer) {
+      test("does not expose writer operations before source handlers are registered", async () => {
+        await configure(true);
+        setTestPluginRegistry(createEmptyPluginRegistry());
+        const device = await paired();
+        await withGatewayServer(async ({ port }) => {
+          const { ws, connected } = await connectReader(port, device);
+          expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
+          expect((connected.payload as HelloOk).features).toEqual({
+            methods: [],
+            events: ["tick"],
+          });
+          expect((await rpcReq(ws, "session-share.steer.target", {})).ok).toBe(false);
+          expect((await rpcReq(ws, "session-share.steer.send", {})).ok).toBe(false);
+        });
       });
-    });
+    }
     function publishReaderOptIn(value: boolean | undefined) {
       const config = readRuntimeConfig();
       setRuntimeConfigSnapshot({
@@ -492,7 +491,6 @@ describe.each([PUBLICATION_READ_SCOPE, PUBLICATION_STEER_SCOPE])(
             },
           });
           ws.close();
-          // The new reader gate must not disable ordinary authenticated clients.
           const ordinary = await openWs(port);
           expect(
             (await connectReq(ordinary, { token: "secret", scopes: ["operator.admin"] })).ok,
@@ -514,7 +512,6 @@ describe.each([PUBLICATION_READ_SCOPE, PUBLICATION_STEER_SCOPE])(
           entered.resolve();
           await release.promise;
         }
-        // An admitted request keeps its authority across a later disable.
         transport.assertCurrent();
         request.respond(true, { private: "transport-only-fixture" });
       });
@@ -522,7 +519,6 @@ describe.each([PUBLICATION_READ_SCOPE, PUBLICATION_STEER_SCOPE])(
       await withGatewayServer(async ({ port }) => {
         const { ws, connected } = await connectReader(port, device);
         expect(connected.ok).toBe(true);
-        // rpcReq republishes fixture config; send raw frames to keep the runtime switch under test.
         const request = (id: string) => {
           const response = onceMessage(ws, (frame) => frame.type === "res" && frame.id === id);
           ws.send(JSON.stringify({ type: "req", id, method: READ, params: {} }));

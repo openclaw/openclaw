@@ -90,7 +90,6 @@ describe("assertAuthProfileMigrationReady", () => {
           expect(ready("openai")).toThrow(unscoped);
         }
         expect(ready(blockedProvider ?? "anthropic")).toThrow("run openclaw doctor --fix");
-        // An unscoped operation still cannot publish or mutate this owner.
         expect(ready()).toThrow("requires legacy credential migration");
         expect(await fs.readFile(legacyPath, "utf8")).toBe(raw);
       });
@@ -107,7 +106,6 @@ describe("assertAuthProfileMigrationReady", () => {
       await fs.writeFile(credentialPath, "{}\n");
       await fs.writeFile(path.join(authStateAgentDir, "auth-state.json"), "{}\n");
 
-      // An auth-state file carries no credentials, so it never blocks its owner.
       expect(() => assertReady(authStateAgentDir)).not.toThrow();
       expect(() => assertReady(credentialAgentDir)).toThrow("requires legacy credential migration");
       clearAuthProfileMigrationDiagnostics();

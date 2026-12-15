@@ -35,7 +35,6 @@ import { getPreparedTelegramPollAnswer } from "./poll-answer-context.js";
 import { findTelegramPollRegistryEntry, retireTelegramPollRegistryEntry } from "./poll-registry.js";
 import { wasSentByBot } from "./sent-message-cache.js";
 
-/** Stable operator-facing reason for a scoped reaction dropped without a known topic. */
 const TELEGRAM_REACTION_THREAD_UNRESOLVED_REASON = "thread-context-unavailable";
 
 type TelegramEventMessageDependencies = Pick<
@@ -87,10 +86,14 @@ export function createTelegramEventBindings({
     },
   ) => {
     const context = await resolveTelegramEventAuthorizationContext(eventParams);
-    if (!(await authorizeTelegramEventSender({ ...eventParams, mode: "reaction", context }))) {
+    const channelIngress = await authorizeTelegramEventSender({
+      ...eventParams,
+      mode: "reaction",
+      context,
+    });
+    if (!channelIngress) {
       return undefined;
     }
-    // Events carry no thread id; DM topics come from cached or persisted message context.
     const { groupConfig } = context;
     const requireTopic = groupConfig && "requireTopic" in groupConfig && groupConfig.requireTopic;
     if (!eventParams.isGroup && requireTopic === true && context.dmThreadId == null) {
@@ -99,7 +102,7 @@ export function createTelegramEventBindings({
       );
       return undefined;
     }
-    return context;
+    return { ...context, channelIngress };
   };
 
   const registerChatMembership = () => {
@@ -112,6 +115,7 @@ export function createTelegramEventBindings({
       const isGroup = membership.chat.type === "group" || membership.chat.type === "supergroup";
       if (
         !isGroup ||
+        membership.chat.is_direct_messages === true ||
         botUserId === undefined ||
         membership.new_chat_member.user.id !== botUserId ||
         isCurrentTelegramChatMember(membership.old_chat_member) ||
@@ -179,7 +183,6 @@ export function createTelegramEventBindings({
           roomAllowed,
           resolveRoomContext: async () => {
             const chat = await bot.api.getChat(chatId);
-            // The Bot API exposes room metadata and pins, but cannot retrieve pre-join history.
             return {
               title: chat.title,
               purpose: chat.description,
@@ -239,7 +242,6 @@ export function createTelegramEventBindings({
           return;
         }
 
-        // Detect additions before topic recovery so no-op reactions avoid cache work and warnings.
         const oldReactions = new Set(
           reaction.old_reaction.filter(isNotificationReaction).map(reactionKey),
         );
@@ -250,8 +252,6 @@ export function createTelegramEventBindings({
           return;
         }
 
-        // Reaction updates omit every topic field. Scoped reactions require the bounded cache;
-        // private-chat reactions use it when present and otherwise stay on the base DM.
         const requiredScope = isDirectMessagesChat
           ? "direct-messages"
           : isForum
@@ -311,7 +311,6 @@ export function createTelegramEventBindings({
             isGroup,
             senderId,
             dmThreadId: recoveredThreadSpec.id,
-            // Like messages, a cached topic message proves topics before a stale getMe does.
             botHasTopicsEnabled:
               cached?.isTopicMessage === true || resolveTelegramBotHasTopicsEnabled(ctx.me),
           });
@@ -369,7 +368,6 @@ export function createTelegramEventBindings({
       }
     });
 
-    // Public poll answers omit chat/thread data. The send path persists that origin.
     bot.on("poll_answer", async (ctx) => {
       try {
         const pollAnswer = ctx.pollAnswer;
@@ -378,12 +376,10 @@ export function createTelegramEventBindings({
         }
         const optionIds = pollAnswer.option_ids ?? [];
         const user = pollAnswer.user;
-        // Retractions and voters without a usable user identity cannot pass authorization.
         if (optionIds.length === 0 || !user || user.is_bot) {
           return;
         }
 
-        // Store failures replay durable ingress; only a true miss is a safe no-op.
         const pollId = pollAnswer.poll_id;
         const prepared = getPreparedTelegramPollAnswer(ctx.update);
         const entry = prepared
@@ -446,6 +442,7 @@ export function createTelegramEventBindings({
           storeAllowFrom: eventAuthContext.storeAllowFrom,
           options: {
             forceWasMentioned: true,
+            channelIngressResolvers: [eventAuthContext.channelIngress],
             messageIdOverride:
               typeof ctx.update.update_id === "number"
                 ? String(ctx.update.update_id)

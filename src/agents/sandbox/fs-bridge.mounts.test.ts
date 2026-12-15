@@ -273,7 +273,7 @@ describe("sandbox effective filesystem mounts", () => {
         const open = mockedOpenRootFile.getMockImplementation()!;
         let fd: number | undefined;
         let closeCallOffset = 0;
-        using close = vi.spyOn(fsSync, "closeSync");
+        using close = vi.spyOn(fsSync, "close");
 
         mockedOpenRootFile.mockImplementationOnce(async (request) => {
           await fs.unlink(path.join(workspaceDir, target));
@@ -289,7 +289,6 @@ describe("sandbox effective filesystem mounts", () => {
           bridge.readFile({ filePath: path.join(workspaceDir, target) }),
         ).rejects.toThrow("hidden by another mount");
         expect(fd).toBeDefined();
-        // A released descriptor number can already identify another resource.
         const closeIndex = close.mock.calls.findIndex(
           ([descriptor], index) => index >= closeCallOffset && descriptor === fd,
         );
