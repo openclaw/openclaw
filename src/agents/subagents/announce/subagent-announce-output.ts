@@ -385,8 +385,7 @@ export async function readChildCompletionFindings(
           "A child result changed while preparing the completion batch.",
         );
       }
-      const leftoverCommands = describeReadyEndedSubagentCommands(child);
-      return { child, ...prepared, leftoverCommands };
+      return { child, ...prepared };
     }),
   );
   const isCurrent = () => results.every((result) => result.isCurrent());
@@ -396,10 +395,10 @@ export async function readChildCompletionFindings(
     );
   }
   const findings = prepareChildCompletionFindings(
-    results.map(({ child, text, turnTainted, leftoverCommands }) =>
+    results.map(({ child, text, turnTainted }) =>
       Object.assign({}, child, {
         announceResult: text,
-        leftoverCommands,
+        leftoverCommands: describeReadyEndedSubagentCommands(child),
         turnTainted,
       }),
     ),

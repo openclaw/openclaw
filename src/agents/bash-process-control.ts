@@ -190,7 +190,12 @@ export async function stopTaskExecProcesses(
   const selected = new Set<ProcessSession>();
   for (;;) {
     const sessions = listExecSessionsForCancellation().filter(
-      (session) => !selected.has(session) && !session.exited && matches(session),
+      (session) =>
+        !selected.has(session) &&
+        !session.exited &&
+        !session.pendingSubagentTask &&
+        !session.durable?.onRestoreObserved &&
+        matches(session),
     );
     if (sessions.length === 0) {
       return;
@@ -198,7 +203,17 @@ export async function stopTaskExecProcesses(
     for (const session of sessions) {
       selected.add(session);
     }
-    await drainExecSessions(sessions, assertCurrent, "Task");
+    // A finished root may still be handing off live descendants. Rescan after
+    // that handoff without marking its natural exit as a cancellation.
+    const handingOff = sessions.filter((session) => session.processActivity?.resultSettled);
+    await Promise.all([
+      ...handingOff.map(waitForExecSession),
+      drainExecSessions(
+        sessions.filter((session) => !session.processActivity?.resultSettled),
+        assertCurrent,
+        "Task",
+      ),
+    ]);
   }
 }
 

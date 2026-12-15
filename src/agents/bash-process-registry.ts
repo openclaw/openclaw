@@ -66,6 +66,8 @@ export interface ProcessSession {
   readonly cleanupMs: number;
   agentId?: string;
   durable?: {
+    restoredResult?: boolean;
+    onRestoreObserved?: () => void;
     observe: () => Promise<void>;
     setTaskRunId?: (taskRunId: string | undefined) => Promise<void>;
     setWakeRetired?: (retired: boolean) => Promise<void>;
@@ -76,7 +78,11 @@ export interface ProcessSession {
   };
   startedByRunId?: string;
   startedByTaskRunId?: string;
-  pendingSubagentTask?: Promise<string | undefined>;
+  pendingSubagentTask?: {
+    taskRunId: string;
+    runtimeKey: object;
+    binding: Promise<boolean | undefined>;
+  };
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;

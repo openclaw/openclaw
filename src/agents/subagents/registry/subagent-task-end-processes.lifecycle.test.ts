@@ -10,6 +10,7 @@ import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { createChatAbortContext } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { sessionMutationHandlers } from "../../../gateway/server-methods/sessions-mutations.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
+import { getActiveGatewayRootWorkHolders } from "../../../process/gateway-work-admission.js";
 import { recordOperationBackendRunId } from "../../../sessions/session-controller.state.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { isPidAlive } from "../../../shared/pid-alive.js";
@@ -471,6 +472,11 @@ it
       expect.soft(notice).toContain("still running");
       expect.soft(notice).not.toContain(", stopping)");
       expect.soft(notice).not.toContain(", stopped)");
+      if (binding === "unbound") {
+        expect(getActiveGatewayRootWorkHolders()).not.toContainEqual(
+          expect.stringContaining("subagents:task-end-processes"),
+        );
+      }
       if (binding.endsWith("unavailable")) {
         completionBinding.reject(new Error("Binding lookup unavailable"));
       } else {
@@ -703,7 +709,7 @@ it("a later publication of an ended child's row leaves a replacement session's p
 }, 60_000);
 
 it.skipIf(process.platform === "win32")(
-  "retains unread result and stops adopted child after late launch settles",
+  "retains unread result and stops adopted child when launch settles after task expiry",
   async () => {
     const { getFinishedSession, waitForExecSession } =
       await import("../../bash-process-registry.js");
@@ -801,10 +807,12 @@ it.skipIf(process.platform === "win32")(
       expect(root.pendingSubagentTask).toBeDefined();
       expect(survivor?.pendingSubagentTask).toBe(root.pendingSubagentTask);
       expect(isPidAlive(pid)).toBe(true);
+      const completed = subagentRuns.get(runId)!;
+      subagentRuns.delete(runId);
       input.resolve([]);
       await vi.waitFor(() => expect(root.pendingSubagentTask).toBeUndefined(), { timeout: 5000 });
       await fixture.settle();
-      const notice = describeReadyEndedSubagentCommands(subagentRuns.get(runId));
+      const notice = describeReadyEndedSubagentCommands(completed);
       expect(notice).toContain("code 7");
       expect(root.startedByTaskRunId).toBe(runId);
       expect(survivor?.startedByTaskRunId).toBe(runId);

@@ -143,7 +143,7 @@ export function describeEndedTaskCommands(
           session.requestCancelled ||
           session.cancellationRequested)),
   );
-  const unread = sessions.filter(
+  const results = sessions.filter(
     (session) =>
       !stopped.includes(session) &&
       session.backgrounded &&
@@ -184,7 +184,12 @@ export function describeEndedTaskCommands(
     }),
     section(
       "Commands that exited; the worker never received the result:",
-      unread,
+      results.filter((session) => !session.durable?.restoredResult),
+      renderExecExitLabel,
+    ),
+    section(
+      "Commands that exited:",
+      results.filter((session) => session.durable?.restoredResult),
       renderExecExitLabel,
     ),
   ].filter(Boolean);

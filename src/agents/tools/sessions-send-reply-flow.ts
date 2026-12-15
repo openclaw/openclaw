@@ -435,7 +435,7 @@ export async function finishSessionsSendReply(params: {
       return accepted();
     }
   }
-  let commandNotice: string | undefined;
+  let readCommandNotice: (() => string | undefined) | undefined;
   if (
     registryCompletion &&
     params.requesterTurnRunId &&
@@ -469,10 +469,13 @@ export async function finishSessionsSendReply(params: {
         requesterTurnRunId,
         assertCurrent: () => params.signal?.throwIfAborted(),
       });
-    const commands = describeReadyEndedSubagentCommands(entry, result.endedAt ?? Date.now());
-    if (commands) {
-      commandNotice = wrapPromptDataBlock({ label: "Commands left behind", text: commands });
-    }
+    const endedAt = result.endedAt ?? Date.now();
+    readCommandNotice = () => {
+      const commands = describeReadyEndedSubagentCommands(entry, endedAt);
+      return commands
+        ? wrapPromptDataBlock({ label: "Commands left behind", text: commands })
+        : undefined;
+    };
   }
   if (result.missingScope) {
     return finishInline(
@@ -497,7 +500,7 @@ export async function finishSessionsSendReply(params: {
         status: result.status,
         error: [
           result.error ?? (result.status === "timeout" ? "agent run timed out" : "agent error"),
-          commandNotice,
+          readCommandNotice?.(),
         ]
           .filter(Boolean)
           .join("\n\n"),
@@ -516,6 +519,7 @@ export async function finishSessionsSendReply(params: {
     { runId, sessionKey: replyContext.displayKey },
     { ...result, ...reply },
   );
+  const commandNotice = readCommandNotice?.();
   if (!commandNotice) {
     return finishInline(response, { ...result, ...reply });
   }

@@ -8,6 +8,7 @@ import { performance } from "node:perf_hooks";
 import { after, it } from "node:test";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { isMainThread } from "node:worker_threads";
+import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
@@ -577,9 +578,28 @@ for (const assignment of ["before-exit", "after-exit"] as const) {
       const findRecord = async (id: string) => (await records.list()).find((row) => row.id === id);
       await initializeDurableProcesses();
       const { id } = await launch(state, false, undefined, undefined, "printf worker");
-      const source = getSession(id)!;
+      let source = getSession(id)!;
       if (assignment === "before-exit") {
         await source.durable!.setTaskRunId!(taskRunId);
+        await disposeDurableProcesses();
+        resetProcessRegistryForTests();
+        seedSubagentRunForReadTest({
+          runId: taskRunId,
+          childAgentId: "main",
+          childSessionKey: sessionKey,
+          childSessionIdentity: { sessionId },
+          spawnMode: "session",
+          pauseReason: "sessions_yield",
+        });
+        try {
+          await initializeDurableProcesses();
+          source = getSession(id)!;
+          await source.durable!.observe();
+          assert.equal(source.startedByTaskRunId, taskRunId);
+          assert.equal(source.cancellationRequested, undefined);
+        } finally {
+          subagentRuns.clear();
+        }
       }
       const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
       await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
@@ -655,7 +675,49 @@ for (const assignment of ["before-exit", "after-exit"] as const) {
   });
 }
 
-void it("retains an unread restored exit while an ended task drains its running command", async () => {
+void it("keeps a downtime exit and stops its surviving child when the task ended", async (t) => {
+  await scenario(async (state, managerFile) => {
+    const runId = "offline-exit";
+    await initializeDurableProcesses();
+    const { id } = await launch(state, false);
+    await getSession(id)!.durable!.setTaskRunId!(runId);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+    await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
+    using child = spawn("sleep", ["60"]);
+    await once(child, "spawn");
+    const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+    const read = systemdDurableSupervisor.read;
+    t.mock.method(systemdDurableSupervisor, "read", async (unit: string) => {
+      const status = await read(unit);
+      return status.state === "exited" ? { ...status, survivors: [{ pid: child.pid! }] } : status;
+    });
+    seedSubagentRunForReadTest({
+      runId,
+      childSessionKey: sessionKey,
+      childAgentId: "main",
+      childSessionIdentity: { sessionId },
+      spawnMode: "run",
+      endedAt: Date.now(),
+      outcome: { status: "ok" },
+    });
+    try {
+      await initializeDurableProcesses();
+      const command = getSession(id) ?? getFinishedSession(id)!;
+      await waitForExecSession(command);
+      const [record] = await createDurableProcessStore().list();
+      assert.partialDeepStrictEqual(record?.result, { reason: "exit", exitCode: 7 });
+      assert.equal(record?.cancellationRequested, undefined);
+      assert.equal(command.cancellationRequested, undefined);
+      await closed;
+    } finally {
+      subagentRuns.clear();
+    }
+  });
+});
+
+void it("reports a previously polled exit neutrally while draining a running command", async () => {
   await scenario(async (state, managerFile) => {
     const taskRunId = "restored-task-with-mixed-results";
     const store = createDurableProcessStore();
@@ -667,6 +729,11 @@ void it("retains an unread restored exit while an ended task drains its running 
     await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
     await ended.durable!.observe();
     await waitForExecSession(ended);
+    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+    acknowledgeInternalToolResult(
+      await tool.execute("read", { action: "poll", sessionId: endedId }),
+    );
+    assert.equal(ended.terminalPollObserved, true);
     const saved = (await store.list()).find((record) => record.id === endedId);
     assert.equal(saved?.result?.exitCode, 7);
     assert.ok(saved?.endedAt);
@@ -728,10 +795,7 @@ void it("retains an unread restored exit while an ended task drains its running 
       assert.equal(before.finalizing, true);
       assert.equal(settled.finalizing, false);
       for (const result of [before, settled]) {
-        assert.match(
-          result.notice ?? "",
-          /Commands that exited; the worker never received the result:/,
-        );
+        assert.doesNotMatch(result.notice ?? "", /never received/);
         assert.match(result.notice ?? "", /- Durable background \(code 7\)/);
         assert.equal(result.exitCode, 7);
         assert.equal(result.requestCancelled, false);
