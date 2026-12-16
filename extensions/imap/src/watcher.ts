@@ -286,6 +286,7 @@ export class ImapAccountWatcher {
     }
 
     const pending = new Map<number, FetchMessageObject>();
+    let firstSizeConflictUid: number | undefined;
     for await (const message of client.fetch(
       `${cursor.lastSeenUid + 1}:*`,
       { uid: true, size: true },
@@ -298,8 +299,7 @@ export class ImapAccountWatcher {
           message.size !== undefined &&
           previous.size !== message.size
         ) {
-          client.close();
-          throw new Error(`imap: conflicting message sizes for uid=${message.uid}`);
+          firstSizeConflictUid = Math.min(firstSizeConflictUid ?? message.uid, message.uid);
         }
         if (!previous || message.size !== undefined) {
           pending.set(message.uid, message);
@@ -315,11 +315,16 @@ export class ImapAccountWatcher {
       const batch = queued.slice(offset, offset + FETCH_BATCH_SIZE);
       const oversized: FetchMessageObject[] = [];
       const batchUids: number[] = [];
+      let sizeFailure: Error | undefined;
       for (const message of batch) {
+        if (message.uid === firstSizeConflictUid) {
+          sizeFailure = new Error(`imap: conflicting message sizes for uid=${message.uid}`);
+          break;
+        }
         const size = message.size;
         if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
-          client.close();
-          throw new Error(`imap: could not establish message size for uid=${message.uid}`);
+          sizeFailure = new Error(`imap: could not establish message size for uid=${message.uid}`);
+          break;
         }
         if (size > MAX_SOURCE_BYTES) {
           oversized.push(message);
@@ -362,6 +367,10 @@ export class ImapAccountWatcher {
           lastSeenUid: message.uid,
           updatedAt: Date.now(),
         });
+      }
+      if (sizeFailure) {
+        client.close();
+        throw sizeFailure;
       }
     }
   }

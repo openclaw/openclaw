@@ -24,7 +24,7 @@ vi.mock("mailauth", async (importOriginal) => {
 type MailFixture = {
   uid: number;
   raw: string;
-  reportedSize?: number | string;
+  reportedSize?: number | string | null;
   bodyReportedSize?: number;
   duplicateReportedSize?: number;
   internalDate?: Date;
@@ -38,7 +38,6 @@ export class ScriptedImapServer {
   connectionCount = 0;
   rejectAuthentication = false;
   omitUidNext = false;
-  omitMessageSize = false;
   respectPartialBody = false;
   beforeSequenceFetch: (() => void) | undefined;
   sequenceFetchGate: Promise<void> | undefined;
@@ -169,7 +168,7 @@ export class ScriptedImapServer {
                 .replace(/ /u, "-")
                 .replace(" GMT", " +0000");
               const size =
-                line.includes("RFC822.SIZE") && !this.omitMessageSize
+                line.includes("RFC822.SIZE") && mail.reportedSize !== null
                   ? ` RFC822.SIZE ${mail.reportedSize ?? Buffer.byteLength(mail.raw)}`
                   : "";
               if (wantsBody) {

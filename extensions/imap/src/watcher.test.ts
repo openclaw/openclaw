@@ -608,7 +608,6 @@ describe("IMAP watcher protocol boundary", () => {
       const { server, state, context, dispatch } = await startWatcher({
         clock,
         configureServer: (fixture) => {
-          fixture.omitMessageSize = sizeMode === "missing";
           fixture.respectPartialBody = sizeMode === "capped prefix";
         },
       });
@@ -618,15 +617,21 @@ describe("IMAP watcher protocol boundary", () => {
           failedSweeps++;
         }
       });
+      const hasValidPrefix = sizeMode === "missing" || sizeMode === "conflicting";
+      if (hasValidPrefix) {
+        server.messages.push({ uid: 2, raw: mailText("Before size failure") });
+      }
       server.messages.push({
-        uid: 2,
-        raw:
-          sizeMode === "conflicting"
-            ? mailText("Conflicting size")
-            : mailText("Misreported size").padEnd(4_819_758, "x"),
+        uid: hasValidPrefix ? 3 : 2,
+        raw: hasValidPrefix
+          ? mailText("Unresolved size")
+          : mailText("Misreported size").padEnd(4_819_758, "x"),
         ...(sizeMode === "conflicting"
           ? { duplicateReportedSize: 1_048_577 }
-          : { reportedSize: sizeMode === "capped prefix" ? 1_048_576 : 1 }),
+          : {
+              reportedSize:
+                sizeMode === "missing" ? null : sizeMode === "capped prefix" ? 1_048_576 : 1,
+            }),
       });
       server.append(mailText("Later"));
       for (const [index, delayMs] of [5, 10, 20].entries()) {
@@ -638,13 +643,17 @@ describe("IMAP watcher protocol boundary", () => {
         await vi.waitFor(() => expect(failedSweeps).toBe(index + 1));
         await vi.waitFor(() => expect(clock.wakes.at(-1)?.delayMs).toBe(delayMs));
       }
-      expect(await state.cursors.lookup("inbox")).toMatchObject({ lastSeenUid: 1 });
-      expect(dispatch).not.toHaveBeenCalled();
+      expect(await state.cursors.lookup("inbox")).toMatchObject({
+        lastSeenUid: hasValidPrefix ? 2 : 1,
+      });
+      expect(dispatch.mock.calls.map(([call]) => call.sessionKey)).toEqual(
+        hasValidPrefix ? ["hook:imap:inbox:17:2"] : [],
+      );
       expect(context.logger.warn).not.toHaveBeenCalledWith(
         expect.stringContaining("skipped email"),
       );
       if (sizeMode === "missing" || sizeMode === "conflicting") {
-        expect(server.fetchedBodies).toBe(0);
+        expect(server.fetchedBodies).toBe(1);
       }
     },
   );
