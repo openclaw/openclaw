@@ -487,6 +487,7 @@ export const twitchSetupPlugin: ChannelPlugin<ResolvedTwitchAccount> = {
   reload: { configPrefixes: ["channels.twitch"] },
   capabilities: {
     chatTypes: ["group"],
+    threads: false,
   },
   config: twitchConfigAdapter,
   security: twitchSecurity,

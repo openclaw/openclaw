@@ -10,7 +10,8 @@ import {
   prepareExternalMessageActionTargetForResolution,
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
-import { isCliThreadAction } from "../../channels/plugins/thread-actions.js";
+import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
+import { deliveryThreadIssue, isCliThreadAction } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -189,6 +190,12 @@ export async function prepareMessageRoute(params: {
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
+  if (resolveChannelMessageActionFacts(action)?.threadTarget === "delivery") {
+    const issue = deliveryThreadIssue(channelPlugin, actionParams.threadId);
+    if (issue) {
+      throw new Error(issue);
+    }
+  }
   let accountId = explicitAccountId ?? input.defaultAccountId;
   if (!accountId && agentId) {
     accountId = resolveMessageAgentBinding(

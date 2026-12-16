@@ -930,6 +930,12 @@ Discovery checks each operation against the account's enabled actions.
 A reply mode, a binding or a channel's ordinary send action alone cannot
 advertise thread support.
 
+Set `capabilities.threads` to `false` when a send can only address a conversation.
+OpenClaw rejects an explicit `threadId` for these channels before delivery,
+including previews. The message tool omits the field when no selected channel
+accepts it. Native replies that use `action: "reply"` take a message ID.
+Keep account partitions and chat IDs out of thread receipts.
+
 For a channel that sends to a parent and a root message ID, keep the ID
 opaque. Validate it using the platform's own rules before returning a route.
 With `threadAddressing: "address"`, return a complete native thread target

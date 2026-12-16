@@ -148,6 +148,7 @@ export function createWhatsAppPluginBase() {
     setupWizard: whatsappSetupWizardProxy,
     capabilities: {
       chatTypes: ["direct", "group", "channel"],
+      threads: false,
       polls: true,
       reactions: true,
       reactionSlots: "single",

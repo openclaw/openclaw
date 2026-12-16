@@ -263,7 +263,7 @@ it("threads resolved cfg through alias + target normalization in outbound dispat
 });
 
 describe("sendMessage replyToId threading", () => {
-  const setupThreadChatCapture = () => {
+  const setupThreadChatCapture = (threads?: boolean) => {
     const capturedCtx: Parameters<NonNullable<ChannelOutboundAdapter["sendText"]>>[0][] = [];
     registerPlugin(
       "threadchat",
@@ -275,10 +275,25 @@ describe("sendMessage replyToId threading", () => {
         },
       },
       [],
-      { label: "ThreadChat", capabilities: { chatTypes: ["direct", "channel"] } },
+      { label: "ThreadChat", capabilities: { chatTypes: ["direct", "channel"], threads } },
     );
     return capturedCtx;
   };
+
+  it("keeps ordinary quoted replies usable when thread delivery is unsupported",async()=>{
+    const sends=setupThreadChatCapture(false);
+    await expect(sendThreadMessage({threadId:"child"})).rejects.toThrow(/does not support thread delivery/);
+    await expect(sendDemoPoll({channel:"threadchat",threadId:"child",dryRun:true})).rejects.toThrow(/does not support thread delivery/);
+    await sendThreadMessage({replyToId:"message"});
+    expect(sends).toHaveLength(1);
+    expect(sends[0]?.replyToId).toBe("message");
+  });
+
+  it("rejects an empty thread ID before a send reaches the parent",async()=>{
+    const sends=setupThreadChatCapture(true);
+    await expect(sendThreadMessage({threadId:"  "})).rejects.toThrow(/nonempty string/);
+    expect(sends).toHaveLength(0);
+  });
 
   it.each([
     ["replyToId", "post123", "thread reply"],

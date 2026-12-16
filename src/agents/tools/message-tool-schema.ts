@@ -14,6 +14,7 @@ import {
 } from "../schema/typebox.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
 type MessageToolSchemaOptions = {
+  includeThreadId?: boolean;
   includeClawHub?: boolean;
   includePresentation: boolean;
   includeDeliveryPin: boolean;
@@ -168,7 +169,7 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
       ),
     ),
     replyTo: optionalStringSchema(),
-    threadId: optionalStringSchema(),
+    ...(options.includeThreadId === false ? {} : { threadId: optionalStringSchema() }),
     asVoice: optionalBooleanSchema("Send audio as a voice note; combines with voiceText."),
     voiceText: optionalStringSchema("Text to synthesize; message remains visible."),
     voiceProvider: optionalStringSchema("Per-send speech provider override."),
@@ -507,6 +508,7 @@ const messageToolSchemas = createCachedToolSchema({
   key: ({ actions, options }: { actions: readonly string[]; options: MessageToolSchemaOptions }) =>
     JSON.stringify([
       actions,
+      options.includeThreadId !== false,
       options.includeClawHub === true,
       options.includePresentation,
       options.includeDeliveryPin,

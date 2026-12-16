@@ -40,6 +40,7 @@ it("preserves canonical channel ordering and first-wins registration", () => {
   first.meta.order = 5;
   const prioritized = channel("zeta");
   prioritized.meta.order = 1;
+  prioritized.capabilities.threads = false;
   setActivePluginRegistry(
     registry(
       ["alpha", channel("alpha")],
@@ -56,6 +57,8 @@ it("preserves canonical channel ordering and first-wins registration", () => {
     listChannelPlugins().map((plugin) => plugin.id),
   );
   expect(prepared?.getChannel("duplicate")?.reconcilesUnknownSend).toBe(true);
+  expect(prepared?.getChannel("duplicate")?.acceptsThreadId).toBe(true);
+  expect(prepared?.getChannel("zeta")?.acceptsThreadId).toBe(false);
 });
 
 it("settles versioned catalogs per registry and retains them across root swaps", () => {

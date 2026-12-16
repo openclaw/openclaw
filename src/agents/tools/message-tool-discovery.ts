@@ -18,6 +18,7 @@ import {
   runMessageActionDiscoveryAsync,
 } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelMessageCapability } from "../../channels/plugins/message-capabilities.js";
+import { acceptsDeliveryThreadId } from "../../channels/plugins/thread-actions.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { isDashboardDiscordRead } from "../../channels/scheduled-discord-read.js";
 import { listRouteBindings } from "../../config/bindings.js";
@@ -595,8 +596,9 @@ function* buildMessageToolSchemaSteps(
   const includeDeliveryPin = yield* resolveIncludeCapabilitySteps(params, "delivery-pin");
   const includeBestEffort = resolveIncludeBestEffort(params);
   const schemaActions = actions.length > 0 ? actions : ["send"];
+  const channels = resolveMessageToolDiscoveryChannels(params);
   const extraProperties = yield* resolveChannelMessageToolSchemaPropertiesSteps({
-    channels: resolveMessageToolDiscoveryChannels(params),
+    channels,
     advertisedActions: schemaActions,
     ...buildMessageActionDiscoveryInput(
       params,
@@ -608,6 +610,9 @@ function* buildMessageToolSchemaSteps(
       : undefined,
   });
   return buildMessageToolSchemaFromActions(schemaActions, {
+    includeThreadId: channels.length === 0 || channels.some((entry) =>
+      "capabilities" in entry ? acceptsDeliveryThreadId(entry) : entry.acceptsThreadId !== false,
+    ),
     includeClawHub:
       normalizeMessageChannel(params.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL,
     includePresentation,
@@ -653,12 +658,12 @@ export function resolveAgentAccountId(value?: string): string | undefined {
   return trimmed ? normalizeAccountId(trimmed) : undefined;
 }
 
-export function buildMessageToolDescription(actions: string[] | undefined): string {
+export function buildMessageToolDescription(actions: string[] | undefined, includeThreadId = true): string {
   const baseDescription = "Send/manage channel messages.";
   if (actions && actions.length > 0) {
     const sortedActions = sortUniqueStrings(actions);
     const description = `${baseDescription} Supports actions: ${sortedActions.join(", ")}.`;
-    return sortedActions.includes("read")
+    return includeThreadId && sortedActions.includes("read")
       ? `${description} Missing thread context: action="read" + threadId.`
       : description;
   }

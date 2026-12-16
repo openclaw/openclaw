@@ -114,6 +114,26 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it.each([false,true])("rejects explicit threads for a flat channel before dispatch (preview=%s)",async (dryRun)=>{
+    const channel="flatchat";
+    const handleAction=vi.fn(async()=>jsonResult({ok:true}));
+    setTestPlugin(createActionPlugin(channel,{
+      actions:["send","poll","upload-file"],
+      capabilities:{chatTypes:["direct"],threads:false},
+      handleAction,
+    }),channel);
+    for (const action of ["send","poll","upload-file"] as const) {
+      await expect(runMessageAction({
+        cfg:createEnabledMessageActionConfig(channel),
+        action,
+        dryRun,
+        gateway:{clientName:"cli",mode:"cli"},
+        params:{channel,target:"chat",thread_id:"8",message:"hello"},
+      })).rejects.toThrow(/does not support thread delivery/);
+    }
+    expectUncalled(handleAction,mocks.callGatewayLeastPrivilege,mocks.callGateway);
+  });
+
   it("requests an authorized scoped page and acknowledges only a displayed thread notice", async () => {
     const channel = "gatewaychat";
     const plugin = createActionPlugin(channel, {

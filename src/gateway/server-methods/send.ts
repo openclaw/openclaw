@@ -19,6 +19,7 @@ import {
   dispatchChannelMessageAction,
   isFencedProviderReadAction,
 } from "../../channels/plugins/message-action-dispatch.js";
+import { deliveryThreadIssue } from "../../channels/plugins/thread-actions.js";
 import { resolveChannelThreadAddressing } from "../../channels/thread-addressing.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { createOutboundSendDeps } from "../../cli/deps.js";
@@ -477,6 +478,11 @@ export const sendHandlers: GatewayRequestHandlers = {
         const plugin = resolveOutboundChannelPlugin({ channel, cfg });
         if (!plugin) {
           respondError(respond, ErrorCodes.INVALID_REQUEST, `unsupported channel: ${channel}`);
+          return undefined;
+        }
+        const issue = deliveryThreadIssue(plugin, request.threadId);
+        if (issue) {
+          respondError(respond, ErrorCodes.INVALID_REQUEST, issue);
           return undefined;
         }
         return { cfg, channel, plugin };

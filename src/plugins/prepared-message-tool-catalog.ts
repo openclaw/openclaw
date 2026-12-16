@@ -1,5 +1,6 @@
 import { createConfiguredMessageToolDiscoveryAdapter } from "../channels/plugins/outbound-message-tool-discovery.js";
 import { listLoadedChannelPluginsForRegistry } from "../channels/plugins/registry-loaded.js";
+import { acceptsDeliveryThreadId } from "../channels/plugins/thread-actions.js";
 import type { ChannelMessageActionAdapter } from "../channels/plugins/types.core.js";
 import type { PluginRegistry } from "./registry-types.js";
 import {
@@ -12,6 +13,7 @@ type PreparedMessageToolCatalogEntry = Readonly<{
   actions?: ChannelMessageActionAdapter;
   outboundDiscovery?: ChannelMessageActionAdapter;
   reconcilesUnknownSend: boolean;
+  acceptsThreadId?: boolean;
 }>;
 
 export type PreparedMessageToolCatalog = Readonly<{
@@ -47,6 +49,7 @@ export function settlePreparedMessageToolCatalog(
   }
   const channels = listLoadedChannelPluginsForRegistry(registry).map((plugin) => ({
     id: plugin.id,
+    acceptsThreadId: acceptsDeliveryThreadId(plugin),
     actions: plugin.actions,
     outboundDiscovery: createConfiguredMessageToolDiscoveryAdapter(plugin),
     reconcilesUnknownSend:

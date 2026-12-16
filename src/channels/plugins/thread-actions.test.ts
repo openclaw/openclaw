@@ -1,8 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "./types.plugin.js";
-import { resolveCliThreadAction, resolveThreadActions } from "./thread-actions.js";
+import { deliveryThreadIssue,resolveCliThreadAction, resolveThreadActions } from "./thread-actions.js";
 
 describe("channel thread operations", () => {
+  it("requires a message ID for native replies and preserves unthreaded sends",()=>{
+    const plugin = {
+      id:"native",
+      capabilities:{chatTypes:["direct"],threads:true},
+      threading:{operations:{reply:{action:"reply",resolveTarget:({target,threadId})=>({target,messageId:threadId})}}},
+    } satisfies Parameters<typeof deliveryThreadIssue>[0];
+    expect(deliveryThreadIssue(plugin,"root")).toMatch(/native reply/);
+    expect(deliveryThreadIssue(plugin,null)).toBeUndefined();
+    expect(deliveryThreadIssue(plugin,undefined)).toBeUndefined();
+  });
   const resolveTarget = ({target,threadId}:{target:string;threadId?:string})=>{
     if(!threadId) {
       throw new Error("This channel requires a root message ID.");

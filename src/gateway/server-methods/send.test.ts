@@ -1176,6 +1176,14 @@ describe("gateway send conversation ownership", () => {
       ]);
     });
 
+    it("rejects a thread on a flat channel before preparing a Gateway delivery",async()=>{
+      plugin.capabilities.threads=false;
+      const response=await expectRejectedSend({channel:"twitch",threadId:"child"},"does not support thread delivery");
+      expect(response[2]?.code).toBe(ErrorCodes.INVALID_REQUEST);
+      expect(mocks.resolveOutboundTarget).not.toHaveBeenCalled();
+      expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+    });
+
     it.each(["sendText", "sendPayload"] as const)(
       "routes the account default through one canonical gateway send with %s",
       async (sendMethod) => {

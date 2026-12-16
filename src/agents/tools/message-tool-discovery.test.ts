@@ -225,6 +225,20 @@ describe("session-derived message destinations", () => {
 });
 
 describe("message tool discovery cache stability", () => {
+  it("shows threadId only for bindings that can use it and separates the cached schemas", () => {
+    const flat = { ...channel("flat", ["read", "send"]), acceptsThreadId: false };
+    const root = { ...channel("topic", ["read", "send"]), acceptsThreadId: true };
+    const fields = (channels: DiscoveryChannel[]) => discover({
+      cfg: {},
+      preparedMessageToolCatalog: catalog(channels),
+    }).properties;
+    expect(fields([flat])).not.toHaveProperty("threadId");
+    expect(fields([root,flat])).toHaveProperty("threadId");
+    expect(fields([flat])).not.toHaveProperty("threadId");
+    expect(fields([channel("external",["send"])])).toHaveProperty("threadId");
+    expect(buildMessageToolDescription(["read"],false)).not.toContain("threadId");
+  });
+
   it("limits actions and fields to the session's channel bindings with stable bytes", async () => {
     const channels = [
       channel("qa-primary", ["send", "react"], {

@@ -35,6 +35,27 @@ export type ChannelThreadOperations = Omit<ChannelThreadActions, "reply"> & {
 const operationNames = Object.keys(threadCommands) as ThreadOperation[];
 const commandNames = new Set<string>(Object.values(threadCommands));
 
+type DeliveryChannel = Pick<ChannelPlugin, "id" | "capabilities" | "threading">;
+
+export function acceptsDeliveryThreadId(plugin: DeliveryChannel): boolean {
+  return plugin.capabilities.threads !== false && plugin.threading?.operations?.reply?.action !== "reply";
+}
+
+export function deliveryThreadIssue(plugin: DeliveryChannel, threadId: unknown): string | undefined {
+  if (threadId == null) {
+    return undefined;
+  }
+  if (!acceptsDeliveryThreadId(plugin)) {
+    return plugin.threading?.operations?.reply?.action === "reply"
+      ? `Use a native reply with a message ID on ${plugin.id} instead of sending with threadId.`
+      : `Channel ${plugin.id} does not support thread delivery. Remove threadId to send to the conversation.`;
+  }
+  if (!(typeof threadId === "string" && threadId.trim()) && !Number.isSafeInteger(threadId)) {
+    return "Pass threadId as a nonempty string or safe integer.";
+  }
+  return undefined;
+}
+
 export function isCliThreadAction(action: string): action is CliThreadAction {
   return commandNames.has(action);
 }

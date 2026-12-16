@@ -14,6 +14,7 @@ import {
   type SerializedDurableMessagePayloadOutcome,
 } from "../../channels/message/runtime.js";
 import type { DurableMessageSendIntent } from "../../channels/message/types.js";
+import { deliveryThreadIssue } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelPollResult } from "../../channels/plugins/types.public.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
@@ -276,33 +277,25 @@ async function resolveDirectMessageTarget(
   return target;
 }
 
-async function resolveSendChannel(
-  params: Pick<
-    MessageSendParams,
-    "channel" | "preparedPlugin" | "gateway" | "gatewayOwnedDelivery" | "dryRun"
-  >,
-  cfg: OpenClawConfig,
-) {
-  const plugin = params.preparedPlugin;
+async function resolveSendChannel(params: MessageSendParams | MessagePollParams, cfg: OpenClawConfig) {
+  let plugin = params.preparedPlugin;
   const channel = plugin?.id ?? normalizeMessageChannel(params.channel);
   const disabled = channel && channelDisabledReason(cfg, channel);
   if (channel && disabled) {
-    if (!params.gatewayOwnedDelivery && !params.dryRun) {
-      const adapter =
-        plugin ?? resolveOutboundChannelPlugin({ channel, cfg, allowBootstrap: false });
-      if (
-        adapter?.outbound?.deliveryMode === "gateway" &&
-        (await hasExplicitMessageGateway(params.gateway))
-      ) {
-        return { channel: adapter.id, plugin: adapter };
-      }
+    if (params.gatewayOwnedDelivery || params.dryRun) {
+      throw new Error(disabled);
     }
-    throw new Error(disabled);
+    plugin ??= resolveOutboundChannelPlugin({ channel, cfg, allowBootstrap: false });
+    if (plugin?.outbound?.deliveryMode !== "gateway" || !(await hasExplicitMessageGateway(params.gateway))) {
+      throw new Error(disabled);
+    }
   }
-  if (!plugin) {
-    return resolveMessageChannelSelection({ cfg, channel: params.channel });
+  const selected = plugin ? {channel: plugin.id,plugin} : await resolveMessageChannelSelection({ cfg, channel: params.channel });
+  const issue = deliveryThreadIssue(selected.plugin, params.threadId);
+  if (issue) {
+    throw new Error(issue);
   }
-  return { channel: plugin.id, plugin };
+  return selected;
 }
 
 export async function sendMessage(params: MessageSendParams): Promise<MessageSendResult> {
