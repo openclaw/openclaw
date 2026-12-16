@@ -53,7 +53,12 @@ export const outputLimitScenarios = [
 ];
 
 export type TransportDropScenario = {
-  boundaryMaintenance?: { runId: string; sessionKey: string; error: Error };
+  run?: { runId: string; sessionKey: string };
+  contextRecoveryState?: ReturnType<typeof createEmbeddedRunContextRecoveryState>;
+  boundaryMaintenance?: {
+    error: Error;
+    messages: EmbeddedRunAttemptWithReceiptEvidence["messagesSnapshot"];
+  };
   continueFromCurrentTranscript?: Awaited<
     ReturnType<typeof createEmbeddedRunSessionPromptState>
   >["continueFromCurrentTranscript"];
@@ -110,7 +115,10 @@ export const disabledCompactionRuntime = {
 
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
   const toolName = scenario.replaySafe ? "read" : "exec";
-  const toolCalls = scenario.noTools ? [] : ["call_1", "call_2"];
+  const toolCalls =
+    scenario.boundaryMaintenance?.messages.flatMap((message) =>
+      message.role === "toolResult" ? [message.toolCallId] : [],
+    ) ?? (scenario.noTools ? [] : ["call_1", "call_2"]);
   const toolAssistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
     content: toolCalls.map((id) => ({
@@ -172,7 +180,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     assistantTexts: scenario.assistantTexts ?? (scenario.preToolText ? [scenario.preToolText] : []),
     toolMediaUrls: scenario.toolMediaUrls,
     sourceReplyDelivered: scenario.sourceReplyDelivered,
-    messagesSnapshot,
+    messagesSnapshot: scenario.boundaryMaintenance?.messages ?? messagesSnapshot,
     toolMetas: toolCalls.map((toolCallId) => ({
       toolCallId,
       toolName,
@@ -213,7 +221,8 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   });
   const markOwnedTranscriptRetry = vi.fn();
   const continueFromCurrentTranscript = vi.fn(scenario.continueFromCurrentTranscript);
-  const contextRecoveryState = createEmbeddedRunContextRecoveryState();
+  const contextRecoveryState =
+    scenario.contextRecoveryState ?? createEmbeddedRunContextRecoveryState();
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
     runInput: {
       runParams: {
@@ -260,8 +269,8 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
           sessionPersistence: "detached",
-          runId: scenario.boundaryMaintenance?.runId ?? "run:transport-drop",
-          sessionKey: scenario.boundaryMaintenance?.sessionKey,
+          runId: scenario.run?.runId ?? "run:transport-drop",
+          sessionKey: scenario.run?.sessionKey,
           onAgentEvent,
         },
         resolvedSessionKey: "agent:main:transport-drop",

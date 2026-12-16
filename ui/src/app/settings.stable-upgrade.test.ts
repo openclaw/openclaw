@@ -107,6 +107,35 @@ it("scopes microphone audio opt-in to one Gateway and profile and revokes old cl
   });
 });
 
+it("honors another tab's audio opt-out after an unrelated save fails", () => {
+  rememberProfileAppearanceIdentity(scope, "first");
+  setDictationAudioEnabled(true);
+  const clip = dictationAudioConsent();
+  expect(clip?.aborted).toBe(false);
+  const write = localStorage.setItem.bind(localStorage);
+  const blocked = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    if (key === settingsKey) {
+      throw new Error("Storage full");
+    }
+    write(key, value);
+  });
+  try {
+    patchSettings({ talkChimeStart: false });
+  } finally {
+    blocked.mockRestore();
+  }
+  write(
+    settingsKey,
+    JSON.stringify({ ...stableSettings, dictationAudioProfiles: ["profile:second"] }),
+  );
+  expect(dictationAudioConsent()).toBeUndefined();
+  expect(clip?.aborted).toBe(true);
+  patchSettings({ navWidth: 340 });
+  expect(JSON.parse(localStorage.getItem(settingsKey)!)).toMatchObject({
+    dictationAudioProfiles: ["profile:second"],
+  });
+});
+
 it("preserves stable browser settings without reviving retired navigation when settings change", () => {
   expect(loadSettings()).toMatchObject({
     themeMode: "light",

@@ -197,6 +197,7 @@ export function readSettingsForGateway(
     scoped = {
       ...scoped,
       ...cached.record,
+      dictationAudioProfiles: scoped?.dictationAudioProfiles,
       navigationByProfile: {
         ...scoped?.navigationByProfile,
         ...Object.fromEntries(

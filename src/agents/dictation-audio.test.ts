@@ -8,6 +8,7 @@ import {
   createOpenAIResponsesTransportStreamFn,
 } from "@openclaw/ai/transports";
 import type { StreamFn } from "@openclaw/llm-core";
+import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import "../llm/ai-transport-host.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
@@ -29,9 +30,11 @@ import {
   createSession,
 } from "./embedded-agent-runner/run/attempt-prompt-submit.test-support.js";
 import { recoverAfterTransportDrop } from "./embedded-agent-runner/run/attempt-recovery.test-support.js";
+import { createEmbeddedRunContextRecoveryState } from "./embedded-agent-runner/run/context-recovery-state.js";
 import { RequestBoundaryCompactedSignal } from "./embedded-agent-runner/run/request-boundary-signal.js";
 import { createEmbeddedRunSessionPromptState } from "./embedded-agent-runner/run/session-prompt-state.js";
 import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
+import { Agent } from "./runtime/index.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const turn = {
@@ -169,6 +172,14 @@ it.each(routes)(
           });
           expect(delivery.confirmed).toBe(true);
           expect(JSON.stringify(state)).not.toContain(turn.wavBase64);
+          const failure = await recoverAfterTransportDrop({
+            run: turn,
+            noTools: true,
+            replaySafe: true,
+          });
+          expect(failure.recovery.action).toBe("proceed");
+          expect(await failure.recover()).toEqual({ action: "proceed" });
+          expect(failure.continueFromCurrentTranscript).not.toHaveBeenCalled();
           expect(() => withDictationRequest(turn, model, "same transcript", send)).toThrow(
             /again as text/,
           );
@@ -190,23 +201,71 @@ it.each(routes)(
     );
   },
 );
-it("resumes a compacted dictation turn once and refuses recovery after dispatch", async () => {
+it("compacts before dictation and after a settled tool, then answers without replaying either", async () => {
   const requests: string[] = [];
   await withServer(
     async (req, res) => {
       requests.push(await text(req));
       res.writeHead(200, { "content-type": "text/event-stream" });
-      res.end(`data: ${JSON.stringify(routes[0].response)}\n\n`);
+      const response =
+        requests.length === 1
+          ? {
+              ...routes[1].response,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_1",
+                        type: "function",
+                        function: { name: "read", arguments: "{}" },
+                      },
+                    ],
+                  },
+                  finish_reason: "tool_calls",
+                },
+              ],
+            }
+          : routes[1].response;
+      res.end(`data: ${JSON.stringify(response)}\n\ndata: [DONE]\n\n`);
     },
     async (origin) => {
-      const { model, run } = fixture("openai-responses", origin + "/v1");
-      const { activeSession } = createSession();
-      const streamFn = routes[0].create();
-      activeSession.agent.streamFn = wrapStreamFnWithProviderPromptState({
-        streamFn,
-        state: {},
-        effectiveContextTokenBudget: 16000,
+      const { model, run } = fixture("openai-completions", origin + "/v1");
+      const streamFn = routes[1].create();
+      const execute = vi.fn(async () => ({
+        content: [{ type: "text" as const, text: "tool answer" }],
+        details: {},
+      }));
+      const agent = new Agent({
+        initialState: {
+          model,
+          tools: [
+            {
+              name: "read",
+              label: "read",
+              description: "read",
+              parameters: Type.Object({}),
+              execute,
+            },
+          ],
+        },
+        getApiKey: () => "fixture",
+        streamFn: wrapStreamFnWithProviderPromptState({
+          streamFn,
+          state: {},
+          effectiveContextTokenBudget: 16000,
+        }),
       });
+      const activeSession = {
+        ...createSession().activeSession,
+        agent,
+        get messages() {
+          return agent.state.messages;
+        },
+      };
       const input = createBaseInput();
       const message = {
         role: "user" as const,
@@ -215,7 +274,7 @@ it("resumes a compacted dictation turn once and refuses recovery after dispatch"
         idempotencyKey: turn.runId,
         __openclaw: { modelPromptProjection: { version: 1, text: input.transcriptPrompt } },
       };
-      activeSession.agent.state.messages = [message];
+      agent.state.messages = [{ role: "user", content: "old history", timestamp: 0 }, message];
       const recorder = createUserTurnTranscriptRecorder({ message, target: () => undefined });
       recorder.markRuntimePersisted(message);
       const attempt = {
@@ -242,46 +301,82 @@ it("resumes a compacted dictation turn once and refuses recovery after dispatch"
       await withDictationAudio(turn, async (delivery) => {
         const error = new RequestBoundaryCompactedSignal();
         const submit = async () => {
-          await prepareDictationRoute(run, "main", resolveAudioInputApi(streamFn), undefined);
+          const resumed = {
+            replayCurrentTranscript: session.activePrompt.replayCurrentTranscript,
+            skipPreparedUserTurnMessage: session.activePrompt.internal,
+          };
+          await prepareDictationRoute(
+            { ...run, ...resumed },
+            "main",
+            resolveAudioInputApi(streamFn),
+            undefined,
+          );
           await submitEmbeddedAttemptPrompt({
             ...input,
             activeSession,
-            attempt: {
-              ...attempt,
-              replayCurrentTranscript: session.activePrompt.replayCurrentTranscript,
-              skipPreparedUserTurnMessage: session.activePrompt.internal,
-            },
+            attempt: { ...attempt, ...resumed },
             compactBeforeRequest: async () => {
-              if (!session.activePrompt.replayCurrentTranscript) {
+              if (!resumed.replayCurrentTranscript) {
+                throw error;
+              }
+              if (agent.state.messages.at(-1)?.role === "toolResult" && !compacted) {
+                agent.state.messages = agent.state.messages.slice(1);
+                compacted = true;
                 throw error;
               }
             },
             promptActiveSession: async (_prompt, options) => {
               options?.preflightResult?.(true);
-              const stream = await activeSession.agent.streamFn(
-                model,
-                { messages: [message] },
-                { apiKey: "fixture" },
-              );
-              expect((await stream.result()).errorMessage).toBeUndefined();
+              await agent.continue();
             },
           });
         };
-        await expect(submit()).rejects.toBe(error);
+        let compacted = false;
+        const contextRecoveryState = createEmbeddedRunContextRecoveryState();
+        const recover = async () => {
+          expect(agent.state.messages.at(-1)).toMatchObject({
+            role: "assistant",
+            errorMessage: error.message,
+          });
+          agent.state.messages = agent.state.messages.slice(0, -1);
+          const result = await recoverAfterTransportDrop({
+            run: turn,
+            contextRecoveryState,
+            replaySafe: true,
+            boundaryMaintenance: { error, messages: [...agent.state.messages] },
+            continueFromCurrentTranscript: session.continueFromCurrentTranscript,
+          });
+          expect(result.recovery.action).toBe("retry");
+        };
+        await submit();
         expect(requests).toHaveLength(0);
-        const recovery = await recoverAfterTransportDrop({
-          noTools: true,
-          boundaryMaintenance: { runId: turn.runId, sessionKey: turn.sessionKey, error },
-          continueFromCurrentTranscript: session.continueFromCurrentTranscript,
-        });
-        expect(recovery.recovery.action).toBe("retry");
+        expect(delivery.confirmed).toBe(false);
+        await recover();
         await submit();
         expect(delivery.confirmed).toBe(true);
-        expect(await recovery.recover()).toEqual({ action: "proceed" });
-        expect(recovery.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+        expect(execute).toHaveBeenCalledOnce();
         expect(requests).toHaveLength(1);
-        expect(requests[0]).toContain(message.content);
+        expect(compacted).toBe(true);
+        await recover();
+        expect(agent.state.messages.at(-1)).toMatchObject({
+          role: "toolResult",
+          toolCallId: "call_1",
+        });
+        await submit();
+        expect(agent.state.messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: "ok" }],
+        });
+        expect(execute).toHaveBeenCalledOnce();
+        expect(requests).toHaveLength(2);
         expect(requests[0]?.split(turn.wavBase64)).toHaveLength(2);
+        expect(requests[0]).toContain("old history");
+        expect(requests[1]).not.toContain("old history");
+        expect(requests[1]).toContain("tool answer");
+        expect(requests[1]).not.toContain(turn.wavBase64);
+        await expect(
+          prepareDictationRoute(run, "main", resolveAudioInputApi(streamFn), undefined),
+        ).rejects.toThrow(/again as text/);
       });
     },
   );
@@ -429,6 +524,14 @@ it.each(["rejected", "interrupted", "rewritten"])(
           expect(result.stopReason).toBe("error");
           expect(result.errorMessage).not.toContain(turn.wavBase64);
           expect(delivery.confirmed).toBe(false);
+          const failure = await recoverAfterTransportDrop({
+            run: turn,
+            noTools: true,
+            assistant: result,
+          });
+          expect(failure.recovery.action).toBe("proceed");
+          expect(await failure.recover()).toEqual({ action: "proceed" });
+          expect(failure.continueFromCurrentTranscript).not.toHaveBeenCalled();
           expect(hits).toBe(scenario === "rewritten" ? 0 : 1);
         });
       },

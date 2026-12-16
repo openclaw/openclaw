@@ -4,6 +4,7 @@ import type { Model } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveEnabledDebugProxySettings } from "../proxy-capture/env.js";
+import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import type { resolveEffectiveAgentRuntime } from "./thinking-runtime.js";
@@ -11,9 +12,11 @@ import type { resolveEffectiveAgentRuntime } from "./thinking-runtime.js";
 type Selection = { provider: string; model: string; sessionKey: string };
 type Turn = Selection & { runId: string; wavBase64: string };
 type Run = { runId?: string; sessionKey?: string };
+type Attempt = Run &
+  Pick<EmbeddedRunAttemptParams, "replayCurrentTranscript" | "skipPreparedUserTurnMessage">;
 type Delivery = { confirmed: boolean };
 type Route = Pick<Model, "api" | "baseUrl" | "provider" | "id">;
-type Pending = Turn & { delivery: Delivery; route?: Route; started?: boolean };
+type Pending = Turn & { delivery: Delivery; route?: Route; phase?: "started" | "continuing" };
 const turns = new Map<string, Pending>();
 const request = new AsyncLocalStorage<{
   turn: Pending;
@@ -36,8 +39,40 @@ export function isDictationRun(run: Run) {
   return current(run) !== undefined;
 }
 
-export function hasStartedDictationRequest(run: Run) {
-  return current(run)?.started === true;
+export function allowDictationRecovery(run: Run, settledRunTools: boolean) {
+  const turn = current(run);
+  if (!turn?.phase) {
+    return true;
+  }
+  if (!turn.delivery.confirmed || !settledRunTools) {
+    return false;
+  }
+  turn.phase = "continuing";
+  return true;
+}
+
+function matchesRoute(route: Route | undefined, model: Model) {
+  return (
+    route &&
+    model.id === route.id &&
+    model.provider === route.provider &&
+    modelTransportRoutesPhysicallyMatch(route, model)
+  );
+}
+
+function pendingAudio(attempt: Attempt, model: Model) {
+  const turn = current(attempt);
+  if (!turn?.phase) {
+    return turn;
+  }
+  if (
+    turn.phase !== "continuing" ||
+    !(attempt.replayCurrentTranscript || attempt.skipPreparedUserTurnMessage) ||
+    !matchesRoute(turn.route, model)
+  ) {
+    unavailable();
+  }
+  return undefined;
 }
 
 export async function withDictationAudio<T>(
@@ -255,25 +290,24 @@ export function assertDictationSelection(
   const turn = current(run);
   if (
     turn &&
-    (turn.started || harness !== "openclaw" || turn.provider !== provider || turn.model !== model)
+    (turn.phase || harness !== "openclaw" || turn.provider !== provider || turn.model !== model)
   ) {
     unavailable();
   }
 }
 
 export async function prepareDictationRoute(
-  run: Run & { model: Model; config?: OpenClawConfig; thinkLevel?: string },
+  run: Attempt & { model: Model; config?: OpenClawConfig; thinkLevel?: string },
   agentId: string,
   audioInputApi: AudioInputApi | undefined,
   transport: unknown,
 ) {
-  const turn = current(run);
+  const turn = pendingAudio(run, run.model);
   if (!turn) {
     return;
   }
   const { entry } = await selectedEntry(run.config ?? {}, agentId, turn);
   if (
-    turn.started ||
     run.thinkLevel === "persistent" ||
     audioInputApi !== run.model.api ||
     !(await supportedRoute(run.config ?? {}, agentId, run.model, entry, transport))
@@ -285,26 +319,19 @@ export async function prepareDictationRoute(
 }
 
 export function withDictationRequest<T>(
-  run: Run,
+  run: Attempt,
   model: Model,
   transcript: string,
   send: () => T,
 ): T {
-  const turn = current(run);
+  const turn = pendingAudio(run, model);
   if (!turn) {
     return send();
   }
-  if (
-    !turn.route ||
-    !transcript.trim() ||
-    turn.started ||
-    model.id !== turn.route.id ||
-    model.provider !== turn.route.provider ||
-    !modelTransportRoutesPhysicallyMatch(turn.route, model)
-  ) {
+  if (!transcript.trim() || !matchesRoute(turn.route, model)) {
     unavailable();
   }
-  turn.started = true;
+  turn.phase = "started";
   return request.run({ turn, transcript: transcript.trim() }, send);
 }
 
