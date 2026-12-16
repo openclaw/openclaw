@@ -30,6 +30,7 @@ type EmbeddedToolLifecycleParams<T> = {
   toolCallId: string;
   parentToolCallId?: string;
   toolUsageId?: string;
+  coreTool?: boolean;
   args: unknown;
   replaySafe?: boolean;
   hideFromChannelProgress?: boolean;
@@ -98,6 +99,7 @@ export function createEmbeddedToolLifecycleRunner(
         endEvent,
         readSanitizedResult,
         toolParams.toolUsageId ?? null,
+        toolParams.coreTool,
       );
       const accepted = await record("activity", () =>
         toolParams.onTerminal?.({

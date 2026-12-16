@@ -212,7 +212,7 @@ export function createToolTerminalObserver(
         !mutatingAction &&
         (isDispatch
           ? dispatchedSkillRecoverable
-          : isRecoverableSkillToolName(observation.toolName));
+          : observation.coreTool === true && isRecoverableSkillToolName(observation.toolName));
       const terminalDiagnostic =
         observation.failure?.terminalDiagnostic ??
         (targetExecutionStarted ? readTimeoutDiagnostic(observation.result) : undefined);

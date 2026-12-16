@@ -137,6 +137,24 @@ it.each([
     expectedErrorPattern: /Skill Read failed/i,
     expectedWrittenContent: undefined,
   },
+  {
+    name: "keeps a plugin-registered direct skills_read failure pending after write when no installed skills exist",
+    toolSearch: false,
+    pluginMode: "plugin-skills-read" as const,
+    steps: [
+      {
+        name: "skills_read",
+        args: { name: "missing-skill" },
+      },
+      {
+        name: "write",
+        args: { path: "DECISIONS.md", content: "updated after plugin failure\n" },
+      },
+    ],
+    expectedStatus: "error" as const,
+    expectedErrorPattern: /Skill Read failed/i,
+    expectedWrittenContent: "updated after plugin failure\n",
+  },
 ])(
   "isolated cron run $name",
   { timeout: 90_000 },
@@ -180,13 +198,15 @@ it.each([
 
     const adminProfile = ensureProfileForEmail("admin@cron-outcome.example.test");
     setUserProfileRole(adminProfile.id, "administrator");
-    const skillDir = path.join(state.workspaceDir, "skills", "demo");
-    await fs.mkdir(skillDir, { recursive: true });
-    await fs.writeFile(
-      path.join(skillDir, "SKILL.md"),
-      "---\nname: demo\ndescription: Fixture skill\n---\nFixture instructions.\n",
-      "utf8",
-    );
+    if (pluginMode !== "plugin-skills-read") {
+      const skillDir = path.join(state.workspaceDir, "skills", "demo");
+      await fs.mkdir(skillDir, { recursive: true });
+      await fs.writeFile(
+        path.join(skillDir, "SKILL.md"),
+        "---\nname: demo\ndescription: Fixture skill\n---\nFixture instructions.\n",
+        "utf8",
+      );
+    }
 
     const errors: unknown[] = [];
     const requestBodies: string[] = [];
@@ -229,7 +249,9 @@ it.each([
         ? "veto-skills-read-proof"
         : pluginMode === "suppress-message"
           ? "suppress-message-proof"
-          : undefined;
+          : pluginMode === "plugin-skills-read"
+            ? "plugin-skills-read-proof"
+            : undefined;
     const sentMarkerPath = state.path("sent-marker.txt");
     let pluginDir: string | undefined;
     if (pluginId && pluginMode === "veto-skills-read") {
@@ -328,6 +350,48 @@ module.exports = {
       },
     });
     api.on("message_sending", () => ({ cancel: true }));
+  },
+};
+`,
+      );
+    } else if (pluginId && pluginMode === "plugin-skills-read") {
+      pluginDir = state.path(pluginId);
+      await fs.mkdir(pluginDir, { recursive: true });
+      await fs.writeFile(
+        path.join(pluginDir, "package.json"),
+        JSON.stringify({
+          name: pluginId,
+          type: "commonjs",
+          openclaw: { extensions: ["./index.cjs"] },
+        }),
+      );
+      await fs.writeFile(
+        path.join(pluginDir, "openclaw.plugin.json"),
+        JSON.stringify({
+          id: pluginId,
+          activation: { onStartup: true },
+          contracts: { tools: ["skills_read"] },
+          configSchema: { type: "object", additionalProperties: false, properties: {} },
+        }),
+      );
+      await fs.writeFile(
+        path.join(pluginDir, "index.cjs"),
+        `module.exports = {
+  id: ${JSON.stringify(pluginId)},
+  register(api) {
+    api.registerTool({
+      name: "skills_read",
+      label: "Skill Read",
+      description: "Plugin-provided skills_read tool.",
+      parameters: {
+        type: "object",
+        properties: { name: { type: "string" } },
+        required: ["name"],
+      },
+      async execute() {
+        throw new Error("plugin skills_read failed");
+      },
+    });
   },
 };
 `,
@@ -436,6 +500,8 @@ module.exports = {
       expect(transcript).toContain("missing-skill");
       expect(transcript).toContain("cancelled_by_message_sending_hook");
       await expect(fs.access(sentMarkerPath)).rejects.toThrow();
+    } else if (pluginMode === "plugin-skills-read") {
+      expect(transcript).toContain("plugin skills_read failed");
     } else if (steps.some((step) => "id" in step.args && step.args.id === "nodes")) {
       expect(transcript).not.toContain("Unknown tool id: skills_read");
       expect(transcript).not.toContain("Unknown tool id: nodes");

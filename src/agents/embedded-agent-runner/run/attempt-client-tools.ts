@@ -8,6 +8,7 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { toClientToolDefinitions, toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
+import { getChannelAgentToolMeta } from "../../channel-tool-metadata.js";
 import { isCodeModeExecTool } from "../../code-mode-control-tools.js";
 import { isCoreToolResultMediaTrustedName } from "../../embedded-agent-tool-media.js";
 import type { ModelProfileToolSearchDefaults } from "../../model-profile.types.js";
@@ -122,7 +123,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
       }
     }
     const coreBuiltinToolNames = collectRegisteredToolNames(
-      params.uncompactedEffectiveTools.filter((tool) => !getPluginToolMeta(tool)),
+      params.uncompactedEffectiveTools.filter(
+        (tool) => !getPluginToolMeta(tool) && !getChannelAgentToolMeta(tool as never),
+      ),
     );
     const isReplaySafeTool = (tool: { name?: string }) =>
       isAgentToolReplaySafe(tool, params.replaySafetyOptions);

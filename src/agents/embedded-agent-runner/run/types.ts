@@ -184,6 +184,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
     ownerMutation?: {
       ownerKey: string;
     };
+    coreTool?: boolean;
   }) => {
     lastToolError?: ToolErrorSummary;
     executionStarted: boolean;

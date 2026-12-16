@@ -137,7 +137,7 @@ function formatDynamicToolTimeoutDetails(params: {
 type DynamicToolCallExecutionParams = {
   call: CodexDynamicToolCallParams;
   toolBridge: Pick<CodexDynamicToolBridge, "handleToolCall" | "consumeToolExecutionSnapshot"> &
-    Partial<Pick<CodexDynamicToolBridge, "sideEffectOwnerKeyForTool">>;
+    Partial<Pick<CodexDynamicToolBridge, "sideEffectOwnerKeyForTool" | "isCoreTool">>;
   signal: AbortSignal;
   timeoutMs: number | null;
   toolMeta?: string;
@@ -159,6 +159,7 @@ export async function handleDynamicToolCallWithTimeout(
         params.call.callId,
       );
       const ownerKey = params.toolBridge.sideEffectOwnerKeyForTool?.(params.call.tool);
+      const coreTool = params.toolBridge.isCoreTool?.(params.call.tool) === true;
       const observedExecutionStarted =
         executionSnapshot?.executionStarted ??
         (conservativeRaceResponses.has(response) ? undefined : response.executionStarted);
@@ -175,6 +176,7 @@ export async function handleDynamicToolCallWithTimeout(
           params.call.arguments,
         ...(params.toolMeta ? { meta: params.toolMeta } : {}),
         ...(ownerKey ? { ownerMutation: { ownerKey } } : {}),
+        ...(coreTool ? { coreTool: true } : {}),
         replaySafe: ownerKey ? false : response.replaySafe,
         ...(observedExecutionStarted !== undefined
           ? { executionStarted: observedExecutionStarted }

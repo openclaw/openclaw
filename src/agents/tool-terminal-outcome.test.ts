@@ -812,13 +812,14 @@ describe("tool terminal outcome observer", () => {
   });
 
   it.each(["skills_read", "skills_search"] as const)(
-    "recovers a failed %s call once a subsequent executed tool succeeds",
+    "recovers a failed native %s call once a subsequent executed tool succeeds",
     (toolName) => {
       const observe = createToolTerminalObserver(`run-${toolName}-recovery`);
       const first = observe(
         failed(toolName, "Skill not in catalog; do not retry skills_read for it.", {
           arguments: { name: "missing-skill" },
           executionStarted: true,
+          coreTool: true,
         }),
       );
       expect(first.lastToolError).toMatchObject({ toolName, executionStarted: true });
@@ -832,6 +833,110 @@ describe("tool terminal outcome observer", () => {
       });
       expect(recovered.lastToolError).toBeUndefined();
       expect(buildPayloads({ lastToolError: recovered.lastToolError })).toEqual([]);
+    },
+  );
+
+  it.each(["skills_read", "skills_search"] as const)(
+    "retains a failed non-core direct %s call after a subsequent write",
+    (toolName) => {
+      const observe = createToolTerminalObserver(`run-plugin-${toolName}-retained`);
+      const first = observe(
+        failed(toolName, "Plugin skills_read failed.", {
+          arguments: { name: "missing-skill" },
+          executionStarted: true,
+        }),
+      );
+      expect(first.lastToolError).toMatchObject({ toolName, executionStarted: true });
+
+      const afterWrite = observe({
+        toolName: "write",
+        arguments: { path: "DECISIONS.md", content: "updated" },
+        executionStarted: true,
+        outcome: "success",
+      });
+      expect(afterWrite.lastToolError).toEqual(first.lastToolError);
+      const payloads = buildPayloads({
+        isCronTrigger: true,
+        assistantTexts: ["NO_REPLY"],
+        lastToolError: afterWrite.lastToolError,
+      });
+      expect(payloads).toHaveLength(1);
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      label: "retains a plugin-origin direct skills_read failure",
+      coreBuiltinToolNames: new Set(["write"]),
+      expectRetained: true,
+    },
+    {
+      label: "clears a registered native direct skills_read failure",
+      coreBuiltinToolNames: new Set(["skills_read", "write"]),
+      expectRetained: false,
+    },
+  ])(
+    "$label through subscribeEmbeddedAgentSession based on coreBuiltinToolNames",
+    async ({ coreBuiltinToolNames, expectRetained }) => {
+      const runId = `run-direct-origin-${expectRetained ? "plugin" : "core"}`;
+      const { subscription, emit } = createSubscribedSessionHarness({
+        runId,
+        sessionKey: "agent:main:cron:direct-origin-proof",
+        coreBuiltinToolNames,
+      });
+      const turns: Array<Array<Record<string, unknown>>> = [
+        [makeToolCall("call_skill", "skills_read", { name: "missing-skill" })],
+        [makeToolCall("call_write", "write", { path: "DECISIONS.md", content: "updated" })],
+        [{ type: "text" as const, text: "NO_REPLY" }],
+      ];
+      const agent = new Agent({
+        initialState: {
+          model: steeringModel,
+          tools: [
+            {
+              name: "skills_read",
+              label: "Skill Read",
+              description: "Direct skills_read tool.",
+              parameters: Type.Object({ name: Type.String() }),
+              execute: async () => {
+                throw new Error("skills_read lookup failed");
+              },
+            },
+            {
+              name: "write",
+              label: "Write",
+              description: "Write a file.",
+              parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+              execute: async () => jsonResult({ ok: true }),
+            },
+          ],
+        },
+        streamFn: () => responseStream(turns.shift() ?? []),
+      });
+      const unsubscribe = agent.subscribe(emit);
+      try {
+        await agent.prompt("Attempt direct skills_read then write.");
+        await subscription.waitForPendingEvents();
+        if (expectRetained) {
+          expect(subscription.getLastToolError()).toMatchObject({
+            toolName: "skills_read",
+            executionStarted: true,
+          });
+        } else {
+          expect(subscription.getLastToolError()).toBeUndefined();
+        }
+        const payloads = buildPayloads({
+          isCronTrigger: true,
+          assistantTexts: subscription.assistantTexts,
+          lastAssistant: subscription.getCurrentAttemptAssistant(),
+          lastToolError: subscription.getLastToolError(),
+        });
+        expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(expectRetained);
+      } finally {
+        unsubscribe();
+        subscription.unsubscribe();
+      }
     },
   );
 
@@ -921,6 +1026,7 @@ describe("tool terminal outcome observer", () => {
       failed("skills_read", 'Skill "missing-skill" is not available.', {
         arguments: { name: "missing-skill" },
         executionStarted: true,
+        coreTool: true,
       }),
     );
     expect(afterSkillFailure.lastToolError).toEqual(cancellation.lastToolError);
@@ -1345,6 +1451,7 @@ describe("tool terminal outcome observer", () => {
       failed("skills_read", 'Skill "missing-skill" was not found.', {
         arguments: { name: "missing-skill" },
         executionStarted: true,
+        coreTool: true,
       }),
     );
     expect(first.lastToolError).toMatchObject({
