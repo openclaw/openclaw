@@ -106,7 +106,6 @@ export function evaluatePluginSdkShippedSurface(
     records
       .filter(
         (record) =>
-          // A pending date schedules owner review, including when the record covers a whole subpath.
           (record.status === "deprecated" || record.status === "removed") &&
           record.removeAfter !== undefined &&
           isUtcDate(record.removeAfter) &&
