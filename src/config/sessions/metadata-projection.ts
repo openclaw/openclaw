@@ -252,6 +252,8 @@ export function projectSessionMetaPatch(params: {
   const clientPatch = clientCapabilities !== undefined ? { clientCapabilities } : null;
   const title = params.prepared.privateThreadTitle;
   let metadataPatch: Partial<SessionEntry> | null = clientPatch;
+  let sourceDelivery = params.existing?.delivery;
+  let titleOnly = false;
   if (title && !internalTurn) {
     const matches = title.route === sessionThreadTitleRoute(params.existing);
     if (title.matchExisting && (!title.route || !matches)) {
@@ -264,10 +266,9 @@ export function projectSessionMetaPatch(params: {
         title.source === "explicit" ||
         (title.source === undefined && prior.topicNameSource !== "explicit"));
     if (replace || (!matches && params.existing?.topicName)) {
-      const delivery = deliveryWithoutMirroredTitle(params.existing);
+      sourceDelivery = deliveryWithoutMirroredTitle(params.existing);
       metadataPatch = {
         ...clientPatch,
-        ...(delivery !== params.existing?.delivery ? { delivery } : {}),
         ...(params.existing?.topicName && params.existing.displayName === params.existing.topicName
           ? { displayName: title.name }
           : {}),
@@ -280,19 +281,16 @@ export function projectSessionMetaPatch(params: {
               (prior?.topicName === title.name ? prior?.topicNameSource : undefined)),
       };
     }
-    if (
-      title.matchExisting &&
-      title.route !== sessionThreadTitleRoute({ delivery: params.existing?.delivery })
-    ) {
-      return metadataPatch;
-    }
+    titleOnly =
+      title.matchExisting === true &&
+      title.route !== sessionThreadTitleRoute({ delivery: sourceDelivery });
   }
-  if (!groupPatch && !origin) {
-    return metadataPatch;
+  if (titleOnly || (!groupPatch && !origin)) {
+    return sourceDelivery === params.existing?.delivery
+      ? metadataPatch
+      : { ...metadataPatch, delivery: sourceDelivery };
   }
-  const existingOrigin = sessionDeliveryOrigin(
-    metadataPatch?.delivery ? metadataPatch : params.existing,
-  );
+  const existingOrigin = sessionDeliveryOrigin({ delivery: sourceDelivery });
   const nextProvider = origin?.provider;
   const nextOwnsExternalRoute = Boolean(
     nextProvider &&
