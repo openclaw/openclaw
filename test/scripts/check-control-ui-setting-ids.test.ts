@@ -1,12 +1,36 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkSettingIds } from "../../scripts/check-control-ui-setting-ids.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
+const observedBatches = vi.hoisted((): { current: string[][] | undefined } => ({
+  current: undefined,
+}));
+vi.mock("../../scripts/lib/native-typescript.mts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../scripts/lib/native-typescript.mts")>();
+  return {
+    ...actual,
+    createNativeTypeScriptParser: (
+      ...args: Parameters<typeof actual.createNativeTypeScriptParser>
+    ) => {
+      const parser = actual.createNativeTypeScriptParser(...args);
+      const parse = parser.parseSourceFiles;
+      parser.parseSourceFiles = (sources) => {
+        observedBatches.current?.push(sources.map(({ fileName }) => fileName));
+        return parse(sources);
+      };
+      return parser;
+    },
+  };
+});
+
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => {
+  observedBatches.current = undefined;
+});
 const PAGE = "ui/src/pages/search/search-page.tsx";
 const list = {
   pages: [
@@ -75,6 +99,31 @@ function pluginFixture(view: string) {
 }
 
 describe("check-control-ui-setting-ids", () => {
+  it("bounds parser batches and detects duplicate IDs across them", () => {
+    const files = Array.from(
+      { length: 35 },
+      (_, index) => `ui/src/pages/search/batch-${String(index).padStart(2, "0")}.tsx`,
+    );
+    const root = fixture(
+      NAMED,
+      Object.fromEntries(files.map((file) => [file, "export const Row = <SettingsRow info />;"])),
+    );
+    observedBatches.current = [];
+    expect(checkSettingIds(root, { list })).toEqual([]);
+    expect(observedBatches.current.map((batch) => batch.length)).toEqual([32, 4]);
+    expect(observedBatches.current.flat()).toEqual([...files, PAGE]);
+
+    fs.writeFileSync(
+      path.join(root, files[0]!),
+      'export const Row = <SettingsRow setting="tools.web.search.provider" />;',
+    );
+    observedBatches.current = [];
+    expect(checkSettingIds(root, { list })).toEqual([
+      `Setting ID tools.web.search.provider is drawn more than once: ${files[0]}:1, ${PAGE}:3`,
+    ]);
+    expect(observedBatches.current.flat()).toEqual([...files, PAGE]);
+  });
+
   it("accepts rows that name a listed setting or say they are not one", () => {
     expect(checkSettingIds(fixture(NAMED), { list })).toEqual([]);
   });

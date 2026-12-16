@@ -181,65 +181,67 @@ export function checkSettingIds(
     )
     .map(([fileName, text]) => ({ fileName, text }));
   using parser = createNativeTypeScriptParser({ cwd: root });
-  for (const tree of parser.parseSourceFiles(files)) {
-    const file = path.relative(root, tree.fileName).split(path.sep).join("/");
-    const plugin = pluginOf(file);
-    const scoped = plugin !== undefined || isSettingsSource(file);
-    const where = (node: ts.Node) =>
-      `${file}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1}`;
-    const refer = (id: string, node: ts.Node) => {
-      const places = references.get(id) ?? [];
-      places.push({ file, at: where(node), plugin });
-      references.set(id, places);
-    };
-    const imported = new Map<string, string>();
-    for (const statement of tree.statements) {
-      const bindings = ts.isImportDeclaration(statement)
-        ? statement.importClause?.namedBindings
-        : undefined;
-      if (bindings && ts.isNamedImports(bindings)) {
-        for (const binding of bindings.elements) {
-          imported.set(binding.name.text, (binding.propertyName ?? binding.name).text);
-        }
-      }
-    }
-    const visit = (node: ts.Node): void => {
-      if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-        const local = node.tagName.getText(tree);
-        const tag = imported.get(local) ?? local;
-        const attributes = new Map<string, ts.JsxAttribute>();
-        for (const attribute of node.attributes.properties) {
-          if (ts.isJsxAttribute(attribute)) {
-            attributes.set(attribute.name.getText(tree), attribute);
+  for (let offset = 0; offset < files.length; offset += 32) {
+    for (const tree of parser.parseSourceFiles(files.slice(offset, offset + 32))) {
+      const file = path.relative(root, tree.fileName).split(path.sep).join("/");
+      const plugin = pluginOf(file);
+      const scoped = plugin !== undefined || isSettingsSource(file);
+      const where = (node: ts.Node) =>
+        `${file}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1}`;
+      const refer = (id: string, node: ts.Node) => {
+        const places = references.get(id) ?? [];
+        places.push({ file, at: where(node), plugin });
+        references.set(id, places);
+      };
+      const imported = new Map<string, string>();
+      for (const statement of tree.statements) {
+        const bindings = ts.isImportDeclaration(statement)
+          ? statement.importClause?.namedBindings
+          : undefined;
+        if (bindings && ts.isNamedImports(bindings)) {
+          for (const binding of bindings.elements) {
+            imported.set(binding.name.text, (binding.propertyName ?? binding.name).text);
           }
         }
-        const named = SELF_NAMED_ROWS[tag];
-        const settings = named
-          ? settingLiterals(attributes.get("preference")?.initializer).map(named)
-          : settingLiterals(attributes.get("setting")?.initializer);
-        const raw = /^[a-z]/u.test(tag) && hasRowClass(attributes.get("class")?.initializer);
-        if (raw) {
-          settings.push(...settingLiterals(attributes.get("id")?.initializer));
-        }
-        for (const setting of settings) {
-          refer(setting, node);
-        }
-        const identified = raw
-          ? attributes.has("id") || attributes.has("data-settings-info")
-          : named
-            ? true
-            : attributes.has("setting") || attributes.has("info");
-        if (scoped && (raw || ROW_COMPONENTS.has(tag)) && !identified) {
-          const problems = unnamed.get(file) ?? [];
-          problems.push(
-            `${where(node)}: <${tag}> has no setting ID. ${guidance(plugin ? `${plugin.manifest} controlUi.settingsViews[].settings` : CORE_LIST)}`,
-          );
-          unnamed.set(file, problems);
-        }
       }
-      node.forEachChild(visit);
-    };
-    visit(tree);
+      const visit = (node: ts.Node): void => {
+        if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+          const local = node.tagName.getText(tree);
+          const tag = imported.get(local) ?? local;
+          const attributes = new Map<string, ts.JsxAttribute>();
+          for (const attribute of node.attributes.properties) {
+            if (ts.isJsxAttribute(attribute)) {
+              attributes.set(attribute.name.getText(tree), attribute);
+            }
+          }
+          const named = SELF_NAMED_ROWS[tag];
+          const settings = named
+            ? settingLiterals(attributes.get("preference")?.initializer).map(named)
+            : settingLiterals(attributes.get("setting")?.initializer);
+          const raw = /^[a-z]/u.test(tag) && hasRowClass(attributes.get("class")?.initializer);
+          if (raw) {
+            settings.push(...settingLiterals(attributes.get("id")?.initializer));
+          }
+          for (const setting of settings) {
+            refer(setting, node);
+          }
+          const identified = raw
+            ? attributes.has("id") || attributes.has("data-settings-info")
+            : named
+              ? true
+              : attributes.has("setting") || attributes.has("info");
+          if (scoped && (raw || ROW_COMPONENTS.has(tag)) && !identified) {
+            const problems = unnamed.get(file) ?? [];
+            problems.push(
+              `${where(node)}: <${tag}> has no setting ID. ${guidance(plugin ? `${plugin.manifest} controlUi.settingsViews[].settings` : CORE_LIST)}`,
+            );
+            unnamed.set(file, problems);
+          }
+        }
+        node.forEachChild(visit);
+      };
+      visit(tree);
+    }
   }
 
   for (const [id, all] of references) {
