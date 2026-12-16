@@ -582,6 +582,7 @@ describe("warm text compaction at the request boundary", () => {
     ["openai-completions", "local", 1_200, 3_000, undefined, 0],
     ["openai-completions", "local", 1_200, undefined, undefined, 0],
     ["openai-completions", "local", 1_200, undefined, undefined, 0, { provider: "lmstudio" }],
+    ["openai-completions", "system", 1_024, undefined, undefined, 0, { provider: "apple-fm" }],
     ["openai-completions", "local", 1_200, undefined, undefined, 1, { nativeLimit: 3_000 }],
     ["openai-responses", "local", 3_000, undefined, undefined, 1],
     ["openai-responses", "local", 1_200, undefined, undefined, 0],
@@ -1053,6 +1054,8 @@ describe("warm text compaction at the request boundary", () => {
     wrappedChat("gmi", "openai/gpt-5.6-sol", 128_000),
     wrappedChat("openrouter", "openai/gpt-4.1", 8_192),
     wrappedChat("clawrouter", "openai/gpt-oss-120b", 32_768),
+    wrappedChat("vllm", "deepseek-ai/DeepSeek-V4-Flash", 4_096),
+    wrappedChat("longcat", "LongCat-2.0", 131_072),
     [google, explicitReply, true, false, "google"],
     [{ ...google, api: "google-vertex" }, explicitReply, true, false, "google"],
     [
