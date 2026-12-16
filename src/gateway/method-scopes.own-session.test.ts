@@ -106,11 +106,20 @@ afterEach(() => {
 
 it("reserves irreversible thread actions for administrators without elevating other message operations", () => {
   const deletion = { action: "thread-delete" };
-  expect(resolveLeastPrivilegeOperatorScopesForMethod("message.action", deletion)).toEqual(["operator.admin"]);
-  expect(authorizeOperatorScopesForMethod("message.action", ["operator.write"], deletion)).toEqual({ allowed: false, missingScope: "operator.admin" });
-  expect(authorizeOperatorScopesForMethod("message.action", ["operator.admin"], deletion)).toEqual({ allowed: true });
+  expect(resolveLeastPrivilegeOperatorScopesForMethod("message.action", deletion)).toEqual([
+    "operator.admin",
+  ]);
+  expect(authorizeOperatorScopesForMethod("message.action", ["operator.write"], deletion)).toEqual({
+    allowed: false,
+    missingScope: "operator.admin",
+  });
+  expect(authorizeOperatorScopesForMethod("message.action", ["operator.admin"], deletion)).toEqual({
+    allowed: true,
+  });
   for (const action of ["delete", "thread-close", "thread-list", "send"]) {
-    expect(resolveLeastPrivilegeOperatorScopesForMethod("message.action", { action })).toEqual(["operator.write"]);
+    expect(resolveLeastPrivilegeOperatorScopesForMethod("message.action", { action })).toEqual([
+      "operator.write",
+    ]);
   }
 });
 
