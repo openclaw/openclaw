@@ -10,6 +10,10 @@ import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { createSpeechDirectiveParser } from "./directive-parser.js";
 import type { SpeechProviderConfig } from "./tts-runtime-types.js";
 
+const resolveModelOverride: NonNullable<SpeechProviderPlugin["resolveModelOverride"]> = (
+  overrides,
+) => trimToUndefined(overrides?.model ?? overrides?.modelId);
+
 type OpenAiCompatibleSpeechProviderBaseConfig = {
   apiKey?: string;
   baseUrl?: string;
@@ -206,6 +210,7 @@ export function createOpenAiCompatibleSpeechProvider<
     models: [...options.models],
     voices: [...options.voices],
     resolveConfig: ({ rawConfig }) => normalizeConfig(rawConfig),
+    resolveModelOverride,
     parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const next = normalizeConfig(baseTtsConfig);
@@ -250,7 +255,7 @@ export function createOpenAiCompatibleSpeechProvider<
       const config = readProviderConfig(req.providerConfig);
       const overrides = req.providerOverrides;
       const model = normalizeModel(
-        trimToUndefined(overrides?.model ?? overrides?.modelId) ?? config.model,
+        resolveModelOverride(overrides) ?? config.model,
         options.defaultModel,
       );
       const voice = trimToUndefined(overrides?.voice ?? overrides?.voiceId);

@@ -274,15 +274,17 @@ function resolveFormat(target: SpeechSynthesisTarget): {
   return { format, sampleRate: 44_100, fileExtension: `.${format}`, voiceCompatible: false };
 }
 
+const resolveModelOverride: NonNullable<SpeechProviderPlugin["resolveModelOverride"]> = (
+  overrides,
+) => trimToUndefined(overrides?.model ?? overrides?.modelId);
+
 async function resolveSynthesisRequest(
   req: SpeechSynthesisRequest,
 ): Promise<FishAudioTtsRequest & { fileExtension: string; voiceCompatible: boolean }> {
   const config = readProviderConfig(req.providerConfig);
   const raw = req.providerOverrides ?? {};
   const overrides = {
-    model: trimToUndefined(raw.model ?? raw.modelId)
-      ? normalizeModel(raw.model ?? raw.modelId)
-      : undefined,
+    model: resolveModelOverride(raw),
     referenceId: resolveReferenceId(raw),
     latency: trimToUndefined(raw.latency) ? normalizeLatency(raw.latency) : undefined,
     speed: asFiniteNumberInRange(raw.speed, { min: 0.5, max: 2 }),
@@ -325,6 +327,7 @@ export function buildFishAudioSpeechProvider(): SpeechProviderPlugin {
     defaultModel: DEFAULT_MODEL,
     models: FISH_AUDIO_MODELS,
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
+    resolveModelOverride,
     parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeProviderConfig(baseTtsConfig);
