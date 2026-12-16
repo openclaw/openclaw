@@ -10,6 +10,7 @@ import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transc
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
 import {
@@ -17,6 +18,7 @@ import {
   compactWithSafetyTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
 import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
+import { retireUserRowPromptUpdates } from "../embedded-agent-runner/session-prompt-update.js";
 import {
   matchesIdleCompactionHistory,
   resolveIdleCompactionAppend,
@@ -230,7 +232,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     this.agent.state.messages = sanitizeCompactionReplayMessages(messages, {
       preserveSignedThinking: this.preserveSignedThinkingBeforeCompaction,
     });
-    const tokensAfter = estimate(this.agent.state.messages);
+    // Reprice the committed view, including any tail reconciled during the append.
+    const tokensAfter = estimate(
+      retireUserRowPromptUpdates(this.agent.state.messages, this.sessionManager.getBranch(), false),
+    );
     onReplaced?.(tokensAfter, result.tokensBefore, result.details);
     return tokensAfter;
   }
@@ -301,7 +306,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       (messages) =>
         budget
           ? estimateCompactedRequestTokens(messages, { ...budget, pendingTokens: 0 })
-          : estimateContextTokens(messages).tokens,
+          : estimateContextTokens(messages.map((message) => projectRecordedModelPrompt(message)))
+              .tokens,
       this.onContextReplaced,
       "entry" in checkpoint ? checkpoint.messages : undefined,
     );
@@ -608,7 +614,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               ...requestBudget,
               pendingTokens: 0,
             })
-          : estimateContextTokens(messages).tokens;
+          : estimateContextTokens(messages.map((message) => projectRecordedModelPrompt(message)))
+              .tokens;
       const tokensAfter = estimateTokensAfter(replacementMessages);
       const assertCommitCurrent = () => {
         options.signal.throwIfAborted();

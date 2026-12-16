@@ -27,6 +27,11 @@ import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runt
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
+  omitRecordedModelPrompt,
+  projectRecordedModelPrompt,
+} from "../../../sessions/user-turn-transcript.message.js";
+import { retireUserRowPromptUpdates } from "../../embedded-agent-runner/session-prompt-update.js";
+import {
   hasNonzeroUsage,
   hasRecordedUsageCost,
   normalizeUsage,
@@ -467,24 +472,44 @@ export function createColdCheckpointRequest(params: {
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
 }): CheckpointRequest {
-  const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
-    (selected) => {
-      const message = projectSessionContextMessage(selected);
-      return message && message.role !== "compactionSummary"
-        ? [{ id: selected.entry.id, message: withoutImages(message, selected.entry.id) }]
-        : [];
-    },
+  const rows = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap((selected) => {
+    const message = projectSessionContextMessage(selected);
+    return message && message.role !== "compactionSummary"
+      ? [{ id: selected.entry.id, message }]
+      : [];
+  });
+  // Replay keeps one message per row when no new restart is being requested.
+  const replay = retireUserRowPromptUpdates(
+    rows.map(({ message }) => message),
+    params.pathEntries,
+    false,
   );
+  const history = replay.map((message, index) => {
+    const { id } = rows[index]!;
+    const projected = projectRecordedModelPrompt(message);
+    const fallback =
+      projected !== message && message.role === "user"
+        ? withoutImages(omitRecordedModelPrompt(message), id)
+        : undefined;
+    return { id, message: withoutImages(projected, id), fallback };
+  });
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
-    const { messages, dropped } = fitColdHistory(
-      history,
-      params.promptTokens - estimateMessageTokenPressure(request),
-    );
+    const available = params.promptTokens - estimateMessageTokenPressure(request);
+    let omittedProjection = false;
+    const projected = history.map((entry) => {
+      // Never let conversion re-expand an oversized document after fitting its caption.
+      if (entry.fallback && estimateMessageTokenPressure(entry.message) > available) {
+        omittedProjection = true;
+        return { id: entry.id, message: entry.fallback };
+      }
+      return entry;
+    });
+    const { messages, dropped } = fitColdHistory(projected, available);
     if (messages.length === 0 && history.length > 0) {
       throw new Error(
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
@@ -505,7 +530,7 @@ export function createColdCheckpointRequest(params: {
       onProgress,
     );
     params.onResponse?.(response);
-    return dropped ? { ...response, historyDropped: true } : response;
+    return dropped || omittedProjection ? { ...response, historyDropped: true } : response;
   };
 }
 

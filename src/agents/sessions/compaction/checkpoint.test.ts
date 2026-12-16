@@ -16,6 +16,11 @@ import {
   mergeSummaryFileOperations,
 } from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import {
+  prepareModelPromptProjection,
+  projectRecordedModelPrompt,
+} from "../../../sessions/user-turn-transcript.message.js";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../../embedded-agent-runner/session-prompt-update.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 import {
@@ -30,6 +35,7 @@ import {
 } from "./checkpoint.js";
 import { checkpointText } from "./checkpoint.test-support.js";
 import type { CompactionPreparation } from "./compaction.js";
+import { prepareAgentCompactionWork } from "./preparation.js";
 
 const preparation = {
   firstKeptEntryId: "kept",
@@ -648,6 +654,123 @@ describe("checkpoint compaction", () => {
     expect(sent.at(-2)).toMatchObject({ role: "user", content: expect.stringMatching(/^Ask 11:/) });
     expect(result.details).toMatchObject({ qualityDegraded: true });
   });
+
+  it.each(["fits", "oversized", "retired", "retired-large", "current"])(
+    "fits cold document input without changing the caption (%s)",
+    async (mode) => {
+      const oversized = mode === "oversized";
+      const retired = mode.startsWith("retired");
+      const current = mode === "current";
+      const update =
+        retired || current
+          ? `\n\n${SYSTEM_PROMPT_UPDATE_HEADER}\n${"superseded rule".repeat(mode === "retired-large" ? 4000 : 1)}`
+          : "";
+      const message = prepareModelPromptProjection(
+        {
+          role: "user",
+          content: "Review this file",
+          timestamp: Date.parse(current ? "2026-01-01T00:00:02Z" : "2026-01-01T00:00:00Z"),
+        },
+        oversized ? "Document fact Q7".repeat(4000) : "Review this file\nDocument fact Q7" + update,
+      );
+      if (!message) {
+        throw new Error("Expected a frozen document projection");
+      }
+      const doc: SessionEntry = {
+        type: "message",
+        id: "doc",
+        parentId: current ? "rebuild" : "earlier",
+        timestamp: new Date(message.timestamp).toISOString(),
+        message,
+      };
+      const rebuild: SessionEntry = {
+        type: "custom",
+        id: "rebuild",
+        parentId: current ? "earlier" : "doc",
+        timestamp: "2026-01-01T00:00:01.000Z",
+        customType: "openclaw.system-prompt",
+        data: { restart: true },
+      };
+      const pathEntries: SessionEntry[] = [
+        {
+          type: "message",
+          id: "earlier",
+          parentId: null,
+          timestamp: "2026-01-01T00:00:00.000Z",
+          message: { role: "user", content: "Earlier context", timestamp: 0 },
+        },
+        ...(current ? [rebuild, doc] : retired ? [doc, rebuild] : [doc]),
+      ];
+      if (mode === "retired-large") {
+        const work = prepareAgentCompactionWork(pathEntries, {
+          itemId: "cut",
+          mode: "manual",
+          settings: { enabled: true, keepRecentTokens: 500, reserveTokens: 1000 },
+          requestBudget: {
+            contextWindow: 4096,
+            reserveTokens: 1000,
+            fixedTokens: 100,
+            pendingTokens: 0,
+          },
+        });
+        if (work.status !== "prepared") {
+          throw new Error("Expected a document turn to retain");
+        }
+        const retained = work.projectReplacement(work.preparation, "Earlier context");
+        expect(retained.map((m) => projectRecordedModelPrompt(m))).toContainEqual(
+          expect.objectContaining({ role: "user", content: "Review this file\nDocument fact Q7" }),
+        );
+        expect(projectRecordedModelPrompt(message).content).toContain("superseded rule");
+      }
+      const cold = createColdCheckpointRequest({
+        pathEntries,
+        model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+        streamFn: (model, context) => {
+          expect(context.messages[0]).toMatchObject({ content: "Earlier context" });
+          expect(context.messages[1]).toMatchObject({
+            content: oversized
+              ? "Review this file"
+              : "Review this file\nDocument fact Q7" + (current ? update : ""),
+          });
+          const stream = createAssistantMessageEventStream();
+          const response = {
+            role: "assistant",
+            content: [{ type: "text", text: checkpointText() }],
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+            stopReason: "stop",
+            timestamp: 1,
+          } as AssistantMessage;
+          stream.push({ type: "done", reason: "stop", message: response });
+          stream.end(response);
+          return stream;
+        },
+        convertToLlm: (messages) =>
+          messages.map((item) => {
+            const projected = projectRecordedModelPrompt(item);
+            if (projected.role !== "user") {
+              throw new Error("Expected only user messages in this checkpoint");
+            }
+            return projected;
+          }),
+        systemPrompt: "",
+        options: {},
+        promptTokens: 4000,
+      });
+      const entry = { id: "doc" };
+      const messages = collectCheckpointMessages(
+        [entry],
+        { messagesToSummarize: [message], turnPrefixMessages: [] },
+        () => entry,
+      );
+      const { summary } = await run({ cold, messages });
+      expect(summary).toContain("Review this file");
+      expect(summary).not.toContain("Document fact Q7");
+      expect(message.content).toBe("Review this file");
+    },
+  );
 
   it("sends earlier images to the cold request as text stubs", async () => {
     const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };
