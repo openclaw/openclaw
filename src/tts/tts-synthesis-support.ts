@@ -22,7 +22,6 @@ import type {
 import {
   getResolvedSpeechProviderConfigForVoiceModel,
   mergeProviderConfigWithPersona,
-  normalizeSpeechModelId,
   resolvePersonaProviderConfig,
   resolvePrimaryTtsProviderCandidate,
   resolveSpeechProviderTimeoutMs,
@@ -84,6 +83,7 @@ type TtsProviderReadyResolution =
       kind: "ready";
       provider: SpeechProviderPlugin;
       providerConfig: SpeechProviderConfig;
+      voiceModelApplied: boolean;
       personaProviderConfig?: SpeechProviderConfig;
       synthesisPersona?: ResolvedTtsPersona;
       personaBinding: "applied" | "missing" | "none";
@@ -313,7 +313,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
             message: `${provider}: no provider registered`,
           };
         }
-        const providerConfig = getResolvedSpeechProviderConfigForVoiceModel({
+        const { providerConfig, voiceModelApplied } = getResolvedSpeechProviderConfigForVoiceModel({
           config,
           provider: candidateProvider,
           cfg,
@@ -361,6 +361,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           kind: "ready",
           provider: candidateProvider,
           providerConfig: merged.providerConfig,
+          voiceModelApplied,
           personaProviderConfig: merged.personaProviderConfig,
           synthesisPersona:
             persona?.fallbackPolicy === "provider-defaults" && merged.personaBinding === "missing"
@@ -407,20 +408,12 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         const { model: _model, modelId: _modelId, ...rest } = request.providerOverrides;
         request.providerOverrides = rest;
       }
-      const modelConfig = [request.providerOverrides, request.providerConfig].find(
-        (entry) => entry && readTrimmedStringAlias(entry, ["model", "modelId"]) !== undefined,
-      );
-      if (
-        voiceModel &&
-        (isModelFallback ||
-          ["model", "modelId"].every((key) => {
-            const selected = modelConfig && readTrimmedStringAlias(modelConfig, [key]);
-            return (
-              selected === undefined ||
-              normalizeSpeechModelId(selected, resolvedProvider.provider) === voiceModel.model
-            );
-          }))
-      ) {
+      const modelIsOverridden =
+        !isModelFallback &&
+        [resolvedProvider.personaProviderConfig, request.providerOverrides].some(
+          (entry) => entry && readTrimmedStringAlias(entry, ["model", "modelId"]) !== undefined,
+        );
+      if (voiceModel && resolvedProvider.voiceModelApplied && !modelIsOverridden) {
         attemptedVoiceModels.add(voiceModel);
       }
       const overrides = await resolvedProvider.provider.prepareSynthesis?.({ ...request });

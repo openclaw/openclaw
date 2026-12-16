@@ -176,7 +176,7 @@ describe("TTS runtime native voice-note routing", () => {
         { primary: undefined, modelKey: "modelId" },
         { primary: "mock/unsupported", modelKey: "modelId" },
         { primary: undefined, modelKey: "model" },
-      ].map((scenario) => ({ pinSource, ...scenario })),
+      ].map(({ primary, modelKey }) => ({ pinSource, primary, modelKey })),
     ),
   )(
     "produces fallback audio after the $pinSource $modelKey fails with primary=$primary",
@@ -237,7 +237,7 @@ describe("TTS runtime native voice-note routing", () => {
         createMockSpeechProvider(id, {
           models: ["primary", "pinned", "fallback"],
           synthesize: async ({ providerConfig }) => {
-            const selected = `${id}/${providerConfig.modelId}`;
+            const selected = `${id}/${String(providerConfig.modelId)}`;
             requestedModels.push(selected);
             if (selected !== "mock/fallback") {
               throw new Error("Speech model unavailable");
@@ -273,48 +273,67 @@ describe("TTS runtime native voice-note routing", () => {
     expect(result.audioBuffer).toEqual(audioBuffer);
   });
 
-  it("retains a fallback when the merged persona still selects the provider model", async () => {
-    const requestedModels: unknown[] = [];
-    const audioBuffer = Buffer.from("fallback audio");
-    installSpeechProviders([
-      createMockSpeechProvider("mock", {
-        models: ["pinned", "fallback"],
-        synthesize: async ({ providerConfig }) => {
-          const selected = providerConfig.model ?? providerConfig.modelId;
-          requestedModels.push(selected);
-          if (selected !== "fallback") {
-            throw new Error("Speech model unavailable");
-          }
-          return {
-            audioBuffer,
-            fileExtension: ".mp3",
-            outputFormat: "mp3",
-            voiceCompatible: false,
-          };
-        },
-      }),
-    ]);
-    const cfg = mockConfig({ model: "pinned" });
-    cfg.tts!.persona = "narrator";
-    cfg.tts!.personas = { narrator: { providers: { mock: { modelId: "fallback" } } } };
-    cfg.agents = { defaults: { voiceModel: { fallbacks: ["mock/fallback"] } } };
+  it.each(["persona", "ignored request"])(
+    "retains a fallback when the %s does not replace the provider model",
+    async (overlay) => {
+      const requestedModels: unknown[] = [];
+      const audioBuffer = Buffer.from("fallback audio");
+      installSpeechProviders([
+        createMockSpeechProvider("mock", {
+          models: ["pinned", "fallback"],
+          synthesize: async ({ providerConfig }) => {
+            const selected = providerConfig.model ?? providerConfig.modelId;
+            requestedModels.push(selected);
+            if (selected !== "fallback") {
+              throw new Error("Speech model unavailable");
+            }
+            return {
+              audioBuffer,
+              fileExtension: ".mp3",
+              outputFormat: "mp3",
+              voiceCompatible: false,
+            };
+          },
+        }),
+      ]);
+      const cfg = mockConfig(overlay === "persona" ? { model: "pinned" } : { modelId: "pinned" });
+      if (overlay === "persona") {
+        cfg.tts!.persona = "narrator";
+        cfg.tts!.personas = { narrator: { providers: { mock: { modelId: "fallback" } } } };
+      }
+      cfg.agents = { defaults: { voiceModel: { fallbacks: ["mock/fallback"] } } };
 
-    const result = await synthesizeSpeech({ text: "Use my fallback.", cfg });
+      const result = await synthesizeSpeech({
+        text: "Use my fallback.",
+        cfg,
+        overrides:
+          overlay === "ignored request"
+            ? { providerOverrides: { mock: { model: "fallback" } } }
+            : undefined,
+      });
 
-    expect(requestedModels).toEqual(["pinned", "fallback"]);
-    expect(result.success).toBe(true);
-    expect(result.audioBuffer).toEqual(audioBuffer);
-  });
+      expect(requestedModels).toEqual(["pinned", "fallback"]);
+      expect(result.success).toBe(true);
+      expect(result.audioBuffer).toEqual(audioBuffer);
+    },
+  );
 
   it.each([
-    { model: "fallback", pin: undefined, disableFallback: false },
-    { model: "alias", pin: undefined, disableFallback: false },
-    { model: "fallback", pin: "alias", disableFallback: false },
-    { model: "fallback", pin: "pinned", disableFallback: true },
-    { model: "fallback", pin: "pinned", disableFallback: false, override: "fallback" },
+    { model: "fallback", pin: undefined, expected: ["fallback"] },
+    { model: "alias", pin: undefined, expected: ["fallback"] },
+    { model: "fallback", pin: "alias", expected: ["fallback", "fallback"] },
+    { model: "fallback", pin: "pinned", disableFallback: true, expected: ["pinned"] },
+    { model: "fallback", pin: "pinned", override: "fallback", expected: ["fallback", "fallback"] },
+    {
+      model: "fallback",
+      pin: "pinned",
+      prepareModel: "fallback",
+      expected: ["fallback", "fallback"],
+    },
+    { model: "fallback", pin: undefined, prepareModel: "pinned", expected: ["pinned"] },
   ])(
-    "tries $model once with pin=$pin, override=$override and disableFallback=$disableFallback",
-    async ({ model, pin, override, disableFallback }) => {
+    "preserves configured sources with model=$model, pin=$pin, override=$override, prepared=$prepareModel and disableFallback=$disableFallback",
+    async ({ model, pin, override, prepareModel, disableFallback, expected }) => {
       const requestedModels: unknown[] = [];
       installSpeechProviders([
         createMockSpeechProvider("mock", {
@@ -323,6 +342,8 @@ describe("TTS runtime native voice-note routing", () => {
             handled: true,
             overrides: { modelId: value === "alias" ? "fallback" : value },
           }),
+          prepareSynthesis: () =>
+            prepareModel ? { providerOverrides: { modelId: prepareModel } } : undefined,
           synthesize: async ({ providerConfig, providerOverrides }) => {
             const selected =
               providerOverrides?.model ?? providerOverrides?.modelId ?? providerConfig.modelId;
@@ -341,7 +362,7 @@ describe("TTS runtime native voice-note routing", () => {
         overrides: override ? { providerOverrides: { mock: { model: override } } } : undefined,
       });
 
-      expect(requestedModels).toEqual([disableFallback ? "pinned" : "fallback"]);
+      expect(requestedModels).toEqual(expected);
       expect(result.success).toBe(false);
     },
   );

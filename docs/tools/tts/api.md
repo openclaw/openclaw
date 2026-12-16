@@ -26,9 +26,10 @@ provider default.
 A conversion keeps its prepared provider selection while trying fallbacks.
 An explicit provider, persona, or request model is tried first. Configured
 `agents.defaults.voiceModel.fallbacks` remain available if that model fails,
-including when `voiceModel.primary` is unset. If the first attempt already uses
-a configured fallback, that entry is not repeated merely because it also
-supplied the default model.
+including when `voiceModel.primary` is unset. A fallback that supplies the
+unpinned first attempt is not repeated merely because it supplied that default.
+A separate model pin and configured fallback remain separate attempts, even
+when a provider maps them to the same model.
 Configuration changes are picked up when the next conversion is prepared.
 
 ### Tool profiles
