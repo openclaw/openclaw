@@ -60,9 +60,14 @@ it.each([
   const { url, init } = getRequest();
   expect(url).toBe("https://api.openai.com/v1/audio/transcriptions");
   assert(url);
-  const form = await new Request(url, init).formData();
-  expect(Object.fromEntries(form)).toEqual({
-    ...fields,
-    file: expect.objectContaining({ name: "voice.wav", type: "audio/wav" }),
-  });
+  const request = new Request(url, init);
+  const wire = await request.clone().text();
+  expect(wire).toContain('name="file"; filename="voice.wav"');
+  expect(wire).toMatch(/content-type: audio\/wav\r?\n/i);
+  const form = await request.formData();
+  const file = form.get("file");
+  assert(file && typeof file !== "string");
+  expect(await file.text()).toBe("audio");
+  form.delete("file");
+  expect(Object.fromEntries(form)).toEqual(fields);
 });
