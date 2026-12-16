@@ -1,6 +1,7 @@
 import path from "node:path";
 import { debuglog } from "node:util";
 import { expect, it, vi } from "vitest";
+import type { WhatsAppStructuredContactContext } from "../extensions/whatsapp/api.js";
 import {
   buildWhatsAppInboundTransportContext,
   createTestWebInboundMessage,
@@ -41,10 +42,16 @@ import { resolveAgentRoute } from "../src/routing/resolve-route.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../src/test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
 
-it.each(["standalone", "first-part", "last-part"] as const)(
-  "refreshes a queued WhatsApp reply to edited group history (%s)",
+it.each(["standalone", "first-part", "last-part", "contact-without-preview"] as const)(
+  "keeps queued WhatsApp quote context current (%s)",
   async (kind) => {
-    const batched = kind === "first-part" || kind === "last-part";
+    const isContact = kind === "contact-without-preview";
+    const batched = kind !== "standalone";
+    const contact: WhatsAppStructuredContactContext = {
+      kind: "contact",
+      total: 1,
+      contacts: [{ name: "Dispatch Desk", phones: ["+12025550110", "+12025550120"] }],
+    };
     await withOpenClawTestState({ label: "wa-edited-quote" }, async () => {
       const group = "123@g.us";
       const cfg: OpenClawConfig = {
@@ -109,10 +116,19 @@ it.each(["standalone", "first-part", "last-part"] as const)(
           admission: { conversation: { kind: "group", id: group }, sender: { id: "+" + sender } },
         });
       try {
-        const note = inbound("note", "Delivery is Thursday", "111");
+        const note = inbound("note", isContact ? "<contact>" : "Delivery is Thursday", "111");
+        if (isContact) {
+          note.payload.channelStructuredContext = [
+            { label: "WhatsApp contact", source: "whatsapp", type: "contact", payload: contact },
+          ];
+        }
         if (batched) {
           const parts = [
-            { id: "note", body: "Delivery is Thursday" },
+            {
+              id: "note",
+              body: note.payload.body,
+              structuredContext: note.payload.channelStructuredContext,
+            },
             { id: "dock", body: "Dock 7" },
           ];
           if (kind === "last-part") {
@@ -125,26 +141,37 @@ it.each(["standalone", "first-part", "last-part"] as const)(
         await handler(note);
         const edit = inbound("note", "Delivery is Friday", "111");
         edit.event.revision = "edit";
-        const question = inbound("ask", "@123 Which day is delivery?", "222");
+        const questionText = isContact
+          ? "What name and numbers are on this card?"
+          : "Which day is delivery?";
+        const question = inbound("ask", "@123 " + questionText, "222");
         question.quote = {
           context: {
             id: "note",
-            body: "Delivery is Thursday",
+            body: isContact ? "[quoted message unavailable]" : "Delivery is Thursday",
             sender: { jid: "111@s.whatsapp.net", label: "Alice" },
           },
         };
         await handler(question);
-        await handler(edit);
+        if (!isContact) {
+          await handler(edit);
+        }
         expect(queued).toHaveLength(1);
         const run = queued[0]!;
         const prompt = buildCurrentInboundPrompt({
           context: consumePendingGroupHistory(run),
           prompt: run.prompt,
         });
-        expect(prompt).toContain("Which day is delivery?");
+        expect(prompt).toContain(questionText);
         expect(prompt).toContain('"message_id":"note","sender_label":"Alice"');
-        expect(prompt).not.toContain("Thursday");
-        expect(prompt.match(/Friday/g)).toHaveLength(1);
+        if (isContact) {
+          expect(prompt).toContain("Dispatch Desk");
+          expect(prompt).toContain("+12025550110");
+          expect(prompt).toContain("+12025550120");
+        } else {
+          expect(prompt).not.toContain("Thursday");
+          expect(prompt.match(/Friday/g)).toHaveLength(1);
+        }
         if (batched) {
           expect(prompt).toMatch(/#dock[^\n]*: Dock 7/);
           expect(prompt).not.toMatch(/#note[^\n]*Dock 7/);

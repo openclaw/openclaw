@@ -648,9 +648,6 @@ export function buildInboundUserContext(
         const historyTimestamp = remainingParts?.length
           ? lastRemaining?.timestamp
           : entry.timestamp;
-        const historyStructuredContext = remainingParts
-          ? remainingParts.flatMap((part) => part.structuredContext ?? [])
-          : entry.structuredContext;
         const line = formatChatWindowMessage(
           {
             message_id: historyMessageId,
@@ -664,10 +661,10 @@ export function buildInboundUserContext(
           envelope,
           Boolean(pendingGroupHistory?.retainQueuedRows && pending?.replyTarget?.entry === entry),
         );
-        if (!line || !historyStructuredContext?.length) {
+        if (!line || !entry.structuredContext?.length) {
           return line;
         }
-        const context = historyStructuredContext.map(({ label, source, type, payload }) => ({
+        const context = entry.structuredContext.map(({ label, source, type, payload }) => ({
           label,
           source,
           type,
