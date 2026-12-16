@@ -7661,12 +7661,14 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
   it.skipIf(process.platform !== "linux").each([
     { provider: "aws", lease: ["--id", "cbx_999999999999"], ownerSupported: true },
     { provider: "aws", lease: ["--id", "cbx_999999999999"], ownerSupported: false },
+    { provider: "aws", lease: [], ownerSupported: true },
     { provider: "aws", lease: [], ownerSupported: false },
     { provider: "blacksmith-testbox", lease: ["--keep"], ownerSupported: false },
   ])(
     "keeps persistent lease SSH outside the staging writer ($provider $lease, owner=$ownerSupported)",
     ({ provider, lease, ownerSupported }) => {
       const retained = provider === "aws" && lease.length > 0;
+      const masters = provider === "aws" && ownerSupported;
       const root = realpathSync(artifactTempDirs.make("openclaw-wrapper-transport-"));
       const producer = path.join(root, "repo");
       const fixtureWrapper = path.join(producer, ".tmp", "crabbox-wrapper.mjs");
@@ -7685,7 +7687,7 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
         VITEST: "true",
         OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS: "1000",
         ...fakeCrabboxEnv({
-          LEASE_MASTER_PID_PATH: retained ? masterPidPath : "",
+          LEASE_MASTER_PID_PATH: masters ? masterPidPath : "",
           TRANSPORT_OWNER_UNSUPPORTED: ownerSupported ? "" : "1",
           TRANSPORT_OWNER_INVOCATION_PATH: ownerInvocationPath,
         }),
@@ -7729,7 +7731,7 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
         expect(result.status, result.stderr).toBe(0);
         const run = parseFakeCrabboxOutput(result);
         expect(run.args[0]).toBe("run");
-        if (retained) {
+        if (masters) {
           expect(isProcessAlive(Number(readFileSync(masterPidPath, "utf8")))).toBe(true);
           expect(readJson(ownerInvocationPath)).toEqual({
             args: ["--provider", "aws"],

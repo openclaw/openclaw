@@ -2680,13 +2680,20 @@ function leaseMayOutliveRun(commandArgs: string[]) {
   );
 }
 
-function sshTransportOwnerArgs(commandArgs: string[]) {
-  const accepted = new Set(
-    checkedOutput(binary, ["__ssh-transport-owner", "--help"])
-      .text.split(/\r?\n/u)
+function sshTransportOwnerOptions() {
+  const { text } = checkedOutput(binary, ["__ssh-transport-owner", "--help"]);
+  if (!/^usage: crabbox __ssh-transport-owner\b/mu.test(text)) {
+    return undefined;
+  }
+  return new Set(
+    text
+      .split(/\r?\n/u)
       .map((line) => line.match(/^\s+-{1,2}([a-z0-9][a-z0-9-]*)\b/u)?.[1])
       .filter((name) => name !== undefined && name !== "help"),
   );
+}
+
+function sshTransportOwnerArgs(commandArgs: string[], accepted: ReadonlySet<string | undefined>) {
   const { optionEntries } = parseCommandInvocation(help.text, commandArgs);
   return optionEntries.flatMap(({ name, index }) => {
     const arg = commandArgs[index] ?? "";
@@ -2699,8 +2706,8 @@ function sshTransportOwnerArgs(commandArgs: string[]) {
   });
 }
 
-function mayCreateLeaseSshMasters(commandArgs: string[], providerName: string) {
-  if (isWindowsRemoteTarget(commandArgs) || !leaseMayOutliveRun(commandArgs)) {
+function usesSshTransport(commandArgs: string[], providerName: string) {
+  if (isWindowsRemoteTarget(commandArgs)) {
     return false;
   }
   const listed = checkedOutput(binary, ["providers", "--json"]);
@@ -4464,11 +4471,13 @@ if (sourceStaging?.recorded) {
     );
   }
   if (process.platform === "linux") {
-    if (mayCreateLeaseSshMasters(normalizedArgs, provider)) {
+    const sshTransport = usesSshTransport(normalizedArgs, provider);
+    const ownerOptions = sshTransport ? sshTransportOwnerOptions() : undefined;
+    if (ownerOptions) {
       sshTransportOwner = await startSshTransportOwner(
         spawnInvocation(
           binary,
-          ["__ssh-transport-owner", ...sshTransportOwnerArgs(childArgs)],
+          ["__ssh-transport-owner", ...sshTransportOwnerArgs(childArgs, ownerOptions)],
           childEnv,
           process.platform,
         ),
@@ -4477,14 +4486,19 @@ if (sourceStaging?.recorded) {
         resolveMetadataProbeTimeoutMs(process.env),
         childKillGraceMs,
       );
-      if (!sshTransportOwner) {
-        console.error(
-          `[crabbox] ${displayBinary} ${version} cannot keep lease SSH connections outside the staging writer; install a Crabbox release with __ssh-transport-owner support and rerun. The run was not started.`,
-        );
-        await preparationCheckpoint();
-        cleanupOnce();
-        process.exit(2);
-      }
+    }
+    const ownerFailure = ownerOptions
+      ? sshTransportOwner
+        ? ""
+        : "the Crabbox SSH transport owner did not start"
+      : sshTransport && leaseMayOutliveRun(normalizedArgs)
+        ? `${displayBinary} ${version} cannot keep lease SSH connections outside the staging writer; install a Crabbox release with __ssh-transport-owner support and rerun`
+        : "";
+    if (ownerFailure) {
+      console.error(`[crabbox] ${ownerFailure}. The run was not started.`);
+      await preparationCheckpoint();
+      cleanupOnce();
+      process.exit(2);
     }
     try {
       ownedStagingWriter = await prepareStagingWriter(
@@ -4493,9 +4507,7 @@ if (sourceStaging?.recorded) {
           command: childInvocation.command,
           args: childInvocation.args,
           cwd: childCwd,
-          env: sshTransportOwner
-            ? { ...childEnv, [sshTransportOwnerEnv]: sshTransportOwner.path }
-            : childEnv,
+          env: { ...childEnv, [sshTransportOwnerEnv]: sshTransportOwner?.path },
         },
         captureLeaseTimingJSON,
         childKillGraceMs,
