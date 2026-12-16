@@ -123,20 +123,31 @@ describe("models-config merge", () => {
     });
     const facts = { parameterCount: 4_000_000_000, family: "meta" };
     const catalog = provider({ models: [model(facts)] });
-    withPluginRuntimeGenerationScope({ metadataSnapshot }, () => {
-      for (const models of [[], [model()]]) {
-        const regional = provider({ baseUrl: agentUrl, models });
-        expect(merge.mergeProviderModels(catalog, regional).models[0]).toMatchObject(facts);
-        const saved = merge.mergeWithExistingProviderSecrets({
-          declarations: { fixture: provider({ models }) },
-          nextProviders: { fixture: catalog },
-          existingProviders: { fixture: regional },
-          secretRefManagedProviders: new Set(),
-        }).fixture;
-        expect(saved?.baseUrl).toBe(agentUrl);
-        expect(saved?.models[0]).toMatchObject(facts);
-      }
-    });
+    const { owners } = metadataSnapshot;
+    withPluginRuntimeGenerationScope(
+      { metadataSnapshot: createPluginMetadataSnapshotFixture({ plugins: [] }) },
+      () => {
+        for (const models of [[], [model()]]) {
+          const regional = provider({ baseUrl: agentUrl, models });
+          expect(
+            merge.mergeProviders({
+              implicit: { fixture: catalog },
+              explicit: { fixture: regional },
+              owners,
+            }).fixture.models[0],
+          ).toMatchObject(facts);
+          const saved = merge.mergeWithExistingProviderSecrets({
+            declarations: { fixture: provider({ models }) },
+            nextProviders: { fixture: catalog },
+            existingProviders: { fixture: regional },
+            owners,
+            secretRefManagedProviders: new Set(),
+          }).fixture;
+          expect(saved?.baseUrl).toBe(agentUrl);
+          expect(saved?.models[0]).toMatchObject(facts);
+        }
+      },
+    );
   });
 
   it.each([{ baseUrl: agentUrl }, { api: "openai-completions" }] as const)(

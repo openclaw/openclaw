@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errno.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
 import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
@@ -172,6 +173,7 @@ export function emptyCustomModelsResult(error?: string): CustomModelsResult {
 }
 
 export function mergeProviderSources(
+  owners: PluginMetadataSnapshotOwnerMaps | undefined,
   ...sources: readonly RegistryProviderSources[]
 ): RegistryProviderSources {
   const providers: RegistryProviderSources = {};
@@ -182,6 +184,7 @@ export function mergeProviderSources(
         ? mergeProviderModels(existing, provider, {
             providerId,
             modelIdMatching: "exact",
+            owners,
           })
         : provider;
     }
@@ -265,7 +268,7 @@ export function readGeneratedPluginModelCatalogProviders<
               api: model.api ?? provider.api,
               baseUrl: model.baseUrl ?? provider.baseUrl,
             },
-            params.pluginMetadataSnapshot?.owners.providerEndpoints ?? [],
+            params.pluginMetadataSnapshot?.owners,
           )
         ) {
           delete metadata.parameterCount;
