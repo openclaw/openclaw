@@ -192,10 +192,7 @@ describe("Microsoft speech synthesis", () => {
     const tts = vi.fn(writeAudio).mockResolvedValueOnce(undefined);
     await expect(synthesize(tts)).resolves.toMatchObject({ audioBuffer });
     expect(tts.mock.calls.map(([text]) => text)).toEqual(["Hello", "Hello"]);
-    expect(vi.mocked(EdgeTTS.prototype.ttsPromise).mock.contexts).toMatchObject([
-      { lang: "pt-BR" },
-      { lang: "pt-BR" },
-    ]);
+    expect(tts.mock.contexts).toMatchObject([{ lang: "pt-BR" }, { lang: "pt-BR" }]);
   });
 
   it("does not retry provider errors", async () => {
