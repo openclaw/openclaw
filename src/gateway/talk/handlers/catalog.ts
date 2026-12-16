@@ -320,11 +320,17 @@ function readTalkCatalog(
   ];
   if (
     !entry ||
+    entry.superseded ||
     !isDeepStrictEqual(entry.route, route) ||
     dictationSettingsChanged(entry, config) ||
     entry.profileChange?.()
   ) {
-    if (entry?.pending && entry.snapshot && entry.transcriptionSettled && !entry.voicePending) {
+    if (
+      entry?.pending &&
+      (entry.snapshot || entry.siblings) &&
+      entry.transcriptionSettled &&
+      !entry.voicePending
+    ) {
       const voice = entry.pending;
       entry.voicePending = voice;
       entry.pending = undefined;
@@ -455,10 +461,20 @@ function readTalkCatalog(
             retained.snapshot !== undefined,
             (transcription) => {
               retained.transcriptionSettled = true;
-              if (retained.siblings) {
-                publish({ ...retained.siblings, transcription });
-                reachDeadline();
+              if (!retained.siblings || lifetime?.aborted || entries.get(key) !== retained) {
+                return;
               }
+              if (transcription) {
+                publish({ ...retained.siblings, transcription });
+              }
+              if (retained.superseded && !retained.voicePending) {
+                const replacement = readTalkCatalog(context, context.getRuntimeConfig(), params);
+                if (replacement && replacement !== retained && replacement.ready) {
+                  void replacement.ready.then(reachDeadline, reachDeadline);
+                  return;
+                }
+              }
+              reachDeadline();
             },
             retained.voicePending ? (retained.siblings ?? retained.snapshot) : undefined,
             Boolean(retained.siblings),
@@ -513,7 +529,7 @@ async function buildTalkCatalog(
   params: TalkCatalogParams,
   measure: <T>(phase: string, run: () => Promise<T>) => Promise<T>,
   hasSnapshot: boolean,
-  onTranscription: (value: Awaited<ReturnType<typeof buildTalkTranscriptionCatalog>>) => void,
+  onTranscription: (value?: Awaited<ReturnType<typeof buildTalkTranscriptionCatalog>>) => void,
   warm: Omit<Awaited<ReturnType<typeof assembleVoiceCatalog>>, "transcription"> | undefined,
   hasWarmSiblings: boolean,
 ) {
@@ -535,11 +551,17 @@ async function buildTalkCatalog(
     { readOnly: true, allowKeychainPrompt: false },
   );
   const transcriptionRead = measure("transcription", async () => {
-    const result = await buildTalkTranscriptionCatalog(config, realtimeAgentId, onReadinessError);
-    const store = await pendingAuthStore;
-    const current = { ...result, providers: markApiKeyRequired(store, result.providers) };
-    onTranscription(current);
-    return current;
+    let current: Awaited<ReturnType<typeof buildTalkTranscriptionCatalog>> | undefined;
+    try {
+      const [result, store] = await settleTalkCatalogTasks([
+        buildTalkTranscriptionCatalog(config, realtimeAgentId, onReadinessError),
+        pendingAuthStore,
+      ]);
+      current = { ...result, providers: markApiKeyRequired(store, result.providers) };
+      return current;
+    } finally {
+      onTranscription(current);
+    }
   });
   if (warm) {
     const [transcription] = await settleTalkCatalogTasks([transcriptionRead, pendingAuthStore]);
