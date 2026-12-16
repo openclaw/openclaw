@@ -21,7 +21,7 @@ export function agentRosterCards(
   rows: readonly GatewaySessionRow[],
   identityFor: (id: string) => AgentIdentityResult | null = () => null,
   activity?: SessionsListResult["agentActivity"],
-  hiddenSessionKeys?: ReadonlySet<string>,
+  excludedActivityKeys?: Iterable<string>,
 ) {
   if (!roster) {
     return [];
@@ -32,7 +32,7 @@ export function agentRosterCards(
   }
   const sessionsByAgent = new Map<string, GatewaySessionRow[]>();
   const summaries = new Map(activity?.map((item) => [item.agentId, item]));
-  const loaded = new Set(hiddenSessionKeys);
+  const loaded = new Set(excludedActivityKeys);
   rows.forEach((row) => {
     if (activity) {
       loaded.add(row.key);

@@ -242,57 +242,89 @@ describe("roster activity lifecycle", () => {
     expect(store.snapshot.cards[1]?.assistantPreview).toBeUndefined();
   });
 
-  it("removes a hidden chat from the personal card until a failed hide rolls back", async () => {
-    const key = "agent:ember:notes";
-    const reply = { text: "Ready", timestamp: 2 };
-    const row = rosterRow({
-      key,
-      sessionId: "notes",
-      updatedAt: 3,
-      hiddenFromInvolvingMe: false,
-      hasActiveRun: true,
-      lastAssistantMessage: reply,
-    });
-    const hide = createDeferred();
-    const { store, sessions } = createStoreForRequest(
-      createGatewayRequestMock(async (method) => {
-        if (method === "sessions.setInvolvement") {
-          return hide.promise;
-        }
-        if (method === "sessions.list") {
-          return {
-            ...result("", false, [row]),
-            agentActivity: [
-              {
-                agentId: "ember",
-                recent: { key, updatedAt: 3 },
-                reply: { key, ...reply },
-                activeKeys: [key],
-              },
-            ],
-          };
-        }
-        return { subscribed: true, groups: [], sectionOrder: [] };
-      }),
-    );
-    store.setInvolvingMe(true);
-    observe(store);
-    const card = () => store.snapshot.cards[1];
-    await vi.waitFor(() => expect(card()?.activeNow).toBe(true));
-    const pending = sessions.setInvolvement(
-      { key, agentId: "ember", expectedSessionId: "notes", hidden: true },
-      setSessionInvolvement,
-    );
-    const during = card();
-    hide.reject(new Error("Hide failed"));
-    await expect(pending).rejects.toThrow("Hide failed");
-    expect(during).toMatchObject({
-      activeNow: false,
-      assistantPreview: undefined,
-      lastActiveAt: 0,
-    });
-    expect(card()).toMatchObject({ activeNow: true, assistantPreview: "Ready" });
-  });
+  it.each(["hide", "hide outside the window", "delete", "confirm hide"])(
+    "follows local visibility changes for %s",
+    async (action) => {
+      const key = "agent:ember:notes";
+      const reply = { text: "Ready", timestamp: 2 };
+      const row = rosterRow({
+        key,
+        sessionId: "notes",
+        updatedAt: 3,
+        hiddenFromInvolvingMe: false,
+        hasActiveRun: true,
+        lastAssistantMessage: reply,
+      });
+      const write = createDeferred();
+      const dispatched = createDeferred<void>();
+      const outside = action === "hide outside the window" || action === "confirm hide";
+      const { store, sessions } = createStoreForRequest(
+        createGatewayRequestMock(async (method, params) => {
+          if (method === "sessions.setInvolvement" || method === "sessions.delete") {
+            dispatched.resolve();
+            return write.promise;
+          }
+          if (method === "sessions.list") {
+            if (Reflect.get(params ?? {}, "agentId") === "ember") {
+              return result("", false, [
+                row,
+                rosterRow({ key: "agent:ember:other", sessionId: "other" }),
+              ]);
+            }
+            return {
+              ...result("", false, outside ? [] : [row]),
+              agentActivity: [
+                {
+                  agentId: "ember",
+                  recent: { key, updatedAt: 3 },
+                  reply: { key, ...reply },
+                  activeKeys: [key],
+                },
+              ],
+            };
+          }
+          return { subscribed: true, groups: [], sectionOrder: [] };
+        }),
+      );
+      store.setInvolvingMe(true);
+      observe(store);
+      const card = () => store.snapshot.cards[1];
+      await vi.waitFor(() => expect(card()?.activeNow).toBe(true));
+      if (outside) {
+        const list = sessions.observeList({ agentId: "ember" }, () => {});
+        cleanups.push(() => list.dispose());
+        await list.refresh();
+        expect(store.snapshot.result?.sessions).toEqual([]);
+      }
+      const pending =
+        action === "delete"
+          ? sessions.delete(key, { agentId: "ember", expectedSessionId: "notes" })
+          : sessions.setInvolvement(
+              { key, agentId: "ember", expectedSessionId: "notes", hidden: true },
+              setSessionInvolvement,
+            );
+      const during = card();
+      await dispatched.promise;
+      if (action === "confirm hide") {
+        write.resolve();
+        await pending;
+        await sessions.setInvolvement(
+          { key: "agent:ember:other", agentId: "ember", expectedSessionId: "other", hidden: true },
+          setSessionInvolvement,
+        );
+        expect(card()?.assistantPreview).toBeUndefined();
+        return;
+      }
+      write.reject(new Error("Write failed"));
+      await expect(pending).rejects.toThrow("Write failed");
+      expect(during).toMatchObject({
+        activeNow: false,
+        assistantPreview: undefined,
+        lastActiveAt: 0,
+      });
+      expect(card()).toMatchObject({ activeNow: true, assistantPreview: "Ready" });
+    },
+  );
 
   it.each(["groups", "stores", "catalogChanged"])(
     "coalesces broad %s invalidation into one authoritative refresh",

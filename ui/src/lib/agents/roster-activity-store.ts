@@ -142,7 +142,7 @@ class RosterActivityStore {
         result?.sessions ?? [],
         (id) => this.context.agentIdentity.get(id),
         result?.agentActivity,
-        binding.snapshot.hiddenSessionKeys,
+        result?.activityExclusions?.keys(),
       ),
     });
   }

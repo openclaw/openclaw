@@ -176,7 +176,30 @@ export function createSessionCapability(
       roster.observations.rowRevision,
       owner.scope.agentId,
     );
-    const decorated = deletions.apply(mutations.applyRows(projected, owner.scope.agentId), owner);
+    let decorated = deletions.apply(mutations.applyRows(projected, owner.scope.agentId), owner);
+    if (decorated?.agentActivity) {
+      const previous = decorated.activityExclusions;
+      const excluded = new Map<string, "hidden" | "removed">();
+      for (const { agentId, recent, main, reply, activeKeys } of decorated.agentActivity) {
+        for (const key of [recent.key, main?.key, reply?.key, ...(activeKeys ?? [])]) {
+          if (!key || excluded.has(key)) {
+            continue;
+          }
+          const involvement = owner.scope.involvingMe && mutations.pendingInvolvement(key, agentId);
+          if (involvement ? involvement.next : previous?.get(key) === "hidden") {
+            excluded.set(key, "hidden");
+          } else if (deletions.deletionState(key, agentId) || mutations.archiveVisibility(key)) {
+            excluded.set(key, "removed");
+          }
+        }
+      }
+      if (
+        (previous?.size ?? 0) !== excluded.size ||
+        ![...excluded].every(([key, reason]) => previous?.get(key) === reason)
+      ) {
+        decorated = { ...decorated, activityExclusions: excluded };
+      }
+    }
     roster.observations.inherit(decorated, result);
     return decorated;
   };

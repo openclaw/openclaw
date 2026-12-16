@@ -21,18 +21,17 @@ function presentedSnapshot(
   if (!entry.query.involvingMe || !result?.sessions.some((row) => row.hiddenFromInvolvingMe)) {
     return snapshot;
   }
-  const hiddenSessionKeys = new Set<string>();
+  const activityExclusions = result.agentActivity ? new Map(result.activityExclusions) : undefined;
   const sessions = result.sessions.filter((row) => {
     if (row.hiddenFromInvolvingMe) {
-      hiddenSessionKeys.add(row.key);
+      activityExclusions?.set(row.key, "hidden");
       return false;
     }
     return true;
   });
   return {
     ...snapshot,
-    hiddenSessionKeys,
-    result: { ...result, sessions, count: sessions.length },
+    result: { ...result, activityExclusions, sessions, count: sessions.length },
   };
 }
 
