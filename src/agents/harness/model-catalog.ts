@@ -185,7 +185,7 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     return params.snapshot;
   }
   let result = params.snapshot;
-  const completedRows = new Map<string, readonly ModelCatalogEntry[]>();
+  const completedRows: ModelCatalogEntry[] = [];
   let publication = Promise.resolve();
   const publish = (update: () => Promise<void>) => {
     const next = publication.then(update);
@@ -242,9 +242,9 @@ export async function augmentModelCatalogWithAgentHarness(params: {
       result.nativeHostRows = nativeHostRows;
     }
     if (settled) {
-      completedRows.set(runtime, scopedRows);
+      completedRows.push(...scopedRows);
+      discovered = true;
     }
-    discovered ||= settled;
     const rows = enrichHarnessRows(scopedRows, prepared);
     const keyOf = createModelCatalogIdentityKeyResolver();
     const configuredKeys = new Set([
@@ -370,7 +370,7 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     }),
   );
   if (discovered) {
-    params.onDiscoveryCompleted?.([...completedRows.values()].flat());
+    params.onDiscoveryCompleted?.(completedRows);
   }
   return result;
 }
