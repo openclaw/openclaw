@@ -161,7 +161,7 @@ const rawSqliteAllowPathGroups = {
     "src/infra/state-migrations.meeting-transcripts-detection.ts",
     "src/infra/state-migrations.meeting-transcripts-files.ts",
     "src/infra/state-migrations.media-persistence.ts",
-    "src/infra/state-migrations.session-window-repair.ts",
+    "src/state/openclaw-agent-session-window-repair.ts",
     "src/infra/state-migrations.transcript-directives-archives.ts",
     "src/infra/state-migrations.transcript-directives.ts",
     "src/state/openclaw-state-db-task-delivery-recovery-preservation.ts",
