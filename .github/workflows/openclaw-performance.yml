@@ -21,6 +21,7 @@ on:
           - gateway-concurrency
           - gateway-memory-caps
           - gateway-cold-turn-calibration
+          - arm64-package-first-turn
       target_ref:
         description: OpenClaw ref to benchmark; defaults to the workflow ref
         required: false
@@ -105,7 +106,7 @@ env:
 jobs:
   resolve_target:
     name: Resolve target ref
-    if: ${{ (github.event_name != 'schedule' || github.repository == 'openclaw/openclaw') && (github.event_name == 'schedule' || (inputs.mode != 'vitest-pair' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement')) }}
+    if: ${{ (github.event_name != 'schedule' || github.repository == 'openclaw/openclaw') && (github.event_name == 'schedule' || (inputs.mode != 'vitest-pair' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement')) && inputs.mode != 'arm64-package-first-turn' }}
     runs-on: &linux_runner_ubuntu >-
       ${{ inputs.mode == 'gateway-cold-turn-calibration' && 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id,
       'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' &&
@@ -2290,7 +2291,7 @@ jobs:
       - node_cache_workload
       - vitest_pair
       - vitest_pair_guard
-    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mode != 'gateway-cold-turn-calibration' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement' && startsWith(inputs.dispatch_id, 'full-release-validation-') }}
+    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mode != 'gateway-cold-turn-calibration' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement' && startsWith(inputs.dispatch_id, 'full-release-validation-') && inputs.mode != 'arm64-package-first-turn' }}
     permissions:
       contents: read
       actions: read
@@ -2298,3 +2299,65 @@ jobs:
     with:
       role: productPerformance
       target_sha: ${{ needs.resolve_target.outputs.tested_sha }}
+
+  arm64_package_first_turn:
+    name: Synthetic installed-package first turn (ARM64)
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/arm64-postfix-first-turn-20261216' && github.run_attempt == 1 && inputs.mode == 'arm64-package-first-turn' && inputs.target_ref == github.sha && inputs.live_openai_candidate != true && inputs.publish_reports != true }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - name: Checkout fixed probe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            scripts/fixtures/arm64-package-first-turn
+            scripts/e2e
+            scripts/lib
+            scripts/docker
+            packages/gateway-client/src/websocket-data.ts
+            packages/gateway-protocol/src/version.ts
+            packages/normalization-core/src/record-coerce.ts
+            packages/normalization-core/src/utf16-slice.ts
+            packages/llm-core/src/types.ts
+          sparse-checkout-cone-mode: false
+      - name: Download qualified hourly package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: "17006841394"
+          run-id: "49807331661"
+          github-token: ${{ github.token }}
+          repository: openclaw/openclaw
+          merge-multiple: true
+          path: .artifacts/arm64-package-input
+      - name: Measure one synthetic cold turn
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B "$GITHUB_WORKSPACE/scripts/fixtures/arm64-package-first-turn/evaluate_test.py"
+          sudo env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            python3 -B "$GITHUB_WORKSPACE/scripts/fixtures/arm64-package-first-turn/run.py" \
+            "$GITHUB_WORKSPACE/.artifacts/arm64-package-input/openclaw-candidate.tgz" \
+            "$GITHUB_WORKSPACE/.artifacts/arm64-package-first-turn"
+      - name: Retain sanitized measurement
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm64-package-first-turn-${{ github.run_id }}
+          path: |
+            .artifacts/arm64-package-first-turn/measurement.json
+            .artifacts/arm64-package-first-turn/summary.json
+          if-no-files-found: warn
+          retention-days: 3
+      - name: Summarize synthetic result
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          if [[ -f .artifacts/arm64-package-first-turn/summary.json ]]; then
+            cat .artifacts/arm64-package-first-turn/summary.json >> "$GITHUB_STEP_SUMMARY"
+          fi
