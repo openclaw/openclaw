@@ -78,9 +78,14 @@ export function boundHistoryAnchorPageRange(
   let start = Math.min(Math.max(anchorPosition, range.readStart), range.endExclusive);
   let endExclusive = start;
   let bytes = 2;
+  let standIns = 0;
   const include = (position: number) => {
     const size = byteSize(position, maxBytes - bytes);
-    const charged = size > standInAboveBytes ? MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES : size;
+    const standIn = size > standInAboveBytes;
+    const charged = standIn ? MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES : size;
+    if (standIns > 0 && standIn) {
+      return false;
+    }
     if (bytes + charged > maxBytes) {
       if (rejectOversized && start === endExclusive) {
         throw new Error(`Chat history message exceeds the ${maxBytes}-byte page limit`);
@@ -88,6 +93,9 @@ export function boundHistoryAnchorPageRange(
       return false;
     }
     bytes += charged;
+    if (standIn) {
+      standIns++;
+    }
     return true;
   };
   if (start < range.endExclusive) {

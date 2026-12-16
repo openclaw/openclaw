@@ -301,6 +301,22 @@ describe("session transcript reader facade", () => {
     expectBoundedStandInPage(history.messages);
   });
 
+  test("keeps a byte-limited anchor page after an oversized neighbor stands in", async () => {
+    const scope = await writeTranscript("reader-oversized-before-anchor", [
+      event("huge", null, { role: "user", content: "h".repeat(9 * 1024 * 1024) }),
+      event("anchor", "huge", { role: "assistant", content: "anchor answer" }),
+      event("last", "anchor", { role: "user", content: "last prompt" }),
+    ]);
+
+    const page = await readAround(scope, {
+      messageId: "anchor",
+      maxMessages: 2,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(page.messages.map(readChatHistoryMessageId)).toEqual(["huge", "anchor", "last"]);
+  });
+
   test("stands in for an oversized non-message display row", async () => {
     const scope = await writeTranscript("reader-oversized-display-row", [
       event("first", null, { role: "user", content: "first prompt" }),
