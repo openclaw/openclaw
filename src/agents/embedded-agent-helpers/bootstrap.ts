@@ -420,15 +420,13 @@ export function buildBootstrapContextFiles(
   return result;
 }
 
-export function buildBootstrapContextForFiles(
-  bootstrapFiles: WorkspaceBootstrapFile[],
-  params: {
-    config?: OpenClawConfig;
-    agentId?: string | null;
-    profileBudget?: BootstrapProfileBudget;
-    warn?: (message: string) => void;
-  },
-): EmbeddedContextFile[] {
+type BootstrapFileOptions = {
+  config?: OpenClawConfig;
+  agentId?: string | null;
+  profileBudget?: BootstrapProfileBudget;
+  warn?: (message: string) => void;
+};
+export function resolveBootstrapFileLimits(params: BootstrapFileOptions) {
   const maxChars = resolveBootstrapCharLimit(params.config, params.agentId, "bootstrapMaxChars", 0);
   const totalMaxChars = resolveBootstrapCharLimit(
     params.config,
@@ -436,11 +434,18 @@ export function buildBootstrapContextForFiles(
     "bootstrapTotalMaxChars",
     0,
   );
-  return buildBootstrapContextFiles(bootstrapFiles, {
+  return {
     maxChars: maxChars || DEFAULT_BOOTSTRAP_MAX_CHARS,
     totalMaxChars: totalMaxChars || DEFAULT_BOOTSTRAP_TOTAL_MAX_CHARS,
     // Either explicit limit opts out of the coupled preset, even when set to today's default.
     profileBudget: maxChars || totalMaxChars ? undefined : params.profileBudget,
     warn: params.warn,
-  });
+  };
+}
+
+export function buildBootstrapContextForFiles(
+  bootstrapFiles: WorkspaceBootstrapFile[],
+  params: BootstrapFileOptions,
+): EmbeddedContextFile[] {
+  return buildBootstrapContextFiles(bootstrapFiles, resolveBootstrapFileLimits(params));
 }

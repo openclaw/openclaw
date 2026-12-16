@@ -56,8 +56,12 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     workspaceDir: bootstrapWorkspaceDir,
     warn: (message) => log.warn(message),
   });
+  const profileBudget = prepareBootstrapProfileBudget(
+    attempt.runtimePlan?.modelProfile?.workspaceContext?.defaults,
+  );
   const resolveWorkspaceBootstrapFiles = () =>
     resolveBootstrapFilesForRun({
+      profileBudget,
       bootstrapUserProfileId: attempt.sessionUserProfileId,
       config: attempt.config,
       sessionKey: attempt.sessionKey,
@@ -117,9 +121,6 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     effectiveContextInjectionMode === "never" || isContinuationTurn;
   let hookAdjustedBootstrapFiles: WorkspaceBootstrapFile[] = [];
   let resolvedContextFiles: EmbeddedContextFile[] = [];
-  const profileBudget = prepareBootstrapProfileBudget(
-    attempt.runtimePlan?.modelProfile?.workspaceContext?.defaults,
-  );
   if (effectiveContextInjectionMode !== "never") {
     hookAdjustedBootstrapFiles =
       preloadedBootstrapFiles ?? (await resolveWorkspaceBootstrapFiles());

@@ -21,6 +21,7 @@ import {
 import type { BootstrapContextRunKind } from "./bootstrap-mode.js";
 import {
   buildBootstrapContextForFiles,
+  resolveBootstrapFileLimits,
   type BootstrapProfileBudget,
 } from "./embedded-agent-helpers/bootstrap.js";
 import type { EmbeddedContextFile } from "./embedded-agent-helpers/context-file.js";
@@ -224,6 +225,7 @@ async function resolveIneligibleAutomaticMemoryFiles(params: {
 }
 
 type BootstrapFileResolutionParams = {
+  profileBudget?: BootstrapProfileBudget;
   bootstrapUserProfileId?: string;
   workspaceDir: string;
   executionWorkspaceDir?: string;
@@ -255,7 +257,12 @@ export async function resolveBootstrapFilesForRun(
   if (executionWorkspaceDir && executionWorkspaceDir !== resolveUserPath(params.workspaceDir)) {
     const executionAgentsPath = path.join(executionWorkspaceDir, DEFAULT_AGENTS_FILENAME);
     for (const file of await resolveBootstrapFiles(
-      { ...params, workspaceDir: executionWorkspaceDir, bootstrapUserProfileId: undefined },
+      {
+        ...params,
+        workspaceDir: executionWorkspaceDir,
+        bootstrapUserProfileId: undefined,
+        profileBudget: undefined,
+      },
       "registered",
     )) {
       if (
@@ -376,13 +383,15 @@ async function resolveBootstrapFiles(
   );
   const bootstrapFiles = params.contextMode === "lightweight" ? [] : sessionFiles;
 
-  // A bootstrap hook may replace a file object or update it in place.
-  // Keep the original slot's provenance for reporting and profile budgets.
-  const origins = new Map(
-    bootstrapFiles.map(
-      ({ path: filePath, origin }) => [filePath, origin && { ...origin }] as const,
-    ),
-  );
+  // Hooks can restore a lightweight slot, replace its object or mutate it in place.
+  // Snapshot eligible sources before exposing them to hooks.
+  const slots = sessionFiles.map((source) => ({
+    source,
+    path: source.path,
+    name: source.name,
+    origin: source.origin && { ...source.origin },
+  }));
+  const byPath = new Map(slots.map((slot) => [slot.path, slot]));
   let hooked = bootstrapFiles;
   if (hooks === "registered") {
     const hookSessionKey = params.sessionKey ?? params.sessionId ?? "unknown";
@@ -441,16 +450,30 @@ async function resolveBootstrapFiles(
       );
       continue;
     }
-    const resolvedPath = resolveWorkspaceBootstrapPath(workspaceRoot, pathValue);
+    let resolvedPath = resolveWorkspaceBootstrapPath(workspaceRoot, pathValue);
+    let slot = byPath.get(resolvedPath);
+    if (!slot && params.profileBudget) {
+      // Check the loader's source identity before spreading the object. A directory
+      // alias must share the root file's slot, but nested files keep their own paths.
+      const alias = slots.find(
+        (candidate) =>
+          candidate.origin?.kind === "agent-workspace" &&
+          workspaceFilesShareSourceIdentity(file, candidate.source),
+      );
+      const defaults = alias && resolveBootstrapFileLimits(params).profileBudget?.defaults;
+      if (alias && defaults && Object.hasOwn(defaults.files, alias.name)) {
+        slot = alias;
+        resolvedPath = alias.path;
+      }
+    }
     const dedupeKey = path.normalize(path.relative(workspaceRoot, resolvedPath));
     if (seenPaths.has(dedupeKey)) {
       continue;
     }
     seenPaths.add(dedupeKey);
     const projected = { ...file, path: resolvedPath };
-    const origin = origins.get(resolvedPath);
-    if (origin) {
-      projected.origin = origin;
+    if (slot?.origin) {
+      projected.origin = slot.origin;
     }
     if (file.content && isFileMemoryStarter(file.name, file.content)) {
       projected.content = (await loadOptionalWorkspaceTemplate(file.name)) ?? file.content;
@@ -461,7 +484,7 @@ async function resolveBootstrapFiles(
 }
 
 export async function resolveBootstrapContextForRun(
-  params: BootstrapFileResolutionParams & { profileBudget?: BootstrapProfileBudget },
+  params: BootstrapFileResolutionParams,
 ): Promise<{
   bootstrapFiles: WorkspaceBootstrapFile[];
   contextFiles: EmbeddedContextFile[];
