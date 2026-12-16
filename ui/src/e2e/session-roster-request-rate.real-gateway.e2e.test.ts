@@ -221,9 +221,8 @@ suite.define(() => {
           async ({ sessions }, parent) => {
             const query = {
               source: "agent-roster",
-              archivedFilter: "all",
+              unreadAgentsOnly: true,
               rowMode: "sidebar",
-              limit: 300,
               backgroundOnly: true,
               excludeDock: true,
               force: true,
@@ -236,13 +235,12 @@ suite.define(() => {
             const samples = [];
             for (let i = 0; i < 5; i++) {
               await sessions.refreshList(query);
-              const all = sessions
-                .listSnapshot(query)
-                .result?.sessions.find((row) => row.key === parent);
+              const summary = sessions.listSnapshot(query).result;
               samples.push([
                 initial === current(),
                 current()?.childSessions?.length,
-                all?.childSessions?.length,
+                summary?.sessions.length,
+                summary?.unreadAgentIds,
               ]);
             }
             stop();
@@ -252,7 +250,7 @@ suite.define(() => {
         );
         expect(activity).toEqual({
           published: 0,
-          samples: Array.from({ length: 5 }, () => [true, 1, 2]),
+          samples: Array.from({ length: 5 }, () => [true, 1, 0, []]),
         });
         expect(rosterReads() - start).toBe(6);
         const badge = sidebar.locator(".sidebar-agent-card__menu-unread");
