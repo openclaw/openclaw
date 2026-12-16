@@ -552,6 +552,43 @@ function checkRetiredManifestDefaults(current) {
   }
 }
 
+/** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */
+function checkHostChatSource(profile, exportStem) {
+  const behavior = profile.spec.common?.behavior;
+  const defaults = behavior?.chat?.defaults;
+  const prompt = behavior?.chat?.prompt;
+  let chat;
+  if (exportStem === "GPT5") {
+    chat = {
+      prompt: {
+        instructions: { text: prompt?.instructions?.text },
+        sectionReplacements: {
+          interaction_style: { text: prompt?.sectionReplacements?.interaction_style?.text },
+        },
+      },
+    };
+  } else if (exportStem === "OPENAI" || exportStem === "OPENAI_GPT5") {
+    chat = {
+      defaults: {
+        tools: { parallelCalls: defaults?.tools?.parallelCalls },
+        generation: { verbosity: defaults?.generation?.verbosity },
+      },
+    };
+  } else {
+    chat = { defaults: { reasoning: { level: defaults?.reasoning?.level } } };
+  }
+  const parent = exportStem === "OPENAI_GPT5" ? "openclaw/gpt-5" : "openclaw/base";
+  if (
+    profile.extends !== parent ||
+    profile.requiredOwners?.length ||
+    !isDeepStrictEqual(behavior, { chat })
+  ) {
+    throw new Error(
+      `Unsupported built-in chat behavior or ancestry: ${profile.metadata.namespace}/${profile.metadata.name}`,
+    );
+  }
+}
+
 /** @param {readonly ProfileSource[]} sources */
 export async function generateModelProfileModules(sources = profileSources) {
   /** @type {Map<string, string>} */
@@ -570,6 +607,16 @@ export async function generateModelProfileModules(sources = profileSources) {
     profiles: [base, ...entries.map((entry) => entry.profile)],
     bindings: [],
   });
+  if (sources === profileSources) {
+    if (base.extends || base.spec.common?.behavior || base.requiredOwners?.length) {
+      throw new Error("Unsupported built-in chat behavior or ancestry: openclaw/base");
+    }
+    for (const { exportStem, association, profile } of entries) {
+      if (!association || "model" in association) {
+        checkHostChatSource(profile, exportStem);
+      }
+    }
+  }
   const tools = base.spec["openclaw.ai"].embedded.chat.defaults.tools;
   outputs.set(
     baseTarget,
