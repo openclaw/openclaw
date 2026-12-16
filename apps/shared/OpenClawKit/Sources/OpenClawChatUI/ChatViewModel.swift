@@ -386,7 +386,7 @@ public final class OpenClawChatViewModel {
     /// Key of the stored draft now buffered in `input`/`attachments`; nil while unresolved or loading.
     var composerDraftKey: String?
     /// Stored position of each composer attachment; one without a position still pins this model.
-    var composerDraftAttachmentPositions: [OpenClawPendingAttachment.ID: Int] = [:]
+    var composerDraftStorage = DraftStorage()
     @ObservationIgnored
     var composerDraftSync = ComposerDraftSync()
     @ObservationIgnored
@@ -858,6 +858,20 @@ public final class OpenClawChatViewModel {
                 try? await transport.abortRun(sessionKey: sessionKey, runId: runID)
             }
         }
+    }
+
+    @discardableResult
+    public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
+        let composer = agentID != nil && self.canCarryNewChatDraft ? self.newChatComposer : nil
+        guard !self.isCreatingSession,
+              composer != nil || self.canCreateSessionForImmediateSwitch() else { return false }
+        let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
+            ?? self.selectedAgentID
+        let key = self.generatedNewSessionKey(agentID: agentID)
+        if composer?.excerpt != nil { self.clearReplyTarget() }
+        let draft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
+        self.applySessionSwitch(to: key, intent: .userInitiated, newChat: (draft, composer))
+        return self.sessionKey == key
     }
 
     public func switchSession(to sessionKey: String, agentID: String? = nil) {
@@ -1338,6 +1352,7 @@ extension OpenClawChatViewModel {
     private func applySessionSwitch(
         to sessionKey: String,
         intent: SessionSwitchIntent,
+        newChat: (draft: NewChatDraft, composer: NewChatComposer?)? = nil,
         agentID: String? = nil,
         cachedMessages: [OpenClawChatMessage]? = nil)
     {
@@ -1366,7 +1381,7 @@ extension OpenClawChatViewModel {
             self.errorText = String(localized: "Couldn’t open this chat. Reconnect and try again.")
             return
         }
-        if isAttachmentOwnerPinned {
+        if newChat?.composer == nil, self.isAttachmentOwnerPinned {
             switch intent {
             case .externalSync:
                 self.deferredExternalSessionKey = next
@@ -1400,7 +1415,7 @@ extension OpenClawChatViewModel {
             return
         }
         #endif
-        self.prepareComposerForSessionSwitch(to: next, agentID: nextAgentID)
+        self.prepareComposerForSessionSwitch(to: next, agentID: nextAgentID, newChat: newChat)
         self.advanceSessionGeneration()
         self.clearSessionOwnedState(preservingTranscriptPresentation: preservesTranscript)
         if self.currentSessionSnapshot().deliveryAgentID != (nextAgentID ?? encodedAgentID ?? self.activeAgentId) {
@@ -1413,6 +1428,7 @@ extension OpenClawChatViewModel {
         self.scopedSessionTransport = scopedTransport
         self.sessionKey = next
         self.restoreComposerAfterSessionSwitch()
+        if let composer = newChat?.composer { self.restoreNewChatComposer(composer) }
         if intent == .userInitiated {
             self.onSessionChanged?(next)
         }
