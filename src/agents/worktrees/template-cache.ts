@@ -230,6 +230,9 @@ export async function collectRetiredWorktreeTemplates(
   },
   onError?: (error: unknown, id: string) => void,
 ): Promise<void> {
+  if (admitRemoval && !(await admitRemoval(true))) {
+    return;
+  }
   const records = (
     await listTemplatesAsync(env, options.commitGuard, options.workerAuthority)
   ).filter(isRetiredTemplate);
@@ -266,7 +269,13 @@ export async function collectRetiredWorktreeTemplates(
           continue;
         }
       }
-      cursor.after = { lastUsedAt: record.lastUsedAt, createdAt: record.createdAt, id: record.id };
+      if (!physicalDeferred) {
+        cursor.after = {
+          lastUsedAt: record.lastUsedAt,
+          createdAt: record.createdAt,
+          id: record.id,
+        };
+      }
       await beforeRemoval?.(alreadyRemoved);
       await collectTemplate(env, record, options, isRetiredTemplate);
     } catch (error) {

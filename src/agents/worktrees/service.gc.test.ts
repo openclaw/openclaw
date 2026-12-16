@@ -336,7 +336,7 @@ describe("ManagedWorktreeService garbage collection", () => {
       const result = await service.collectArtifacts({ admitOrphanRemoval });
 
       expect(result.failedCount).toBe(0);
-      expect(admitOrphanRemoval.mock.calls).toEqual([[true], [true]]);
+      expect(admitOrphanRemoval.mock.calls).toEqual([[true], [true], [true]]);
       expect(events).toEqual([
         `reader ${held.id} refused`,
         `reader ${idle.id} held`,
@@ -372,7 +372,7 @@ describe("ManagedWorktreeService garbage collection", () => {
   it("resumes retired template cleanup after candidates that keep failing", async () => {
     let clock = Date.now();
     const generations = [];
-    for (let index = 0; index < 6; index++) {
+    for (let index = 0; index < 7; index++) {
       const template = await prepareWorktreeTemplate({
         env,
         now: () => clock++,
@@ -391,6 +391,8 @@ describe("ManagedWorktreeService garbage collection", () => {
       generations.push(template!);
     }
     const failing = new Set(generations.slice(0, 4).map((template) => template.path));
+    await fs.rm(generations[5]!.path, { recursive: true, force: true });
+    const reader = await retainWorktreeTemplate(env, generations[5]!, () => {});
     const remove = nativeWorktreeFilesystem.remove;
     vi.spyOn(nativeWorktreeFilesystem, "remove").mockImplementation(async (target, options) => {
       if (failing.has(target)) {
@@ -406,18 +408,21 @@ describe("ManagedWorktreeService garbage collection", () => {
     };
     try {
       expect((await sweep()).failedCount).toBe(4);
-      expect(await listTemplatesAsync(env)).toHaveLength(6);
+      expect(await listTemplatesAsync(env)).toHaveLength(7);
 
       await sweep();
 
       const remaining = (await listTemplatesAsync(env)).map(({ id }) => id);
       expect(remaining).not.toContain(generations[4]!.id);
       expect(remaining).toEqual(
-        expect.arrayContaining([...generations.slice(0, 4), generations[5]!].map(({ id }) => id)),
+        expect.arrayContaining(
+          [...generations.slice(0, 4), generations[5]!, generations[6]!].map(({ id }) => id),
+        ),
       );
       await expect(fs.stat(generations[4]!.path)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       vi.restoreAllMocks();
+      await reader!.release();
     }
   });
 

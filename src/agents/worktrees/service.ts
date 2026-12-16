@@ -890,19 +890,17 @@ export class ManagedWorktreeService {
       params.commitGuard?.();
     };
     try {
-      if (await hasTemplatesAsync(this.env)) {
-        await collectRetiredWorktreeTemplates(
-          this.env,
-          {
-            signal: params.signal,
-            commitGuard,
-            admitRemoval: params.admitOrphanRemoval,
-            beforeRemoval: params.beforeOrphanRemoval,
-            cursor: this.retiredTemplateCursor,
-          },
-          (error, id) => progress.error("templates", error, id),
-        );
-      }
+      await collectRetiredWorktreeTemplates(
+        this.env,
+        {
+          signal: params.signal,
+          commitGuard,
+          admitRemoval: params.admitOrphanRemoval,
+          beforeRemoval: params.beforeOrphanRemoval,
+          cursor: this.retiredTemplateCursor,
+        },
+        (error, id) => progress.error("templates", error, id),
+      );
     } catch (error) {
       commitGuard();
       progress.error("templates", error);
