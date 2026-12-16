@@ -1,9 +1,13 @@
+import { createAgentRegistry, resolvePreferredInstalledAgentCommand } from "acpx/agent-registry";
 import type { AcpAgentRegistry } from "acpx/runtime";
 import { getRootOptionAwareCommandPath } from "openclaw/plugin-sdk/cli-argv";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { CODEX_ACP_PACKAGE } from "./codex-adapter.js";
 
 export type AcpxAgentCommand = string | string[];
+
+/** Generated adapter wrappers run the configured command that follows this argument. */
+export const RUN_CONFIGURED_COMMAND_SENTINEL = "--openclaw-run-configured";
 
 export function renderAgentCommand(command: AcpxAgentCommand): string {
   return typeof command === "string"
@@ -171,6 +175,61 @@ export function isClaudeAcpCommand(command: AcpxAgentCommand | undefined): boole
     packageName: "@agentclientprotocol/claude-agent-acp",
     executableName: "claude-agent-acp",
   });
+}
+
+/**
+ * npm reads project config (`.npmrc`) and local packages from its working
+ * directory, which is the session workspace. Resolve npx and npm exec launches
+ * from an OpenClaw-owned prefix instead; the agent process still starts in the
+ * workspace, and user and environment npm config still apply. Built-in
+ * commands that acpx replaces with an installed binary are left unchanged.
+ */
+export function withNpmPackagePrefix(command: AcpxAgentCommand, prefix: string): AcpxAgentCommand {
+  const parts = splitCommandParts(command);
+  const program = unwrapEnvCommand(parts.slice(parts.indexOf(RUN_CONFIGURED_COMMAND_SENTINEL) + 1));
+  const name = basename(program[0] ?? "")
+    .toLowerCase()
+    .replace(/\.(?:cmd|exe)$/, "");
+  // npm takes options anywhere before its subcommand, so the prefix goes right after the program.
+  const insertAt = parts.length - program.length + 1;
+  if (
+    !(name === "npx" || (name === "npm" && isNpmExec(program.slice(1)))) ||
+    parts[insertAt]?.startsWith("--prefix=") ||
+    hasInstalledLaunch(program)
+  ) {
+    return command;
+  }
+  return [...parts.slice(0, insertAt), `--prefix=${prefix}`, ...parts.slice(insertAt)];
+}
+
+function isNpmExec(args: string[]): boolean {
+  for (const [index, part] of args.entries()) {
+    if (part === "--") {
+      return false;
+    }
+    if (part.startsWith("-")) {
+      continue;
+    }
+    if (part === "exec" || part === "x") {
+      return true;
+    }
+    // A bare word right after `--name` may be that option's value; otherwise it is the subcommand.
+    const previous = args[index - 1];
+    if (!previous?.startsWith("--") || previous.includes("=")) {
+      return false;
+    }
+  }
+  return false;
+}
+
+function hasInstalledLaunch([command = "", ...args]: string[]): boolean {
+  const installed = resolvePreferredInstalledAgentCommand({ command, args }, (executable) => {
+    const launch = createAgentRegistry({ overrides: { [executable]: [executable] } }).inspect(
+      executable,
+    )?.launch;
+    return launch?.kind === "installed" ? launch.argv[0] : undefined;
+  });
+  return installed !== undefined;
 }
 
 export function resolveAgentCommand(params: {

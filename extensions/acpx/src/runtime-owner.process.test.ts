@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { decodeAcpxRuntimeHandleState } from "acpx/runtime";
+import { pathToFileURL } from "node:url";
+import { createAgentRegistry, decodeAcpxRuntimeHandleState } from "acpx/runtime";
 import {
   getAcpSessionManager,
   registerAcpRuntimeBackend,
@@ -14,6 +15,7 @@ import type { OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeAll, expect, it, type TestContext } from "vitest";
 import {
   mcpServers,
+  ownerAgentScript,
   withProcessRuntime,
   type RuntimeHandle,
   type OwnerRuntimeOptions,
@@ -306,32 +308,84 @@ it.for(["global", "shared-project"])(
   },
 );
 
-it("continues a completed oneshot in the same conversation after restart", async (context) => {
-  await withOwner(
-    context,
-    "acpx-completed-oneshot-process",
-    async ({ state, cfg, restart, manager: initialManager }) => {
-      let manager = initialManager;
-      const target = { cfg, sessionKey: "agent:main:acp:continued", agentId: "main" };
-      await initialize(manager, target, "oneshot");
-      try {
-        const first = await prompt(manager, target, state.workspaceDir, "first", "continued");
-        expect(first.history).toEqual(["first"]);
-        expect(manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
-        manager = await restart();
-        const second = await prompt(manager, target, state.workspaceDir, "second", "continued");
-        expect(second).toMatchObject({
-          sessionId: first.sessionId,
-          history: ["first", "second"],
-        });
-        expect(manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
-      } finally {
-        await expect(discard(manager, target, "test-cleanup", false)).resolves.toMatchObject({
-          runtimeClosed: true,
-          metaCleared: true,
-        });
-      }
-      expect((await readAcpSessionEntryAsync(target))?.acp).toBeUndefined();
-    },
+// The first runtime launches npx without the plugin prefix, like a session saved before the
+// prefix existed; the restarted runtime adds it and must still continue that conversation.
+function npxLaunchedOwner() {
+  let launches = 0;
+  return async (state: OpenClawTestState) => {
+    const options = await npxOwnerOptions(state);
+    return launches++ === 0 ? { ...options, openclawWrapperRoot: undefined } : options;
+  };
+}
+
+async function npxOwnerOptions(state: OpenClawTestState): Promise<OwnerRuntimeOptions> {
+  const pkg = path.join(state.root, "npx-fixture");
+  const wrapperRoot = path.join(state.root, "acpx");
+  await fs.mkdir(pkg, { recursive: true });
+  await fs.mkdir(wrapperRoot, { recursive: true });
+  await fs.writeFile(
+    path.join(pkg, "package.json"),
+    JSON.stringify({
+      name: "owner-fixture-acp",
+      version: "1.0.0",
+      bin: { "owner-fixture-acp": "agent.mjs" },
+    }),
   );
-});
+  await fs.writeFile(
+    path.join(pkg, "agent.mjs"),
+    `#!/usr/bin/env node\nawait import(${JSON.stringify(pathToFileURL(ownerAgentScript).href)});\n`,
+    { mode: 0o755 },
+  );
+  return {
+    openclawWrapperRoot: wrapperRoot,
+    agentRegistry: createAgentRegistry({
+      overrides: {
+        [harness]: [
+          "npx",
+          "--yes",
+          `--package=file:${pkg}`,
+          "--",
+          "owner-fixture-acp",
+          path.join(state.root, "peer"),
+        ],
+      },
+    }),
+  };
+}
+
+it.for([
+  ["a direct launch", undefined],
+  ["an npx launch saved before the prefix", npxLaunchedOwner],
+] as const)(
+  "continues a completed oneshot in the same conversation after restart with %s",
+  async ([, options], context) => {
+    await withOwner(
+      context,
+      "acpx-completed-oneshot-process",
+      async ({ state, cfg, restart, manager: initialManager }) => {
+        let manager = initialManager;
+        const target = { cfg, sessionKey: "agent:main:acp:continued", agentId: "main" };
+        await initialize(manager, target, "oneshot");
+        try {
+          const first = await prompt(manager, target, state.workspaceDir, "first", "continued");
+          expect(first.history).toEqual(["first"]);
+          expect(manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
+          manager = await restart();
+          const second = await prompt(manager, target, state.workspaceDir, "second", "continued");
+          expect(second).toMatchObject({
+            sessionId: first.sessionId,
+            history: ["first", "second"],
+          });
+          expect(manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
+        } finally {
+          await expect(discard(manager, target, "test-cleanup", false)).resolves.toMatchObject({
+            runtimeClosed: true,
+            metaCleared: true,
+          });
+        }
+        expect((await readAcpSessionEntryAsync(target))?.acp).toBeUndefined();
+      },
+      options?.(),
+    );
+  },
+);
