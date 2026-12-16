@@ -57,6 +57,16 @@ const profileSources = /** @type {const} */ ([
   ],
   ["OPENAI", "extensions/openai/model-profiles/openai.yml"],
   [
+    "OPENAI_BATCH_TRANSCRIPTION",
+    "extensions/openai/model-profiles/batch-transcription.yml",
+    {
+      provider: "openai",
+      task: "transcription",
+      classId: "openclaw:openai-batch-transcription",
+      mode: "batch",
+    },
+  ],
+  [
     "OPENAI_SPEECH",
     "extensions/openai/model-profiles/speech.yml",
     { provider: "openai", task: "speech-synthesis" },
