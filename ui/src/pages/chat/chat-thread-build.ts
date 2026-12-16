@@ -241,7 +241,7 @@ export function buildChatItems(
   let lastPrompt: number | undefined;
   const handoffLabel = (idle: boolean, reply: Record<string, unknown>) => {
     const after = promptTokens(reply);
-    if (lastPrompt === undefined || after === undefined || after >= lastPrompt) {
+    if (lastPrompt === undefined || after === undefined) {
       return t(idle ? "chat.systemNotice.idleCompacted" : "chat.systemNotice.contextHandoffDone");
     }
     const sizes = {
@@ -294,8 +294,10 @@ export function buildChatItems(
           });
         }
       }
-      if (record?.role === "assistant") {
-        lastPrompt = promptTokens(record) ?? lastPrompt;
+      // A reply that reports no usable prompt size ends the baseline; rows without usage (notices)
+      // were no model request and keep it.
+      if (record?.role === "assistant" && record.usage !== undefined) {
+        lastPrompt = promptTokens(record);
       }
     }
     for (const card of automation?.cards.get(msg) ?? []) {

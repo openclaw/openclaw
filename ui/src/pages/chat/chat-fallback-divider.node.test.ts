@@ -246,6 +246,21 @@ describe("model fallback transcript dividers", () => {
       ]);
     });
 
+    it("drops the sizes when the reply before the return reports no usable prompt size", () => {
+      const prompt = (message: object, tokens: number) => ({
+        ...message,
+        usage: { contextUsage: { state: "available", promptTokens: tokens } },
+      });
+      const items = transitions([
+        prompt(reply("a", 1000), 182_400),
+        userTurn(1500),
+        { ...reply("a", 1800), usage: { contextUsage: { state: "unavailable" } } },
+        userTurn(2000),
+        prompt(reply("a", 3000, { omitted: 135, idle: true }), 24_100),
+      ]);
+      expect(items).toEqual([expect.objectContaining({ label: "Idle compacted" })]);
+    });
+
     it("shows the prompt shrinking across a handoff on hover", () => {
       const prompt = (message: object, tokens: number) => ({
         ...message,
