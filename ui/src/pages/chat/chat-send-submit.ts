@@ -569,7 +569,7 @@ export async function handleSendChat(
       return false;
     }
     const admissionHoldReason = () =>
-      connectionBound
+      rawParsedCommand || intent
         ? chatSendHoldReason(host, submittedSessionKey, false, submittedAgentId)
         : chatSendAdmissionHoldReason(host, submittedSessionKey, submittedAgentId);
     if (admissionHoldReason()) {

@@ -296,6 +296,24 @@ it("rejects a host speech constant that would overwrite the base profile", async
   ).rejects.toThrow("Duplicate model profile output src/agents/model-profiles/base.generated.ts");
 });
 
+it.each(["plugin-bindings", "public-ids"])(
+  "keeps host speech data from replacing %s",
+  async (name) => {
+    const speech = resource(name, {
+      extends: "openclaw/base",
+      appliesTo: { providers: ["gradium"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
+      spec: speechSpec(synthesis),
+    });
+    files.set(
+      new URL("extensions/gradium/model-profiles/speech.yml", root).href,
+      JSON.stringify(speech),
+    );
+    await expect(generateModelProfileModules()).rejects.toThrow(
+      `Duplicate model profile output src/agents/model-profiles/${name}.generated.ts`,
+    );
+  },
+);
+
 it("rejects arbitrary speech output paths and host targets for transcription", async () => {
   for (const [source, target] of [
     [sources[0], "../elsewhere"],
