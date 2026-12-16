@@ -873,7 +873,7 @@ export const telegramPlugin = createChatChannelPlugin({
       sticker: readTelegramThreadId,
       "topic-edit": readTelegramThreadId,
       ...Object.fromEntries(
-        TELEGRAM_THREAD_CONTROLS.map((action) => [
+        ([...TELEGRAM_THREAD_CONTROLS, "thread-delete"] as const).map((action) => [
           action,
           (args: Record<string, unknown>) => readTelegramThreadControlTarget(args, action).threadId,
         ]),
