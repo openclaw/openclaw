@@ -14,6 +14,7 @@ import {
   prepareSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
+import { getActiveContinuationTurnContext } from "../../state/continuation-turn-context.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
@@ -99,14 +100,25 @@ export const TRANSCRIPT_PAYLOAD_COLUMNS = [
   "navigation_last_type",
   "navigation_last_custom_type",
   "navigation_valid",
-  "owner_lineage_id",
   "created_at",
 ] as const;
 
-function readSessionOwnerLineageIdForTranscript(
+const TRANSCRIPT_INSERT_COLUMNS = [
+  ...TRANSCRIPT_PAYLOAD_COLUMNS,
+  "owner_lineage_id",
+] as const;
+
+function readPromotedContinuationOwnerLineageId(
   database: EngineConnection,
   sessionId: string,
 ): string | null {
+  // Narrow scope (🩸 ruling): ordinary transcript rows keep owner_lineage_id = NULL so
+  // ordinary history survives reassignment; stamp owner_lineage_id ONLY on promoted
+  // continuation turns (active continuation turn context).
+  const activeCtx = getActiveContinuationTurnContext();
+  if (!activeCtx) {
+    return null;
+  }
   try {
     const row = database
       .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE current_session_id = ? LIMIT 1`)
@@ -123,7 +135,7 @@ function readSessionOwnerLineageIdForTranscript(
 export function createTranscriptEventInserter(database: EngineConnection, sessionId: string) {
   const kysely =
     getNodeSqliteKysely<Pick<DB, "transcript_events" | "transcript_event_identities">>(database);
-  const ownerLineageId = readSessionOwnerLineageIdForTranscript(database, sessionId);
+  const ownerLineageId = readPromotedContinuationOwnerLineageId(database, sessionId);
   const prepare = (row: TranscriptEventInsertRow): PreparedTranscriptPayload => {
     const prepared = row.preparedPayload;
     return prepared?.eventJson === row.eventJson &&
@@ -153,6 +165,8 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
     created_at: number;
   };
   // Each executor is used only with the chunk lengths that define its bound indexes.
+  const insertColumns =
+    ownerLineageId !== null ? TRANSCRIPT_INSERT_COLUMNS : TRANSCRIPT_PAYLOAD_COLUMNS;
   const createBatchInsert = (count: number, identityCount = 0) =>
     prepareSqliteQuerySync<BatchRows>(database, (parameter) => {
       const events = kysely.insertInto("transcript_events").values(
@@ -172,7 +186,9 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
             (chunk) => chunk.events[index]!.navigation_last_custom_type,
           ),
           navigation_valid: parameter((chunk) => chunk.events[index]!.navigation_valid),
-          owner_lineage_id: parameter((chunk) => chunk.events[index]!.owner_lineage_id),
+          ...(ownerLineageId !== null
+            ? { owner_lineage_id: parameter((chunk) => chunk.events[index]!.owner_lineage_id) }
+            : {}),
           created_at: parameter((chunk) => chunk.events[index]!.created_at),
         })),
       );
@@ -264,11 +280,11 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
     prepareSqliteQueryTakeFirstSync<SingleRow, { seq: number }>(database, (parameter) => {
       const event = kysely
         .insertInto("transcript_events")
-        .columns(TRANSCRIPT_PAYLOAD_COLUMNS)
+        .columns(insertColumns)
         .expression(
           kysely
             .selectNoFrom(
-              TRANSCRIPT_PAYLOAD_COLUMNS.map((column) =>
+              insertColumns.map((column) =>
                 parameter((row) => row[column]).as(column),
               ),
             )

@@ -294,6 +294,8 @@ describe("SQLite session owner assignment", () => {
     const { appendTranscriptEventsInTransaction } =
       await import("./session-accessor.sqlite-transcript-store.js");
     const { loadTranscriptEventsFromDatabase } = await import("./session-accessor.sqlite-read.js");
+    const { runWithContinuationTurnContext } =
+      await import("../../state/continuation-turn-context.js");
     await withOpenClawTestState("openclaw-item6-part4-lineage-", async (state) => {
       setRuntimeConfigSnapshot({});
       const scope = { sessionKey: "agent:main:handover-isolation", env: state.env };
@@ -315,7 +317,7 @@ describe("SQLite session owner assignment", () => {
       ).owner_lineage_id;
       expect(linA).toBeTruthy();
 
-      // Append owner-A's private transcript event through real appendTranscriptEventsInTransaction
+      // Control 1: Ordinary history row (outside continuation turn context) has owner_lineage_id = NULL
       runOpenClawAgentWriteTransaction(
         (database) => {
           appendTranscriptEventsInTransaction(
@@ -324,63 +326,90 @@ describe("SQLite session owner assignment", () => {
             [
               {
                 type: "message",
-                id: "msg-owner-A",
+                id: "msg-ordinary-history",
                 timestamp: new Date(1002).toISOString(),
-                message: { role: "user", content: "owner-A confidential payload" },
+                message: { role: "user", content: "ordinary shared history" },
               },
             ],
           );
         },
         { agentId: "main", env: state.env },
       );
-      const stamped = dbA.db
-        .prepare(`SELECT owner_lineage_id FROM transcript_events WHERE session_id = ?`)
-        .all("sess-handover-iso") as Array<{ owner_lineage_id: string | null }>;
-      expect(stamped.length).toBeGreaterThanOrEqual(1);
-      expect(stamped.every((r) => r.owner_lineage_id === linA)).toBe(true);
 
-      // Handover to owner-B -> rotates owner_lineage_id to lin-B
+      // Control 3 & 4: Promoted continuation input (inside active continuation turn context) is stamped with linA
+      runWithContinuationTurnContext(
+        {
+          db: dbA.db as import("node:sqlite").DatabaseSync,
+          turnRunId: "T_PROMOTED_A",
+          entryIds: ["e-prom-A"],
+          rootEntryIds: ["r-prom-A"],
+        },
+        () => {
+          runOpenClawAgentWriteTransaction(
+            (database) => {
+              appendTranscriptEventsInTransaction(
+                database,
+                { sessionId: "sess-handover-iso", sessionKey: scope.sessionKey },
+                [
+                  {
+                    type: "message",
+                    id: "msg-promoted-A",
+                    timestamp: new Date(1003).toISOString(),
+                    message: { role: "user", content: "owner-A promoted continuation payload" },
+                  },
+                ],
+              );
+            },
+            { agentId: "main", env: state.env },
+          );
+        },
+      );
+      const rowsUnderA = dbA.db
+        .prepare(
+          `SELECT event_json, owner_lineage_id FROM transcript_events WHERE session_id = ? ORDER BY seq ASC`,
+        )
+        .all("sess-handover-iso") as Array<{
+        event_json: string | null;
+        owner_lineage_id: string | null;
+      }>;
+      const ordinaryRow = rowsUnderA.find((r) => r.event_json?.includes("ordinary shared history"));
+      const promotedRow = rowsUnderA.find((r) =>
+        r.event_json?.includes("owner-A promoted continuation payload"),
+      );
+      expect(ordinaryRow?.owner_lineage_id).toBeNull();
+      expect(promotedRow?.owner_lineage_id).toBe(linA);
+
+      // Control 4: Same-owner read sees BOTH ordinary history AND owner-A's promoted continuation input
+      const visibleToA = loadTranscriptEventsFromDatabase(dbA, "sess-handover-iso");
+      expect(visibleToA.some((ev) => JSON.stringify(ev).includes("ordinary shared history"))).toBe(
+        true,
+      );
+      expect(
+        visibleToA.some((ev) =>
+          JSON.stringify(ev).includes("owner-A promoted continuation payload"),
+        ),
+      ).toBe(true);
+
+      // Handover to owner-B -> rotates owner_lineage_id to lin-B + cold restart!
       assignSessionOwner(scope, {
         owner: { type: "human", id: "owner-B" },
         assignedBy: { type: "human", id: "owner-A" },
         assignedAt: 1005,
       });
-
-      // Cold restart: close all agent DBs and reopen fresh
       await closeOpenClawAgentDatabasesAsync();
       closeOpenClawAgentDatabasesForTest();
       const dbB = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
 
-      // Replacement owner-B reading through canonical loadTranscriptEventsFromDatabase sees 0 old-owner bytes!
+      // Control 1 + Control 3: Replacement owner-B sees ordinary history (SURVIVES reassignment)
+      // AND sees ZERO bytes of owner-A's promoted continuation input!
       const visibleToB = loadTranscriptEventsFromDatabase(dbB, "sess-handover-iso");
-      expect(
-        visibleToB.some((ev) => JSON.stringify(ev).includes("owner-A confidential payload")),
-      ).toBe(false);
-
-      // New event appended under owner-B IS visible to owner-B
-      runOpenClawAgentWriteTransaction(
-        (database) => {
-          appendTranscriptEventsInTransaction(
-            database,
-            { sessionId: "sess-handover-iso", sessionKey: scope.sessionKey },
-            [
-              {
-                type: "message",
-                id: "msg-owner-B",
-                timestamp: new Date(1006).toISOString(),
-                message: { role: "user", content: "owner-B fresh message" },
-              },
-            ],
-          );
-        },
-        { agentId: "main", env: state.env },
+      expect(visibleToB.some((ev) => JSON.stringify(ev).includes("ordinary shared history"))).toBe(
+        true,
       );
-      const visibleAfterB = loadTranscriptEventsFromDatabase(dbB, "sess-handover-iso");
       expect(
-        visibleAfterB.some((ev) => JSON.stringify(ev).includes("owner-B fresh message")),
-      ).toBe(true);
-      expect(
-        visibleAfterB.some((ev) => JSON.stringify(ev).includes("owner-A confidential payload")),
+        visibleToB.some((ev) =>
+          JSON.stringify(ev).includes("owner-A promoted continuation payload"),
+        ),
       ).toBe(false);
     });
   });

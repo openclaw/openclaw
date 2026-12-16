@@ -142,12 +142,19 @@ async function listLiveElections(
       run.suppressCompletionDelivery === true &&
       run.completion !== undefined,
   );
+  const pendingActionLines = await listPendingBlockedActionsLines(
+    agentId,
+    sessionKey,
+    callerPrincipalId,
+    isOperatorAdmin,
+  );
   if (
     live.length === 0 &&
     heldClaims.length === 0 &&
     heldBrackets.length === 0 &&
     heldCohorts.length === 0 &&
-    heldRefusedRuns.length === 0
+    heldRefusedRuns.length === 0 &&
+    pendingActionLines.length === 0
   ) {
     return "No live continuation elections for this session.";
   }
@@ -198,12 +205,7 @@ async function listLiveElections(
           "Reconcile with /continuations reconcile <id> [id...]; that cancels it without dispatch.",
         ]
       : []),
-    ...(await listPendingBlockedActionsLines(
-      agentId,
-      sessionKey,
-      callerPrincipalId,
-      isOperatorAdmin,
-    )),
+    ...pendingActionLines,
   ].join("\n");
 }
 

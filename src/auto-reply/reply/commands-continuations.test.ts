@@ -32,9 +32,12 @@ async function electWork(reason: string): Promise<string> {
   return work!.flowId!;
 }
 
-async function runCommand(body: string, owner = true) {
+async function runCommand(body: string, owner = true, senderId?: string) {
   const params = buildCommandTestParams(body, baseCommandTestConfig);
   params.command.senderIsOwner = owner;
+  if (senderId !== undefined) {
+    params.command.senderId = senderId;
+  }
   return (await handleContinuationsCommand(params, true))?.reply?.text ?? "";
 }
 
@@ -214,4 +217,179 @@ it("does not report a spawn-interrupted delegate whose notice was already delive
   const listing = await runCommand("/continuations");
   expect(listing).not.toContain(row.recordId);
   expect(listing).not.toContain("held: interrupted notice suppressed");
+});
+
+it("C13_item6_part5_adoptedWithoutReceipt_routes_through_canonical_claim_owner_and_blocks_before_ack", async () => {
+  const { vi } = await import("vitest");
+  const { openOpenClawAgentDatabase } = await import("../../state/openclaw-agent-db.js");
+  const { runWithContinuationTurnContext } =
+    await import("../../state/continuation-turn-context.js");
+  const { settleManagedSystemEventsAfterTurnAdoption } =
+    await import("./session-system-event-adoption.js");
+  const db = openOpenClawAgentDatabase({ agentId: "main", env: process.env })
+    .db as import("node:sqlite").DatabaseSync;
+  const now = Date.now();
+
+  // Seed fenced turn T_AWR_FENCED -> adoptedWithoutReceipt MUST refuse BEFORE delivery.acknowledge()!
+  db.prepare(
+    `INSERT INTO agent_delivery_adoptions(
+      entry_id, root_entry_id, source_record_id, origin_summary_json,
+      adopted_turn_run_id, execution_turn_run_id, execution_turn_generation,
+      execution_boot_epoch, adoption_fencing_generation, dispatch_attempt_seq,
+      agent_id, session_key, owner_lineage_id, recovery_principal_id,
+      authority_epoch, adopted_session_id, adopted_lifecycle_revision,
+      adopted_recipient_epoch, dispatch_target_session_id,
+      dispatch_target_lifecycle_revision, dispatch_target_recipient_epoch,
+      transcript_event_seq, dispatch_state, adopted_at, updated_at
+    ) VALUES ('e_awr_f', 'r_awr', 'src-awr', '{}', 'T_AWR_FENCED', 'T_AWR_FENCED', 1, 1, 1, 1, 'main', 'agent:main:main', 'lin-1', 'owner-A', 1, 's-1', 'rev-1', 'ep-1', 's-1', 'rev-1', 'ep-1', NULL, 'uncertain', ?, ?)`,
+  ).run(now, now);
+  db.prepare(
+    `INSERT INTO agent_fenced_turns(turn_run_id, agent_id, session_key, fenced_reason, fenced_at)
+     VALUES ('T_AWR_FENCED', 'main', 'agent:main:main', 'restart_no_resume', ?)`,
+  ).run(now);
+
+  const ackSpy = vi.fn(async () => {});
+  await expect(
+    runWithContinuationTurnContext(
+      { db, turnRunId: "T_AWR_FENCED", entryIds: ["e_awr_f"], rootEntryIds: ["r_awr"] },
+      () =>
+        settleManagedSystemEventsAfterTurnAdoption({
+          deliveries: [{ id: "del-awr-1", adoptedWithoutReceipt: true, acknowledge: ackSpy }],
+          persistedMessage: {},
+        }),
+    ),
+  ).rejects.toThrow(/Continuation effect blocked/);
+  expect(ackSpy).toHaveBeenCalledTimes(0);
+
+  // Unblocked turn T_AWR_OK -> claims, acknowledges (1), and completes confirmed_succeeded!
+  db.prepare(
+    `INSERT INTO agent_delivery_adoptions(
+      entry_id, root_entry_id, source_record_id, origin_summary_json,
+      adopted_turn_run_id, execution_turn_run_id, execution_turn_generation,
+      execution_boot_epoch, adoption_fencing_generation, dispatch_attempt_seq,
+      agent_id, session_key, owner_lineage_id, recovery_principal_id,
+      authority_epoch, adopted_session_id, adopted_lifecycle_revision,
+      adopted_recipient_epoch, dispatch_target_session_id,
+      dispatch_target_lifecycle_revision, dispatch_target_recipient_epoch,
+      transcript_event_seq, dispatch_state, adopted_at, updated_at
+    ) VALUES ('e_awr_ok', 'r_awr_ok', 'src-awr-ok', '{}', 'T_AWR_OK', 'T_AWR_OK', 1, 1, 1, 1, 'main', 'agent:main:main', 'lin-1', 'owner-A', 1, 's-1', 'rev-1', 'ep-1', 's-1', 'rev-1', 'ep-1', NULL, 'uncertain', ?, ?)`,
+  ).run(now, now);
+  await runWithContinuationTurnContext(
+    { db, turnRunId: "T_AWR_OK", entryIds: ["e_awr_ok"], rootEntryIds: ["r_awr_ok"] },
+    () =>
+      settleManagedSystemEventsAfterTurnAdoption({
+        deliveries: [{ id: "del-awr-2", adoptedWithoutReceipt: true, acknowledge: ackSpy }],
+        persistedMessage: {},
+      }),
+  );
+  expect(ackSpy).toHaveBeenCalledTimes(1);
+  const op = db
+    .prepare(
+      `SELECT effect_outcome FROM agent_effect_operations WHERE turn_run_id = 'T_AWR_OK'`,
+    )
+    .get() as { effect_outcome: string };
+  expect(op.effect_outcome).toBe("confirmed_succeeded");
+});
+
+it("C13_item7_non_owner_occupant_B_cannot_see_or_dispose_owner_A_pending_actions_and_missing_agentId_fails_closed", async () => {
+  const { openOpenClawAgentDatabase } = await import("../../state/openclaw-agent-db.js");
+  const { recordInterruptedObligationWithDimensions } =
+    await import("../../state/continuation-lineage-adoption.js");
+  const { claimContinuationEffectOperation, computeEffectPayloadDigest } =
+    await import("../../state/continuation-effect-ledger.js");
+  const { claimActiveContinuationEffect } =
+    await import("../../state/continuation-turn-context.js");
+
+  const db = openOpenClawAgentDatabase({ agentId: "main", env: process.env })
+    .db as import("node:sqlite").DatabaseSync;
+  const now = Date.now();
+
+  // Seed owner-A's adoption, interrupted obligation, and blocked pending action
+  db.prepare(
+    `INSERT INTO agent_delivery_adoptions(
+      entry_id, root_entry_id, source_record_id, origin_summary_json,
+      adopted_turn_run_id, execution_turn_run_id, execution_turn_generation,
+      execution_boot_epoch, adoption_fencing_generation, dispatch_attempt_seq,
+      agent_id, session_key, owner_lineage_id, recovery_principal_id,
+      authority_epoch, adopted_session_id, adopted_lifecycle_revision,
+      adopted_recipient_epoch, dispatch_target_session_id,
+      dispatch_target_lifecycle_revision, dispatch_target_recipient_epoch,
+      transcript_event_seq, dispatch_state, adopted_at, updated_at
+    ) VALUES ('e_i7_old', 'r_i7', 'src-i7-o', '{}', 'T_I7_OLD', 'T_I7_OLD', 1, 1, 1, 1, 'main', 'agent:main:main', 'lin-A', 'owner-A', 1, 's-1', 'rev-1', 'ep-1', 's-1', 'rev-1', 'ep-1', NULL, 'uncertain', ?, ?)`,
+  ).run(now, now);
+  claimContinuationEffectOperation(db, {
+    opId: "op-i7-old",
+    turnRunId: "T_I7_OLD",
+    entryIds: ["e_i7_old"],
+    rootEntryIds: ["r_i7"],
+    effectKind: "tool",
+    conflictScopeKey: "tool:deploy",
+    payloadDigestSha256: computeEffectPayloadDigest({ x: 1 }),
+    payloadJson: '{"x":1}',
+    now,
+  });
+  recordInterruptedObligationWithDimensions(db, {
+    entryId: "e_i7_old",
+    sourceRecordId: "src-i7-o",
+    originSummaryJson: "{}",
+    turnRunId: "T_I7_OLD",
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    ownerLineageId: "lin-A",
+    recoveryPrincipalId: "owner-A",
+    authorityEpoch: 1,
+    lastProvenStage: "dispatch_initiated",
+    knownEffectsJson: "{}",
+    dimensions: ["model_dispatch"],
+    now,
+  });
+  db.prepare(
+    `INSERT INTO agent_delivery_adoptions(
+      entry_id, root_entry_id, source_record_id, origin_summary_json,
+      adopted_turn_run_id, execution_turn_run_id, execution_turn_generation,
+      execution_boot_epoch, adoption_fencing_generation, dispatch_attempt_seq,
+      agent_id, session_key, owner_lineage_id, recovery_principal_id,
+      authority_epoch, adopted_session_id, adopted_lifecycle_revision,
+      adopted_recipient_epoch, dispatch_target_session_id,
+      dispatch_target_lifecycle_revision, dispatch_target_recipient_epoch,
+      transcript_event_seq, dispatch_state, adopted_at, updated_at
+    ) VALUES ('e_i7_new', 'r_i7', 'src-i7-n', '{}', 'T_I7_NEW', 'T_I7_NEW', 1, 1, 1, 1, 'main', 'agent:main:main', 'lin-A', 'owner-A', 1, 's-1', 'rev-1', 'ep-1', 's-1', 'rev-1', 'ep-1', NULL, 'uncertain', ?, ?)`,
+  ).run(now + 5, now + 5);
+  const blocked = claimContinuationEffectOperation(db, {
+    turnRunId: "T_I7_NEW",
+    entryIds: ["e_i7_new"],
+    rootEntryIds: ["r_i7"],
+    effectKind: "tool",
+    conflictScopeKey: "tool:deploy",
+    payloadDigestSha256: computeEffectPayloadDigest({ x: 2 }),
+    payloadJson: '{"x":2}',
+    now: now + 6,
+  });
+  expect(blocked.admitted).toBe(false);
+  const paId = !blocked.admitted ? blocked.pendingActionId! : "";
+  expect(paId).toBeTruthy();
+
+  // 1. Current occupant B (senderIsOwner=true, senderId="owner-B") MUST NOT see owner-A's pending action
+  //    AND MUST be refused on /continuations re-elect & dispose-op!
+  const listForB = await runCommand("/continuations", true, "owner-B");
+  expect(listForB).not.toContain(paId);
+  await expect(runCommand("/continuations re-elect e_i7_old", true, "owner-B")).rejects.toThrow(
+    /Unauthorized/,
+  );
+
+  // 2. Historical owner-A (even with senderIsOwner=false after handover!) CAN see A's pending action AND re-elect!
+  const listForA = await runCommand("/continuations", false, "owner-A");
+  expect(listForA).toContain(paId);
+  const reelectByA = await runCommand("/continuations re-elect e_i7_old", false, "owner-A");
+  expect(reelectByA).toContain("re_elected");
+
+  // 3. Recovery route with mirror=undefined (no agentId) and a live adopted entry MUST fail closed!
+  expect(() =>
+    claimActiveContinuationEffect({
+      effectKind: "channel_egress",
+      conflictScopeKey: "queue-recovery:telegram:chat-1",
+      payload: { text: "recover without agentId" },
+      routeHint: { sessionKey: "agent:main:main" },
+    }),
+  ).toThrow(/missing_continuation_context/);
 });
