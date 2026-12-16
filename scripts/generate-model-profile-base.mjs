@@ -154,6 +154,7 @@ const profileSources = /** @type {const} */ ([
       task: "transcription",
       classId: "openclaw:elevenlabs-realtime-transcription",
       segmentation: "commit-strategy",
+      inputAudio: true,
     },
   ],
   [
