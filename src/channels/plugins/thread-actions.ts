@@ -24,7 +24,7 @@ export type ChannelThreadActions = {
 export type ChannelThreadOperations = Omit<ChannelThreadActions, "reply"> & {
   reply?: {
     action: "send" | "thread-reply";
-    resolveTarget: (input: { target: string; threadId?: string }) => {
+    resolveTarget: (input: { target: string; threadId?: string; replyTo?:string }) => {
       target: string;
       threadId?: string;
       messageId?: string;
@@ -67,7 +67,11 @@ export function resolveCliThreadAction(
           (typeof threadId !== "string" || !threadId.trim()))) {
         throw new Error("Provide a thread destination and a nonempty --thread-id when needed.");
       }
-      const resolved = operations.reply.resolveTarget({target:target.trim(), threadId: threadId?.trim()});
+      const resolved = operations.reply.resolveTarget({
+        target:target.trim(),
+        threadId: threadId?.trim(),
+        replyTo: typeof args.replyTo === "string" ? args.replyTo.trim() || undefined : undefined,
+      });
       if (!resolved.target.trim() || resolved.threadId?.trim() === "" || resolved.messageId?.trim() === "") {
         throw new Error("The channel could not resolve a thread destination.");
       }
@@ -77,5 +81,8 @@ export function resolveCliThreadAction(
       throw new Error("This channel does not accept a separate --thread-id for thread replies.");
     }
   }
-  return plugin?.actions?.resolveCliActionRequest?.({action,args}) ?? {action, args};
+  const request = plugin?.actions?.resolveCliActionRequest?.({action,args}) ?? {action, args};
+  return action === "thread-create" && operations?.create
+    ? { action: operations.create, args: request.args }
+    : request;
 }

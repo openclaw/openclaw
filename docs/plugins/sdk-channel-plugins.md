@@ -956,9 +956,12 @@ const threading = {
 
 Use `action: "thread-reply"` when the plugin has a dedicated reply action.
 Return `messageId` if the native action needs that parameter. Keep the
-quoted message in `replyTo` separate. Reject conflicting IDs and incomplete
+quoted message in `replyTo` separate unless the endpoint uses it as the
+thread anchor. Reject conflicting IDs and incomplete
 addresses before dispatch. The existing `resolveCliActionRequest` hook still
-handles plugin options and channels without a reply declaration.
+handles plugin options and channels without a reply declaration. For
+creation, `operations.create` selects the advertised action after the hook
+has translated the options.
 
 Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
 
