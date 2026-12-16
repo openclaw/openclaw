@@ -96,9 +96,9 @@ function automationFilterOptions(context: ApplicationContext | undefined) {
       ]),
       choice("scheduleKind", t("cron.jobs.schedule"), [
         { value: "all", label: t("cron.jobs.all") },
-        { value: "at", label: t("cron.form.at") },
-        { value: "every", label: t("cron.form.every") },
-        { value: "cron", label: t("cron.form.cronOption") },
+        { value: "at", label: t("cron.form.repeatOnce") },
+        { value: "every", label: t("cron.form.repeatInterval") },
+        { value: "cron", label: t("cron.jobs.calendar") },
         { value: "event", label: t("cron.events.label") },
         { value: "on-exit", label: t("cron.form.repeatOnExit") },
         { value: "stream", label: t("cron.form.repeatStream") },

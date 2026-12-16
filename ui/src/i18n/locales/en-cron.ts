@@ -129,6 +129,7 @@ const enCron = {
 
     jobs: {
       schedule: "Schedule",
+      calendar: "Calendar",
       lastRun: "Last activity",
       all: "All",
       condition: "Condition",

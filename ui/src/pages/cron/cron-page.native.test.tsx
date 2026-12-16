@@ -257,6 +257,21 @@ it("offers the shared automation filters in the native embedded list", async () 
       expect(page.querySelector('a[href*="?job=paused"]')).not.toBeNull();
       expect(document.activeElement).toBe(filter);
     });
+    filter!.click();
+    await waitForSolid(() =>
+      expect(document.querySelector("#sidebar-automations-scheduleKind")).not.toBeNull(),
+    );
+    document.querySelector<HTMLButtonElement>("#sidebar-automations-scheduleKind")!.click();
+    await waitForSolid(() => {
+      for (const [kind, label] of Object.entries({
+        at: "Once",
+        every: "Interval",
+        cron: "Calendar",
+      })) {
+        const option = document.querySelector(`[role="option"][data-value="${kind}"]`);
+        expect(option?.textContent?.trim()).toBe(label);
+      }
+    });
   } finally {
     page.remove();
     setAutomationsFilter(DEFAULT_AUTOMATIONS_FILTER);
