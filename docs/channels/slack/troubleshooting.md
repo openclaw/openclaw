@@ -76,7 +76,7 @@ openclaw pairing list slack
     - In HTTP mode, the Gateway has received at least one signed event since it started; `slack app id <id> learned from signed event` in the logs confirms the durable marker can be read. Socket Mode reads the app ID from the app token at startup, so no event is needed.
     - `Slack Agent View state failed to open`, `persist`, or `load` warnings mean the durable marker could not be stored or read. A signal already detected in the running process still applies. After a restart, Agent View resumes when OpenClaw successfully reads a stored marker or detects a new signal.
 
-    See [Agent View DMs](/channels/slack/threads-and-sessions#agent-view-dms).
+    See [Agent View DMs](/channels/slack/messaging#agent-view-dms).
 
   </Accordion>
 

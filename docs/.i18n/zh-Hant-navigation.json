@@ -241,11 +241,7 @@
                 "zh-TW/channels/slack/enterprise-grid",
                 "zh-TW/channels/slack/manifest-and-scopes",
                 "zh-TW/channels/slack/access-control",
-                "zh-TW/channels/slack/threads-and-sessions",
                 "zh-TW/channels/slack/messaging",
-                "zh-TW/channels/slack/media",
-                "zh-TW/channels/slack/rich-messages",
-                "zh-TW/channels/slack/events",
                 "zh-TW/channels/slack/troubleshooting"
               ]
             },
