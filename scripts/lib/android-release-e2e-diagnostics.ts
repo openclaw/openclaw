@@ -23,7 +23,9 @@ function gradleResolutionStage(output: string, statusIndex: number | undefined) 
       const nestedDownload =
         !target.includes("/") &&
         /^https?:\/\//iu.test(request ?? "") &&
-        /^[^\r\n]*\r?\n[ \t]*(?:>|Caused by:)/iu.test(failure.slice(previousEnd, match.index));
+        /^[^\r\n]*\r?\n[ \t]*(?:>|Caused by:)[^\r\n]*$/iu.test(
+          failure.slice(previousEnd, match.index),
+        );
       if (!nestedDownload) {
         return undefined;
       }

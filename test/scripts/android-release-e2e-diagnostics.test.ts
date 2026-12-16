@@ -121,6 +121,7 @@ it.each([
   [`${resource}\n> ${artifact}\n> Read timed out`, "artifact"],
   [`${resource}\n> ${metadata}\n> Read timed out`, undefined],
   [`${download}\n> ${artifact}\n> Read timed out`, "artifact"],
+  [`${download}\n> Read timed out\n> ${metadata}`, undefined],
   [`Could not download example-1.jar\n> ${artifact}\n> Read timed out`, "artifact"],
   [`Downloading from ${distribution} failed: timeout (10000ms)`, "distribution"],
 ])("attributes Gradle timeouts only to unambiguous requests: %s", (message, stage) => {
