@@ -31,6 +31,7 @@ import {
 } from "./sql-connection.js";
 import {
   OpenClawPostgresDialect,
+  sqliteNumberSetFragments,
   sqliteStringSetEntriesFragments,
   sqliteStringSetFragments,
 } from "./sql-query-compiler.js";
@@ -108,6 +109,11 @@ export function encodeSqliteStringSet(values: readonly (string | null)[]): strin
 export function sqliteStringSet(values: readonly string[]): RawBuilder<string> {
   /* kysely-allow-raw: JSON table-valued selection keeps one read snapshot and outer query ordering. */
   return kyselySql<string>(sqliteStringSetFragments, encodeSqliteStringSet(values));
+}
+
+export function sqliteNumberSet(values: readonly number[]): RawBuilder<number> {
+  /* kysely-allow-raw: JSON table-valued selection keeps one prepared statement across batch sizes. */
+  return kyselySql<number>(sqliteNumberSetFragments, JSON.stringify(values));
 }
 
 export function sqliteStringSetEntries(

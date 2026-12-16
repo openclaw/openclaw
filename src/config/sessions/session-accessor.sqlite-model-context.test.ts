@@ -314,3 +314,84 @@ it("retains model context navigation snapshots across interleaved sessions on on
       sql.restore();
     }
   }));
+
+it("reuses fixed prepared SQL across varying model-context batch sizes and tool-result omissions", () =>
+  withOpenClawTestState({ label: "fixed-model-context-sql" }, async (state) => {
+    const seedTurns = async (sessionId: string, turns: number) => {
+      const scope = await seedScope(state, sessionId);
+      const events: Record<string, unknown>[] = [{ type: "session", id: sessionId, version: 3 }];
+      let parentId: string | null = null;
+      for (let i = 0; i < turns; i++) {
+        const userId = `u-${i}`;
+        const assistantId = `a-${i}`;
+        const toolId = `t-${i}`;
+        events.push(
+          {
+            type: "message",
+            id: userId,
+            parentId,
+            message: { role: "user", content: `prompt ${i}`, timestamp: i * 3 + 1 },
+          },
+          {
+            type: "message",
+            id: assistantId,
+            parentId: userId,
+            message: {
+              ...makeAgentAssistantMessage({
+                content: [{ type: "toolCall", id: `call-${i}`, name: "read", arguments: {} }],
+                timestamp: i * 3 + 2,
+              }),
+              providerReplay: { opaque: `checkpoint-${i}` },
+            },
+          },
+          {
+            type: "message",
+            id: toolId,
+            parentId: assistantId,
+            message: {
+              role: "toolResult",
+              toolCallId: `call-${i}`,
+              toolName: "read",
+              content: [{ type: "text", text: "x".repeat(1600) }],
+              isError: false,
+              timestamp: i * 3 + 3,
+            },
+          },
+        );
+        parentId = toolId;
+      }
+      await replaceTranscriptEvents(scope, events);
+      return scope;
+    };
+
+    const small = await seedTurns("fixed-sql-small", 2);
+    const large = await seedTurns("fixed-sql-large", 5);
+    const sql = observeHostDataSql();
+    try {
+      const smallContext = readSessionTranscriptModelContext(small, undefined, {
+        maxBytes: 2400,
+        maxEvents: 20,
+      });
+      const largeContext = readSessionTranscriptModelContext(large, undefined, {
+        maxBytes: 3600,
+        maxEvents: 20,
+      });
+      expect(smallContext.events.length).toBeGreaterThan(2);
+      expect(largeContext.events.length).toBeGreaterThan(smallContext.events.length);
+
+      const batchPayloadSql = new Set(
+        sql.queries.filter(
+          (query) =>
+            query.includes('from "transcript_events"') &&
+            query.includes('"seq" in (SELECT value FROM json_each(?))') &&
+            query.includes("json_extract("),
+        ),
+      );
+      // Both sessions (different batch sizes & omission counts) share the same fixed SQL statements.
+      expect(batchPayloadSql.size).toBeGreaterThan(0);
+      expect(batchPayloadSql.size).toBeLessThanOrEqual(2);
+      expect(sql.queries.some((query) => query.includes("CASE seq WHEN"))).toBe(false);
+    } finally {
+      sql.restore();
+    }
+  }));

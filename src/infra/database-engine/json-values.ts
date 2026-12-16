@@ -95,6 +95,20 @@ export function jsonOrderedArray(
     : aggregate;
 }
 
+export function jsonObjectTextLookup(
+  db: DatabaseSync | PostgresSqlConnection,
+  objectJson: string,
+  key: Expression<number>,
+): RawBuilder<string | null> {
+  return isPostgresSqlConnection(db)
+    ? /* kysely-allow-raw: Engine-owned JSONB key lookup avoids variable-length CASE statements. */ sql<
+        string | null
+      >`(${objectJson}::jsonb ->> (${key})::text)`
+    : /* kysely-allow-raw: Engine-owned JSON1 key lookup avoids variable-length CASE statements. */ sql<
+        string | null
+      >`json_extract(${objectJson}, '$."' || ${key} || '"')`;
+}
+
 export function jsonObjectTextEntries(db: DatabaseSync | PostgresSqlConnection, value: string) {
   /* kysely-allow-raw: PostgreSQL requires a typed JSON input. */
   const postgres = isPostgresSqlConnection(db);

@@ -13,14 +13,16 @@ import {
 import {
   jsonNativeFieldsValid,
   jsonLastStringValue,
+  jsonObjectTextLookup,
   jsonValid,
 } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
   prepareSqliteQuerySync,
+  sqliteNumberSet,
 } from "../../infra/kysely-sync.js";
-import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -231,21 +233,19 @@ export function validateSessionTranscriptContextInDatabase(
   }
 }
 
-function modelContextBatchSql(requests: readonly ModelContextRequest[]) {
+function modelContextBatchSql(db: EngineConnection, requests: readonly ModelContextRequest[]) {
   const bySeq = new Map(requests.map(({ entry }) => [entry.seq, entry]));
   const omitted = requests.flatMap(({ entry, omitCheckpoint }) =>
     omitCheckpoint ? [entry.seq] : [],
   );
   const omitCheckpoint = omitted.length
-    ? /* kysely-allow-raw: checkpoint omission is scoped to bound row identities in this payload batch. */ sql<number>`CASE WHEN seq IN (${sql.join(omitted)}) THEN 1 ELSE 0 END`
+    ? /* kysely-allow-raw: checkpoint omission is scoped to bound row identities in this payload batch. */ sql<number>`CASE WHEN seq IN ${sqliteNumberSet(omitted)} THEN 1 ELSE 0 END`
     : sql.lit(0);
-  const omissions = requests.flatMap(({ entry, toolResultOmission }) =>
-    toolResultOmission ? [sql`WHEN ${entry.seq} THEN ${toolResultOmission}`] : [],
+  const omissionEntries = requests.flatMap(({ entry, toolResultOmission }) =>
+    toolResultOmission ? ([[String(entry.seq), toolResultOmission]] as const) : [],
   );
-  const omission = omissions.length
-    ? /* kysely-allow-raw: owned row identities and omission notices are bound values, not SQL text. */ sql<
-        string | null
-      >`CASE seq ${sql.join(omissions, sql` `)} ELSE NULL END`
+  const omission = omissionEntries.length
+    ? jsonObjectTextLookup(db, JSON.stringify(Object.fromEntries(omissionEntries)), sql.ref("seq"))
     : undefined;
   return { bySeq, omitCheckpoint, omission };
 }
@@ -368,7 +368,9 @@ function withTranscriptContextSnapshot<T>(
             const page = base
               .where("seq", ">", after)
               .where("seq", "<=", end)
-              .$if(sequences !== undefined, (query) => query.where("seq", "in", sequences!));
+              .$if(sequences !== undefined, (query) =>
+                query.where("seq", "in", sqliteNumberSet(sequences!)),
+              );
             const query = isPostgresSqlConnection(database.db)
               ? db
                   .selectFrom(
@@ -472,11 +474,7 @@ function withTranscriptContextSnapshot<T>(
                   database.db,
                   base
                     .select(["seq", native.as("native")])
-                    .where(
-                      "seq",
-                      "in",
-                      batch.map((entry) => entry.seq),
-                    )
+                    .where("seq", "in", sqliteNumberSet(batch.map((entry) => entry.seq)))
                     .where((eb) =>
                       eb.or([
                         eb.and([eb(key, "=", seed.admittedKey!), eb(role, "=", "user")]),
@@ -516,11 +514,7 @@ function withTranscriptContextSnapshot<T>(
                 database.db,
                 base
                   .select(["seq", native.as("native")])
-                  .where(
-                    "seq",
-                    "in",
-                    batch.map((entry) => entry.seq),
-                  )
+                  .where("seq", "in", sqliteNumberSet(batch.map((entry) => entry.seq)))
                   .where((eb) => eb.or([eb(summary, "!=", ""), eb.not(native)])),
               )) {
                 const entry = batch.find((candidate) => candidate.seq === row.seq)!;
@@ -589,11 +583,7 @@ function withTranscriptContextSnapshot<T>(
                       database.db,
                       base
                         .select(transcriptEventJsonSql(database.db).as("event_json"))
-                        .where(
-                          "seq",
-                          "in",
-                          batch.map(({ entry }) => entry.seq),
-                        )
+                        .where("seq", "in", sqliteNumberSet(batch.map(({ entry }) => entry.seq)))
                         .orderBy("seq", "asc"),
                     )) {
                   const message = projectSessionContextMessage(batch[index++]!, (entry) =>
@@ -625,7 +615,10 @@ function withTranscriptContextSnapshot<T>(
                 requests.filter((request) => request.toolResultOmission && !exceptional(request)),
                 MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
               )) {
-                const { bySeq, omitCheckpoint, omission } = modelContextBatchSql(batch);
+                const { bySeq, omitCheckpoint, omission } = modelContextBatchSql(
+                  database.db,
+                  batch,
+                );
                 const query = base
                   .select((eb) => [
                     "seq",
@@ -642,7 +635,7 @@ function withTranscriptContextSnapshot<T>(
                       ])
                       .as("bytes"),
                   ])
-                  .where("seq", "in", [...bySeq.keys()]);
+                  .where("seq", "in", sqliteNumberSet([...bySeq.keys()]));
                 for (const row of iterateSqliteQuerySync(database.db, query)) {
                   sizes.set(bySeq.get(row.seq)!, row.bytes);
                 }
@@ -672,7 +665,10 @@ function withTranscriptContextSnapshot<T>(
                 return false;
               });
               for (const batch of chunkItems(native, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
-                const { bySeq, omitCheckpoint, omission } = modelContextBatchSql(batch);
+                const { bySeq, omitCheckpoint, omission } = modelContextBatchSql(
+                  database.db,
+                  batch,
+                );
                 const query = base
                   .select([
                     "seq",
@@ -685,7 +681,7 @@ function withTranscriptContextSnapshot<T>(
                       nativeJsonValid,
                     ).as("event_json"),
                   ])
-                  .where("seq", "in", [...bySeq.keys()]);
+                  .where("seq", "in", sqliteNumberSet([...bySeq.keys()]));
                 for (const row of iterateSqliteQuerySync(database.db, query)) {
                   hydrate(bySeq.get(row.seq)!, row.event_json);
                 }
