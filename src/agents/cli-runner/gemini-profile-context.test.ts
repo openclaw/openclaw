@@ -317,7 +317,7 @@ function fixtureProfile(
 }
 
 it("forwards each Gemini profile through process resume and model fallback", async ({ signal }) => {
-  const fallback = "gemini-3.1-flash-preview";
+  const fallback = "gemini-3-flash-preview";
   const marker = (model: string) => `Instructions for ${model} only.`;
   const nativeId = "gemini-native-session";
   const captured: string[][] = [];
@@ -360,7 +360,8 @@ it("forwards each Gemini profile through process resume and model fallback", asy
     cfg: undefined,
     provider: "google",
     model: modelId,
-    fallbacksOverride: [`google/${fallback}`],
+    // The Google route normalizes the alias before preparing the next native candidate.
+    fallbacksOverride: ["google/gemini-3.1-flash-preview"],
     skipAuthProfileRuntime: true,
     run: async (provider, model) => {
       return execute(
