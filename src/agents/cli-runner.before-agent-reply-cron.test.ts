@@ -5,7 +5,10 @@ import { createCronRegressionState } from "../../test/helpers/cron/service-regre
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
-import { readScheduledHookJob, readScheduledToolTargets } from "../cron/execution-context-registry.js";
+import {
+  readScheduledHookJob,
+  readScheduledToolTargets,
+} from "../cron/execution-context-registry.js";
 import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
 import {
   resolveCronAgentErrorClassification,
@@ -375,12 +378,29 @@ describe("runCliAgent before_agent_reply seam", () => {
         replyMock.mockImplementation(runner.runBeforeAgentReply);
         executeMock.mockResolvedValue({ text: "ordinary automation reply" });
         const runId = `dreaming-identity-${source}`;
-        replaceSessionEntrySync({ agentId: "main", sessionKey: "agent:main:conversation" }, { sessionId: "conversation", updatedAt: Date.now() });
-        const admission = await prepareDreamingCronRun({ config: fixture.config, runId, job: {
-          id: "colliding-job", declarationKey: source === "token only" ? undefined : DREAMING_TEST_DECLARATION,
-          ...(source === "conversation" ? { sourceConversation: { sessionKey: "agent:main:conversation", sessionId: "conversation" } } : {}),
-          ...(source === "unbound declaration" ? { owner: { agentId: "main", sessionKey: "agent:main:conversation" } } : {}),
-        } });
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey: "agent:main:conversation" },
+          { sessionId: "conversation", updatedAt: Date.now() },
+        );
+        const admission = await prepareDreamingCronRun({
+          config: fixture.config,
+          runId,
+          job: {
+            id: "colliding-job",
+            declarationKey: source === "token only" ? undefined : DREAMING_TEST_DECLARATION,
+            ...(source === "conversation"
+              ? {
+                  sourceConversation: {
+                    sessionKey: "agent:main:conversation",
+                    sessionId: "conversation",
+                  },
+                }
+              : {}),
+            ...(source === "unbound declaration"
+              ? { owner: { agentId: "main", sessionKey: "agent:main:conversation" } }
+              : {}),
+          },
+        });
         try {
           const { runCliAgent: run } = await import("./cli-runner.js");
           const result = await run({

@@ -33,8 +33,12 @@ vi.mock("../config/sessions/session-delivery-generation.js", async (importOrigin
 
 const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
 const { prepareCronRunAdmission } = await import("./run-admission.js");
-const { readScheduledHookJob, readScheduledMemoryParent, readScheduledToolTargets, resolveScheduledRunMemoryReceipt } =
-  await import("./execution-context-registry.js");
+const {
+  readScheduledHookJob,
+  readScheduledMemoryParent,
+  readScheduledToolTargets,
+  resolveScheduledRunMemoryReceipt,
+} = await import("./execution-context-registry.js");
 const { buildScheduledParentPauseNotice } = await import("./scheduled-occurrence.js");
 const { sessionChanges } = await import("../sessions/session-row-changes.js");
 
@@ -371,20 +375,41 @@ describe("admitScheduledOccurrence", () => {
     expect(admission.readScheduledExecution()).toBeUndefined();
   });
 
-  it.each(["prepared", "cron"] as const)("releases hook-only scheduling facts when %s admission closes", async (owner) => {
-    const { occurrence, minted } = await mint(job({ declarationKey: "test:scheduled-hook" }));
-    const onAdmitted = vi.fn();
-    const admission = prepareCronRunAdmission({ cfg: {}, agentId: "main", runId: "run-1", sessionKey: RUN.runSessionKey,
-      jobId: "job-1", deliveryAttemptFence: null, scheduledExecution: minted, onAdmitted });
-    try {
-      expect(readScheduledHookJob(admission.preparedRunAdmission)).toEqual({ id: "job-1", systemDeclaration: "test:scheduled-hook" });
-      expect(readScheduledToolTargets(admission.preparedRunAdmission)).toBeUndefined();
-      expect(admission.readScheduledExecution()).toBeUndefined();
-      expect(onAdmitted).not.toHaveBeenCalled();
-      if (owner === "prepared") { admission.preparedRunAdmission.close(); } else { admission.close(); }
-      expect(readScheduledHookJob(admission.preparedRunAdmission)).toBeUndefined();
-    } finally { admission.close(); occurrence.release(); }
-  });
+  it.each(["prepared", "cron"] as const)(
+    "releases hook-only scheduling facts when %s admission closes",
+    async (owner) => {
+      const { occurrence, minted } = await mint(job({ declarationKey: "test:scheduled-hook" }));
+      const onAdmitted = vi.fn();
+      const admission = prepareCronRunAdmission({
+        cfg: {},
+        agentId: "main",
+        runId: "run-1",
+        sessionKey: RUN.runSessionKey,
+        jobId: "job-1",
+        deliveryAttemptFence: null,
+        scheduledExecution: minted,
+        onAdmitted,
+      });
+      try {
+        expect(readScheduledHookJob(admission.preparedRunAdmission)).toEqual({
+          id: "job-1",
+          systemDeclaration: "test:scheduled-hook",
+        });
+        expect(readScheduledToolTargets(admission.preparedRunAdmission)).toBeUndefined();
+        expect(admission.readScheduledExecution()).toBeUndefined();
+        expect(onAdmitted).not.toHaveBeenCalled();
+        if (owner === "prepared") {
+          admission.preparedRunAdmission.close();
+        } else {
+          admission.close();
+        }
+        expect(readScheduledHookJob(admission.preparedRunAdmission)).toBeUndefined();
+      } finally {
+        admission.close();
+        occurrence.release();
+      }
+    },
+  );
 
   it("holds the parent generation for a linked job and releases it", async () => {
     readSessionEntryInWorker.mockResolvedValue({

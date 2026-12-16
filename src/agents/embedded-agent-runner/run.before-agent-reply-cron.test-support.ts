@@ -2,13 +2,19 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import {
+  readScheduledHookJob,
+  readScheduledToolTargets,
+} from "../../cron/execution-context-registry.js";
 import { captureGuardedFetchRequestAuthority } from "../../infra/net/fetch-request-authority.js";
 import { withBeforeAgentReplyObserver } from "../../plugins/before-agent-reply.js";
-import { createHookRunnerWithRegistry } from "../../plugins/hooks.test-fixtures.js";
-import { readScheduledHookJob, readScheduledToolTargets } from "../../cron/execution-context-registry.js";
-import { createDreamingHookFixture, prepareDreamingCronRun, DREAMING_TEST_PROMPT } from "../../test-utils/dreaming-hook.test-support.js";
-
 import { readClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
+import { createHookRunnerWithRegistry } from "../../plugins/hooks.test-fixtures.js";
+import {
+  createDreamingHookFixture,
+  prepareDreamingCronRun,
+  DREAMING_TEST_PROMPT,
+} from "../../test-utils/dreaming-hook.test-support.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import {
@@ -65,15 +71,34 @@ describe("runEmbeddedAgent before_agent_reply seam", () => {
   afterEach(() => state?.cleanup());
 
   it("claims a freshly prepared managed Dreaming run before embedded model admission", async () => {
-    const complete = vi.fn(async () => { throw Object.assign(new Error("No diary model account"), { code: "missing-provider-auth" }); });
+    const complete = vi.fn(async () => {
+      throw Object.assign(new Error("No diary model account"), { code: "missing-provider-auth" });
+    });
     const fixture = await createDreamingHookFixture(state.workspaceDir, complete);
     const params = await prepareHookSession("agent:main:cron:prepared-dreaming");
-    const admission = await prepareDreamingCronRun({ config: fixture.config, runId: params.runId, sessionKey: params.sessionKey });
-    const { runner } = createHookRunnerWithRegistry([{ hookName: "before_agent_reply", handler: fixture.handler }]);
+    const admission = await prepareDreamingCronRun({
+      config: fixture.config,
+      runId: params.runId,
+      sessionKey: params.sessionKey,
+    });
+    const { runner } = createHookRunnerWithRegistry([
+      { hookName: "before_agent_reply", handler: fixture.handler },
+    ]);
     hooks.runBeforeAgentReply.mockImplementation(runner.runBeforeAgentReply);
     try {
-      const result = await runEmbeddedAgent({ ...params, config: fixture.config, prompt: DREAMING_TEST_PROMPT, jobId: "dreaming", preparedRunAdmission: admission.preparedRunAdmission });
-      expect(result.payloads).toEqual([{ text: expect.stringContaining("Authentication failed for the dream diary model"), isError: true }]);
+      const result = await runEmbeddedAgent({
+        ...params,
+        config: fixture.config,
+        prompt: DREAMING_TEST_PROMPT,
+        jobId: "dreaming",
+        preparedRunAdmission: admission.preparedRunAdmission,
+      });
+      expect(result.payloads).toEqual([
+        {
+          text: expect.stringContaining("Authentication failed for the dream diary model"),
+          isError: true,
+        },
+      ]);
       expect(result.meta.providerStarted).toBe(false);
       expect(complete).toHaveBeenCalledOnce();
       expect(mockedRunEmbeddedAttempt).not.toHaveBeenCalled();
