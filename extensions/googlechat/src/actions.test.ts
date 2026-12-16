@@ -29,7 +29,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resolveGoogleChatAccount.mockReturnValue({ credentialSource: "service-account" });
+  resolveGoogleChatAccount.mockReturnValue({ enabled: true, credentialSource: "service-account" });
   resolveGoogleChatOutboundSpace.mockResolvedValue("spaces/AAA");
 });
 
@@ -54,8 +54,17 @@ it("supports only send actions", () => {
   expect(googlechatMessageActions.supportsAction?.({ action: "upload-file" })).toBe(false);
 });
 
+it("stops a thread reply for a disabled account or a different space before dispatch", async () => {
+  const params = { to: "spaces/AAA", message: "reply", threadId: "spaces/BBB/threads/root" };
+  resolveGoogleChatAccount.mockReturnValueOnce({ enabled: false, credentialSource: "service-account" });
+  await expect(send(params)).rejects.toThrow("Enable");
+  expect(resolveGoogleChatOutboundSpace).not.toHaveBeenCalled();
+  await expect(send(params)).rejects.toThrow("--thread-id");
+  expect(sendGoogleChatMessage).not.toHaveBeenCalled();
+});
+
 it.each([
-  ["caption", undefined, "thread-1", "caption"],
+  ["caption", undefined, "spaces/AAA/threads/thread-1", "caption"],
   [undefined, remoteMedia, undefined, link],
   ["caption", remoteMedia, undefined, `caption\n\n${link}`],
 ])("sends %s through the resolved space", async (message, media, thread, text) => {

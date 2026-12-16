@@ -41,6 +41,7 @@ import {
   normalizeGoogleChatTarget,
   resolveGoogleChatOutboundSpace,
 } from "./targets.js";
+import { requireGoogleChatThread, resolveGoogleChatThread } from "./thread-target.js";
 
 const loadGoogleChatChannelRuntime = createLazyRuntimeNamedExport(
   () => import("./channel.runtime.js"),
@@ -110,6 +111,22 @@ export const googlechatSecurityAdapter = {
 };
 
 export const googlechatThreadingAdapter = {
+  threadAddressing: "address" as const,
+  operations: {
+    reply: {
+      action: "send" as const,
+      resolveTarget({ target, threadId, replyTo }: {target: string; threadId?: string; replyTo?: string}) {
+        const space = normalizeGoogleChatTarget(target);
+        if (!space || !space.startsWith("spaces/")) {
+          throw new Error("Target the named Google Chat space that owns the thread.");
+        }
+        if (threadId && replyTo && threadId !== replyTo) {
+          throw new Error("Use the same Google Chat thread for --thread-id and --reply-to.");
+        }
+        return { target: space, threadId: requireGoogleChatThread(space, threadId ?? replyTo) };
+      },
+    },
+  },
   scopedAccountReplyToMode: {
     resolveAccount: adaptScopedAccountAccessor(resolveGoogleChatAccount),
     resolveReplyToMode: (account: ResolvedGoogleChatAccount, _chatType?: string | null) =>
@@ -128,8 +145,9 @@ export const googlechatThreadingAdapter = {
     hasRepliedRef?: { value: boolean };
   }): ChannelThreadingToolContext => {
     const currentChannelId = normalizeGoogleChatTarget(context.To);
-    const replyToId =
-      normalizeOptionalString(context.ReplyToIdFull) ?? normalizeOptionalString(context.ReplyToId);
+    const replyToId = currentChannelId
+      ? resolveGoogleChatThread(currentChannelId, undefined, normalizeOptionalString(context.ReplyToIdFull) ?? normalizeOptionalString(context.ReplyToId))
+      : undefined;
 
     return {
       currentChannelId,
@@ -218,8 +236,7 @@ export const googlechatOutboundAdapter = {
         target: to,
         assertDirectAdapterHandoff,
       });
-      const thread =
-        typeof threadId === "number" ? String(threadId) : (threadId ?? replyToId ?? undefined);
+      const thread = resolveGoogleChatThread(space, threadId, replyToId);
       const { sendGoogleChatMessage } = await loadGoogleChatChannelRuntime();
       const result = await sendGoogleChatMessage({
         account,
@@ -245,7 +262,7 @@ export const googlechatOutboundAdapter = {
                 },
               ]
             : [],
-          threadId: result?.threadName ?? thread,
+          threadId: result?.threadName,
           kind: "text",
         }),
       };

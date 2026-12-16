@@ -33,6 +33,7 @@ import {
   type GoogleChatIngressLifecycle,
 } from "./monitor-ingress.js";
 import { normalizeGoogleChatReplyTarget } from "./monitor-reply-target.js";
+import { resolveGoogleChatThread } from "./thread-target.js";
 import {
   registerGoogleChatWebhookTarget,
   setGoogleChatWebhookEventProcessor,
@@ -242,7 +243,7 @@ async function processGoogleChatEvent(
     body: bodyForAgent,
   });
 
-  const replyThreadName = isGroup ? message.thread?.name : undefined;
+  const replyThreadName = isGroup ? resolveGoogleChatThread(spaceId, undefined, message.thread?.name) : undefined;
   const ctxPayload = core.channel.inbound.buildContext({
     channelIngress: access.channelIngress,
     channel: "googlechat",
@@ -388,6 +389,7 @@ async function processGoogleChatEvent(
           delivery: {
             durable: (payload, info) => {
               const normalizedPayload = normalizeGoogleChatReplyTarget({
+                space: spaceId,
                 payload,
                 sourceMessageName: message.name,
                 replyThreadName: effectiveReplyThreadName,
@@ -407,6 +409,7 @@ async function processGoogleChatEvent(
             },
             deliver: async (payload) => {
               const normalizedPayload = normalizeGoogleChatReplyTarget({
+                space: spaceId,
                 payload,
                 sourceMessageName: message.name,
                 replyThreadName: effectiveReplyThreadName,

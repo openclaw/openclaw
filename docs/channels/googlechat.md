@@ -162,6 +162,18 @@ Use these identifiers for delivery and allowlists:
 - Deprecated: `users/<email>` is treated as a user id, not an email allowlist entry.
 - Prefixes `googlechat:`, `google-chat:`, and `gchat:` are accepted and stripped.
 
+### Reply in a thread
+
+Target a named space and copy the full thread resource name, including case.
+The space in both arguments must match. Google Chat receives
+[`REPLY_MESSAGE_OR_FAIL`](https://developers.google.com/workspace/chat/api/reference/rest/v1/spaces.messages/create#messagereplyoption)
+so a missing thread fails the request without starting a new one.
+
+```bash
+openclaw message thread reply --channel googlechat --target spaces/AAA \
+  --thread-id spaces/AAA/threads/Root --message "I can take this"
+```
+
 ## Config highlights
 
 ```json5

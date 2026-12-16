@@ -102,16 +102,22 @@ describe("googlechatPlugin outbound", () => {
         },
         thread: async () => {
           sendGoogleChatMessageMock.mockClear();
-          await googlechatMessageAdapter.send?.text?.({
+          const thread = "spaces/AAA/threads/thread-1";
+          sendGoogleChatMessageMock.mockResolvedValueOnce({
+            messageName: "spaces/AAA/messages/msg-1",
+            threadName: thread,
+          });
+          const sent = await googlechatMessageAdapter.send?.text?.({
             cfg,
             to: "spaces/AAA",
             text: "threaded",
-            threadId: "thread-1",
+            threadId: thread,
           });
+          expect(sent?.receipt.threadId).toBe(thread);
           expect(sendGoogleChatMessageMock).toHaveBeenCalledWith(
             expect.objectContaining({
               space: "spaces/AAA",
-              thread: "thread-1",
+              thread,
             }),
           );
         },
@@ -191,6 +197,33 @@ describe("googlechatPlugin threading", () => {
     expect(mode.resolveReplyToMode(mode.resolveAccount(cfg, "work"))).toBe("first");
     expect(mode.resolveReplyToMode(mode.resolveAccount(cfg, "default"))).toBe("all");
   });
+
+  it("requires the exact parent space and full native thread resource for CLI replies", () => {
+    const reply = googlechatThreadingAdapter.operations.reply;
+    const target = "googlechat:spaces/AAA";
+    const threadId = "spaces/AAA/threads/Root";
+    expect(reply.action).toBe("send");
+    expect(reply.resolveTarget({ target, threadId })).toEqual({ target: "spaces/AAA", threadId });
+    expect(() => reply.resolveTarget({ target, threadId, replyTo: "spaces/AAA/threads/root" })).toThrow("--reply-to");
+    expect(() => reply.resolveTarget({ target: "users/123", threadId })).toThrow("space");
+    expect(() => reply.resolveTarget({ target: "spaces/aaa", threadId })).toThrow("--thread-id");
+    expect(() => reply.resolveTarget({ target, threadId: "spaces/AAA/messages/msg-1" })).toThrow("--thread-id");
+  });
+
+  it.each(["msg-1", "spaces/AAA/messages/msg-1", "spaces/BBB/threads/root"])(
+    "keeps implicit reply context %s out of durable thread receipts",
+    async (replyToId) => {
+      sendGoogleChatMessageMock.mockResolvedValueOnce({ messageName: "spaces/AAA/messages/msg-2" });
+      const sent = await googlechatMessageAdapter.send?.text?.({
+        cfg: createGoogleChatCfg(),
+        to: "spaces/AAA",
+        text: "hello",
+        replyToId,
+      });
+      expect(sendGoogleChatMessageMock.mock.lastCall?.[0].thread).toBeUndefined();
+      expect(sent?.receipt.threadId).toBeUndefined();
+    },
+  );
 
   it.each([
     ["uses the inbound thread resource", "spaces/AAA/threads/thread-1"],

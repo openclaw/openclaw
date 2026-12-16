@@ -9,6 +9,7 @@ import { resolveGoogleChatAccount } from "./accounts.js";
 import { sendGoogleChatMessage } from "./api.js";
 import { formatGoogleChatMediaText } from "./format.js";
 import { resolveGoogleChatOutboundSpace } from "./targets.js";
+import { resolveGoogleChatThread } from "./thread-target.js";
 
 const OUTBOUND_MEDIA_KEYS = ["media", "mediaUrl", "path", "filePath", "fileUrl"] as const;
 const STRUCTURED_ATTACHMENT_MEDIA_KEYS = [...OUTBOUND_MEDIA_KEYS, "url"] as const;
@@ -55,13 +56,15 @@ export async function handleGoogleChatAction({
     cfg,
     accountId,
   });
+  if (!account.enabled) {
+    throw new Error("Enable the selected Google Chat account before sending.");
+  }
   if (account.credentialSource === "none" || account.tokenStatus === "configured_unavailable") {
     throw new Error("Google Chat credentials are missing.");
   }
 
   if (action === "send") {
     const to = readStringParam(params, "to", { required: true });
-    const threadId = readStringParam(params, "threadId") ?? readStringParam(params, "replyTo");
     const space = await resolveGoogleChatOutboundSpace({
       account,
       target: to,
@@ -72,7 +75,7 @@ export async function handleGoogleChatAction({
       account,
       space,
       text: content,
-      thread: threadId,
+      thread: resolveGoogleChatThread(space, readStringParam(params, "threadId"), readStringParam(params, "replyTo")),
       assertDirectAdapterHandoff,
       onPlatformSendDispatch,
     });

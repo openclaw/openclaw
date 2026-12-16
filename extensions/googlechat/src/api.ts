@@ -12,6 +12,7 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import { shouldSuppressGoogleChatManualExecApprovalFollowupText } from "./approval-card-actions.js";
 import { getGoogleChatAccessToken } from "./auth.js";
+import { requireGoogleChatThread } from "./thread-target.js";
 import type { GoogleChatCardV2, GoogleChatSpace } from "./types.js";
 
 const CHAT_API_BASE = "https://chat.googleapis.com/v1";
@@ -174,10 +175,6 @@ export async function downloadGoogleChatMedia(params: {
   });
 }
 
-function isUsableGoogleChatThreadName(thread: string, space: string): boolean {
-  return /^spaces\/[^/]+\/threads\/[^/]+$/.test(thread) && thread.startsWith(`${space}/threads/`);
-}
-
 export async function sendGoogleChatMessage(
   params: GoogleChatRequestHooks & {
     account: ResolvedGoogleChatAccount;
@@ -188,7 +185,6 @@ export async function sendGoogleChatMessage(
   },
 ): Promise<{ messageName?: string; threadName?: string } | null> {
   const { account, space, text, thread, cardsV2 } = params;
-  const usableThread = thread && isUsableGoogleChatThreadName(thread, space) ? thread : undefined;
   if (
     text &&
     (!cardsV2 || cardsV2.length === 0) &&
@@ -197,8 +193,9 @@ export async function sendGoogleChatMessage(
     return null;
   }
   const urlObj = new URL(`${CHAT_API_BASE}/${space}/messages`);
-  if (usableThread) {
-    urlObj.searchParams.set("messageReplyOption", "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD");
+  if (thread !== undefined) {
+    requireGoogleChatThread(space, thread);
+    urlObj.searchParams.set("messageReplyOption", "REPLY_MESSAGE_OR_FAIL");
   }
   const url = urlObj.toString();
   const result = await fetchJson<{ name?: string; thread?: { name?: string } }>(
@@ -209,7 +206,7 @@ export async function sendGoogleChatMessage(
       body: JSON.stringify({
         text: text || undefined,
         cardsV2: cardsV2?.length ? cardsV2 : undefined,
-        thread: usableThread ? { name: usableThread } : undefined,
+        thread: thread ? { name: thread } : undefined,
       }),
     },
     {
