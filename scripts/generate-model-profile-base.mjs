@@ -165,6 +165,7 @@ const profileSources = /** @type {const} */ ([
       task: "transcription",
       classId: "openclaw:xai-realtime-transcription",
       segmentation: "endpointing",
+      inputAudio: true,
     },
   ],
   [
@@ -434,6 +435,16 @@ function serverVadDefaults(vad, { createResponse = false, interruptResponse = fa
  * @param {import("agentprofiles").ResolvedAgentProfileV2Common["behavior"]} behavior
  */
 function projectAudioDefaults(association, behavior) {
+  if (
+    "inputAudio" in association &&
+    (association.inputAudio !== true ||
+      association.task !== "transcription" ||
+      association.mode !== undefined ||
+      (association.segmentation !== "endpointing" &&
+        association.segmentation !== "commit-strategy"))
+  ) {
+    throw new Error(`Unsupported streaming audio association for ${association.provider}`);
+  }
   if (association.task === "speech-synthesis") {
     const { voice, speed, language, outputFormat } = behavior?.synthesis ?? {};
     if (association.language && (!language || language.trim() !== language)) {
@@ -536,7 +547,18 @@ function projectAudioDefaults(association, behavior) {
     return { section: "transcription", mode: association.mode, defaults: { prompt: { text } } };
   }
   if (association.task === "transcription" && association.mode === undefined) {
-    const segmentation = behavior?.transcription?.segmentation;
+    const { inputAudio, segmentation } = behavior?.transcription ?? {};
+    // The relay forwards the mono telephony frames unchanged. A different profile
+    // format would label the same bytes as a different stream.
+    if (
+      (association.inputAudio ||
+        association.segmentation === "provider" ||
+        association.segmentation === undefined) &&
+      !isDeepStrictEqual(inputAudio, { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 })
+    ) {
+      throw new Error(`Unsupported audio defaults for ${association.provider}`);
+    }
+    const audio = association.inputAudio ? { inputAudio } : {};
     if (association.segmentation === "commit-strategy") {
       const mode =
         segmentation?.mode === "server-vad" || segmentation?.mode === "manual"
@@ -545,7 +567,7 @@ function projectAudioDefaults(association, behavior) {
       return {
         section: "transcription",
         mode: "streaming",
-        defaults: { segmentation: { mode } },
+        defaults: { ...audio, segmentation: { mode } },
       };
     }
     if (association.segmentation === "endpointing") {
@@ -554,10 +576,9 @@ function projectAudioDefaults(association, behavior) {
       return {
         section: "transcription",
         mode: "streaming",
-        defaults: { segmentation: { mode: "endpointing", endpointingMs } },
+        defaults: { ...audio, segmentation: { mode: "endpointing", endpointingMs } },
       };
     }
-    const inputAudio = { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 };
     if (association.segmentation === "provider") {
       return { section: "transcription", mode: "streaming", defaults: { inputAudio } };
     }

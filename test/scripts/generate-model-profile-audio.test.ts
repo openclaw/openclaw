@@ -1120,6 +1120,49 @@ it.each([
 });
 
 it.each([
+  { source: stt, settings: endpointing },
+  { source: commit, settings: commitStrategy },
+])(
+  "requires opted-in streaming audio to match the relay and originate in the leaf: %#",
+  async ({ source, settings }) => {
+    const inventory = [
+      [source[0], source[1], { ...source[2], inputAudio: true }],
+    ] as const satisfies readonly ProfileSource[];
+    const { inputAudio } = transcription;
+    const complete = { ...settings, inputAudio };
+    expect(
+      projectedDefaults(await generateStream(source, complete, { inventory }), source),
+    ).toEqual({
+      inputAudio,
+      segmentation: settings.segmentation,
+    });
+    await expect(generateStream(source, complete)).rejects.toThrow("Unsupported audio defaults");
+    await expect(generateStream(source, settings, { inventory })).rejects.toThrow(
+      "Unsupported audio defaults",
+    );
+    await expect(generateStream(source, settings, { inventory, parent: complete })).rejects.toThrow(
+      "non-leaf origin",
+    );
+    for (const invalid of [{ encoding: "pcm16" }, { sampleRateHz: 16000 }, { channels: 2 }]) {
+      await expect(
+        generateStream(
+          source,
+          {
+            ...settings,
+            inputAudio: { ...inputAudio, ...invalid },
+          },
+          { inventory },
+        ),
+      ).rejects.toThrow();
+    }
+  },
+);
+
+it.each([
+  { source: batch, settings: batchPrompt, metadata: { inputAudio: true } },
+  { source: inputOnly, settings: streamingInput, metadata: { inputAudio: true } },
+  { source: commit, settings: commitStrategy, metadata: { inputAudio: false } },
+  { source: stt, settings: endpointing, metadata: { inputAudio: "true" } },
   { source: batch, settings: batchPrompt, metadata: { segmentation: "commit-strategy" } },
   { source: batch, settings: batchPrompt, metadata: { mode: "streaming" } },
   { source: batch, settings: batchPrompt, metadata: { mode: "unknown" } },
