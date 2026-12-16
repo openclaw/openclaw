@@ -110,6 +110,7 @@ function buildOpenRouterVideoModelCapabilities(
     generate: modeCapabilities,
     imageToVideo: {
       enabled: frameImages.length > 0,
+      supportedImageRoles: [...frameImages, "reference_image"],
       ...modeCapabilities,
       ...(frameImages.length > 0 ? { maxInputImages } : {}),
     },

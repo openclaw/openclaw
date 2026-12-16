@@ -75,7 +75,12 @@ const ALEPH_CAPABILITIES = {
 } as const;
 const VEO_CAPABILITIES = {
   generate: GENERATE_CAPABILITIES,
-  imageToVideo: { ...GENERATE_CAPABILITIES, enabled: true, maxInputImages: 1 },
+  imageToVideo: {
+    ...GENERATE_CAPABILITIES,
+    enabled: true,
+    maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
+  },
 };
 const GEN4_CAPABILITIES = {
   generate: GENERATE_CAPABILITIES,

@@ -183,6 +183,15 @@ describe("openrouter video generation provider", () => {
     [{ durationSeconds: 0.4 }, "durationSeconds must be a positive duration"],
     [{ providerOptions: { seed: 42.9 } }, "OpenRouter video seed must be an integer"],
     [
+      {
+        inputImages: [
+          { url: "https://example.com/implicit.png" },
+          { url: "https://example.com/explicit.png", role: "first_frame" },
+        ],
+      },
+      "OpenRouter already has a first_frame image",
+    ],
+    [
       { inputVideos: [{ url: "https://example.com/source.mp4", mimeType: "video/mp4" }] },
       "does not support video reference inputs",
     ],

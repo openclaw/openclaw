@@ -177,9 +177,14 @@ Standard value: `reference_audio`.
 </ParamField>
 
 <Note>
-Role hints are forwarded to the provider as-is. Standard values come from
-the `VideoGenerationAssetRole` union but providers may accept additional
-role strings. `*Roles` arrays must not have more entries than the
+Bundled video providers declare their supported image roles in
+`supportedImageRoles`. Unsupported roles skip that candidate before submission;
+if no configured candidate supports the role, the request fails instead of
+silently using the image in a different way. For providers with a declaration,
+standard image roles are trimmed and normalized to lowercase; provider-specific
+roles keep their spelling. Video and audio roles are forwarded unchanged.
+Third-party providers without a declaration retain their existing role
+pass-through behavior. `*Roles` arrays must not have more entries than the
 corresponding reference list; off-by-one mistakes fail with a clear error.
 Use an empty string to leave a slot unset. For xAI, set every image role to
 `reference_image` to use its `reference_images` generation mode; omit the
@@ -507,6 +512,7 @@ capabilities: {
     enabled: true,
     maxVideos: 1,
     maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
     maxInputImagesByModel: { "provider/reference-to-video": 9 },
     maxDurationSeconds: 5,
   },
@@ -528,6 +534,14 @@ mode support from those declarations.
 When one model in a provider has wider reference-input support than the
 rest, use `maxInputImagesByModel`, `maxInputVideosByModel`, or
 `maxInputAudiosByModel` instead of raising the mode-wide limit.
+
+Declare `supportedImageRoles` in each mode that accepts explicitly labeled
+images, and return model-specific role lists from `resolveModelCapabilities`
+when models differ. List only roles the adapter preserves in its provider
+request. An empty list overrides inherited support and rejects every explicit
+image role. Omitting the declaration preserves legacy third-party pass-through
+behavior. Providers should declare support to receive shared role validation.
+Unlabeled images are unchanged; providers still validate role combinations.
 
 ## Live tests
 

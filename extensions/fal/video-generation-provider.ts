@@ -164,6 +164,12 @@ function isFalPromptOnlyVideoModel(model: string): boolean {
 function resolveFalVideoModelCapabilities(
   model: string,
 ): VideoGenerationProviderCapabilities | undefined {
+  if (isFalSeedance2ReferenceModel(model)) {
+    return {
+      imageToVideo: { enabled: true, supportedImageRoles: ["reference_image"] },
+      videoToVideo: { enabled: true, supportedImageRoles: ["reference_image"] },
+    };
+  }
   if (normalizeLowercaseStringOrEmpty(model) === HEYGEN_VIDEO_AGENT_MODEL) {
     return {
       generate: PROMPT_ONLY_CONTROLS,
@@ -371,6 +377,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         enabled: true,
         ...buildFalVideoModeCapabilities(SEEDANCE_2_VIDEO_MODELS),
         maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
         maxInputImagesByModel: SEEDANCE_REFERENCE_MAX_IMAGES_BY_MODEL,
         maxInputAudiosByModel: SEEDANCE_REFERENCE_MAX_AUDIOS_BY_MODEL,
       },

@@ -110,7 +110,12 @@ const XAI_CLASSIC_VIDEO_GENERATION_MODE = {
   supportsAspectRatio: true,
   aspectRatios: [...XAI_VIDEO_ASPECT_RATIOS],
 };
-const XAI_FIRST_FRAME_MODE = { enabled: true, supportsAspectRatio: false, aspectRatios: [] };
+const XAI_FIRST_FRAME_MODE = {
+  enabled: true,
+  supportsAspectRatio: false,
+  aspectRatios: [],
+  supportedImageRoles: ["first_frame"],
+};
 
 export function isXaiReferenceImageRole(role: string | undefined): boolean {
   return normalizeOptionalString(role)?.toLowerCase() === "reference_image";
@@ -167,6 +172,7 @@ export function createXaiVideoGenerationProviderMetadata(
         ...XAI_CLASSIC_VIDEO_GENERATION_MODE,
         enabled: true,
         maxInputImages: 7,
+        supportedImageRoles: ["first_frame", "reference_image"],
       },
       videoToVideo: {
         enabled: true,
