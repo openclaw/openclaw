@@ -259,14 +259,15 @@ execution environment needs a task admitted for that scope.
 - The same list applies to ordinary turns, verified child completions, and cron
   turns in a session, so the tool definitions and cached prefix stay stable.
   Changing only the native list keeps the native session while the OpenClaw MCP
-  tool list is unchanged; its next turn uses the updated tool definitions.
-- When the resolved OpenClaw MCP tool names change, the next turn starts a fresh
-  Claude Code session (`cli session reset` with `reason=prompt-tools`). This can
-  happen after an upgrade that restores native search in an existing
-  optional-sandbox chat. If it previously used an
-  automatically detected OpenClaw search provider, such as Brave, with no
-  `tools.web.search.provider` pin, native `WebSearch` removes the managed
-  `web_search` from the MCP tool list. Later turns can resume the new native
+  tool names used for session reuse stay unchanged; its next turn uses the updated
+  tool definitions.
+- An upgrade that restores native search can start one fresh Claude Code session
+  for an existing optional-sandbox chat. For example, if the chat advertised
+  managed `web_search` through an automatically detected provider such as Brave,
+  with no `tools.web.search.provider` pin, selecting native `WebSearch` removes
+  that MCP tool. This changes the tool names used for session reuse. If the other
+  compatibility checks pass, the log reports `cli session reset` with
+  `reason=prompt-tools`. Later turns can resume the new native
   session. The OpenClaw chat ID and stored messages are kept. Recovery of earlier
   messages into the new native session follows the
   [history account boundaries](#history-account-boundaries).
