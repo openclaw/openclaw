@@ -8,6 +8,8 @@ it.each([
   ["mistral-medium-3-5", "medium-3-5"],
   ["mistral-small-latest", "small-4"],
   ["mistral-small-2603", "small-4"],
+  ["zai-glm-5-3", "zai-glm-5-3"],
+  ["zai-glm-5-3-flash", "zai-glm-5-3"],
 ])("keeps %s in published metadata and the installed cold catalog", async (modelId, profile) => {
   await expectPublishedProfileDefaults({
     pluginDir: "mistral",
@@ -20,8 +22,10 @@ it.each([
       "mistral-medium-3-5": "openclaw/mistral-medium-3-5",
       "mistral-small-latest": "openclaw/mistral-small-4",
       "mistral-small-2603": "openclaw/mistral-small-4",
+      "zai-glm-5-3": "openclaw/mistral-zai-glm-5-3",
+      "zai-glm-5-3-flash": "openclaw/mistral-zai-glm-5-3",
     },
-    alternate: profile === "large-4" ? "low" : "high",
+    alternate: profile === "large-4" || profile === "zai-glm-5-3" ? "low" : "high",
     profileFile: `model-profiles/${profile}.yml`,
     modelId,
     expectedDefaults: {

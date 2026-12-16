@@ -83,6 +83,7 @@ import {
 import {
   createUsageCostWorkerPriceResolver,
   createUsageCostTranscriptReader,
+  rescanJsonlQuarterLatency,
   scanUsageCostRollupInWorker,
   USAGE_REPLAY_BYTES,
 } from "./session-cost-usage-worker-refresh.js";
@@ -903,6 +904,31 @@ export async function executeUsageCostWorker(
         priorQuarterDates,
       } = await loadRollupEntry(row, envelope));
     }
+    const rowCheckpoint =
+      file.kind === "jsonl" &&
+      sqliteCheckpoints !== undefined &&
+      previous?.checkpoint.kind === "jsonl"
+        ? previous.checkpoint
+        : undefined;
+    const rowLatencyCounts =
+      rowCheckpoint && previous
+        ? new Map(
+            Object.entries(previous.rollup.buckets).flatMap(([key, bucket]) =>
+              bucket.latency.count > 0 ? [[key, bucket.latency.count] as const] : [],
+            ),
+          )
+        : undefined;
+    const scanInput = {
+      file,
+      sqliteRollup: { kind: "quarters" } as const,
+      pricingFingerprint: operation.pricingFingerprint,
+      resolveCosts,
+      readGeneration,
+      readRows,
+      checkProgress,
+    };
+    const scan = (from: UsageCostRollupEntry | undefined) =>
+      scanUsageCostRollupInWorker({ ...scanInput, previous: from });
     let entry: UsageCostRollupEntry;
     try {
       entry =
@@ -910,16 +936,24 @@ export async function executeUsageCostWorker(
         !envelope?.projection &&
         isUsageCostRollupFresh({ checkpoint: previous.checkpoint, file })
           ? { ...previous, version: USAGE_COST_ROLLUP_VERSION }
-          : await scanUsageCostRollupInWorker({
-              file,
-              previous,
-              sqliteRollup: { kind: "quarters" },
-              pricingFingerprint: operation.pricingFingerprint,
-              resolveCosts,
-              readGeneration,
-              readRows,
-              checkProgress,
-            });
+          : await scan(previous);
+      const extended = [...(rowLatencyCounts ?? [])].flatMap(([key, count]) =>
+        entry.rollup === previous?.rollup && entry.rollup.buckets[key]?.latency.count !== count
+          ? [Number(key)]
+          : [],
+      );
+      if (
+        rowCheckpoint &&
+        extended.length > 0 &&
+        !(await rescanJsonlQuarterLatency({
+          ...scanInput,
+          entry,
+          endOffset: rowCheckpoint.parsedOffset,
+          quarterStartMs: Math.min(...extended),
+        }))
+      ) {
+        entry = await scan(undefined);
+      }
     } catch (error) {
       if (
         file.kind === "jsonl" &&

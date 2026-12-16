@@ -1388,13 +1388,9 @@ describe("OpenResponses HTTP API (e2e)", () => {
   registerOpenResponsesHttpMediaInputTests({
     getPort: () => enabledPort,
     postResponses,
-    firstAgentOpts,
     agentCommandMock,
-    mockAgentOnce,
-    ensureResponseConsumed,
     expectInvalidRequest,
     buildUrlInputMessage,
-    buildFileInputMessage,
   });
 
   it("enforces URL allowlist and URL part cap for responses inputs", async () => {

@@ -1012,11 +1012,16 @@ describe("sidebar attention source publication", () => {
     },
   );
 
-  it("shows one Inbox row per automation that can run as a script until it is dismissed or switched", async () => {
+  it("shows one Inbox row per automation review offer until it is dismissed or applied", async () => {
     vi.useFakeTimers();
+    const script = { kind: "script" as const, script: "return {};", reason: "Same steps." };
     const request = inventoryRequest(() => {
       const page = cronPage("disk", "ok");
-      page.jobs[0]!.scriptOffer = { tokensPerRun: 15_900 };
+      page.jobs[0]!.review = {
+        reviewedAtMs: 1,
+        configRevision: "r1",
+        offer: { ...script, tokensPerRun: 15_900 },
+      };
       return page;
     });
     const harness = startAuthenticatedStore(request);
@@ -1034,14 +1039,25 @@ describe("sidebar attention source publication", () => {
     const job = eventJob({ id: "disk", name: "disk", state: { lastRunStatus: "ok" } });
     harness.emitEvent("cron", { action: "finished", jobId: job.id, job });
     expect(offers()).toEqual([]);
-    harness.emitEvent("cron", {
-      action: "finished",
-      jobId: job.id,
-      job: { ...job, state: { ...job.state, scriptOffer: {} } },
+    const reviewed = (reviewedAtMs: number) => ({
+      ...job,
+      state: {
+        ...job.state,
+        review: {
+          reviewedAtMs,
+          configRevision: "r2",
+          offer: { kind: "prompt" as const, message: "Check disk.", reason: "Less noise." },
+        },
+      },
     });
-    expect(offers()).toHaveLength(1);
-    attention.dismiss({ kind: "automationScriptOffer", signature: "disk" });
+    harness.emitEvent("cron", { action: "updated", jobId: job.id, job: reviewed(2) });
+    expect(offers()).toMatchObject([
+      { label: "disk", detail: "Has suggested instructions from its daily review" },
+    ]);
+    attention.dismiss({ kind: "automationOffer", signature: "disk:2" });
     expect(offers()).toEqual([]);
+    harness.emitEvent("cron", { action: "updated", jobId: job.id, job: reviewed(3) });
+    expect(offers()).toHaveLength(1);
   });
 
   it("keeps the indicator while a replacement inventory is only partially loaded", async () => {

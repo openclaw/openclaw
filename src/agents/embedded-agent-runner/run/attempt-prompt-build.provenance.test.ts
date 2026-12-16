@@ -100,6 +100,7 @@ async function assembleWithCapturedHookCtx({
     ],
   });
   let systemPrompt = "";
+  let replacesBase: boolean | undefined;
   let recompose: ((prompt: string) => string) | undefined;
   const priorMessages = structuredClone(session.messages);
   const assembly = await prepareEmbeddedAttemptPromptAssembly({
@@ -117,7 +118,8 @@ async function assembleWithCapturedHookCtx({
     hasBaselineTools: () => session.getActiveToolNames().length > 0,
     applyPromptBuildToolsAllow: promptPolicy.applyPromptBuildToolsAllow ?? (() => []),
     prepareSystemPrompt: promptPolicy.prepareSystemPrompt,
-    registerSystemPromptTransform: (compose) => {
+    registerSystemPromptTransform: (compose, options) => {
+      replacesBase = options.replacesBase;
       recompose = compose;
     },
     setActiveSessionSystemPrompt: (prompt) => {
@@ -125,10 +127,34 @@ async function assembleWithCapturedHookCtx({
     },
   });
   expect(session.messages).toEqual(priorMessages);
-  return { attempt, assembly, captured, prompts, continuities, systemPrompt, recompose };
+  return {
+    attempt,
+    assembly,
+    captured,
+    prompts,
+    continuities,
+    systemPrompt,
+    recompose,
+    replacesBase,
+  };
 }
 
 describe("prompt-build hook context input provenance", () => {
+  it.each([
+    { hookResult: { systemPrompt: "Standalone instructions" }, replaces: true },
+    {
+      hookResult: { systemPrompt: "   ", appendSystemContext: "Additional instructions" },
+      replaces: false,
+    },
+  ])(
+    "records whether a prompt hook replaces the workspace ($replaces)",
+    async ({ hookResult, replaces }) => {
+      const { replacesBase, systemPrompt } = await assembleWithCapturedHookCtx({ hookResult });
+      expect(replacesBase).toBe(replaces);
+      expect(systemPrompt.includes("Base system prompt")).toBe(!replaces);
+    },
+  );
+
   it("bounds plugin system context using the resolved attempt budget before assembly", async () => {
     const { systemPrompt } = await assembleWithCapturedHookCtx({
       attempt: { contextTokenBudget: 32_000 },

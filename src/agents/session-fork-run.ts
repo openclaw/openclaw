@@ -702,6 +702,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       ingress: { kind: "system", boundary: `${params.owner}.session-fork`, state: "present" },
     },
     assertSourceCurrent,
+    executionGrant: { permissionMode },
   });
   const entry = await readSessionEntryReadOnlyInWorker({
     agentId,
@@ -778,7 +779,6 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       },
       sessionManager,
       workspaceDir: executionWorkspaceDir,
-      permissionMode,
       abortSignal,
       prompt: params.prompt,
       ...(params.images?.length ? { images: params.images } : {}),
