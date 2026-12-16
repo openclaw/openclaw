@@ -1422,7 +1422,7 @@ extension TalkModeRuntime {
                 timeoutMs: 8000)
             return self.parseTalkConfig(snap)
         } catch {
-            return self.fallbackTalkConfig()
+            return self.config ?? self.fallbackTalkConfig()
         }
     }
 
@@ -1442,6 +1442,10 @@ extension TalkModeRuntime {
     }
 
     func commitTalkConfig(_ cfg: TalkModeGatewayConfigState) {
+        if self.config?.snapshot.activeProvider != cfg.snapshot.activeProvider {
+            self.voiceOverrideActive = false
+            self.modelOverride = nil
+        }
         self.config = cfg
         if !self.voiceOverrideActive {
             self.currentVoiceId = cfg.voiceId
