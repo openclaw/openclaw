@@ -20,7 +20,10 @@ export function createMockRoute(route?: Partial<MockRoute>): MockRoute {
 
 export function fileChooserPage() {
   const events = new EventEmitter();
-  const frame = {};
+  const frame = {
+    url: vi.fn(() => "https://app.example.com/form"),
+    parentFrame: vi.fn((): object | null => null),
+  };
   const clicked = {
     ownerFrame: vi.fn(async (): Promise<object | null> => frame),
     dispose: vi.fn(async () => {}),
@@ -45,6 +48,7 @@ export function fileChooserPage() {
   return {
     currentPage: { waitForEvent, keyboard: { press } },
     fileChooser,
+    frame,
     chooserInput,
     clicked,
     refLocator: { elementHandle: vi.fn(async () => clicked) },

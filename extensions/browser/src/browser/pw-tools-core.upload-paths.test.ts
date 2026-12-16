@@ -166,7 +166,10 @@ describe("armFileUploadViaPlaywright upload path validation", () => {
     "refuses a chooser from another %s than the clicked element",
     async (mismatch) => {
       if (mismatch === "frame") {
-        page.chooserInput.ownerFrame.mockResolvedValue({});
+        page.chooserInput.ownerFrame.mockResolvedValue({
+          url: () => "https://ads.example.net/frame",
+          parentFrame: () => page.frame,
+        });
       } else {
         page.chooserInput.evaluate.mockResolvedValue(false);
       }
@@ -181,6 +184,45 @@ describe("armFileUploadViaPlaywright upload path validation", () => {
       expect(page.listenerCount()).toBe(0);
     },
   );
+
+  it.each([
+    ["a same-origin child frame", "https://app.example.com/picker"],
+    ["an about:blank child frame", "about:blank"],
+  ])("fills a chooser that the clicked control opened in %s", async (_label, url) => {
+    page.chooserInput.ownerFrame.mockResolvedValue({
+      url: () => url,
+      parentFrame: () => page.frame,
+    });
+    interactionMocks.clickViaPlaywright.mockImplementation(async () => page.emitChooser());
+
+    await startUpload("e12");
+    expect(page.fileChooser.setFiles).toHaveBeenCalledOnce();
+    expect(page.clicked.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("settles a cancelled upload whose chooser check stalls, and the next upload completes", async () => {
+    const stalled = createDeferred<object | null>();
+    page.chooserInput.ownerFrame.mockImplementationOnce(() => stalled.promise);
+    page.clicked.dispose.mockImplementationOnce(() => new Promise<void>(() => {}));
+    interactionMocks.clickViaPlaywright.mockImplementation(async () => page.emitChooser());
+    const cancel = new AbortController();
+
+    const first = startUpload("e12", { signal: cancel.signal });
+    const settled = Promise.allSettled([first]);
+    await vi.waitFor(() => expect(page.chooserInput.ownerFrame).toHaveBeenCalledOnce());
+    cancel.abort(new Error("upload cancelled"));
+    expect(await settled).toMatchObject([
+      { status: "rejected", reason: { message: "upload cancelled" } },
+    ]);
+    expect(page.fileChooser.setFiles).not.toHaveBeenCalled();
+
+    await startUpload("e12");
+    expect(page.fileChooser.setFiles).toHaveBeenCalledOnce();
+    stalled.resolve(page.frame);
+    await Promise.resolve();
+    expect(page.fileChooser.setFiles).toHaveBeenCalledOnce();
+    expect(page.listenerCount()).toBe(0);
+  });
 
   it("fills a chooser opened by the clicked element", async () => {
     interactionMocks.clickViaPlaywright.mockImplementation(async () => page.emitChooser());

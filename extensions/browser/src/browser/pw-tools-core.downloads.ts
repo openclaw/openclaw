@@ -51,18 +51,49 @@ async function dismissFileChooser(page: Page): Promise<void> {
   await page.keyboard.press("Escape").catch(() => {});
 }
 
+// Origin a frame's document runs in, as the browser reports it. about:blank and srcdoc
+// frames take their origin from the document that created them.
+function frameWebOrigin(frame: Frame): string | undefined {
+  for (let current: Frame | null = frame; current; current = current.parentFrame()) {
+    const url = current.url();
+    const parsed = URL.parse(url);
+    if (parsed?.protocol === "http:" || parsed?.protocol === "https:") {
+      return parsed.origin;
+    }
+    if (url !== "about:blank" && url !== "about:srcdoc") {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 async function chooserOpenedFrom(
   fileChooser: FileChooser,
   clicked: ElementHandle,
+  signal: AbortSignal,
 ): Promise<boolean> {
   const input = fileChooser.element();
-  const [inputFrame, clickedFrame] = await Promise.all([input.ownerFrame(), clicked.ownerFrame()]);
-  if (!inputFrame || inputFrame !== clickedFrame) {
+  const [inputFrame, clickedFrame] = await awaitActionWithAbort(
+    Promise.all([input.ownerFrame(), clicked.ownerFrame()]),
+    signal,
+  );
+  if (!inputFrame || !clickedFrame) {
     return false;
   }
-  return await input
-    .evaluate((node, other) => node.ownerDocument === other.ownerDocument, clicked)
-    .catch(() => false);
+  if (inputFrame !== clickedFrame) {
+    // A control may open a file input inside a same-origin frame it can script.
+    const origin = frameWebOrigin(clickedFrame);
+    return origin !== undefined && origin === frameWebOrigin(inputFrame);
+  }
+  try {
+    return await awaitActionWithAbort(
+      input.evaluate((node, other) => node.ownerDocument === other.ownerDocument, clicked),
+      signal,
+    );
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
 }
 
 type ActiveUpload = {
@@ -197,7 +228,7 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
         const fileChooser = await chooser;
         chooserAcquired = true;
         signal.throwIfAborted();
-        if (clicked && !(await chooserOpenedFrom(fileChooser, clicked))) {
+        if (clicked && !(await chooserOpenedFrom(fileChooser, clicked, signal))) {
           await dismissFileChooser(page);
           throw new Error("File chooser did not open from the clicked element's page");
         }
@@ -238,7 +269,8 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
         throw error;
       } finally {
         await chooser.catch(() => {});
-        await clicked?.dispose().catch(() => {});
+        // Never let releasing the handle hold the upload queue on a frozen page.
+        void clicked?.dispose().catch(() => {});
       }
     });
     const active = {
