@@ -107,6 +107,7 @@ export type NormalizedChatSendRequest = {
   turnKind: "btw" | "main";
   normalizedAttachments: ChatAttachment[];
   rawMessage: string;
+  titleLinkSource?: string;
   requestIdentity?: string;
   mentions?: HumanMention[];
   humanAddressed?: true;
@@ -455,6 +456,17 @@ export function normalizeChatSendRequest(params: {
     turnKind,
     normalizedAttachments,
     rawMessage: modelMessage,
+    ...(ordinaryChat &&
+    !commandInterpretationSuppressed &&
+    !p.useTalkSettings &&
+    !recoveredInput &&
+    !systemInputProvenance &&
+    !systemProvenanceReceipt &&
+    !explicitOriginResult.value &&
+    !controlUiReconnectResume.resumeRequested &&
+    !params.trustedSystemInput
+      ? { titleLinkSource: rawMessage }
+      : {}),
     ...(mentions.value ? { mentions: mentions.value } : {}),
     reconnectResumeRequested: controlUiReconnectResume.resumeRequested,
   };

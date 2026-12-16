@@ -325,7 +325,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     cfg,
     context,
     sessionKey,
-    submittedText: request.workContext?.text ?? request.rawMessage,
+    submittedText: request.titleLinkSource,
   };
   if (userTurn.titleInput) {
     void userTurn.titleInput.then(({ anchor, message }) => {

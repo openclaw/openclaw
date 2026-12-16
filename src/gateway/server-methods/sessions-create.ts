@@ -481,7 +481,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           hasInitialTurn,
           label: explicitSessionLabel ?? preparedDisplayName,
           titleSource: initialTitleSource,
-          currentUserMessage: message,
+          currentUserMessage: p.widgetPrompt ? undefined : message,
           useRequestedTitleSelection: Boolean(requestedModel && !personalModelSelection),
           runSetupScript: canRunSessionWorktreeSetup(requiredProfile, clientScopes),
           signal,
@@ -658,7 +658,12 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         });
         await reportCreatedVisibleSpawn(cfg, sessionCreation, session, publicRead);
         if (!hasInitialTurn) {
-          scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
+          scheduleCreatedDashboardSessionTitle(
+            session,
+            cfg,
+            context,
+            p.widgetPrompt ? undefined : p.titleSource,
+          );
           return;
         }
         await dispatchSessionCreateInitialTurn(options, {
