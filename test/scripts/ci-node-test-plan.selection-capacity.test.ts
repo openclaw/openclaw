@@ -15,7 +15,6 @@ import {
   type NodeTestShard,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { isRuntimeTestFileIncluded } from "../../scripts/lib/ci-runtime-test-eligibility.mts";
-import * as testTimings from "../../scripts/lib/ci-test-timings.mts";
 import {
   createCompactSplitTimingGeneration,
   parseCompactSplitTimingKey,
@@ -129,38 +128,32 @@ const planFiles = (
 
 it("projects selected owners when unrelated work exceeds full-plan capacity", () => {
   withEnv({ OPENCLAW_CI_TEST_RUNTIME_POLICY: "node" }, () => {
-    const timings = vi.spyOn(testTimings, "readCompactGroupTimings").mockReturnValue({
-      "core-runtime-infra-storage-state": 120_000,
-    });
     const target = "src/config/config-startup-corpus.test.ts";
     const options = {
       runnerBackend: "blacksmith",
+      compactNodeJobCap: 1,
       includeReleaseOnlyRuntimeTests: true,
       includePrExemptRuntimeTests: true,
     };
-    try {
-      expect(() =>
-        createNodeTestShardBundles({
-          ...options,
-          compactMode: "pull-request",
-          changedPaths: [target],
-          includeReleaseOnlyPluginShards: false,
-          includeProofTests: false,
-        }),
-      ).toThrow(/exceeds .* jobs/u);
-      const selected = expectDefined(
-        createSelectedNodeTestShardBundles([target], options),
-        "selected startup owner",
-      );
-      expect(selected).toHaveLength(1);
-      expect(selected.flatMap(planFiles)).toEqual([target]);
-      expect(selected[0]?.pretestBuildMode).toBe("runtime");
-      expect(selected[0]?.groups[0]?.configs).toEqual([
-        "test/vitest/vitest.runtime-config.config.ts",
-      ]);
-    } finally {
-      timings.mockRestore();
-    }
+    expect(() =>
+      createNodeTestShardBundles({
+        ...options,
+        compactMode: "pull-request",
+        changedPaths: [target],
+        includeReleaseOnlyPluginShards: false,
+        includeProofTests: false,
+      }),
+    ).toThrow(/exceeds .* jobs/u);
+    const selected = expectDefined(
+      createSelectedNodeTestShardBundles([target], options),
+      "selected startup owner",
+    );
+    expect(selected).toHaveLength(1);
+    expect(selected.flatMap(planFiles)).toEqual([target]);
+    expect(selected[0]?.pretestBuildMode).toBe("runtime");
+    expect(selected[0]?.groups[0]?.configs).toEqual([
+      "test/vitest/vitest.runtime-config.config.ts",
+    ]);
   });
 });
 
