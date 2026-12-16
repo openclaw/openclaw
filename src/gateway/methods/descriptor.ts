@@ -86,7 +86,13 @@ export function createPluginGatewayMethodDescriptor(
   };
 }
 
+export type GatewayMethodServices = {
+  readonly workerEnvironmentService: boolean;
+  readonly workerPlacementDispatchService: boolean;
+};
+
 export type GatewayMethodRegistryView = {
+  readonly methodServices?: GatewayMethodServices;
   pluginRegistry?: object;
   getDescriptor: (name: string) => GatewayMethodDescriptor | undefined;
   getHandler: (name: string) => GatewayMethodHandler | undefined;

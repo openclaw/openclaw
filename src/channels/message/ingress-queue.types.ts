@@ -188,7 +188,7 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
   ): Promise<ChannelIngressQueueClaim<TPayload, TMetadata> | null>;
   refreshClaim?(
     claim: ChannelIngressQueueClaimRef,
-    options?: { refreshedAt?: number },
+    options?: { refreshedAt?: number; metadata?: TMetadata },
   ): Promise<boolean>;
   complete(
     idOrClaim: string | ChannelIngressQueueClaimRef,
@@ -200,7 +200,12 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
   ): Promise<boolean>;
   fail(
     idOrClaim: string | ChannelIngressQueueClaimRef,
-    options: { reason: string; message?: string; failedAt?: number },
+    options: {
+      reason: string;
+      message?: string;
+      failedAt?: number;
+      omitMetadataKeys?: readonly string[];
+    },
   ): Promise<boolean>;
   resubmit?(
     id: string,
@@ -231,6 +236,7 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
   recoverStaleClaims(options?: {
     staleMs?: number;
     now?: number;
+    omitMetadataKeysOnFailure?: readonly string[];
     shouldRecover?: (
       claim: ChannelIngressQueueClaim<TPayload, TMetadata>,
     ) => boolean | Promise<boolean>;

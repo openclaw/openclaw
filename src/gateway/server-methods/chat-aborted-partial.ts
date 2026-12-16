@@ -81,6 +81,7 @@ export function captureAbortedPartial(params: {
   sessionId: string;
   agentId?: string;
   text: string;
+  displayText?: string;
   abortOrigin: ChatAbortOrigin;
   session?: ChatAbortSessionSnapshot;
 }) {
@@ -110,6 +111,7 @@ export function captureAbortedPartial(params: {
         storePath,
         config: cfg,
         message: params.text,
+        ...(params.displayText === undefined ? {} : { displayMessage: params.displayText }),
         idempotencyKey: chatAbortMessageKey(runId),
         abortMeta: { aborted: true, origin: abortOrigin, runId },
       },
@@ -154,7 +156,7 @@ export function armAbortedPartialFallback(params: {
     fired = true;
     disarm();
     try {
-      const text = context.chatRunState.resolveBuffer(runId, { final: true }).text;
+      const { text, displayText } = context.chatRunState.resolveBuffer(runId, { final: true });
       if (!text?.trim()) {
         return;
       }
@@ -190,6 +192,7 @@ export function armAbortedPartialFallback(params: {
             sessionId,
             agentId,
             text,
+            displayText,
             abortOrigin,
             session: selected,
           });
