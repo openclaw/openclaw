@@ -732,6 +732,78 @@ function projectedDefaults(outputs: Map<string, string>, source: ProfileSource):
   return JSON5.parse(generated.slice(prefix.length, -suffix.length));
 }
 
+it.each([
+  [{ language: true }, { language: "en-US" }],
+  [{ outputFormats: ["mp3", "wav"] }, { outputFormat: "wav" }],
+] as const)("requires the speech leaf to own the selected option %j", async (options, field) => {
+  const source = ["SPEECH", speechSource, { ...sources[0][2], ...options }] as const;
+  const speech = { spec: speechSpec({ ...synthesis, ...field }) };
+  const outputs = await generateAudio({ speech }, [source]);
+  expect(projectedDefaults(outputs, source)).toEqual({ voice: "ember", ...field });
+  await expect(generateAudio({ speech }, [sources[0]])).rejects.toThrow();
+  await expect(generateAudio({}, [source])).rejects.toThrow();
+  const base = { spec: { ...baseSpec, ...speechSpec(field) } };
+  await expect(generateAudio({ base }, [source])).rejects.toThrow();
+});
+
+it("validates language and provider formats alongside bounded speech speed", async () => {
+  const source = [
+    "SPEECH",
+    speechSource,
+    { ...boundedSpeech[2], language: true, outputFormats: ["mp3", "wav"] },
+  ] as const satisfies ProfileSource;
+  const settings = { ...synthesis, speed: 1.25, language: "fr-FR", outputFormat: "mp3" };
+  const generate = (overrides: Record<string, unknown>) =>
+    generateAudio({ speech: { spec: speechSpec({ ...settings, ...overrides }) } }, [source]);
+  expect(projectedDefaults(await generate({}), source)).toEqual(settings);
+  for (const invalid of [
+    { language: " " },
+    { language: " fr-FR" },
+    { outputFormat: "opus" },
+    { outputFormat: "wav " },
+    { speed: 2.1 },
+  ]) {
+    await expect(generate(invalid)).rejects.toThrow();
+  }
+});
+
+it.each([
+  [{ inputTranscriptionModel: true }, { inputTranscriptionModel: "transcribe-test" }],
+  [{ interruptResponse: true }, { turnDetection: { ...turnDetection, interruptResponse: false } }],
+] as const)("requires the conversation leaf to own %j", async (options, field) => {
+  const source = [talk[0], talk[1], { ...talk[2], ...options }] as const;
+  const defaults = { voice: "sapphire", ...field };
+  const settings = { mode: "conversation", ...defaults };
+  const outputs = await generateStream(source, settings);
+  expect(projectedDefaults(outputs, source)).toEqual(defaults);
+  await expect(generateStream(talk, settings)).rejects.toThrow();
+  await expect(generateStream(source, realtime)).rejects.toThrow();
+  await expect(generateStream(source, realtime, { parent: settings })).rejects.toThrow();
+});
+
+it("requires a transcription model and complete server VAD when both are selected", async () => {
+  const source = [
+    talk[0],
+    talk[1],
+    { ...talk[2], inputTranscriptionModel: true, interruptResponse: true },
+  ] as const satisfies ProfileSource;
+  const vad = { ...turnDetection, interruptResponse: true };
+  const defaults = { voice: "jade", inputTranscriptionModel: "live-test", turnDetection: vad };
+  const settings = { mode: "conversation", ...defaults };
+  expect(projectedDefaults(await generateStream(source, settings), source)).toEqual(defaults);
+  for (const invalid of [
+    { inputTranscriptionModel: " " },
+    { inputTranscriptionModel: "live-test " },
+    { turnDetection: undefined },
+    { turnDetection: { ...vad, interruptResponse: false, prefixPaddingMs: undefined } },
+    { turnDetection: { ...vad, threshold: 1.1 } },
+    { turnDetection: { ...vad, interruptResponse: "false" } },
+    { turnDetection: { ...vad, createResponse: false } },
+  ]) {
+    await expect(generateStream(source, { ...settings, ...invalid })).rejects.toThrow();
+  }
+});
+
 it("projects only relay audio when the streaming provider owns segmentation", async () => {
   const outputs = await generateStream(inputOnly, streamingInput);
   expect(projectedDefaults(outputs, inputOnly)).toEqual({

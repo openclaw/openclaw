@@ -219,12 +219,13 @@ function audioContract(association) {
 }
 
 /** @param {import("agentprofiles").AgentProfileV2Realtime["turnDetection"]} vad */
-function serverVadDefaults(vad) {
+function serverVadDefaults(vad, includeInterruptResponse = false) {
   return {
     mode: "server-vad",
     threshold: vad?.threshold,
     prefixPaddingMs: vad?.prefixPaddingMs,
     silenceDurationMs: vad?.silenceDurationMs,
+    ...(includeInterruptResponse ? { interruptResponse: vad?.interruptResponse } : {}),
   };
 }
 
@@ -234,10 +235,24 @@ function serverVadDefaults(vad) {
  */
 function projectAudioDefaults(association, behavior) {
   if (association.task === "speech-synthesis") {
-    const { voice, speed } = behavior?.synthesis ?? {};
+    const { voice, speed, language, outputFormat } = behavior?.synthesis ?? {};
+    if (association.language && (!language || language.trim() !== language)) {
+      throw new Error(`Missing or invalid speech language for ${association.provider}`);
+    }
+    if (
+      association.outputFormats &&
+      (!outputFormat || !association.outputFormats.includes(outputFormat))
+    ) {
+      throw new Error(`Missing or unsupported speech output format for ${association.provider}`);
+    }
+    const defaults = {
+      voice,
+      ...(association.language ? { language } : {}),
+      ...(association.outputFormats ? { outputFormat } : {}),
+    };
     const range = association.speed;
     if (range === undefined) {
-      return { section: "synthesis", defaults: { voice } };
+      return { section: "synthesis", defaults };
     }
     if (
       !Array.isArray(range) ||
@@ -252,16 +267,28 @@ function projectAudioDefaults(association, behavior) {
     if (speed === undefined || speed < range[0] || speed > range[1]) {
       throw new Error(`Missing or out-of-range speech speed for ${association.provider}`);
     }
-    return { section: "synthesis", defaults: { voice, speed } };
+    return { section: "synthesis", defaults: { ...defaults, speed } };
   }
   if (association.task === "realtime" && association.mode === "conversation") {
-    const { voice, turnDetection } = behavior?.realtime ?? {};
+    const { voice, inputTranscriptionModel, turnDetection } = behavior?.realtime ?? {};
+    if (
+      association.inputTranscriptionModel &&
+      (!inputTranscriptionModel || inputTranscriptionModel.trim() !== inputTranscriptionModel)
+    ) {
+      throw new Error(`Missing or invalid input transcription model for ${association.provider}`);
+    }
+    if (association.interruptResponse && turnDetection?.interruptResponse === undefined) {
+      throw new Error(`Missing realtime interruption policy for ${association.provider}`);
+    }
     return {
       section: "realtime",
       mode: association.mode,
       defaults: {
         ...(voice === undefined ? {} : { voice }),
-        ...(turnDetection ? { turnDetection: serverVadDefaults(turnDetection) } : {}),
+        ...(association.inputTranscriptionModel ? { inputTranscriptionModel } : {}),
+        ...(turnDetection
+          ? { turnDetection: serverVadDefaults(turnDetection, association.interruptResponse) }
+          : {}),
       },
     };
   }
